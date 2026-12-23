@@ -162,6 +162,9 @@ export class TableSessionSseService {
     // itself changes.
     effect(() => {
       const token = this.tableContext.tableToken();
+      // Recarga sin confirmar: se conecta cuando el servidor diga que la cuenta
+      // sigue siendo de este comensal.
+      if (token && this.tableContext.resuming()) return;
       untracked(() => {
         // Recarga con la cuenta ya cerrada o movida: el token apunta a una mesa
         // que ya no es de este comensal, no hay nada que escuchar.

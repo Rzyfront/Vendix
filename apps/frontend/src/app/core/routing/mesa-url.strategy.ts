@@ -11,8 +11,8 @@ import {
 const MESA_PARAM = 'mesa';
 /**
  * Visita ya registrada. Lo agrega la tienda después del primer ingreso, así que
- * una dirección con este dato es una recarga o un «atrás», y una sin él es un
- * escaneo nuevo.
+ * una dirección con este dato es una recarga, un «atrás» o un enlace copiado, y
+ * solo una sin él es un escaneo nuevo.
  */
 const VISIT_PARAM = 'mesa_visita';
 

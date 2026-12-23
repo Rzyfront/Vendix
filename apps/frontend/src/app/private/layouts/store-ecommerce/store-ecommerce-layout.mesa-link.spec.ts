@@ -245,6 +245,126 @@ describe('Tienda en línea — el modo mesa solo entra con el link de la mesa (R
     expect(address()).toBe(visit);
   });
 
+  it('4 · al recargar, la mesa está activa antes de que responda el servidor', async () => {
+    await open('/?mesa=tok');
+    await answer();
+    await open(address().replace(/^\/?\?/, '/cart?'));
+    expect(table().isActive()).toBeTrue();
+    expect(table().isOpenTab()).toBeTrue();
+    expect(table().sessionId()).toBe(77);
+    expect(address()).toMatch(/^\/cartas\?mesa=tok&/);
+    // Sin confirmar no se lee ni se escucha la cuenta: podría ser de otro grupo.
+    expect(FakeEventSource.opened).toEqual([]);
+
+    await answer();
+    expect(FakeEventSource.opened.length).toBe(1);
+    expect(tableRequests().map((r) => r.request.url.split('/').pop())).toEqual(['bill']);
+  });
+
+  it('4 · lo que se pide o paga mientras la recarga espera no se pierde', async () => {
+    await open('/?mesa=tok');
+    await answer();
+    await open(address());
+    const [resolve] = tableRequests();
+    table().addOrder([{ product_id: 7, quantity: 1 }]).subscribe();
+    tableRequests()[0].flush({ success: true, data: { session_id: 91, order_id: 5, added: 1, fired: false } });
+    table().payTable('tok', { store_payment_method_id: 3 }).subscribe();
+    tableRequests()[0].flush({ success: true, data: { payment_id: 12, state: 'pending' } });
+    resolve.flush({ success: true, data: { store_id: 1, table: { id: 4, name: '4' }, behavior: 'open_tab', session_closed: true } });
+    await settle();
+    expect(table().sessionClosed()).toBeFalse();
+    expect(table().sessionId()).toBe(91);
+    expect(table().paymentPending()?.payment_id).toBe(12);
+    expect(address()).toContain('mesa=tok');
+  });
+
+  it('6 · salir de la mesa mientras la recarga espera no la vuelve a activar', async () => {
+    await open('/?mesa=tok');
+    await answer();
+    await open(address());
+    table().leaveTable();
+    await answer();
+    await expectNormalStore();
+  });
+
+  it('4 · iniciar sesión recrea la tienda y sigue en la mesa sin otro escaneo', async () => {
+    const fixture = await open('/?mesa=tok');
+    await answer();
+    const visit = address();
+    tableRequests();
+    fixture.destroy();
+    TestBed.createComponent(RootComponent);
+    await settle();
+    expect(table().isActive()).toBeTrue();
+    expect(address()).toBe(visit);
+    expect(tableRequests().some((r) => r.request.url.includes('/resolve'))).toBeFalse();
+  });
+
+  it('4 · volver de un pago en línea pendiente (recarga) sigue en la mesa con su cuenta', async () => {
+    await open('/?mesa=tok');
+    await answer();
+    tableRequests();
+    table().payTable('tok', { store_payment_method_id: 3 }).subscribe();
+    tableRequests()[0].flush({
+      success: true,
+      data: { payment_id: 12, state: 'pending', next: 'wompi_widget' },
+    });
+    await open(address());
+    const params = await answer();
+    expect(params.get('resume')).toBe('1');
+    expect(table().isActive()).toBeTrue();
+    const [bill] = tableRequests();
+    expect(bill.request.url).toContain('/tok/bill');
+    bill.flush({ success: true, data: { session_id: 77, order_id: 5, items: [], grand_total: 100, balance_due: 0 } });
+    expect(table().bill()?.balance_due).toBe(0);
+  });
+
+  it('5 · la dirección de una visita, abierta en otro equipo, es tienda normal', async () => {
+    await open('/?mesa=tok');
+    await answer();
+    const visit = address();
+    localStorage.removeItem(TABLE_KEY);
+    sessionStorage.removeItem(VISIT_KEY);
+    await open(visit);
+    await expectNormalStore();
+  });
+
+  it('5 · en otra pestaña del mismo equipo retoma la visita sin repetir el escaneo', async () => {
+    await open('/?mesa=tok');
+    await answer();
+    const visit = address();
+    sessionStorage.removeItem(VISIT_KEY);
+    await open(visit);
+    expect((await answer()).get('resume')).toBe('1');
+    expect(table().isActive()).toBeTrue();
+    // Y recargar esa pestaña también.
+    await open(visit);
+    expect((await answer()).get('resume')).toBe('1');
+  });
+
+  it('5 · con otra mesa recordada, la dirección de una visita ajena es tienda normal', async () => {
+    await open('/?mesa=tok');
+    await answer();
+    await open('/?mesa=ajena&mesa_visita=zzz');
+    await expectNormalStore();
+  });
+
+  it('6 · reabrir el link de la mesa anterior avisa que la cuenta se movió', async () => {
+    await open('/?mesa=tok');
+    await answer();
+    await open('/?mesa=tok');
+    await answer({ session_id: undefined, session_moved: true });
+    expect(table().sessionMoved()).toBeTrue();
+    expect(table().sessionId()).toBeNull();
+    expect(FakeEventSource.opened).toEqual([]);
+    expect(address()).toBe('/');
+    // Aceptado el aviso, el siguiente escaneo es una visita normal.
+    table().leaveTable();
+    await open('/?mesa=tok');
+    expect((await answer({ session_id: 90 })).has('session_id')).toBeFalse();
+    expect(table().sessionId()).toBe(90);
+  });
+
   it('4 · recargar sin red mantiene la mesa', async () => {
     await open('/?mesa=tok');
     await answer();

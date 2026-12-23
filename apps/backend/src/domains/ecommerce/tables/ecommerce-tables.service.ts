@@ -508,7 +508,27 @@ export class EcommerceTablesService {
     const same_session =
       knownSessionId != null && activeSession?.id === knownSessionId;
     if (same_session) session_id = knownSessionId;
-    const is_new_scan = !resume && !same_session;
+
+    // HIGH-6 — defensa en frío contra el cambio de mesa. El comensal puede
+    // llegar sin SSE (recarga dura, pestaña reabierta) trayendo en su
+    // `localStorage` una sesión que ya no vive aquí. Sólo se marca
+    // `session_moved` cuando esa sesión sigue ABIERTA en OTRA mesa: si se
+    // cerró, el carril correcto es `session_closed`, no éste.
+    // Va antes de los efectos: reabrir el link de la mesa anterior no debe abrir
+    // allí otra cuenta, ocuparla ni llamar al mesero.
+    let session_moved = false;
+    if (
+      knownSessionId != null &&
+      knownSessionId !== (activeSession?.id ?? null)
+    ) {
+      const previousSession = await this.prisma.table_sessions.findFirst({
+        where: { id: knownSessionId, closed_at: null },
+        select: { table_id: true },
+      });
+      session_moved =
+        !!previousSession && previousSession.table_id !== table.id;
+    }
+    const is_new_scan = !resume && !same_session && !session_moved;
 
     switch (is_new_scan ? behavior : null) {
       case 'menu_only':
@@ -573,23 +593,6 @@ export class EcommerceTablesService {
       }
     }
 
-    // HIGH-6 — defensa en frío contra el cambio de mesa. El comensal puede
-    // llegar sin SSE (recarga dura, pestaña reabierta) trayendo en su
-    // `localStorage` una sesión que ya no vive aquí. Sólo se marca
-    // `session_moved` cuando esa sesión sigue ABIERTA en OTRA mesa: si se
-    // cerró, el carril correcto es `session_closed`, no éste.
-    let session_moved = false;
-    if (
-      knownSessionId != null &&
-      knownSessionId !== (activeSession?.id ?? null)
-    ) {
-      const previousSession = await this.prisma.table_sessions.findFirst({
-        where: { id: knownSessionId, closed_at: null },
-        select: { table_id: true },
-      });
-      session_moved =
-        !!previousSession && previousSession.table_id !== table.id;
-    }
     const session_closed =
       resume &&
       !same_session &&

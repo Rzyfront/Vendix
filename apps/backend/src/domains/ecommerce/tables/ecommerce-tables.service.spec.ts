@@ -442,6 +442,9 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         select: { table_id: true },
       });
       expect(result.session_moved).toBe(true);
+      // Reabrir el link de la mesa anterior no abre allí otra cuenta.
+      expect(tableSessionsService.openTableSessionPublic).not.toHaveBeenCalled();
+      expect(result.session_id).toBeUndefined();
     });
 
     it('NO marca session_moved cuando la sesión conocida es la activa de esta mesa', async () => {

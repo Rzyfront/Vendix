@@ -7,6 +7,7 @@ import {
   PLATFORM_ID,
   effect,
   computed,
+  untracked,
 } from '@angular/core';
 import { CatalogService } from '../../modules/ecommerce/services/catalog.service';
 import { WhatsappDirectCheckoutComponent } from '../../modules/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component';
@@ -530,16 +531,25 @@ export class StoreEcommerceLayoutComponent {
       .enterFromUrl()
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe(() => {
-        // El link puede abrirse sobre una página que en la mesa no existe.
-        if (['/cart', '/checkout'].includes(this.current_path())) {
-          void this.router.navigate(['/cartas'], { replaceUrl: true });
-        }
         // If the diner already had items in their ecommerce cart before
         // scanning the QR, prompt them to fold those items into the shared
         // bill (plan D6: no silent data loss).
         const token = this.table_context_service.tableToken();
         if (token) this.maybePromptMoveCart(token);
       });
+
+    // El link (o una recarga) puede abrirse sobre una página que en la mesa no
+    // existe: `mesaCartGuard` corre antes de que la mesa esté activa.
+    effect(() => {
+      if (
+        this.table_context_service.isActive() &&
+        ['/cart', '/checkout'].includes(this.current_path())
+      ) {
+        void untracked(() =>
+          this.router.navigate(['/cartas'], { replaceUrl: true }),
+        );
+      }
+    });
 
     // D6 — "Otro comensal se unió a la mesa" toast, debounced 3s.
     // The signal updates on every `comensal_joined` or `comensal_left` event
@@ -574,6 +584,7 @@ export class StoreEcommerceLayoutComponent {
       if (!this.is_browser) return;
       if (!this.table_context_service.isOpenTab()) return;
       if (this.table_context_service.sessionClosed()) return;
+      if (this.table_context_service.resuming()) return;
       const token = this.table_context_service.tableToken();
       if (!token) return;
       const tick = this.table_sse_service.billLastUpdated() ?? 0;
