@@ -570,3 +570,21 @@ describe('PosPaymentStepComponent — código de vendedor (QUI-1284)', () => {
     expect(info).toHaveBeenCalledWith(jasmine.stringContaining('Ana Ruiz'));
   });
 });
+
+describe('PosPaymentStepComponent — forma de pago del encabezado (QUI-1224)', () => {
+  const pick = (preferredId: string | null) => {
+    const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      preferredMethodId: () => preferredId,
+    });
+    return step.preferredMethod([
+      { id: 1, type: 'cash' },
+      { id: 3, type: 'card' },
+    ])?.id;
+  };
+
+  it('propone la elegida; sin elección o si ya no existe, la de siempre', () => {
+    expect(pick('3')).toBe(3);
+    expect(pick(null)).toBeUndefined();
+    expect(pick('99')).toBeUndefined();
+  });
+});

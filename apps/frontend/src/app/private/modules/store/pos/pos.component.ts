@@ -111,6 +111,10 @@ import {
   type EntregaChoice,
 } from './components/pos-checkout-shell/pos-checkout-shell.component';
 import { PosOrderConfirmationComponent } from './components/pos-order-confirmation.component';
+import { resolvePosLayout } from '../../../../core/utils/layout-mode.util';
+import { PosDocumentComponent } from './components/pos-document/pos-document.component';
+import { PosDocumentSearchComponent } from './components/pos-document-search/pos-document-search.component';
+import { PosSellerCodeService } from './services/pos-seller-code.service';
 import { PosCartComponent } from './cart/pos-cart.component';
 import { PosMobileFooterComponent } from './components/pos-mobile-footer.component';
 import { PosCartModalComponent } from './components/pos-cart-modal.component';
@@ -208,6 +212,17 @@ export function resolvePosPaymentCustomerName(
     (selectedCustomer ? `${selectedCustomer.first_name} ${selectedCustomer.last_name}` : '');
 }
 
+/** Teclas de la vista en tabla (QUI-1224). */
+const DOCUMENT_SHORTCUT_KEYS = new Set([
+  'F2',
+  'F4',
+  'F8',
+  'F9',
+  'ArrowUp',
+  'ArrowDown',
+  'Delete',
+]);
+
 @Component({
   selector: 'app-pos',
   standalone: true,
@@ -226,6 +241,8 @@ export function resolvePosPaymentCustomerName(
     SpinnerComponent,
     CardComponent,
     PosProductSelectionComponent,
+    PosDocumentComponent,
+    PosDocumentSearchComponent,
     PosCustomerModalComponent,
     PosHolderWarningComponent,
     PosCheckoutShellComponent,
@@ -356,6 +373,65 @@ export function resolvePosPaymentCustomerName(
           </div>
         }
 
+        <!-- QUI-1224 — POS en tabla: la orden como documento. Misma lógica del
+             carrito y del catálogo, otra plantilla; una sola instancia para
+             escritorio, tableta y celular. -->
+        @if (tableLayout()) {
+          <app-pos-document
+            class="flex-1 min-w-0"
+            [documentDate]="documentDate()"
+            [cashierName]="cashierName()"
+            [orderNumber]="editingOrderNumber()"
+            [sellerOrderId]="documentSellerOrderId()"
+            [defaultSaleType]="defaultSaleType()"
+            [(saleType)]="saleType"
+            [(paymentMethodId)]="preferredPaymentMethodId"
+            [isEditMode]="isEditMode()"
+            [isQuotationMode]="isQuotationMode()"
+            [isLayawayMode]="isLayawayMode()"
+            [readyToPayOrder]="readyToPayOrder()"
+            [hasFinancialSplit]="hasFinancialSplit()"
+            [isCharging]="isCharging()"
+            [cashRegisterEnabled]="cashRegisterEnabled()"
+            [showChargeToStation]="showChargeToStation()"
+            [editCustomerLoading]="editCustomerLoading()"
+            [customerTier]="customerTier()"
+            (cashOpenClicked)="showSessionOpenModal.set(true)"
+            (cashCloseClicked)="showSessionCloseModal.set(true)"
+            (cashMovementClicked)="showCashMovementModal.set(true)"
+            (cashDetailClicked)="showSessionDetailModal.set(true)"
+            (create)="onOpenCreateModal()"
+            (saveDraft)="onSaveDraft()"
+            (checkout)="onCheckout()"
+            (charge)="onCharge()"
+            (chargeAccounts)="showSplitAccounts.set(true)"
+            (chargeToStation)="onOpenChargeStation()"
+            (quote)="onQuote()"
+            (layaway)="onLayaway()"
+            (customerSelected)="onCustomerSelected($event)"
+            (bookingsChanged)="onBookingsChanged($event)"
+            (openCustomerModal)="onOpenCustomerModal()"
+            (clearCustomer)="onClearCustomer()"
+            (editCustomer)="onEditCustomer()"
+            (applyCustomerTier)="onApplyCustomerTier()"
+          >
+            <app-pos-document-search
+              [refreshTrigger]="productRefreshCounter()"
+              [selectedCustomer]="selectedCustomer()"
+              [queueEnabled]="queueEnabled()"
+              [queueCount]="queueCount()"
+              [canCreateCustomItems]="canCreateCustomItems()"
+              [excludePlans]="isEditMode()"
+              [isReservationOpen]="showReservationModal"
+              (productSelected)="onProductSelected($event)"
+              (productAddedToCart)="onProductAddedToCart($event)"
+              (bookingRequired)="onBookingRequired($event)"
+              (openCustomerModal)="onOpenCustomerModal()"
+              (openQueueModal)="onOpenQueueModal()"
+              (openCustomItemModal)="openCustomItemModal()"
+            ></app-pos-document-search>
+          </app-pos-document>
+        } @else {
         <!-- DESKTOP LEFT COLUMN: Catalog Area (Stitch CenterCatalog) -->
         <div class="hidden lg:flex flex-1 min-h-0 min-w-0 overflow-hidden h-full flex-col bg-slate-50">
           <!-- Catalog Header (Stitch CenterCatalog) -->
@@ -519,10 +595,11 @@ export function resolvePosPaymentCustomerName(
             ></app-pos-product-selection>
           </div>
         </div>
+        }
       </div>
 
       <!-- Mobile Footer (visible on mobile and tablet for sidebar sync) -->
-      @if (isMobile() || isTablet()) {
+      @if (usesMobileCart()) {
         <app-pos-mobile-footer
           [cartSummary]="cartSummary()"
           [itemCount]="cartItems().length"
@@ -545,7 +622,7 @@ export function resolvePosPaymentCustomerName(
 
       <!-- Mobile Cart Modal -->
       <app-pos-cart-modal
-        [isOpen]="showCartModal() && (isMobile() || isTablet())"
+        [isOpen]="showCartModal() && usesMobileCart()"
         [cartState]="cartState()"
         [canCreateCustomItems]="canCreateCustomItems()"
         [canOverridePrices]="canOverridePrices()"
@@ -614,6 +691,9 @@ export function resolvePosPaymentCustomerName(
         [isOpen]="showCheckoutModal()"
         [cartState]="cartState()"
         [initialEntrega]="initialEntrega()"
+        [headerEntrega]="tableLayout() ? saleType() : null"
+        [headerPaymentMethodId]="tableLayout() ? preferredPaymentMethodId() : null"
+        [keepSellerCode]="tableLayout()"
         [isRestaurantWithPrepared]="isRestaurantWithPrepared()"
         [tableId]="restaurantIntegration.currentTableSession()?.table_id ?? null"
         [mode]="checkoutMode()"
@@ -982,6 +1062,35 @@ export class PosComponent {
    */
   showCheckoutModal = signal(false);
   readonly initialEntrega = signal<EntregaChoice>('llevar');
+
+  // ── QUI-1224 · POS en tabla ─────────────────────────────────────────────
+  /** Lo decide la tienda en Configuración; el cajero no lo cambia (32A). */
+  readonly tableLayout = computed(
+    () => resolvePosLayout(this.settingsFacade.pos()) === 'table',
+  );
+  /** El carrito aparte y su barra inferior solo existen en la vista gráfica. */
+  readonly usesMobileCart = computed(
+    () => !this.tableLayout() && (this.isMobile() || this.isTablet()),
+  );
+  /** Elegidos en el encabezado de la orden; `null` = el cobro abre como siempre. */
+  readonly saleType = signal<EntregaChoice | null>(null);
+  /** Con una mesa abierta el cobro abre en «Mesa»; el encabezado lo muestra igual. */
+  readonly defaultSaleType = computed(() => this.resolveDefaultEntrega());
+  readonly preferredPaymentMethodId = signal<string | null>(null);
+  readonly documentDate = computed(() =>
+    new Intl.DateTimeFormat('es-CO', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      timeZone: this.storeTimezone(),
+    }).format(new Date()),
+  );
+  readonly documentSellerOrderId = computed<number | null>(
+    () => this.editingOrderIdAsNumber() ?? this.cartState()?.linkedOrderId ?? null,
+  );
+  private readonly documentView = viewChild(PosDocumentComponent);
+  private readonly documentSearch = viewChild(PosDocumentSearchComponent);
+  private readonly checkoutShell = viewChild(PosCheckoutShellComponent);
   /** Fulfillment type chosen for the current payment. Mirrors the
    *  payment-modal selector so the parent can react when the modal closes. */
   paymentFulfillment = signal<'consumo' | 'entrega' | null>(null);
@@ -1303,6 +1412,7 @@ export class PosComponent {
   protected restaurantIntegration = inject(PosRestaurantIntegrationService);
   // Phase D.3 — settings facade + payment catalog are read-only inputs here.
   private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly sellerCode = inject(PosSellerCodeService);
   private readonly customerLocations = inject(CustomerLocationsService);
   readonly showQuoteLocationModal = signal(false);
   readonly quoteLocations = signal<CustomerAddressPickerAddress[]>([]);
@@ -1395,6 +1505,22 @@ export class PosComponent {
 
   constructor() {
     afterNextRender(() => this.focusSearchOnEntry());
+
+    // QUI-1224 — venta cobrada, guardada o vaciada: la siguiente orden empieza
+    // con el encabezado en blanco.
+    let hadItems = false;
+    effect(() => {
+      const hasItems = this.cartItems().length > 0;
+      const table = this.tableLayout();
+      untracked(() => {
+        if (table && hadItems && !hasItems) {
+          this.saleType.set(null);
+          this.preferredPaymentMethodId.set(null);
+          this.sellerCode.clear();
+        }
+        hadItems = hasItems;
+      });
+    });
 
     // QUI-1288 — de vuelta de una orden abierta desde el detalle de la sesión
     // de caja: se reabre el detalle cuando la sesión activa es esa.
@@ -1581,6 +1707,19 @@ export class PosComponent {
   onWindowKeydown(event: KeyboardEvent): void {
     this.handleTypeToSearch(event);
     this.handleCheckoutShortcut(event);
+    if (this.tableLayout()) this.handleDocumentShortcut(event);
+  }
+
+  /** QUI-1224 — vender sin mouse en la vista en tabla. Con una ventana abierta manda la ventana. */
+  private handleDocumentShortcut(event: KeyboardEvent): void {
+    if (event.defaultPrevented || !DOCUMENT_SHORTCUT_KEYS.has(event.key)) return;
+    if (this.hasAnyModalOpen()) return;
+    if (event.key === 'F2') {
+      event.preventDefault();
+      this.documentSearch()?.openPicker();
+      return;
+    }
+    if (this.documentView()?.handleShortcut(event)) event.preventDefault();
   }
 
   /**
@@ -2120,6 +2259,7 @@ export class PosComponent {
 
   onProductAddedToCart(event: { product: any; quantity: number }): void {
     // Toast is already handled in the child component
+    this.documentView()?.onProductAdded(event.product.id);
   }
 
   /**
@@ -2853,7 +2993,17 @@ export class PosComponent {
   /** Espejo del anterior para el output `isOpenChange` del shell. */
   onCheckoutOpenChange(open: boolean): void {
     this.showCheckoutModal.set(open);
+    if (!open) this.keepCheckoutSaleType();
     if (!open) this.focusSearchSoon();
+  }
+
+  /** QUI-1224 — el tipo de venta que se cambió dentro del cobro queda en el encabezado. */
+  private keepCheckoutSaleType(): void {
+    if (!this.tableLayout() || this.isEmpty || this.isEditMode()) return;
+    const chosen = this.checkoutShell()?.entregaChoice();
+    if (chosen && chosen !== (this.saleType() ?? this.defaultSaleType())) {
+      this.saleType.set(chosen);
+    }
   }
 
   /**
@@ -3456,7 +3606,7 @@ export class PosComponent {
    */
   onEditReservation(item: CartItem): void {
     this.showCheckoutModal.set(false);
-    if (this.isMobile() || this.isTablet()) {
+    if (this.usesMobileCart()) {
       this.showCartModal.set(true);
       // The modal mounts on the next render; open its scheduler for the line right after.
       setTimeout(() => this.mobileCartModal()?.openScheduler(item), 0);
@@ -3824,7 +3974,7 @@ export class PosComponent {
           this.customItemModalOpen.set(false);
           // Solo móvil/tablet: en PC el carrito ya está visible al lado y
           // abrir el estado del modal-cart dejaría un signal rancio.
-          if (this.isMobile() || this.isTablet()) {
+          if (this.usesMobileCart()) {
             this.showCartModal.set(true);
           }
           this.toastService.success('Ítem personalizado agregado');

@@ -256,6 +256,8 @@ export class PosPaymentStepComponent implements OnInit {
   readonly sessionId = input<number | null>(null);
   /** QUI-1284 — orden guardada que se cobra, para mostrar su vendedor (null = venta nueva). */
   readonly sellerOrderId = input<number | null>(null);
+  /** QUI-1224 — forma de pago elegida en el encabezado de la orden; `null` = la de siempre. */
+  readonly preferredMethodId = input<string | null>(null);
   /** QUI-1284 — pedir el código si esa orden no tiene vendedor (mesa abierta por el comensal). */
   readonly askSellerWithoutOwner = input<boolean>(false);
   /** Anonymous-sale flag owned by the shell (drives collector requireCustomer). */
@@ -1070,12 +1072,40 @@ export class PosPaymentStepComponent implements OnInit {
       untracked(() => {
         const enabled = methods.filter((m) => m.enabled !== false);
         const pick =
+          this.preferredMethod(enabled) ??
           enabled.find((m) => m.type === PaymentMethodType.CASH) ??
           enabled.find((m) => m.type === PaymentMethodType.BANK_TRANSFER) ??
           null;
         if (pick) collector.selectMethod(pick, { advance: false });
       });
     });
+
+    // QUI-1224 — con el cobro ya abierto antes, cambiar la forma de pago en el
+    // encabezado la cambia también aquí. Se aplica una vez por elección: lo que
+    // el cajero escoja después dentro del cobro se respeta.
+    let appliedPreferredId: string | null = null;
+    effect(() => {
+      const preferredId = this.preferredMethodId();
+      const collector = this.collector();
+      const methods = this.paymentMethods();
+      if (preferredId === null) {
+        appliedPreferredId = null;
+        return;
+      }
+      if (!collector || methods.length === 0 || preferredId === appliedPreferredId) return;
+      untracked(() => {
+        appliedPreferredId = preferredId;
+        const pick = this.preferredMethod(methods.filter((m) => m.enabled !== false));
+        if (pick && String(collector.selectedMethod()?.id) !== preferredId) {
+          collector.selectMethod(pick, { advance: false });
+        }
+      });
+    });
+  }
+
+  private preferredMethod(methods: PaymentMethod[]): PaymentMethod | null {
+    const id = this.preferredMethodId();
+    return id === null ? null : (methods.find((m) => String(m.id) === id) ?? null);
   }
 
   ngOnInit(): void {

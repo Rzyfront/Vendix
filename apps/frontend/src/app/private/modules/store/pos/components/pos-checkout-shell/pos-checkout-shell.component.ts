@@ -184,6 +184,14 @@ export class PosCheckoutShellComponent {
    * Se aplica una sola vez en la transición isOpen false→true (preserva QUI-482).
    */
   readonly initialEntrega = input<EntregaChoice>('llevar');
+  /**
+   * QUI-1224 — datos que el cajero ya eligió en el encabezado de la orden (POS en
+   * tabla). `null` = no eligió nada: el cobro abre como siempre.
+   */
+  readonly headerEntrega = input<EntregaChoice | null>(null);
+  readonly headerPaymentMethodId = input<string | null>(null);
+  /** El encabezado es dueño del código de vendedor: iniciar el cobro no lo borra. */
+  readonly keepSellerCode = input(false);
   readonly isRestaurantWithPrepared = input<boolean>(false);
   readonly tableId = input<number | null>(null);
   readonly paymentMethods = input<PaymentMethod[] | null>(null);
@@ -2326,13 +2334,15 @@ export class PosCheckoutShellComponent {
         );
         if (shouldInitialize) {
           if (hadPreviousFlow || this.emptyCartBoundary || tableChanged) {
-            this.resetState();
+            this.resetState(this.keepSellerCode());
             // Otra venta u otra mesa: la programación era de la venta anterior.
             // Reabrir la misma venta no pasa por aquí y la conserva (S4).
             this.scheduledOrders.reset();
           }
           this.initializeCheckoutFlow(flowKey, initialEntrega, tableId);
           this.emptyCartBoundary = false;
+        } else if (opened) {
+          this.applyHeaderEntrega();
         }
         if (opened || shouldInitialize) {
           this.focusActiveStepSoon();
@@ -2455,7 +2465,10 @@ export class PosCheckoutShellComponent {
       (typeof this.integration?.hasOpenTableSession === 'function'
         ? this.integration.hasOpenTableSession()
         : this.integration?.currentTableSession?.() != null);
-    const defaultEntrega = initialEntrega === 'enviar'
+    const headerEntrega = this.effectiveMode() === 'edit' ? null : this.headerEntrega();
+    const defaultEntrega = headerEntrega !== null
+      ? headerEntrega
+      : initialEntrega === 'enviar'
       ? 'enviar'
       : hasTable && initialEntrega === 'llevar'
         ? 'mesa'
@@ -2480,16 +2493,27 @@ export class PosCheckoutShellComponent {
     // Mesa abierta, domicilio pedido desde el carrito, reserva o edición de
     // orden sí llegan decididos de antes.
     const editing = this.effectiveMode() === 'edit';
-    this.entregaPicked.set(editing || this.isReservation() || lane !== 'llevar');
+    this.entregaPicked.set(
+      editing || this.isReservation() || lane !== 'llevar' || headerEntrega !== null,
+    );
     this.clientePicked.set(editing);
     this.initializedFlowKey = flowKey;
     this.initializedTableId = tableId;
   }
 
+  /** QUI-1224 — reabrir el mismo cobro toma el tipo de venta que se cambió en el encabezado. */
+  private applyHeaderEntrega(): void {
+    const choice = this.headerEntrega();
+    if (choice === null || choice === this.entregaChoice()) return;
+    if (this.effectiveMode() === 'edit' || this.isReservation()) return;
+    this.entregaChoice.set(choice);
+    this.entregaPicked.set(true);
+  }
+
   /** Resets child/shell state after success or when a genuinely new checkout replaces the current one. */
-  private resetState(): void {
+  private resetState(keepSellerCode = false): void {
     this.withholdingCertificate.clearPending();
-    this.sellerCode.clear();
+    if (!keepSellerCode) this.sellerCode.clear();
     this.lastReservationLocation = null;
     this.cobroExpanded.set(false);
     this.autoAdvancePending.set(true);
