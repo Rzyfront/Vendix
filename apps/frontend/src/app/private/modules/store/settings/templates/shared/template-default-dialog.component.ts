@@ -88,8 +88,7 @@ interface CurrentUse {
           }
         }
         <p class="text-xs text-text-secondary">
-          Desde ahora ese envío usará esta plantilla. Si ya tenía otra, se reemplaza; puedes
-          cambiarlo cuando quieras desde aquí o desde Configuración → Notificaciones y Ventas.
+          Reemplaza la plantilla que ese envío use hoy.
         </p>
       </div>
       <div slot="footer" class="flex justify-end gap-2">
