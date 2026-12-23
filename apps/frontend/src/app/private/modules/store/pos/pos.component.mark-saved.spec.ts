@@ -91,3 +91,35 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
     expect(component.loading()).toBeFalse();
   });
 });
+
+// QUI-1362 — «Cobrar saldo» de una orden que trae la propina de un cobro anulado.
+describe('POS «Cobrar saldo» y la propina que la orden ya traía (QUI-1362)', () => {
+  const charge = (extra: Record<string, unknown>) => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const flowPayOrder = jasmine.createSpy('flowPayOrder').and.returnValue(of({}));
+    Object.assign(component, {
+      ordersService: { flowPayOrder },
+      toastService: { success: () => undefined, error: () => undefined, warning: () => undefined },
+      readyToPayOrder: signal<any>({ id: 777, grand_total: 110000, tip_amount: 10000 }),
+      isCharging: signal(false),
+      chargeModalOpen: signal(true),
+      destroyRef: { onDestroy: () => () => undefined },
+      focusSearchSoon: () => undefined,
+      refreshReadyToPayOrder: () => undefined,
+    });
+    component.onPaymentSubmitted({ storePaymentMethodId: 3, methodType: 'card', amount: 110000, mode: 'contado', ...extra });
+    return flowPayOrder.calls.mostRecent().args[1];
+  };
+
+  it('«Quitar propina» envía 0 y no el monto que aún la incluye', () => {
+    const dto = charge({ removesPriorTip: true });
+    expect(dto.tip_amount).toBe(0);
+    expect(dto.amount).toBeUndefined();
+  });
+
+  it('sin tocarla, el cobro sale como siempre', () => {
+    const dto = charge({});
+    expect('tip_amount' in dto).toBeFalse();
+    expect(dto.amount).toBe(110000);
+  });
+});

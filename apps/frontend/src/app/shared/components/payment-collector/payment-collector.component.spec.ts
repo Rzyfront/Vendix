@@ -735,6 +735,71 @@ describe('PaymentCollectorComponent — restaurant tip amount', () => {
     expect(component.remaining()).toBe(0);
     expect(component.isMultiValid()).toBeTrue();
   });
+
+  it('QUI-1362: la propina nueva reemplaza la del cobro anulado; sin propina nueva el total no cambia', () => {
+    fixture.componentRef.setInput('amount', 110000); // incluye 10.000 del cobro anulado
+    fixture.componentRef.setInput('replaceableTip', 10000);
+    fixture.detectChanges();
+    expect(component.effectiveTotal()).toBe(110000);
+    component.tipControl.setValue(4000);
+    expect(component.effectiveTotal()).toBe(104000);
+    component.tipControl.setValue(0);
+    expect(component.effectiveTotal()).toBe(110000);
+  });
+
+  it('QUI-1362: sin propina nueva se ve la del cobro anulado, se puede quitar y viaja como quitada', () => {
+    fixture.componentRef.setInput('amount', 110000);
+    fixture.componentRef.setInput('replaceableTip', 10000);
+    fixture.componentRef.setInput('allowMultiTender', true);
+    fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiCardMethod]);
+    fixture.detectChanges();
+    const notice = () =>
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('[data-testid="prior-tip"]');
+    expect(notice()?.textContent).toContain('de propina que la cuenta ya traía');
+
+    component.setMultiEnabled(true);
+    notice()!.querySelector('button')!.click();
+    fixture.detectChanges();
+    expect(component.effectiveTotal()).toBe(100000);
+    expect(component.remaining()).toBe(0);
+    const submit = () => (component as unknown as { buildSubmit: () => PaymentSubmit }).buildSubmit();
+    expect(submit().removesPriorTip).toBeTrue();
+    expect(submit().tip).toBeUndefined();
+
+    // Una propina nueva manda sobre la quitada.
+    component.tipControl.setValue(4000);
+    fixture.detectChanges();
+    expect(component.effectiveTotal()).toBe(104000);
+    expect(component.remaining()).toBe(0);
+    expect(notice()).toBeNull();
+    expect(submit().removesPriorTip).toBeUndefined();
+
+    component.tipControl.setValue(0);
+    component.setPriorTipRemoved(false);
+    expect(component.effectiveTotal()).toBe(110000);
+    expect(component.remaining()).toBe(0);
+    expect(submit().removesPriorTip).toBeUndefined();
+  });
+
+  it('QUI-1362: sin propina previa no aparece el aviso', () => {
+    fixture.componentRef.setInput('amount', 110000);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="prior-tip"]')).toBeNull();
+  });
+
+  it('QUI-1362: con varios métodos los tramos siguen el total sin la propina anulada', () => {
+    fixture.componentRef.setInput('amount', 110000);
+    fixture.componentRef.setInput('replaceableTip', 10000);
+    fixture.componentRef.setInput('allowMultiTender', true);
+    fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiCardMethod]);
+    fixture.detectChanges();
+    component.setMultiEnabled(true);
+    for (const [tip, total] of [[4000, 104000], [15000, 115000], [0, 110000]]) {
+      component.tipControl.setValue(tip);
+      expect(component.effectiveTotal()).toBe(total);
+      expect(component.remaining()).toBe(0);
+    }
+  });
 });
 
 describe('PaymentCollectorComponent — collapsed optional tip section', () => {
