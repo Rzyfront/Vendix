@@ -1,6 +1,7 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NavigationEnd, NavigationError, Router } from '@angular/router';
+import { MesaUrlStrategy } from '../routing/mesa-url.strategy';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { AppUpdateProbeService } from './app-update-probe.service';
 import {
@@ -55,6 +56,7 @@ export class AppUpdateService {
   private readonly work = inject(UnsavedWorkService);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
+  private readonly mesaUrl = inject(MesaUrlStrategy);
   private readonly destroyRef = inject(DestroyRef);
 
   private readonly current = signal<UpdateNotice | null>(null);
@@ -250,7 +252,8 @@ export class AppUpdateService {
       this.reloadAccepted = false;
       this.postpone('No se pudo recargar. Puedes seguir usando Vendix.');
     }, RELOAD_GIVE_UP_MS);
-    this.navigate(url);
+    // El router no ve la mesa del QR: sin esto la recarga sacaría al comensal de ella.
+    this.navigate(url && this.mesaUrl.withVisit(url));
   }
 
   /** Aparte para poder probarlo sin recargar el navegador de pruebas. */

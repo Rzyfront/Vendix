@@ -108,7 +108,7 @@ export class SessionService {
 
       // Hard redirect para reiniciar la app con el environment del dominio
       // (quien entró por el link de una mesa sigue en ella).
-      window.location.href = this.mesa_url.homeUrl();
+      window.location.href = this.mesa_url.withVisit('/');
     }, 1500);
   }
 

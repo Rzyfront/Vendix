@@ -37,6 +37,11 @@ export class MesaUrlStrategy implements UrlHandlingStrategy {
 
   /** `undefined` = nadie decidió aún: se respeta lo que traiga la dirección. */
   private visit: MesaVisit | null | undefined = undefined;
+  /**
+   * Link que trajo la dirección mientras nadie decide. Si la primera pantalla no
+   * carga, el router reescribe la barra sin él y ya no se podría leer de ahí.
+   */
+  private link: Params = {};
 
   /** Visita vigente, `null` si es tienda normal o `undefined` si falta decidir. */
   current(): MesaVisit | null | undefined {
@@ -47,7 +52,7 @@ export class MesaUrlStrategy implements UrlHandlingStrategy {
   set(visit: MesaVisit | null): void {
     this.visit = visit;
     const raw = this.serializer.parse(this.location.path(true));
-    const url = this.serializer.serialize(this.merge(this.extract(raw), raw));
+    const url = this.serializer.serialize(this.merge(this.extract(raw)));
     if (!this.location.isCurrentPathEqualTo(url)) {
       this.location.replaceState(url, '', this.location.getState());
     }
@@ -62,12 +67,11 @@ export class MesaUrlStrategy implements UrlHandlingStrategy {
     };
   }
 
-  /** Inicio de la tienda para recargas completas: conserva la mesa vigente. */
-  homeUrl(): string {
-    const params = this.visitParams();
-    return Object.keys(params).length
-      ? `/?${new URLSearchParams(params).toString()}`
-      : '/';
+  /** Dirección interna para una recarga completa: conserva la mesa vigente. */
+  withVisit(url: string): string {
+    const tree = this.serializer.parse(url);
+    const merged = this.merge(tree);
+    return merged === tree ? url : this.serializer.serialize(merged);
   }
 
   shouldProcessUrl(): boolean {
@@ -75,6 +79,7 @@ export class MesaUrlStrategy implements UrlHandlingStrategy {
   }
 
   extract(url: UrlTree): UrlTree {
+    if (this.visit === undefined) this.link = this.pick(url.queryParams);
     if (!(MESA_PARAM in url.queryParams) && !(VISIT_PARAM in url.queryParams)) {
       return url;
     }
@@ -82,9 +87,8 @@ export class MesaUrlStrategy implements UrlHandlingStrategy {
     return new UrlTree(url.root, rest, url.fragment);
   }
 
-  merge(newUrlPart: UrlTree, rawUrl: UrlTree): UrlTree {
-    const params: Params =
-      this.visit === undefined ? this.pick(rawUrl.queryParams) : this.visitParams();
+  merge(newUrlPart: UrlTree): UrlTree {
+    const params = this.visit === undefined ? this.link : this.visitParams();
     if (!Object.keys(params).length) return newUrlPart;
     return new UrlTree(
       newUrlPart.root,

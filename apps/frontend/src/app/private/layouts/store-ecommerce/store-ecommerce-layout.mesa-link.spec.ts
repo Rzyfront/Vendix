@@ -3,10 +3,11 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Router, RouterOutlet, UrlHandlingStrategy, provideRouter } from '@angular/router';
+import { NavigationError, Router, RouterOutlet, UrlHandlingStrategy, provideRouter, withRouterConfig } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
 import { EMPTY, of } from 'rxjs';
 
+import { AppUpdateService } from '../../../core/app-update/app-update.service';
 import { mesaCartGuard } from '../../../core/guards/mesa-cart.guard';
 import { MesaUrlStrategy } from '../../../core/routing/mesa-url.strategy';
 import { AuthFacade, TenantFacade } from '../../../core/store';
@@ -43,6 +44,10 @@ describe('Tienda en línea — el modo mesa solo entra con el link de la mesa (R
   const realEventSource = window.EventSource;
   const clearAllCart = jasmine.createSpy('clearAllCart');
 
+  /** La descarga de estas secciones falla, como con la conexión caída o una versión recién publicada. */
+  const chunkError = () => new TypeError('Failed to fetch dynamically imported module: https://x/chunk-A.js');
+  let storeLoads = true;
+
   /** Abre la dirección como una carga completa del navegador. */
   const open = async (url: string) => {
     TestBed.resetTestingModule();
@@ -55,14 +60,16 @@ describe('Tienda en línea — el modo mesa solo entra con el link de la mesa (R
         provideRouter([
           {
             path: '',
-            component: StoreEcommerceLayoutComponent,
+            loadComponent: () =>
+              storeLoads ? Promise.resolve(StoreEcommerceLayoutComponent) : Promise.reject(chunkError()),
             children: [
+              { path: 'nueva', loadComponent: () => Promise.reject(chunkError()) },
               { path: 'cart', canActivate: [mesaCartGuard], component: PageComponent },
               { path: 'checkout', canActivate: [mesaCartGuard], component: PageComponent },
               { path: '**', component: PageComponent },
             ],
           },
-        ]),
+        ], withRouterConfig({ resolveNavigationPromiseOnError: true })),
         { provide: UrlHandlingStrategy, useExisting: MesaUrlStrategy },
         provideMockStore({ initialState: {} }),
         {
@@ -175,6 +182,7 @@ describe('Tienda en línea — el modo mesa solo entra con el link de la mesa (R
     localStorage.removeItem(TABLE_KEY);
     sessionStorage.removeItem(VISIT_KEY);
     clearAllCart.calls.reset();
+    storeLoads = true;
     (window as { EventSource: unknown }).EventSource = FakeEventSource;
   });
   afterEach(() => {
@@ -225,7 +233,7 @@ describe('Tienda en línea — el modo mesa solo entra con el link de la mesa (R
     await go('/catalog?category=3');
     expect(address()).toMatch(/^\/catalog\?category=3&mesa=tok&/);
     expect(TestBed.inject(Router).url).toBe('/catalog?category=3');
-    expect(TestBed.inject(MesaUrlStrategy).homeUrl()).toMatch(/^\/\?mesa=tok&/);
+    expect(TestBed.inject(MesaUrlStrategy).withVisit('/')).toMatch(/^\/\?mesa=tok&/);
   });
 
   it('4 y 5 · recargar sigue en la mesa, con su identidad, sin repetir el escaneo', async () => {
@@ -285,6 +293,68 @@ describe('Tienda en línea — el modo mesa solo entra con el link de la mesa (R
     table().leaveTable();
     await answer();
     await expectNormalStore();
+  });
+
+  describe('4 · una sección no carga y la tienda se recarga sola o con el botón', () => {
+    /** Recarga de verdad de `AppUpdateService`, sin recargar el navegador de pruebas. */
+    const reloadTarget = (url: string) => {
+      const service = TestBed.inject(AppUpdateService) as unknown as {
+        reload(url: string | null): void;
+        navigate(url: string | null): void;
+      };
+      const navigate = spyOn(service, 'navigate');
+      jasmine.clock().install(); // el «no se pudo recargar» de 15 s no debe quedar vivo
+      try {
+        service.reload(url);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+      return navigate.calls.mostRecent().args[0] as string;
+    };
+    const failedUrl = async (action: () => Promise<unknown>) => {
+      let url = '';
+      const sub = TestBed.inject(Router).events.subscribe((e) => {
+        if (e instanceof NavigationError) url = e.url;
+      });
+      await action();
+      sub.unsubscribe();
+      return url;
+    };
+
+    it('sigue en la mesa, en la sección pedida y sin repetir el escaneo', async () => {
+      await open('/?mesa=tok');
+      await answer();
+      const url = await failedUrl(() => go('/nueva?category=3'));
+      expect(url).toBe('/nueva?category=3');
+      const target = reloadTarget(url);
+      expect(target).toMatch(/^\/nueva\?category=3&mesa=tok&mesa_visita=/);
+
+      await open(target.replace('/nueva', '/cartas'));
+      expect((await answer()).get('resume')).toBe('1');
+      expect(table().isActive()).toBeTrue();
+      expect(table().sessionId()).toBe(77);
+    });
+
+    it('si falla en el primer ingreso, el link de la mesa no se pierde', async () => {
+      storeLoads = false;
+      await open('/?mesa=tok');
+      expect(address()).toMatch(/^\/?\?mesa=tok$/);
+      expect(reloadTarget('/')).toBe('/?mesa=tok');
+
+      // «Reintentar» sin recargar también entra a la mesa.
+      storeLoads = true;
+      await go('/');
+      expect((await answer()).has('resume')).toBeFalse();
+      expect(table().isActive()).toBeTrue();
+    });
+
+    it('fuera de la mesa la dirección no cambia', async () => {
+      await open('/?mesa=tok');
+      await answer();
+      table().leaveTable();
+      const url = await failedUrl(() => go('/nueva?category=3'));
+      expect(reloadTarget(url)).toBe('/nueva?category=3');
+    });
   });
 
   it('4 · iniciar sesión recrea la tienda y sigue en la mesa sin otro escaneo', async () => {

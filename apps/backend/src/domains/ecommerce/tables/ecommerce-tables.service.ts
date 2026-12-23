@@ -567,6 +567,12 @@ export class EcommerceTablesService {
         break;
     }
 
+    const session_closed =
+      resume &&
+      !same_session &&
+      !session_moved &&
+      (knownSessionId != null || behavior === 'open_tab');
+
     // Step 4 — resolve the identity attached to the table's active session
     // (if any) so the welcome wizard can pre-fill / skip the identity step.
     // Works for every mode: `open_tab` just opened one; the others may still
@@ -575,7 +581,8 @@ export class EcommerceTablesService {
     if (is_new_scan) {
       activeSession = await this.tablesService.getActiveSession(table.id);
     }
-    if (activeSession) {
+    // Visita terminada: quien ocupa la mesa ahora es otro grupo.
+    if (activeSession && !session_closed && !session_moved) {
       customer = await this.resolveOrderCustomer(activeSession.order_id);
     }
 
@@ -592,12 +599,6 @@ export class EcommerceTablesService {
         customer = { id: customer.id, name: this.firstNameOf(customer.name) };
       }
     }
-
-    const session_closed =
-      resume &&
-      !same_session &&
-      !session_moved &&
-      (knownSessionId != null || behavior === 'open_tab');
 
     return {
       store_id,

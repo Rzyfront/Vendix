@@ -677,7 +677,7 @@
 <!-- QR-de-mesa welcome wizard (Step 6/7): shown after resolve when a table is
      active and the diner has not settled an identity yet. Mounted BEFORE the
      auth-modal so the auth-modal paints above it when the diner picks login. -->
-@if (table_context.isActive() && !table_context.resuming() && !table_context.identityChosen()) {
+@if (table_context.isActive() && !table_context.resuming() && !table_context.sessionMoved() && !table_context.identityChosen()) {
 <app-table-welcome-wizard
   [storeLogo]="store_logo()"
   [storeName]="store_name()"

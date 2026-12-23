@@ -525,6 +525,8 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       const result = await service.resolveByToken(TOKEN, 4242, true);
       expect(result.session_closed).toBe(true);
       expect(result.session_id).toBeUndefined();
+      expect(result.customer).toBeNull();
+      expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
       await expectNoEffects();
     });
 
