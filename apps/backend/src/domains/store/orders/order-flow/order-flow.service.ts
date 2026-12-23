@@ -117,6 +117,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   assertTipAllowed,
+  percentageTipAmount,
   resolveTip,
   resolveTipPolicy,
 } from '@common/utils/tip.util';
@@ -212,9 +213,12 @@ import {
 } from '../../payments/utils/payment-legs.util';
 import {
   linesInCreditSale,
+  partialUnitsInCreditSale,
   pendingRefundConcepts,
   splitRefundByPending,
+  tipInCreditSale,
   totalsAfterRefund,
+  type SoldLine,
 } from '../shared/cancellation-refund-split.util';
 import { bookEmptiedOrderPayment } from '../../payments/utils/emptied-order-payment.util';
 import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors';
@@ -252,7 +256,7 @@ import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.i
 import { resolvePaymentInvoiceBranch } from '../../accounting/auto-entries/payment-invoice-branch.util';
 import { buildOrderSaleTaxPayload } from '../../payments/utils/order-sale-tax-payload.util';
 import { buildPaymentReceivedEvents } from '../../payments/utils/payment-received-event.util';
-import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
+import { resolveOrderLineTaxTotal, roundMoney2 } from '../../taxes/utils/final-price.util';
 import {
   WithholdingFlowService,
   type WithholdingResolution,
@@ -6681,11 +6685,7 @@ export class OrderFlowService {
     subtotal: number,
     tax: number,
   ): number | null {
-    if (order.tip_type !== 'percentage') return null;
-    const pct = Number(order.tip_value ?? 0);
-    if (!(pct > 0)) return null;
-    const raw = (Number(subtotal || 0) + Number(tax || 0)) * (pct / 100);
-    return Math.round((raw + Number.EPSILON) * 100) / 100;
+    return percentageTipAmount(order, Number(subtotal || 0) + Number(tax || 0));
   }
 
   /** A COD marker is an unpaid amount to collect, not a settled receipt. */
@@ -7696,6 +7696,20 @@ export class OrderFlowService {
     }
 
     const split = splitLineForPartialCancel(line, units);
+    // QUI-1311 — lo que sale de la línea: en una venta a crédito la deuda no baja
+    // y al cancelar la orden esto también se devuelve.
+    const cancelledMoney = {
+      total_price_cancelled: roundMoney2(Number(line.total_price) - split.newTotalPrice),
+      tax_cancelled: roundMoney2(
+        resolveOrderLineTaxTotal(line) -
+          resolveOrderLineTaxTotal({
+            ...line,
+            quantity: split.keepUnits,
+            tax_amount_item: split.newTaxAmountItem ?? line.tax_amount_item,
+            order_item_taxes: split.newTaxRows,
+          }),
+      ),
+    };
     // Reserva de stock de las unidades canceladas (misma condición que la
     // línea entera: solo lo que no se consumió al disparar).
     if (
@@ -7750,6 +7764,7 @@ export class OrderFlowService {
         quantity_before: line.quantity,
         quantity_cancelled: units,
         quantity_after: split.keepUnits,
+        ...cancelledMoney,
       },
     });
 
@@ -10598,7 +10613,7 @@ export class OrderFlowService {
   /**
    * QUI-1311 — reparto de lo abonado a un crédito cuyas líneas se cancelaron
    * todas: en proporción a lo que falta por devolver de cada concepto (la venta
-   * menos lo ya devuelto), sin las líneas quitadas antes de esa venta. Los
+   * menos lo ya devuelto), sin lo quitado antes de esa venta. Los
    * totales de la orden ya no sirven porque quedaron sin productos.
    */
   private async creditAbonoRefundTotals(
@@ -10616,15 +10631,29 @@ export class OrderFlowService {
         total_price: true,
         discount_amount: true,
         tax_amount_item: true,
+        unit_price: true,
+        tax_rate: true,
         quantity: true,
         weight: true,
         price_unit_quantity: true,
-        order_item_taxes: { select: { tax_amount: true } },
+        order_item_taxes: { select: { id: true, tax_rate: true, tax_amount: true } },
       },
     });
+    const events = await client.order_events.findMany({
+      where: { order_id: order.id, event_type: 'item_cancelled' },
+      select: { order_item_id: true, created_at: true, payload: true },
+    });
+    const sold = [
+      ...linesInCreditSale<SoldLine>(lines, receivables),
+      ...partialUnitsInCreditSale(lines, events, receivables),
+    ];
     const part = splitRefundByPending(
       retained,
-      pendingRefundConcepts(order, linesInCreditSale(lines, receivables), returned),
+      pendingRefundConcepts(
+        { ...order, tip_amount: tipInCreditSale(order, sold, returned) },
+        sold,
+        returned,
+      ),
     );
     return {
       grand_total: retained,

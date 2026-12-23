@@ -50,7 +50,10 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
   // Caja apagada: el egreso del cajón tiene sus propios specs.
   const settings = { getSettings: async () => ({}) };
   const audit = { logCustom: async () => undefined };
-  const stock = { releaseReservationsByReference: async () => undefined };
+  const stock = {
+    releaseReservationsByReference: async () => undefined,
+    releaseReservationQuantity: async () => undefined,
+  };
   const sessions = { assertSessionForSales: async () => undefined };
   const none = undefined;
 
@@ -653,6 +656,162 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       expect(emitted('credit.online_payment_unapplied')).toHaveLength(kept > 0 ? 1 : 0);
     },
   );
+
+  describe('crédito con productos cancelados después de vender: «Resolver manualmente» asienta lo que falta', () => {
+    const line = (quantity: number, unit: number, rate: number) => ({
+      product_id: productId, product_name: 'Almuerzo', quantity, unit_price: unit, total_price: unit * quantity,
+      tax_rate: rate,
+      ...(rate > 0
+        ? { order_item_taxes: { create: [{ tax_name: 'IVA', tax_type: 'iva' as const, tax_rate: rate, tax_amount: unit * quantity * rate }] } }
+        : {}),
+    });
+    /** Venta a crédito sin entregar, con su cuenta por cobrar. */
+    async function creditOrder(lines: ReturnType<typeof line>[], totals: { subtotal: number; tax?: number; tip?: number }, over = {}) {
+      sequence += 1;
+      const { subtotal, tax = 0, tip = 0 } = totals;
+      const customer = await db.users.create({
+        data: {
+          organization_id: organizationId, username: `cred-${run}-${sequence}`, email: `cred-${run}-${sequence}@example.com`,
+          password: 'x', first_name: 'Luz', last_name: 'Cliente',
+        },
+      });
+      const order = await db.orders.create({
+        data: {
+          store_id: storeId, order_number: `VAC-${run}-${sequence}`, state: 'processing', payment_form: '2', credit_type: 'free',
+          customer_id: customer.id, subtotal_amount: subtotal, tax_amount: tax, tip_amount: tip,
+          grand_total: subtotal + tax + tip, remaining_balance: subtotal + tax + tip, currency: 'COP',
+          order_items: { create: lines }, ...over,
+        },
+      });
+      await db.accounts_receivable.create({
+        data: {
+          store_id: storeId, organization_id: organizationId, customer_id: customer.id, source_type: 'credit_sale', source_id: order.id,
+          original_amount: subtotal + tax + tip, balance: subtotal + tax + tip, issue_date: new Date(), due_date: new Date(), status: 'open',
+        },
+      });
+      return order.id;
+    }
+    const itemsOf = (orderId: number) => db.order_items.findMany({ where: { order_id: orderId }, orderBy: { id: 'asc' } });
+    /** «Cancelar» 1 de 2 unidades, por el mismo camino de la pantalla. */
+    async function cancelOneUnit(orderId: number, orderItemId: number) {
+      (orderFlow as any).kitchenFireService = {};
+      try {
+        await asStaff(() =>
+          prisma.$transaction(async (tx: any) =>
+            orderFlow.cancelOrderItemUnitsInTx(tx, {
+              order: await orderFlow.getOrder(orderId, tx), orderItemId, units: 1, expectedQuantity: 2, reason: 'Pidió una menos',
+            }),
+          ),
+        );
+      } finally {
+        (orderFlow as any).kitchenFireService = undefined;
+      }
+    }
+    const pay = (orderId: number, amount: number, state: 'succeeded' | 'partially_refunded', method: number) =>
+      db.payments.create({ data: { order_id: orderId, amount, state, paid_at: new Date(), store_payment_method_id: method } });
+    /** Reembolso de una línea antes de entregarla: la saca de la orden. */
+    async function refundLine(orderId: number, paymentId: number, orderItemId: number, net: number, tax: number, tip = 0) {
+      await db.refunds.create({
+        data: {
+          order_id: orderId, payment_id: paymentId, amount: net + tax + tip, subtotal_refund: net, tax_refund: tax, shipping_refund: 0,
+          state: 'completed', refund_method: 'cash',
+          refund_items: { create: [{ order_item_id: orderItemId, quantity: 1, refund_amount: net + tax, tax_amount: tax }] },
+        },
+      });
+      await db.order_items.update({ where: { id: orderItemId }, data: { cancelled_at: new Date(), refunded_qty: 1 } });
+    }
+
+    it('2 unidades de $100.000 + 19 %, una cancelada en parte y la otra reembolsada: $100.000 y $19.000 de impuesto', async () => {
+      const orderId = await creditOrder([line(2, 100_000, 0.19)], { subtotal: 200_000, tax: 38_000 });
+      const [item] = await itemsOf(orderId);
+      await cancelOneUnit(orderId, item.id);
+      const reduced = await snapshot(orderId);
+      expect([reduced.order_items[0].quantity, Number(reduced.grand_total), Number(reduced.remaining_balance)]).toEqual([1, 119_000, 238_000]);
+      const payment = await pay(orderId, 238_000, 'partially_refunded', onlineMethodId);
+      await db.orders.update({ where: { id: orderId }, data: { total_paid: 238_000, remaining_balance: 0, grand_total: 0 } });
+      await refundLine(orderId, payment.id, item.id, 100_000, 19_000);
+
+      const results = await Promise.allSettled([cancel(orderId), cancel(orderId)]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const { refunds } = await snapshot(orderId);
+      expect(refunds.map((r) => [Number(r.amount), Number(r.subtotal_refund), Number(r.tax_refund), r.state])).toEqual([
+        [119_000, 100_000, 19_000, 'completed'],
+        [119_000, 100_000, 19_000, 'processing'],
+      ]);
+      expect(await payByHand(orderId, refunds[1].id)).toEqual([
+        expect.objectContaining({ amount: 119_000, subtotal: 100_000, tax_amount: 19_000, tip_amount: 0, shipping: 0 }),
+      ]);
+    });
+
+    it('propina por porcentaje que bajó al cancelar: sale de su cuenta y no de productos', async () => {
+      const orderId = await creditOrder([line(2, 50_000, 0)], { subtotal: 100_000, tip: 10_000 }, { tip_type: 'percentage', tip_value: 10 });
+      const [item] = await itemsOf(orderId);
+      await cancelOneUnit(orderId, item.id);
+      expect(Number((await snapshot(orderId)).tip_amount)).toBe(5_000);
+      const payment = await pay(orderId, 110_000, 'partially_refunded', onlineMethodId);
+      await db.orders.update({ where: { id: orderId }, data: { total_paid: 110_000, remaining_balance: 0 } });
+      await refundLine(orderId, payment.id, item.id, 50_000, 0);
+
+      await cancel(orderId);
+
+      const { refunds } = await snapshot(orderId);
+      expect(await payByHand(orderId, refunds[1].id)).toEqual([
+        expect.objectContaining({ amount: 60_000, subtotal: 50_000, tax_amount: 0, tip_amount: 10_000 }),
+      ]);
+    });
+
+    it('dos pagos en línea, centavos, envío con IVA y propina por porcentaje: entre los dos asientos sale justo lo vendido', async () => {
+      // 2 × $3.333,33 + 19 % ($1.266,67), envío $5.000 (IVA $798,32) y propina del 10 % ($793,33).
+      const total = 13_726.66;
+      const orderId = await creditOrder([line(2, 3_333.33, 0.19)], { subtotal: 6_666.66, tax: 1_266.67, tip: 793.33 }, {
+        tip_type: 'percentage', tip_value: 10, shipping_cost: 5_000, shipping_tax_amount: 798.32, shipping_tax_type: 'iva',
+        grand_total: total, remaining_balance: total,
+      });
+      const [item] = await itemsOf(orderId);
+      await cancelOneUnit(orderId, item.id);
+      await db.order_items.update({ where: { id: item.id }, data: { cancelled_at: new Date() } });
+      await pay(orderId, 10_000, 'succeeded', onlineMethodId);
+      await pay(orderId, 3_726.66, 'succeeded', onlineMethodId);
+      await db.orders.update({
+        where: { id: orderId }, data: { total_paid: total, remaining_balance: 0, subtotal_amount: 0, tax_amount: 0, tip_amount: 0, grand_total: 5_000 },
+      });
+
+      await cancel(orderId);
+
+      const { refunds } = await snapshot(orderId);
+      expect(refunds.map((r) => [Number(r.amount), r.state])).toEqual([[10_000, 'processing'], [3_726.66, 'processing']]);
+      const posted = [...(await payByHand(orderId, refunds[0].id)), ...(await payByHand(orderId, refunds[1].id))];
+      expect(posted).toHaveLength(2);
+      const sum = (key: string) => Number(posted.reduce((acc, p) => acc.plus(p[key]), new Prisma.Decimal(0)));
+      expect(['amount', 'subtotal', 'tax_amount', 'shipping', 'tip_amount'].map(sum)).toEqual([total, 6_666.66, 2_064.99, 5_000, 793.33]);
+      for (const p of posted) expect(Math.min(p.subtotal, p.tax_amount, p.shipping, p.tip_amount)).toBeGreaterThanOrEqual(0);
+    });
+
+    it('propina ya devuelta y el resto en efectivo y en línea: las dos salidas quedan con su asiento', async () => {
+      const orderId = await creditOrder([line(1, 50_000, 0), line(1, 50_000, 0)], { subtotal: 100_000, tip: 10_000 });
+      const [a, b] = await itemsOf(orderId);
+      await db.order_items.update({ where: { id: b.id }, data: { cancelled_at: new Date() } });
+      const cash = await pay(orderId, 90_000, 'partially_refunded', methodId);
+      await pay(orderId, 20_000, 'succeeded', onlineMethodId);
+      await db.orders.update({ where: { id: orderId }, data: { total_paid: 110_000, remaining_balance: 0, subtotal_amount: 0, grand_total: 10_000 } });
+      await refundLine(orderId, cash.id, a.id, 50_000, 0, 10_000);
+
+      await cancel(orderId);
+
+      const { refunds } = await snapshot(orderId);
+      expect(refunds.map((r) => [r.refund_method, Number(r.amount), r.state])).toEqual([
+        ['cash', 60_000, 'completed'], ['cash', 30_000, 'completed'], ['original_payment', 20_000, 'processing'],
+      ]);
+      expect(refunds[1].gateway_response).toEqual({ refund_tip_amount: 0 });
+      const [inCash] = emitted('refund.completed');
+      expect(inCash).toMatchObject({ amount: 30_000, subtotal: 30_000 });
+      expect(inCash.tip_amount).toBeUndefined();
+      expect(await payByHand(orderId, refunds[2].id)).toEqual([
+        expect.objectContaining({ amount: 20_000, subtotal: 20_000, tip_amount: 0 }),
+      ]);
+    });
+  });
 
   it('cobro en línea pendiente: los productos nuevos van a otra orden y ese cobro no la toca', async () => {
     const orderId = await onlineOrder('pending_payment', { state: 'pending' });

@@ -1,9 +1,12 @@
 import { Prisma } from '@prisma/client';
+import { splitLineForPartialCancel } from '../order-flow/utils/partial-cancel.util';
 import { RefundCalculationService } from '../order-flow/services/refund-calculation.service';
 import {
   linesInCreditSale,
+  partialUnitsInCreditSale,
   pendingRefundConcepts,
   splitRefundByPending,
+  tipInCreditSale,
   totalsAfterRefund,
   type RefundConcepts,
 } from './cancellation-refund-split.util';
@@ -109,6 +112,161 @@ describe('linesInCreditSale', () => {
 
   it('sin cuenta por cobrar cuentan todas', () => {
     expect(ids([])).toEqual([1, 2, 3]);
+  });
+});
+
+/**
+ * Como dueño, quiero que cancelar unas unidades de un crédito cuente igual que
+ * cancelar la línea entera, para que su impuesto no quede por pagar en libros.
+ */
+describe('unidades canceladas en parte después de vender a crédito', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 1, 10, minute));
+  const sale = [{ created_at: at(10) }];
+  const row = (id: number, quantity: number, unit: number, rate: number, over: Record<string, unknown> = {}) => ({
+    id, cancelled_at: null, quantity, unit_price: D(unit), total_price: D(unit).times(quantity),
+    order_item_taxes: [{ id, tax_rate: D(rate), tax_amount: D(unit).times(quantity).times(rate).toDecimalPlaces(2) }],
+    ...over,
+  });
+  /** Cancela `units` con la misma función del servicio y deja la línea reducida. */
+  const cancelUnits = (line: any, units: number, minute: number, stored = true) => {
+    const split = splitLineForPartialCancel(line, units);
+    const tax = (rows: any[]) => rows.reduce((sum, t) => sum + Number(t.tax_amount), 0);
+    const payload = {
+      partial: true, quantity_before: line.quantity, quantity_cancelled: units, quantity_after: split.keepUnits,
+      ...(stored
+        ? {
+            total_price_cancelled: D(line.total_price).minus(split.newTotalPrice).toDecimalPlaces(2).toNumber(),
+            tax_cancelled: D(tax(line.order_item_taxes)).minus(tax(split.newTaxRows)).toDecimalPlaces(2).toNumber(),
+          }
+        : {}),
+    };
+    line.order_item_taxes = split.newTaxRows.map((t, i) => ({ ...line.order_item_taxes[i], ...t }));
+    line.quantity = split.keepUnits;
+    line.total_price = D(split.newTotalPrice);
+    return { order_item_id: line.id, created_at: at(minute), payload };
+  };
+  const NOTHING = { discount_amount: D(0), shipping_cost: D(0), tip_amount: D(0) };
+  const pendingOf = (order: any, lines: any[], events: any[], returned: any[] = []) => {
+    const sold = [...linesInCreditSale(lines, sale), ...partialUnitsInCreditSale(lines, events, sale)];
+    return nums(pendingRefundConcepts({ ...order, tip_amount: tipInCreditSale(order, sold, returned) }, sold, returned));
+  };
+
+  it.each([['con el valor guardado', true], ['evento anterior, sin valor', false]])(
+    '2 unidades de $100.000 + 19 %%, se cancela 1 y se reembolsa la otra (%s): faltan $100.000 y $19.000',
+    (_name, stored) => {
+      const line = row(1, 2, 100_000, 0.19);
+      const events = [cancelUnits(line, 1, 20, stored)];
+      expect(pendingOf(NOTHING, [line], events, [byItems([item(1, 100_000, 19_000)])])).toEqual([100_000, 19_000, 0, 0]);
+    },
+  );
+
+  it.each([true, false])('varias parciales de la misma línea y luego la línea completa (valor guardado: %s)', (stored) => {
+    const line: any = row(1, 5, 10_000, 0.08);
+    const events = [cancelUnits(line, 1, 20, stored), cancelUnits(line, 2, 21, stored)];
+    line.cancelled_at = at(22);
+    expect(pendingOf(NOTHING, [line], events)).toEqual([50_000, 4_000, 0, 0]);
+  });
+
+  it('parcial antes y después de vender: solo cuenta la de después', () => {
+    const line = row(1, 4, 10_000, 0.19);
+    const events = [cancelUnits(line, 1, 5), cancelUnits(line, 1, 20)];
+    expect(pendingOf(NOTHING, [line], events)).toEqual([30_000, 5_700, 0, 0]);
+  });
+
+  it('una cancelación completa no se suma dos veces y las de otra línea no se mezclan', () => {
+    const [a, b] = [row(1, 2, 10_000, 0), row(2, 3, 5_000, 0)];
+    const events = [
+      cancelUnits(b, 1, 20),
+      { order_item_id: 1, created_at: at(21), payload: { reason: 'x' } },
+      { order_item_id: null, created_at: at(21), payload: null },
+    ];
+    expect(pendingOf(NOTHING, [{ ...a, cancelled_at: at(21) }, b], events)).toEqual([35_000, 0, 0, 0]);
+  });
+
+  it('combo o plato con adiciones por unidad: el precio por unidad ya las trae', () => {
+    // Combo de $25.000 + adición de $3.000, impuesto al consumo del 8 %.
+    const line = row(1, 3, 28_000, 0.08);
+    const events = [cancelUnits(line, 2, 20)];
+    expect(pendingOf(NOTHING, [line], events, [byItems([item(1, 28_000, 2_240)])])).toEqual([56_000, 4_480, 0, 0]);
+  });
+
+  it('impuesto incluido con centavos: la suma vuelve a ser la venta', () => {
+    // 7 de $10.000 con 19 % incluido: base $58.823,53 e impuesto $11.176,47.
+    const line = row(1, 7, 8_403.36, 0.19, {
+      total_price: D(58_823.53), order_item_taxes: [{ id: 1, tax_rate: D(0.19), tax_amount: D(11_176.47) }],
+    });
+    const events = [cancelUnits(line, 3, 20), cancelUnits(line, 3, 21)];
+    expect(pendingOf(NOTHING, [line], events)).toEqual([58_823.53, 11_176.47, 0, 0]);
+  });
+
+  it('impuesto por unidad en la línea, sin desglose (venta libre del punto de venta)', () => {
+    const line = {
+      id: 1, cancelled_at: null, quantity: 1, unit_price: D(1_000), total_price: D(1_000),
+      tax_rate: D(0.19), tax_amount_item: D(190), order_item_taxes: [],
+    };
+    const events = [{ order_item_id: 1, created_at: at(20), payload: { partial: true, quantity_cancelled: 2 } }];
+    expect(pendingOf(NOTHING, [line], events)).toEqual([3_000, 570, 0, 0]);
+  });
+
+  it('descuento de la orden: la parte de las unidades canceladas también lo lleva', () => {
+    const line = row(1, 2, 100, 0);
+    const events = [cancelUnits(line, 1, 20)];
+    expect(pendingOf({ ...NOTHING, discount_amount: D(20) }, [line], events)).toEqual([180, 0, 0, 0]);
+  });
+
+  describe('propina', () => {
+    // 10 % de $238.000; al cancelar una unidad la orden la bajó a $11.900.
+    const percent = { ...NOTHING, shipping_cost: D(5_000), tip_type: 'percentage', tip_value: D(10), tip_amount: D(11_900) };
+
+    it('por porcentaje: vuelve a ser la que se vendió', () => {
+      const line = row(1, 2, 100_000, 0.19);
+      const events = [cancelUnits(line, 1, 20)];
+      expect(pendingOf(percent, [line], events)).toEqual([200_000, 38_000, 5_000, 23_800]);
+      // Reembolsada la otra unidad con sus $11.900 de propina, falta la mitad.
+      const back = [byItems([item(1, 100_000, 19_000)], { tip: 11_900 })];
+      expect(pendingOf(percent, [line], events, back)).toEqual([100_000, 19_000, 5_000, 11_900]);
+    });
+
+    it('por porcentaje, con las líneas canceladas completas: la orden quedó en 0 y la deuda no', () => {
+      const line = row(1, 2, 100_000, 0.19, { cancelled_at: at(20) });
+      expect(pendingOf({ ...percent, tip_amount: D(0) }, [line], [])).toEqual([200_000, 38_000, 5_000, 23_800]);
+      // Lo quitado antes de vender no la sube.
+      const before = row(2, 1, 50_000, 0, { cancelled_at: at(5) });
+      expect(pendingOf({ ...percent, tip_amount: D(0) }, [line, before], [])[3]).toBe(23_800);
+    });
+
+    it('solo reembolsos: la propina no había bajado y vale la de la orden', () => {
+      const line = row(1, 2, 100_000, 0.19, { cancelled_at: at(20) });
+      const back = [byItems([item(1, 200_000, 38_000, 2)])];
+      expect(pendingOf({ ...percent, tip_amount: D(23_000) }, [line], [], back)).toEqual([0, 0, 5_000, 23_000]);
+    });
+
+    it.each([[tipOnly(23_800), [200_000, 38_000, 5_000, 0]], [{ ...tipOnly(5_000), shipping_refund: D(5_000) }, [200_000, 38_000, 0, 23_800]]])(
+      'solo propina o solo envío devueltos',
+      (back, expected) => {
+        const line = row(1, 2, 100_000, 0.19);
+        const events = [cancelUnits(line, 1, 20)];
+        expect(pendingOf(percent, [line], events, [back])).toEqual(expected);
+      },
+    );
+
+    it('fija: no cambia al cancelar', () => {
+      const line = row(1, 2, 100_000, 0.19);
+      const events = [cancelUnits(line, 1, 20)];
+      expect(pendingOf({ ...percent, tip_type: 'fixed', tip_value: D(8_000), tip_amount: D(8_000) }, [line], events)[3]).toBe(8_000);
+    });
+  });
+
+  it('en 1.000 ventas al azar, cancelar por partes da lo mismo que se vendió, al centavo', () => {
+    let seed = 2031;
+    const next = (max: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % (max + 1);
+    for (let n = 0; n < 1_000; n += 1) {
+      const line: any = row(1, 2 + next(8), (1 + next(9_999_999)) / 100, [0, 0.05, 0.08, 0.19][next(3)]);
+      const sold = [Number(line.total_price), Number(line.order_item_taxes[0].tax_amount)];
+      const events: any[] = [];
+      while (line.quantity > 1 && next(3)) events.push(cancelUnits(line, 1 + next(line.quantity - 2), 20 + events.length));
+      expect(pendingOf(NOTHING, [line], events)).toEqual([...sold, 0, 0]);
+    }
   });
 });
 

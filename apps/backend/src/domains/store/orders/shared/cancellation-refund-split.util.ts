@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
+import { percentageTipAmount } from '../../../../common/utils/tip.util';
 import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
+import { repriceLineForQuantity } from '../utils/line-quantity-reprice.util';
 import { isTipOnlyRefund } from './refund-cancelled-lines.util';
 
 /**
@@ -54,9 +56,22 @@ export interface SoldLine {
   discount_amount?: Money;
   tax_amount_item?: Money;
   quantity: number;
+  unit_price?: Money;
+  tax_rate?: Money;
   weight?: Money;
   price_unit_quantity?: number | null;
-  order_item_taxes?: ReadonlyArray<{ tax_amount: Prisma.Decimal.Value }> | null;
+  order_item_taxes?: ReadonlyArray<{
+    id?: number;
+    tax_rate?: Money;
+    tax_amount: Prisma.Decimal.Value;
+  }> | null;
+}
+
+/** Evento `item_cancelled` del historial. Solo cuentan los de `partial`. */
+export interface ItemCancelledEvent {
+  order_item_id?: number | null;
+  created_at: Date;
+  payload?: unknown;
 }
 
 export interface ReturnedRefund {
@@ -72,6 +87,14 @@ export interface ReturnedRefund {
   }> | null;
 }
 
+const creditSoldAt = (receivables: ReadonlyArray<{ created_at?: Date | null }>): number | null => {
+  const dates = receivables.flatMap((r) => (r.created_at ? [r.created_at.getTime()] : []));
+  return dates.length > 0 ? Math.min(...dates) : null;
+};
+
+const lineTax = (line: SoldLine) =>
+  dec(resolveOrderLineTaxTotal(line as Parameters<typeof resolveOrderLineTaxTotal>[0]));
+
 /**
  * Líneas que entraron en la venta a crédito. La cuenta por cobrar nace con el
  * saldo de ese momento: lo que se quitó antes nunca se vendió, y lo cancelado
@@ -82,12 +105,90 @@ export function linesInCreditSale<T extends Pick<SoldLine, 'cancelled_at'>>(
   lines: ReadonlyArray<T>,
   receivables: ReadonlyArray<{ created_at?: Date | null }>,
 ): T[] {
-  const dates = receivables.flatMap((r) => (r.created_at ? [r.created_at.getTime()] : []));
-  if (dates.length === 0) return [...lines];
-  const soldAt = Math.min(...dates);
+  const soldAt = creditSoldAt(receivables);
+  if (soldAt == null) return [...lines];
   return lines.filter(
     (line) => line.cancelled_at == null || new Date(line.cancelled_at).getTime() >= soldAt,
   );
+}
+
+/**
+ * Unidades canceladas en parte después de vender a crédito. La línea se reduce
+ * en sitio y la deuda no baja, así que se suman como si fueran una línea
+ * cancelada completa. El valor sale del evento; los anteriores a QUI-1311 no lo
+ * guardaban y se recalcula con la misma fórmula que redujo la línea.
+ */
+export function partialUnitsInCreditSale(
+  lines: ReadonlyArray<SoldLine>,
+  events: ReadonlyArray<ItemCancelledEvent>,
+  receivables: ReadonlyArray<{ created_at?: Date | null }>,
+): SoldLine[] {
+  const soldAt = creditSoldAt(receivables);
+  return lines.flatMap((line) => {
+    const cancelled = events.flatMap((event) => {
+      if (line.id == null || event.order_item_id !== line.id) return [];
+      if (soldAt != null && event.created_at.getTime() < soldAt) return [];
+      const payload = (event.payload ?? {}) as Record<string, unknown>;
+      const units = Number(payload.quantity_cancelled ?? 0);
+      return payload.partial === true && units > 0 ? [{ units, payload }] : [];
+    });
+    if (cancelled.length === 0) return [];
+
+    let total = ZERO;
+    let tax = ZERO;
+    let legacyUnits = 0;
+    for (const { units, payload } of cancelled) {
+      if (typeof payload.total_price_cancelled !== 'number') {
+        legacyUnits += units;
+        continue;
+      }
+      total = total.plus(payload.total_price_cancelled);
+      tax = tax.plus(Number(payload.tax_cancelled ?? 0));
+    }
+    if (legacyUnits > 0) {
+      const quantity = Number(line.quantity) + legacyUnits;
+      const before = repriceLineForQuantity(
+        {
+          ...line,
+          order_item_taxes: (line.order_item_taxes ?? []).map((row, i) => ({ ...row, id: row.id ?? i })),
+        },
+        quantity,
+        quantity / Number(line.quantity),
+      );
+      total = total.plus(floor0(dec(before.newBase).minus(dec(line.total_price))));
+      tax = tax.plus(floor0(dec(before.newTaxTotal).minus(lineTax(line))));
+    }
+    return [
+      {
+        cancelled_at: line.cancelled_at ?? new Date(),
+        total_price: total,
+        quantity: cancelled.reduce((sum, { units }) => sum + units, 0),
+        order_item_taxes: [{ tax_amount: tax }],
+      },
+    ];
+  });
+}
+
+/**
+ * Propina que entró en la venta a crédito. La porcentual baja al cancelar
+ * productos y la deuda no: se vuelve a sacar de todo lo vendido. Un reembolso no
+ * la baja, así que sin productos cancelados vale la que tiene la orden.
+ */
+export function tipInCreditSale(
+  order: { tip_amount?: Money; tip_type?: string | null; tip_value?: unknown },
+  sold: ReadonlyArray<SoldLine>,
+  returned: ReadonlyArray<ReturnedRefund>,
+): Prisma.Decimal {
+  const current = dec(order.tip_amount);
+  const refunded = new Set(
+    returned.flatMap((refund) => (refund.refund_items ?? []).map((item) => item.order_item_id)),
+  );
+  const lowered = sold.some(
+    (line) => line.cancelled_at != null && (line.id == null || !refunded.has(line.id)),
+  );
+  if (!lowered) return current;
+  const base = sold.reduce((sum, line) => sum.plus(line.total_price).plus(lineTax(line)), ZERO);
+  return Prisma.Decimal.max(current, percentageTipAmount(order, base.toNumber()) ?? 0);
 }
 
 /**
@@ -107,7 +208,7 @@ export function pendingRefundConcepts(
   const sold = lines.map((line) => {
     const own = items.filter((item) => line.id != null && item.order_item_id === line.id);
     const units = own.reduce((sum, item) => sum + Number(item.quantity), 0);
-    const tax = dec(resolveOrderLineTaxTotal(line as Parameters<typeof resolveOrderLineTaxTotal>[0]));
+    const tax = lineTax(line);
     return {
       line,
       tax,

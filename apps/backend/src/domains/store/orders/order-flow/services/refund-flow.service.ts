@@ -74,7 +74,10 @@ import {
   MANUAL_REFUND_DELIVERY_SOURCE,
   type ManualRefundDeliveryPayload,
 } from '../../../accounting/auto-entries/manual-refund-delivery.service';
-import { UNBOOKED_REFUND_KEY } from '../../../accounting/auto-entries/manual-refund-accounting.util';
+import {
+  REFUND_TIP_KEY,
+  UNBOOKED_REFUND_KEY,
+} from '../../../accounting/auto-entries/manual-refund-accounting.util';
 import {
   resolveEffectiveRefundChannel,
   awaitsExternalReversal,
@@ -217,11 +220,18 @@ export function selectRefundableLegs<T extends RefundLeg>(
     .sort((a, b) => a.id - b.id);
 }
 
-/** QUI-1311 — dinero de la pierna que nunca se asentó, guardado en el reembolso
- * para que su cierre manual (`ManualRefundDeliveryService`) no lo asiente. */
-function unbookedSnapshot(leg: CancellationPendingLeg) {
-  const unbooked = Number(leg.unbooked_amount ?? 0);
-  return unbooked > 0 ? { gateway_response: { [UNBOOKED_REFUND_KEY]: unbooked } } : {};
+/** QUI-1311 — lo que el cierre manual (`ManualRefundDeliveryService`) no puede
+ * deducir de la fila: la propina que lleva (también 0) y el dinero que nunca se
+ * asentó. */
+function cancellationSnapshot(
+  breakdown: { tip?: Prisma.Decimal.Value | null },
+  leg?: CancellationPendingLeg,
+): Record<string, number> {
+  const unbooked = Number(leg?.unbooked_amount ?? 0);
+  return {
+    [REFUND_TIP_KEY]: Number(breakdown.tip ?? 0),
+    ...(unbooked > 0 ? { [UNBOOKED_REFUND_KEY]: unbooked } : {}),
+  };
 }
 
 /**
@@ -570,6 +580,7 @@ export class RefundFlowService {
         currency: order.currency,
         reason,
         notes: cashCancellationNotes(paymentIds),
+        gateway_response: cancellationSnapshot(breakdown),
         refund_method: 'cash',
         state: 'processing',
         processed_by_user_id: RequestContextService.getUserId(),
@@ -705,8 +716,7 @@ export class RefundFlowService {
           notes: `Cancelación ADR-13; pierna ${leg.method_label}`,
           refund_method: 'original_payment',
           refund_transaction_id: refundTransactionId,
-          // QUI-1311 — si se cierra a mano, el asiento sale sin esta parte.
-          ...unbookedSnapshot(leg),
+          gateway_response: cancellationSnapshot(breakdown, leg),
           state: 'processing',
           processed_by_user_id: RequestContextService.getUserId(),
           requested_at: new Date(),
@@ -939,7 +949,7 @@ export class RefundFlowService {
               gateway_response: {
                 manual_payout_required: true,
                 message: gatewayMessage ?? null,
-                ...unbookedSnapshot(leg).gateway_response,
+                ...cancellationSnapshot(breakdown, leg),
               },
               updated_at: new Date(),
             },

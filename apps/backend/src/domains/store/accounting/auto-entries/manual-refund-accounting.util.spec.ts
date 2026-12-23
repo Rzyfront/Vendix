@@ -116,6 +116,52 @@ describe('manual refund fiscal reconstruction', () => {
     });
   });
 
+  describe('QUI-1311 — la devolución guarda su propina', () => {
+    // Crédito: se devolvió un producto con los $10.000 de propina y otro se
+    // canceló. Lo que falta sale $30.000 en efectivo y $20.000 en línea.
+    const emptied = { ...order(), grand_total: D(10000), tip_amount: D(10000), tax_amount: D(0), shipping_cost: D(0), shipping_tax_amount: D(0) };
+    const none = { tax_refund: D(0), shipping_refund: D(0) };
+    const items = refund({
+      id: 1, ...none, amount: D(60000), subtotal_refund: D(50000), notes: null,
+      refund_items: [{ tax_amount: D(0), order_items: { order_item_taxes: [] } }],
+    });
+    const cash = (stored: boolean) => refund({
+      id: 2, ...none, amount: D(30000), subtotal_refund: D(30000),
+      gateway_response: stored ? { refund_tip_amount: 0 } : null,
+    });
+    const online = (stored: boolean) => refund({
+      id: 3, ...none, amount: D(20000), subtotal_refund: D(20000), notes: 'Cancelación ADR-13; pierna pago #7 (wompi)',
+      gateway_response: { manual_payout_required: true, ...(stored ? { refund_tip_amount: 0 } : {}) },
+    });
+    const posted = expect.objectContaining({ amount: 20000, subtotal: 20000, tip_amount: 0, tax_amount: 0 });
+
+    it.each([[true, true], [true, false], [false, true]])(
+      'la devolución en línea genera su asiento (efectivo con el dato: %s, en línea con el dato: %s)',
+      (inCash, inOnline) => {
+        expect(buildManualRefundFiscalPayload(emptied, online(inOnline), [items, cash(inCash)])).toEqual(posted);
+      },
+    );
+
+    it('dos filas antiguas, sin el dato: siguen como antes', () => {
+      expect(() => buildManualRefundFiscalPayload(emptied, online(false), [items, cash(false)])).toThrow(/REF_TAX_BREAKDOWN_MISSING_001/);
+    });
+
+    it('la propina guardada vale aunque la de la orden ya haya bajado a 0', () => {
+      const row = refund({
+        id: 3, ...none, amount: D(25000), subtotal_refund: D(20000), notes: 'Cancelación ADR-13; pierna pago #7 (wompi)',
+        gateway_response: { refund_tip_amount: 5000 },
+      });
+      expect(buildManualRefundFiscalPayload({ ...emptied, tip_amount: D(0) }, row, [])).toEqual(
+        expect.objectContaining({ amount: 25000, subtotal: 20000, tip_amount: 5000 }),
+      );
+    });
+
+    it('si el dato no cuadra con el valor devuelto, no asienta', () => {
+      const row = { ...online(true), gateway_response: { refund_tip_amount: 1 } };
+      expect(() => buildManualRefundFiscalPayload(emptied, row, [])).toThrow(/declared tip/);
+    });
+  });
+
   describe('QUI-1293 — reembolso por ítems que devolvió propina', () => {
     const itemRow = (overrides: Record<string, unknown> = {}) =>
       refund({
