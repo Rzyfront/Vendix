@@ -33,8 +33,16 @@ import type { FiscalResponsibility } from '../../../../ai-engine/tools/interface
 export const WRITE_BATCH_MAX_STEPS = 25;
 /** D1: records affected across one batch (sum of each preview's reach). */
 export const WRITE_BATCH_MAX_RECORDS = 500;
-/** A proposed batch not approved within this window expires. */
-export const WRITE_BATCH_TTL_MS = 30 * 60 * 1000;
+/**
+ * A proposed batch not approved within this window expires. A day, like a
+ * single plan: Vex keeps working while the person is away, so its card waits.
+ */
+export const WRITE_BATCH_TTL_MS = 24 * 60 * 60 * 1000;
+/**
+ * A card older than this is checked against today's data before it runs: every
+ * selected step must still show exactly what the person is approving.
+ */
+export const WRITE_BATCH_REVALIDATE_AFTER_MS = 30 * 60 * 1000;
 /**
  * An `executing` batch whose run started longer ago than this is treated as
  * interrupted (process restart mid-run): on read, its `running` step becomes

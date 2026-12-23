@@ -3,7 +3,10 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { AuditService } from '../../../../common/audit/audit.service';
-import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
+import {
+  AIToolRegistry,
+  toolPreviewHash,
+} from '../../../../ai-engine/tools/ai-tool-registry';
 import type { ToolExecutionContext } from '../../../../ai-engine/tools/interfaces/tool.interface';
 import { USER_NOTICES } from '../../../../ai-engine/agent-execution.contract';
 import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
@@ -13,6 +16,7 @@ import { SubscriptionAccessService } from '../../subscriptions/services/subscrip
 import { WriteBatchService, writeBatchArgsHash } from './write-batch.service';
 import {
   WRITE_BATCH_COMPENSATION_OUTPUT_MAX,
+  WRITE_BATCH_REVALIDATE_AFTER_MS,
   summarizeWriteBatch,
   writeBatchOperationId,
   type WriteBatchStatus,
@@ -103,6 +107,20 @@ export class WriteBatchExecutorService {
   }): Promise<WriteBatchApprovalResult> {
     const row = await this.batches.loadOwned(input.batchId, input.userId);
     const now = new Date();
+
+    if (
+      row.status === 'proposed' &&
+      now.getTime() - new Date(row.created_at).getTime() >
+        WRITE_BATCH_REVALIDATE_AFTER_MS &&
+      !(await this.stillMatches(row.steps ?? [], input.stepIds ?? []))
+    ) {
+      // The data moved while the card waited: nothing runs, Vex re-proposes.
+      await this.expireStale(input.batchId, row.steps ?? []);
+      return {
+        batch: await this.batches.getView(input.batchId, input.userId),
+        replayed: true,
+      };
+    }
 
     const claim = await this.prisma.ai_agent_write_batches.updateMany({
       where: {
@@ -246,6 +264,52 @@ export class WriteBatchExecutorService {
       batch: await this.batches.getView(input.batchId, input.userId),
       replayed: false,
     };
+  }
+
+  /**
+   * Re-runs the preview of the selected steps. `false` when any of them would
+   * now show something different or is no longer allowed. An infrastructure
+   * failure is rethrown: the card stays as it was and can be approved again.
+   */
+  private async stillMatches(
+    steps: WriteBatchStepRecord[],
+    stepIds: string[],
+  ): Promise<boolean> {
+    for (const step of steps) {
+      if (step.status !== 'pending' || !stepIds.includes(step.step_id))
+        continue;
+      try {
+        const consent = await this.toolRegistry.previewForConsent(
+          step.tool,
+          step.arguments,
+        );
+        if (toolPreviewHash(consent.preview) !== step.preview_hash)
+          return false;
+      } catch (error) {
+        if (error instanceof VendixHttpException && error.getStatus() < 500)
+          return false;
+        throw error;
+      }
+    }
+    return true;
+  }
+
+  private async expireStale(
+    batchId: string,
+    steps: WriteBatchStepRecord[],
+  ): Promise<void> {
+    const now = new Date();
+    await this.prisma.ai_agent_write_batches.updateMany({
+      where: { id: batchId, status: 'proposed' },
+      data: {
+        status: 'expired',
+        steps: steps.map((step) =>
+          step.status === 'pending' ? { ...step, status: 'cancelled' } : step,
+        ) as any,
+        expires_at: now,
+        version: { increment: 1 },
+      },
+    });
   }
 
   async reject(input: {
