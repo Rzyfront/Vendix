@@ -302,13 +302,27 @@ export class StockLevelManager {
     // comportamiento en los otros sitios de recorte, hay que tocarlos a la vez:
     // movements.service.ts (~371, ~382), inventory-integration.service.ts (~228)
     // y sellable-stock-allocator.service.ts (~108-130).
+    const on_hand_to_write = params.allow_negative
+      ? new_quantity_on_hand
+      : Math.max(0, new_quantity_on_hand);
+    let available_to_write = params.allow_negative
+      ? new_quantity_available
+      : Math.max(0, new_quantity_available);
+    // QUI-1365 — con sobreventa activa, los pedidos pendientes pueden reservar
+    // más de lo que hay. Subir a 0 ese disponible negativo inventaría unidades
+    // cuando uno de ellos se cancele (la cancelación suma sobre este valor). El
+    // físico conserva su recorte; sin sobreventa no cambia nada.
+    if (
+      !params.allow_negative &&
+      new_quantity_available < 0 &&
+      new_quantity_reserved > 0 &&
+      (await this.productAllowsOversell(prisma, params.product_id))
+    ) {
+      available_to_write = on_hand_to_write - new_quantity_reserved;
+    }
     const stockUpdateData: any = {
-      quantity_on_hand: params.allow_negative
-        ? new_quantity_on_hand
-        : Math.max(0, new_quantity_on_hand),
-      quantity_available: params.allow_negative
-        ? new_quantity_available
-        : Math.max(0, new_quantity_available),
+      quantity_on_hand: on_hand_to_write,
+      quantity_available: available_to_write,
       last_updated: new Date(),
       updated_at: new Date(),
     };
@@ -1104,6 +1118,53 @@ export class StockLevelManager {
   }
 
   /**
+   * QUI-1365 — «Permitir sobreventa» de la tienda dueña del producto. Misma
+   * regla que `StockValidatorService.resolveInventoryPolicy` (solo un `true`
+   * explícito la activa); ese servicio depende de este, así que no se puede
+   * inyectar aquí. Se consulta solo cuando un saldo quedaría bajo cero.
+   */
+  private async productAllowsOversell(
+    prisma: any,
+    product_id: number,
+  ): Promise<boolean> {
+    const product = await prisma.products.findUnique({
+      where: { id: product_id },
+      select: { store_id: true },
+    });
+    if (!product?.store_id) return false;
+    const row = await prisma.store_settings.findFirst({
+      where: { store_id: product.store_id },
+      select: { settings: true },
+    });
+    return row?.settings?.inventory?.allow_negative_stock === true;
+  }
+
+  /**
+   * QUI-1365 — saldo que deja consumir una reserva. Con sobreventa activa, lo
+   * que siguen reservando los demás pedidos puede superar el físico: ese
+   * disponible negativo es real y se conserva, porque la venta que sigue resta
+   * desde él. Sin sobreventa se recorta a cero, como siempre.
+   */
+  private async consumedReservationBalance(
+    prisma: any,
+    product_id: number,
+    on_hand: number,
+    reserved: number,
+    keep_on_hand: boolean,
+  ): Promise<{ quantity_on_hand: number; quantity_available: number }> {
+    const keep_negative =
+      on_hand - reserved < 0 &&
+      (await this.productAllowsOversell(prisma, product_id));
+    const quantity_on_hand =
+      keep_on_hand || keep_negative ? on_hand : Math.max(0, on_hand);
+    const available = quantity_on_hand - reserved;
+    return {
+      quantity_on_hand,
+      quantity_available: keep_negative ? available : Math.max(0, available),
+    };
+  }
+
+  /**
    * Libera reservas por referencia (order/transfer/adjustment ID).
    * No requiere location_id — busca directamente en stock_reservations.
    *
@@ -1202,15 +1263,18 @@ export class StockLevelManager {
           };
 
           if (status === 'consumed') {
-            const newOnHand =
-              options.decrementOnHand === false
-                ? stock_level.quantity_on_hand
-                : Math.max(
-                    0,
-                    stock_level.quantity_on_hand - group.total_quantity,
-                  );
-            data.quantity_on_hand = newOnHand;
-            data.quantity_available = Math.max(0, newOnHand - newReserved);
+            Object.assign(
+              data,
+              await this.consumedReservationBalance(
+                prisma,
+                group.product_id,
+                options.decrementOnHand === false
+                  ? stock_level.quantity_on_hand
+                  : stock_level.quantity_on_hand - group.total_quantity,
+                newReserved,
+                options.decrementOnHand === false,
+              ),
+            );
           } else {
             data.quantity_available =
               stock_level.quantity_available + group.total_quantity;
@@ -1393,15 +1457,18 @@ export class StockLevelManager {
         };
 
         if (status === 'consumed') {
-          const newOnHand =
-            options.decrementOnHand === false
-              ? lockedStockLevel.quantity_on_hand
-              : Math.max(
-                  0,
-                  lockedStockLevel.quantity_on_hand - released_at_location,
-                );
-          data.quantity_on_hand = newOnHand;
-          data.quantity_available = Math.max(0, newOnHand - newReserved);
+          Object.assign(
+            data,
+            await this.consumedReservationBalance(
+              prisma,
+              product_id,
+              options.decrementOnHand === false
+                ? lockedStockLevel.quantity_on_hand
+                : lockedStockLevel.quantity_on_hand - released_at_location,
+              newReserved,
+              options.decrementOnHand === false,
+            ),
+          );
         } else {
           data.quantity_available =
             lockedStockLevel.quantity_available + released_at_location;

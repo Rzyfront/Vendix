@@ -940,6 +940,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
+      # QUI-1365: con sobreventa, el disponible nace de sumar reserva, entrega y
+      # cancelación sobre la misma fila; solo la base real muestra si cuadra.
+      - name: Jest — disponible con sobreventa contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/inventory/shared/services/oversell-available.postgres.integration.spec.ts
       # QUI-1269: los límites del cambio de modo operativo los aplica la base;
       # solo con esperas reales se ve que cortan y que no queda nada a medias.
       - name: Jest — límites del cambio de modo operativo contra Postgres

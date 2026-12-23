@@ -12,7 +12,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
   const ORDER_ID = 300;
 
-  const build = (opts: { available?: number } = {}) => {
+  const build = (opts: { available?: number; allowOversell?: boolean; serialized?: boolean } = {}) => {
     const events: string[] = [];
     let committed = false;
     const cancelledOrder = {
@@ -26,7 +26,7 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
           product_id: 50,
           product_variant_id: null,
           quantity: 2,
-          products: { id: 50, name: 'Pollo', track_inventory: true, product_type: 'physical' },
+          products: { id: 50, name: 'Pollo', track_inventory: true, product_type: 'physical', requires_serial_numbers: opts.serialized ?? false },
         },
       ],
     };
@@ -75,6 +75,12 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
       prisma, emitter as any, {} as any, {} as any, {} as any,
       stock as any, {} as any, {} as any, {} as any,
     );
+    (service as any).stockValidator = {
+      resolveInventoryPolicy: jest.fn().mockResolvedValue({
+        allowOversell: opts.allowOversell ?? false,
+        allowIngredientOveruse: true,
+      }),
+    };
     jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(9 as never);
     return { service, prisma, tx, emitter, stock, events };
   };
@@ -92,7 +98,7 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
       expect.any(Function), { timeout: 20_000, maxWait: 5_000 },
     );
     expect(stock.reserveStock).toHaveBeenCalledWith(
-      50, undefined, 7, 2, 'order', ORDER_ID, 9, false, tx,
+      50, undefined, 7, 2, 'order', ORDER_ID, 9, false, tx, undefined, false, undefined, false,
     );
     expect(tx.orders.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -122,6 +128,28 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
     expect(stock.reserveStock).not.toHaveBeenCalled();
     expect(tx.orders.update).not.toHaveBeenCalled();
     expect(emitter.emit).not.toHaveBeenCalled();
+  });
+
+  // QUI-1365 — reactivar respeta «Permitir sobreventa», igual que vender.
+  it('sin existencias y con sobreventa activa reactiva y reserva en negativo', async () => {
+    const { service, tx, stock } = build({ available: -3, allowOversell: true });
+
+    await expect(
+      service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any),
+    ).resolves.toMatchObject({ state: 'processing' });
+
+    expect(stock.reserveStock).toHaveBeenCalledWith(
+      50, undefined, 7, 2, 'order', ORDER_ID, 9, false, tx, undefined, false, undefined, true,
+    );
+  });
+
+  it('un producto con serial sigue exigiendo unidades aunque haya sobreventa', async () => {
+    const { service, stock } = build({ available: 0, allowOversell: true, serialized: true });
+
+    await expect(
+      service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any),
+    ).rejects.toMatchObject({ errorCode: 'ORD_VALIDATE_001' });
+    expect(stock.reserveStock).not.toHaveBeenCalled();
   });
 
   // QUI-1063 — la orden de una reserva de hotel no se reactiva desde Órdenes:

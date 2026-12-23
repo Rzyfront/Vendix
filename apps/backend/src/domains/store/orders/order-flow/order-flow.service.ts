@@ -10998,9 +10998,9 @@ export class OrderFlowService {
    *   - tracks inventory, AND
    *   - is not a service
    *
-   * The reservation is BLOCKING: if any of those items lacks enough stock
-   * the whole transaction is rolled back and a 400 is returned listing the
-   * missing products. The cancelled payments are left as-is (audit trail).
+   * The reservation is BLOCKING (unless the store allows overselling): if any
+   * of those items lacks enough stock the whole transaction is rolled back and
+   * a 400 is returned listing the missing products. The cancelled payments are left as-is (audit trail).
    */
   private async assertNoLiveRetentionFeeOrder(
     tx: Prisma.TransactionClient,
@@ -11051,6 +11051,7 @@ export class OrderFlowService {
                   name: true,
                   track_inventory: true,
                   product_type: true,
+                  requires_serial_numbers: true,
                 },
               },
               product_variants: { select: { id: true } },
@@ -11111,7 +11112,13 @@ export class OrderFlowService {
       // the customer the reservation fee AND the order: void it first.
       await this.assertNoLiveRetentionFeeOrder(tx, order.internal_notes);
 
-      // 4. Re-reserve stock (BLOCKING).
+      // 4. Re-reserve stock (BLOCKING). QUI-1365: with "Permitir sobreventa" a
+      // shortage does not block, same as selling; serialized products still
+      // need units in stock.
+      const inventoryPolicy = await this.stockValidator?.resolveInventoryPolicy(
+        order.store_id,
+        tx,
+      );
       const missing: { product_id: number; product_name: string; available: number; required: number }[] = [];
 
       for (const item of order.order_items) {
@@ -11141,7 +11148,11 @@ export class OrderFlowService {
         });
 
         const available = stockLevel?.quantity_available ?? 0;
-        if (available < item.quantity) {
+        const oversells =
+          available < item.quantity &&
+          inventoryPolicy?.allowOversell === true &&
+          item.products?.requires_serial_numbers !== true;
+        if (available < item.quantity && !oversells) {
           missing.push({
             product_id: item.product_id,
             product_name: item.products?.name ?? `Product #${item.product_id}`,
@@ -11163,6 +11174,10 @@ export class OrderFlowService {
           // avoid a TOCTOU between our read and the reservation.
           false,
           tx,
+          undefined, // expires_at
+          false, // skip_reservation
+          undefined, // stock_units_consumed
+          oversells, // allow_negative_available
         );
       }
 

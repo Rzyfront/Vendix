@@ -1,0 +1,352 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import {
+  assertDisposableDatabase,
+  describeDestructiveE2E,
+} from '../../../../../testing/destructive-e2e.guard';
+import { OrderFlowService } from '../../../orders/order-flow/order-flow.service';
+import { InventoryTransactionsService } from '../../transactions/inventory-transactions.service';
+import { CostingMethodResolverService } from './costing-method-resolver.service';
+import { CostingService } from './costing.service';
+import { OrderStockCommitService } from './order-stock-commit.service';
+import { SellableStockAllocator } from './sellable-stock-allocator.service';
+import { StockLevelManager } from './stock-level-manager.service';
+import { StockValidatorService } from './stock-validator.service';
+
+/**
+ * QUI-1365 — como dueño de una tienda con sobreventa activa, quiero que el
+ * «disponible» sea real con varios pedidos, para saber cuánto reponer.
+ *
+ * Corren de verdad reserva, entrega, cancelación y reactivación: el descuadre
+ * nacía de la suma de esos pasos sobre la misma fila de `stock_levels`.
+ */
+describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365)', () => {
+  jest.setTimeout(60_000);
+  const prisma = new StorePrismaService();
+  const globalPrisma = new GlobalPrismaService();
+  const db = prisma.withoutScope();
+  const run = Date.now();
+  let organizationId: number;
+  let userId: number;
+  let sequence = 0;
+
+  const scope = new OperatingScopeService(prisma);
+  const stock = new StockLevelManager(
+    prisma,
+    new InventoryTransactionsService(prisma),
+    { emit: jest.fn() } as any,
+    scope,
+    new CostingService(prisma, globalPrisma, scope),
+    new CostingMethodResolverService(globalPrisma),
+  );
+  const allocator = new SellableStockAllocator(prisma);
+  const validator = new StockValidatorService(prisma, stock, allocator);
+  const commit = new OrderStockCommitService(
+    prisma,
+    stock,
+    allocator,
+    { isSerialized: async () => false } as any,
+    {} as any,
+    undefined,
+    validator,
+  );
+  // De la orden solo importa su estado: la escritura completa es de otro spec.
+  const orderFlow: any = Object.assign(Object.create(OrderFlowService.prototype), {
+    prisma,
+    stockLevelManager: stock,
+    stockValidator: validator,
+    logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    updateOrderState: (id: number, state: any, _meta: unknown, { inTx }: any) =>
+      inTx.tx.orders.update({ where: { id }, data: { state } }),
+  });
+
+  type Shop = { storeId: number; locationId: number; productId: number; oversell: boolean };
+  type Delivery = 'sin remisión' | 'con remisión';
+
+  const asStaff = <T>(shop: Shop, fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated(
+      {
+        store_id: shop.storeId,
+        organization_id: organizationId,
+        user_id: userId,
+        is_super_admin: false,
+        is_owner: true,
+        permissions: [],
+      } as never,
+      fn,
+    );
+
+  /** Tienda propia por caso, con un producto y `onHand` unidades. */
+  async function openShop(oversell: boolean, onHand = 0): Promise<Shop> {
+    sequence += 1;
+    const store = await db.stores.create({
+      data: {
+        name: `Sobreventa ${run}-${sequence}`,
+        slug: `sobreventa-${run}-${sequence}`,
+        organization_id: organizationId,
+        store_settings: {
+          create: { settings: { inventory: { allow_negative_stock: oversell } } },
+        },
+      },
+    });
+    const location = await db.inventory_locations.create({
+      data: {
+        organization_id: organizationId,
+        store_id: store.id,
+        name: 'Principal',
+        code: `SV-${run}-${sequence}`,
+        is_default: true,
+      },
+    });
+    await db.stores.update({
+      where: { id: store.id },
+      data: { default_location_id: location.id },
+    });
+    const product = await db.products.create({
+      data: {
+        store_id: store.id,
+        name: `Producto ${run}-${sequence}`,
+        slug: `producto-sv-${run}-${sequence}`,
+        base_price: 1000,
+        cost_price: 600,
+        track_inventory: true,
+        stock_levels: {
+          create: {
+            location_id: location.id,
+            quantity_on_hand: onHand,
+            quantity_available: onHand,
+          },
+        },
+      },
+    });
+    return { storeId: store.id, locationId: location.id, productId: product.id, oversell };
+  }
+
+  /** Pedido confirmado: reserva como la caja y como la tienda en línea. */
+  async function placeOrder(shop: Shop, quantity: number, channel: 'pos' | 'ecommerce' = 'pos') {
+    sequence += 1;
+    const order = await db.orders.create({
+      data: {
+        store_id: shop.storeId,
+        order_number: `SV-${run}-${sequence}`,
+        state: 'processing',
+        channel,
+        subtotal_amount: 1000 * quantity,
+        grand_total: 1000 * quantity,
+        order_items: {
+          create: [
+            {
+              product_id: shop.productId,
+              product_name: 'Producto',
+              quantity,
+              unit_price: 1000,
+              total_price: 1000 * quantity,
+            },
+          ],
+        },
+      },
+    });
+    await asStaff(shop, () =>
+      stock.reserveStock(
+        shop.productId, undefined, shop.locationId, quantity, 'order', order.id,
+        userId, false, undefined, undefined, false, undefined, shop.oversell,
+      ),
+    );
+    return { id: order.id, quantity };
+  }
+
+  const deliver = (shop: Shop, order: { id: number; quantity: number }, how: Delivery) =>
+    asStaff(shop, async () => {
+      const opts = {
+        blockOnInsufficient: false,
+        allowNegativeOnShortfall: shop.oversell,
+        consumeSerials: false,
+        reason: how,
+        userId,
+      };
+      if (how === 'con remisión') {
+        await commit.commitDispatchDelivery(
+          {
+            id: order.id,
+            store_id: shop.storeId,
+            order_id: order.id,
+            dispatch_note_items: [
+              { product_id: shop.productId, product_variant_id: null, dispatched_quantity: order.quantity },
+            ],
+          },
+          { ...opts, movementType: 'stock_out' },
+        );
+        return;
+      }
+      await db.$transaction((tx) =>
+        commit.commitOrderDelivery(order.id, { ...opts, movementType: 'sale' }, tx as any),
+      );
+    });
+
+  const cancel = async (shop: Shop, order: { id: number }) => {
+    await asStaff(shop, () =>
+      stock.releaseReservationsByReference('order', order.id, 'cancelled'),
+    );
+    await db.orders.update({ where: { id: order.id }, data: { state: 'cancelled' } });
+  };
+
+  const reactivate = (shop: Shop, order: { id: number }) =>
+    asStaff(shop, () => orderFlow.reactivateOrder(order.id, { reason: 'cliente volvió' }));
+
+  async function balance(shop: Shop) {
+    const level = await db.stock_levels.findFirstOrThrow({
+      where: { product_id: shop.productId },
+    });
+    const product = await db.products.findUniqueOrThrow({ where: { id: shop.productId } });
+    // Lo que muestra el catálogo siempre es el mismo disponible.
+    expect(product.stock_quantity).toBe(level.quantity_available);
+    return {
+      fisico: level.quantity_on_hand,
+      reservado: level.quantity_reserved,
+      disponible: level.quantity_available,
+    };
+  }
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    const org = await db.organizations.create({
+      data: {
+        name: `Sobreventa ${run}`,
+        slug: `sobreventa-${run}`,
+        email: `sobreventa-${run}@example.com`,
+        tax_id: `SV${run}`,
+        state: 'active',
+      },
+    });
+    organizationId = org.id;
+    const user = await db.users.create({
+      data: {
+        username: `sobreventa-${run}`,
+        email: `sobreventa-u-${run}@example.com`,
+        password: 'x',
+        first_name: 'Ana',
+        last_name: 'Prueba',
+        organization_id: organizationId,
+      },
+    });
+    userId = user.id;
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
+    await globalPrisma.$disconnect();
+  });
+
+  describe.each<[Delivery, 'pos' | 'ecommerce']>([
+    ['sin remisión', 'pos'],
+    ['con remisión', 'pos'],
+    ['sin remisión', 'ecommerce'],
+    ['con remisión', 'ecommerce'],
+  ])('sobreventa activa, %s, canal %s', (how, channel) => {
+    it('un pedido de 5 entregado deja −5 y otro de 5 deja −10', async () => {
+      const shop = await openShop(true);
+      await deliver(shop, await placeOrder(shop, 5, channel), how);
+      expect(await balance(shop)).toEqual({ fisico: -5, reservado: 0, disponible: -5 });
+      await deliver(shop, await placeOrder(shop, 5, channel), how);
+      expect(await balance(shop)).toEqual({ fisico: -10, reservado: 0, disponible: -10 });
+    });
+
+    it('dos pedidos de 5 pendientes a la vez también terminan en −10', async () => {
+      const shop = await openShop(true);
+      const a = await placeOrder(shop, 5, channel);
+      const b = await placeOrder(shop, 5, channel);
+      await deliver(shop, a, how);
+      expect(await balance(shop)).toEqual({ fisico: -5, reservado: 5, disponible: -10 });
+      await deliver(shop, b, how);
+      expect(await balance(shop)).toEqual({ fisico: -10, reservado: 0, disponible: -10 });
+    });
+
+    it('uno de 3 entregado y otro de 5 cancelado deja −3', async () => {
+      const shop = await openShop(true);
+      const a = await placeOrder(shop, 3, channel);
+      const b = await placeOrder(shop, 5, channel);
+      await deliver(shop, a, how);
+      await cancel(shop, b);
+      expect(await balance(shop)).toEqual({ fisico: -3, reservado: 0, disponible: -3 });
+    });
+
+    it('con algunas unidades en bodega, lo que falta es exactamente lo sobrevendido', async () => {
+      const shop = await openShop(true, 10);
+      const a = await placeOrder(shop, 8, channel);
+      const b = await placeOrder(shop, 5, channel);
+      await deliver(shop, a, how);
+      expect(await balance(shop)).toEqual({ fisico: 2, reservado: 5, disponible: -3 });
+      await deliver(shop, b, how);
+      expect(await balance(shop)).toEqual({ fisico: -3, reservado: 0, disponible: -3 });
+    });
+  });
+
+  it('reponer con pedidos pendientes no inventa unidades al cancelarlos', async () => {
+    const shop = await openShop(true);
+    const order = await placeOrder(shop, 8);
+    await asStaff(shop, () =>
+      stock.updateStock({
+        product_id: shop.productId,
+        location_id: shop.locationId,
+        quantity_change: 5,
+        movement_type: 'stock_in',
+        user_id: userId,
+      }),
+    );
+    expect(await balance(shop)).toEqual({ fisico: 5, reservado: 8, disponible: -3 });
+    await cancel(shop, order);
+    expect(await balance(shop)).toEqual({ fisico: 5, reservado: 0, disponible: 5 });
+  });
+
+  it('reactivar un pedido cancelado respeta la sobreventa y vuelve a cuadrar', async () => {
+    const shop = await openShop(true);
+    const a = await placeOrder(shop, 3);
+    const b = await placeOrder(shop, 5);
+    await deliver(shop, a, 'sin remisión');
+    await cancel(shop, b);
+    await reactivate(shop, b);
+    expect(await balance(shop)).toEqual({ fisico: -3, reservado: 5, disponible: -8 });
+    await deliver(shop, b, 'sin remisión');
+    expect(await balance(shop)).toEqual({ fisico: -8, reservado: 0, disponible: -8 });
+  });
+
+  describe('sobreventa apagada: nada cambia', () => {
+    it('entregar y cancelar con existencias cuadra', async () => {
+      const shop = await openShop(false, 10);
+      const a = await placeOrder(shop, 3);
+      const b = await placeOrder(shop, 5);
+      await deliver(shop, a, 'sin remisión');
+      await cancel(shop, b);
+      expect(await balance(shop)).toEqual({ fisico: 7, reservado: 0, disponible: 7 });
+    });
+
+    it('no deja reservar ni reactivar sin existencias', async () => {
+      const shop = await openShop(false, 5);
+      const a = await placeOrder(shop, 5);
+      await cancel(shop, a);
+      const b = await placeOrder(shop, 5);
+      await expect(reactivate(shop, a)).rejects.toMatchObject({ errorCode: 'ORD_VALIDATE_001' });
+      await expect(placeOrder(shop, 1)).rejects.toMatchObject({ errorCode: 'INV_STOCK_001' });
+      await deliver(shop, b, 'sin remisión');
+      expect(await balance(shop)).toEqual({ fisico: 0, reservado: 0, disponible: 0 });
+    });
+
+    it('conserva el recorte a cero si quedan reservas por encima del físico', async () => {
+      const shop = await openShop(false, 10);
+      const a = await placeOrder(shop, 4);
+      await placeOrder(shop, 6);
+      await db.stock_levels.updateMany({
+        where: { product_id: shop.productId },
+        data: { quantity_on_hand: 5, quantity_available: -5 },
+      });
+      await asStaff(shop, () =>
+        stock.releaseReservationQuantity(
+          'order', a.id, shop.productId, null, 4, 'consumed', undefined, { decrementOnHand: false },
+        ),
+      );
+      expect(await balance(shop)).toEqual({ fisico: 5, reservado: 6, disponible: 0 });
+    });
+  });
+});

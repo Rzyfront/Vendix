@@ -132,7 +132,7 @@ field's default).
 
 | Key | UI label | Default | Missing/null resolves to | ON behavior |
 | --- | --- | --- | --- | --- |
-| `allow_negative_stock` | "Permitir sobreventa" | `false` | `false` — only an explicit `true` turns it on | Order-line paths (reserve/pay/deliver/fire) don't block: `reserveStock(..., allow_negative_available: true)`, `commitOrderLines`/`commitOrderDelivery({blockOnInsufficient: false, allowNegativeOnShortfall: true})`. `quantity_on_hand`/`quantity_available` go negative by the missing amount. |
+| `allow_negative_stock` | "Permitir sobreventa" | `false` | `false` — only an explicit `true` turns it on | Order-line paths (reserve/pay/deliver/fire) don't block: `reserveStock(..., allow_negative_available: true)`, `commitOrderLines`/`commitOrderDelivery({blockOnInsufficient: false, allowNegativeOnShortfall: true})`. `quantity_on_hand`/`quantity_available` go negative by the missing amount. While ON, `StockLevelManager` also keeps a negative `quantity_available` when consuming a reservation or moving stock with other orders still reserved (QUI-1365): flooring it at 0 invents units on the next sale or cancellation. |
 | `allow_ingredient_overuse` | "Permitir sobre-uso de insumos" | `true` | `true` — resolve with `?? true`, **never** `?? false` (that inverts the default and silently blocks every store that never touched the key) | Fire/resend/production don't block on a tracked ingredient shortfall: `updateStock({allow_negative: true})` consumes the FULL BOM quantity, the ingredient's stock goes negative (no clamp to 0). See `vendix-restaurant-ops`. |
 
 Both ON paths are non-silent: the shortfall is `logger.warn`'d and collected
