@@ -1986,9 +1986,12 @@ export async function seedPermissionsAndRoles(
       method: 'GET',
     },
     // Importador universal (odd/tasks/importador-universal.md §7, T0.2). Los
-    // nombres viven en `IMPORT_PERMISSIONS`. Owner, admin y manager los reciben
-    // por su filtro `store:*`; los roles operativos no. Cada carga exige además
-    // el permiso de escritura del módulo destino (handler).
+    // nombres viven en `IMPORT_PERMISSIONS`. Owner recibe los cinco; admin, todos
+    // menos `archive:delete`; manager, use, read y revert (sus filtros excluyen
+    // el resto). Los roles operativos, ninguno: PENDING_DECISION. Cada carga
+    // exige además el permiso de escritura del módulo destino (handler).
+    // Mismas filas y pares en 20270425090000_imports_permissions; los compara
+    // `src/domains/auth/imports-permissions.spec.ts`.
     {
       name: IMPORT_PERMISSIONS.use,
       description: 'Abrir el importador, subir y analizar archivos',
@@ -2006,6 +2009,18 @@ export async function seedPermissionsAndRoles(
       description: 'Deshacer una importación',
       path: '/api/store/imports/:id/revert',
       method: 'POST',
+    },
+    {
+      name: IMPORT_PERMISSIONS.archive_read,
+      description: 'Descargar el archivo original de una importación',
+      path: '/api/store/imports/:public_id/sources/:source_id/original',
+      method: 'GET',
+    },
+    {
+      name: IMPORT_PERMISSIONS.archive_delete,
+      description: 'Eliminar el archivo original de una importación',
+      path: '/api/store/imports/:public_id/sources/:source_id/original',
+      method: 'DELETE',
     },
     {
       name: 'store:settings:update',
@@ -5730,7 +5745,10 @@ export async function seedPermissionsAndRoles(
       !p.name.startsWith('superadmin:users:') &&
       !isPlatformPermission(p.name) &&
       !p.name.includes('system.test') &&
-      !p.name.includes('users.impersonate'),
+      !p.name.includes('users.impersonate') &&
+      // Importador (D21, R21-1): eliminar el archivo original no se puede
+      // deshacer; solo el dueño. Única diferencia con owner.
+      p.name !== IMPORT_PERMISSIONS.archive_delete,
   );
   const adminSync = await syncRolePermissions(
     client,
@@ -5854,6 +5872,10 @@ export async function seedPermissionsAndRoles(
       p.name !== 'store:work_groups:manage' &&
       // API keys: credenciales de integración, solo owner/admin (§5.5).
       p.name !== 'store:integrations:api_keys' &&
+      // Importador (D21): el archivo original trae la base completa del sistema
+      // anterior (datos personales); el gerente no lo descarga ni lo elimina.
+      p.name !== IMPORT_PERMISSIONS.archive_read &&
+      p.name !== IMPORT_PERMISSIONS.archive_delete &&
       // Documentos recibidos en el espacio de organización requieren un rol
       // ORG_ADMIN; el gerente conserva únicamente los tres permisos de tienda.
       !p.name.startsWith('organization:invoicing:received:') &&
