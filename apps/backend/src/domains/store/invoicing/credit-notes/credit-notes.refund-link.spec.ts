@@ -397,6 +397,20 @@ describe('CreditNotesService — refund provenance/lifecycle and source-backed s
     await expect(resolve(service, guidedDto(), 'credit_note', invoiceOf(2))).rejects.toMatchObject({ errorCode: 'INVOICING_CALC_001' });
   });
 
+  it('QUI-1359: no crea la nota de un reembolso que la pasarela no ha confirmado; confirmado, sí', async () => {
+    const link = (over: Record<string, unknown>) => {
+      const { service } = createService({
+        prisma: { refunds: { findFirst: jest.fn().mockResolvedValue(refundRow(over)) } },
+      });
+      return resolve(service, guidedDto(), 'credit_note', invoiceOf(1));
+    };
+    const gateway_response = { awaiting_gateway: true };
+    await expect(link({ state: 'processing', gateway_response }))
+      .rejects.toMatchObject({ errorCode: 'INVOICING_REFUND_UNCONFIRMED_001' });
+    await expect(link({ state: 'completed', gateway_response })).resolves.toMatchObject({ refund: { id: 55 } });
+    await expect(link({ state: 'processing' })).resolves.toMatchObject({ refund: { id: 55 } });
+  });
+
   it('refund failed/cancelled, live/reserved uncertain link, and P2002 race remain blocked', async () => {
     const failed = createService({ prisma: { refunds: { findFirst: jest.fn().mockResolvedValue(refundRow({ state: 'failed' })) } } });
     await expect(resolve(failed.service, guidedDto(), 'credit_note', invoiceOf(1))).rejects.toMatchObject({ errorCode: 'INVOICING_CALC_001' });

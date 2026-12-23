@@ -5920,6 +5920,8 @@ export class OrderDetailsPageComponent {
           // Mirrors `onRefundSubmitted`'s post-create refresh path:
           // re-fetch only the refund list (cheaper than full `loadData()`).
           this.loadRefunds();
+          // Ya confirmado, puede faltar su nota crédito: el aviso vuelve a salir.
+          this.loadRefundCoverage();
           // Patch the freshly-persisted row into the local cache too, so the
           // badge + button state update before `loadRefunds()` resolves.
           if (updated) {

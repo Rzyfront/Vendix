@@ -3007,6 +3007,12 @@ export const ErrorCodes = {
     devMessage:
       'Wompi responde que este pago sigue aprobado: todavía no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Si ya lo devolviste por otro medio, elige ese canal. Si no, márcalo como «Fallido» y vuelve a intentarlo.',
   },
+  REFUND_GATEWAY_STILL_APPROVED_002: {
+    code: 'REFUND_GATEWAY_STILL_APPROVED_002',
+    httpStatus: 409,
+    devMessage:
+      'Wompi responde que este pago sigue aprobado: no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Devuélveselo al cliente por otro medio y elige ese canal, o anúlalo en Wompi y vuelve a completarlo.',
+  },
   REFUND_GATEWAY_WAIT_001: {
     code: 'REFUND_GATEWAY_WAIT_001',
     httpStatus: 409,
@@ -4797,6 +4803,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage:
       'Invoice note source item is missing, ambiguous, or does not belong to the corrected invoice',
+  },
+  INVOICING_REFUND_UNCONFIRMED_001: {
+    code: 'INVOICING_REFUND_UNCONFIRMED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   },
   INVOICING_NOTE_LIMIT_001: {
     code: 'INVOICING_NOTE_LIMIT_001',

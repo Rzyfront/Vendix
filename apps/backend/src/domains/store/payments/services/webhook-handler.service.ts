@@ -1746,11 +1746,16 @@ export class WebhookHandlerService {
   private async noteWompiVoid(
     payment: {
       id: number; order_id: number; state: string; transaction_id?: string | null;
-      gateway_reference?: string | null; gateway_response?: unknown;
+      gateway_reference?: string | null; gateway_response?: unknown; paid_at?: Date | null;
     },
     txn: { id?: unknown },
   ): Promise<boolean> {
-    if (!(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state)) return false;
+    // Cancelar la orden deja `cancelled` un pago que sí se recibió (conserva `paid_at`) y
+    // su reembolso puede seguir pendiente: también cuenta.
+    const received =
+      (MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state) ||
+      (payment.state === 'cancelled' && payment.paid_at != null);
+    if (!received) return false;
     // Una misma referencia puede tener varios intentos: solo cuenta el que se cobró.
     // Sin identificador guardado basta la referencia, si el pago se cobró por Wompi:
     // solo se anula una transacción que se había aprobado.

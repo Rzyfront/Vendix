@@ -24,6 +24,21 @@ export const OPEN_GATEWAY_REFUND_STATES: refunds_state_enum[] = [
   refunds_state_enum.pending_approval,
 ];
 
+/**
+ * ¿La pasarela todavía no confirma este reembolso? Mientras tanto el dinero puede no
+ * haber salido: no se pide ni se acepta su nota crédito.
+ */
+export function awaitsGatewayConfirmation(refund: {
+  state: string;
+  gateway_response?: unknown;
+}): boolean {
+  return (
+    (OPEN_GATEWAY_REFUND_STATES as string[]).includes(refund.state) &&
+    (refund.gateway_response as { awaiting_gateway?: unknown } | null | undefined)
+      ?.awaiting_gateway === true
+  );
+}
+
 /** `refunds.gateway_response` mientras la pasarela responde. */
 export const gatewayRefundClaim = (now = Date.now()) => ({
   awaiting_gateway: true,

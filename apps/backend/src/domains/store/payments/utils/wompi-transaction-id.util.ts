@@ -13,8 +13,9 @@ type WompiPaymentRow = {
   gateway_response?: unknown;
 };
 
-/** `wompi_<ts>_<rand>`, `TXN-<ts>-<rand>` y `POS-<ts>-<rand>`: los pone Vendix, no Wompi. */
-const PROVISIONAL_ID = /^(?:[a-z_]+_\d{10,}_[a-z0-9]+|(?:TXN|POS)-\d{10,}-[a-z0-9]+)$/i;
+/** `wompi_<ts>_<rand>`, `TXN-<ts>-<rand>`, `POS-<ts>-<rand>` y `GR-<orden>-<pago>` (cobro por
+ * retención): los pone Vendix, no Wompi. */
+const PROVISIONAL_ID = /^(?:[a-z_]+_\d{10,}_[a-z0-9]+|(?:TXN|POS)-\d{10,}-[a-z0-9]+|GR-\d+-.+)$/i;
 
 /** El pago todavía no guarda el identificador de la pasarela. */
 export const lacksGatewayTransactionId = (id: string | null | undefined): boolean =>

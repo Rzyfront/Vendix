@@ -2893,7 +2893,7 @@
                         Resolver manualmente
                       </button>
                     }
-                    @if (refund.state === "processing" && refund.gateway_response?.manual_payout_required) {
+                    @if (refund.state === "processing" && refund.gateway_response?.manual_payout_required && !refund.gateway_response?.gateway_reversed) {
                       <p
                         class="mt-2 mb-1 text-xs font-semibold text-warning"
                         role="status"
@@ -2920,7 +2920,7 @@
                         role="status"
                         data-testid="refund-gateway-reversed"
                       >
-                        La pasarela ya devolvió este dinero, pero falta cerrarlo en Vendix. Pulsa «Resolver manualmente» y márcala como completada: ahí vuelven los productos al inventario.
+                        La pasarela ya devolvió este dinero, pero falta cerrarlo en Vendix. Pulsa «Resolver manualmente» y márcala como completada{{ refund.gateway_response?.stock_pending ? ': ahí vuelven los productos al inventario' : '' }}.
                       </p>
                     }
                     @if (refund.gateway_response?.gateway_reversed && refund.state === "failed") {

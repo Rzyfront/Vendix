@@ -68,10 +68,14 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     { enqueueRetry: async () => undefined, recordAttempt: async () => undefined } as any,
     { isSubflowEnabled: async () => true } as any,
   );
+  // QUI-1359: estos pagos en línea no guardan el identificador de Wompi: no hay a quién preguntarle.
+  const gateway = {
+    ensureWompiTransactionId: async () => { throw new Error('sin identificador'); },
+  };
   const refundFlow = new RefundFlowService(
     prisma, events as any, new RefundCalculationService(prisma), stock as any,
     settings as any, {} as any, {} as any, {} as any, {} as any, {} as any,
-    {} as any, {} as any, delivery, none, none, none, history,
+    {} as any, gateway as any, delivery, none, none, none, history,
   );
   const orderFlow = new OrderFlowService(
     prisma, events as any, settings as any, sessions as any, {} as any, stock as any,

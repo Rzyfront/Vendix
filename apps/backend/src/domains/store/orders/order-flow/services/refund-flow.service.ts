@@ -82,7 +82,7 @@ import {
   waitText,
   type GatewayVoidNoticedEvent,
 } from '../../../payments/utils/gateway-refund-claim.util';
-import { knownWompiTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
+import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
   ManualRefundDeliveryService,
   MANUAL_REFUND_DELIVERY_KEY,
@@ -192,6 +192,8 @@ type RefundStockOrderItem = Prisma.order_itemsGetPayload<{
  */
 interface OpenGatewayRefund {
   awaiting_gateway?: boolean;
+  /** The cancellation could not return it through the gateway: a person pays it out. */
+  manual_payout_required?: boolean;
   gateway_reversed?: boolean;
   stock_pending?: boolean;
   /** Why the stock could not move, when the refund was completed without it. */
@@ -276,6 +278,7 @@ type RefundLeg = {
   paid_at?: unknown;
   gateway_response?: unknown;
   transaction_id?: string | null;
+  gateway_reference?: string | null;
   store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
 };
 
@@ -1027,21 +1030,26 @@ export class RefundFlowService {
       methodType &&
       (API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(methodType)
     ) {
-      let gatewayOk = false;
+      // QUI-1359: la pasarela ya avisó que anuló este pago. El dinero salió: ni se pide
+      // otra vez ni se le dice a la tienda que lo devuelva a mano.
+      const alreadyReturned = readVoidNoticedAt(payment.gateway_response) !== null;
+      let gatewayOk = alreadyReturned;
       let gatewayWorking = false;
       let gatewayMessage: string | undefined;
       try {
-        if (isPartial) throw new Error('La pasarela solo anula el cobro completo');
-        const outcome = await this.dispatchRefundProcessor(
-          { id: order.id, payments: [{ ...payment, state: 'succeeded' }] },
-          refund,
-          Number(breakdown.cash ?? breakdown.amount),
-        );
-        gatewayOk = outcome.status === 'completed';
-        gatewayWorking = outcome.status === 'processing';
-        // Reversa exitosa: `dispatchRefundProcessor` ya persistió `completed`.
-        gatewayClosedRefund = gatewayOk;
-        gatewayMessage = outcome.message;
+        if (!alreadyReturned) {
+          if (isPartial) throw new Error('La pasarela solo anula el cobro completo');
+          const outcome = await this.dispatchRefundProcessor(
+            { id: order.id, payments: [{ ...payment, state: 'succeeded' }] },
+            refund,
+            Number(breakdown.cash ?? breakdown.amount),
+          );
+          gatewayOk = outcome.status === 'completed';
+          gatewayWorking = outcome.status === 'processing';
+          // Reversa exitosa: `dispatchRefundProcessor` ya persistió `completed`.
+          gatewayClosedRefund = gatewayOk;
+          gatewayMessage = outcome.message;
+        }
       } catch (error) {
         gatewayMessage = error instanceof Error ? error.message : String(error);
       }
@@ -2661,15 +2669,25 @@ export class RefundFlowService {
         { retry_at: refund.open.late_void_until },
       );
     };
-    if (!payment?.transaction_id || refundPaymentType(payment) !== 'wompi') return assertWaitIsOver();
+    if (!payment || refundPaymentType(payment) !== 'wompi') return assertWaitIsOver();
     // The gateway's own notice settles it, even if it cannot be asked now.
+    const noticed = readVoidNoticedAt(payment.gateway_response) !== null;
+    // Online checkouts were approved without Wompi's id: without it there is nobody to ask.
+    const transactionId = noticed || !lacksGatewayTransactionId(payment.transaction_id)
+      ? payment.transaction_id
+      : await this.paymentGatewayService.ensureWompiTransactionId(payment).catch(() => null);
+    if (!noticed && !transactionId) return assertWaitIsOver();
     const reversed =
-      readVoidNoticedAt(payment.gateway_response) !== null ||
-      (await this.paymentGatewayService.wasPaymentReversed(payment.transaction_id));
+      noticed || (await this.paymentGatewayService.wasPaymentReversed(transactionId!));
     if (reversed !== true) assertWaitIsOver();
     if (reversed === false) {
       if (!throughGateway) return;
-      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_STILL_APPROVED_001);
+      // A cancelled sale has nothing to retry: marking it «Fallido» would only lose track of it.
+      throw new VendixHttpException(
+        refund.open.manual_payout_required
+          ? ErrorCodes.REFUND_GATEWAY_STILL_APPROVED_002
+          : ErrorCodes.REFUND_GATEWAY_STILL_APPROVED_001,
+      );
     }
     if (reversed && throughGateway) return;
     if (reversed === null) {
@@ -4098,6 +4116,7 @@ export class RefundFlowService {
             amount: true,
             paid_at: true,
             transaction_id: true,
+            gateway_reference: true,
             gateway_response: true,
             store_payment_method: {
               select: { system_payment_method: { select: { type: true } } },
@@ -4180,7 +4199,12 @@ export class RefundFlowService {
     }
     const throughGateway =
       targetState === 'completed' && payoutChannel === RefundPayoutChannel.GATEWAY;
-    if (openGateway.awaiting_gateway === true) {
+    // Nor a cancellation left for a person to pay out: somebody may have voided the
+    // payment in Wompi's panel meanwhile, and paying it here would be the second time.
+    if (
+      openGateway.awaiting_gateway === true ||
+      (openGateway.manual_payout_required === true && openGateway.gateway_reversed !== true)
+    ) {
       await this.assertGatewayAgrees(
         { id: refundId, order_id: orderId, open: openGateway },
         order.payments.find((p) => p.id === refund.payment_id),

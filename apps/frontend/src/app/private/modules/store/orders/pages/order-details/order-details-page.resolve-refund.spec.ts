@@ -1,7 +1,7 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { FormControl, FormGroup, Validators } from '@angular/forms';
-import { throwError } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { OrderDetailsPageComponent } from './order-details-page.component';
 
 /** QUI-1359 — «Resolver manualmente» cuando consta que la pasarela ya devolvió. */
@@ -61,6 +61,20 @@ describe('OrderDetailsPageComponent — resolver un reembolso a mano', () => {
     expect(self.toastService.error).toHaveBeenCalled();
     expect(self.showResolveRefundModal()).toBeFalse();
     expect(self.loadRefunds).toHaveBeenCalledTimes(1);
+  });
+
+  it('al completarlo vuelve a consultar si falta su nota crédito', () => {
+    const self = page();
+    Object.assign(self, {
+      orderId: '1', destroyRef: { onDestroy: () => () => undefined }, isProcessingAction: signal(false),
+      orderRefunds: signal<any[]>([]), toastService: { success: jasmine.createSpy('success') },
+      loadRefunds: jasmine.createSpy('loadRefunds'), loadRefundCoverage: jasmine.createSpy('loadRefundCoverage'),
+      ordersFlowService: { resolveRefund: () => of({ id: 900, state: 'completed' }) },
+    });
+    self.openResolveRefundModal({ id: 900, gateway_response: { gateway_reversed: true } });
+    self.resolveRefundForm.patchValue({ resolution_notes: 'Revisado', payout_reference: 'COMP-1' });
+    self.submitResolveRefund();
+    expect(self.loadRefundCoverage).toHaveBeenCalledTimes(1);
   });
 
   it('durante la espera muestra cuánto falta y deja el formulario abierto', () => {
