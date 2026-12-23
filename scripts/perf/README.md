@@ -1,0 +1,49 @@
+# Medir la velocidad de la tienda
+
+Abre la tienda como un celular (4G y procesador reducido), repite cada página y muestra la mediana. Necesita Node 22+, Chrome y, para el laboratorio, `openssl` y las dependencias del repo. No instala nada.
+
+## Laboratorio: comparar antes y después
+
+Sirve un build real con una API y unas fotos inventadas (carta de 153 platos). No toca producción ni usa datos de clientes.
+
+```bash
+cd apps/frontend
+npx ng build --configuration production --stats-json --output-path /tmp/perf-nuevo
+cd ../..
+node scripts/perf/measure-web.mjs --dist /tmp/perf-nuevo/browser --out /tmp/nuevo.json
+```
+
+Para el «antes», compila el commit anterior en otra carpeta y agrega `--api old`: la API simulada responde sin comprimir, sin recordar CORS y sin miniaturas.
+
+## Tienda publicada
+
+```bash
+node scripts/perf/measure-web.mjs --url https://<tienda> --paths /,/cartas --out /tmp/tienda.json
+```
+
+Solo abre páginas públicas: no inicia sesión ni agrega al carrito. Cada visita baja fotos reales, así que usa pocas corridas.
+
+## Opciones
+
+| Opción | Para qué |
+|---|---|
+| `--paths /,/cartas` | Páginas a medir |
+| `--runs 5` | Corridas por página |
+| `--network 4g` | `4g` (9 Mbps, 100 ms, procesador ÷4), `4g-lento` (1,6 Mbps, 150 ms, procesador ÷6) o `sin-limite` |
+| `--scroll` | Además baja hasta el final y suma todas las fotos |
+| `--screenshot <prefijo>` | Guarda una captura de la primera visita |
+| `--label <texto>` | Nombre dentro del archivo de resultados |
+| `--out <archivo>` | Guarda el resultado completo |
+
+## Qué significa cada dato
+
+- `lcp_s`: segundos hasta ver la imagen o el texto principal.
+- `cls`: cuánto se mueve la página al cargar; bueno hasta 0,1.
+- `preflights`: verificaciones CORS del navegador.
+- `api_repeated` (en el archivo): consultas pedidas más de una vez.
+
+El laboratorio sirve para comparar dos versiones entre sí. No reproduce la distancia ni la carga del servidor real.
+
+## Límites de peso en CI
+
+`apps/frontend/scripts/bundle-budget.cjs` suma el código que baja cada pantalla y falla si pasa el límite, o si la tienda o el ingreso vuelven a cargar gráficos, mapas o DIAN. Los límites están en `apps/frontend/scripts/bundle-budget.json`; súbelos solo con una razón escrita en el PR.

@@ -1,0 +1,11 @@
+{
+  "pages": [
+    { "name": "Tienda · inicio", "limit_kB": 650, "entries": ["src/app/private/layouts/store-ecommerce/store-ecommerce-layout.component.ts", "src/app/private/modules/ecommerce/pages/home/home.component.ts"], "light": true },
+    { "name": "Tienda · carta", "limit_kB": 650, "entries": ["src/app/private/layouts/store-ecommerce/store-ecommerce-layout.component.ts", "src/app/private/modules/ecommerce/pages/menus/menus-page.component.ts"], "light": true },
+    { "name": "Tienda · catálogo", "limit_kB": 650, "entries": ["src/app/private/layouts/store-ecommerce/store-ecommerce-layout.component.ts", "src/app/private/modules/ecommerce/pages/catalog/catalog.component.ts"], "light": true },
+    { "name": "Tienda · producto", "limit_kB": 650, "entries": ["src/app/private/layouts/store-ecommerce/store-ecommerce-layout.component.ts", "src/app/private/modules/ecommerce/pages/product-detail/product-detail.component.ts"], "light": true },
+    { "name": "Ingreso", "limit_kB": 470, "entries": ["src/app/public/auth/components/contextual-login/contextual-login.component.ts"], "light": true },
+    { "name": "Panel de tienda", "limit_kB": 1200, "entries": ["src/app/private/layouts/store-admin/store-admin-layout.component.ts", "src/app/private/modules/store/dashboard/dashboard.component.ts"] }
+  ],
+  "forbidden_in_light_pages": ["node_modules/echarts/", "node_modules/zrender/", "node_modules/maplibre-gl/", "node_modules/marked/", "src/app/shared/components/dian", "src/app/shared/components/index.ts"]
+}

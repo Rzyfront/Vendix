@@ -135,6 +135,7 @@ jobs:
         if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && steps.filter.outputs.frontend == 'true' }}
         run: |
           node --test apps/frontend/scripts/app-version.test.cjs
+          node --test apps/frontend/scripts/bundle-budget.test.cjs
           node infra/cloudfront/spa-rewrite.test.cjs
 
   backend-build:
@@ -1061,7 +1062,12 @@ jobs:
         # forma intermitente; el runner ubuntu-latest tiene 16 GB.
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-        run: npm run build:prod
+        run: npm run build:prod -- --stats-json
+      # Falla si tienda, ingreso o panel pasan su límite de peso, o si la tienda
+      # o el ingreso vuelven a cargar gráficos, mapas o DIAN.
+      - name: Límite de peso por pantalla
+        working-directory: apps/frontend
+        run: node scripts/bundle-budget.cjs dist/vendix
       # Sin Zone.js; watch=false para terminar y launcher CI sin sandbox.
       - name: Karma zoneless (subconjunto de regresiones)
         working-directory: apps/frontend
@@ -1197,6 +1203,9 @@ jobs:
           --include='**/service-stations/session-page/service-session-page.component.spec.ts'
           --include='**/service-stations/session-page/utils/session-pre-bill.util.spec.ts'
           --include='**/super-admin/dashboard/dashboard.stats-layout.spec.ts'
+          --include='**/shared/directives/thumbnail-image.directive.spec.ts'
+          --include='**/ecommerce/services/catalog.service.shared-requests.spec.ts'
+          --include='**/ecommerce/components/quick-filters-bar/quick-filters-bar.component.spec.ts'
           --include='**/orders/services/orders-list-sse.service.spec.ts'
           --include='**/restaurant-ops/production/services/production-sse.service.spec.ts'
           --include='**/restaurant-ops/production/services/production-clock.service.spec.ts'
