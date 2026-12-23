@@ -83,6 +83,7 @@ import {
   waitText,
   type GatewayVoidNoticedEvent,
 } from '../../../payments/utils/gateway-refund-claim.util';
+import { creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
 import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
   ManualRefundDeliveryService,
@@ -2857,6 +2858,9 @@ export class RefundFlowService {
     const orderId = order.id;
     try {
       const { parked, returned } = await this.prisma.$transaction(async (tx) => {
+        // Same lock as `recordGatewayVoid`: the notice is either saved already and
+        // read here, or it finds the refund parked and tells the store itself.
+        await lockOrderLifecycle(tx, orderId, order.store_id);
         const returned = await lockRefundAndReadVoidNotice(tx, refundId);
         const parked = await tx.refunds.update({
           where: { id: refundId, state: 'processing' },
@@ -4398,6 +4402,20 @@ export class RefundFlowService {
             });
           }
 
+          // QUI-1359 — la devolución de un abono (sin productos) que se cierra a mano
+          // deja la venta a crédito igual que si la pasarela confirmara al momento.
+          const creditOrder = refund.refund_items.length === 0
+            ? await tx.orders.findFirst({
+                where: { id: orderId },
+                include: { payments: true, refunds: true },
+              })
+            : null;
+          const abono = creditOrder ? await creditAbonoRefund(tx, creditOrder, refund) : null;
+          if (abono) {
+            isFullRefund = false;
+            willPromoteOrder = false;
+          }
+
           // Paso 5 — side-effects ordinarios de pago/orden, atómicos con el
           // claim. Idempotentes para refunds atascados (la creación ya los
           // aplicó con los mismos valores) y correctivos para piernas de
@@ -4419,7 +4437,10 @@ export class RefundFlowService {
             ) {
               await tx.payments.update({
                 where: { id: linkedPaymentId },
-                data: { state: 'partially_refunded', updated_at: new Date() },
+                data: {
+                  state: abono?.paymentReturned ? 'refunded' : 'partially_refunded',
+                  updated_at: new Date(),
+                },
               });
             }
           }

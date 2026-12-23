@@ -10649,12 +10649,16 @@ export class OrderFlowService {
   private async assertNoOpenGatewayRefund(
     payments: {
       id: number;
+      state: string;
       store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
     }[],
     client: Prisma.TransactionClient | StorePrismaService,
   ): Promise<void> {
     const gatewayPaymentIds = payments
       .filter((payment) =>
+        // Already voided by an earlier cancellation of a sale that was reactivated
+        // (QUI-1361): its refund is pending, but cancelling adds no other.
+        payment.state !== 'cancelled' &&
         (API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(
           payment.store_payment_method?.system_payment_method?.type ?? '',
         ),

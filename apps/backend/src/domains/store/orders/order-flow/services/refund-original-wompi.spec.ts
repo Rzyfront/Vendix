@@ -173,7 +173,10 @@ function build(sold?: ReturnType<typeof sale>) {
         return { ...row };
       }),
       findFirst: jest.fn(async ({ where }: any) => {
-        const row = db.refunds.find((r: any) => r.id === where.id && (!where.state || r.state === where.state));
+        const row = where.refund_transaction_id !== undefined
+          ? db.refunds.find((r: any) => r.refund_transaction_id === where.refund_transaction_id)
+          : db.refunds.find((r: any) => matches(r.id, where.id) && matches(r.payment_id, where.payment_id)
+            && matches(r.state, where.state));
         return row ? refundView(row) : null;
       }),
       update: jest.fn(async ({ where, data }: any) =>
@@ -339,6 +342,42 @@ const intact = (h: ReturnType<typeof build>) => {
   expect(h.db().payments[0].state).toBe('succeeded');
   expect(h.events('refund.completed')).toHaveLength(0);
   expect(h.events('order.status_changed')).toHaveLength(0);
+};
+
+/** `cancelOrder` real, con el flujo de reembolso y la pasarela reales de `build`. */
+const cancel = (h: ReturnType<typeof build>): Promise<any> => {
+  const { prisma } = h;
+  const none = () => ({
+    findFirst: jest.fn(async () => null), findUnique: jest.fn(async () => null),
+    findMany: jest.fn(async () => []), update: jest.fn(async () => ({})),
+    updateMany: jest.fn(async () => ({ count: 0 })), create: jest.fn(async () => ({})),
+  });
+  for (const name of [
+    'invoices', 'order_installments', 'kitchen_tickets', 'kitchen_ticket_items', 'order_promotions', 'promotions',
+    'cash_register_movements', 'inventory_transactions', 'dispatch_route_stops', 'dispatch_notes', 'order_events',
+    'audit_logs', 'stock_reservations',
+  ]) prisma[name] ??= none();
+  prisma.orders.updateMany ??= jest.fn(async ({ where, data }: any) => {
+    if (!where.state.in.includes(h.db().order.state)) return { count: 0 };
+    Object.assign(h.db().order, data);
+    return { count: 1 };
+  });
+  prisma.order_items.updateMany ??= jest.fn(async () => ({ count: 0 }));
+  prisma.order_items.findMany = jest.fn(async ({ select }: any = {}) => h.db().items.map((item: any) => ({
+    ...item, ...(select?.kitchen_ticket_items ? { kitchen_ticket_items: [] } : {}),
+  })));
+  const emitter = { ...h.emitter, emitAsync: jest.fn(async () => []) };
+  const flow = new OrderFlowService(
+    prisma, emitter as any, {} as any, {} as any, {} as any,
+    { releaseReservationsByReference: jest.fn(async () => undefined) } as any,
+    {} as any, {} as any, { logCustom: jest.fn() } as any, undefined as any,
+  );
+  (flow as any).refundFlowService = h.service;
+  jest.spyOn(flow, 'getOrder').mockImplementation(async () => ({
+    ...h.db().order, shipping_tax_type: null, internal_notes: null, order_items: h.db().items,
+    payments: h.db().payments.map((row: any) => ({ ...row })),
+  }) as any);
+  return flow.cancelOrder(1, { reason: 'Sin productos' } as any);
 };
 
 describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', () => {
@@ -1613,41 +1652,6 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       h.db().items[0].cancelled_at = new Date();
       return h;
     };
-    /** `cancelOrder` real, con el flujo de reembolso y la pasarela reales de `build`. */
-    const cancel = (h: ReturnType<typeof build>): Promise<any> => {
-      const { prisma } = h;
-      const none = () => ({
-        findFirst: jest.fn(async () => null), findUnique: jest.fn(async () => null),
-        findMany: jest.fn(async () => []), update: jest.fn(async () => ({})),
-        updateMany: jest.fn(async () => ({ count: 0 })), create: jest.fn(async () => ({})),
-      });
-      for (const name of [
-        'invoices', 'order_installments', 'kitchen_tickets', 'kitchen_ticket_items', 'order_promotions', 'promotions',
-        'cash_register_movements', 'inventory_transactions', 'dispatch_route_stops', 'dispatch_notes', 'order_events',
-        'audit_logs', 'stock_reservations',
-      ]) prisma[name] ??= none();
-      prisma.orders.updateMany ??= jest.fn(async ({ where, data }: any) => {
-        if (!where.state.in.includes(h.db().order.state)) return { count: 0 };
-        Object.assign(h.db().order, data);
-        return { count: 1 };
-      });
-      prisma.order_items.updateMany ??= jest.fn(async () => ({ count: 0 }));
-      prisma.order_items.findMany = jest.fn(async ({ select }: any = {}) => h.db().items.map((item: any) => ({
-        ...item, ...(select?.kitchen_ticket_items ? { kitchen_ticket_items: [] } : {}),
-      })));
-      const emitter = { ...h.emitter, emitAsync: jest.fn(async () => []) };
-      const flow = new OrderFlowService(
-        prisma, emitter as any, {} as any, {} as any, {} as any,
-        { releaseReservationsByReference: jest.fn(async () => undefined) } as any,
-        {} as any, {} as any, { logCustom: jest.fn() } as any, undefined as any,
-      );
-      (flow as any).refundFlowService = h.service;
-      jest.spyOn(flow, 'getOrder').mockImplementation(async () => ({
-        ...h.db().order, shipping_tax_type: null, internal_notes: null, order_items: h.db().items,
-        payments: h.db().payments.map((row: any) => ({ ...row })),
-      }) as any);
-      return flow.cancelOrder(1, { reason: 'Sin productos' } as any);
-    };
     const left = (h: ReturnType<typeof build>) =>
       h.db().refunds.map((row: any) => [Number(row.amount), row.state]);
 
@@ -1761,6 +1765,198 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       expect(left(h)).toEqual([[TOTAL, 'completed']]);
       expect(h.voids).toHaveLength(1);
     });
+  });
+
+  describe('venta a crédito con un abono pagado por Wompi (unión con QUI-1361)', () => {
+    const ABONO = 40000;
+    /** Venta de $100.000 a dos cuotas: $40.000 abonados por Wompi y $60.000 por cobrar. */
+    const credit = () => {
+      const h = build();
+      const db = h.db();
+      Object.assign(db.order, {
+        state: 'processing', payment_form: '2', total_paid: ABONO, remaining_balance: TOTAL - ABONO,
+      });
+      Object.assign(db.items[0], { delivered_at: null, inventory_committed: false });
+      Object.assign(db.payments[0], {
+        amount: ABONO,
+        gateway_response: { payment_type: 'online', credit_payment_leg: true, credit_installment_id: 1, applied_amount: ABONO },
+      });
+      db.installments = [
+        { id: 1, order_id: 1, installment_number: 1, amount: 50000, amount_paid: ABONO, remaining_balance: 10000, state: 'partial' },
+        { id: 2, order_id: 1, installment_number: 2, amount: 50000, amount_paid: 0, remaining_balance: 50000, state: 'pending' },
+      ];
+      db.receivables = [{
+        id: 30, source_id: 1, store_id: 10, source_type: 'credit_sale', original_amount: TOTAL,
+        paid_amount: ABONO, balance: TOTAL - ABONO, cancelled_amount: 0, status: 'partial',
+      }];
+      const number = (data: any) => Object.fromEntries(Object.entries(data).map(
+        ([key, value]) => [key, Prisma.Decimal.isDecimal(value) ? Number(value) : value],
+      ));
+      h.prisma.order_installments = {
+        findMany: jest.fn(async () => h.db().installments.map((row: any) => ({ ...row }))),
+        updateMany: jest.fn(async ({ data }: any) => {
+          h.db().installments.forEach((row: any) => Object.assign(row, number(data)));
+          return { count: h.db().installments.length };
+        }),
+      };
+      h.prisma.accounts_receivable = {
+        findMany: jest.fn(async () => h.db().receivables.map((row: any) => ({
+          ...row, ar_payments: [{ id: 40, payment_id: 100, amount: ABONO, payment_method: 'wompi', refunds: null }],
+        }))),
+        update: jest.fn(async ({ data }: any) => Object.assign(h.db().receivables[0], number(data))),
+      };
+      return h;
+    };
+    /** Orden, cuotas, Cartera y pago, como los ve la tienda. */
+    const books = (h: ReturnType<typeof build>) => {
+      const { order, installments, receivables, payments } = h.db();
+      return structuredClone({
+        order: [order.state, order.total_paid, order.remaining_balance],
+        installments: installments.map((row: any) => [row.amount_paid, row.remaining_balance, row.state]),
+        receivable: [receivables[0].paid_amount, receivables[0].balance, receivables[0].status],
+        payment: payments[0].state,
+      });
+    };
+    const refunds = (h: ReturnType<typeof build>) =>
+      h.db().refunds.map((row: any) => [Number(row.amount), row.state]);
+    const accounting = (h: ReturnType<typeof build>) =>
+      [...h.events('refund.completed'), ...h.events('credit_sale.voided')].length + h.delivery.deliver.mock.calls.length;
+    /** La devuelta: la venta sigue activa debiendo lo mismo y solo cambia ese pago. */
+    const expectReturnedOnce = (h: ReturnType<typeof build>, before: ReturnType<typeof books>) => {
+      expect(books(h)).toEqual({ ...before, payment: 'refunded' });
+      expect(refunds(h)).toEqual([[ABONO, 'completed']]);
+    };
+    /** Cancelar después cierra la deuda y no devuelve el abono otra vez. */
+    const expectCancelsWithoutReturningAgain = async (h: ReturnType<typeof build>) => {
+      await cancel(h);
+      expect(books(h)).toMatchObject({ order: ['cancelled', ABONO, TOTAL - ABONO], payment: 'refunded' });
+      expect(h.db().receivables[0]).toMatchObject({ balance: 0, status: 'cancelled' });
+      expect(h.db().installments.map((row: any) => row.state)).toEqual(['cancelled', 'cancelled']);
+      expect(refunds(h)).toEqual([[ABONO, 'completed']]);
+      expect(h.events('credit_sale.voided')).toHaveLength(1);
+      expect(h.voids).toHaveLength(1);
+    };
+
+    it('Wompi confirma al momento: se devuelve una vez y la venta sigue debiendo lo mismo', async () => {
+      const h = credit();
+      const before = books(h);
+      expect(await h.direct()).toMatchObject({ success: true, status: 'succeeded' });
+      expect(h.voids).toEqual([expect.objectContaining({ inTransaction: false, payment: 'succeeded', order: 'processing' })]);
+      expectReturnedOnce(h, before);
+      await expect(h.direct()).rejects.toBeDefined();
+      await expectCancelsWithoutReturningAgain(h);
+    });
+
+    it('sin confirmar no cambia nada ni se puede cancelar; al confirmar se aplica una sola vez', async () => {
+      const h = credit();
+      const before = books(h);
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      expect(await h.direct()).toMatchObject({ success: false, status: 'pending' });
+      expect(books(h)).toEqual(before);
+      expect(refunds(h)).toEqual([[ABONO, 'processing']]);
+
+      await expect(cancel(h)).rejects.toMatchObject({ errorCode: 'ORD_CANCEL_GATEWAY_REFUND_001' });
+      await expect(h.direct()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_IN_PROGRESS_001' });
+      expect(books(h)).toEqual(before);
+      expect(refunds(h)).toEqual([[ABONO, 'processing']]);
+      expect(accounting(h)).toBe(0);
+
+      // El aviso de Wompi solo deja constancia: lo cierra una persona.
+      h.remote.status = 'VOIDED';
+      await h.notice();
+      expect(books(h)).toEqual(before);
+      expect(accounting(h)).toBe(0);
+
+      await h.resolve('completed');
+      expectReturnedOnce(h, before);
+      expect(h.delivery.deliver).toHaveBeenCalledTimes(1);
+      await expect(h.resolve('completed')).rejects.toMatchObject({ errorCode: 'REF_RESOLUTION_CONFLICT_001' });
+      expect(h.delivery.deliver).toHaveBeenCalledTimes(1);
+      expect(h.events('order.status_changed')).toHaveLength(0);
+      await expectCancelsWithoutReturningAgain(h);
+    });
+
+    it('sin confirmar y devuelto por transferencia: queda igual y tampoco se devuelve otra vez', async () => {
+      const h = credit();
+      const before = books(h);
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.direct();
+      await h.resolve('completed', 900, RefundPayoutChannel.BANK_TRANSFER);
+      expectReturnedOnce(h, before);
+      await expectCancelsWithoutReturningAgain(h);
+    });
+
+    it('si Wompi la rechaza, o se cierra como «Fallido», todo queda como estaba y se puede reintentar', async () => {
+      const h = credit();
+      const before = books(h);
+      const accept = h.remote.onVoid;
+      h.remote.onVoid = () => ({ status: 422, body: { error: { reason: 'No se puede anular' } } });
+      expect(await h.direct()).toMatchObject({ success: false, status: 'failed' });
+      expect(books(h)).toEqual(before);
+
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.direct();
+      await h.resolve('failed', 901);
+      expect(books(h)).toEqual(before);
+      expect(accounting(h)).toBe(0);
+
+      h.remote.onVoid = accept;
+      await h.direct();
+      expect(books(h)).toEqual({ ...before, payment: 'refunded' });
+      expect(refunds(h).map(([, state]: any) => state)).toEqual(['failed', 'failed', 'completed']);
+    });
+
+    it('cancelada, reactivada y vuelta a cancelar con el abono por devolver a mano: sigue siendo una sola devolución', async () => {
+      const h = credit();
+      await cancel(h);
+      expect(refunds(h)).toEqual([[ABONO, 'processing']]);
+      expect(h.db().payments[0].state).toBe('cancelled');
+      h.db().order.state = 'processing';
+      await cancel(h);
+      expect(h.db().order.state).toBe('cancelled');
+      expect(refunds(h)).toEqual([[ABONO, 'processing']]);
+      expect(h.voids).toHaveLength(0);
+    });
+
+    it('desde la orden, «Pago original» avisa y no registra ni pide nada', async () => {
+      const h = credit();
+      h.db().order.state = 'delivered';
+      h.db().items[0].delivered_at = new Date();
+      const before = books(h);
+      await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_ORIGINAL_MIXED_ONLINE_001' });
+      expect(books(h)).toEqual(before);
+      expect(h.db().refunds).toEqual([]);
+      expect(h.voids).toHaveLength(0);
+    });
+
+    it('un crédito ya pagado del todo por Wompi pasa a «Reembolsada» solo al confirmarse', async () => {
+      const h = credit();
+      Object.assign(h.db().order, { state: 'delivered', total_paid: TOTAL, remaining_balance: 0 });
+      Object.assign(h.db().payments[0], { amount: TOTAL });
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.direct();
+      expect(h.db().order.state).toBe('delivered');
+      h.remote.status = 'VOIDED';
+      await h.resolve('completed');
+      expect(h.db().order.state).toBe('refunded');
+      expect(h.db().payments[0].state).toBe('refunded');
+      expect(refunds(h)).toEqual([[TOTAL, 'completed']]);
+    });
+  });
+
+  it('una respuesta sin confirmar espera el mismo bloqueo que el aviso de Wompi: la alerta no se pierde', async () => {
+    const h = build();
+    h.remote.onVoid = () => {
+      h.prisma.$queryRaw.mockClear();
+      return new TypeError('socket hang up');
+    };
+    await h.refund();
+    const locks = h.prisma.$queryRaw.mock.calls.map(([sql]: any) => /FROM (\w+)/.exec(sql.join('?'))?.[1]);
+    expect(locks[0]).toBe('orders');
+    expect(locks.at(-1)).toBe('refunds');
+    h.remote.status = 'VOIDED';
+    await h.notice();
+    expect(h.alerts()).toEqual([expect.objectContaining({ outcome: 'to_close', refund_id: 900 })]);
   });
 
   it('un cobro por retención (`GR-…`) no es una transacción de Wompi: no se consulta ni queda fallido', async () => {

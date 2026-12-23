@@ -1805,6 +1805,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         amount: 3800,
       });
 
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: 3830 }]);
       eventEmitter.emit.mockClear();
 
       await service.createRefund(3830, {
