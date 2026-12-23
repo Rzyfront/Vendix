@@ -3664,6 +3664,64 @@ describe('ProductsService', () => {
     });
   });
 
+  // QUI-1364 — «Seleccionar los N del filtro» debe tomar los mismos productos
+  // que la lista: un filtro ignorado por findIds editaría productos de más.
+  describe('filtro category_ids: findIds usa el mismo where que findAll', () => {
+    const inCategories = {
+      product_categories: { some: { category_id: { in: [3, 7] } } },
+    };
+    const wheres = async (extra: Partial<ProductQueryDto>) => {
+      const { findMany, count } = mockPrismaService.products;
+      findMany.mockResolvedValue([]);
+      count.mockResolvedValue(0);
+      findMany.mockClear();
+      count.mockClear();
+      await service.findAll({ page: 1, limit: 10, ...extra } as ProductQueryDto);
+      const list = findMany.mock.calls[0][0].where;
+      findMany.mockClear();
+      count.mockClear();
+      await service.findIds(extra as ProductQueryDto);
+      expect(findMany.mock.calls[0][0].where).toEqual(list);
+      expect(count.mock.calls[0][0].where).toEqual(list);
+      return list;
+    };
+
+    it('varias categorías: en cualquiera de ellas', async () => {
+      const where = await wheres({ category_ids: [3, 7] });
+      expect(where.AND.slice(1)).toEqual([inCategories]);
+    });
+
+    it('con «Sin categoría» une, no intersecta', async () => {
+      const where = await wheres({ category_ids: [3, 7], without_category: true });
+      expect(where.AND.slice(1)).toEqual([
+        { OR: [inCategories, { product_categories: { none: {} } }] },
+      ]);
+      expect(where.AND[0]).not.toHaveProperty('product_categories');
+    });
+
+    it('se suma a la búsqueda, el estado, el tipo y la naturaleza', async () => {
+      const where = await wheres({
+        category_ids: [3, 7],
+        search: 'cafe',
+        state: 'active' as any,
+        product_type: 'physical' as any,
+        usage_nature: 'sale' as any,
+      });
+      expect(where.AND[0]).toMatchObject({
+        state: 'active',
+        product_type: 'physical',
+        OR: expect.any(Array),
+      });
+      expect(where.AND).toHaveLength(3);
+      expect(where.AND[1]).toEqual(inCategories);
+    });
+
+    it('vacío no filtra', async () => {
+      const where = await wheres({ category_ids: [] });
+      expect(where).not.toHaveProperty('AND');
+    });
+  });
+
   describe('Hotelería R5 — noches "Noche – {tipo}" (findAll)', () => {
     const run = async (extra: Partial<ProductQueryDto>) => {
       mockPrismaService.products.findMany.mockResolvedValue([]);
@@ -5865,6 +5923,30 @@ describe('ProductsService', () => {
         expect(c.sql).not.toContain('p.brand_id IS NULL');
         expect(c.sql).not.toContain('NOT EXISTS (SELECT 1 FROM public.product_categories');
       }
+    });
+
+    it('category_ids llega al SQL de findIds y findAll, y a la clave de caché (QUI-1364)', async () => {
+      const { calls } = primeTx([{ id: 11 }], 1);
+      mockPrismaService.products.findMany.mockResolvedValue([]);
+      const query = { search: 'cafe', category_ids: [3, 7], without_category: true };
+      await RequestContextService.run(CTX_1, () => service.findIds(query as any));
+      await RequestContextService.run(CTX_1, () =>
+        service.findAll({ ...query, page: 1, limit: 10 } as any),
+      );
+      const raw = calls.filter((c) => c.method === 'query');
+      expect(raw).toHaveLength(4);
+      for (const c of raw) {
+        expect(c.sql).toMatch(
+          /\(EXISTS \(SELECT 1 FROM public\.product_categories pc WHERE pc\.product_id = p\.id AND pc\.category_id = ANY\(\$\d+::int\[\]\)\) OR NOT EXISTS/,
+        );
+      }
+
+      const key = (q: any) =>
+        (service as any).buildSmartSearchCacheKey(1, 'cafe', q);
+      expect(key({ category_ids: [3] })).not.toBe(key({}));
+      expect(key({ category_ids: [3] })).not.toBe(key({ category_ids: [3, 7] }));
+      expect(key({ category_ids: [7, 3] })).toBe(key({ category_ids: [3, 7] }));
+      expect(key({ category_ids: [] })).toBe(key({}));
     });
 
     it('clave de caché L2 difiere con/sin without_* y sin filtros no cambia', () => {
