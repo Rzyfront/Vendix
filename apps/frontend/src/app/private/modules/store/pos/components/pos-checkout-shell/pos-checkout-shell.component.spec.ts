@@ -4130,10 +4130,9 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       product_id: 9,
       quantity: 2,
       product_variant_id: undefined,
+      // QUI-1362 — vacío a propósito: el servidor exige las obligatorias.
+      option_ids: [],
     });
-    // QUI-1277 — sin adiciones `option_ids` no viaja: un backend anterior lo
-    // rechaza (forbidNonWhitelisted) durante el despliegue.
-    expect('option_ids' in lines[0]).toBeFalse();
     expect(lines[1]).toEqual(
       jasmine.objectContaining({ product_id: 10, is_takeaway: true }),
     );

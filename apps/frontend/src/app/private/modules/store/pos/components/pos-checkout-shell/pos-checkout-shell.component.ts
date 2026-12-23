@@ -4172,9 +4172,8 @@ export class PosCheckoutShellComponent {
         }),
         // Nota del mesero por línea capturada en el carrito
         ...(it.notes?.trim() && { notes: it.notes.trim() }),
-        // QUI-1277 — adiciones: el servidor valida reglas y precio. Solo
-        // viaja con adiciones (ver `tableLineOptionIds`).
-        ...tableLineOptionIds(it.option_ids),
+        // QUI-1277 — adiciones: el servidor valida reglas y precio.
+        ...tableLineOptionIds(it),
         ...(it.option_notes?.length && { option_notes: it.option_notes }),
       }));
     if (items.length === 0) {

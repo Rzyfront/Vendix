@@ -336,7 +336,7 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     expect(c.quantityOf(70)).toBe(1);
   });
 
-  it('la mesa no manda option_ids sin adiciones (un backend anterior lo rechaza)', () => {
+  it('QUI-1362: sin adiciones la mesa manda option_ids vacío, para que el servidor exija las obligatorias', () => {
     getGroupsForProduct.and.returnValue(of([]));
     const c = fixture.componentInstance;
     const sent: any[] = [];
@@ -344,7 +344,7 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     c.onRowBodyClick(pizza);
     c.onSubmit();
     expect(sent.length).toBe(1);
-    expect('option_ids' in sent[0]).toBeFalse();
+    expect(sent[0].option_ids).toEqual([]);
   });
 
   it('la cuenta de una estación de servicio no pregunta adiciones', () => {
@@ -497,8 +497,8 @@ describe('AddItemsModalComponent — «+» con variantes o adiciones abre su sel
 
     c.onSubmit();
     expect(sent).toEqual([
-      { product_id: 80, quantity: 3, product_variant_id: 1 },
-      { product_id: 80, quantity: 1, product_variant_id: 2 },
+      { product_id: 80, quantity: 3, product_variant_id: 1, option_ids: [] },
+      { product_id: 80, quantity: 1, product_variant_id: 2, option_ids: [] },
     ]);
   });
 
@@ -870,9 +870,34 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
 
     submitButton(host).click();
     expect(sent).toEqual([
-      { product_id: 70, quantity: 2 },
-      { product_id: 71, quantity: 1 },
+      { product_id: 70, quantity: 2, option_ids: [] },
+      { product_id: 71, quantity: 1, option_ids: [] },
     ]);
+  });
+
+  it('QUI-1362: una adición obligatoria bloquea «Agregar» hasta elegirla', async () => {
+    spyOn(TestBed.inject(PosProductOptionsService), 'getGroupsForProduct').and.returnValue(of([{
+      id: 2, name: 'Término de la carne', min_select: 0, max_select: 1, is_required: true, scope: 'per_unit',
+      options: [{ id: 21, name: 'Tres cuartos', price_delta: 0 }],
+    } as PosProductOptionGroup]));
+    const host = await open();
+    const c = fixture.componentInstance;
+    c.onRowBodyClick(pizza);
+    await fixture.whenStable();
+    const selector = host.querySelector<HTMLElement>('app-pos-option-selector')!;
+    const add = () => Array.from(selector.querySelectorAll('button')).pop() as HTMLButtonElement;
+    expect(add().disabled).toBeTrue();
+    expect(selector.textContent).toContain('Elige 1 opción en Término de la carne');
+    expect(c.quantityOf(70)).toBe(0);
+
+    selector.querySelector<HTMLButtonElement>('button[aria-pressed]')!.click();
+    await fixture.whenStable();
+    expect(add().disabled).toBeFalse();
+    add().click();
+    const sent: any[] = [];
+    c.addItems.subscribe((items) => sent.push(...items));
+    c.onSubmit();
+    expect(sent.map((i) => i.option_ids)).toEqual([[21]]);
   });
 
   it('«Ver detalle» abre el cajón «Tu pedido» de la tienda con las líneas y los montos de siempre', async () => {
@@ -1181,7 +1206,7 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
 
     byTestId<HTMLButtonElement>(host, 'order-sheet-cta')!.click();
     await fixture.whenStable();
-    expect(sent).toEqual([{ product_id: 70, quantity: 2 }]);
+    expect(sent).toEqual([{ product_id: 70, quantity: 2, option_ids: [] }]);
     expect(byTestId(host, 'add-items-details')).toBeNull();
   });
 

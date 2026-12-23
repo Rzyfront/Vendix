@@ -135,7 +135,8 @@
                 cardConfig().detailKeys && cardConfig().detailKeys!.length > 0
               ) {
                 <div class="card-details-grid">
-                  @for (field of cardConfig().detailKeys; track field) {
+                  @let detailFields = getDetailFields(item);
+                  @for (field of detailFields; track field) {
                     <div
                       class="detail-item"
                       [ngClass]="
@@ -216,7 +217,7 @@
                     </div>
                   }
                   <!-- Optional Placeholder for extra detail flex alignment -->
-                  @if (cardConfig().detailKeys!.length % 3 !== 0) {
+                  @if (detailFields.length % 3 !== 0) {
                     <div class="detail-item-spacer"></div>
                   }
                 </div>

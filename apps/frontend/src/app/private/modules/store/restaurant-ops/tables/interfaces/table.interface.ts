@@ -186,6 +186,8 @@ export interface TableSessionOrder {
   has_settled_payment?: boolean;
   /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
   balance_due?: number;
+  /** Propina ya incluida en `grand_total`. Ausente para el rol cocina. */
+  tip_amount?: number | string | null;
   /**
    * Customer assigned to the order, or `null` when the table is
    * anonymous. Populated by the enriched `GET /store/table-sessions/:id`

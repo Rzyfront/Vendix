@@ -2664,8 +2664,7 @@ export class PosComponent {
         line.notes = trimmedNote;
       }
       // QUI-1277 — adiciones de la línea; el servidor valida reglas y precio.
-      // Solo viaja con adiciones (ver `tableLineOptionIds`).
-      Object.assign(line, tableLineOptionIds(it.option_ids));
+      Object.assign(line, tableLineOptionIds(it));
       if (it.option_notes?.length) line.option_notes = it.option_notes;
       items.push(line);
     }
@@ -3107,7 +3106,10 @@ export class PosComponent {
       ...(submit.amountReceived != null
         ? { amount_received: Number(submit.amountReceived) }
         : {}),
-      ...(submit.amount != null ? { amount: Number(submit.amount) } : {}),
+      // Al quitar la propina se cobra el saldo completo: `amount` aún la trae.
+      ...(submit.amount != null && !submit.removesPriorTip
+        ? { amount: Number(submit.amount) }
+        : {}),
       ...(submit.reference ? { payment_reference: submit.reference } : {}),
       ...(submit.tip != null && submit.tip > 0
         ? {
@@ -3120,7 +3122,9 @@ export class PosComponent {
               ? { tip_waiter_id: Number(submit.tipWaiterId) }
               : {}),
           }
-        : {}),
+        : submit.removesPriorTip
+          ? { tip_amount: 0 } // QUI-1362 — quita la propina del cobro anulado.
+          : {}),
       ...(submit.bankAccountId != null
         ? { bank_account_id: Number(submit.bankAccountId) }
         : {}),

@@ -326,9 +326,36 @@ describe('Cuenta de mesa con promoción de producto', () => {
       });
     });
 
-    it('anulado un pago con propina, la propina nueva se suma a la que ya mostraba la cuenta', async () => {
+    it('anulado un pago con propina, queda solo la propina nueva (QUI-1362)', async () => {
       openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
       await charge(payments(), { expected_amount_due: 116800, tip_amount: 2000, tip_type: 'fixed', tip_value: 2000 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({
+        grand_total: 113800, tip_amount: 2000, tip_type: 'fixed', tip_value: 2000,
+      });
+    });
+
+    it('anulado un pago con propina, un 0 explícito la quita; con un pago vigente no', async () => {
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
+      await charge(payments(), { expected_amount_due: 116800, tip_amount: 0 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({
+        grand_total: 111800, tip_amount: 0, tip_type: null, tip_value: null, tip_waiter_id: null,
+      });
+
+      ordersUpdate.mockClear();
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
+      tx.payments = {
+        findMany: jest.fn().mockResolvedValue([{ id: 1, state: 'succeeded', amount: 60000, withheld_amount: 0 }]),
+      };
+      await charge(payments(), { expected_amount_due: 56800, tip_amount: 0 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({ grand_total: 116800, tip_amount: 5000 });
+    });
+
+    it('con un pago vigente, la propina nueva sí se suma a la ya recibida', async () => {
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
+      tx.payments = {
+        findMany: jest.fn().mockResolvedValue([{ id: 1, state: 'succeeded', amount: 60000, withheld_amount: 0 }]),
+      };
+      await charge(payments(), { expected_amount_due: 56800, tip_amount: 2000, tip_type: 'fixed', tip_value: 2000 });
       expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({ grand_total: 118800, tip_amount: 7000, tip_waiter_id: 8 });
     });
 
