@@ -649,14 +649,14 @@ describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1
     const preview = await tool.preview!(args, ctx);
     expect(preview.status).toBe('error');
     expect(preview.message).toContain('«Reactivar»');
-    expect(String(await tool.handler(args, ctx))).toContain('Reactivar');
+    expect(String(await tool.handler!(args, ctx))).toContain('Reactivar');
     expect(orderFlowService.forceOrderState).not.toHaveBeenCalled();
   });
 
   it('una venta de contado cancelada sigue igual', async () => {
     const { tool, orderFlowService } = build('1');
     expect((await tool.preview!(args, ctx)).status).toBe('ok');
-    await tool.handler(args, ctx);
+    await tool.handler!(args, ctx);
     expect(orderFlowService.forceOrderState).toHaveBeenCalledWith(7, 'processing', expect.anything());
   });
 });
