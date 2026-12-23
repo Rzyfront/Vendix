@@ -2941,6 +2941,109 @@ export const ErrorCodes = {
     devMessage:
       'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
   },
+  // QUI-1359 — devolución por «Pago original» a través de la pasarela.
+  REFUND_GATEWAY_FULL_ONLY_001: {
+    code: 'REFUND_GATEWAY_FULL_ONLY_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_CARD_ONLY_001: {
+    code: 'REFUND_GATEWAY_CARD_ONLY_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_NOT_FOUND_001: {
+    code: 'REFUND_GATEWAY_NOT_FOUND_001',
+    httpStatus: 409,
+    devMessage:
+      'No encontramos este pago en la pasarela, así que no se le puede pedir la devolución. Elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_REJECTED_001: {
+    code: 'REFUND_GATEWAY_REJECTED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_IN_PROGRESS_001: {
+    code: 'REFUND_GATEWAY_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
+  },
+  ORD_CANCEL_GATEWAY_REFUND_001: {
+    code: 'ORD_CANCEL_GATEWAY_REFUND_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta orden tiene una devolución por la pasarela «En proceso» y no se puede cancelar todavía. Revísala en el historial de reembolsos de la orden: cuando quede «Completado» o «Fallido», podrás continuar.',
+  },
+  REFUND_GATEWAY_ANSWERING_001: {
+    code: 'REFUND_GATEWAY_ANSWERING_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela todavía está respondiendo esta devolución. Espera unos minutos, actualiza la orden y revisa cómo quedó.',
+  },
+  REFUND_GATEWAY_NOT_CLOSED_001: {
+    code: 'REFUND_GATEWAY_NOT_CLOSED_001',
+    httpStatus: 409,
+    devMessage:
+      'La devolución ya se pidió a la pasarela, pero no se pudo terminar de registrar en Vendix. No la pidas otra vez: revísala en el historial de reembolsos de la orden y usa «Resolver manualmente».',
+  },
+  REFUND_GATEWAY_PAYMENT_STATE_001: {
+    code: 'REFUND_GATEWAY_PAYMENT_STATE_001',
+    httpStatus: 409,
+    devMessage:
+      '«Pago original» no puede devolver este pago: ya tuvo una devolución o no está confirmado. Elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_SERIAL_001: {
+    code: 'REFUND_GATEWAY_SERIAL_001',
+    httpStatus: 409,
+    devMessage:
+      'Todavía no se devolvió dinero: un serial de esta venta ya no figura como vendido y no puede volver al inventario. Elige «No devolver» en ese producto o corrige el estado del serial.',
+  },
+  REFUND_GATEWAY_REVERSED_001: {
+    code: 'REFUND_GATEWAY_REVERSED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela ya devolvió este dinero: no se puede marcar como «Fallido». Márcalo como «Completado».',
+  },
+  REFUND_GATEWAY_UNCHECKED_001: {
+    code: 'REFUND_GATEWAY_UNCHECKED_001',
+    httpStatus: 409,
+    devMessage:
+      'No pudimos consultar en la pasarela si este dinero ya salió, así que todavía no se puede marcar como «Fallido». Inténtalo de nuevo en unos minutos. Si ya lo devolviste por otro medio, márcalo como «Completado» con ese canal.',
+  },
+  REFUND_GATEWAY_STILL_APPROVED_001: {
+    code: 'REFUND_GATEWAY_STILL_APPROVED_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi responde que este pago sigue aprobado: todavía no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Si ya lo devolviste por otro medio, elige ese canal. Si no, márcalo como «Fallido» y vuelve a intentarlo.',
+  },
+  REFUND_GATEWAY_STILL_APPROVED_002: {
+    code: 'REFUND_GATEWAY_STILL_APPROVED_002',
+    httpStatus: 409,
+    devMessage:
+      'Wompi responde que este pago sigue aprobado: no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Devuélveselo al cliente por otro medio y elige ese canal, o anúlalo en Wompi y vuelve a completarlo.',
+  },
+  REFUND_GATEWAY_WAIT_001: {
+    code: 'REFUND_GATEWAY_WAIT_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi todavía puede confirmar esta devolución. Espera antes de marcarla como «Fallido» o de completarla por otro medio: si Wompi la confirma después, el cliente recibiría el dinero dos veces.',
+  },
+  REFUND_PAYMENT_VOIDED_001: {
+    code: 'REFUND_PAYMENT_VOIDED_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi avisó que ya le devolvió al cliente un pago de esta venta. Si lo reembolsas por otro medio, puede recibir el dinero dos veces. Revísalo en Wompi y confirma en el resumen del reembolso que quieres continuar.',
+  },
+  REFUND_GATEWAY_CHANNEL_001: {
+    code: 'REFUND_GATEWAY_CHANNEL_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela ya devolvió este dinero: complétalo con el canal «Pasarela de pago».',
+  },
   REF_TAX_BREAKDOWN_MISSING_001: {
     code: 'REF_TAX_BREAKDOWN_MISSING_001',
     httpStatus: 409,
@@ -4713,6 +4816,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage:
       'Invoice note source item is missing, ambiguous, or does not belong to the corrected invoice',
+  },
+  INVOICING_REFUND_UNCONFIRMED_001: {
+    code: 'INVOICING_REFUND_UNCONFIRMED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   },
   INVOICING_NOTE_LIMIT_001: {
     code: 'INVOICING_NOTE_LIMIT_001',

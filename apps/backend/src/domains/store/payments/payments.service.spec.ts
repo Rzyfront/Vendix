@@ -165,6 +165,7 @@ describe('PaymentsService', () => {
       lodging_folios: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
       store_users: {
         findMany: jest.fn(),
       },
@@ -950,6 +951,39 @@ describe('PaymentsService', () => {
         expect(spy).toHaveBeenCalledTimes(1);
       },
     );
+
+    describe('QUI-1359: solo se anuncia como devuelto lo que la pasarela confirmó', () => {
+      const answer = (result: any) => {
+        jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
+          id: 100,
+          transaction_id: 'txn_g',
+          orders: mockOrder,
+          store_payment_method: { system_payment_method: { type: 'wompi' } },
+        } as any);
+        jest
+          .spyOn(prisma.store_users, 'findMany')
+          .mockResolvedValue([{ store_id: 1 }] as any);
+        jest.spyOn(paymentGateway, 'refundPayment').mockResolvedValue(result);
+        return service.refundPayment('txn_g', { paymentId: 'txn_g' }, mockUser);
+      };
+
+      it('rechazada: error claro con el motivo, nunca «reembolsado»', async () => {
+        await expect(
+          answer({ success: false, status: 'failed', amount: 50, message: 'Transacción ya liquidada' }),
+        ).rejects.toMatchObject({
+          errorCode: 'REFUND_GATEWAY_REJECTED_001',
+          message: expect.stringContaining('Motivo: Transacción ya liquidada'),
+        });
+      });
+
+      // Wompi puede contestar `pending` con `success` en true o en false.
+      it.each([true, false])('sin confirmar (success=%s): dice que quedó en proceso', async (success) => {
+        const result = await answer({ success, status: 'pending', amount: 50 });
+        expect(result.success).toBe(false);
+        expect(result.message).toContain('«En proceso»');
+        expect(result.message).not.toMatch(/refunded successfully/i);
+      });
+    });
 
     it('should throw error if payment not found', async () => {
       const refundDto = {

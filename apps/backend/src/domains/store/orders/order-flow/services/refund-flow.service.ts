@@ -35,6 +35,7 @@ import {
   RefundCalculationService,
   RefundCalculationResult,
   REFUND_LEDGER_STATES,
+  type CalculateRefundParams,
 } from './refund-calculation.service';
 import { RefundCoverageService } from './refund-coverage.service';
 import { cashCancellationNotes } from '../../shared/emptied-order.util';
@@ -42,6 +43,7 @@ import { StockLevelManager } from '../../../inventory/shared/services/stock-leve
 import { resolveRefundStockUnits } from '../../../products/services/packaging.util';
 import { CreateRefundDto } from '../dto/create-refund.dto';
 import { RefundPayoutChannel } from '../dto/resolve-refund.dto';
+import { lockOrderLifecycle } from '../order-lifecycle-lock.util';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { SettingsService } from '../../../settings/settings.service';
 import { SessionsService } from '../../../cash-registers/sessions/sessions.service';
@@ -69,6 +71,20 @@ import { AuditResource } from '@common/audit/audit.service';
 import { WalletService } from '../../../wallet/wallet.service';
 import { WalletBalanceService } from '../../../wallet/services/wallet-balance.service';
 import { PaymentGatewayService } from '../../../payments/services/payment-gateway.service';
+import {
+  GATEWAY_VOID_NOTICED_EVENT,
+  OPEN_GATEWAY_REFUND_STATES,
+  gatewayRefundClaim,
+  lateVoidWait,
+  lockRefundAndReadVoidNotice,
+  minutesUntil,
+  readVoidNoticedAt,
+  voidedPaymentsStillHeld,
+  waitText,
+  type GatewayVoidNoticedEvent,
+} from '../../../payments/utils/gateway-refund-claim.util';
+import { creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
+import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
   ManualRefundDeliveryService,
   MANUAL_REFUND_DELIVERY_KEY,
@@ -159,6 +175,67 @@ export interface DishRefundPostCommit {
   }>;
 }
 
+/** Fields of a returned line that decide its stock movement. */
+type RefundStockItem = Pick<
+  RefundCalculationResult['items'][number],
+  'order_item_id' | 'quantity' | 'inventory_action' | 'location_id' | 'reason'
+>;
+
+type RefundStockOrderItem = Prisma.order_itemsGetPayload<{
+  include: {
+    products: { select: { id: true; track_inventory: true; product_type: true; is_combo: true } };
+    product_variants: { select: { id: true } };
+  };
+}>;
+
+/**
+ * QUI-1359 — what `refunds.gateway_response` says while a gateway refund is open.
+ * `stock_pending`: nothing went back to inventory yet; whoever completes it does it.
+ */
+interface OpenGatewayRefund {
+  awaiting_gateway?: boolean;
+  /** The cancellation could not return it through the gateway: a person pays it out. */
+  manual_payout_required?: boolean;
+  gateway_reversed?: boolean;
+  stock_pending?: boolean;
+  /** Why the stock could not move, when the refund was completed without it. */
+  stock_error?: string;
+  /** Until then the request that asked the gateway owns the refund. */
+  answer_due_at?: string;
+  /** Until then it can only be closed as returned by the gateway. */
+  late_void_until?: string;
+  /** When the store was told that the gateway returned it (`recordGatewayVoid`). */
+  void_noticed_at?: string;
+}
+
+/** What a payment settled of the sale, in cents: its money plus what was withheld. */
+const settledCents = (p: { amount: unknown; withheld_amount?: unknown }): number =>
+  toCents(p.amount) + toCents(p.withheld_amount);
+
+/** Everything the order received, in cents, returned or not. */
+const receivedCents = (
+  payments: Array<{ state: string; amount: unknown; withheld_amount?: unknown }>,
+): number =>
+  payments
+    .filter((p) => ['succeeded', 'captured', 'partially_refunded', 'refunded'].includes(p.state))
+    .reduce((sum, p) => sum + settledCents(p), 0);
+
+function readOpenGatewayRefund(response: unknown): OpenGatewayRefund {
+  return response && typeof response === 'object' && !Array.isArray(response)
+    ? (response as OpenGatewayRefund)
+    : {};
+}
+
+/** What `recordGatewayVoid` saved, and whether the store still has to be told. */
+interface NoticedVoid {
+  order: { id: number; store_id: number; order_number: string | null };
+  payment: { id: number; amount: unknown };
+  refundId: number | null;
+  reopens: boolean;
+  outcome: GatewayVoidNoticedEvent['outcome'];
+  tell: boolean;
+}
+
 /** One settled leg to return: either a `payments` row (`payment_id`) or a
  * real CxC abono (`ar_payment_id`) — never both, never neither.
  */
@@ -186,7 +263,25 @@ export type CancellationLegRefundResult = Awaited<
   ReturnType<RefundFlowService['recordCancellationCashRefund']>
 > & { leg: CancellationPendingLeg };
 
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** Drops what a rolled back transaction had collected. */
+function clearDishPostCommit(postCommit: DishRefundPostCommit): void {
+  postCommit.cancelledTicketIds.length = 0;
+  postCommit.updatedTicketIds.length = 0;
+  postCommit.reclassJobs.length = 0;
+}
+
 const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
+
+/** What the gateway answered to a refund (`dispatchRefundProcessor`). */
+interface GatewayReversalOutcome {
+  status: 'completed' | 'failed' | 'processing';
+  message?: string;
+  refundId?: string;
+  gatewayResponse?: unknown;
+}
 
 type RefundLeg = {
   id: number;
@@ -194,6 +289,8 @@ type RefundLeg = {
   amount?: unknown;
   paid_at?: unknown;
   gateway_response?: unknown;
+  transaction_id?: string | null;
+  gateway_reference?: string | null;
   store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
 };
 
@@ -306,6 +403,43 @@ export async function onlinePaymentBlocksOriginalRefund(
     select: { id: true },
   });
   return receivableAbono !== null;
+}
+
+/**
+ * QUI-1359 — el pago por Wompi consta como hecho por un medio sin tarjeta (PSE,
+ * Nequi…), que Wompi no anula. Si la respuesta guardada no trae el medio devuelve
+ * `false`: lo decide la consulta a Wompi al pedir la devolución.
+ */
+export function paidWithoutCardOnWompi(payment: { gateway_response?: unknown }): boolean {
+  const response = payment.gateway_response as any;
+  const txn =
+    response?.data?.transaction ??
+    response?.transaction ??
+    response?.provider_response ??
+    response?.data ??
+    response;
+  const type = txn?.payment_method_type ?? txn?.payment_method?.type;
+  return typeof type === 'string' && type !== '' && type !== 'CARD';
+}
+
+/**
+ * Tipo del método con el que se cobró el pago. QUI-1194: a recognized deposit
+ * advance reads as method-less (non-cash channel), as before it carried a method.
+ */
+function refundPaymentType(
+  payment: Pick<RefundLeg, 'transaction_id' | 'store_payment_method'> | null | undefined,
+): string | null {
+  return payment && isDepositAdvancePayment(payment.transaction_id)
+    ? null
+    : (payment?.store_payment_method?.system_payment_method?.type ?? null);
+}
+
+/** Resumen previo de un reembolso. */
+export interface RefundPreviewResult extends RefundCalculationResult {
+  /** QUI-1359 — por qué «Pago original» no puede devolver esta selección. */
+  original_payment_block?: { code: string; message: string };
+  /** QUI-1359 — Wompi ya anuló un pago de la venta: por otro medio hay que confirmarlo. */
+  voided_payment?: { amount: number; code: string; message: string };
 }
 
 export interface RefundAllocationLeg {
@@ -908,21 +1042,26 @@ export class RefundFlowService {
       methodType &&
       (API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(methodType)
     ) {
-      let gatewayOk = false;
+      // QUI-1359: la pasarela ya avisó que anuló este pago. El dinero salió: ni se pide
+      // otra vez ni se le dice a la tienda que lo devuelva a mano.
+      const alreadyReturned = readVoidNoticedAt(payment.gateway_response) !== null;
+      let gatewayOk = alreadyReturned;
       let gatewayWorking = false;
       let gatewayMessage: string | undefined;
       try {
-        if (isPartial) throw new Error('La pasarela solo anula el cobro completo');
-        const outcome = await this.dispatchRefundProcessor(
-          { id: order.id, payments: [{ ...payment, state: 'succeeded' }] },
-          refund,
-          Number(breakdown.cash ?? breakdown.amount),
-        );
-        gatewayOk = outcome.status === 'completed';
-        gatewayWorking = outcome.status === 'processing';
-        // Reversa exitosa: `dispatchRefundProcessor` ya persistió `completed`.
-        gatewayClosedRefund = gatewayOk;
-        gatewayMessage = outcome.message;
+        if (!alreadyReturned) {
+          if (isPartial) throw new Error('La pasarela solo anula el cobro completo');
+          const outcome = await this.dispatchRefundProcessor(
+            { id: order.id, store_id: order.store_id, payments: [{ ...payment, state: 'succeeded' }] },
+            refund,
+            Number(breakdown.cash ?? breakdown.amount),
+          );
+          gatewayOk = outcome.status === 'completed';
+          gatewayWorking = outcome.status === 'processing';
+          // Reversa exitosa: `dispatchRefundProcessor` ya persistió `completed`.
+          gatewayClosedRefund = gatewayOk;
+          gatewayMessage = outcome.message;
+        }
       } catch (error) {
         gatewayMessage = error instanceof Error ? error.message : String(error);
       }
@@ -939,23 +1078,36 @@ export class RefundFlowService {
           // `failed` es terminal y no se puede resolver a mano: vuelve a
           // `processing`. La referencia vuelve a ser la provisional para que el
           // comprobante real la reemplace, salvo que la pasarela siga en curso.
-          await this.prisma.refunds.updateMany({
-            where: { id: refund.id, state: { in: ['processing', 'failed'] } },
-            data: {
-              state: 'processing',
-              processed_at: null,
-              ...(gatewayWorking
-                ? {}
-                : { refund_transaction_id: refund.refund_transaction_id }),
-              gateway_response: {
-                manual_payout_required: true,
-                message: gatewayMessage ?? null,
-                ...cancellationSnapshot(breakdown, leg),
+          const left = await this.prisma.$transaction(async (tx) => {
+            await lockOrderLifecycle(tx, order.id, order.store_id);
+            // El aviso de la pasarela pudo llegar mientras tanto: pedir que lo
+            // devuelvan a mano sería la segunda vez. Se cierra abajo.
+            if (await lockRefundAndReadVoidNotice(tx, refund.id)) return 'returned' as const;
+            const { count } = await tx.refunds.updateMany({
+              where: { id: refund.id, state: { in: ['processing', 'failed'] } },
+              data: {
+                state: 'processing',
+                processed_at: null,
+                ...(gatewayWorking
+                  ? {}
+                  : { refund_transaction_id: refund.refund_transaction_id }),
+                gateway_response: {
+                  manual_payout_required: true,
+                  message: gatewayMessage ?? null,
+                  ...cancellationSnapshot(breakdown, leg),
+                },
+                updated_at: new Date(),
               },
-              updated_at: new Date(),
-            },
+            });
+            return count > 0 ? ('manual_payout' as const) : ('closed' as const);
           });
-          return 'manual_payout';
+          if (left === 'manual_payout') return left;
+          if (left === 'closed') {
+            this.logger.warn(
+              `Order #${order.id}: cancellation refund #${refund.id} was already closed; not left pending`,
+            );
+            return;
+          }
         }
       }
     }
@@ -1130,7 +1282,7 @@ export class RefundFlowService {
   async previewRefund(
     orderId: number,
     dto: CreateRefundDto,
-  ): Promise<RefundCalculationResult> {
+  ): Promise<RefundPreviewResult> {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
       select: {
@@ -1138,9 +1290,14 @@ export class RefundFlowService {
         state: true,
         grand_total: true,
         payments: {
-          select: { id: true, state: true, transaction_id: true, amount: true, withheld_amount: true },
+          select: {
+            id: true, state: true, transaction_id: true, amount: true, withheld_amount: true,
+            gateway_reference: true, gateway_response: true, paid_at: true,
+            store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
+          },
         },
-        refunds: { select: { state: true, amount: true } },
+        refunds: { select: { state: true, amount: true, payment_id: true, refund_method: true } },
+        order_items: { where: { cancelled_at: null }, select: { id: true, delivered_at: true } },
       },
     });
 
@@ -1163,7 +1320,9 @@ export class RefundFlowService {
     // Release-853 (paso 7): el preview usa el MISMO techo que la creación
     // (`include_pending_states: true`) — un `max_refundable` calculado con
     // otro techo que el que valida la creación es una promesa rota.
-    return this.calculationService.calculate({
+    const channelPayments = selectRefundChannelPayments(order.payments);
+    const paymentType = refundPaymentType(channelPayments[0]);
+    const quote = await this.calculationService.calculate({
       order_id: orderId,
       items: dto.items,
       include_shipping: dto.include_shipping,
@@ -1171,7 +1330,31 @@ export class RefundFlowService {
       include_tip: dto.include_tip === true,
       ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
       ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
+      ...(paymentType === 'wompi'
+        ? { whole_payment: dto.refund_method === 'original_payment' ? 'settle' as const : 'check' as const }
+        : {}),
     });
+    const voided = voidedPaymentsStillHeld(order.payments, order.refunds);
+    const calculation: RefundPreviewResult = voided.length === 0 ? quote : {
+      ...quote,
+      voided_payment: {
+        amount: fromCents(voided.reduce((sum, p) => sum + toCents(p.amount), 0)),
+        code: ErrorCodes.REFUND_PAYMENT_VOIDED_001.code,
+        message: ErrorCodes.REFUND_PAYMENT_VOIDED_001.devMessage,
+      },
+    };
+    if (paymentType !== 'wompi') return calculation;
+    // QUI-1359 — se avisa en el resumen, no después de enviar.
+    const returned = new Set(dto.items.map((item) => item.order_item_id));
+    const undelivered =
+      isPreDeliveryRefundState(order.state) &&
+      order.order_items.some((line) => returned.has(line.id) && line.delivered_at == null);
+    const block = undelivered
+      ? ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001
+      : this.gatewayReturnBlock(channelPayments, paymentType, calculation);
+    return block
+      ? { ...calculation, original_payment_block: { code: block.code, message: block.devMessage } }
+      : calculation;
   }
 
   async createRefund(orderId: number, dto: CreateRefundDto) {
@@ -1205,7 +1388,7 @@ export class RefundFlowService {
             },
           },
         },
-        refunds: { select: { state: true, amount: true } },
+        refunds: { select: { state: true, amount: true, refund_method: true } },
       },
     });
 
@@ -1233,9 +1416,17 @@ export class RefundFlowService {
       throw new VendixHttpException(ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001);
     }
 
+    this.assertNoGatewayRefundInProgress(dto.refund_method, order.payments, order.refunds);
+
+    // Selección determinista: solo pagos que retuvieron dinero, `id asc`
+    // (antes `payments[0]` sin orderBy: aleatorio y podía ser un pago
+    // cancelado).
+    const channelPayments = selectRefundChannelPayments(order.payments);
+    const paymentType = refundPaymentType(channelPayments[0]);
+
     // Calculate the refund breakdown. Step 1: pending-aware ceiling, so an
     // in-flight partial already reserves its share before this one is sized.
-    let calculation = await this.calculationService.calculate({
+    const calculationParams: CalculateRefundParams = {
       order_id: orderId,
       items: dto.items,
       include_shipping: dto.include_shipping,
@@ -1243,7 +1434,12 @@ export class RefundFlowService {
       include_tip: dto.include_tip === true,
       ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
       ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
-    });
+      // QUI-1359 — Wompi anula el pago completo: el reembolso vale lo que devuelve.
+      ...(dto.refund_method === 'original_payment' && paymentType === 'wompi'
+        ? { whole_payment: 'settle' as const }
+        : {}),
+    };
+    let calculation = await this.calculationService.calculate(calculationParams);
     // QUI-1300 — sin productos, el reembolso solo existe para devolver la
     // propina que quedó pendiente: sin propina no hay nada que devolver y
     // nunca se registra un reembolso de $0.
@@ -1373,16 +1569,6 @@ export class RefundFlowService {
     // (cash → caja, bank_transfer → cartera, wompi/paypal/stripe → gateway).
     // El resolver vive en `refund-channel.util.ts` para que la lógica sea
     // compartible entre backend, tests y futuros consumidores.
-    // Selección determinista: solo pagos que retuvieron dinero, `id asc`
-    // (antes `payments[0]` sin orderBy: aleatorio y podía ser un pago
-    // cancelado).
-    const channelPayments = selectRefundChannelPayments(order.payments);
-    // QUI-1194: a recognized deposit advance reads as method-less (non-cash channel), as before it carried a method.
-    const paymentTypeOf = (p: (typeof order.payments)[number] | undefined) =>
-      p && isDepositAdvancePayment(p.transaction_id)
-        ? null
-        : (p?.store_payment_method?.system_payment_method?.type ?? null);
-    const paymentType: string | null = paymentTypeOf(channelPayments[0]);
     const effectiveChannel: EffectiveRefundChannel = resolveEffectiveRefundChannel(
       dto.refund_method,
       paymentType,
@@ -1399,6 +1585,14 @@ export class RefundFlowService {
     if (undeliveredCancels.length > 0 && awaitsReversal) {
       throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001);
     }
+    if (awaitsReversal) {
+      this.assertGatewayCanReturn(channelPayments, paymentType, calculation);
+      await this.assertSerialsCanReturn(calculation.items, order.order_items);
+      if (paymentType === 'wompi') {
+        const [paid] = channelPayments;
+        paid.transaction_id = await this.paymentGatewayService.ensureWompiTransactionId(paid);
+      }
+    }
 
     // QUI-893 — gate único de caja ANTES de la tx: un reembolso que saca
     // efectivo del cajón exige la caja abierta de quien lo ejecuta. Sin este
@@ -1411,7 +1605,7 @@ export class RefundFlowService {
       refundTouchesCashDrawer(
         dto.refund_method,
         effectiveChannel,
-        channelPayments.map(paymentTypeOf),
+        channelPayments.map(refundPaymentType),
         await this.remainingRefundCapacity(
           dto.refund_method,
           channelPayments.map((p) => ({ id: p.id, amount: fromCents(saleMoneyCents(p)) })),
@@ -1434,8 +1628,23 @@ export class RefundFlowService {
     // no se puede asignar a los pagos, el refund se aborta antes del commit.
     let movementTramos: { payment_id: number | null; amount: number; method: string }[] = [];
 
+    // QUI-1359 — a gateway refund runs this same transaction twice, with the
+    // call to the gateway in between and no transaction open:
+    //   1. claim: registers the refund as `processing` (it reserves the ceiling,
+    //      so a second click is rejected) and returns. Nothing else moves.
+    //   2. close, only if the gateway confirmed it: stock, payments, order.
+    // Without a confirmation it stays claimed (`parkGatewayRefund`). If only the
+    // stock step fails, the close is tried once more (it may be a passing lock) and
+    // then runs without it: the money already left.
+    // Every other refund keeps doing everything in a single pass.
+    let gatewayClaim: { id: number } | null = null;
+    let reversal: GatewayReversalOutcome | null = null;
+    let stockFailure: { cause: unknown } | null = null;
+    // Id of the refund line per order item: the claim creates them, the close reads them.
+    const refundItemIdByOrderItem = new Map<number, number>();
+
     // Execute everything in a transaction
-    return this.prisma
+    const runRefundTx = () => this.prisma
       .$transaction(async (tx) => {
         // Step 1 (CP-REFUND-FLOW-REDESIGN) — atomic lifecycle claim. The
         // pre-tx reads above raced: two concurrent partials could both pass
@@ -1453,8 +1662,10 @@ export class RefundFlowService {
             state: true,
             grand_total: true,
             active_financial_split_id: true,
-            payments: { select: { state: true, amount: true, withheld_amount: true } },
-            refunds: { select: { state: true, amount: true } },
+            payments: {
+              select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+            },
+            refunds: { select: { state: true, amount: true, payment_id: true, refund_method: true } },
           },
         });
         if (!fresh || !REFUNDABLE_STATES.includes(fresh.state)) {
@@ -1477,21 +1688,34 @@ export class RefundFlowService {
           // check freezes the lines (ORD_INVOICED_LOCKED_001).
           await assertOrderNotInvoiceLocked(tx, orderId);
         }
+        // QUI-1359 — read under the lock: the gateway's notice may have just arrived.
+        // Through the gateway there is nothing to confirm: it does not pay twice.
+        const voidedPayments = awaitsReversal
+          ? []
+          : voidedPaymentsStillHeld(fresh.payments, fresh.refunds);
+        if (voidedPayments.length > 0 && dto.confirm_voided_payment !== true) {
+          throw new VendixHttpException(ErrorCodes.REFUND_PAYMENT_VOIDED_001, undefined, {
+            payment_ids: voidedPayments.map((p) => p.id),
+          });
+        }
+        if (!gatewayClaim) {
+          this.assertNoGatewayRefundInProgress(dto.refund_method, order.payments, fresh.refunds);
+        } else {
+          // Somebody may have closed it by hand while the gateway answered.
+          const open = await tx.refunds.findFirst({
+            where: { id: gatewayClaim.id, state: 'processing' },
+            select: { id: true },
+          });
+          if (!open) throw new VendixHttpException(ErrorCodes.REF_RESOLUTION_CONFLICT_001);
+        }
         // Re-validate the same request against the pending-aware ceiling under
         // the order row lock (`FOR UPDATE`). QUI-1300: si otro reembolso
         // concurrente cambió la propina pendiente o el saldo disponible entre
         // el pre-cálculo y el lock, se rechaza antes de persistir para evitar
         // devolver de más o entregar un monto distinto al confirmado.
-        const txCalculation = await this.calculationService.calculate(
-          {
-            order_id: orderId,
-            items: dto.items,
-            include_shipping: dto.include_shipping,
-            include_pending_states: true,
-            include_tip: dto.include_tip === true,
-            ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
-            ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
-          },
+        // QUI-1359: al cerrar, el propio reembolso ya reservó ese techo.
+        const txCalculation = gatewayClaim ? null : await this.calculationService.calculate(
+          calculationParams,
           tx,
         );
         if (txCalculation) {
@@ -1510,6 +1734,18 @@ export class RefundFlowService {
             items: calculation.items,
           };
           cashRefund = Number(calculation.cash_refund ?? calculation.total_refund);
+          // QUI-1359 — re-checked under the lock: the other route may have returned
+          // this payment since the first read.
+          if (awaitsReversal) {
+            this.assertGatewayCanReturn(
+              channelPayments.map((p) => ({
+                ...p,
+                state: (fresh.payments ?? []).find((row) => row.id === p.id)?.state ?? p.state,
+              })),
+              paymentType,
+              calculation,
+            );
+          }
         }
 
         // Step 2 (CP-REFUND-FLOW-REDESIGN) — settled legs under the claim.
@@ -1520,12 +1756,16 @@ export class RefundFlowService {
         // order already `refunded`). The refund links to the first settled
         // leg by id — deterministic for single-payment orders; scalar
         // `payment_id` cannot split-link a multi-payment distribution.
-        const settledPayments = selectRefundableLegs(order.payments);
+        // QUI-1359: a gateway refund only touches the payment that was reversed,
+        // never an earlier online attempt that is still pending.
+        const settledPayments = awaitsReversal
+          ? channelPayments
+          : selectRefundableLegs(order.payments);
         const linkedPaymentId =
           settledPayments.length > 0 ? settledPayments[0].id : null;
 
         // 1. Create refund record
-        const refund = await tx.refunds.create({
+        const refund = gatewayClaim ?? await tx.refunds.create({
           data: {
             order_id: orderId,
             payment_id: linkedPaymentId,
@@ -1540,6 +1780,12 @@ export class RefundFlowService {
             notes: dto.notes,
             refund_method: dto.refund_method,
             state: 'processing',
+            // Visible on the order even if the process dies before the answer.
+            ...(awaitsReversal
+              ? {
+                  gateway_response: { ...gatewayRefundClaim(), stock_pending: true },
+                }
+              : {}),
             processed_by_user_id: userId,
             requested_at: new Date(),
           },
@@ -1548,7 +1794,7 @@ export class RefundFlowService {
         // Plan order-truth-and-invoice-tz — Paso 6. `refund_created` primero;
         // el `state_changed` a 'refunded' (si aplica) se registra más abajo,
         // junto a la escritura de `orders.state`.
-        await this.orderHistoryService?.record(tx, {
+        if (!gatewayClaim) await this.orderHistoryService?.record(tx, {
           orderId,
           storeId: order.store_id,
           organizationId: order.stores?.organization_id ?? null,
@@ -1561,6 +1807,7 @@ export class RefundFlowService {
             refund_id: refund.id,
             refund_method: dto.refund_method,
             is_full_refund: calculation.is_full_refund,
+            ...(voidedPayments.length > 0 ? { voided_payment_confirmed: true } : {}),
           },
         });
 
@@ -1586,8 +1833,7 @@ export class RefundFlowService {
 
         // 2. Create refund_items. Capture the created id per order_item so the
         // serial-return step (QUI-431) can link serials to the refund line.
-        const refundItemIdByOrderItem = new Map<number, number>();
-        for (const item of calculation.items) {
+        for (const item of gatewayClaim ? [] : calculation.items) {
           const stockUnits = stockUnitsByOrderItem.get(item.order_item_id);
           // REFUND OVERHAUL — bank_account_id is required-by-DTO for
           // `bank_transfer` refunds. For other methods, persist NULL so the
@@ -1632,213 +1878,28 @@ export class RefundFlowService {
         // mantiene el caché auto-reparable en cada creación.
         await this.coverageService?.recomputeLineCache(tx, orderId);
 
+        // QUI-1359 — end of the claim: nothing moves until the gateway answers.
+        if (awaitsReversal && !gatewayClaim) return refund;
+
         // 3. Process inventory per item
-        //
-        // Paso 6 — dish lines (`product_type='prepared'`, stock-mode
-        // `skip_kds` excluded) take the KDS-aware branch below; every other
-        // line keeps the retail path byte-identical. The fire flag is
-        // re-read fresh here, under the order lock, so the audit trail
-        // (`fired` in the disposition metadata) reflects the line's real
-        // state even when a fire races this refund. Any of the three
-        // actions is valid for fired and non-fired dishes alike.
-        const dishItemIds = calculation.items
-          .filter((item) => {
-            if (item.inventory_action === 'no_return') return false;
-            const oi = order.order_items.find(
-              (o) => o.id === item.order_item_id,
-            );
-            return (
-              oi?.products?.product_type === 'prepared' &&
-              oi.skip_kds !== true
-            );
-          })
-          .map((item) => item.order_item_id);
-        const firedByOrderItem = new Map<number, boolean>();
-        if (dishItemIds.length > 0) {
-          const freshDishFlags = await tx.order_items.findMany({
-            where: { id: { in: dishItemIds }, order_id: orderId },
-            select: { id: true, inventory_consumed_at_fire: true },
-          });
-          for (const row of freshDishFlags) {
-            firedByOrderItem.set(
-              row.id,
-              row.inventory_consumed_at_fire === true,
-            );
-          }
-        }
-        // QUI-1260 — whether a written-off line was already deducted is read
-        // under the order lock: a delivery may have committed it since.
-        const writeOffIds = calculation.items
-          .filter((item) => item.inventory_action === 'write_off')
-          .map((item) => item.order_item_id);
-        const alreadyDeducted = new Set<number>(
-          writeOffIds.length === 0
-            ? []
-            : (
-                await tx.order_items.findMany({
-                  where: { id: { in: writeOffIds }, order_id: orderId, inventory_committed: true },
-                  select: { id: true },
-                })
-              ).map((row) => row.id),
-        );
-        for (const item of calculation.items) {
-          // QUI-1210 S4 — the cancel core below owns this line's stock.
-          if (stockByCancelCore.has(item.order_item_id)) continue;
-          if (item.inventory_action === 'no_return') continue;
-
-          const orderItem = order.order_items.find(
-            (oi) => oi.id === item.order_item_id,
-          );
-          if (!orderItem?.products) continue;
-
-          // Paso 6 — dish branch: restock / write_off / no_return for fired
-          // and non-fired dishes alike (no_return is skipped above);
-          // leaf-level reversal at historical cost (never the sold dish),
-          // KDS item cancel in-tx, audit + COGS reclass post-commit.
-          // Retail lines (incl. stock-mode `skip_kds` dishes, whose own
-          // stock the payment consumed as a regular sale) fall through
-          // untouched.
-          if (
-            orderItem.products.product_type === 'prepared' &&
-            orderItem.skip_kds !== true
-          ) {
-            await this.processDishRefundLine(tx, {
-              orderId,
-              storeId: order.store_id,
-              organizationId: order.stores?.organization_id,
-              refundId: refund.id,
-              orderReason: dto.reason,
-              item,
-              soldQuantity: Number(orderItem.quantity ?? 0),
-              fired:
-                firedByOrderItem.get(item.order_item_id) ??
-                orderItem.inventory_consumed_at_fire === true,
-              userId,
-              postCommit: dishPostCommit,
-            });
-            continue;
-          }
-
-          // QUI-999: a `production` line does not deduct its own stock while its
-          // production order is pending, so there is nothing to restore, write
-          // off or serialize. QUI-995 F2: once the production completed and the
-          // delivery commit deducted the units (`inventory_committed`), the line
-          // DID move stock and a refund restocks it like any retail line.
-          if (!lineConsumesOwnStock(orderItem) && orderItem.inventory_committed !== true)
-            continue;
-
-          const stockUnits =
-            stockUnitsByOrderItem.get(item.order_item_id) ?? item.quantity;
-
-          if (item.inventory_action === 'restock' && item.location_id) {
-            await this.stockLevelManager.updateStock(
-              {
-                product_id: orderItem.products.id,
-                variant_id: orderItem.product_variants?.id,
-                location_id: item.location_id,
-                quantity_change: stockUnits,
-                movement_type: 'return',
-                reason: `Refund #${refund.id}: ${dto.reason}`,
-                user_id: userId,
-                order_item_id: orderItem.id,
-                create_movement: true,
-              },
-              tx,
-            );
-
-            // Con el producto vuelven las adiciones que salieron con él. Las
-            // unidades devueltas antes son las de reembolsos vigentes que
-            // repusieron stock, leídas bajo el bloqueo de la orden.
-            const returnedBefore = await restockedRefundUnitsBefore(tx, {
-              order_id: orderId,
-              store_id: order.store_id,
-              order_item_id: orderItem.id,
-              refund_id: refund.id,
-              ledger_states: REFUND_LEDGER_STATES,
-            });
-            await restockStockLineAddons(tx, this.stockLevelManager, {
-              order_item_id: orderItem.id,
-              units: Number(item.quantity),
-              units_before: returnedBefore,
-              reason: `reembolso #${refund.id}`,
-              source_module: 'refund_addons',
-              user_id: userId,
-            });
-
-            // QUI-431 — serialized product returning to sellable stock: move
-            // the serials that were sold on the original order_item back to
-            // `returned` then `in_stock` (reenterStock=true), snapshot them on
-            // the refund line, and link them to the refund_item document.
-            await this.returnSerialsForRefund(
-              tx,
-              orderItem.products.id,
-              orderItem.id,
-              refundItemIdByOrderItem.get(item.order_item_id),
-              item.quantity,
-              true,
-            );
-          } else if (
-            item.inventory_action === 'write_off' &&
-            item.location_id
-          ) {
-            const writeOff = {
-              product_id: orderItem.products.id,
-              variant_id: orderItem.product_variants?.id,
-              location_id: item.location_id,
-              quantity_change: -stockUnits,
-              movement_type: 'damage' as const,
-              reason: `Refund write-off #${refund.id}: ${dto.reason}`,
-              user_id: userId,
-              order_item_id: orderItem.id,
-              create_movement: true,
-            };
-            const undelivered = undeliveredCancels.find(
-              (line) => line.orderItemId === orderItem.id,
-            );
-            if (alreadyDeducted.has(orderItem.id)) {
-              // QUI-1260 — the sale already took these units out.
-              await this.stockLevelManager.recordDamagedReturn(
-                {
-                  product_id: writeOff.product_id,
-                  variant_id: writeOff.variant_id,
-                  location_id: writeOff.location_id,
-                  quantity: stockUnits,
-                  reason: writeOff.reason,
-                  user_id: userId,
-                },
-                tx,
-              );
-            } else if (undelivered) {
-              const locationIds = await this.writeOffReservedLine(tx, orderId, writeOff);
-              // The cancel core skips it: a second release would take a
-              // sibling line's reservation.
-              undelivered.reservationReleased = true;
-              // The document names the warehouse the units left from; with
-              // several, the detail lives in the inventory movements.
-              if (locationIds.length !== 1 || locationIds[0] !== item.location_id) {
-                await tx.refund_items.update({
-                  where: { id: refundItemIdByOrderItem.get(item.order_item_id) },
-                  data: { location_id: locationIds.length === 1 ? locationIds[0] : null },
-                });
-              }
-            } else {
-              await this.stockLevelManager.updateStock(writeOff, tx);
-            }
-
-            // QUI-431 — write-off of a serialized unit: the customer returned
-            // it but it does NOT re-enter sellable stock (it was written off as
-            // damaged). Move the serials sold on the original line to
-            // `returned` (reenterStock=false), snapshot + link to refund_item.
-            await this.returnSerialsForRefund(
-              tx,
-              orderItem.products.id,
-              orderItem.id,
-              refundItemIdByOrderItem.get(item.order_item_id),
-              item.quantity,
-              false,
-            );
-          }
-        }
+        if (!stockFailure) await this.moveRefundStock(tx, {
+          orderId,
+          storeId: order.store_id,
+          organizationId: order.stores?.organization_id,
+          refundId: refund.id,
+          reason: dto.reason,
+          userId,
+          items: calculation.items,
+          orderItems: order.order_items,
+          stockUnitsByOrderItem,
+          refundItemIdByOrderItem,
+          stockByCancelCore,
+          undeliveredCancels,
+          postCommit: dishPostCommit,
+        }).catch((cause: unknown) => {
+          if (gatewayClaim) stockFailure = { cause };
+          throw cause;
+        });
 
         // QUI-1210 S4 — undelivered refunded lines leave the order (same tx)
         // and the totals are recalculated once.
@@ -1889,31 +1950,26 @@ export class RefundFlowService {
           });
         }
 
-        // 6. Mark refund as pending or completed
-        //
-        // Hotfix post-PR-576: el bug original_payment revertía dinero en DB
-        // (mark completed) sin reversar nada en Wompi/cash_on_delivery/etc.
-        // Para refunds que viajan por una pasarela reversible (gateway)
-        // dejamos el refund como `pending_approval` dentro de la tx y luego,
-        // en el `.then()` de abajo, `dispatchRefundProcessor` llama al
-        // processor real (Wompi.reverse, etc.) y exige éxito antes de
-        // promover a `completed`. Si el processor no está integrado (la
-        // mayoría de las tiendas hoy), el refund queda en estado
-        // `pending_approval` para intervención manual del operador —
-        // exactamente la semántica que el comentario en `:428-431` describía
-        // pero nunca implementó. Para canales directos (cash, bank_transfer,
-        // store_credit) la promesa se cumple sincrónicamente en la tx y
-        // queda `completed`. Antes del fix el código usaba `'pending'`,
-        // que NO es un valor válido de `refunds_state_enum` (el enum declara
-        // `requested | pending_approval | approved | processing | completed`)
-        // y provocaba SYS_INTERNAL_001 en `tx.refunds.update()`.
-        const finalState = awaitsReversal ? 'pending_approval' : 'completed';
+        // 6. Mark the refund `completed`: the money already left.
         const completedRefund = await tx.refunds.update({
           where: { id: refund.id },
           data: {
-            state: finalState,
-            processed_at: finalState === 'completed' ? new Date() : null,
+            state: 'completed',
+            processed_at: new Date(),
             updated_at: new Date(),
+            ...(reversal
+              ? {
+                  refund_transaction_id: reversal.refundId ?? null,
+                  gateway_response: (stockFailure
+                    ? {
+                        gateway_reversed: true,
+                        stock_pending: true,
+                        stock_error: errorText(stockFailure.cause),
+                        gateway: reversal.gatewayResponse ?? null,
+                      }
+                    : (reversal.gatewayResponse ?? Prisma.JsonNull)) as Prisma.InputJsonValue,
+                }
+              : {}),
           },
           include: {
             refund_items: {
@@ -1935,12 +1991,12 @@ export class RefundFlowService {
             effectiveChannel,
             channelPayments: channelPayments.map((p) => ({
               id: p.id,
-              type: paymentTypeOf(p),
+              type: refundPaymentType(p),
               amount: fromCents(saleMoneyCents(p)),
             })),
             linkedPaymentId: completedRefund.payment_id ?? null,
             typeByPaymentId: new Map(
-              (order.payments ?? []).map((p) => [p.id, paymentTypeOf(p)]),
+              (order.payments ?? []).map((p) => [p.id, refundPaymentType(p)]),
             ),
             // QUI-576 (P0-2) — sale el dinero NETO: la retención sufrida
             // reversada no se le devuelve al cliente (vuelve a 1355xx en el
@@ -1952,7 +2008,46 @@ export class RefundFlowService {
         );
 
         return completedRefund;
-      }, { timeout: 20_000, maxWait: 5_000 })
+      }, { timeout: 20_000, maxWait: 5_000 });
+
+    // A unique violation inside the claim window surfaces as a creation
+    // conflict instead of a generic 500.
+    const mapTxError = (error: unknown): never => {
+      if ((error as { code?: string })?.code === 'P2002') {
+        throw new VendixHttpException(
+          ErrorCodes.REF_CREATE_001,
+          `Concurrent refund creation conflict on order #${orderId}`,
+        );
+      }
+      throw error;
+    };
+
+    if (awaitsReversal) {
+      const claimed = await runRefundTx().catch(mapTxError);
+      gatewayClaim = { id: claimed.id };
+      reversal = await this.requestGatewayReversal(
+        { ...order, payments: channelPayments },
+        gatewayClaim,
+        { amount: calculation.total_refund, cash: cashRefund, userId },
+      );
+      if (reversal.status !== 'completed') {
+        return this.parkGatewayRefund(order, gatewayClaim.id, channelPayments[0], reversal);
+      }
+    }
+
+    return runRefundTx()
+      .catch((error: unknown) => {
+        if (!stockFailure) throw error;
+        stockFailure = null;
+        clearDishPostCommit(dishPostCommit);
+        return runRefundTx();
+      })
+      .catch((error: unknown) => {
+        if (!stockFailure) throw error;
+        this.logStockLeftPending(orderId, gatewayClaim?.id, error);
+        clearDishPostCommit(dishPostCommit);
+        return runRefundTx();
+      })
       .then(async (completedRefund) => {
         // QUI-1210 S4 — KDS/stock events of the lines the refund cancelled.
         if (afterCancelCommit) {
@@ -1964,65 +2059,9 @@ export class RefundFlowService {
             );
           }
         }
-        // 7. Dispatch the original_payment reversal to the processor BEFORE
-        // emitting refund.completed.
+        // 7. (QUI-1359) Only confirmed refunds get here: the gateway already
+        // answered, before this transaction.
         //
-        // refund-gateway-fix (W2-A): la rama vieja emitía un evento async
-        // y dejaba el refund en `pending_approval` para que un listener
-        // del processor lo promoviera a `completed` o rechazara con
-        // `failed`. Ese round-trip dejaba refunds invisibles durante horas
-        // (hasta que el listener reaccionaba) y muchos ni llegaban a
-        // cerrarse cuando el listener no estaba registrado.
-        //
-        // Ahora la rama llama en proceso al processor real
-        // (PaymentGatewayService.reversePaymentWithProcessor) y actualiza
-        // el refund row con el estado terminal (`completed`/`failed`) o
-        // `processing` (cuando la pasarela contestó `pending`). Esto le
-        // devuelve control al usuario sincrónicamente y elimina el estado
-        // limbo para refunds que viajaban por un canal reversible.
-        //
-        // El gate se hace por CANAL EFECTIVO, no por `refund_method` crudo.
-        // Así, `original_payment` sobre `cash` o `bank_transfer` NO entra al
-        // processor (su promesa se cumplió en la tx) y el refund ya está
-        // `completed`. Sobre `gateway` (`wompi`/`paypal`/`stripe`) sí.
-        //
-        // Capturamos `dispatchStatus` para que el bloque de emit de abajo
-        // pueda distinguir los refunds que AÚN no son terminales (no deben
-        // generar `refund.completed` para que la contabilidad no registre
-        // una reversión que todavía no terminó).
-        let dispatchStatus: 'completed' | 'failed' | 'processing' | null = null;
-        if (awaitsReversal) {
-          // FIX refund 500: el processor dispatch es no-bloqueante para el
-          // refund row (que ya está committed). Si falla, NO propagamos el
-          // throw al cliente — el refund sigue válido en `pending_approval`
-          // para intervención manual del operador, y el `SYS_INTERNAL_001`
-          // que el filtro global devolvería solo confundiría al usuario.
-          // Loggeamos el error para diagnóstico. `dispatchRefundProcessor`
-          // ya captura internamente los throws del processor y los traduce
-          // a `status: 'failed'`, así que este catch sólo atrapa bugs en el
-          // dispatch mismo (DB update fallido, etc.).
-          try {
-            const dispatchResult = await this.dispatchRefundProcessor(
-              { ...order, payments: selectRefundableLegs(order.payments) },
-              completedRefund,
-              cashRefund,
-            );
-            dispatchStatus = dispatchResult.status;
-          } catch (err) {
-            this.logger.error(
-              `Refund #${completedRefund.id}: processor dispatch threw — refund stays in 'pending_approval' for manual operator intervention. ${err instanceof Error ? err.message : String(err)}`,
-              err instanceof Error ? err.stack : undefined,
-            );
-          }
-        }
-
-        // `refund.completed` reconoce una reversión exitosa, no cualquier
-        // estado terminal. Un fallo o pendiente de pasarela no puede generar
-        // el asiento bancario de una devolución; los canales no-gateway ya
-        // completaron el refund en la transacción.
-        const refundCompleted =
-          !awaitsReversal || dispatchStatus === 'completed';
-
         // 8. Emit events after transaction (and processor dispatch) completes
         try {
           // Preserve the original fiscal-type mix so the tax reversal posts
@@ -2059,48 +2098,45 @@ export class RefundFlowService {
           const refund_tax_total =
             Math.round(product_tax_refund * 100 + shipping_tax_refund * 100) / 100;
 
-          // Match manual resolution: emit only after successful completion.
-          if (refundCompleted) {
-            this.eventEmitter.emit('refund.completed', {
-              refund_id: completedRefund.id,
-              order_id: orderId,
-              organization_id: order.stores?.organization_id,
-              store_id: order.store_id,
-              // QUI-576 (P0-2) — `amount` es lo que sale por el canal (neto);
-              // el valor devuelto (bruto) = amount + Σ withholding_reversal.
-              amount: cashRefund,
-              subtotal: calculation.subtotal_refund,
-              // Productos + impuesto del envío devuelto.
-              tax: refund_tax_total,
-              tax_amount: refund_tax_total,
-              tax_breakdown,
-              shipping: calculation.shipping_refund,
-              is_full_refund: calculation.is_full_refund,
-              user_id: userId,
-              // REFUND OVERHAUL — include refund_method so AutoEntryService
-              // can pick the correct credit-side mapping key (1105 / 1110 / 2335).
-              // Previously the event omitted this and the journal always
-              // resolved to refund.completed.cash → 1105 Caja.
-              refund_method: dto.refund_method,
-              // REFUND OVERHAUL — incluir el canal EFECTIVO (cash /
-              // bank_transfer / store_credit / gateway) para auditoría y para
-              // que AutoEntryService pueda enrutar por canal real en lugar de
-              // adivinarlo desde `refund_method` (que es intención del
-              // operador, no el canal final).
-              effective_channel: effectiveChannel,
-              // QUI-576 (P0-2) — reversa de la retención sufrida por concepto
-              // (CR 1355xx). Aditivo: ausente/[] sin retención.
-              ...(calculation.withholding_reversal_lines?.length
-                ? { withholding_reversal: calculation.withholding_reversal_lines }
-                : {}),
-              // QUI-1293 — la propina devuelta reversa su pasivo
-              // (`payment.received.tip_payable`), no el ingreso: mismo campo
-              // que usa la cancelación.
-              ...(Number(calculation.tip_refund ?? 0) > 0
-                ? { tip_amount: Number(calculation.tip_refund) }
-                : {}),
-            });
-          }
+          this.eventEmitter.emit('refund.completed', {
+            refund_id: completedRefund.id,
+            order_id: orderId,
+            organization_id: order.stores?.organization_id,
+            store_id: order.store_id,
+            // QUI-576 (P0-2) — `amount` es lo que sale por el canal (neto);
+            // el valor devuelto (bruto) = amount + Σ withholding_reversal.
+            amount: cashRefund,
+            subtotal: calculation.subtotal_refund,
+            // Productos + impuesto del envío devuelto.
+            tax: refund_tax_total,
+            tax_amount: refund_tax_total,
+            tax_breakdown,
+            shipping: calculation.shipping_refund,
+            is_full_refund: calculation.is_full_refund,
+            user_id: userId,
+            // REFUND OVERHAUL — include refund_method so AutoEntryService
+            // can pick the correct credit-side mapping key (1105 / 1110 / 2335).
+            // Previously the event omitted this and the journal always
+            // resolved to refund.completed.cash → 1105 Caja.
+            refund_method: dto.refund_method,
+            // REFUND OVERHAUL — incluir el canal EFECTIVO (cash /
+            // bank_transfer / store_credit / gateway) para auditoría y para
+            // que AutoEntryService pueda enrutar por canal real en lugar de
+            // adivinarlo desde `refund_method` (que es intención del
+            // operador, no el canal final).
+            effective_channel: effectiveChannel,
+            // QUI-576 (P0-2) — reversa de la retención sufrida por concepto
+            // (CR 1355xx). Aditivo: ausente/[] sin retención.
+            ...(calculation.withholding_reversal_lines?.length
+              ? { withholding_reversal: calculation.withholding_reversal_lines }
+              : {}),
+            // QUI-1293 — la propina devuelta reversa su pasivo
+            // (`payment.received.tip_payable`), no el ingreso: mismo campo
+            // que usa la cancelación.
+            ...(Number(calculation.tip_refund ?? 0) > 0
+              ? { tip_amount: Number(calculation.tip_refund) }
+              : {}),
+          });
 
           if (calculation.is_full_refund) {
             this.eventEmitter.emit('order.status_changed', {
@@ -2123,58 +2159,9 @@ export class RefundFlowService {
         // already committed): each failure is logged with the refund id for
         // operator reconciliation, never thrown. Guarded no-op for refunds
         // without dish lines.
-        if (
-          dishPostCommit.cancelledTicketIds.length > 0 ||
-          dishPostCommit.updatedTicketIds.length > 0 ||
-          dishPostCommit.reclassJobs.length > 0
-        ) {
-          const kds = this.kitchenFireService;
-          for (const ticketId of dishPostCommit.cancelledTicketIds) {
-            try {
-              await kds?.emitTicketCancelledEvent(ticketId);
-            } catch (error) {
-              this.logger.error(
-                `Refund #${completedRefund.id}: post-commit ticket.cancelled SSE for ticket #${ticketId} failed: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-          }
-          for (const ticketId of dishPostCommit.updatedTicketIds) {
-            try {
-              await kds?.emitTicketUpdatedEvent(ticketId);
-            } catch (error) {
-              this.logger.error(
-                `Refund #${completedRefund.id}: post-commit ticket.updated SSE for ticket #${ticketId} failed: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-          }
-          for (const job of dishPostCommit.reclassJobs) {
-            if (!this.autoEntryService) {
-              this.logger.error(
-                `AutoEntryService no disponible: reclass ${job.disposition} de ` +
-                  `ítem #${job.order_item_id} (refund #${completedRefund.id}, costo ${job.total_cost}) ` +
-                  `requiere conciliación desde audit_logs`,
-              );
-              continue;
-            }
-            try {
-              await this.autoEntryService.onPreparedDishDisposition({
-                order_id: orderId,
-                order_item_id: job.order_item_id,
-                organization_id: job.organization_id,
-                store_id: order.store_id,
-                disposition: job.disposition,
-                total_cost: job.total_cost,
-                user_id: userId ?? undefined,
-              });
-            } catch (error) {
-              this.logger.error(
-                `Refund #${completedRefund.id}: COGS reclass (${job.disposition}) ` +
-                  `for item #${job.order_item_id} failed, reconcile from audit_logs ` +
-                  `order_item.refund_dish_disposition: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-          }
-        }
+        await this.drainDishPostCommit(dishPostCommit, {
+          orderId, storeId: order.store_id, refundId: completedRefund.id, userId,
+        });
 
         this.logger.log(
           `Refund #${completedRefund.id} processed for order #${orderId}: ` +
@@ -2217,71 +2204,67 @@ export class RefundFlowService {
         // consecuencia era una salida de efectivo registrada en `movements` que
         // nunca ocurrió en la realidad.
         //
-        // `original_payment` sobre pago gateway → el processor (Wompi/cash_on_delivery/etc.)
-        // se llama a sí mismo abajo en `dispatchRefundProcessor` cuando la
-        // integración existe; mientras tanto el refund queda como
-        // `state='pending_approval'` para intervención manual del operador.
+        // `original_payment` sobre pago gateway → aquí la pasarela ya confirmó
+        // la devolución: se le pide antes de este cierre, con el refund en
+        // `processing` (QUI-1359).
         // `store_credit` → ya se acreditó la wallet arriba.
         // `bank_transfer` → el operador transfiere desde su app bancaria
         // manualmente; no hay integración API.
         // Un movimiento por tramo: con varios pagos de distinto método el
         // monto se reparte (efectivo primero) y cada tramo se asienta con el
-        // método real de su pago. Solo con el refund ya completado (un
-        // pendiente de pasarela aún no movió dinero).
+        // método real de su pago.
         let cash_movement: RefundCashMovementNotice | undefined;
-        if (refundCompleted) {
-          const tramos = movementTramos;
-          // B18 — sin usuario (job, webhook) el movimiento no se omite: se
-          // encola a nombre del actor del `sale` del pago (o del creador de la
-          // orden). Sin ninguno, se encola igual para revisión (NO_ACTOR):
-          // nunca queda fuera de la caja y de la cola a la vez.
-          const saleActor =
-            userId == null
-              ? await this.resolveSaleActor(
-                  order.store_id,
-                  orderId,
-                  tramos.map((t) => t.payment_id),
-                )
-              : null;
-          const movementUserId = userId ?? saleActor?.user_id ?? null;
-          const actor_note = actorFallbackNote(saleActor);
-          const cashTramos = tramos.filter((t) => t.method === 'cash');
-          if (movementUserId == null && cashTramos.length > 0) {
-            this.logger.error(
-              `Refund #${completedRefund.id} (order #${orderId}): no acting user and no sale actor — cash movement queued for manual review`,
-            );
-          }
-          // B25 — un movimiento por pago en efectivo, cada uno con su
-          // `payment_id`. Paso 4: entrega durable y awaited; el aviso de la
-          // respuesta resume los tramos (el primero no registrado manda).
-          for (const tramo of cashTramos) {
-            const notice = await this.recordRefundCashRegisterMovement({
-              organization_id: order.stores?.organization_id,
-              store_id: order.store_id,
-              user_id: movementUserId,
-              refund_id: completedRefund.id,
-              order_id: orderId,
-              payment_id: tramo.payment_id,
-              amount: tramo.amount,
-              channel: 'cash',
-              force_outbox: userId == null,
-              actor_note,
-            });
-            if (cash_movement === undefined || cash_movement.status === 'recorded') {
-              cash_movement = notice;
-            }
-          }
-          // Non-cash tramos never touch the drawer total; without an actor
-          // there is no session to note them in.
-          if (movementUserId != null) await this.recordNonCashRefundMovements({
-            organization_id: order.stores?.organization_id ?? null,
+        const tramos = movementTramos;
+        // B18 — sin usuario (job, webhook) el movimiento no se omite: se
+        // encola a nombre del actor del `sale` del pago (o del creador de la
+        // orden). Sin ninguno, se encola igual para revisión (NO_ACTOR):
+        // nunca queda fuera de la caja y de la cola a la vez.
+        const saleActor =
+          userId == null
+            ? await this.resolveSaleActor(
+                order.store_id,
+                orderId,
+                tramos.map((t) => t.payment_id),
+              )
+            : null;
+        const movementUserId = userId ?? saleActor?.user_id ?? null;
+        const actor_note = actorFallbackNote(saleActor);
+        const cashTramos = tramos.filter((t) => t.method === 'cash');
+        if (movementUserId == null && cashTramos.length > 0) {
+          this.logger.error(
+            `Refund #${completedRefund.id} (order #${orderId}): no acting user and no sale actor — cash movement queued for manual review`,
+          );
+        }
+        // B25 — un movimiento por pago en efectivo, cada uno con su
+        // `payment_id`. Paso 4: entrega durable y awaited; el aviso de la
+        // respuesta resume los tramos (el primero no registrado manda).
+        for (const tramo of cashTramos) {
+          const notice = await this.recordRefundCashRegisterMovement({
+            organization_id: order.stores?.organization_id,
             store_id: order.store_id,
             user_id: movementUserId,
             refund_id: completedRefund.id,
             order_id: orderId,
-            tramos: tramos.filter((t) => t.method !== 'cash'),
+            payment_id: tramo.payment_id,
+            amount: tramo.amount,
+            channel: 'cash',
+            force_outbox: userId == null,
+            actor_note,
           });
+          if (cash_movement === undefined || cash_movement.status === 'recorded') {
+            cash_movement = notice;
+          }
         }
+        // Non-cash tramos never touch the drawer total; without an actor
+        // there is no session to note them in.
+        if (movementUserId != null) await this.recordNonCashRefundMovements({
+          organization_id: order.stores?.organization_id ?? null,
+          store_id: order.store_id,
+          user_id: movementUserId,
+          refund_id: completedRefund.id,
+          order_id: orderId,
+          tramos: tramos.filter((t) => t.method !== 'cash'),
+        });
 
         return cash_movement === undefined
           ? completedRefund
@@ -2291,17 +2274,905 @@ export class RefundFlowService {
       // handles the TRANSACTION rejection — `$transaction` itself takes a
       // single callback (its 2nd param is options, NOT a handler), so the
       // mapping MUST live here. Post-commit behavior (resilience guards
-      // above) is untouched. A unique violation inside the claim window
-      // surfaces as a creation conflict instead of a generic 500.
-      (error: unknown) => {
-        if ((error as { code?: string })?.code === 'P2002') {
-          throw new VendixHttpException(
-            ErrorCodes.REF_CREATE_001,
-            `Concurrent refund creation conflict on order #${orderId}`,
+      // above) is untouched.
+      (error: unknown) =>
+        reversal && gatewayClaim
+          ? this.failGatewayRefundClose(order, gatewayClaim.id, channelPayments[0].id, reversal, error)
+          : mapTxError(error),
+    );
+  }
+
+  /**
+   * Stock step of a refund, in-tx and under the order lock: restock, write-off
+   * or dish disposition of every returned line. Runs once per refund, when it is
+   * completed: from `createRefund`, or from `manuallyResolveRefund` for a gateway
+   * refund that was parked waiting for its confirmation (QUI-1359).
+   */
+  private async moveRefundStock(
+    tx: Prisma.TransactionClient,
+    input: {
+      orderId: number;
+      storeId: number;
+      organizationId: number | null | undefined;
+      refundId: number;
+      reason: string;
+      userId: number | undefined;
+      items: RefundStockItem[];
+      orderItems: RefundStockOrderItem[];
+      stockUnitsByOrderItem: ReadonlyMap<number, number>;
+      refundItemIdByOrderItem: ReadonlyMap<number, number>;
+      postCommit: DishRefundPostCommit;
+      /** Lines whose stock the cancel core moves (undelivered lines). */
+      stockByCancelCore?: ReadonlySet<number>;
+      undeliveredCancels?: Array<{ orderItemId: number; reservationReleased?: boolean }>;
+    },
+  ): Promise<void> {
+    const {
+      orderId, storeId, organizationId, refundId, reason, userId, items, orderItems,
+      stockUnitsByOrderItem, refundItemIdByOrderItem, postCommit,
+      stockByCancelCore = new Set<number>(), undeliveredCancels = [],
+    } = input;
+    //
+    // Paso 6 — dish lines (`product_type='prepared'`, stock-mode
+    // `skip_kds` excluded) take the KDS-aware branch below; every other
+    // line keeps the retail path byte-identical. The fire flag is
+    // re-read fresh here, under the order lock, so the audit trail
+    // (`fired` in the disposition metadata) reflects the line's real
+    // state even when a fire races this refund. Any of the three
+    // actions is valid for fired and non-fired dishes alike.
+    const dishItemIds = items
+      .filter((item) => {
+        if (item.inventory_action === 'no_return') return false;
+        const oi = orderItems.find(
+          (o) => o.id === item.order_item_id,
+        );
+        return (
+          oi?.products?.product_type === 'prepared' &&
+          oi.skip_kds !== true
+        );
+      })
+      .map((item) => item.order_item_id);
+    const firedByOrderItem = new Map<number, boolean>();
+    if (dishItemIds.length > 0) {
+      const freshDishFlags = await tx.order_items.findMany({
+        where: { id: { in: dishItemIds }, order_id: orderId },
+        select: { id: true, inventory_consumed_at_fire: true },
+      });
+      for (const row of freshDishFlags) {
+        firedByOrderItem.set(
+          row.id,
+          row.inventory_consumed_at_fire === true,
+        );
+      }
+    }
+    // QUI-1260 — whether a written-off line was already deducted is read
+    // under the order lock: a delivery may have committed it since.
+    const writeOffIds = items
+      .filter((item) => item.inventory_action === 'write_off')
+      .map((item) => item.order_item_id);
+    const alreadyDeducted = new Set<number>(
+      writeOffIds.length === 0
+        ? []
+        : (
+            await tx.order_items.findMany({
+              where: { id: { in: writeOffIds }, order_id: orderId, inventory_committed: true },
+              select: { id: true },
+            })
+          ).map((row) => row.id),
+    );
+    for (const item of items) {
+      // QUI-1210 S4 — the cancel core below owns this line's stock.
+      if (stockByCancelCore.has(item.order_item_id)) continue;
+      if (item.inventory_action === 'no_return') continue;
+
+      const orderItem = orderItems.find(
+        (oi) => oi.id === item.order_item_id,
+      );
+      if (!orderItem?.products) continue;
+
+      // Paso 6 — dish branch: restock / write_off / no_return for fired
+      // and non-fired dishes alike (no_return is skipped above);
+      // leaf-level reversal at historical cost (never the sold dish),
+      // KDS item cancel in-tx, audit + COGS reclass post-commit.
+      // Retail lines (incl. stock-mode `skip_kds` dishes, whose own
+      // stock the payment consumed as a regular sale) fall through
+      // untouched.
+      if (
+        orderItem.products.product_type === 'prepared' &&
+        orderItem.skip_kds !== true
+      ) {
+        await this.processDishRefundLine(tx, {
+          orderId,
+          storeId,
+          organizationId,
+          refundId,
+          orderReason: reason,
+          item,
+          soldQuantity: Number(orderItem.quantity ?? 0),
+          fired:
+            firedByOrderItem.get(item.order_item_id) ??
+            orderItem.inventory_consumed_at_fire === true,
+          userId,
+          postCommit,
+        });
+        continue;
+      }
+
+      // QUI-999: a `production` line does not deduct its own stock while its
+      // production order is pending, so there is nothing to restore, write
+      // off or serialize. QUI-995 F2: once the production completed and the
+      // delivery commit deducted the units (`inventory_committed`), the line
+      // DID move stock and a refund restocks it like any retail line.
+      if (!lineConsumesOwnStock(orderItem) && orderItem.inventory_committed !== true)
+        continue;
+
+      const stockUnits =
+        stockUnitsByOrderItem.get(item.order_item_id) ?? item.quantity;
+
+      if (item.inventory_action === 'restock' && item.location_id) {
+        await this.stockLevelManager.updateStock(
+          {
+            product_id: orderItem.products.id,
+            variant_id: orderItem.product_variants?.id,
+            location_id: item.location_id,
+            quantity_change: stockUnits,
+            movement_type: 'return',
+            reason: `Refund #${refundId}: ${reason}`,
+            user_id: userId,
+            order_item_id: orderItem.id,
+            create_movement: true,
+          },
+          tx,
+        );
+
+        // Con el producto vuelven las adiciones que salieron con él. Las
+        // unidades devueltas antes son las de reembolsos vigentes que
+        // repusieron stock, leídas bajo el bloqueo de la orden.
+        const returnedBefore = await restockedRefundUnitsBefore(tx, {
+          order_id: orderId,
+          store_id: storeId,
+          order_item_id: orderItem.id,
+          refund_id: refundId,
+          ledger_states: REFUND_LEDGER_STATES,
+        });
+        await restockStockLineAddons(tx, this.stockLevelManager, {
+          order_item_id: orderItem.id,
+          units: Number(item.quantity),
+          units_before: returnedBefore,
+          reason: `reembolso #${refundId}`,
+          source_module: 'refund_addons',
+          user_id: userId,
+        });
+
+        // QUI-431 — serialized product returning to sellable stock: move
+        // the serials that were sold on the original order_item back to
+        // `returned` then `in_stock` (reenterStock=true), snapshot them on
+        // the refund line, and link them to the refund_item document.
+        await this.returnSerialsForRefund(
+          tx,
+          orderItem.products.id,
+          orderItem.id,
+          refundItemIdByOrderItem.get(item.order_item_id),
+          item.quantity,
+          true,
+        );
+      } else if (
+        item.inventory_action === 'write_off' &&
+        item.location_id
+      ) {
+        const writeOff = {
+          product_id: orderItem.products.id,
+          variant_id: orderItem.product_variants?.id,
+          location_id: item.location_id,
+          quantity_change: -stockUnits,
+          movement_type: 'damage' as const,
+          reason: `Refund write-off #${refundId}: ${reason}`,
+          user_id: userId,
+          order_item_id: orderItem.id,
+          create_movement: true,
+        };
+        const undelivered = undeliveredCancels.find(
+          (line) => line.orderItemId === orderItem.id,
+        );
+        if (alreadyDeducted.has(orderItem.id)) {
+          // QUI-1260 — the sale already took these units out.
+          await this.stockLevelManager.recordDamagedReturn(
+            {
+              product_id: writeOff.product_id,
+              variant_id: writeOff.variant_id,
+              location_id: writeOff.location_id,
+              quantity: stockUnits,
+              reason: writeOff.reason,
+              user_id: userId,
+            },
+            tx,
           );
+        } else if (undelivered) {
+          const locationIds = await this.writeOffReservedLine(tx, orderId, writeOff);
+          // The cancel core skips it: a second release would take a
+          // sibling line's reservation.
+          undelivered.reservationReleased = true;
+          // The document names the warehouse the units left from; with
+          // several, the detail lives in the inventory movements.
+          if (locationIds.length !== 1 || locationIds[0] !== item.location_id) {
+            await tx.refund_items.update({
+              where: { id: refundItemIdByOrderItem.get(item.order_item_id) },
+              data: { location_id: locationIds.length === 1 ? locationIds[0] : null },
+            });
+          }
+        } else {
+          await this.stockLevelManager.updateStock(writeOff, tx);
         }
-        throw error;
+
+        // QUI-431 — write-off of a serialized unit: the customer returned
+        // it but it does NOT re-enter sellable stock (it was written off as
+        // damaged). Move the serials sold on the original line to
+        // `returned` (reenterStock=false), snapshot + link to refund_item.
+        await this.returnSerialsForRefund(
+          tx,
+          orderItem.products.id,
+          orderItem.id,
+          refundItemIdByOrderItem.get(item.order_item_id),
+          item.quantity,
+          false,
+        );
+      }
+    }
+  }
+
+  /**
+   * QUI-1359 — stock of a gateway refund completed by hand, rebuilt from its own
+   * rows. Every line was already delivered: `createRefund` rejects a gateway
+   * refund of undelivered lines, so there is nothing to cancel here.
+   */
+  private async movePendingGatewayStock(
+    tx: Prisma.TransactionClient,
+    input: {
+      orderId: number;
+      storeId: number;
+      organizationId: number;
+      userId: number;
+      refund: {
+        id: number;
+        reason: string | null;
+        refund_items: Array<{
+          id: number;
+          order_item_id: number;
+          quantity: number;
+          inventory_action: string | null;
+          location_id: number | null;
+          reason: string | null;
+          stock_units_consumed: number | null;
+        }>;
+      };
+      postCommit: DishRefundPostCommit;
+    },
+  ): Promise<void> {
+    const { orderId, refund } = input;
+    const rows = refund.refund_items;
+    // A line cancelled since then already settled its own stock.
+    const orderItems = await tx.order_items.findMany({
+      where: {
+        order_id: orderId,
+        id: { in: rows.map((row) => row.order_item_id) },
+        cancelled_at: null,
       },
+      include: {
+        products: { select: { id: true, track_inventory: true, product_type: true, is_combo: true } },
+        product_variants: { select: { id: true } },
+      },
+    });
+    await this.moveRefundStock(tx, {
+      orderId,
+      storeId: input.storeId,
+      organizationId: input.organizationId,
+      refundId: refund.id,
+      reason: refund.reason ?? '',
+      userId: input.userId,
+      items: rows.map((row) => ({
+        order_item_id: row.order_item_id,
+        quantity: row.quantity,
+        inventory_action: row.inventory_action ?? 'no_return',
+        location_id: row.location_id ?? undefined,
+        reason: row.reason ?? undefined,
+      })),
+      orderItems,
+      stockUnitsByOrderItem: new Map(
+        rows.map((row) => [row.order_item_id, row.stock_units_consumed ?? row.quantity]),
+      ),
+      refundItemIdByOrderItem: new Map(rows.map((row) => [row.order_item_id, row.id])),
+      postCommit: input.postCommit,
+    });
+  }
+
+  /** The refund closes with its stock untouched; the order shows a notice. */
+  private logStockLeftPending(orderId: number, refundId: number | undefined, cause: unknown): void {
+    this.logger.error(
+      `Refund #${refundId} (order #${orderId}): stock could not move, closing the money without it: ${errorText(cause)}`,
+      cause instanceof Error ? cause.stack : undefined,
+    );
+  }
+
+  /** Best-effort KDS events and COGS reclass collected by `moveRefundStock`. */
+  private async drainDishPostCommit(
+    postCommit: DishRefundPostCommit,
+    ctx: { orderId: number; storeId: number; refundId: number; userId: number | null | undefined },
+  ): Promise<void> {
+    const { orderId, storeId, refundId, userId } = ctx;
+    const kds = this.kitchenFireService;
+    for (const ticketId of postCommit.cancelledTicketIds) {
+      try {
+        await kds?.emitTicketCancelledEvent(ticketId);
+      } catch (error) {
+        this.logger.error(
+          `Refund #${refundId}: post-commit ticket.cancelled SSE for ticket #${ticketId} failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    for (const ticketId of postCommit.updatedTicketIds) {
+      try {
+        await kds?.emitTicketUpdatedEvent(ticketId);
+      } catch (error) {
+        this.logger.error(
+          `Refund #${refundId}: post-commit ticket.updated SSE for ticket #${ticketId} failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    for (const job of postCommit.reclassJobs) {
+      if (!this.autoEntryService) {
+        this.logger.error(
+          `AutoEntryService no disponible: reclass ${job.disposition} de ` +
+            `ítem #${job.order_item_id} (refund #${refundId}, costo ${job.total_cost}) ` +
+            `requiere conciliación desde audit_logs`,
+        );
+        continue;
+      }
+      try {
+        await this.autoEntryService.onPreparedDishDisposition({
+          order_id: orderId,
+          order_item_id: job.order_item_id,
+          organization_id: job.organization_id,
+          store_id: storeId,
+          disposition: job.disposition,
+          total_cost: job.total_cost,
+          user_id: userId ?? undefined,
+        });
+      } catch (error) {
+        this.logger.error(
+          `Refund #${refundId}: COGS reclass (${job.disposition}) ` +
+            `for item #${job.order_item_id} failed, reconcile from audit_logs ` +
+            `order_item.refund_dish_disposition: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+
+  /** QUI-1359 — one gateway refund at a time: the second click never reaches it. */
+  private assertNoGatewayRefundInProgress(
+    refundMethod: string,
+    payments:
+      | ReadonlyArray<{ store_payment_method?: { system_payment_method?: { type: string } | null } | null }>
+      | null
+      | undefined,
+    refunds: ReadonlyArray<{ state: string; refund_method?: string | null }> | null | undefined,
+  ): void {
+    if (refundMethod !== 'original_payment') return;
+    const throughGateway = (payments ?? []).some((p) =>
+      awaitsExternalReversal(refundMethod, p.store_payment_method?.system_payment_method?.type),
+    );
+    const inProgress = (refunds ?? []).some(
+      (r) =>
+        r.refund_method === 'original_payment' &&
+        (OPEN_GATEWAY_REFUND_STATES as string[]).includes(r.state),
+    );
+    if (throughGateway && inProgress) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_IN_PROGRESS_001);
+    }
+  }
+
+  /**
+   * QUI-1359 — the gateway may have returned the money after its answer was lost.
+   * Before closing that refund by hand, ask it. If it did return it, the refund keeps
+   * that record and can only be completed as gateway; if the payment is still
+   * approved, it cannot be completed as returned by the gateway, and closing it any
+   * other way waits until `late_void_until`.
+   */
+  private async assertGatewayAgrees(
+    refund: { id: number; order_id: number; store_id: number; open: OpenGatewayRefund },
+    payment: RefundLeg | undefined,
+    targetState: 'completed' | 'failed',
+    throughGateway: boolean,
+  ): Promise<void> {
+    // Freeing the balance (or paying through another channel) waits: the gateway may
+    // still void the payment. It always expires, so nothing stays stuck.
+    const assertWaitIsOver = () => {
+      const minutes = throughGateway ? 0 : minutesUntil(refund.open.late_void_until);
+      if (minutes === 0) return;
+      throw new VendixHttpException(
+        ErrorCodes.REFUND_GATEWAY_WAIT_001,
+        `${ErrorCodes.REFUND_GATEWAY_WAIT_001.devMessage} ${waitText(minutes)}`,
+        { retry_at: refund.open.late_void_until },
+      );
+    };
+    if (!payment || refundPaymentType(payment) !== 'wompi') return assertWaitIsOver();
+    // The gateway's own notice settles it, even if it cannot be asked now.
+    const noticed = readVoidNoticedAt(payment.gateway_response) !== null;
+    // Online checkouts were approved without Wompi's id: without it there is nobody to ask.
+    const transactionId = noticed || !lacksGatewayTransactionId(payment.transaction_id)
+      ? payment.transaction_id
+      : await this.paymentGatewayService.ensureWompiTransactionId(payment).catch(() => null);
+    if (!noticed && !transactionId) return assertWaitIsOver();
+    const reversed =
+      noticed || (await this.paymentGatewayService.wasPaymentReversed(transactionId!));
+    if (reversed !== true) assertWaitIsOver();
+    if (reversed === false) {
+      if (!throughGateway) return;
+      // A cancelled sale has nothing to retry: marking it «Fallido» would only lose track of it.
+      throw new VendixHttpException(
+        refund.open.manual_payout_required
+          ? ErrorCodes.REFUND_GATEWAY_STILL_APPROVED_002
+          : ErrorCodes.REFUND_GATEWAY_STILL_APPROVED_001,
+      );
+    }
+    if (reversed && throughGateway) return;
+    if (reversed === null) {
+      // `failed` frees the money to be returned again, so it needs the answer.
+      // Completing it does not: it stays as the way out if the gateway never answers.
+      if (targetState === 'completed') return;
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_UNCHECKED_001);
+    }
+    const { count } = await this.prisma.$transaction(async (tx) => {
+      await lockOrderLifecycle(tx, refund.order_id, refund.store_id);
+      // Read again: the gateway's notice may have been saved while it was being asked.
+      const current = await tx.refunds.findFirst({
+        where: { id: refund.id, order_id: refund.order_id },
+        select: { gateway_response: true },
+      });
+      return tx.refunds.updateMany({
+        where: { id: refund.id, order_id: refund.order_id, state: { in: OPEN_GATEWAY_REFUND_STATES } },
+        data: {
+          gateway_response: {
+            ...readOpenGatewayRefund(current?.gateway_response),
+            awaiting_gateway: false,
+            gateway_reversed: true,
+          } as Prisma.InputJsonObject,
+          updated_at: new Date(),
+        },
+      });
+    });
+    // Somebody else closed it meanwhile: the person has to look at it again.
+    if (count === 0) throw new VendixHttpException(ErrorCodes.REF_RESOLUTION_CONFLICT_001);
+    throw new VendixHttpException(
+      targetState === 'failed'
+        ? ErrorCodes.REFUND_GATEWAY_REVERSED_001
+        : ErrorCodes.REFUND_GATEWAY_CHANNEL_001,
+    );
+  }
+
+  /** QUI-1359 — rejects, before writing anything, what the gateway cannot return. */
+  private assertGatewayCanReturn(
+    ...args: Parameters<RefundFlowService['gatewayReturnBlock']>
+  ): void {
+    const [payments, paymentType, calculation] = args;
+    const block = this.gatewayReturnBlock(...args);
+    if (block) throw new VendixHttpException(block);
+    // What Wompi gives back is what the refund must record.
+    const cash = Number(calculation.cash_refund ?? calculation.total_refund);
+    if (
+      paymentType === 'wompi' &&
+      Math.round(Number(payments[0].amount ?? 0) * 100) !== Math.round(cash * 100)
+    ) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001);
+    }
+  }
+
+  /**
+   * QUI-1359 — why the gateway cannot return this refund, or `null` if it can.
+   * Wompi voids the whole payment and takes no amount: asking it for part of the
+   * sale would give the customer all of it. What is being returned decides that
+   * (`returns_whole_payment`), never how close the amount gets.
+   */
+  private gatewayReturnBlock(
+    payments: ReadonlyArray<{
+      state: string;
+      transaction_id?: string | null;
+      gateway_reference?: string | null;
+      amount?: unknown;
+      gateway_response?: unknown;
+    }>,
+    paymentType: string | null,
+    calculation: RefundCalculationResult,
+  ) {
+    const transactionId =
+      paymentType === 'wompi'
+        ? knownWompiTransactionId(payments[0])
+        : payments[0]?.transaction_id;
+    if (!transactionId) return ErrorCodes.REFUND_GATEWAY_NOT_FOUND_001;
+    if (paymentType === 'wompi') {
+      if (payments.some(paidWithoutCardOnWompi)) return ErrorCodes.REFUND_GATEWAY_CARD_ONLY_001;
+      if (payments.length > 1 || !calculation.returns_whole_payment) {
+        return ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001;
+      }
+    }
+    // `reversePaymentWithProcessor` only takes a payment that is still whole.
+    if (payments[0].state !== 'succeeded') return ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
+    return null;
+  }
+
+  /**
+   * QUI-1359 — `returnSerialsForRefund` rejects a serial that stopped being sold
+   * (its status can be edited by hand). Checked before asking for the money.
+   */
+  private async assertSerialsCanReturn(
+    items: RefundStockItem[],
+    orderItems: RefundStockOrderItem[],
+  ): Promise<void> {
+    const blocked: string[] = [];
+    for (const item of items) {
+      if (item.inventory_action === 'no_return') continue;
+      const line = orderItems.find((oi) => oi.id === item.order_item_id);
+      // Same lines that `moveRefundStock` leaves out of the serial step.
+      if (!line?.products) continue;
+      if (line.products.product_type === 'prepared' && line.skip_kds !== true) continue;
+      if (!lineConsumesOwnStock(line) && line.inventory_committed !== true) continue;
+      if (!(await this.serialEnforcement.isSerialized(line.products.id))) continue;
+      const links = await this.prisma.sales_document_serials.findMany({
+        where: { document_item_type: 'order_item', document_item_id: line.id },
+        orderBy: { id: 'asc' },
+        take: item.quantity,
+        select: { serial: { select: { serial_number: true, status: true } } },
+      });
+      for (const { serial } of links) {
+        if (serial.status !== 'sold' && serial.status !== 'returned') {
+          blocked.push(serial.serial_number);
+        }
+      }
+    }
+    if (blocked.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.REFUND_GATEWAY_SERIAL_001,
+        `${ErrorCodes.REFUND_GATEWAY_SERIAL_001.devMessage} Serial: ${blocked.join(', ')}.`,
+        { serial_numbers: blocked },
+      );
+    }
+  }
+
+  /**
+   * QUI-1359 — asks the gateway for the money of an already claimed refund, with
+   * no transaction open. A rejection leaves the refund `failed` (it frees the
+   * ceiling, so it can be retried); payment, order and stock never moved.
+   */
+  private async requestGatewayReversal(
+    order: any,
+    refund: { id: number },
+    request: { amount: number; cash: number; userId?: number | null },
+  ): Promise<GatewayReversalOutcome> {
+    const outcome = await this.dispatchRefundProcessor(order, refund, request.cash, {
+      deferClose: true,
+    }).catch((error: unknown) => {
+      // Only saving the answer throws. The refund stays reserved: it is closed by hand.
+      this.logger.error(
+        `Refund #${refund.id} (order #${order.id}): the gateway rejection could not be saved: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001, undefined, {
+        refund_id: refund.id,
+      });
+    });
+    if (outcome.status !== 'failed') return outcome;
+    try {
+      await this.orderHistoryService?.record(this.prisma, {
+        orderId: order.id,
+        storeId: order.store_id,
+        organizationId: order.stores?.organization_id ?? null,
+        type: 'refund_resolved',
+        paymentId: order.payments?.[0]?.id ?? null,
+        amount: request.amount.toString(),
+        actorUserId: request.userId ?? undefined,
+        payload: {
+          refund_id: refund.id,
+          target_state: 'failed',
+          resolution_notes: outcome.message ?? null,
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Refund #${refund.id}: rejection could not be written to the order history: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const base = ErrorCodes.REFUND_GATEWAY_REJECTED_001.devMessage;
+    throw new VendixHttpException(
+      ErrorCodes.REFUND_GATEWAY_REJECTED_001,
+      outcome.message ? `${base} Motivo: ${outcome.message}` : base,
+      { refund_id: refund.id },
+    );
+  }
+
+  /**
+   * QUI-1359 — the gateway neither confirmed nor rejected the refund: it stays
+   * `processing` and nothing else moves, not even stock. `manuallyResolveRefund`
+   * does all of it if a person completes the refund, and none if it failed.
+   */
+  private async parkGatewayRefund(
+    order: { id: number; store_id: number; order_number?: string | null },
+    refundId: number,
+    payment: { id: number; amount?: unknown },
+    reversal: GatewayReversalOutcome,
+  ) {
+    const orderId = order.id;
+    try {
+      const { parked, returned } = await this.prisma.$transaction(async (tx) => {
+        // Same lock as `recordGatewayVoid`: the notice is either saved already and
+        // read here, or it finds the refund parked and tells the store itself.
+        await lockOrderLifecycle(tx, orderId, order.store_id);
+        const returned = await lockRefundAndReadVoidNotice(tx, refundId);
+        const parked = await tx.refunds.update({
+          where: { id: refundId, state: 'processing' },
+          data: {
+            gateway_response: {
+              ...(returned
+                ? { gateway_reversed: true, void_noticed_at: new Date().toISOString() }
+                : { awaiting_gateway: true, ...lateVoidWait() }),
+              stock_pending: true,
+              message: reversal.message ?? null,
+              gateway: reversal.gatewayResponse ?? null,
+            } as Prisma.InputJsonValue,
+            updated_at: new Date(),
+          },
+          include: {
+            refund_items: { include: { order_items: true } },
+            users: { select: { id: true, first_name: true, last_name: true } },
+          },
+        });
+        return { parked, returned };
+      });
+      if (returned) this.announceGatewayVoid(order, payment, refundId, 'to_close');
+      return parked;
+    } catch (error) {
+      this.logger.error(
+        `Refund #${refundId} (order #${orderId}): the unconfirmed gateway answer could not be saved: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw new VendixHttpException(
+        ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001,
+        undefined,
+        { refund_id: refundId },
+      );
+    }
+  }
+
+  /**
+   * QUI-1359 — the gateway says it returned a payment that Vendix still holds as
+   * received (Wompi `VOIDED`). It keeps that record in the refund it belongs to and
+   * tells the store, so nobody returns the money again. The notice alone never moves
+   * the payment, the order, the stock or the accounting: a person completes the refund.
+   *
+   *  - refund already closed through the gateway → nothing to say.
+   *  - open refund → from now on it can only be completed as gateway.
+   *  - «Fallido» → reopened, so it holds its balance and a second refund does not fit.
+   *    Only if nothing else was returned meanwhile; otherwise it is just reported.
+   *  - returned through another channel → the customer may have the money twice.
+   *  - no refund of that payment → the record stays in the payment's `gateway_response`.
+   */
+  async recordGatewayVoid(input: {
+    paymentId: number;
+    orderId: number;
+    storeId: number;
+  }): Promise<void> {
+    const { paymentId, orderId, storeId } = input;
+    const save = async (tx: Prisma.TransactionClient, retries: number): Promise<NoticedVoid | null> => {
+      const locked = await lockOrderLifecycle(tx, orderId, storeId);
+      const order = await tx.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: {
+          id: true,
+          store_id: true,
+          order_number: true,
+          payments: {
+            select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+          },
+          refunds: {
+            select: {
+              id: true, state: true, amount: true, payment_id: true, refund_method: true,
+              gateway_response: true, refund_items: { select: { id: true } },
+            },
+          },
+        },
+      });
+      const payment = order?.payments.find((p) => p.id === paymentId);
+      if (!order || !payment) return null;
+      const own = order.refunds
+        .filter((r) => r.payment_id === paymentId)
+        .sort((a, b) => b.id - a.id);
+      const asksGateway = (r: { refund_method: string | null }) =>
+        r.refund_method === 'original_payment' || r.refund_method === RefundPayoutChannel.GATEWAY;
+      if (own.some((r) => r.state === 'completed' && asksGateway(r))) return null;
+
+      const isLive = (r: { state: string }) => r.state !== 'failed' && r.state !== 'cancelled';
+      const open = own.find((r) => isLive(r) && r.state !== 'completed' && asksGateway(r));
+      const failed = own.find((r) => r.state === 'failed' && asksGateway(r));
+      const elsewhere = own.find((r) => r.state === 'completed');
+      const target = open ?? failed ?? elsewhere;
+      if (!target) return this.noteVoidWithoutRefund(tx, order, payment);
+
+      const saved = readOpenGatewayRefund(target.gateway_response);
+      const answering =
+        !!open && !!saved.answer_due_at && Date.parse(saved.answer_due_at) > Date.now();
+      const otherLive = order.refunds.filter(isLive);
+      const reopens =
+        target === failed &&
+        ['succeeded', 'captured'].includes(payment.state) &&
+        !['cancelled', 'refunded'].includes(locked.state) &&
+        !otherLive.some((r) => r.payment_id === paymentId) &&
+        toCents(target.amount) === settledCents(payment) &&
+        otherLive.reduce((sum, r) => sum + toCents(r.amount), toCents(target.amount)) <=
+          receivedCents(order.payments);
+      // The request that asked for it is still running: it closes the refund itself,
+      // and if it cannot, it finds this record and tells the store.
+      const holdsBalance = !!open || reopens;
+      const alreadyTold =
+        !!saved.void_noticed_at ||
+        // Told before that refund existed: whoever paid it out confirmed knowing it.
+        (!holdsBalance && readVoidNoticedAt(payment.gateway_response) !== null);
+      const { count } = await tx.refunds.updateMany({
+        where: { id: target.id, order_id: orderId, state: target.state },
+        data: {
+          ...(reopens ? { state: refunds_state_enum.processing } : {}),
+          gateway_response: {
+            // A plain-text answer (`{"error":…}` as string) has no fields to keep.
+            ...(typeof target.gateway_response === 'string'
+              ? { message: target.gateway_response }
+              : saved),
+            awaiting_gateway: false,
+            gateway_reversed: true,
+            ...(reopens && target.refund_items.length > 0 ? { stock_pending: true } : {}),
+            ...(answering || alreadyTold ? {} : { void_noticed_at: new Date().toISOString() }),
+          } as Prisma.InputJsonObject,
+          updated_at: new Date(),
+        },
+      });
+      if (count === 0) {
+        // The refund changed after it was read: decide again with what it is now. If it
+        // never settles, the record stays in the payment and the store is told.
+        this.logger.warn(
+          `Refund #${target.id} (order #${orderId}) changed while its void notice was being saved; ${retries} retries left`,
+        );
+        return retries > 0 ? save(tx, retries - 1) : this.noteVoidWithoutRefund(tx, order, payment);
+      }
+      // Nothing reserves what is left of this payment: the next refund must ask first.
+      if (!holdsBalance && payment.state !== 'refunded') await this.noteVoidOnPayment(tx, paymentId);
+      const outcome: GatewayVoidNoticedEvent['outcome'] =
+        holdsBalance ? 'to_close' : elsewhere ? 'paid_twice' : 'failed';
+      return { order, payment, refundId: target.id, reopens, outcome, tell: !answering && !alreadyTold };
+    };
+    const noticed = await this.prisma.$transaction((tx) => save(tx, 2));
+    if (!noticed) return;
+    if (noticed.reopens && noticed.refundId) await this.refreshLineCacheBestEffort(orderId, noticed.refundId);
+    if (noticed.tell) {
+      this.announceGatewayVoid(noticed.order, noticed.payment, noticed.refundId, noticed.outcome);
+    }
+  }
+
+  /**
+   * The voided payment has no refund of its own (it was voided from the gateway's panel,
+   * or the refund is linked to another payment). Told once: the record in the payment
+   * silences repeated notices and changes nothing else of it.
+   */
+  private async noteVoidWithoutRefund<
+    O extends {
+      payments: Array<{ state: string; amount: unknown; withheld_amount?: unknown }>;
+      refunds: Array<{ state: string; amount: unknown }>;
+    },
+    P extends { id: number; amount: unknown; withheld_amount?: unknown },
+  >(tx: Prisma.TransactionClient, order: O, payment: P) {
+    if (!(await this.noteVoidOnPayment(tx, payment.id))) return null;
+    // Another payment's refund already returned part of this one.
+    const returned = order.refunds
+      .filter((r) => r.state === 'completed')
+      .reduce((sum, r) => sum + toCents(r.amount), 0);
+    const outcome: GatewayVoidNoticedEvent['outcome'] =
+      returned + settledCents(payment) > receivedCents(order.payments) ? 'paid_twice' : 'no_refund';
+    return { order, payment, refundId: null, reopens: false, outcome, tell: true };
+  }
+
+  /** Keeps the notice in the payment. `false`: it was already there. */
+  private async noteVoidOnPayment(tx: Prisma.TransactionClient, paymentId: number): Promise<boolean> {
+    // Its `gateway_response` also keeps the recognized sale: read it under the row lock.
+    await tx.$queryRaw`SELECT id FROM payments WHERE id = ${paymentId} FOR UPDATE`;
+    const row = await tx.payments.findUnique({
+      where: { id: paymentId },
+      select: { gateway_response: true },
+    });
+    const saved = row?.gateway_response;
+    const fields =
+      saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? saved
+        : saved == null ? {} : { message: saved };
+    if ('void_noticed_at' in fields) return false;
+    await tx.payments.update({
+      where: { id: paymentId },
+      data: {
+        gateway_response: {
+          ...fields, void_noticed_at: new Date().toISOString(),
+        } as Prisma.InputJsonObject,
+      },
+    });
+    return true;
+  }
+
+  private announceGatewayVoid(
+    order: { id: number; store_id: number; order_number?: string | null },
+    payment: { id: number; amount?: unknown },
+    refundId: number | null,
+    outcome: GatewayVoidNoticedEvent['outcome'],
+  ): void {
+    this.logger.warn(
+      `Refund ${refundId ? `#${refundId}` : '(none)'} (order #${order.id}): the gateway already returned payment ${payment.id} (${outcome})`,
+    );
+    const event: GatewayVoidNoticedEvent = {
+      store_id: order.store_id,
+      order_id: order.id,
+      order_number: order.order_number ?? null,
+      payment_id: payment.id,
+      refund_id: refundId,
+      amount: Number(payment.amount ?? 0),
+      outcome,
+    };
+    this.eventEmitter.emit(GATEWAY_VOID_NOTICED_EVENT, event);
+  }
+
+  /**
+   * QUI-1359 — the gateway returned the money but the close rolled back. The
+   * refund stays `processing` (nobody can ask for the money twice) and says so,
+   * so a person can close it. If somebody marked it `failed` meanwhile it is
+   * reopened: the money did leave, and its ceiling must not be free. If somebody
+   * completed it meanwhile, it is treated as a notice: through another channel the
+   * customer may have the money twice, and the store is told.
+   */
+  private async failGatewayRefundClose(
+    order: { id: number; store_id: number },
+    refundId: number,
+    paymentId: number,
+    reversal: GatewayReversalOutcome,
+    cause: unknown,
+  ): Promise<never> {
+    const orderId = order.id;
+    this.logger.error(
+      `Refund #${refundId} (order #${orderId}): gateway answered '${reversal.status}' but the refund could not be closed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      cause instanceof Error ? cause.stack : undefined,
+    );
+    const save = (db: Prisma.TransactionClient) =>
+      db.refunds.updateMany({
+        where: { id: refundId, state: { in: ['processing', 'failed'] } },
+        data: {
+          state: 'processing',
+          gateway_response: {
+            gateway_reversed: true,
+            stock_pending: true,
+            message: reversal.message ?? null,
+            gateway_refund_id: reversal.refundId ?? null,
+            gateway: reversal.gatewayResponse ?? null,
+          } as Prisma.InputJsonValue,
+          updated_at: new Date(),
+        },
+      });
+    try {
+      const { count } = await this.prisma
+        .$transaction(async (tx) => {
+          await lockOrderLifecycle(tx, orderId, order.store_id);
+          return save(tx);
+        })
+        // A busy order may be why the close failed: the record matters more than the lock.
+        .catch(() => save(this.prisma as unknown as Prisma.TransactionClient));
+      if (count > 0) await this.refreshLineCacheBestEffort(orderId, refundId);
+      else await this.recordGatewayVoid({ paymentId, orderId, storeId: order.store_id });
+    } catch (error) {
+      this.logger.error(
+        `Refund #${refundId}: gateway answer could not be saved: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    throw new VendixHttpException(
+      ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001,
+      undefined,
+      { refund_id: refundId },
     );
   }
 
@@ -2356,7 +3227,7 @@ export class RefundFlowService {
       organizationId: number | null | undefined;
       refundId: number;
       orderReason: string;
-      item: RefundCalculationResult['items'][number];
+      item: RefundStockItem;
       soldQuantity: number;
       fired: boolean;
       userId: number | null | undefined;
@@ -2694,7 +3565,9 @@ export class RefundFlowService {
     order: any,
     completedRefund: any,
     amount: number,
-  ): Promise<{ status: 'completed' | 'failed' | 'processing'; message?: string }> {
+    /** QUI-1359 — only a rejection is saved here; the caller closes the rest. */
+    options: { deferClose?: boolean } = {},
+  ): Promise<GatewayReversalOutcome> {
     // Step 2 follow-up: `partially_refunded` stays in play so a second
     // `original_payment` gateway refund still auto-dispatches instead of
     // parking as manual `processing`.
@@ -2747,6 +3620,30 @@ export class RefundFlowService {
     // lanzó una excepción (red caída, credenciales inválidas, etc.), la
     // capturamos y marcamos el refund como `failed` — preferimos
     // honrar la verdad ("no pudimos reversar") antes que fingir éxito.
+    // Same locks as `recordGatewayVoid` (the order, then the refund, read again once
+    // locked): a rejection never overwrites the gateway's own notice that it did return
+    // it, nor a refund that somebody already closed. `false`: nothing was saved.
+    const saveAnswer = async (data: Prisma.refundsUncheckedUpdateManyInput): Promise<boolean> => {
+      if (data.state === refunds_state_enum.completed) {
+        // The money left: nothing outranks this answer, nor should it wait for a lock.
+        await this.prisma.refunds.update({ where: { id: completedRefund.id }, data });
+        return true;
+      }
+      return this.prisma.$transaction(async (tx) => {
+        await lockOrderLifecycle(tx, order.id, order.store_id);
+        if (await lockRefundAndReadVoidNotice(tx, completedRefund.id)) return false;
+        const { count } = await tx.refunds.updateMany({
+          where: { id: completedRefund.id, state: { in: OPEN_GATEWAY_REFUND_STATES } },
+          data,
+        });
+        if (count === 0) {
+          this.logger.warn(
+            `Refund #${completedRefund.id} (order #${order.id}) was no longer open: the gateway answer '${String(data.state)}' was not saved`,
+          );
+        }
+        return count > 0;
+      });
+    };
     let result;
     try {
       result = await this.paymentGatewayService.reversePaymentWithProcessor(
@@ -2759,15 +3656,13 @@ export class RefundFlowService {
         `Refund #${completedRefund.id}: reversePaymentWithProcessor threw — ${message}`,
         err instanceof Error ? err.stack : undefined,
       );
-      await this.prisma.refunds.update({
-        where: { id: completedRefund.id },
-        data: {
-          state: refunds_state_enum.failed,
-          gateway_response: JSON.stringify({ error: message }),
-          processed_at: null,
-          updated_at: new Date(),
-        },
+      const saved = await saveAnswer({
+        state: refunds_state_enum.failed,
+        gateway_response: JSON.stringify({ error: message }),
+        processed_at: null,
+        updated_at: new Date(),
       });
+      if (!saved) return { status: 'processing', message };
       // Release-853 (paso 7): al caer a `failed` el refund sale del ledger
       // — el caché por línea se re-agrega sin él (best-effort post-commit:
       // el dinero ya se movió y el caché nunca revienta la respuesta).
@@ -2777,7 +3672,7 @@ export class RefundFlowService {
 
     // REFUND_STATE: RefundResult.status (proveniente del processor) →
     // refunds_state_enum (columna Prisma). Mismo mapa que el
-    // `createRefundRecord` interno del gateway usa (convención de
+    // `closeRefundClaim` del gateway usa (convención de
     // dominio: succeeded→completed, failed→failed, pending→processing).
     const REFUND_STATE: Record<typeof result.status, refunds_state_enum> = {
       succeeded: refunds_state_enum.completed,
@@ -2785,6 +3680,14 @@ export class RefundFlowService {
       pending: refunds_state_enum.processing,
     };
     const newState = REFUND_STATE[result.status] ?? refunds_state_enum.processing;
+    if (options.deferClose && newState !== refunds_state_enum.failed) {
+      return {
+        status: newState === refunds_state_enum.completed ? 'completed' : 'processing',
+        message: result.message,
+        refundId: result.refundId,
+        gatewayResponse: result.gatewayResponse,
+      };
+    }
 
     // Persistimos el resultado en el refund row ya committed.
     // `refund_transaction_id` lleva el id que la pasarela devolvió
@@ -2792,19 +3695,19 @@ export class RefundFlowService {
     // `gateway_response` lleva la respuesta cruda para auditorías
     // (Prisma.JsonNull si el processor no devolvió nada — sin esto,
     // escribir `undefined` fallaría la validación de tipo).
-    await this.prisma.refunds.update({
-      where: { id: completedRefund.id },
-      data: {
-        state: newState,
-        refund_transaction_id: result.refundId ?? null,
-        gateway_response:
-          result.gatewayResponse !== undefined
-            ? (result.gatewayResponse as any)
-            : Prisma.JsonNull,
-        processed_at: result.status === 'succeeded' ? new Date() : null,
-        updated_at: new Date(),
-      },
+    const saved = await saveAnswer({
+      state: newState,
+      refund_transaction_id: result.refundId ?? null,
+      gateway_response:
+        result.gatewayResponse !== undefined
+          ? (result.gatewayResponse as any)
+          : Prisma.JsonNull,
+      processed_at: result.status === 'succeeded' ? new Date() : null,
+      updated_at: new Date(),
     });
+    if (!saved) {
+      return { status: 'processing', message: result.message, gatewayResponse: result.gatewayResponse };
+    }
     if (newState === refunds_state_enum.failed) {
       await this.refreshLineCacheBestEffort(order.id, completedRefund.id);
     }
@@ -3238,6 +4141,10 @@ export class RefundFlowService {
    *   de cobertura NO se re-aplican porque ya se escribieron en la
    *   creación del refund (re-mover stock duplicaría unidades) y los
    *   refunds sin ítems (cancelación) no tienen nada que aplicar.
+   *   Excepción (QUI-1359): un refund de pasarela sin confirmar
+   *   (`gateway_response.stock_pending`) todavía no movió inventario; se
+   *   mueve aquí al completarlo, y nunca si se marca `failed`. Si no se
+   *   puede mover, se completa igual y queda `stock_pending` como aviso.
    */
   async manuallyResolveRefund(
     orderId: number,
@@ -3289,6 +4196,8 @@ export class RefundFlowService {
             state: true,
             amount: true,
             paid_at: true,
+            transaction_id: true,
+            gateway_reference: true,
             gateway_response: true,
             store_payment_method: {
               select: { system_payment_method: { select: { type: true } } },
@@ -3324,6 +4233,13 @@ export class RefundFlowService {
       include: {
         refund_items: {
           select: {
+            id: true,
+            order_item_id: true,
+            quantity: true,
+            inventory_action: true,
+            location_id: true,
+            reason: true,
+            stock_units_consumed: true,
             refund_amount: true,
             tax_amount: true,
             order_items: {
@@ -3352,6 +4268,53 @@ export class RefundFlowService {
         `Refund #${refundId} is already in terminal state '${refund.state}' and cannot be resolved again`,
       );
     }
+    const openGateway = readOpenGatewayRefund(refund.gateway_response);
+    // QUI-1359 — while the gateway answers, that request closes the refund:
+    // closing it by hand now could hide a refund that did go out.
+    if (openGateway.answer_due_at && Date.parse(openGateway.answer_due_at) > Date.now()) {
+      throw new VendixHttpException(
+        ErrorCodes.REFUND_GATEWAY_ANSWERING_001,
+        `${ErrorCodes.REFUND_GATEWAY_ANSWERING_001.devMessage} ${waitText(minutesUntil(openGateway.answer_due_at))}`,
+        { retry_at: openGateway.answer_due_at },
+      );
+    }
+    const throughGateway =
+      targetState === 'completed' && payoutChannel === RefundPayoutChannel.GATEWAY;
+    // Nor a cancellation left for a person to pay out: somebody may have voided the
+    // payment in Wompi's panel meanwhile, and paying it here would be the second time.
+    if (
+      openGateway.awaiting_gateway === true ||
+      (openGateway.manual_payout_required === true && openGateway.gateway_reversed !== true)
+    ) {
+      await this.assertGatewayAgrees(
+        { id: refundId, order_id: orderId, store_id: order.store_id, open: openGateway },
+        order.payments.find((p) => p.id === refund.payment_id),
+        targetState,
+        throughGateway,
+      );
+    }
+    const assertClosesReturnedMoney = (open: OpenGatewayRefund) => {
+      if (open.gateway_reversed !== true || throughGateway) return;
+      // The money did leave: `failed` would free the ceiling to return it twice.
+      // And it left through the gateway: any other channel would record (or credit
+      // to the wallet) a second payout that never happened.
+      throw new VendixHttpException(
+        targetState === 'failed'
+          ? ErrorCodes.REFUND_GATEWAY_REVERSED_001
+          : ErrorCodes.REFUND_GATEWAY_CHANNEL_001,
+      );
+    };
+    assertClosesReturnedMoney(openGateway);
+    const movesPendingStock =
+      targetState === 'completed' &&
+      openGateway.stock_pending === true &&
+      // A cancelled order already settled its stock.
+      order.state !== 'cancelled';
+    const dishPostCommit: DishRefundPostCommit = {
+      cancelledTicketIds: [],
+      updatedTicketIds: [],
+      reclassJobs: [],
+    };
     if (
       targetState === 'completed' &&
       refund.refund_transaction_id &&
@@ -3391,7 +4354,12 @@ export class RefundFlowService {
       REFUNDABLE_STATES.includes(order.state);
     // Piernas liquidadas con el mismo predicado del paso 2: una pierna
     // `partially_refunded` sigue en juego para promoverse a `refunded`.
-    const settledLegs = selectRefundableLegs(order.payments);
+    // QUI-1359 — una devolución por pasarela solo toca el pago que se cobró, nunca un
+    // intento en línea que sigue pendiente (igual que su cierre automático).
+    const settledLegs =
+      openGateway.awaiting_gateway || openGateway.gateway_reversed
+        ? selectRefundChannelPayments(order.payments)
+        : selectRefundableLegs(order.payments);
 
     const newState = targetState === 'completed'
       ? refunds_state_enum.completed
@@ -3399,7 +4367,9 @@ export class RefundFlowService {
     const processedAt = newState === refunds_state_enum.completed
       ? new Date()
       : refund.processed_at ?? null;
-    const updateData = {
+    const updateData: Prisma.refundsUncheckedUpdateManyInput & {
+      gateway_response?: Prisma.InputJsonObject;
+    } = {
       state: newState,
       resolved_by_user_id: userId,
       resolution_notes: trimmedNotes,
@@ -3409,14 +4379,25 @@ export class RefundFlowService {
         refund_transaction_id: reference,
         refund_method: payoutChannel!,
       } : {}),
+      ...(movesPendingStock ? {
+        gateway_response: {
+          ...openGateway, awaiting_gateway: false, stock_pending: false,
+        } as Prisma.InputJsonObject,
+      } : {}),
     };
     let deliveryId: number | null = null;
     let voidsCreditSale = false;
-    try {
-      await this.prisma.$transaction(async (tx) => {
+    let stockFailure: { cause: unknown } | null = null;
+    const runResolveTx = () => this.prisma.$transaction(async (tx) => {
         // Serialize two manual completions for the same order, so the prior
         // shipping/tip allocation snapshot has a deterministic predecessor.
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} AND store_id = ${order.store_id} FOR UPDATE`;
+        // The gateway's own notice may have arrived since the first read.
+        const current = await tx.refunds.findFirst({
+          where: { id: refundId, order_id: orderId },
+          select: { gateway_response: true },
+        });
+        assertClosesReturnedMoney(readOpenGatewayRefund(current?.gateway_response));
         const prior = await tx.refunds.findMany({
           where: { order_id: orderId, state: 'completed' },
           select: { id: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
@@ -3483,6 +4464,34 @@ export class RefundFlowService {
           } });
           deliveryId = delivery.id;
 
+          if (movesPendingStock && !stockFailure) {
+            await this.movePendingGatewayStock(tx, {
+              orderId,
+              storeId: order.store_id,
+              organizationId: order.stores.organization_id,
+              userId,
+              refund,
+              postCommit: dishPostCommit,
+            }).catch((cause: unknown) => {
+              stockFailure = { cause };
+              throw cause;
+            });
+          }
+
+          // QUI-1359 — la devolución de un abono (sin productos) que se cierra a mano
+          // deja la venta a crédito igual que si la pasarela confirmara al momento.
+          const creditOrder = refund.refund_items.length === 0
+            ? await tx.orders.findFirst({
+                where: { id: orderId },
+                include: { payments: true, refunds: true },
+              })
+            : null;
+          const abono = creditOrder ? await creditAbonoRefund(tx, creditOrder, refund) : null;
+          if (abono) {
+            isFullRefund = false;
+            willPromoteOrder = false;
+          }
+
           // Paso 5 — side-effects ordinarios de pago/orden, atómicos con el
           // claim. Idempotentes para refunds atascados (la creación ya los
           // aplicó con los mismos valores) y correctivos para piernas de
@@ -3504,7 +4513,10 @@ export class RefundFlowService {
             ) {
               await tx.payments.update({
                 where: { id: linkedPaymentId },
-                data: { state: 'partially_refunded', updated_at: new Date() },
+                data: {
+                  state: abono?.paymentReturned ? 'refunded' : 'partially_refunded',
+                  updated_at: new Date(),
+                },
               });
             }
           }
@@ -3535,6 +4547,27 @@ export class RefundFlowService {
           });
           voidsCreditSale = isCancelledCreditSale(current);
         }
+        // Completing may move the whole order's stock, like the ordinary close.
+      }, { timeout: 20_000, maxWait: 5_000 });
+    try {
+      await runResolveTx().catch((error: unknown) => {
+        if (!stockFailure) throw error;
+        // It may be a passing lock: once more before closing without the stock.
+        stockFailure = null;
+        clearDishPostCommit(dishPostCommit);
+        return runResolveTx();
+      }).catch((error: unknown) => {
+        if (!stockFailure) throw error;
+        // QUI-1359 — the money left: stock that cannot move never blocks closing it.
+        this.logStockLeftPending(orderId, refundId, error);
+        clearDishPostCommit(dishPostCommit);
+        updateData.gateway_response = {
+          ...openGateway,
+          awaiting_gateway: false,
+          stock_pending: true,
+          stock_error: errorText(error),
+        } as Prisma.InputJsonObject;
+        return runResolveTx();
       });
     } catch (error) {
       if ((error as { code?: string })?.code === 'P2002') {
@@ -3542,6 +4575,9 @@ export class RefundFlowService {
       }
       throw error;
     }
+    await this.drainDishPostCommit(dishPostCommit, {
+      orderId, storeId: order.store_id, refundId, userId,
+    });
     // QUI-1361 — al cancelar el crédito, la reversa dejó esta parte para el
     // asiento del reembolso, que ya no llegará: contabilidad la completa.
     if (voidsCreditSale) {

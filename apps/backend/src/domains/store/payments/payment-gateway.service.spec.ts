@@ -57,6 +57,10 @@ describe('PaymentGatewayService', () => {
         update: jest.fn(),
         findFirst: jest.fn(),
         findUnique: jest.fn(),
+        // QUI-1359 — pago releído bajo el bloqueo antes de reservar la devolución.
+        findMany: jest.fn().mockResolvedValue([
+          { id: 1, state: 'succeeded', amount: 100, withheld_amount: 0 },
+        ]),
       },
       orders: {
         findUnique: jest.fn(),
@@ -72,6 +76,8 @@ describe('PaymentGatewayService', () => {
       },
       refunds: {
         create: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       // Candado de ciclo de vida de la orden (SELECT … FOR UPDATE).
       $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'created' }]),
@@ -354,6 +360,7 @@ describe('PaymentGatewayService', () => {
         id: 1,
         transaction_id: 'txn_1234567890_abc123',
         order_id: 1,
+        orders: { store_id: 1 },
         store_payment_methods: {
           type: 'card',
         },
@@ -376,7 +383,7 @@ describe('PaymentGatewayService', () => {
       };
       service.registerProcessor('card', mockProcessor as any);
 
-      jest.spyOn(prisma.refunds, 'create').mockResolvedValue({});
+      jest.spyOn(prisma.refunds, 'create').mockResolvedValue({ id: 9 });
       jest.spyOn(prisma.orders, 'findUnique').mockResolvedValue({
         id: 1,
         payments: [],
@@ -405,6 +412,7 @@ describe('PaymentGatewayService', () => {
         id: 1,
         transaction_id: 'txn_refund_count',
         order_id: 1,
+        orders: { store_id: 1 },
         store_payment_methods: {
           type: 'card',
         },
@@ -428,7 +436,7 @@ describe('PaymentGatewayService', () => {
 
       const createSpy = jest
         .spyOn(prisma.refunds, 'create')
-        .mockResolvedValue({});
+        .mockResolvedValue({ id: 9 });
       jest.spyOn(prisma.orders, 'findUnique').mockResolvedValue({
         id: 1,
         payments: [],
@@ -443,9 +451,7 @@ describe('PaymentGatewayService', () => {
 
       expect(result.success).toBe(true);
       expect(result.refundId).toBe('refund_count_1');
-      // Regression guard for the A.1 refactor: the extracted
-      // reversePaymentWithProcessor() must not introduce a duplicate
-      // createRefundRecord call.
+      // Regression guard: one refund row (the claim), closed after the answer.
       expect(createSpy).toHaveBeenCalledTimes(1);
     });
   });

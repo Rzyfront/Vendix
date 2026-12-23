@@ -155,7 +155,11 @@ import {
   actorFallbackNote,
   type SaleActor,
 } from '../../cash-registers/movements/movements.service';
-import { CASH_PAYMENT_TYPES } from './services/refund-channel.util';
+import {
+  API_REVERSIBLE_REFUND_PROCESSORS,
+  CASH_PAYMENT_TYPES,
+} from './services/refund-channel.util';
+import { OPEN_GATEWAY_REFUND_STATES } from '../../payments/utils/gateway-refund-claim.util';
 import { shouldRecordCashMovement } from '../../cash-registers/movements/cash-movement-policy.util';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
@@ -10639,6 +10643,43 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1359 — a gateway refund that is still open keeps its payment `succeeded`:
+   * cancelling now would register a second refund of the same money.
+   */
+  private async assertNoOpenGatewayRefund(
+    payments: {
+      id: number;
+      state: string;
+      store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
+    }[],
+    client: Prisma.TransactionClient | StorePrismaService,
+  ): Promise<void> {
+    const gatewayPaymentIds = payments
+      .filter((payment) =>
+        // Already voided by an earlier cancellation of a sale that was reactivated
+        // (QUI-1361): its refund is pending, but cancelling adds no other.
+        payment.state !== 'cancelled' &&
+        (API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(
+          payment.store_payment_method?.system_payment_method?.type ?? '',
+        ),
+      )
+      .map((payment) => payment.id);
+    if (gatewayPaymentIds.length === 0) return;
+    const open = await (client as Prisma.TransactionClient).refunds.findFirst({
+      where: {
+        payment_id: { in: gatewayPaymentIds },
+        state: { in: OPEN_GATEWAY_REFUND_STATES },
+      },
+      select: { id: true },
+    });
+    if (open) {
+      throw new VendixHttpException(ErrorCodes.ORD_CANCEL_GATEWAY_REFUND_001, undefined, {
+        refund_id: open.id,
+      });
+    }
+  }
+
+  /**
    * QUI-1311 — dinero de una orden sin ítems activos que se va a cancelar.
    * `null` si la orden no está vaciada (la cancelación sigue su camino de
    * siempre). `payments` trae solo los pagos con algo por devolver, vistos como
@@ -11065,12 +11106,19 @@ export class OrderFlowService {
       id: number;
       store_id: number;
       grand_total?: Prisma.Decimal | number | null;
-      payments: { id: number; state: string; amount?: unknown; gateway_response?: unknown }[];
+      payments: {
+        id: number;
+        state: string;
+        amount?: unknown;
+        gateway_response?: unknown;
+        store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
+      }[];
     },
     client: Prisma.TransactionClient | StorePrismaService,
     /** QUI-1311 — orden vaciada: por pago se devuelve solo lo que resta. */
     remainders?: Map<number, PaymentRemainder>,
   ) {
+    await this.assertNoOpenGatewayRefund(order.payments, client);
     // ADR-12: el único liquidado que cancelOrder NO deriva solo es
     // `partially_refunded` — una reversa parcial ya movió parte del dinero
     // por el carril de reembolso y aquí no se sabe cuánto resta: crear una
@@ -13332,6 +13380,16 @@ export class OrderFlowService {
         state === 'pending' ? readCreditOnlineNextStep(providerResponse) : null,
       ...(message ? { message } : {}),
     };
+  }
+
+  /** QUI-1359 — aviso de la pasarela de que devolvió un pago (`RefundFlowService`). */
+  async recordGatewayVoid(
+    input: Parameters<RefundFlowService['recordGatewayVoid']>[0],
+  ): Promise<void> {
+    if (!this.refundFlowService) {
+      throw new InternalServerErrorException('RefundFlowService no disponible para registrar la devolución de la pasarela');
+    }
+    await this.refundFlowService.recordGatewayVoid(input);
   }
 
   /**

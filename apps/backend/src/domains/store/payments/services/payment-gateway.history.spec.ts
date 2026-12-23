@@ -28,22 +28,23 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
     const refundAmount = opts.refundAmount ?? 15000;
     const prisma: any = {
       payments: {
-        findFirst: jest.fn().mockResolvedValue({ id: PAYMENT_ID, order_id: ORDER_ID }),
+        findFirst: jest.fn().mockResolvedValue({
+          id: PAYMENT_ID, order_id: ORDER_ID, orders: { store_id: STORE_ID },
+        }),
+        findMany: jest.fn().mockResolvedValue([
+          { id: PAYMENT_ID, state: 'succeeded', amount: 30000, withheld_amount: 0 },
+        ]),
         update: jest.fn(),
       },
       accounts_receivable: {
         findMany: jest.fn().mockResolvedValue(opts.receivables ?? []),
       },
       refunds: {
-        create: jest.fn().mockResolvedValue({
-          id: REFUND_ID,
-          order_id: ORDER_ID,
-          payment_id: PAYMENT_ID,
-          amount: refundAmount,
-          state: refundState,
-          refund_transaction_id: 'gw-rf-1',
-          reason: 'cliente',
-        }),
+        // La reserva; lo que responde la pasarela se guarda con updateMany.
+        create: jest.fn().mockResolvedValue({ id: REFUND_ID, reason: 'cliente' }),
+        findFirst: jest.fn().mockResolvedValue({ gateway_response: null }),
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       orders: {
         findUnique: jest.fn().mockResolvedValue({
@@ -60,7 +61,9 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
         }),
         update: jest.fn(),
       },
+      $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'delivered' }]),
     };
+    prisma.$transaction = jest.fn((run: any) => run(prisma));
     const orderHistory = { record: jest.fn().mockResolvedValue(null) };
     const service = new PaymentGatewayService(
       prisma,

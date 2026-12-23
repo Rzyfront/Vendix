@@ -5855,7 +5855,8 @@ export class OrderDetailsPageComponent {
       target_state: 'completed',
       resolution_notes: '',
       payout_reference: '',
-      payout_channel: '',
+      // La pasarela ya devolvió: es el único canal que ofrece el formulario.
+      payout_channel: refund.gateway_response?.gateway_reversed ? 'gateway' : '',
     });
     this.syncResolvePayoutValidators('completed');
     this.resolveRefundContext.set(refund);
@@ -5919,6 +5920,8 @@ export class OrderDetailsPageComponent {
           // Mirrors `onRefundSubmitted`'s post-create refresh path:
           // re-fetch only the refund list (cheaper than full `loadData()`).
           this.loadRefunds();
+          // Ya confirmado, puede faltar su nota crédito: el aviso vuelve a salir.
+          this.loadRefundCoverage();
           // Patch the freshly-persisted row into the local cache too, so the
           // badge + button state update before `loadRefunds()` resolves.
           if (updated) {
@@ -5926,6 +5929,10 @@ export class OrderDetailsPageComponent {
               r.id === updated.id ? { ...r, ...updated } : r,
             );
             this.orderRefunds.set(next);
+          }
+          if (updated?.state === 'completed' && updated.gateway_response?.stock_pending) {
+            this.toastService.warning(this.REFUND_STOCK_PENDING_TEXT);
+            return;
           }
           this.toastService.success(
             payload.target_state === 'completed'
@@ -5943,6 +5950,12 @@ export class OrderDetailsPageComponent {
             (err as { message?: string })?.message ||
             'No se pudo resolver el reembolso';
           this.toastService.error(message);
+          // QUI-1359: al consultarla, la pasarela dijo que ya devolvió. El historial
+          // recargado lo avisa y solo deja completarlo por ese canal.
+          if (code === 'REFUND_GATEWAY_REVERSED_001' || code === 'REFUND_GATEWAY_CHANNEL_001') {
+            this.closeResolveRefundModal();
+            this.loadRefunds();
+          }
         },
       });
   }
@@ -6064,10 +6077,34 @@ export class OrderDetailsPageComponent {
     void this.router.navigate(['/admin/help/support']);
   }
 
-  onRefundSubmitted(): void {
+  private readonly REFUND_STOCK_PENDING_TEXT =
+    'El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.';
+
+  onRefundSubmitted(state?: string): void {
     this.showRefundModal.set(false);
-    this.toastService.success('Reembolso procesado exitosamente');
+    if (state === 'processing') {
+      this.toastService.warning(
+        'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
+      );
+    } else if (state === 'stock_pending') {
+      this.toastService.warning(this.REFUND_STOCK_PENDING_TEXT);
+    } else {
+      this.toastService.success('Reembolso procesado exitosamente');
+    }
     this.loadData();
+  }
+
+  /**
+   * QUI-1359 — sin tiquete mientras la pasarela no confirme: el cliente se llevaría el
+   * comprobante de un dinero que quizá no salió. Un reembolso ya completado puede
+   * conservar la marca `awaiting_gateway`: solo cuenta mientras siga abierto.
+   */
+  canPrintRefundTicket(refund: RefundRecord): boolean {
+    if (refund.state === 'completed') return true;
+    return (
+      (refund.state === 'processing' || refund.state === 'pending_approval') &&
+      refund.gateway_response?.awaiting_gateway !== true
+    );
   }
 
   /** QUI-1300 — imprime el tiquete individual de un reembolso (58 mm / 80 mm). */
@@ -6884,6 +6921,14 @@ export class OrderDetailsPageComponent {
    * F2 de cocina). Solo presentación. Sin motivo (o código desconocido)
    * devuelve `null` y el template deja el badge actual intacto.
    */
+  /** QUI-1359 — Wompi anuló este pago y Vendix todavía lo cuenta como recibido. */
+  isVoidedByGateway(payment: Payment): boolean {
+    return (
+      !!payment.gateway_response?.void_noticed_at &&
+      ['succeeded', 'captured', 'partially_refunded'].includes(payment.state)
+    );
+  }
+
   paymentCancellationLabel(payment: Payment): string | null {
     if (payment?.state !== 'cancelled') return null;
     const code = (
@@ -7038,6 +7083,11 @@ export class OrderDetailsPageComponent {
   readonly singleReceivedDeposit = singleReceivedDeposit;
   readonly hasReceivedLodgingDeposit = hasReceivedLodgingDeposit;
   readonly isLodgingOrderClosed = isLodgingOrderClosed;
+
+  /** QUI-1359 — fecha y hora en la zona horaria de la tienda. */
+  storeDateTime(value: string): string {
+    return formatStoreDateTime(value, this.settingsFacade.timezone());
+  }
 
   /** QUI-1063 — fecha del anticipo en la zona horaria de la tienda. */
   lodgingDepositDate(value: string | Date | null | undefined): string {

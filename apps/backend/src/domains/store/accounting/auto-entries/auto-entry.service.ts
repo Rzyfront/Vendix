@@ -115,6 +115,14 @@ const ORDER_RETURN_LOCK_KEY = 471211;
 const ORDER_RETURN_LOCK_SLOTS = 4;
 
 /**
+ * QUI-1359 — what the per-unit tax rounding can add to a refund over the sum of its
+ * lines: under a cent per returned unit, so the limit grows with the quantity (never
+ * below $1). Anything above it is not rounding.
+ */
+const refundLineRoundingCents = (lines: { quantity?: number | null }[]): bigint =>
+  BigInt(Math.max(100, lines.reduce((units, line) => units + Number(line.quantity ?? 0), 0)));
+
+/**
  * r7 H1 — liabilities that the payroll payment drains. Each one is debited
  * with the SAME mapping key that credited it in the accrual
  * (`buildPayrollAccrualLinesForItem`), so every 2505/2370/2380 auxiliary the
@@ -10042,7 +10050,11 @@ export class AutoEntryService {
       const db = transaction ?? this.prisma.withoutScope();
       const completed = await db.refunds.findMany({
         where: { order_id: data.order_id, state: 'completed' },
-        select: { id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true },
+        select: {
+          id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true,
+          refund_method: true, gateway_response: true,
+          refund_items: { select: { refund_amount: true, quantity: true } },
+        },
       });
       const returns = await db.return_orders.findMany({
         where: {
@@ -10080,7 +10092,22 @@ export class AutoEntryService {
             // explicit amount. Unknown residuals must not be silently netted
             // against a credit note's sale reversal.
             if (residual < 0n) throw new Error(`Refund #${row.id} has unexplained fiscal residual`);
-            return sum + getCents(row.amount ?? 0) - residual;
+            const value = getCents(row.amount ?? 0) - residual;
+            // QUI-1359: a gateway refund is worth what the gateway returned, a few
+            // cents of rounding above its lines, which are what the note bills.
+            const lines = (row.refund_items ?? []) as { refund_amount: unknown; quantity?: number | null }[];
+            const billed =
+              getCents(row.shipping_refund ?? 0) +
+              lines.reduce((total, line) => total + getCents((line.refund_amount ?? 0) as any), 0n);
+            const rounding = value - billed;
+            // One closed by hand through another channel keeps the gateway's answer.
+            const by_gateway =
+              row.refund_method === 'original_payment' ||
+              row.refund_method === 'gateway' ||
+              row.gateway_response != null;
+            const within_rounding =
+              by_gateway && lines.length > 0 && rounding > 0n && rounding <= refundLineRoundingCents(lines);
+            return sum + (within_rounding ? billed : value);
           },
           0n,
         ) +

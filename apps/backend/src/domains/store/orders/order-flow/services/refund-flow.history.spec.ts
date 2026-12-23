@@ -542,6 +542,7 @@ describe('RefundFlowService — order_events (plan order-truth-and-invoice-tz)',
     beforeEach(() => {
       jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(7);
       mockPrisma.refunds.updateMany.mockResolvedValue({ count: 1 });
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: ORDER_ID, state: 'cancelled' }]);
       mockPrisma.stores.findUnique.mockResolvedValue({ organization_id: 4 });
       mockPrisma.order_items.findMany.mockResolvedValue([]);
       mockPrisma.orders.findFirst.mockResolvedValue({ customer_id: 31 });
@@ -650,8 +651,9 @@ describe('RefundFlowService — order_events (plan order-truth-and-invoice-tz)',
           service.completeCancellationNonCashRefunds(credit, [legOf(383, 802)]),
         ).resolves.toEqual({ manual_payout_total: 60000 });
 
-        expect(mockPrisma.refunds.updateMany).toHaveBeenCalledTimes(1);
-        expect(mockPrisma.refunds.updateMany).toHaveBeenCalledWith({
+        // El rechazo y, al final, «por devolver a mano».
+        expect(mockPrisma.refunds.updateMany).toHaveBeenCalledTimes(2);
+        expect(mockPrisma.refunds.updateMany).toHaveBeenLastCalledWith({
           where: { id: 383, state: { in: ['processing', 'failed'] } },
           data: expect.objectContaining({
             state: 'processing',
@@ -721,8 +723,9 @@ describe('RefundFlowService — order_events (plan order-truth-and-invoice-tz)',
           service.completeCancellationNonCashRefunds(order, [legOf(amount, unbooked)], keep),
         ).resolves.toEqual({ manual_payout_total: amount });
         expect(mockPaymentGateway.reversePaymentWithProcessor).toHaveBeenCalledTimes(calls);
-        expect(mockPrisma.refunds.updateMany).toHaveBeenCalledTimes(1);
-        const { data } = mockPrisma.refunds.updateMany.mock.calls[0][0];
+        // Si se le pidió a la pasarela, antes se guarda su rechazo.
+        expect(mockPrisma.refunds.updateMany).toHaveBeenCalledTimes(1 + calls);
+        const { data } = mockPrisma.refunds.updateMany.mock.lastCall[0];
         expect(data.state).toBe('processing');
         expect(data.gateway_response.manual_payout_required).toBe(true);
         expect(data.gateway_response.unbooked_amount).toBe(unbooked > 0 ? unbooked : undefined);

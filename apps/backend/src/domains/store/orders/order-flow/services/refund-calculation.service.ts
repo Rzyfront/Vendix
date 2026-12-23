@@ -237,6 +237,12 @@ export interface RefundCalculationResult {
    * centavo). `[]` sin retención.
    */
   withholding_reversal_lines: WithholdingLine[];
+  /**
+   * QUI-1359 — solo con `whole_payment`: esta devolución deshace la venta entera
+   * (todas las líneas, el envío y la propina, sin reembolsos previos) y lo que la
+   * separa de lo pagado es solo redondeo.
+   */
+  returns_whole_payment?: boolean;
 }
 
 const toCents = (value: Prisma.Decimal | number) =>
@@ -296,6 +302,14 @@ export interface CalculateRefundParams {
    * Validado como entero > 0, <= propina pendiente y dentro de lo cobrado.
    */
   tip_amount?: number;
+  /**
+   * QUI-1359 — para una pasarela que solo anula el pago completo. `check` informa
+   * en `returns_whole_payment` si esta devolución lo es; `settle`, además, deja el
+   * reembolso por lo pagado de verdad: el redondeo de la calculadora queda en la
+   * base de productos, igual que en el asiento (impuesto, envío y propina no
+   * cambian, y las líneas siguen siendo las que recalcula la nota crédito).
+   */
+  whole_payment?: 'check' | 'settle';
 }
 
 @Injectable()
@@ -377,6 +391,7 @@ export class RefundCalculationService {
       include_tip,
       tip_mode,
       tip_amount,
+      whole_payment,
     } = params;
 
     // Load order with items, taxes, and previous refunds
@@ -464,9 +479,10 @@ export class RefundCalculationService {
       .filter((cov) => !activeLineIds.has(cov.order_item_id))
       .reduce((sum, cov) => sum + Number(cov.refunded_amount), 0);
     const ceiling_total = grand_total + refundedOnCancelledLines;
-    const refund_base = skip_paid_cap
+    const paid_total = skip_paid_cap
       ? ceiling_total
-      : Math.min(ceiling_total, await this.paidTotal(order, client));
+      : await this.paidTotal(order, client);
+    const refund_base = Math.min(ceiling_total, paid_total);
     const max_refundable = refund_base - already_refunded;
     const subtotal_amount = Number(order.subtotal_amount) || 0;
     const discount_amount = Number(order.discount_amount) || 0;
@@ -488,6 +504,9 @@ export class RefundCalculationService {
       : invoiceProjection.lines;
 
     const calculatedItems: RefundItemCalculation[] = [];
+    // QUI-1359 — centavos que el redondeo puede separar de lo pagado: por línea,
+    // lo cobrado por esas unidades menos lo calculado, y 1 ¢ del total de la orden.
+    let rounding_room_cents = 1;
 
     for (const reqItem of items) {
       const orderItem = order.order_items.find(
@@ -622,6 +641,12 @@ export class RefundCalculationService {
       const refund_amount = projected
         ? Math.round((net_amount + tax_amount) * 100) / 100
         : net_amount + tax_amount;
+      rounding_room_cents += 1;
+      if (projected && reqItem.quantity >= orderItem.quantity) {
+        rounding_room_cents += Math.abs(
+          toCents(projected.base.plus(projected.tax_total)) - toCents(refund_amount),
+        );
+      }
 
       calculatedItems.push({
         order_item_id: orderItem.id,
@@ -751,7 +776,7 @@ export class RefundCalculationService {
       }
       tip_refund_cents = requested_tip_cents;
     }
-    const total_refund = products_refund + tip_refund_cents / 100;
+    let total_refund = products_refund + tip_refund_cents / 100;
 
     // Impuesto del envío: proporcional a lo devuelto del envío BRUTO, sobre
     // la copia congelada de la orden (nunca la tarifa actual), en centavos.
@@ -776,7 +801,70 @@ export class RefundCalculationService {
       shipping_refund_cents,
     );
 
-    if (total_refund > max_refundable + 0.01) {
+    // Coverage is per original line. Excess historical units of one product
+    // must never stand in for units still outstanding on another product.
+    // The non-empty guard closes the vacuous-truth promotion: once cancelled
+    // lines are excluded, the set can be empty, and an empty request must not
+    // read as a full refund.
+    //
+    // Release-853 (paso 7): el historial que cubre es SÓLO `completed` —
+    // la guarda por línea de arriba sigue pendiente-aware (un parcial en
+    // vuelo reserva su parte del techo), pero la PROMOCIÓN a `refunded`
+    // exige dinero completado: un `pending_approval`/`processing` previo no
+    // puede completar la orden junto con este request. `state` ausente
+    // conserva el include legacy (misma convención del builder M2): en
+    // prod la columna es NOT NULL y siempre viaja.
+    const completedQtyMap = new Map<number, number>(
+      [...buildRefundCoverageLedger(
+        order.refunds.filter((r) => r.state == null || r.state === 'completed'),
+      )].map(([id, cov]) => [id, cov.refunded_qty]),
+    );
+    // QUI-1293 / QUI-1300 — con propina, la orden sólo queda reembolsada por
+    // completo si la propina también se devolvió (completada + la de este
+    // request), usando la misma atribución que el tiquete y el reporte.
+    const completed_tip_cents = totalRefundedTipCents(
+      order.refunds.filter((r) => r.state == null || r.state === 'completed'),
+      order.tip_amount,
+    );
+    // QUI-1300 — en una orden antes de la entrega, un reembolso previo
+    // completado pudo cancelar todas las líneas originales (`order_items`
+    // llega vacío mientras aún falta devolver propina). Si el libro completado
+    // ya cubrió líneas, la devolución del saldo de propina sí cierra la orden;
+    // la guarda anti-vacío se mantiene cuando no hubo ninguna línea cubierta.
+    const has_covered_lines =
+      order.order_items.length > 0 || completedQtyMap.size > 0;
+    const is_full_refund =
+      has_covered_lines &&
+      order.order_items.every(
+        (item) =>
+          (completedQtyMap.get(item.id) || 0) +
+            (requestedQtyMap.get(item.id) || 0) >=
+          item.quantity,
+      ) &&
+      completed_tip_cents + tip_refund_cents >= tip_total_cents;
+
+    // QUI-1359 — ¿se devuelve el pago entero? Lo decide QUÉ se devuelve, nunca lo
+    // cerca que quede el monto: una parte de 1 centavo menos no es el total.
+    let settled_subtotal_cents: number | null = null;
+    let returns_whole_payment = false;
+    if (whole_payment) {
+      const paid_cents = Math.round(paid_total * 100);
+      returns_whole_payment =
+        is_full_refund &&
+        order.refunds.length === 0 &&
+        shipping_refund_cents === shipping_cost_cents &&
+        Math.abs(paid_cents - Math.round(total_refund * 100)) <= rounding_room_cents;
+      if (returns_whole_payment && whole_payment === 'settle') {
+        total_refund = paid_cents / 100;
+        settled_subtotal_cents =
+          paid_cents -
+          Math.round(tax_refund * 100) -
+          shipping_refund_cents -
+          tip_refund_cents;
+      }
+    }
+
+    if (settled_subtotal_cents === null && total_refund > max_refundable + 0.01) {
       throw new BadRequestException(
         `Total refund (${total_refund.toFixed(2)}) exceeds max refundable amount (${max_refundable.toFixed(2)})`,
       );
@@ -842,51 +930,10 @@ export class RefundCalculationService {
           )
         : [];
 
-    // Coverage is per original line. Excess historical units of one product
-    // must never stand in for units still outstanding on another product.
-    // The non-empty guard closes the vacuous-truth promotion: once cancelled
-    // lines are excluded, the set can be empty, and an empty request must not
-    // read as a full refund.
-    //
-    // Release-853 (paso 7): el historial que cubre es SÓLO `completed` —
-    // la guarda por línea de arriba sigue pendiente-aware (un parcial en
-    // vuelo reserva su parte del techo), pero la PROMOCIÓN a `refunded`
-    // exige dinero completado: un `pending_approval`/`processing` previo no
-    // puede completar la orden junto con este request. `state` ausente
-    // conserva el include legacy (misma convención del builder M2): en
-    // prod la columna es NOT NULL y siempre viaja.
-    const completedQtyMap = new Map<number, number>(
-      [...buildRefundCoverageLedger(
-        order.refunds.filter((r) => r.state == null || r.state === 'completed'),
-      )].map(([id, cov]) => [id, cov.refunded_qty]),
-    );
-    // QUI-1293 / QUI-1300 — con propina, la orden sólo queda reembolsada por
-    // completo si la propina también se devolvió (completada + la de este
-    // request), usando la misma atribución que el tiquete y el reporte.
-    const completed_tip_cents = totalRefundedTipCents(
-      order.refunds.filter((r) => r.state == null || r.state === 'completed'),
-      order.tip_amount,
-    );
-    // QUI-1300 — en una orden antes de la entrega, un reembolso previo
-    // completado pudo cancelar todas las líneas originales (`order_items`
-    // llega vacío mientras aún falta devolver propina). Si el libro completado
-    // ya cubrió líneas, la devolución del saldo de propina sí cierra la orden;
-    // la guarda anti-vacío se mantiene cuando no hubo ninguna línea cubierta.
-    const has_covered_lines =
-      order.order_items.length > 0 || completedQtyMap.size > 0;
-    const is_full_refund =
-      has_covered_lines &&
-      order.order_items.every(
-        (item) =>
-          (completedQtyMap.get(item.id) || 0) +
-            (requestedQtyMap.get(item.id) || 0) >=
-          item.quantity,
-      ) &&
-      completed_tip_cents + tip_refund_cents >= tip_total_cents;
-
     return {
       items: calculatedItems,
-      subtotal_refund: Math.round(subtotal_refund * 100) / 100,
+      subtotal_refund:
+        (settled_subtotal_cents ?? Math.round(subtotal_refund * 100)) / 100,
       tax_refund: Math.round(tax_refund * 100) / 100,
       shipping_refund: Math.round(shipping_refund * 100) / 100,
       shipping_tax_refund: shipping_tax_refund_cents / 100,
@@ -906,6 +953,7 @@ export class RefundCalculationService {
       withholding_reversal: withholding_reversal_cents / 100,
       cash_refund: (total_refund_cents - withholding_reversal_cents) / 100,
       withholding_reversal_lines,
+      ...(whole_payment ? { returns_whole_payment } : {}),
     };
   }
 

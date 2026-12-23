@@ -108,6 +108,35 @@ export function creditOrderBalanceDue(
 }
 
 /**
+ * QUI-1361 — a refund that returns an abono of a credit sale that still owes: the
+ * sale stays active («Reembolsada» takes no more abonos). `null`: any other refund.
+ * `paymentReturned`: that payment was returned whole, so cancelling the sale later
+ * must not return it again. QUI-1359 — the same whether the gateway confirms the
+ * refund right away or a person closes it afterwards. `refund` is already completed
+ * in `order.refunds`.
+ */
+export async function creditAbonoRefund(
+  client: Parameters<typeof withCreditReceivable>[0],
+  order: CreditOrderBalance & {
+    id: number;
+    store_id: number;
+    state: string;
+    payments: ReadonlyArray<SalePayment & { id: number }>;
+    refunds: ReadonlyArray<{ payment_id: number | null; state: string; amount: unknown }>;
+  },
+  refund: { payment_id: number | null },
+): Promise<{ paymentReturned: boolean } | null> {
+  if (order.payment_form !== '2' || ['cancelled', 'refunded'].includes(order.state)) return null;
+  const due = creditOrderBalanceDue(await withCreditReceivable(client, order), order.payments);
+  if (due <= 0.01) return null;
+  const payment = order.payments.find((row) => row.id === refund.payment_id);
+  const returnedCents = order.refunds
+    .filter((row) => row.payment_id === refund.payment_id && row.state === 'completed')
+    .reduce((sum, row) => sum + toCents(row.amount), 0);
+  return { paymentReturned: !!payment && returnedCents >= toCents(payment.amount) - 1 };
+}
+
+/**
  * QUI-1360 — a payment confirmed by hand cannot take more than the credit sale
  * owes: Cuentas por cobrar rejects it and the order would count it anyway.
  */

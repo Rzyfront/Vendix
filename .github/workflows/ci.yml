@@ -835,6 +835,7 @@ jobs:
           src/domains/store/inventory/movements/movements.safe-user-select.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
+          src/domains/store/invoicing/credit-notes/credit-notes.refund-link.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.tax-type.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.validator-integration.spec.ts
@@ -875,7 +876,10 @@ jobs:
           src/domains/store/orders/order-flow/order-flow-forced-state.spec.ts
           src/domains/store/payments/utils/order-balance-sync.util.spec.ts
           src/domains/store/orders/order-flow/services/refund-calculation.service.spec.ts
+          src/domains/store/orders/order-flow/services/refund-coverage.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
+          src/domains/store/orders/order-flow/services/refund-original-wompi.spec.ts
+          src/domains/store/notifications/operational-notices.listener.spec.ts
           src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
           src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
@@ -1129,6 +1133,7 @@ jobs:
           --include='**/shared/services/account-mapping-defaults.service.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.resolve-refund.spec.ts'
           --include='**/orders/utils/order-settlement.util.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'

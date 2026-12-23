@@ -19,7 +19,7 @@ export abstract class BasePaymentProcessor {
     amount?: number,
   ): Promise<RefundResult>;
   abstract validatePayment(paymentData: PaymentData): Promise<boolean>;
-  abstract getPaymentStatus(transactionId: string): Promise<PaymentStatus>;
+  abstract getPaymentStatus(transactionId: string, timeoutMs?: number): Promise<PaymentStatus>;
   abstract validateWebhook(signature: string, body: string): Promise<boolean>;
 
   protected generateTransactionId(): string {

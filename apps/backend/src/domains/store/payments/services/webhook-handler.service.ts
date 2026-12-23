@@ -55,6 +55,11 @@ import {
 } from '../utils/order-balance-sync.util';
 import { bookEmptiedOrderPayment } from '../utils/emptied-order-payment.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
+import {
+  knownWompiTransactionId,
+  lacksGatewayTransactionId,
+  saveWompiTransactionId,
+} from '../utils/wompi-transaction-id.util';
 
 interface WebhookPaymentTransition {
   paymentId: number | null;
@@ -1762,19 +1767,28 @@ export class WebhookHandlerService {
       return;
     }
 
+    if (txn.status === 'VOIDED' && (await this.noteWompiVoid(payment, txn))) return;
+
     // Wompi-specific patches that don't apply to other processors:
     const extraUpdate: Record<string, any> = {};
 
     // Backfill the real Wompi transaction id when our row still has the
     // placeholder created in `createPaymentRecord` (matches `<type>_<ts>_<rand>`).
     const placeholderRe = /^[a-z_]+_\d{10,}_[a-z0-9]+$/i;
-    if (
-      txn?.id &&
-      payment.transaction_id &&
-      placeholderRe.test(payment.transaction_id) &&
-      payment.transaction_id !== String(txn.id)
-    ) {
-      extraUpdate.transaction_id = String(txn.id);
+    // QUI-1359: online checkout creates the payment without any id and other flows
+    // with a `TXN-` one. Those only take the id of the approved attempt: the same
+    // reference may be declined first and approved later.
+    const takesId =
+      (!!payment.transaction_id && placeholderRe.test(payment.transaction_id)) ||
+      (txn?.status === 'APPROVED' && lacksGatewayTransactionId(payment.transaction_id));
+    if (txn?.id && takesId && payment.transaction_id !== String(txn.id)) {
+      // The column is unique: an id that belongs to another payment must not make
+      // this approval fail.
+      const owner = await this.prisma.withoutScope().payments.findFirst({
+        where: { transaction_id: String(txn.id) },
+        select: { id: true },
+      });
+      if (!owner || owner.id === payment.id) extraUpdate.transaction_id = String(txn.id);
     }
 
     // Make sure gateway_reference is set even on legacy rows we matched via fallback
@@ -1797,6 +1811,58 @@ export class WebhookHandlerService {
       chargedAmount:
         txn?.amount_in_cents != null ? Number(txn.amount_in_cents) / 100 : undefined,
     });
+  }
+
+  /**
+   * QUI-1359 — Wompi anuló un pago que Vendix ya recibió. El aviso no cambia el pago,
+   * la orden, el inventario ni los asientos: queda como constancia en el reembolso de
+   * ese pago y se le avisa a la tienda. `false`: el pago no se había recibido y sigue
+   * el camino normal.
+   */
+  private async noteWompiVoid(
+    payment: {
+      id: number; order_id: number; state: string; transaction_id?: string | null;
+      gateway_reference?: string | null; gateway_response?: unknown; paid_at?: Date | null;
+    },
+    txn: { id?: unknown },
+  ): Promise<boolean> {
+    // Cancelar la orden deja `cancelled` un pago que sí se recibió (conserva `paid_at`) y
+    // su reembolso puede seguir pendiente: también cuenta.
+    const received =
+      (MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state) ||
+      (payment.state === 'cancelled' && payment.paid_at != null);
+    if (!received) return false;
+    // Una misma referencia puede tener varios intentos: solo cuenta el que se cobró.
+    // Sin identificador guardado basta la referencia, si el pago se cobró por Wompi:
+    // solo se anula una transacción que se había aprobado.
+    const known = knownWompiTransactionId(payment);
+    if (known ? known !== String(txn.id) : !(await this.wasChargedByWompi(payment.id))) {
+      this.logger.warn(`Payment ${payment.id}: VOIDED notice of another transaction (${txn.id}), ignored`);
+      return true;
+    }
+    await saveWompiTransactionId(this.prisma.withoutScope(), payment, String(txn.id));
+    const order = await this.prisma.withoutScope().orders.findUnique({
+      where: { id: payment.order_id },
+      select: { store_id: true },
+    });
+    if (order) {
+      await this.storeContextRunner.runInStoreContext(order.store_id, () =>
+        this.orderFlowService.recordGatewayVoid({
+          paymentId: payment.id, orderId: payment.order_id, storeId: order.store_id,
+        }));
+    }
+    return true;
+  }
+
+  /** El personal pudo registrar por otro medio un pago que empezó en línea. */
+  private async wasChargedByWompi(paymentId: number): Promise<boolean> {
+    const row = await this.prisma.withoutScope().payments.findUnique({
+      where: { id: paymentId },
+      select: {
+        store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
+      },
+    });
+    return row?.store_payment_method?.system_payment_method?.type === 'wompi';
   }
 
   private async handleDispute(

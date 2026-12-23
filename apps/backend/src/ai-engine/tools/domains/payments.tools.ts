@@ -641,10 +641,21 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             checked.dto,
             buildUser(context),
           );
+          const refund = result?.data;
+          // QUI-1359 — sin confirmación de la pasarela no hay nada reembolsado todavía.
+          if (refund?.status === 'pending') {
+            return JSON.stringify({
+              resumen: `La devolución del pago ${paymentId} quedó EN PROCESO: la pasarela todavía no confirma que devolvió el dinero.`,
+              payment_id: paymentId,
+              confirmado: false,
+              nota: 'No la pidas otra vez. Se revisa y se cierra en el historial de reembolsos de la orden.',
+              resultado: refund,
+            });
+          }
           return JSON.stringify({
             resumen: `Pago ${paymentId} reembolsado${args.amount !== undefined ? ` parcialmente ($${args.amount})` : ''}`,
             payment_id: paymentId,
-            resultado: result?.data ?? result,
+            resultado: refund ?? result,
           });
         } catch (error) {
           const info = describeError(error);
