@@ -1,4 +1,7 @@
 import {
+  awaitingStationLabel,
+  awaitingStationText,
+  awaitsStation,
   canDeliverLine,
   deliverHintFor,
   kitchenLineLabel,
@@ -31,6 +34,14 @@ describe('order-item-service-state.util', () => {
     it('what is not cooked is delivered straight away', () => {
       expect(canDeliverLine({ ...base, needsKitchen: false })).toBeTrue();
     });
+    it('QUI-1366: a drink waiting on its station screen is not deliverable until «Listo»', () => {
+      const drink = { ...base, needsKitchen: false } as const;
+      expect(canDeliverLine({ ...drink, kitchenStatus: 'pending' })).toBeFalse();
+      expect(canDeliverLine({ ...drink, kitchenStatus: 'in_preparation' })).toBeFalse();
+      expect(canDeliverLine({ ...drink, kitchenStatus: 'ready' })).toBeTrue();
+      // A physical kitchen has no screen that could mark it.
+      expect(canDeliverLine({ ...drink, physicalKitchen: true, kitchenStatus: 'pending' })).toBeTrue();
+    });
     it('a dish waits for ready (or expired) with a KDS', () => {
       expect(canDeliverLine({ ...base, kitchenStatus: null })).toBeFalse();
       expect(canDeliverLine({ ...base, kitchenStatus: 'pending' })).toBeFalse();
@@ -57,6 +68,19 @@ describe('order-item-service-state.util', () => {
     expect(lineServicePhase({ ...facts, kitchenStatus: 'cancelled' })).toBe('cancelled');
     expect(lineServicePhase({ ...facts, delivered: true, kitchenStatus: 'ready' })).toBe('delivered');
     expect(lineServicePhase({ ...facts, needsKitchen: false, kitchenStatus: null })).toBe('to_deliver');
+    expect(lineServicePhase({ ...facts, needsKitchen: false, kitchenStatus: 'pending' })).toBe('in_kitchen');
+  });
+
+  it('QUI-1366: awaitsStation only for a KDS delivery its station has not marked ready', () => {
+    const facts = { isDeliveryOnly: true, physicalKitchen: false };
+    expect(awaitsStation({ ...facts, kitchenStatus: 'pending' })).toBeTrue();
+    expect(awaitsStation({ ...facts, kitchenStatus: 'ready' })).toBeFalse();
+    expect(awaitsStation({ ...facts, kitchenStatus: null })).toBeFalse();
+    expect(awaitsStation({ ...facts, isDeliveryOnly: false, kitchenStatus: 'pending' })).toBeFalse();
+    expect(awaitsStation({ ...facts, physicalKitchen: true, kitchenStatus: 'pending' })).toBeFalse();
+    expect(awaitingStationLabel('Barra')).toBe('En Barra');
+    expect(awaitingStationLabel(null)).toBe('En barra');
+    expect(awaitingStationText('Barra')).toBe('Podrás entregarlo cuando lo marquen listo en Barra.');
   });
 
   it('lineRequiresKitchen mirrors the backend canDeliverItem kitchen axis', () => {

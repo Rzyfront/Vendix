@@ -35,6 +35,12 @@ describe('tableLineRemoveBlock (QUI-1210 + QUI-1278)', () => {
     ).toBeNull();
   });
 
+  it('QUI-1366: también mientras su estación no lo ha marcado listo', () => {
+    expect(
+      tableLineRemoveBlock({ kitchen_ticket_items: [{ status: 'pending', is_delivery_only: true }] }, false),
+    ).toBeNull();
+  });
+
   it('QUI-1278: ya entregado o consumido al fire sigue bloqueado', () => {
     expect(
       tableLineRemoveBlock(

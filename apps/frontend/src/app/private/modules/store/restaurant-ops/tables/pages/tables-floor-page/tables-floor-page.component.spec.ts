@@ -172,13 +172,20 @@ describe('my-deliveries.util · QUI-1304 (solo lo entregable)', () => {
     expect(isDeliverableNow(line(1, { item_type: 'prepared', kitchen_ticket_items: [] }))).toBeFalse();
   });
 
-  it('una bebida aparece desde que está «por entregar», con o sin fila en el KDS', () => {
+  it('una bebida sin KDS aparece de una vez; con KDS, cuando la barra la marca lista (QUI-1366)', () => {
     expect(isDeliverableNow(line(2, { item_type: 'physical' }))).toBeTrue();
     expect(
       isDeliverableNow(
         line(2, { item_type: 'physical', kitchen_ticket_items: [kitchenRow('ready', { deliveryOnly: true })] }),
       ),
     ).toBeTrue();
+    const waiting = line(2, {
+      item_type: 'physical',
+      kitchen_ticket_items: [kitchenRow('pending', { deliveryOnly: true, station: 'Barra' })],
+    });
+    expect(isDeliverableNow(waiting)).toBeFalse();
+    // «Entregar todo» usa estos grupos: tampoco la incluye.
+    expect(buildDeliveryGroups([session(30, [waiting])])).toEqual([]);
   });
 
   it('lo ya entregado o cancelado nunca se ofrece otra vez', () => {

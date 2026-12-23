@@ -1147,6 +1147,8 @@ jobs:
           --include='**/restaurant-ops/kds/utils/kds-voice.util.spec.ts'
           --include='**/restaurant-ops/kds/components/kds-voice-bar/kds-voice-bar.component.spec.ts'
           --include='**/restaurant-ops/kds/components/kds-item-ready.spec.ts'
+          --include='**/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts'
+          --include='**/session-items-panel/session-items-panel.component.spec.ts'
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.item-ready.spec.ts'
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.fullscreen.spec.ts'
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.hybrid-print.spec.ts'

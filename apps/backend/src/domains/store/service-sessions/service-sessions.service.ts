@@ -184,7 +184,10 @@ const SESSION_ITEM_SERVICE_STATE_INCLUDE = {
       id: true,
       status: true,
       kitchen_ticket_id: true,
-      kitchen_ticket: { select: { id: true, status: true, daily_number: true, fired_at: true } },
+      is_delivery_only: true,
+      kitchen_ticket: {
+        select: { id: true, status: true, daily_number: true, fired_at: true, kds: { select: { name: true } } },
+      },
     },
   },
 } satisfies Prisma.order_itemsInclude;
