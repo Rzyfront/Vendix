@@ -239,6 +239,8 @@ type RefundLeg = {
   amount?: unknown;
   paid_at?: unknown;
   gateway_response?: unknown;
+  transaction_id?: string | null;
+  store_payment_method?: { system_payment_method?: { type: string } | null } | null;
 };
 
 /**
@@ -353,13 +355,7 @@ export function paidWithoutCardOnWompi(payment: { gateway_response?: unknown }):
  * advance reads as method-less (non-cash channel), as before it carried a method.
  */
 function refundPaymentType(
-  payment:
-    | {
-        transaction_id?: string | null;
-        store_payment_method?: { system_payment_method?: { type: string } | null } | null;
-      }
-    | null
-    | undefined,
+  payment: Pick<RefundLeg, 'transaction_id' | 'store_payment_method'> | null | undefined,
 ): string | null {
   return payment && isDepositAdvancePayment(payment.transaction_id)
     ? null
