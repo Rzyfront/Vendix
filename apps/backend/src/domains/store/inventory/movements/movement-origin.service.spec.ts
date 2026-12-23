@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import {
   createPrismaMock,
   MockRequestContext,
@@ -7,6 +8,7 @@ import {
   MovementOriginService,
   MovementRow,
   TwinCandidate,
+  pickCancellation,
   pickTwin,
 } from './movement-origin.service';
 
@@ -72,7 +74,7 @@ describe('MovementOriginService (QUI-1367)', () => {
     ...createPrismaMock({
       orders: ['findMany', 'findFirst'],
       order_items: ['findMany', 'findFirst'],
-      order_events: ['findFirst'],
+      order_events: ['findMany'],
       refunds: ['findMany'],
       dispatch_notes: ['findMany', 'findFirst'],
       production_orders: ['findMany', 'findFirst'],
@@ -118,6 +120,97 @@ describe('MovementOriginService (QUI-1367)', () => {
     prisma.order_items.findMany.mockResolvedValue([{ id: 34, order_id: 12 }]);
     prisma.orders.findFirst.mockResolvedValue(fullOrder());
     prisma.order_items.findFirst.mockResolvedValue(null);
+    prisma.order_events.findMany.mockResolvedValue([]);
+  });
+
+  const orderLine = (over = {}) => ({
+    id: 34,
+    product_name: 'Lasaña',
+    variant_attributes: null,
+    quantity: 1,
+    weight: null,
+    weight_unit: null,
+    sale_unit_code_snapshot: null,
+    sale_quantity_snapshot: null,
+    stock_units_consumed: null,
+    products: { stock_uom: null },
+    notes: null,
+    delivered_at: null,
+    cancelled_at: null,
+    cancellation_reason: null,
+    product_variants: null,
+    delivered_by_user: null,
+    kitchen_ticket_items: [{ status: 'ready' }],
+    ...over,
+  });
+  const partialEvent = (at: Date, name: string, cancelled: number, before: number) => ({
+    actor_label: name,
+    created_at: at,
+    payload: { partial: true, quantity_cancelled: cancelled, quantity_before: before },
+  });
+  const cancellation = row({
+    movement_type: 'return',
+    source_module: 'order_item_cancellation',
+    reason: 'REUSO-INSUMO: orden #12 ítem #34 (2 de 4, Se arrepintió)',
+  });
+  const itemOf = async (movement: MovementRow): Promise<any> =>
+    ((await service.describeDetail(movement)).order as any).item;
+
+  it('cancelación parcial: dice quién canceló cuántas en ESTE movimiento', async () => {
+    prisma.order_items.findFirst.mockResolvedValue(orderLine());
+    prisma.order_events.findMany.mockResolvedValue([
+      partialEvent(ms(7_000), 'Beto Gil', 1, 2),
+      partialEvent(ms(10), 'Ana Paz', 2, 4),
+    ]);
+    const item = await itemOf(cancellation);
+    expect(item.cancelled_by).toBeNull();
+    expect(item.partial_cancellation).toEqual({
+      quantity: 2,
+      quantity_before: 4,
+      cancelled_at: ms(10),
+      cancelled_by: 'Ana Paz',
+    });
+
+    // El consumo de esa misma línea no es una cancelación.
+    expect((await itemOf(row())).partial_cancellation).toBeNull();
+  });
+
+  it('línea cancelada entera: el nombre sale de su propio evento, también si ya se había entregado', async () => {
+    prisma.order_items.findFirst.mockResolvedValue(orderLine({ cancelled_at: ms(60_000) }));
+    prisma.order_events.findMany.mockResolvedValue([
+      partialEvent(ms(10), 'Ana Paz', 2, 4),
+      { actor_label: 'Beto Gil', created_at: ms(60_002), payload: { destination: 'restock' } },
+    ]);
+    const item = await itemOf(cancellation);
+    expect(item.cancelled_by).toBe('Beto Gil');
+    expect(item.partial_cancellation?.cancelled_by).toBe('Ana Paz');
+    expect(prisma.order_events.findMany.mock.calls[0][0].where.event_type.in).toContain(
+      'item_delivery_reverted',
+    );
+  });
+
+  it('sin evento de esa operación no se atribuye la cancelación a nadie', () => {
+    const before = partialEvent(ms(-5), 'Ana Paz', 1, 4);
+    const late = partialEvent(ms(20_001), 'Beto Gil', 1, 3);
+    expect(pickCancellation([before, late], AT)).toBeNull();
+    expect(pickCancellation([before], null)).toBeNull();
+  });
+
+  it('envía el peso y la unidad de venta de la línea como números', async () => {
+    prisma.order_items.findFirst.mockResolvedValue(
+      orderLine({
+        weight: new Prisma.Decimal('1.350'),
+        weight_unit: 'kg',
+        products: { stock_uom: { code: 'g', dimension: 'mass' } },
+      }),
+    );
+    expect(await itemOf(row())).toMatchObject({
+      quantity: 1,
+      weight: 1.35,
+      weight_unit: 'kg',
+      sale_quantity_snapshot: null,
+      products: { stock_uom: { code: 'g', dimension: 'mass' } },
+    });
   });
 
   it('el listado hace las mismas consultas con 1 fila que con 50', async () => {

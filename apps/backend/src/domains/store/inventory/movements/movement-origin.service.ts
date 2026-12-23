@@ -11,6 +11,7 @@ import {
 import { computeOrderPendingBalance } from '../../orders/shared/pending-balance.util';
 import {
   MovementRefs,
+  isCancellationMovement,
   movementTypeLabel,
   parseMovementReason,
 } from './movement-reason.util';
@@ -20,7 +21,7 @@ const PERMISSIONS = {
   table_session: 'store:table_sessions:read',
   purchase_order: 'store:orders:purchase_orders:read',
   transfer: 'store:stock-transfers:read',
-  dispatch_note: 'store:dispatch_notes:read',
+  dispatch_note: 'store:dispatch_notes:read:one',
   adjustment: 'store:inventory:adjustments:read',
   production_order: 'store:production_orders:read',
   plant_order: 'store:manufacturing:orders:read',
@@ -118,6 +119,61 @@ export function pickTwin(
   return sorted.find((c) => expectedOrderId != null && c.order_id === expectedOrderId) ?? null;
 }
 
+interface CancellationEvent {
+  actor_label: string | null;
+  payload: Prisma.JsonValue;
+  created_at: Date;
+}
+
+/** La transacción de una cancelación dura como máximo 20 s. */
+const CANCELLATION_WINDOW_MS = 20_000;
+
+/**
+ * El evento que cerró la cancelación hecha en `at`: el primero que le sigue. Una
+ * línea puede tener varias cancelaciones parciales y cada una escribe su evento
+ * al final de su operación. Si no hay ninguno cerca, no se atribuye a nadie.
+ */
+export function pickCancellation(
+  events: CancellationEvent[],
+  at: Date | null,
+): CancellationEvent | null {
+  if (!at) return null;
+  const start = at.getTime();
+  return (
+    events
+      .filter(({ created_at }) => {
+        const elapsed = created_at.getTime() - start;
+        return elapsed >= 0 && elapsed <= CANCELLATION_WINDOW_MS;
+      })
+      .sort((a, b) => a.created_at.getTime() - b.created_at.getTime())[0] ?? null
+  );
+}
+
+/** «N de M» de una cancelación parcial; `null` si se canceló la línea entera. */
+function partialCancellation(event: CancellationEvent | null) {
+  const payload = event?.payload;
+  if (!event || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return null;
+  }
+  const { partial, quantity_cancelled, quantity_before } = payload;
+  if (
+    partial !== true ||
+    typeof quantity_cancelled !== 'number' ||
+    typeof quantity_before !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    quantity: quantity_cancelled,
+    quantity_before,
+    cancelled_at: event.created_at,
+    cancelled_by: event.actor_label,
+  };
+}
+
+const toNumber = (value: Prisma.Decimal | null): number | null =>
+  value == null ? null : Number(value);
+
 const unique = (values: Array<number | null | undefined>): number[] => [
   ...new Set(values.filter((v): v is number => v != null)),
 ];
@@ -192,7 +248,7 @@ export class MovementOriginService {
         ])
       ).get(movement.id) ?? null;
     const [order, document, balance] = await Promise.all([
-      link ? this.loadOrder(link) : null,
+      link ? this.loadOrder(link, movement) : null,
       this.loadDocument(movement, parsed.refs),
       twin ? this.loadBalance(movement, twin) : null,
     ]);
@@ -425,7 +481,7 @@ export class MovementOriginService {
     return result;
   }
 
-  private async loadOrder(link: OrderLink) {
+  private async loadOrder(link: OrderLink, movement: MovementRow) {
     if (!this.can(PERMISSIONS.order)) {
       const order = await this.prisma.orders.findFirst({
         where: { id: link.order_id },
@@ -437,7 +493,7 @@ export class MovementOriginService {
         : null;
     }
 
-    const [order, item, cancellation] = await Promise.all([
+    const [order, item, cancellations] = await Promise.all([
       this.prisma.orders.findFirst({
         where: { id: link.order_id },
         select: {
@@ -499,6 +555,16 @@ export class MovementOriginService {
               product_name: true,
               variant_attributes: true,
               quantity: true,
+              weight: true,
+              weight_unit: true,
+              sale_unit_code_snapshot: true,
+              sale_quantity_snapshot: true,
+              stock_units_consumed: true,
+              products: {
+                select: {
+                  stock_uom: { select: { code: true, dimension: true } },
+                },
+              },
               notes: true,
               delivered_at: true,
               cancelled_at: true,
@@ -514,16 +580,16 @@ export class MovementOriginService {
           })
         : null,
       link.order_item_id
-        ? this.prisma.order_events.findFirst({
+        ? this.prisma.order_events.findMany({
             where: {
               order_id: link.order_id,
               order_item_id: link.order_item_id,
-              event_type: 'item_cancelled',
+              // Cancelar algo ya entregado se registra como entrega revertida.
+              event_type: { in: ['item_cancelled', 'item_delivery_reverted'] },
             },
-            orderBy: { id: 'desc' },
-            select: { actor_label: true },
+            select: { actor_label: true, payload: true, created_at: true },
           })
-        : null,
+        : [],
     ]);
     if (!order) return null;
 
@@ -563,13 +629,24 @@ export class MovementOriginService {
             variant:
               item.product_variants?.name || item.variant_attributes || null,
             quantity: item.quantity,
+            weight: toNumber(item.weight),
+            weight_unit: item.weight_unit,
+            sale_unit_code_snapshot: item.sale_unit_code_snapshot,
+            sale_quantity_snapshot: toNumber(item.sale_quantity_snapshot),
+            stock_units_consumed: item.stock_units_consumed,
+            products: item.products,
             notes: item.notes,
             kitchen_status: item.kitchen_ticket_items[0]?.status ?? null,
             delivered_at: item.delivered_at,
             delivered_by: personName(item.delivered_by_user) || null,
             cancelled_at: item.cancelled_at,
-            cancelled_by: item.cancelled_at
-              ? (cancellation?.actor_label ?? null)
+            cancelled_by:
+              pickCancellation(cancellations, item.cancelled_at)?.actor_label ??
+              null,
+            partial_cancellation: isCancellationMovement(movement)
+              ? partialCancellation(
+                  pickCancellation(cancellations, movement.created_at),
+                )
               : null,
             cancellation_reason: item.cancellation_reason,
           }

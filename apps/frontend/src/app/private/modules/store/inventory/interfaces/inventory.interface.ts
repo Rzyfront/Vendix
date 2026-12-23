@@ -591,6 +591,15 @@ export interface MovementOrderItem {
   product_name: string;
   variant: string | null;
   quantity: number;
+  /** Unidad de venta, para `formatOrderLineQuantity` («1,35 kg», «300 g»). */
+  weight?: number | null;
+  weight_unit?: string | null;
+  sale_unit_code_snapshot?: string | null;
+  sale_quantity_snapshot?: number | null;
+  stock_units_consumed?: number | null;
+  products?: {
+    stock_uom?: { code: string; dimension: string } | null;
+  } | null;
   notes: string | null;
   kitchen_status: string | null;
   delivered_at: string | null;
@@ -598,6 +607,13 @@ export interface MovementOrderItem {
   cancelled_at: string | null;
   cancelled_by: string | null;
   cancellation_reason: string | null;
+  /** Solo si ESTE movimiento nació de cancelar una parte de la línea. */
+  partial_cancellation?: {
+    quantity: number;
+    quantity_before: number;
+    cancelled_at: string;
+    cancelled_by: string | null;
+  } | null;
 }
 
 /** Sin permiso para ver órdenes solo llegan `order_number` y `can_open: false`. */

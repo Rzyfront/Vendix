@@ -75,6 +75,36 @@ describe('MovementOriginComponent (QUI-1367)', () => {
     expect(href(el, 'movement-open-table')).toBe('/admin/restaurant-ops/tables/session/77');
   });
 
+  it('cancelación parcial: cuántas, quién y cuándo, con la línea todavía viva', () => {
+    const item = {
+      ...order().item!,
+      delivered_at: null,
+      kitchen_status: 'ready',
+      partial_cancellation: {
+        quantity: 2,
+        quantity_before: 4,
+        cancelled_at: '2026-12-22T20:40:00.000Z',
+        cancelled_by: 'Ana Paz',
+      },
+    };
+    const el = render({ order: order({ item }) });
+    expect(el.textContent).toContain('Canceló 2 de 4 · Ana Paz · 22/12/2026 15:40');
+    expect(el.textContent).toContain('Listo');
+    expect(el.textContent).not.toContain('Cancelado');
+  });
+
+  it('peso o medida: la cantidad lleva su unidad, como en la orden', () => {
+    const item = order().item!;
+    let el = render({
+      order: order({ item: { ...item, quantity: 1, weight: 1.35, weight_unit: 'kg' } }),
+    });
+    expect(el.textContent).toContain('1,35 kg × Pizza');
+
+    const products = { stock_uom: { code: 'g', dimension: 'mass' } };
+    el = render({ order: order({ item: { ...item, quantity: 300, products } }) });
+    expect(el.textContent).toContain('300 g × Pizza');
+  });
+
   it('mesa cerrada: sin enlace a la mesa; sin mesa: muestra la estación', () => {
     let el = render({
       order: order({ table: { name: 'Mesa 4', zone: null, session_id: null } }),

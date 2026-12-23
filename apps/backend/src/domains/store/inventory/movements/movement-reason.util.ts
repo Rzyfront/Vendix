@@ -334,15 +334,19 @@ const CANCELLATION_MODULES = new Set([
   'kitchen_ticket_cancellation',
 ]);
 
-export function movementTypeLabel(movement: {
+interface MovementKind {
   movement_type: string;
   source_module?: string | null;
-}): string {
-  if (
+}
+
+export function isCancellationMovement(movement: MovementKind): boolean {
+  return (
     movement.movement_type === 'return' &&
     CANCELLATION_MODULES.has(movement.source_module ?? '')
-  ) {
-    return 'Cancelación';
-  }
+  );
+}
+
+export function movementTypeLabel(movement: MovementKind): string {
+  if (isCancellationMovement(movement)) return 'Cancelación';
   return TYPE_LABELS[movement.movement_type] ?? movement.movement_type;
 }

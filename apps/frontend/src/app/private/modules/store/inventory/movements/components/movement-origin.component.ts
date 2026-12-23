@@ -9,6 +9,7 @@ import {
   kitchenStatusVariant,
   orderStateVariant,
 } from '../../../../../../shared/utils/status-tone.util';
+import { formatOrderLineQuantity } from '../../../orders/utils/order-line-quantity.util';
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
 import {
   MovementOrderItem,
@@ -132,7 +133,7 @@ const DOCUMENTS: Record<
               <div class="pt-3 border-t border-border space-y-1" data-testid="movement-order-item">
                 <div class="flex flex-wrap items-start justify-between gap-2">
                   <p class="font-medium text-text-primary min-w-0 break-words">
-                    {{ item.quantity }} × {{ item.product_name }}
+                    {{ itemQuantity() }} × {{ item.product_name }}
                     @if (item.variant) {
                       <span class="text-text-secondary">· {{ item.variant }}</span>
                     }
@@ -141,6 +142,11 @@ const DOCUMENTS: Record<
                     <app-badge [variant]="status.variant">{{ status.label }}</app-badge>
                   }
                 </div>
+                @if (partialCancellation(); as partial) {
+                  <p class="text-sm text-text-secondary" data-testid="movement-partial-cancellation">
+                    {{ partial }}
+                  </p>
+                }
                 @if (itemStatus()?.detail; as detail) {
                   <p class="text-sm text-text-secondary">{{ detail }}</p>
                 }
@@ -274,6 +280,25 @@ export class MovementOriginComponent {
   readonly itemStatus = computed(() => {
     const item = this.origin().order?.item;
     return item ? this.describeItem(item) : null;
+  });
+
+  /** Misma cantidad con unidad que muestra el detalle de la orden. */
+  readonly itemQuantity = computed(() => {
+    const item = this.origin().order?.item;
+    return item ? formatOrderLineQuantity(item) : '';
+  });
+
+  /** «Canceló 2 de 4 · Ana Paz · fecha»: la línea puede seguir viva. */
+  readonly partialCancellation = computed(() => {
+    const partial = this.origin().order?.item?.partial_cancellation;
+    if (!partial) return null;
+    return [
+      `Canceló ${partial.quantity} de ${partial.quantity_before}`,
+      partial.cancelled_by,
+      this.dateTime(partial.cancelled_at),
+    ]
+      .filter(Boolean)
+      .join(' · ');
   });
 
   readonly document = computed(() => {
