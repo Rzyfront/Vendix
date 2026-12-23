@@ -81,7 +81,7 @@ export function testResultText(result: AssistantTestResult, timezone: string): s
       return `Recibimos tu aviso de ${bank} (${when}).${trust}`;
     }
     case 'gmail_code':
-      return 'Llegó el código de confirmación de Gmail. Cópialo de la guía de Gmail y escríbelo en Gmail para terminar el reenvío.';
+      return 'Llegó la confirmación de Gmail. Abre la pestaña Gmail de la guía: ahí está el código para copiar o el botón para confirmar el reenvío.';
     case 'discarded':
       return `Llegó un correo, pero se descartó porque ${discardReasonText(result.reason)}. No se guardó su contenido.`;
     case 'disabled':
