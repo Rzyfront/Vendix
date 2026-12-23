@@ -116,7 +116,6 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       fiscal_transmissions: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
-      accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
       payments: {
         findMany: jest
           .fn()
