@@ -195,6 +195,7 @@ import {
   CREDIT_ONLINE_PENDING_STATES,
   creditMoneyCents,
   creditUnappliedAmount,
+  isLateUnappliedPayment,
   LATE_APPROVAL_REASON,
   wasCreditOnlineApproved,
   fromCents,
@@ -561,14 +562,18 @@ function isCouponOutOfUses(error: unknown): boolean {
 
 /**
  * Abono de Cartera cuyo dinero ya se devolvió al cancelar la venta: su fila sigue
- * en la cuenta de una venta reactivada, pero ya no está abonado.
+ * en la cuenta de una venta reactivada, pero ya no está abonado. Que la pasarela
+ * repita la aprobación de ese pago no lo vuelve a abonar.
  */
 function returnedAbonoFilter(
-  payments: ReadonlyArray<{ id: number; state: string }>,
+  payments: ReadonlyArray<{ id: number; state: string; gateway_response?: unknown }>,
 ): (row: { payment_id: number | null; refunds?: { state: string } | null }) => boolean {
   const voidedIds = new Set(
     payments
-      .filter((payment) => ['cancelled', 'failed'].includes(payment.state))
+      .filter(
+        (payment) =>
+          ['cancelled', 'failed'].includes(payment.state) || isLateUnappliedPayment(payment),
+      )
       .map((payment) => payment.id),
   );
   return (row) =>
@@ -10901,7 +10906,7 @@ export class OrderFlowService {
     order: {
       id: number;
       store_id: number;
-      payments: ReadonlyArray<{ id: number; state: string }>;
+      payments: ReadonlyArray<{ id: number; state: string; gateway_response?: unknown }>;
     },
     reason: string,
     coveredPaymentIds: Set<number>,

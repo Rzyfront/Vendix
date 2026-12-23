@@ -184,20 +184,22 @@ export function saleMoneyCents(payment: {
 }
 
 /**
- * QUI-1360 — dinero (en centavos) que un pago le abonó a una venta A CRÉDITO. Un pago en línea aprobado cuando su cobro ya estaba anulado
- * se recibe sin tocar la orden ni Cartera: no es un abono hasta que se aplique
+ * QUI-1360 — pago en línea aprobado cuando su cobro ya estaba anulado: se recibe
+ * sin tocar la orden ni Cartera. A crédito no es un abono hasta que se aplique
  * (`applied_amount`) o se resuelva su conciliación.
  */
-export function creditMoneyCents(payment: Parameters<typeof saleMoneyCents>[0]): number {
+export function isLateUnappliedPayment(payment: { gateway_response?: unknown }): boolean {
   const response = asRecord(payment.gateway_response);
-  if (
+  return (
     response.reconciliation_required === true &&
     response.reconciliation_reason === LATE_APPROVAL_REASON &&
     response.applied_amount == null
-  ) {
-    return 0;
-  }
-  return saleMoneyCents(payment);
+  );
+}
+
+/** Dinero (en centavos) que un pago le abonó a una venta A CRÉDITO. */
+export function creditMoneyCents(payment: Parameters<typeof saleMoneyCents>[0]): number {
+  return isLateUnappliedPayment(payment) ? 0 : saleMoneyCents(payment);
 }
 
 /** El pago no es un tramo en línea sin aprobar ni uno que quedó entero por conciliar. */

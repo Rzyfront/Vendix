@@ -1113,6 +1113,18 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(cartera(h).balance).toBe(79000);
     });
 
+    it('si la pasarela repite la aprobación de un pago ya devuelto, no vuelve a contar', async () => {
+      const h = await sale('orden');
+      await cancel(h);
+      Object.assign(h.db().payments[0], {
+        state: 'succeeded',
+        gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+      });
+      await h.reactivate();
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 79000 });
+      expect(cartera(h).balance).toBe(79000);
+    });
+
     it('una venta de contado no toca Cartera ni cuotas', async () => {
       const h = build({ payment_form: '1' });
       await h.cancelSale();
