@@ -1,0 +1,6 @@
+# En la máquina Windows de Actions git cambia los finales de línea; rustfmt los exige en LF.
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.html text eol=lf
+*.css text eol=lf

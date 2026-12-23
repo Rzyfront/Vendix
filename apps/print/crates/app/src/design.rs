@@ -1,0 +1,283 @@
+//! Vía «Diseño de Vendix»: un WebView2 sin ventana imprime el HTML en silencio.
+
+use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
+use vendix_print_core::html::{MEASURE_JS, height_mm};
+use vendix_print_core::mono::Mono;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_PRINT_MEDIA_SIZE_CUSTOM, COREWEBVIEW2_PRINT_MEDIA_SIZE_DEFAULT, COREWEBVIEW2_PRINT_STATUS,
+    COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE, COREWEBVIEW2_PRINT_STATUS_SUCCEEDED,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_16, ICoreWebView2Controller,
+    ICoreWebView2Environment, ICoreWebView2Environment6, ICoreWebView2PrintSettings, ICoreWebView2PrintSettings2,
+};
+use webview2_com::{
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, PrintCompletedHandler,
+    PrintToPdfStreamCompletedHandler,
+};
+use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
+use windows::Win32::Foundation::{E_INVALIDARG, RECT};
+use windows::Win32::System::Com::IStream;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, HWND_MESSAGE, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    TranslateMessage,
+};
+use windows::core::{HSTRING, Interface, PCWSTR};
+
+const LIMIT: Duration = Duration::from_secs(45);
+const MM_PER_INCH: f64 = 25.4;
+
+fn explain(e: windows::core::Error) -> String {
+    format!("WebView2: {} ({:#010x})", e.message(), e.code().0)
+}
+
+/// Atiende lo pendiente de WebView2, que responde por mensajes de este hilo.
+pub fn pump(wait: Duration) {
+    unsafe {
+        MsgWaitForMultipleObjects(None, false, wait.as_millis() as u32, QS_ALLINPUT);
+        let mut m = MSG::default();
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+fn wait<T>(rx: &Receiver<T>, step: &str) -> Result<T, String> {
+    let start = Instant::now();
+    loop {
+        match rx.try_recv() {
+            Ok(v) => return Ok(v),
+            Err(TryRecvError::Disconnected) => return Err(format!("WebView2 se cerró al {step}")),
+            Err(TryRecvError::Empty) if start.elapsed() > LIMIT => {
+                return Err(format!("WebView2 no respondió al {step}"));
+            }
+            Err(TryRecvError::Empty) => pump(Duration::from_millis(20)),
+        }
+    }
+}
+
+pub struct Engine {
+    env: ICoreWebView2Environment,
+    controller: ICoreWebView2Controller,
+    view: ICoreWebView2,
+}
+
+/// Página ya cargada y medida, lista para imprimir.
+#[derive(Clone, Copy)]
+pub struct Page {
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+impl Engine {
+    pub fn start(data: &Path) -> Result<Self, String> {
+        let (tx, rx) = channel();
+        let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {
+            let _ = tx.send(result.map(|()| env));
+            Ok(())
+        }));
+        let folder = HSTRING::from(data.as_os_str());
+        unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, None, &handler) }.map_err(explain)?;
+        let env = wait(&rx, "abrir")?.map_err(explain)?.ok_or("WebView2 no abrió")?;
+
+        let (tx, rx) = channel();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
+            let _ = tx.send(result.map(|()| controller));
+            Ok(())
+        }));
+        // HWND_MESSAGE: documentado por Microsoft para un WebView que nunca se ve.
+        unsafe { env.CreateCoreWebView2Controller(HWND_MESSAGE, &handler) }.map_err(explain)?;
+        let controller = wait(&rx, "abrir")?.map_err(explain)?.ok_or("WebView2 no abrió")?;
+        unsafe {
+            controller
+                .SetBounds(RECT {
+                    left: 0,
+                    top: 0,
+                    right: 800,
+                    bottom: 1200,
+                })
+                .map_err(explain)?;
+        }
+        let view = unsafe { controller.CoreWebView2() }.map_err(explain)?;
+        Ok(Self { env, controller, view })
+    }
+
+    pub fn load(&self, html: &str, width_mm: f64) -> Result<Page, String> {
+        let (tx, rx) = channel();
+        let handler = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+            let _ = tx.send(());
+            Ok(())
+        }));
+        let mut token = 0;
+        unsafe {
+            self.view.add_NavigationCompleted(&handler, &mut token).map_err(explain)?;
+            let loaded = self
+                .view
+                .NavigateToString(&HSTRING::from(html))
+                .map_err(explain)
+                .and_then(|()| wait(&rx, "cargar el documento"));
+            let _ = self.view.remove_NavigationCompleted(token);
+            loaded?;
+        }
+
+        let (tx, rx) = channel();
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
+            let _ = tx.send(result.map(|()| value));
+            Ok(())
+        }));
+        unsafe { self.view.ExecuteScript(&HSTRING::from(MEASURE_JS), &handler) }.map_err(explain)?;
+        let px: f64 = wait(&rx, "medir el documento")?
+            .map_err(explain)?
+            .parse()
+            .map_err(|_| "WebView2 no midió el documento".to_owned())?;
+        Ok(Page {
+            width_mm,
+            // Holgura para que el redondeo no abra una segunda página, y nunca más
+            // baja que ancha: algunos controladores la girarían.
+            height_mm: (height_mm(px) + 2.0).max(width_mm + 1.0),
+        })
+    }
+
+    fn settings(&self, page: Page) -> windows::core::Result<ICoreWebView2PrintSettings> {
+        unsafe {
+            let s = self.env.cast::<ICoreWebView2Environment6>()?.CreatePrintSettings()?;
+            s.SetPageWidth(page.width_mm / MM_PER_INCH)?;
+            s.SetPageHeight(page.height_mm / MM_PER_INCH)?;
+            s.SetMarginTop(0.0)?;
+            s.SetMarginBottom(0.0)?;
+            s.SetMarginLeft(0.0)?;
+            s.SetMarginRight(0.0)?;
+            s.SetShouldPrintBackgrounds(true)?;
+            s.SetShouldPrintHeaderAndFooter(false)?;
+            Ok(s)
+        }
+    }
+
+    fn print_once(
+        &self,
+        printer: &str,
+        page: Page,
+        custom: bool,
+    ) -> Result<windows::core::Result<COREWEBVIEW2_PRINT_STATUS>, String> {
+        let (tx, rx) = channel();
+        let handler = PrintCompletedHandler::create(Box::new(move |result, status| {
+            let _ = tx.send(result.map(|()| status));
+            Ok(())
+        }));
+        let started = (|| unsafe {
+            let s = self.settings(page)?;
+            let s2 = s.cast::<ICoreWebView2PrintSettings2>()?;
+            s2.SetPrinterName(&HSTRING::from(printer))?;
+            s2.SetMediaSize(if custom {
+                COREWEBVIEW2_PRINT_MEDIA_SIZE_CUSTOM
+            } else {
+                COREWEBVIEW2_PRINT_MEDIA_SIZE_DEFAULT
+            })?;
+            self.view.cast::<ICoreWebView2_16>()?.Print(&s, &handler)
+        })();
+        match started {
+            Err(e) => Ok(Err(e)),
+            // Ya se entregó: si no contesta, no se sabe si salió y no se repite solo.
+            Ok(()) => {
+                wait(&rx, "imprimir").map_err(|e| format!("{e}. Mira si salió algo en el papel antes de repetir."))
+            }
+        }
+    }
+
+    /// Devuelve `false` si el controlador no aceptó un papel a la medida y se usó el suyo.
+    pub fn print(&self, printer: &str, page: Page) -> Result<bool, String> {
+        let mut custom = true;
+        let mut result = self.print_once(printer, page, custom)?;
+        // Solo se reintenta cuando rechazó los ajustes: en ese caso no imprimió nada.
+        if matches!(&result, Err(e) if e.code() == E_INVALIDARG) {
+            custom = false;
+            result = self.print_once(printer, page, custom)?;
+        }
+        match result.map_err(explain)? {
+            COREWEBVIEW2_PRINT_STATUS_SUCCEEDED => Ok(custom),
+            COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE => {
+                Err("La impresora no está disponible: apagada, desconectada o con error en Windows.".into())
+            }
+            _ => Err("Windows reportó un error al imprimir.".into()),
+        }
+    }
+
+    pub fn pdf(&self, page: Page) -> Result<Vec<u8>, String> {
+        let (tx, rx) = channel();
+        let handler = PrintToPdfStreamCompletedHandler::create(Box::new(move |result, stream| {
+            let _ = tx.send(result.and_then(|()| stream.as_ref().map(read_all).transpose()));
+            Ok(())
+        }));
+        unsafe {
+            let s = self.settings(page).map_err(explain)?;
+            self.view
+                .cast::<ICoreWebView2_16>()
+                .and_then(|v| v.PrintToPdfStream(&s, &handler))
+                .map_err(explain)?;
+        }
+        wait(&rx, "dibujar el documento")?
+            .map_err(explain)?
+            .ok_or_else(|| "WebView2 no dibujó el documento".into())
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = unsafe { self.controller.Close() };
+    }
+}
+
+fn read_all(stream: &IStream) -> windows::core::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut chunk = [0_u8; 16 * 1024];
+    loop {
+        let mut n = 0;
+        unsafe { stream.Read(chunk.as_mut_ptr().cast(), chunk.len() as u32, Some(&mut n)) }.ok()?;
+        if n == 0 {
+            return Ok(out);
+        }
+        out.extend_from_slice(&chunk[..n as usize]);
+    }
+}
+
+/// Convierte el PDF a puntos del cabezal, para impresoras de red sin controlador.
+pub fn rasterize(pdf: Vec<u8>, width_dots: u32) -> Result<Mono, String> {
+    let pages = crate::system::on_worker(move || render_pages(&pdf, width_dots))?.map_err(explain)?;
+    let mut all: Option<Mono> = None;
+    for png in pages {
+        let page = Mono::from_png(&png)?;
+        match &mut all {
+            Some(a) => a.append(&page),
+            None => all = Some(page),
+        }
+    }
+    all.map(Mono::trim_bottom).ok_or_else(|| "El documento quedó vacío".into())
+}
+
+fn render_pages(pdf: &[u8], width_dots: u32) -> windows::core::Result<Vec<Vec<u8>>> {
+    let input = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&input)?;
+    writer.WriteBytes(pdf)?;
+    writer.StoreAsync()?.join()?;
+    writer.DetachStream()?;
+    input.Seek(0)?;
+    let doc = PdfDocument::LoadFromStreamAsync(&input)?.join()?;
+    let mut out = Vec::new();
+    for i in 0..doc.PageCount()? {
+        let page = doc.GetPage(i)?;
+        let options = PdfPageRenderOptions::new()?;
+        options.SetDestinationWidth(width_dots)?;
+        let image = InMemoryRandomAccessStream::new()?;
+        page.RenderWithOptionsToStreamAsync(&image, &options)?.join()?;
+        let size = image.Size()? as u32;
+        let reader = DataReader::CreateDataReader(&image.GetInputStreamAt(0)?)?;
+        reader.LoadAsync(size)?.join()?;
+        let mut png = vec![0; size as usize];
+        reader.ReadBytes(&mut png)?;
+        out.push(png);
+    }
+    Ok(out)
+}

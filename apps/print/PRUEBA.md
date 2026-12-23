@@ -1,0 +1,62 @@
+# Cómo probar Vendix Print
+
+Necesitas un computador con Windows 10 u 11 y una impresora de tickets encendida, con papel. Toma unos 10 minutos.
+Las hojas son de ejemplo: no se registra ninguna venta ni cambia nada en Vendix.
+
+## 1. Abrir la app
+
+1. Copia `vendix-print.exe` a una carpeta fija, por ejemplo Documentos. Si lo mueves después, ábrelo una vez desde el sitio nuevo.
+2. Dale doble clic. Si Windows muestra «Windows protegió su PC», toca **Más información** y luego **Ejecutar de todas formas**. Sale porque esta versión de prueba aún no está firmada.
+3. Se abre la ventana y aparece el ícono de Vendix junto al reloj. Si no lo ves, toca la flechita **^**.
+
+Si dice que falta WebView2, instálalo desde el enlace que muestra y vuelve a abrir la app.
+
+## 2. Encontrar la impresora
+
+- **Por cable USB:** debe salir en «Impresoras de este equipo». Si la acabas de conectar, toca **Actualizar lista**.
+- **Por red:** escribe su dirección IP en «Agregar impresora de red», deja el puerto **9100** y toca **Agregar**. La dirección suele salir en la hoja que imprime la impresora al encenderla con el botón de papel presionado.
+
+En **Rollo** elige el ancho de tu papel: 80 mm o 58 mm.
+
+## 3. Imprimir y comparar
+
+En cada impresora toca los cuatro botones, uno por uno:
+
+1. Ticket → **Diseño de Vendix**
+2. Ticket → **Rápida**
+3. Comanda → **Diseño de Vendix**
+4. Comanda → **Rápida**
+
+No debe salir ningún cuadro para confirmar. Cada papel dice su número de prueba. Mira en cada uno:
+
+- ¿El logo se ve bien?
+- ¿Se leen bien las tildes y la ñ? (Cafetería El Ñandú, piña, champiñón)
+- ¿El QR abre vendix.online con el celular?
+- ¿Cortó el papel solo y sin comerse el final?
+- ¿Está completo a los lados?
+- ¿Cuál salió más rápido y cuál se ve mejor?
+
+En «Resultados», marca **Salió bien** o **Con problemas** y escribe qué viste.
+
+Si en **Rápida** las tildes salen cambiadas, prueba con otra opción de **Letras**.
+Si tienes rollos de los dos anchos, cambia el papel, cambia **Rollo** y repite.
+
+## 4. Probar una falla
+
+1. Abre la tapa o quita el papel y toca **Revisar estado**. Anota qué dice: algunas impresoras no avisan.
+2. Vuelve a poner el papel antes de imprimir otra vez.
+
+## 5. Probar que abre sola
+
+1. Cierra la ventana: el ícono debe seguir junto al reloj.
+2. Reinicia el computador y entra a Windows. El ícono debe volver solo, sin abrir la ventana.
+3. Si no quieres que abra sola, quita la marca **Abrir Vendix Print al iniciar Windows**.
+
+## 6. Enviar el resultado
+
+Toca **Guardar reporte**, elige dónde guardarlo y envíalo junto con una foto de los papeles.
+Es un archivo de texto con el nombre de tus impresoras, los tiempos y tus comentarios. Puedes leerlo antes; no se envía solo.
+
+## Para quitarla
+
+Quita la marca de inicio con Windows, haz clic derecho en el ícono junto al reloj → **Salir** y borra el archivo.
