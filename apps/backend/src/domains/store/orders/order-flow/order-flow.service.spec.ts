@@ -10331,6 +10331,25 @@ describe('OrderFlowService.finishCashSessionOrders — lote atómico de cierre',
     expect(h.emitter.emit).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    ['con dinero por devolver', {
+      payments: [{ state: 'succeeded', amount: 8000, gateway_response: { overpaid_amount: 8000 } }],
+    }],
+    ['a crédito', { payment_form: '2' }],
+  ])('QUI-1311: no finaliza una orden sin ítems activos %s, ni el resto del lote', async (_name, over) => {
+    const h = harness(2);
+    Object.assign(h.rows[1], { order_items: [{ quantity: 1, refunded_qty: null, cancelled_at: new Date() }], ...over });
+    const items = selection([1, 2]);
+    await expect(h.service.finishCashSessionOrders({
+      storeId: 4, sessionId: 8, selected: items,
+      expectedFingerprint: selectionHash(items), reason: 'Cierre de caja', actorId: 9,
+    })).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_NO_ITEMS_001' });
+    const include = h.tx.orders.findMany.mock.calls[0][0].include;
+    expect(include.payments.select.gateway_response).toBe(true);
+    expect(h.stock.commitOrderDelivery).not.toHaveBeenCalled();
+    expect(h.pendingStates.size).toBe(0);
+  });
+
   it('rechaza lote vacío, mayor a 100 y fingerprint de selección manipulado', async () => {
     const h = harness();
     await expect(h.service.finishCashSessionOrders({

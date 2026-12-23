@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
+import { PaymentTimeoutCleanupJob } from '../../../../jobs/payment-timeout-cleanup.job';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   assertDisposableDatabase,
@@ -552,5 +553,24 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     expect(cancelled.status).toBe('fulfilled');
     expect((await snapshot(orderId)).state).toBe('cancelled');
     expect(await continuations(orderId)).toHaveLength(saved.status === 'fulfilled' ? 1 : 0);
+  });
+
+  it('la limpieza de pagos abandonados no cierra la orden sin ítems, y sí la que conserva uno', async () => {
+    const over = { channel: 'ecommerce', created_at: new Date(Date.now() - 3 * 60 * 60 * 1000) };
+    const cancelled = await onlineOrder('pending_payment', { state: 'pending' }, 0, over);
+    const refunded = await onlineOrder('pending_payment', { state: 'refunded' }, 0, over);
+    await db.order_items.updateMany({
+      where: { order_id: refunded }, data: { cancelled_at: null, refunded_qty: 1 },
+    });
+    const live = await onlineOrder('pending_payment', { state: 'pending' }, 0, over);
+    await db.order_items.updateMany({ where: { order_id: live }, data: { cancelled_at: null } });
+    const job = new PaymentTimeoutCleanupJob(
+      db as any, events as any, history, { cancelOrderBookings: async () => ({ cancelled: [] }) } as any,
+    );
+
+    await asStaff(() => job.handlePendingPaymentTimeout());
+
+    const states = await Promise.all([cancelled, refunded, live].map(async (id) => (await snapshot(id)).state));
+    expect(states).toEqual(['pending_payment', 'pending_payment', 'cancelled']);
   });
 });

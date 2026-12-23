@@ -96,6 +96,18 @@ describe('manual refund fiscal reconstruction', () => {
       );
     });
 
+    it('propina ya devuelta y envío restante pagado con efectivo y en línea: la segunda pierna también se explica', () => {
+      const none = { subtotal_refund: D(0), tax_refund: D(0) };
+      const tipBack = refund({
+        id: 2, ...none, amount: D(10), shipping_refund: D(0), refund_items: [{ tax_amount: D(0), order_items: { order_item_taxes: [] } }],
+      });
+      const cash = refund({ id: 3, ...none, amount: D(6), shipping_refund: D(6) });
+      const row = leg({ id: 4, ...none, amount: D(6), shipping_refund: D(6) });
+      expect(buildManualRefundFiscalPayload(order(), row, [tipBack, cash])).toEqual(
+        expect.objectContaining({ amount: 6, subtotal: 0, shipping: 6, tip_amount: 0 }),
+      );
+    });
+
     it('no acepta más dinero sin asiento que el devuelto', () => {
       const row = leg({
         amount: D(100), subtotal_refund: D(100), shipping_refund: D(0), gateway_response: { unbooked_amount: 101 },

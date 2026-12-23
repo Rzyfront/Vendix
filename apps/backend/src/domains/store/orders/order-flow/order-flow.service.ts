@@ -1235,7 +1235,9 @@ export class OrderFlowService {
         orderBy: { id: 'asc' },
         include: {
           stores: { select: { id: true, organization_id: true, industries: true } },
-          payments: { select: { state: true, amount: true, withheld_amount: true } },
+          payments: {
+            select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
+          },
           order_items: {
             include: {
               products: { select: { product_type: true, requires_serial_numbers: true } },
@@ -1272,6 +1274,12 @@ export class OrderFlowService {
           ['finished', 'delivered', 'cancelled', 'refunded'].includes(row.state)
         ) {
           throw new VendixHttpException(ErrorCodes.CASH_SESSION_EXPECTED_STALE_001);
+        }
+        // QUI-1311 — este cierre no pasa por `updateOrderState`: misma regla aquí.
+        if (isEmptiedOnlyCancelable(row)) {
+          throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001, undefined, {
+            order_id: row.id,
+          });
         }
         const unpaid = Math.max(balance, getUnpaidBalanceForFinish(row));
         if (unpaid > 0.01) {

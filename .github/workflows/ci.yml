@@ -857,6 +857,7 @@ jobs:
           src/domains/ecommerce/account/account.service.spec.ts
           src/domains/store/orders/order-history/item-price-override.util.spec.ts
           src/domains/store/orders/orders.editor-discount.spec.ts
+          src/domains/store/orders/orders-bulk.service.spec.ts
           src/domains/store/orders/orders.service.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts

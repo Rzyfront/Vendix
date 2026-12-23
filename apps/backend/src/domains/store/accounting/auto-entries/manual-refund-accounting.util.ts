@@ -101,6 +101,8 @@ export function buildManualRefundFiscalPayload(
     if (!hasCancellationMarker(row.notes)) {
       throw new UnexplainedRefundAmountError(`refund #${row.id} tip allocation lacks cancellation evidence`);
     }
+    // QUI-1311 — sin subtotal no hay propina embebida: devolvió solo el envío.
+    if (base === 0) return 0;
     const ratio = paid / cents(order.grand_total);
     const expectedTax = Math.round(cents(order.tax_amount) * ratio);
     const expectedShipping = Math.round(cents(order.shipping_cost) * ratio);
