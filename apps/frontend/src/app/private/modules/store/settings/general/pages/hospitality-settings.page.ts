@@ -3,7 +3,6 @@ import { ActivatedRoute } from '@angular/router';
 
 import { HospitalityIcalChannelsComponent } from '../../../hospitality/channels/components/ical-channels/ical-channels.component';
 import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
-import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { HospitalitySettingsForm } from '../components/hospitality-settings-form/hospitality-settings-form.component';
 import { HospitalityGuestMessagesForm } from '../components/hospitality-guest-messages-form/hospitality-guest-messages-form.component';
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
@@ -45,7 +44,6 @@ const AUTOSAVE_DELAY_MS = 600;
   selector: 'app-hospitality-settings-page',
   standalone: true,
   imports: [
-    IconComponent,
     AlertBannerComponent,
     SettingsSectionComponent,
     HospitalitySettingsForm,
@@ -54,18 +52,6 @@ const AUTOSAVE_DELAY_MS = 600;
   ],
   template: `
     <div class="settings-page">
-      <div class="page-intro">
-        <div class="page-intro__icon">
-          <app-icon name="hotel" size="16"></app-icon>
-        </div>
-        <p class="page-intro__text">
-          <span class="page-intro__lead">Opera el hotel.</span>
-          Define los horarios de llegada, salida y cierre del día, el Registro
-          Nacional de Turismo (RNT), las reservas, la cuenta del huésped, los
-          correos al huésped y los calendarios externos. Cada cambio se guarda solo.
-        </p>
-      </div>
-
       @if (!store.isHospitality()) {
         <app-alert-banner variant="info" icon="info">
           Estos ajustes sólo surten efecto en tiendas con industria
@@ -88,7 +74,7 @@ const AUTOSAVE_DELAY_MS = 600;
         icon="hotel"
         iconTone="teal"
         title="Hotelería"
-        hint="Las horas usan la zona horaria de la tienda.">
+        hint="Las horas usan la zona horaria de la tienda. Cada cambio se guarda solo.">
         <app-hospitality-settings-form
           [settings]="hospitality()"
           (settingsChange)="queueSave($event)" />
