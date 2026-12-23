@@ -189,21 +189,29 @@ type RefundLeg = {
   amount?: unknown;
   paid_at?: unknown;
   gateway_response?: unknown;
+  store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
 };
 
 /**
  * Pagos de la venta que un reembolso puede enlazar, marcar o reversar, `id asc`.
  * QUI-1287: un abono en línea sin aprobar no es dinero recibido, y uno que quedó
  * entero por conciliar no es de la venta; el reembolso no los toca.
+ * QUI-1311: tampoco un cobro en línea que sigue pendiente cuando la venta se pagó
+ * por otro medio: marcarlo devuelto haría pasar por recibido un dinero que nunca
+ * entró, y cancelar la orden lo devolvería.
  */
 export function selectRefundableLegs<T extends RefundLeg>(
   payments: T[] | null | undefined,
 ): T[] {
+  const received = (payments ?? []).some((p) => CHANNEL_PAYMENT_STATES.includes(p.state));
+  const isOpenOnlineCharge = (p: T) =>
+    p.state === 'pending' && p.store_payment_method?.system_payment_method?.type === 'wompi';
   return (payments ?? [])
     .filter(
       (p) =>
         ['succeeded', 'pending', 'partially_refunded'].includes(p.state) &&
-        belongsToSale(p),
+        belongsToSale(p) &&
+        !(received && isOpenOnlineCharge(p)),
     )
     .sort((a, b) => a.id - b.id);
 }

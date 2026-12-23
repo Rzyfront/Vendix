@@ -321,6 +321,49 @@ describe('orden sin ítems activos — reglas puras', () => {
     expect(rest.get(11)!.cash.toNumber()).toBe(0);
     expect(rest.get(10)!.cash.toNumber()).toBe(10);
   });
+
+  describe('dinero sin asentar junto a la venta: el reembolso de ítems gasta primero lo asentado', () => {
+    const OVERPAID = { paid_at: new Date(), gateway_response: { reconciliation_required: true, reconciliation_reason: 'table_overpaid' } };
+    const legRefund = (id: number, amount: number) =>
+      refund(id, amount, { notes: `Cancelación ADR-13; pierna pago #${id} (wompi)` });
+    const left = (payments: any[], refunds: any[]) =>
+      [...remaindersByPayment(payments, refunds)].map(([id, r]) => [id, Number(r.cash), Number(r.unbooked)]);
+
+    it.each([
+      ['un reembolso enlazado al pago en línea', [refund(10, 100)], [[10, 100, 100], [11, 0, 0]]],
+      ['un reembolso sin enlace', [refund(null, 100)], [[10, 100, 100], [11, 0, 0]]],
+      ['dos parciales', [refund(10, 60), refund(10, 40)], [[10, 100, 100], [11, 0, 0]]],
+      ['solo una parte devuelta', [refund(10, 90)], [[10, 100, 100], [11, 10, 0]]],
+      ['más de lo asentado: sigue con lo que no se asentó', [refund(10, 130)], [[10, 70, 70], [11, 0, 0]]],
+      ['nada devuelto', [], [[10, 100, 100], [11, 100, 0]]],
+      ['todo devuelto, venta y cancelación, en cualquier orden', [legRefund(10, 100), refund(10, 100)], [[10, 0, 0], [11, 0, 0]]],
+    ])('%s', (_name, refunds, expected) => {
+      expect(left([online(10, 'refunded', 100, LATE), pay(11, 'refunded', 100)], refunds)).toEqual(expected);
+    });
+
+    it('un pago de más: primero su parte asentada, y el sobrante queda en ese pago', () => {
+      const payments = [
+        online(10, 'refunded', 50, { gateway_response: { reconciliation_required: true, overpaid_amount: 20 } }),
+        pay(11, 'refunded', 70),
+      ];
+      expect(left(payments, [refund(10, 100)])).toEqual([[10, 20, 20], [11, 0, 0]]);
+    });
+
+    it('la cancelación anterior sale de su pago y no consume el dinero asentado de uno nuevo', () => {
+      const payments = [online(10, 'refunded', 100, LATE), pay(11, 'succeeded', 80)];
+      expect(left(payments, [legRefund(10, 100)])).toEqual([[10, 0, 0], [11, 80, 0]]);
+      const cash = [pay(8, 'refunded', 30), online(10, 'refunded', 100, LATE), pay(12, 'refunded', 50)];
+      expect(left(cash, [refund(null, 80, { notes: cashCancellationNotes([8, 12]) })])).toEqual([
+        [8, 0, 0], [10, 100, 100], [12, 0, 0],
+      ]);
+    });
+
+    it('todo en línea y reversado por la pasarela: queda el otro cobro, y su salida no se asienta', () => {
+      const payments = [online(10, 'refunded', 100, OVERPAID), online(11, 'refunded', 100)];
+      expect(left(payments, [refund(10, 100, { refund_method: 'original_payment' })])).toEqual([[10, 0, 0], [11, 100, 100]]);
+      expect(left(payments, [refund(10, 100, { refund_method: 'cash' })])).toEqual([[10, 100, 100], [11, 0, 0]]);
+    });
+  });
 });
 
 describe('OrderFlowService — orden sin ítems activos', () => {
@@ -514,6 +557,28 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       expect(legs.map((l: any) => [l.payment_id, l.amount.toNumber()])).toEqual([[10, 8000]]);
       expect(db.payments.update.mock.calls.map(([c]: any) => [c.where.id, c.data.state])).toEqual([[10, 'cancelled']]);
       expect(db.refunds.findMany.mock.calls[0][0].select.notes).toBe(true);
+    });
+
+    // La orden reembolsada en efectivo: el enlace es el pago de menor id, no el origen del dinero.
+    it.each([
+      ['pago anulado y aprobado tarde, id menor', 10, 11, LATE.gateway_response],
+      ['pago anulado y aprobado tarde, id mayor', 12, 11, LATE.gateway_response],
+      ['sobrante de mesa, id menor', 10, 11, { reconciliation_required: true, reconciliation_reason: 'table_overpaid' }],
+      ['sobrante de mesa, id mayor', 12, 11, { reconciliation_required: true, reconciliation_reason: 'table_overpaid' }],
+    ])('productos ya reembolsados en efectivo (%s): devuelve el pago en línea, sin asiento ni cajón', async (_name, onlineId, cashId, gateway_response) => {
+      const payments = [online(onlineId, 'refunded', 10000, { paid_at: new Date(), gateway_response }), pay(cashId, 'refunded', 10000)]
+        .sort((a, b) => a.id - b.id);
+      const { service, refundFlow, cashOut, db } = build(
+        { state: 'refunded', order_items: [REFUNDED], grand_total: D(10000), shipping_cost: D(0), payments },
+        [refund(payments[0].id, 10000, { refund_method: 'cash' })],
+      );
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+      expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+      expect(cashOut).not.toHaveBeenCalled();
+      const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+      expect(legs.map((l: any) => [l.payment_id, l.amount.toNumber(), l.unbooked_amount.toNumber()])).toEqual([[onlineId, 10000, 10000]]);
+      expect([totals.retained_remainder, totals.grand_total].map(Number)).toEqual([10000, 0]);
+      expect(db.refunds.findMany.mock.calls[0][0].select.refund_method).toBe(true);
     });
 
     it('junto a un cobro asentado, envío y propina salen solo del asentado', async () => {

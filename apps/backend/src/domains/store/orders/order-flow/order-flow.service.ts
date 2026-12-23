@@ -209,7 +209,6 @@ import {
   type NormalizedLeg,
   type PaymentLegMethodInfo,
 } from '../../payments/utils/payment-legs.util';
-import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { bookEmptiedOrderPayment } from '../../payments/utils/emptied-order-payment.util';
 import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors';
 import {
@@ -10450,6 +10449,7 @@ export class OrderFlowService {
         state: true,
         amount: true,
         payment_id: true,
+        refund_method: true,
         notes: true,
         withholding_reversed: true,
         shipping_refund: true,
@@ -10494,7 +10494,7 @@ export class OrderFlowService {
 
     const remainders = remaindersByPayment(order.payments, refunds);
     let retained = new Prisma.Decimal(0);
-    // Dinero que entró sin asiento de venta (`unbookedPaymentAmount`): se
+    // Dinero que entró sin asiento de venta (`PaymentRemainder.unbooked`): se
     // devuelve, pero no hay venta que reversar. El sobrante de un abono en línea
     // no llega aquí: `remaindersByPayment` ya lo dejó fuera (saldo a favor).
     const unbooked = new Map<number, Prisma.Decimal>();
@@ -10504,8 +10504,7 @@ export class OrderFlowService {
       // Solo retención sin dinero no es una salida: nada que devolver.
       if (rest.cash.lte(RETAINED_TOLERANCE)) return [];
       retained = retained.plus(rest.cash).plus(rest.withheld);
-      const loose = Prisma.Decimal.min(rest.cash, unbookedPaymentAmount(payment));
-      if (loose.gt(0)) unbooked.set(payment.id, loose);
+      if (rest.unbooked.gt(0)) unbooked.set(payment.id, rest.unbooked);
       return [{ ...payment, state: 'succeeded' as const }];
     });
 

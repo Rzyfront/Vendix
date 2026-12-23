@@ -396,6 +396,40 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     expect(await payByHand(orderId, order.refunds[0].id)).toEqual([]);
   });
 
+  it('productos reembolsados en efectivo y un pago en línea que entró tarde: «Cancelar» devuelve el de línea, sin asiento', async () => {
+    const orderId = await onlineOrder('created', {
+      state: 'refunded',
+      paid_at: new Date(),
+      gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+    });
+    const [onlinePayment] = (await snapshot(orderId)).payments;
+    await db.orders.update({ where: { id: orderId }, data: { state: 'refunded', grand_total: PRICE } });
+    await db.order_items.updateMany({
+      where: { order_id: orderId }, data: { cancelled_at: null, refunded_qty: 1, delivered_at: new Date() },
+    });
+    await db.payments.create({
+      data: { order_id: orderId, amount: PRICE, state: 'refunded', store_payment_method_id: methodId },
+    });
+    // El reembolso de ítems queda enlazado al pago de menor id: el de línea.
+    await db.refunds.create({
+      data: {
+        order_id: orderId, payment_id: onlinePayment.id, amount: PRICE, subtotal_refund: PRICE,
+        state: 'completed', refund_method: 'cash',
+      },
+    });
+
+    const results = await Promise.allSettled([cancel(orderId), cancel(orderId)]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const order = await snapshot(orderId);
+    expect(order.state).toBe('cancelled');
+    const added = order.refunds.filter((r) => r.refund_method !== 'cash');
+    expect(order.refunds).toHaveLength(2);
+    expect(added.map((r) => [r.payment_id, Number(r.amount), r.state])).toEqual([[onlinePayment.id, PRICE, 'processing']]);
+    expect(events.emit.mock.calls.filter(([name]) => name === 'refund.completed')).toHaveLength(0);
+    expect(await payByHand(orderId, added[0].id)).toEqual([]);
+  });
+
   it('dos pagos en efectivo, cancelar, reactivar y un pago nuevo: «Cancelar» devuelve el nuevo completo', async () => {
     const orderId = await onlineOrder(
       'created',

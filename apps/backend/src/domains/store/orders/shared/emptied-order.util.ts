@@ -1,6 +1,8 @@
 import { Prisma, order_delivery_type_enum } from '@prisma/client';
 import type { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { customerCreditAmount } from '../../payments/utils/credit-payment-legs.util';
+import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
+import { API_REVERSIBLE_REFUND_PROCESSORS } from '../order-flow/services/refund-channel.util';
 
 /**
  * QUI-1311 — orden sin ítems activos: tiene líneas y todas están canceladas o
@@ -103,6 +105,7 @@ interface EmptiedRefund {
   state?: string | null;
   amount?: Money;
   payment_id?: number | null;
+  refund_method?: string | null;
   notes?: string | null;
   withholding_reversed?: Money;
   shipping_refund?: Money;
@@ -220,53 +223,128 @@ const saleCash = (payment: EmptiedPayment): Prisma.Decimal =>
 export interface PaymentRemainder {
   /** Dinero cobrado que sigue en la tienda. */
   cash: Prisma.Decimal;
+  /** Parte de `cash` que entró sin asiento de venta: se devuelve sin asentarla. */
+  unbooked: Prisma.Decimal;
   /** Retención sufrida que ese pago saldó y no se ha reversado. */
   withheld: Prisma.Decimal;
 }
 
+const paymentType = (p: EmptiedPayment) => p.store_payment_method?.system_payment_method?.type;
+const isGateway = (p: EmptiedPayment) =>
+  (API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(paymentType(p) ?? '');
+
+/** Reembolso que creó una cancelación: sus pagos son los que de verdad devolvió. */
+const isCancellationRefund = (refund: EmptiedRefund): boolean =>
+  refund.notes?.startsWith(CASH_CANCELLATION_NOTES) === true ||
+  refund.notes?.startsWith('Cancelación ADR-13;') === true;
+
 /**
- * Lo que queda sin devolver de cada pago recibido. Un reembolso enlazado baja
- * su pago; uno sin enlace (repartido entre varios) baja primero el efectivo y
- * luego el resto por id, el mismo orden de `allocateRefundAcrossPayments`.
+ * Lo que queda sin devolver de cada pago recibido, y cuánto de eso nunca se
+ * asentó como venta.
+ *
+ * El `payment_id` de un reembolso de ítems es solo el primer pago por id, no el
+ * origen del dinero. Reversa la venta, así que gasta primero el dinero asentado
+ * de todos los pagos (el enlazado, luego efectivo, luego por id, como
+ * `allocateRefundAcrossPayments`) y solo después el que nunca se asentó. El
+ * enlace sí es exacto cuando el reembolso lo creó una cancelación o cuando lo
+ * reversó la pasarela; esta anula ese cobro, así que lo que queda está en otro
+ * pago aunque lo devuelto en libros haya sido la venta.
  */
 export function remaindersByPayment(
   payments: ReadonlyArray<EmptiedPayment & { id: number }>,
   refunds: ReadonlyArray<EmptiedRefund>,
 ): Map<number, PaymentRemainder> {
+  const min = (...values: Prisma.Decimal.Value[]) => Prisma.Decimal.min(...values);
+  const max = (...values: Prisma.Decimal.Value[]) => Prisma.Decimal.max(...values);
   const settled = payments.filter((p) => SETTLED_STATES.has(p.state));
   const result = new Map<number, PaymentRemainder>(
-    settled.map((p) => [p.id, { cash: saleCash(p), withheld: dec(p.withheld_amount) }]),
+    settled.map((p) => {
+      const cash = saleCash(p);
+      const unbooked = max(min(cash, unbookedPaymentAmount(p)), 0);
+      return [p.id, { cash, unbooked, withheld: dec(p.withheld_amount) }];
+    }),
   );
-  let looseCash = ZERO;
-  let looseWithheld = ZERO;
-  for (const refund of refunds) {
-    if (!RETURNED_REFUND_STATES.has(refund.state ?? '')) continue;
-    if (isRefundOfVoidedPayment(refund, payments)) continue;
-    const withheld = dec(refund.withholding_reversed);
-    const cash = dec(refund.amount).minus(withheld);
-    const own = refund.payment_id != null ? result.get(refund.payment_id) : undefined;
-    const cashTaken = own ? Prisma.Decimal.min(own.cash, cash) : ZERO;
-    const withheldTaken = own ? Prisma.Decimal.min(own.withheld, withheld) : ZERO;
-    if (own) {
-      own.cash = own.cash.minus(cashTaken);
-      own.withheld = own.withheld.minus(withheldTaken);
+  const rests = [...settled]
+    .sort(
+      (a, b) =>
+        Number(paymentType(b) === 'cash') - Number(paymentType(a) === 'cash') || a.id - b.id,
+    )
+    .map((p) => result.get(p.id)!);
+  const sum = (key: keyof PaymentRemainder) => rests.reduce((acc, r) => acc.plus(r[key]), ZERO);
+  /** Saca `amount` de `rest` hasta `limit`; devuelve lo que no cupo. */
+  const take = (rest: PaymentRemainder, amount: Prisma.Decimal, limit: Prisma.Decimal) => {
+    const taken = max(min(amount, limit), 0);
+    rest.cash = rest.cash.minus(taken);
+    return amount.minus(taken);
+  };
+
+  const returned = refunds.filter(
+    (r) => RETURNED_REFUND_STATES.has(r.state ?? '') && !isRefundOfVoidedPayment(r, payments),
+  );
+  const refundCash = (r: EmptiedRefund) => dec(r.amount).minus(dec(r.withholding_reversed));
+
+  // Lo que devolvió una cancelación sale de sus pagos, también lo no asentado.
+  let loose = ZERO;
+  for (const refund of returned.filter(isCancellationRefund)) {
+    let cash = refundCash(refund);
+    for (const id of refundedPaymentIds(refund)) {
+      const own = result.get(id);
+      if (!own) continue;
+      const before = own.cash;
+      cash = take(own, cash, own.cash);
+      own.unbooked = max(own.unbooked.minus(before.minus(own.cash)), 0);
     }
-    looseCash = looseCash.plus(cash.minus(cashTaken));
-    looseWithheld = looseWithheld.plus(withheld.minus(withheldTaken));
+    loose = loose.plus(cash);
   }
-  const isCash = (p: EmptiedPayment) =>
-    p.store_payment_method?.system_payment_method?.type === 'cash';
-  const ordered = [...settled].sort(
-    (a, b) => Number(isCash(b)) - Number(isCash(a)) || a.id - b.id,
-  );
-  for (const payment of ordered) {
-    const own = result.get(payment.id)!;
-    const cash = Prisma.Decimal.min(own.cash, looseCash);
-    const withheld = Prisma.Decimal.min(own.withheld, looseWithheld);
-    own.cash = own.cash.minus(cash);
-    own.withheld = own.withheld.minus(withheld);
-    looseCash = looseCash.minus(cash);
-    looseWithheld = looseWithheld.minus(withheld);
+
+  // Lo que los reembolsos de ítems dejan sin asentar en toda la orden.
+  const items = returned.filter((r) => !isCancellationRefund(r));
+  const itemsCash = items.reduce((acc, r) => acc.plus(refundCash(r)), loose);
+  const booked = sum('cash').minus(sum('unbooked'));
+  let unbookedLeft = max(sum('unbooked').minus(max(itemsCash.minus(booked), 0)), 0);
+
+  // Con un pago que no sea de pasarela, «Pago original» no llega a ella
+  // (`onlinePaymentBlocksOriginalRefund`) y el dinero salió de la tienda.
+  const allGateway = settled.every(isGateway);
+  for (const refund of items) {
+    const own = refund.payment_id != null ? result.get(refund.payment_id) : undefined;
+    let cash = refundCash(refund);
+    if (own) {
+      const reversed =
+        allGateway && ['original_payment', 'gateway'].includes(refund.refund_method ?? '');
+      cash = take(own, cash, reversed ? own.cash : own.cash.minus(own.unbooked));
+    }
+    loose = loose.plus(cash);
+  }
+  for (const rest of rests) loose = take(rest, loose, rest.cash.minus(rest.unbooked));
+  for (const rest of rests) loose = take(rest, loose, rest.cash);
+
+  // Lo no asentado que queda va en su propio pago; si la pasarela ya anuló ese
+  // cobro, en el que conserva el dinero.
+  const own = rests.map((rest) => rest.unbooked);
+  rests.forEach((rest, i) => {
+    rest.unbooked = min(rest.cash, own[i], unbookedLeft);
+    unbookedLeft = unbookedLeft.minus(rest.unbooked);
+  });
+  for (const rest of rests) {
+    const extra = min(rest.cash.minus(rest.unbooked), unbookedLeft);
+    rest.unbooked = rest.unbooked.plus(extra);
+    unbookedLeft = unbookedLeft.minus(extra);
+  }
+
+  // La retención baja en el pago enlazado y lo que no quepa, en los demás.
+  let looseWithheld = ZERO;
+  for (const refund of returned) {
+    const own = refund.payment_id != null ? result.get(refund.payment_id) : undefined;
+    const withheld = dec(refund.withholding_reversed);
+    const taken = own ? min(own.withheld, withheld) : ZERO;
+    if (own) own.withheld = own.withheld.minus(taken);
+    looseWithheld = looseWithheld.plus(withheld.minus(taken));
+  }
+  for (const rest of rests) {
+    const taken = min(rest.withheld, looseWithheld);
+    rest.withheld = rest.withheld.minus(taken);
+    looseWithheld = looseWithheld.minus(taken);
   }
   return result;
 }

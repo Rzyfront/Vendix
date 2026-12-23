@@ -20,6 +20,7 @@ import {
   allocateRefundAcrossPayments,
   resolveNonCashMovementMethod,
   selectRefundChannelPayments,
+  selectRefundableLegs,
 } from './refund-flow.service';
 
 /**
@@ -2328,6 +2329,18 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         { id: 6, state: 'pending' },
       ]);
       expect(out.map((p) => p.id)).toEqual([6]);
+    });
+
+    it('QUI-1311: un cobro en línea pendiente no se da por devuelto si la venta se pagó por otro medio', () => {
+      const of = (id: number, state: string, type: string) => ({
+        id, state, store_payment_method: { system_payment_method: { type } },
+      });
+      const ids = (payments: ReturnType<typeof of>[]) => selectRefundableLegs(payments).map((p) => p.id);
+      expect(ids([of(10, 'pending', 'wompi'), of(11, 'succeeded', 'cash')])).toEqual([11]);
+      expect(ids([of(10, 'pending', 'wompi'), of(11, 'partially_refunded', 'cash')])).toEqual([11]);
+      // Sin dinero recibido, o contra entrega: igual que antes.
+      expect(ids([of(10, 'pending', 'wompi')])).toEqual([10]);
+      expect(ids([of(10, 'pending', 'cash_on_delivery'), of(11, 'succeeded', 'cash')])).toEqual([10, 11]);
     });
 
     it('allocateRefundAcrossPayments: efectivo primero hasta su monto, luego el resto en orden', () => {
