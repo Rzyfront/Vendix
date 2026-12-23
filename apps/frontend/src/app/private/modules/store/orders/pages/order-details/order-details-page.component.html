@@ -4661,9 +4661,11 @@
               class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
             >
               <option value="" disabled>Selecciona el canal...</option>
-              <option value="cash">Efectivo</option>
-              <option value="bank_transfer">Transferencia bancaria</option>
-              <option value="store_credit">Crédito en tienda</option>
+              @if (!resolveRefundContext()?.gateway_response?.gateway_reversed) {
+                <option value="cash">Efectivo</option>
+                <option value="bank_transfer">Transferencia bancaria</option>
+                <option value="store_credit">Crédito en tienda</option>
+              }
               <option value="gateway">Pasarela de pago</option>
             </select>
           </div>

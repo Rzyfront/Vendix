@@ -2924,6 +2924,12 @@ export const ErrorCodes = {
     devMessage:
       'La pasarela ya devolvió este dinero: no se puede marcar como «Fallido». Márcalo como «Completado».',
   },
+  REFUND_GATEWAY_CHANNEL_001: {
+    code: 'REFUND_GATEWAY_CHANNEL_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela ya devolvió este dinero: complétalo con el canal «Pasarela de pago».',
+  },
   REF_TAX_BREAKDOWN_MISSING_001: {
     code: 'REF_TAX_BREAKDOWN_MISSING_001',
     httpStatus: 409,

@@ -1073,6 +1073,7 @@ jobs:
           --include='**/shared/services/account-mapping-defaults.service.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.resolve-refund.spec.ts'
           --include='**/orders/utils/order-settlement.util.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'

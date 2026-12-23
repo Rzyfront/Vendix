@@ -421,6 +421,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Todavía no se devolvió dinero: un serial de esta venta ya no figura como vendido y no puede volver al inventario. Elige «No devolver» en ese producto o corrige el estado del serial.',
   REFUND_GATEWAY_REVERSED_001:
     'La pasarela ya devolvió este dinero: no se puede marcar como «Fallido». Márcalo como «Completado».',
+  REFUND_GATEWAY_CHANNEL_001:
+    'La pasarela ya devolvió este dinero: complétalo con el canal «Pasarela de pago».',
   REFUND_WRITE_OFF_STOCK_001:
     'No hay existencias suficientes para dar de baja este ítem en la bodega donde está apartado. Revisa el inventario de esa bodega o reembólsalo con «Reabastecer».',
   REFUND_PRE_DELIVERY_PARTIAL_LINE_001:

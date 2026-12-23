@@ -5785,7 +5785,8 @@ export class OrderDetailsPageComponent {
       target_state: 'completed',
       resolution_notes: '',
       payout_reference: '',
-      payout_channel: '',
+      // La pasarela ya devolvió: es el único canal que ofrece el formulario.
+      payout_channel: refund.gateway_response?.gateway_reversed ? 'gateway' : '',
     });
     this.syncResolvePayoutValidators('completed');
     this.resolveRefundContext.set(refund);

@@ -209,9 +209,11 @@ function build() {
     include_shipping: false, refund_method: method, reason: 'No le quedó',
   } as any);
   /** «Resolver manualmente» desde el historial de la orden. */
-  const resolve = (state: 'completed' | 'failed', id = 900): Promise<any> => service.manuallyResolveRefund(
+  const resolve = (
+    state: 'completed' | 'failed', id = 900, channel = RefundPayoutChannel.GATEWAY,
+  ): Promise<any> => service.manuallyResolveRefund(
     1, id, state, 'Revisado en Wompi', 3,
-    ...(state === 'completed' ? ['COMP-1', RefundPayoutChannel.GATEWAY] as const : []),
+    ...(state === 'completed' ? ['COMP-1', channel] as const : []),
   );
   return {
     resolve, delivery, coverage,
@@ -521,6 +523,40 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     await expect(h.resolve('failed')).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REVERSED_001' });
     expect(h.db().refunds[0].state).toBe('processing');
     await expect(h.refund(2, 'bank_transfer')).rejects.toThrow();
+  });
+
+  it.each([RefundPayoutChannel.CASH, RefundPayoutChannel.BANK_TRANSFER, RefundPayoutChannel.STORE_CREDIT])(
+    'si Wompi ya devolvió no se puede completar por «%s»: registraría una salida que no ocurrió',
+    async (channel) => {
+      const h = build();
+      h.prisma.orders.update.mockRejectedValueOnce(new Error('orden bloqueada'));
+      await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
+      await expect(h.resolve('completed', 900, channel)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_CHANNEL_001' });
+      expect(h.db().refunds[0].state).toBe('processing');
+      expect(h.delivery.deliver).not.toHaveBeenCalled();
+      intact(h);
+
+      await h.resolve('completed');
+      expect(h.db().refunds[0]).toMatchObject({ state: 'completed', refund_method: 'gateway' });
+    },
+  );
+
+  it('si Wompi no confirmó, se puede completar por el canal con que se devolvió', async () => {
+    const h = build();
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    await h.resolve('completed', 900, RefundPayoutChannel.BANK_TRANSFER);
+    expect(h.db().refunds[0]).toMatchObject({ state: 'completed', refund_method: 'bank_transfer' });
+  });
+
+  it('cerrar a mano tiene el mismo plazo que el cierre normal: mueve el mismo inventario', async () => {
+    const h = build();
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    await h.resolve('completed');
+    expect(h.prisma.$transaction).toHaveBeenLastCalledWith(
+      expect.any(Function), { timeout: 20_000, maxWait: 5_000 },
+    );
   });
 
   const stockAlwaysFails = (h: ReturnType<typeof build>) =>

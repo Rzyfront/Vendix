@@ -2030,10 +2030,9 @@ export class RefundFlowService {
         // consecuencia era una salida de efectivo registrada en `movements` que
         // nunca ocurrió en la realidad.
         //
-        // `original_payment` sobre pago gateway → el processor (Wompi/cash_on_delivery/etc.)
-        // se llama a sí mismo abajo en `dispatchRefundProcessor` cuando la
-        // integración existe; mientras tanto el refund queda como
-        // `state='pending_approval'` para intervención manual del operador.
+        // `original_payment` sobre pago gateway → aquí la pasarela ya confirmó
+        // la devolución: se le pide antes de este cierre, con el refund en
+        // `processing` (QUI-1359).
         // `store_credit` → ya se acreditó la wallet arriba.
         // `bank_transfer` → el operador transfiere desde su app bancaria
         // manualmente; no hay integración API.
@@ -3772,6 +3771,15 @@ export class RefundFlowService {
     if (targetState === 'failed' && openGateway.gateway_reversed === true) {
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_REVERSED_001);
     }
+    // And it left through the gateway: any other channel would record (or credit
+    // to the wallet) a second payout that never happened.
+    if (
+      targetState === 'completed' &&
+      openGateway.gateway_reversed === true &&
+      payoutChannel !== RefundPayoutChannel.GATEWAY
+    ) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_CHANNEL_001);
+    }
     const movesPendingStock =
       targetState === 'completed' &&
       openGateway.stock_pending === true &&
@@ -3980,7 +3988,8 @@ export class RefundFlowService {
           // entero revierte en vez de dejar caché y ledger descuadrados.
           await this.coverageService?.recomputeLineCache(tx, orderId);
         }
-      });
+        // Completing may move the whole order's stock, like the ordinary close.
+      }, { timeout: 20_000, maxWait: 5_000 });
     try {
       await runResolveTx().catch((error: unknown) => {
         if (!stockFailure) throw error;

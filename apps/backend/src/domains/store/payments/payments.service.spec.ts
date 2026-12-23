@@ -165,6 +165,7 @@ describe('PaymentsService', () => {
       lodging_folios: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
       store_users: {
         findMany: jest.fn(),
       },
@@ -950,6 +951,30 @@ describe('PaymentsService', () => {
         expect(spy).toHaveBeenCalledTimes(1);
       },
     );
+
+    it('QUI-1359: a refund still waiting for the gateway blocks a second one for the same payment', async () => {
+      jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
+        id: 100,
+        transaction_id: 'txn_g',
+        orders: mockOrder,
+        store_payment_method: { system_payment_method: { type: 'wompi' } },
+      } as any);
+      jest
+        .spyOn(prisma.store_users, 'findMany')
+        .mockResolvedValue([{ store_id: 1 }] as any);
+      const inProgress = jest
+        .spyOn(prisma.refunds, 'findFirst')
+        .mockResolvedValue({ id: 900 } as any);
+      const spy = jest.spyOn(paymentGateway, 'refundPayment');
+
+      await expect(
+        service.refundPayment('txn_g', { paymentId: 'txn_g' }, mockUser),
+      ).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_IN_PROGRESS_001' });
+      expect(inProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { payment_id: 100, state: 'processing' } }),
+      );
+      expect(spy).not.toHaveBeenCalled();
+    });
 
     it('should throw error if payment not found', async () => {
       const refundDto = {
