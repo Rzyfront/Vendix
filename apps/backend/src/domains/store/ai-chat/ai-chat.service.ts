@@ -110,6 +110,18 @@ import {
   ChatReplayRequest,
   ChatReplayCursor,
 } from './chat-stream-replay';
+import {
+  ChatTurnHandle,
+  ChatTurnJournalService,
+  ChatTurnRecord,
+  ChatTurnStatus,
+  TURN_BUSY_CODE,
+  TURN_BUSY_MESSAGE,
+  TURN_INTERRUPTED_CODE,
+  TURN_INTERRUPTED_MESSAGE,
+  carriesConsent,
+} from './chat-turn-journal.service';
+import { buildActiveUserRolesWhere } from '../../../common/utils/role-scope.util';
 import { resumeReferenceBlock } from './resume-reference';
 import {
   ConversationPurgePreview,
@@ -293,6 +305,41 @@ export interface ResolvedChatAgent {
  * sigue el camino exacto de hoy.
  */
 const VEX_AGENT_KEY = 'vex';
+/** «Detener» from any process reaches the running turn within this time. */
+const TURN_WATCH_MS = 1_000;
+/** Every N watch ticks the running turn re-reads the person's access. */
+const TURN_ACCESS_TICKS = 15;
+/** A turn whose browser never opened the stream starts on its own. */
+const TURN_AUTOSTART_MS = 4_000;
+/** Unanswered question without live state: only a recent one is reported. */
+const UNANSWERED_MIN_MS = 15 * 60_000;
+const UNANSWERED_MAX_MS = 24 * 60 * 60_000;
+const TURN_ACCESS_LOST_NOTICE =
+  'Me detuve porque tu acceso cambió mientras trabajaba. El avance se conserva y no se aplicó nada sin tu aprobación.';
+
+/** Turn state as the browser sees it. */
+export interface ChatTurnView {
+  stream_id: string | null;
+  status: ChatTurnStatus;
+  started_at?: string;
+  continuation?: boolean;
+  error?: string;
+  error_code?: string;
+  seen?: boolean;
+}
+
+export interface ChatTurnListItem {
+  conversation_id: number;
+  title: string | null;
+  stream_id: string;
+  status: ChatTurnStatus;
+}
+
+/** Why a running turn was cut from outside, for the text it leaves behind. */
+interface TurnHalt {
+  notice?: string;
+}
+
 /** Clave del Vexi interno, retirado del admin (ver `assertInternalVexiRetired`). */
 const INTERNAL_VEXI_AGENT_KEY = 'vexi';
 
@@ -492,6 +539,9 @@ export class AIChatService {
     // cuotas-ia-planes: the store's single AI token pool, checked when a turn
     // is created (Vex and Vexi alike). Optional-final like the rest.
     @Optional() private readonly aiPool?: AiPoolService,
+    // Turn state shared between API processes. Optional-final: without it a
+    // turn still outlives its connection, but only this process can show it.
+    @Optional() private readonly turnJournal?: ChatTurnJournalService,
   ) {}
 
   async createConversation(
@@ -699,6 +749,7 @@ export class AIChatService {
     // turno de Vex denegado no deje una pregunta huérfana en el hilo.
     const agentKey = this.turnAgentKey(conversation, dto.agent_key);
     await this.assertVexTurnAccess(agentKey);
+    await this.assertConversationFree(conversationId);
     // Guardarraíl previo al turno: fuera de tema/abuso se responde con una
     // redirección y no corren ni el modelo principal ni las tools.
     const guardCut = await this.guardTurn(
@@ -933,6 +984,7 @@ export class AIChatService {
     // re-valida y lo emite como frame `error` (ver `sendMessageStream`).
     const agentKey = this.turnAgentKey(conversation);
     await this.assertVexTurnAccess(agentKey);
+    await this.assertConversationFree(conversationId);
     // Solo al crear el turno, nunca en la revalidación del attach: el turno
     // que gastó lo último de la bolsa tiene que poder reconectarse.
     await this.assertTurnAiPool();
@@ -943,7 +995,7 @@ export class AIChatService {
       await this.purges?.claimAttachments(conversationId, dto.attachment_ids);
     }
 
-    return this.streamIntents.create({
+    const streamId = await this.streamIntents.create({
       conversation_id: conversationId,
       // Un turno de continuación no lleva texto de la persona.
       content: dto.continuation ? '' : (dto.content ?? ''),
@@ -955,6 +1007,208 @@ export class AIChatService {
       skip_user_message: dto.skip_user_message,
       user_id: RequestContextService.getContext()?.user_id,
     });
+    this.scheduleAutostart(conversationId, streamId);
+    return streamId;
+  }
+
+  /** One turn at a time: a second tab or device waits or presses «Detener». */
+  private async assertConversationFree(conversationId: number): Promise<void> {
+    if (await this.turnJournal?.isBusy(conversationId))
+      throw new VendixHttpException(ErrorCodes.AI_CHAT_008, TURN_BUSY_MESSAGE);
+  }
+
+  /** Latest intent per conversation still waiting for its first reader. */
+  private readonly autostarts = new Map<
+    number,
+    { streamId: string; timer: ReturnType<typeof setTimeout> }
+  >();
+
+  /**
+   * The person sent the message and left before the stream opened: the turn is
+   * theirs, not the tab's, so it starts anyway. The intent is single use, so it
+   * can never run twice; a newer message of the thread cancels this start.
+   */
+  private scheduleAutostart(conversationId: number, streamId: string): void {
+    const context = RequestContextService.asyncLocalStorage.getStore();
+    if (!this.turnJournal || !context) return;
+    this.cancelAutostart(conversationId);
+    const timer = setTimeout(() => {
+      this.autostarts.delete(conversationId);
+      void RequestContextService.runIsolated(context, async () => {
+        try {
+          if (this.streamReplay.has(streamId)) return;
+          if (!(await this.streamIntents.isPending(streamId))) return;
+          const nobody = new AbortController();
+          nobody.abort();
+          for await (const _frame of this.sendMessageStream(
+            conversationId,
+            streamId,
+            nobody.signal,
+            {},
+            { unattended: true },
+          )) {
+            // Nobody is reading: the turn runs in the replay session.
+          }
+        } catch (error) {
+          this.logger.warn(
+            `Unattended turn did not start: ${error instanceof Error ? error.message : 'unknown error'}`,
+          );
+        }
+      });
+    }, TURN_AUTOSTART_MS);
+    timer.unref?.();
+    this.autostarts.set(conversationId, { streamId, timer });
+  }
+
+  private cancelAutostart(conversationId: number): void {
+    const pending = this.autostarts.get(conversationId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.autostarts.delete(conversationId);
+  }
+
+  /** The thread plus how its last turn is doing (running, ended, cut). */
+  async getConversationWithTurn(
+    id: number,
+  ): Promise<ConversationWithMessages & { turn: ChatTurnView | null }> {
+    // Record first: if the turn ends in between, the messages already have its
+    // answer and the state below is corrected to `done`.
+    const owner = this.turnOwner();
+    const record = owner ? await this.turnJournal?.read(id, owner) : null;
+    const conversation = await this.getConversation(id);
+    return { ...conversation, turn: this.turnView(conversation, record) };
+  }
+
+  private turnOwner(): { store_id: number; user_id: number } | null {
+    const context = RequestContextService.getContext();
+    return context?.store_id && context.user_id
+      ? { store_id: context.store_id, user_id: context.user_id }
+      : null;
+  }
+
+  private turnView(
+    conversation: ConversationWithMessages,
+    record: ChatTurnRecord | null | undefined,
+  ): ChatTurnView | null {
+    if (record) {
+      const answered = conversation.messages.some(
+        (message) =>
+          message.role === 'assistant' &&
+          (message.metadata as { stream_id?: string } | null)?.stream_id ===
+            record.stream_id,
+      );
+      const settled =
+        answered && ['running', 'interrupted'].includes(record.status);
+      return {
+        stream_id: record.stream_id,
+        status: settled ? 'done' : record.status,
+        started_at: record.started_at,
+        ...(record.continuation ? { continuation: true } : {}),
+        ...(record.error && !settled
+          ? { error: record.error, error_code: record.error_code }
+          : {}),
+        ...(record.seen ? { seen: true } : {}),
+      };
+    }
+    // No live state left (Redis lost it): a recent question nobody answered.
+    const last = conversation.messages.at(-1);
+    if (!this.turnJournal || last?.role !== 'user') return null;
+    const age = Date.now() - new Date(last.created_at).getTime();
+    if (age < UNANSWERED_MIN_MS || age > UNANSWERED_MAX_MS) return null;
+    return {
+      stream_id: null,
+      status: 'interrupted',
+      error: TURN_INTERRUPTED_MESSAGE,
+      error_code: TURN_INTERRUPTED_CODE,
+    };
+  }
+
+  /** Vex turns the panel signals: working, or ended and not seen yet. */
+  async listTurns(): Promise<ChatTurnListItem[]> {
+    const owner = this.turnOwner();
+    if (!owner || !this.turnJournal) return [];
+    const records = await this.turnJournal.listForUser(owner);
+    if (records.length === 0) return [];
+    const rows = await this.prisma.ai_conversations.findMany({
+      where: {
+        id: { in: records.map((record) => record.conversation_id) },
+        user_id: owner.user_id,
+        status: 'active',
+        metadata: { path: ['agent_key'], equals: VEX_AGENT_KEY },
+      },
+      select: { id: true, title: true },
+    });
+    const titles = new Map<number, string | null>(
+      rows.map((row: { id: number; title: string | null }) => [
+        row.id,
+        row.title,
+      ]),
+    );
+    return records
+      .filter((record) => titles.has(record.conversation_id))
+      .map((record) => ({
+        conversation_id: record.conversation_id,
+        title: titles.get(record.conversation_id) ?? null,
+        stream_id: record.stream_id,
+        status: record.status,
+      }));
+  }
+
+  /**
+   * «Detener». With `streamId` it only stops that turn, so an old tab never
+   * stops a newer one; a turn that had not started yet is discarded.
+   */
+  async stopTurn(
+    id: number,
+    streamId?: string,
+  ): Promise<{ stopped: boolean; finished: boolean }> {
+    const owner = await this.requireTurnOwner(id);
+    if (streamId) {
+      if (this.autostarts.get(id)?.streamId === streamId)
+        this.cancelAutostart(id);
+      await this.streamIntents.consume(streamId, owner.user_id);
+    }
+    const record = await this.turnJournal?.read(id, owner);
+    if (
+      !this.turnJournal ||
+      record?.status !== 'running' ||
+      (streamId && record.stream_id !== streamId)
+    )
+      return { stopped: false, finished: true };
+    // The mark is written first: the turn must end as «stopped», not «failed».
+    const waiting = this.turnJournal.requestStop(record);
+    this.streamReplay.stop(record.stream_id);
+    return { stopped: true, ...(await waiting) };
+  }
+
+  /** The person saw how that turn ended: its notice goes away everywhere. */
+  async markTurnSeen(id: number, streamId?: string): Promise<void> {
+    const owner = await this.requireTurnOwner(id);
+    // `done` reaches the browser a moment before the outcome is written.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const record = await this.turnJournal?.read(id, owner);
+      if (!record || (streamId && record.stream_id !== streamId)) return;
+      if (record.status !== 'running') {
+        await this.turnJournal!.markSeen(record);
+        return;
+      }
+      if (!streamId) return;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+
+  private async requireTurnOwner(
+    id: number,
+  ): Promise<{ store_id: number; user_id: number }> {
+    const owner = this.turnOwner();
+    const row = owner
+      ? await this.prisma.ai_conversations.findFirst({
+          where: { id, user_id: owner.user_id },
+          select: { id: true },
+        })
+      : null;
+    if (!owner || !row) throw new VendixHttpException(ErrorCodes.AI_CHAT_001);
+    return owner;
   }
 
   /**
@@ -1000,17 +1254,18 @@ export class AIChatService {
    * Observable body runs after the handler returned and the interceptor's
    * AsyncLocalStorage scope has already been torn down.
    *
-   * OFF: disconnect stops speech only, preserving the legacy drain.
-   * H ON: disconnect also cancels provider/tools cooperatively. The single
-   * producer still drains to persist checkpoints, receipts and uncertain effects;
-   * reconnect only replays transport and never resumes inference.
+   * General chat: a disconnect only detaches this reader and silences the
+   * voice; the turn goes on until it ends, «Detener» or its own limits.
+   * Design chats: a disconnect cancels provider/tools cooperatively.
+   * Either way the single producer drains to persist checkpoints, receipts and
+   * uncertain effects; reconnecting replays transport, never inference.
    */
   async *sendMessageStream(
     conversationId: number,
     streamId: string,
     signal?: AbortSignal,
     replay: ChatReplayRequest = {},
-    options?: { expectedDesignAppKind?: string },
+    options?: { expectedDesignAppKind?: string; unattended?: boolean },
   ): AsyncGenerator<ChatStreamFrame> {
     // Revalidate owner, tenant, archive and Vex gates on EVERY attach, before
     // looking up transport frames. A cached frame never retains authorization.
@@ -1030,38 +1285,69 @@ export class AIChatService {
       return;
     }
     await this.assertVexTurnAccess(agentKey);
+    const scope = {
+      store_id: context.store_id,
+      organization_id: context.organization_id,
+      user_id: context.user_id,
+      conversation_id: conversationId,
+      ...(options?.expectedDesignAppKind
+        ? { design_app_kind: options.expectedDesignAppKind }
+        : {}),
+    };
+    const detach = !options?.expectedDesignAppKind;
+    const cursor = replay.after_sequence ?? 0;
+    // Another process runs this turn (blue/green), or this one no longer keeps
+    // the frames the reader is missing: follow it from the shared journal.
+    if (
+      detach &&
+      this.turnJournal &&
+      Number.isSafeInteger(cursor) &&
+      cursor >= 0 &&
+      !this.streamReplay.covers(streamId, cursor)
+    ) {
+      const record = await this.turnJournal.read(conversationId, scope);
+      if (record?.stream_id === streamId) {
+        for await (const frame of this.turnJournal.follow(
+          streamId,
+          scope,
+          cursor,
+          signal,
+        ))
+          yield frame as unknown as ChatStreamFrame;
+        return;
+      }
+    }
+    const turn = detach
+      ? this.turnJournal?.open(scope, streamId)
+      : undefined;
     for await (const frame of this.streamReplay.open(
       streamId,
-      {
-        store_id: context.store_id,
-        organization_id: context.organization_id,
-        user_id: context.user_id,
-        conversation_id: conversationId,
-        ...(options?.expectedDesignAppKind
-          ? { design_app_kind: options.expectedDesignAppKind }
-          : {}),
-      },
+      scope,
       replay,
-      (runSignal, checkpoint) =>
+      (runSignal, checkpoint, speech) =>
         this.executeMessageStream(
           conversationId,
           streamId,
           runSignal,
           checkpoint,
           options?.expectedDesignAppKind,
+          detach ? speech : runSignal,
+          turn,
         ),
       signal,
+      {
+        detach,
+        unattended: options?.unattended,
+        onFrame: (frame) =>
+          turn?.append(frame as unknown as Parameters<typeof turn.append>[0]),
+        onFinish: () => turn?.finish() ?? Promise.resolve(),
+      },
     )) {
       // Another tab may already have consumed/rejected this approval. A cached
       // consent card is NOT current authority. Keep sequence continuity but
       // force a canonical transcript/objective read, without replaying a token.
-      let cachedApproval = frame.type === 'plan_approval';
-      if (
-        frame.type === 'tool_result' &&
-        frame.tool?.summary?.includes('confirmation_token')
-      )
-        cachedApproval = true;
-      yield replay.after_sequence !== undefined && cachedApproval
+      yield replay.after_sequence !== undefined &&
+      carriesConsent(frame as Parameters<typeof carriesConsent>[0])
         ? {
             type: 'progress',
             content:
@@ -1081,6 +1367,8 @@ export class AIChatService {
       read: () => { objective_id: string; checkpoint: number },
     ) => void,
     expectedDesignAppKind?: string,
+    speechSignal?: AbortSignal,
+    turn?: ChatTurnHandle,
   ): AsyncGenerator<ChatStreamFrame> {
     // Every timing mark is relative to this. Taken before the first await so it
     // includes the intent lookup the browser is already waiting through.
@@ -1150,6 +1438,29 @@ export class AIChatService {
       return;
     }
 
+    // Un solo turno por conversación, entre pestañas, equipos y procesos. Va
+    // antes de guardar el mensaje y de reclamar el lote: el que no entra no
+    // deja rastro.
+    if (turn && !(await turn.begin({ continuation: !!intent.continuation }))) {
+      yield {
+        type: 'error',
+        error: TURN_BUSY_MESSAGE,
+        error_code: TURN_BUSY_CODE,
+      };
+      return;
+    }
+    // El turno anterior murió con su proceso: su ejecutor ya no existe y su
+    // arriendo bloquearía la conversación unos 11 minutos.
+    if (turn?.orphan) {
+      await this.durableSessions
+        ?.releaseDeadExecutor(turn.orphan)
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Dead executor release failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+          ),
+        );
+    }
+
     // Continuación sin plan activo: no-op silencioso. Puede llegar huérfana (el
     // plan se pausó, venció o se abandonó entre la tarjeta y el clic) y no es un
     // error que la persona deba ver ni un turno que valga la pena pagar: se
@@ -1217,6 +1528,10 @@ export class AIChatService {
       }
     }
 
+    const halt: TurnHalt = {};
+    const watch = turn
+      ? this.watchTurn(streamId, this.turnAgentKey(conversation), halt, signal)
+      : null;
     // Batch id stamped on the persisted reply (`continuation_batch_id`), if any.
     let narratedBatchId: string | null = null;
     try {
@@ -1230,13 +1545,17 @@ export class AIChatService {
         conversation,
         continuationPlan,
         continuationBatch,
-        signal,
+        watch?.signal ?? signal,
         checkpoint,
         (batchId) => {
           narratedBatchId = batchId;
         },
+        speechSignal,
+        turn,
+        halt,
       );
     } finally {
+      watch?.stop();
       // Released whenever the turn did not narrate the batch: it failed before
       // persisting, or it was cut before the model said or proposed anything.
       // A reload or a retry must be able to resume it (QUI-1295).
@@ -1251,6 +1570,127 @@ export class AIChatService {
           streamId,
         );
       }
+    }
+  }
+
+  /**
+   * Looks after a turn that no longer depends on its connection: «Detener»
+   * pressed anywhere, and the person losing access while it works. Any
+   * infrastructure failure here leaves the turn running.
+   */
+  private watchTurn(
+    streamId: string,
+    agentKey: string | null,
+    halt: TurnHalt,
+    signal?: AbortSignal,
+  ): { signal: AbortSignal; stop: () => void } {
+    const abort = new AbortController();
+    let ticks = 0;
+    let checking = false;
+    let baseline: Awaited<ReturnType<AIChatService['currentAccess']>> = null;
+    const check = async () => {
+      if (await this.turnJournal?.stopRequested(streamId)) {
+        abort.abort();
+        return;
+      }
+      if (ticks++ % TURN_ACCESS_TICKS !== 0) return;
+      const access = await this.currentAccess();
+      if (!access) return;
+      const first = baseline ?? access;
+      baseline = first;
+      if (!(await this.keepsTurnAccess(agentKey, first, access))) {
+        halt.notice = TURN_ACCESS_LOST_NOTICE;
+        abort.abort();
+      }
+    };
+    const timer = setInterval(() => {
+      if (checking || abort.signal.aborted) return;
+      checking = true;
+      void check()
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Turn watch failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+          ),
+        )
+        .finally(() => {
+          checking = false;
+        });
+    }, TURN_WATCH_MS);
+    timer.unref?.();
+    return {
+      signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal,
+      stop: () => clearInterval(timer),
+    };
+  }
+
+  /** What the person can do right now, read from the database. */
+  private async currentAccess(): Promise<{
+    active: boolean;
+    roles: Set<string>;
+    permissions: Set<string>;
+  } | null> {
+    const context = RequestContextService.asyncLocalStorage.getStore();
+    if (!context?.user_id || !context.store_id || context.is_super_admin)
+      return null;
+    const [user, assignments] = await Promise.all([
+      this.globalPrisma.users.findUnique({
+        where: { id: context.user_id },
+        select: { state: true, locked_until: true },
+      }),
+      this.globalPrisma.user_roles.findMany({
+        where: buildActiveUserRolesWhere(context.user_id, context.store_id),
+        include: {
+          roles: {
+            include: { role_permissions: { include: { permissions: true } } },
+          },
+        },
+      }),
+    ]);
+    const roles = new Set<string>();
+    const permissions = new Set<string>();
+    for (const { roles: role } of assignments) {
+      if (!role) continue;
+      roles.add(role.name);
+      for (const grant of role.role_permissions)
+        if (grant.permissions) permissions.add(grant.permissions.name);
+    }
+    return {
+      active:
+        user?.state === 'active' &&
+        !(user.locked_until && user.locked_until > new Date()),
+      roles,
+      permissions,
+    };
+  }
+
+  /**
+   * Narrows the turn to what the person still has: whatever was there when it
+   * started and is gone now leaves the context, so the next tool call is
+   * denied. `false` = they can no longer use this assistant at all.
+   */
+  private async keepsTurnAccess(
+    agentKey: string | null,
+    first: { roles: Set<string>; permissions: Set<string> },
+    now: { active: boolean; roles: Set<string>; permissions: Set<string> },
+  ): Promise<boolean> {
+    if (!now.active) return false;
+    const context = RequestContextService.asyncLocalStorage.getStore();
+    if (!context) return true;
+    const keep = (had: Set<string>, has: Set<string>) => (name: string) =>
+      !had.has(name) || has.has(name);
+    context.roles = context.roles?.filter(keep(first.roles, now.roles));
+    context.permissions = context.permissions?.filter(
+      keep(first.permissions, now.permissions),
+    );
+    if (context.is_owner && first.roles.has('owner') && !now.roles.has('owner'))
+      context.is_owner = false;
+    try {
+      await this.assertVexTurnAccess(agentKey);
+      return true;
+    } catch (error) {
+      const code =
+        error instanceof VendixHttpException ? error.errorCode : undefined;
+      return code !== 'AUTH_PERM_001' && code !== 'AI_AGENT_004';
     }
   }
 
@@ -1269,6 +1709,9 @@ export class AIChatService {
       read: () => { objective_id: string; checkpoint: number },
     ) => void,
     onAssistantPersisted?: (narratedBatchId: string | null) => void,
+    speechSignal: AbortSignal | undefined = signal,
+    turnHandle?: ChatTurnHandle,
+    halt: TurnHalt = {},
   ): AsyncGenerator<ChatStreamFrame> {
 
     // Contrato con el frontend: la salida de una continuación es una fila
@@ -1309,10 +1752,9 @@ export class AIChatService {
         meter: voiceGate.meter,
       });
       const turn = voice;
-      if (signal?.aborted) {
-        turn.abort();
-      } else {
-        signal?.addEventListener('abort', () => turn.abort(), { once: true });
+      for (const cut of new Set([signal, speechSignal])) {
+        if (cut?.aborted) turn.abort();
+        else cut?.addEventListener('abort', () => turn.abort(), { once: true });
       }
 
       if (!plannedFirstTurnGreeting) {
@@ -1575,6 +2017,10 @@ export class AIChatService {
           objective_id: session.objective_id,
           checkpoint: session.lease.version,
         }));
+        turnHandle?.trackExecutor(() => ({
+          objective_id: session.objective_id,
+          lease_generation: session.lease.lease_generation,
+        }));
       }
       const agentStream = this.aiAgent.runAgentStream({
         goal,
@@ -1666,8 +2112,12 @@ export class AIChatService {
         // Cancelling transport is not rollback. Persist an honest terminal turn
         // even when the durable wrapper suppressed all buffered model prose.
         abortedWithoutModelText = true;
-        fullContent = USER_NOTICES.stopped;
+        fullContent = halt.notice ?? USER_NOTICES.stopped;
         yield { type: 'text', content: fullContent };
+      } else if (result.aborted && halt.notice) {
+        const notice = `\n\n${halt.notice}`;
+        fullContent += notice;
+        yield { type: 'text', content: notice };
       }
       // Recibo autoritativo del plan (el frame ya lo llevó al panel): manda
       // sobre lo capturado por frames si ambos existen.
@@ -2026,6 +2476,8 @@ export class AIChatService {
   /** Borra de verdad un hilo de Vex (solo dueño; ver `ConversationPurgeService`). */
   async purgeConversation(id: number): Promise<ConversationPurgeResult> {
     const result = await this.requirePurges().purge(id);
+    this.cancelAutostart(id);
+    await this.turnJournal?.forget(id);
     // El búfer de reanudación vive en memoria de este proceso.
     const storeId = RequestContextService.getContext()?.store_id;
     if (storeId) this.streamReplay.evictConversation(storeId, id);

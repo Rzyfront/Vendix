@@ -1,0 +1,507 @@
+import { AIChatService } from './ai-chat.service';
+import {
+  ChatTurnJournalService,
+  TURN_BUSY_CODE,
+  TURN_INTERRUPTED_CODE,
+} from './chat-turn-journal.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
+
+/** Shared store of both API processes, with the few commands the turn uses. */
+class FakeRedis {
+  readonly values = new Map<string, string>();
+  readonly lists = new Map<string, string[]>();
+  readonly sorted = new Map<string, Map<string, number>>();
+  async get(key: string) {
+    return this.values.get(key) ?? null;
+  }
+  async getdel(key: string) {
+    const value = this.values.get(key) ?? null;
+    this.values.delete(key);
+    return value;
+  }
+  async set(key: string, value: string) {
+    this.values.set(key, value);
+    return 'OK';
+  }
+  async exists(key: string) {
+    return this.values.has(key) ? 1 : 0;
+  }
+  async del(...keys: string[]) {
+    for (const key of keys) {
+      this.values.delete(key);
+      this.lists.delete(key);
+    }
+    return keys.length;
+  }
+  async expire() {
+    return 1;
+  }
+  async rpush(key: string, ...items: string[]) {
+    const list = this.lists.get(key) ?? [];
+    list.push(...items);
+    this.lists.set(key, list);
+    return list.length;
+  }
+  async lrange(key: string, start: number) {
+    return (this.lists.get(key) ?? []).slice(start);
+  }
+  async zadd(key: string, score: number, member: string) {
+    const set = this.sorted.get(key) ?? new Map<string, number>();
+    set.set(member, score);
+    this.sorted.set(key, set);
+    return 1;
+  }
+  async zremrangebyscore() {
+    return 0;
+  }
+  async zrevrange(key: string) {
+    return [...(this.sorted.get(key) ?? [])]
+      .sort((a, b) => b[1] - a[1])
+      .map(([member]) => member);
+  }
+  async zrem(key: string, member: string) {
+    this.sorted.get(key)?.delete(member);
+    return 1;
+  }
+  /** Same decisions as the Lua scripts, told apart by their distinctive call. */
+  async eval(script: string, _keys: number, key: string, ...args: string[]) {
+    const owner = this.values.get(key);
+    if (script.includes('cjson')) {
+      if (!owner || JSON.parse(owner).stream_id !== args[0]) return 0;
+      this.values.set(key, args[1]);
+      return 1;
+    }
+    if (script.includes('"del"')) {
+      if (owner === args[0]) this.values.delete(key);
+      return 1;
+    }
+    const mayTake =
+      !owner ||
+      owner === args[0] ||
+      (script.includes('"exists"') && this.values.has(`${args[2]}${owner}`));
+    if (!mayTake) return 0;
+    this.values.set(key, args[0]);
+    return 1;
+  }
+}
+
+const context = {
+  store_id: 1,
+  organization_id: 2,
+  user_id: 3,
+  is_super_admin: false,
+  is_owner: false,
+};
+const scope = {
+  store_id: 1,
+  organization_id: 2,
+  user_id: 3,
+  conversation_id: 7,
+};
+type AnyFrame = {
+  type: string;
+  content?: string;
+  error_code?: string;
+  replay?: { sequence: number; from?: number };
+};
+const collect = async (stream: AsyncGenerator<unknown>) => {
+  const frames: AnyFrame[] = [];
+  for await (const frame of stream) frames.push(frame as AnyFrame);
+  return frames;
+};
+const text = (frames: AnyFrame[]) =>
+  frames.map((frame) => (frame.type === 'text' ? frame.content : '')).join('');
+const redisOf = (redis: FakeRedis) => new ChatTurnJournalService(redis as never);
+
+describe('ChatTurnJournalService', () => {
+  const frame = (sequence: number, type: string, extra: object = {}) => ({
+    type,
+    ...extra,
+    replay: { stream_id: 's', sequence },
+  });
+
+  it('resumes in the middle of merged text without repeating or losing a letter', async () => {
+    const redis = new FakeRedis();
+    const journal = redisOf(redis);
+    const turn = journal.open(scope, 's');
+    expect(await turn.begin()).toBe(true);
+    turn.append(frame(1, 'progress'));
+    turn.append(frame(2, 'text', { content: 'uno ' }));
+    turn.append(frame(3, 'text', { content: 'dos ' }));
+    turn.append(frame(4, 'audio', { audio_base64: 'x' }));
+    turn.append(frame(5, 'text', { content: 'tres' }));
+    turn.append(frame(6, 'done'));
+    await turn.finish();
+    const frames = await collect(journal.follow('s', scope, 2));
+    expect(text(frames)).toBe('dos tres');
+    expect(frames[0].replay).toMatchObject({ from: 3 });
+    expect(frames.at(-1)?.type).toBe('done');
+    // Contiguous for the browser even with the audio left out.
+    let cursor = 2;
+    for (const item of frames) {
+      expect(item.replay?.from).toBe(cursor + 1);
+      cursor = item.replay!.sequence;
+    }
+  });
+
+  it('never stores a confirmation token and marks the turn as waiting for approval', async () => {
+    const redis = new FakeRedis();
+    const journal = redisOf(redis);
+    const turn = journal.open(scope, 's');
+    await turn.begin();
+    turn.append(
+      frame(1, 'tool_result', {
+        tool: { id: 'x', summary: '{"confirmation_token":"secreto"}' },
+      }),
+    );
+    turn.append(frame(2, 'done'));
+    await turn.finish();
+    expect(JSON.stringify([...redis.lists.values()])).not.toContain('secreto');
+    expect(await journal.read(7, scope)).toMatchObject({
+      status: 'needs_approval',
+    });
+  });
+
+  it('allows one turn per conversation, and reads a dead process as interrupted', async () => {
+    const redis = new FakeRedis();
+    const journal = redisOf(redis);
+    const first = journal.open(scope, 'a');
+    await first.begin();
+    first.trackExecutor(() => ({ objective_id: 'o', lease_generation: 4 }));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await journal.open(scope, 'b').begin()).toBe(false);
+    // Its process died: the heartbeat lapses.
+    redis.values.delete('vex:turn:alive:7');
+    expect(await journal.read(7, scope)).toMatchObject({
+      status: 'interrupted',
+      error_code: TURN_INTERRUPTED_CODE,
+    });
+    expect((await collect(journal.follow('a', scope, 0))).at(-1)).toMatchObject(
+      { type: 'error', error_code: TURN_INTERRUPTED_CODE },
+    );
+    const next = journal.open(scope, 'c');
+    expect(await next.begin()).toBe(true);
+    expect(next.orphan).toEqual({ objective_id: 'o', lease_generation: 4 });
+    // The zombie can neither overwrite the new turn nor free its lock.
+    await first.finish();
+    expect(await journal.read(7, scope)).toMatchObject({
+      stream_id: 'c',
+      status: 'running',
+    });
+    await next.finish();
+  });
+
+  it('hides the turn from any other person or store and forgets a deleted thread', async () => {
+    const redis = new FakeRedis();
+    const journal = redisOf(redis);
+    const turn = journal.open(scope, 's');
+    await turn.begin();
+    expect(await journal.read(7, { store_id: 1, user_id: 99 })).toBeNull();
+    expect(await journal.read(7, { store_id: 9, user_id: 3 })).toBeNull();
+    await journal.forget(7);
+    expect(await journal.stopRequested('s')).toBe(true);
+    expect(await journal.listForUser(scope)).toEqual([]);
+    await turn.finish();
+  });
+
+  it('stops announcing a turn once seen', async () => {
+    const journal = redisOf(new FakeRedis());
+    const turn = journal.open(scope, 's');
+    await turn.begin();
+    turn.append(frame(1, 'done'));
+    await turn.finish();
+    const [ended] = await journal.listForUser(scope);
+    expect(ended.status).toBe('done');
+    await journal.markSeen(ended);
+    expect(await journal.listForUser(scope)).toEqual([]);
+  });
+
+  it('without Redis the turn still runs', async () => {
+    const broken = new Proxy(
+      {},
+      { get: () => () => Promise.reject(new Error('redis down')) },
+    );
+    const journal = new ChatTurnJournalService(broken as never);
+    const turn = journal.open(scope, 's');
+    expect(await turn.begin()).toBe(true);
+    turn.append(frame(1, 'done'));
+    await turn.finish();
+    expect(await journal.isBusy(7)).toBe(false);
+    expect(await journal.read(7, scope)).toBeNull();
+  });
+});
+
+describe('Vex keeps working when the person leaves (two API processes)', () => {
+  /** One API process; every process shares Redis and the database rows. */
+  function processes() {
+    const redis = new FakeRedis();
+    const messages: Array<Record<string, any>> = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const agent = jest.fn(async function* (params: {
+      signal?: AbortSignal;
+    }): AsyncGenerator<unknown, unknown> {
+      yield { type: 'text', content: 'Revisé las ventas. ' };
+      const cut = await Promise.race([
+        gate.then(() => false),
+        new Promise<boolean>((resolve) =>
+          params.signal?.addEventListener('abort', () => resolve(true)),
+        ),
+      ]);
+      if (cut)
+        return { content: '', tools_used: [], total_tokens: 0, aborted: true };
+      yield { type: 'text', content: 'Vendiste 3.' };
+      yield { type: 'done' };
+      return { content: 'x', tools_used: [], total_tokens: 1 };
+    });
+    const user = { state: 'active', locked_until: null as Date | null };
+    const releaseDeadExecutor = jest.fn().mockResolvedValue(true);
+    const start = () => {
+      const intents = {
+        create: async (intent: object) => {
+          const id = `stream-${Math.random()}`;
+          await redis.set(`intent:${id}`, JSON.stringify(intent));
+          return id;
+        },
+        consume: async (id: string) =>
+          JSON.parse((await redis.getdel(`intent:${id}`)) ?? 'null'),
+        isPending: async (id: string) =>
+          (await redis.exists(`intent:${id}`)) === 1,
+        claimTurn: jest.fn(),
+        isCurrentTurn: jest.fn().mockResolvedValue(true),
+      };
+      const prisma = {
+        ai_conversations: {
+          findFirst: jest.fn(async () => ({
+            id: 7,
+            store_id: 1,
+            organization_id: 2,
+            user_id: 3,
+            title: 'Ventas',
+            status: 'active',
+            app_key: null,
+            metadata: null,
+            messages: [...messages],
+          })),
+          findMany: jest.fn(async () => [{ id: 7, title: 'Ventas' }]),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        ai_messages: {
+          create: jest.fn(async ({ data }: { data: object }) => {
+            const row = {
+              id: messages.length + 1,
+              created_at: new Date(),
+              ...data,
+            };
+            messages.push(row);
+            return row;
+          }),
+        },
+      };
+      const deps: unknown[] = [
+        prisma,
+        {
+          ai_agents: { findUnique: jest.fn().mockResolvedValue(null) },
+          users: { findUnique: jest.fn(async () => ({ ...user })) },
+          user_roles: { findMany: jest.fn().mockResolvedValue([]) },
+        },
+        {
+          getApplication: jest
+            .fn()
+            .mockResolvedValue({ metadata: { agent_enabled: true } }),
+        },
+        {},
+        { runAgentStream: agent },
+        {},
+        { emit: jest.fn() },
+        { buildSnapshot: jest.fn().mockResolvedValue({}) },
+        intents,
+        { registerTurn: jest.fn(), releaseTurn: jest.fn() },
+        {},
+        {
+          getActive: jest.fn().mockResolvedValue(null),
+          get: jest.fn().mockResolvedValue(null),
+          createHook: jest.fn(),
+        },
+      ];
+      const service = new (AIChatService as unknown as new (
+        ...args: unknown[]
+      ) => AIChatService)(...deps);
+      Object.assign(service, {
+        turnJournal: redisOf(redis),
+        durableSessions: { releaseDeadExecutor, canContinue: jest.fn() },
+      });
+      jest
+        .spyOn(service as never, 'durableTurnArgs')
+        .mockResolvedValue({ messages: [], plan: {} } as never);
+      return service;
+    };
+    return { redis, messages, release, agent, user, start, releaseDeadExecutor };
+  }
+  const inContext = <T>(run: () => Promise<T>) =>
+    RequestContextService.run({ ...context }, run);
+  const ask = (service: AIChatService) =>
+    service.createStreamIntent(7, { content: '¿Cuánto vendí?' } as never);
+  const until = async (ready: () => boolean | Promise<boolean>) => {
+    for (let i = 0; i < 400; i++) {
+      if (await ready()) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('timeout');
+  };
+  /** Opens the stream, reads the first text and leaves. */
+  const openAndLeave = async (service: AIChatService, id: string) => {
+    const client = new AbortController();
+    const seen: AnyFrame[] = [];
+    for await (const frame of service.sendMessageStream(7, id, client.signal)) {
+      seen.push(frame as AnyFrame);
+      if (frame.type === 'text') client.abort();
+    }
+    return seen;
+  };
+
+  it('leaves, comes back through the OTHER process and gets the rest live, once', async () => {
+    const world = processes();
+    const blue = world.start();
+    const green = world.start();
+    await inContext(async () => {
+      const id = await ask(blue);
+      const seen = await openAndLeave(blue, id);
+      expect(text(seen)).toBe('Revisé las ventas. ');
+      expect(await green.getConversationWithTurn(7)).toMatchObject({
+        turn: { stream_id: id, status: 'running' },
+      });
+      const cursor = seen.at(-1)!.replay!.sequence;
+      const back = collect(
+        green.sendMessageStream(7, id, undefined, { after_sequence: cursor }),
+      );
+      world.release();
+      const rest = await back;
+      expect(text(rest)).toBe('Vendiste 3.');
+      expect(rest.at(-1)?.type).toBe('done');
+      // Another tab, from the start: the whole answer, no repeated text.
+      const whole = await collect(
+        green.sendMessageStream(7, id, undefined, { after_sequence: 0 }),
+      );
+      expect(text(whole)).toBe('Revisé las ventas. Vendiste 3.');
+      expect(world.agent).toHaveBeenCalledTimes(1);
+      expect(world.messages.map((row) => row.role)).toEqual([
+        'user',
+        'assistant',
+      ]);
+      expect(world.messages[1].content).toBe('Revisé las ventas. Vendiste 3.');
+      await until(
+        async () =>
+          (await green.getConversationWithTurn(7)).turn?.status === 'done',
+      );
+      expect(await green.listTurns()).toMatchObject([
+        { conversation_id: 7, title: 'Ventas', status: 'done' },
+      ]);
+      await green.markTurnSeen(7, id);
+      expect(await blue.listTurns()).toEqual([]);
+    });
+  });
+
+  it('«Detener» from the other process stops it and keeps what it had', async () => {
+    const world = processes();
+    const blue = world.start();
+    const green = world.start();
+    await inContext(async () => {
+      const id = await ask(blue);
+      await openAndLeave(blue, id);
+      expect(await green.stopTurn(7, 'otro')).toMatchObject({ stopped: false });
+      expect(await green.stopTurn(7, id)).toEqual({
+        stopped: true,
+        finished: true,
+      });
+      expect((await green.getConversationWithTurn(7)).turn?.status).toBe(
+        'stopped',
+      );
+      expect(world.messages[1].content).toBe('Revisé las ventas. ');
+      expect(await green.listTurns()).toEqual([]);
+    });
+  });
+
+  it('refuses a second turn while the first works and leaves no trace of it', async () => {
+    const world = processes();
+    const blue = world.start();
+    const green = world.start();
+    await inContext(async () => {
+      const id = await ask(blue);
+      const late = await ask(green);
+      await openAndLeave(blue, id);
+      await expect(ask(green)).rejects.toMatchObject({
+        errorCode: TURN_BUSY_CODE,
+      });
+      // Both intents were created before either started.
+      const frames = await collect(green.sendMessageStream(7, late));
+      expect(frames.at(-1)).toMatchObject({
+        type: 'error',
+        error_code: TURN_BUSY_CODE,
+      });
+      expect(world.messages).toHaveLength(1);
+      world.release();
+      await until(() => world.messages.length === 2);
+      expect(world.agent).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('a restart mid-turn reads as interrupted, is not re-run, and the retry frees the dead executor', async () => {
+    const world = processes();
+    const blue = world.start();
+    const green = world.start();
+    await inContext(async () => {
+      const id = await ask(blue);
+      await openAndLeave(blue, id);
+      const record = JSON.parse(world.redis.values.get('vex:turn:conv:7')!);
+      record.executor = { objective_id: 'o', lease_generation: 2 };
+      world.redis.values.set('vex:turn:conv:7', JSON.stringify(record));
+      world.redis.values.delete('vex:turn:alive:7');
+      expect(await green.getConversationWithTurn(7)).toMatchObject({
+        turn: { status: 'interrupted', error_code: TURN_INTERRUPTED_CODE },
+      });
+      expect(world.agent).toHaveBeenCalledTimes(1);
+      const retry = await ask(green);
+      await openAndLeave(green, retry);
+      expect(world.releaseDeadExecutor).toHaveBeenCalledWith({
+        objective_id: 'o',
+        lease_generation: 2,
+      });
+      world.release();
+      await until(() => world.messages.some((row) => row.role === 'assistant'));
+    });
+  });
+
+  it('stops with a clear text when the person loses access while it works', async () => {
+    const world = processes();
+    const blue = world.start();
+    await inContext(async () => {
+      const id = await ask(blue);
+      await openAndLeave(blue, id);
+      world.user.state = 'suspended';
+      await until(() => world.messages.length === 2);
+      expect(world.messages[1].content).toContain('tu acceso cambió');
+    });
+  });
+
+  it('starts on its own when the browser never opened the stream', async () => {
+    const world = processes();
+    const blue = world.start();
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    try {
+      await inContext(async () => {
+        const id = await ask(blue);
+        await jest.advanceTimersByTimeAsync(4_100);
+        expect(world.agent).toHaveBeenCalledTimes(1);
+        world.release();
+        await jest.advanceTimersByTimeAsync(1_000);
+        expect(world.messages[1].content).toContain('Vendiste 3.');
+        const late = await collect(blue.sendMessageStream(7, id));
+        expect(text(late)).toBe('Revisé las ventas. Vendiste 3.');
+        expect(world.agent).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
