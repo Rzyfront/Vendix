@@ -1,7 +1,7 @@
 # ODD v2 · Importador Universal de Vendix (gateway único de datos)
 
 Objetivo: un único módulo de importación inteligente que convive con los importadores viejos (D4) y cubre todas las cargas masivas, con contabilidad (D9) y PDF/fotos para todos los módulos (D10) desde la primera entrega. Rama: `feat/importador-universal` (local, worktree `Vendix-importador`, base `origin/develop` @ `13e1ef800`), con commits de ajuste encima de F0 (§15). Entrega: un PR por fase (O0, O1, B1, O2 … O6) de `feat/importador-universal` a `develop`, squash con CI verde; `main` nunca; cada fase enciende solo lo de su fila en §16.1. Runner: `cd apps/backend && heavy-lock.sh run -- npx jest --config jest.isolated.config.js --runInBand --runTestsByPath <spec>` (la config que ya usa CI, `ci.yml:263`; una ruta por invocación, sin typecheck); frontend con spec puntual; la revisión en pantalla va en la puerta de cada entrega (§16.2). Carril de CI: u0-07.
-Estado: **PLAN v2 aprobado por Rafael (12-dic 19:34) y ampliado con D21 y las respuestas R21-1 = A, R21-2 = A y R21-3 = C (§18, 23-dic).** 115 unidades: 37 integradas, 71 pendientes y 7 en E2. Queda una pregunta abierta, que no frena: R21-4 (§18.9). El detalle de cada unidad vive solo en `UNITS-ODD2.json`; si contradice una sección de diseño, manda la sección (§16.2). Fuentes: partes A–E en `~/.openclaw/tmp/encargos/importador-odd2/secciones/`, `INVENTARIO-IMPORTADORES.md`, `EVALUACION-CODIGO-F0.md`; unidades en `UNITS-ODD2.json`; preguntas en `PREGUNTAS-ICFES.md`. `B` = `apps/backend/src`, `I` = `apps/backend/src/domains/store/imports`, `F` = `apps/frontend/src/app/private/modules/store`, `FI` = `F/settings/imports`, `FA` = `apps/frontend/src/app` (en §7–§14 `F` también se usó por `FA`), `W:`/`F0:` = rama `feat/importador-universal`. Esquemas y firmas: **ilustrativos**.
+Estado: **PLAN v2 aprobado por Rafael (12-dic 19:34) y ampliado con D21 y las respuestas R21-1 = A, R21-2 = A y R21-3 = C (§18, 23-dic).** 118 unidades: 37 integradas, 74 pendientes y 7 en E2. Quedan dos preguntas abiertas, que no frenan: R21-4 y R21-5 (§18.9). El detalle de cada unidad vive solo en `UNITS-ODD2.json`; si contradice una sección de diseño, manda la sección (§16.2). Fuentes: partes A–E en `~/.openclaw/tmp/encargos/importador-odd2/secciones/`, `INVENTARIO-IMPORTADORES.md`, `EVALUACION-CODIGO-F0.md`; unidades en `UNITS-ODD2.json`; preguntas en `PREGUNTAS-ICFES.md`. `B` = `apps/backend/src`, `I` = `apps/backend/src/domains/store/imports`, `F` = `apps/frontend/src/app/private/modules/store`, `FI` = `F/settings/imports`, `FA` = `apps/frontend/src/app` (en §7–§14 `F` también se usó por `FA`), `W:`/`F0:` = rama `feat/importador-universal`. Esquemas y firmas: **ilustrativos**.
 
 ---
 
@@ -162,7 +162,7 @@ Prevalece lo de esta tabla sobre el texto de §2–§15 cuando difieran; los pas
 
 | # | Tema | Parte(s) en conflicto | Resolución |
 |---|---|---|---|
-| K1 | Migración | B: reescribir el mismo archivo F0. C: nueva migración con timestamp posterior. D: migración aditiva aparte | **Migración aditiva.** `20270303090000_import_gateway_tables` y `20270315090000_import_gateway_tables_v2` ya están publicadas y no se tocan; todo cambio nuevo va en otra migración, posterior a la última de `develop` (§16.1). Unidades u1-01, u6-01, u6-20, u6-21 y u6-02. |
+| K1 | Migración | B: reescribir el mismo archivo F0. C: nueva migración con timestamp posterior. D: migración aditiva aparte | **Migración aditiva.** `20270303090000_import_gateway_tables` y `20270315090000_import_gateway_tables_v2` ya están publicadas y no se tocan; todo cambio nuevo va en otra migración, posterior a la última de `develop` (§16.1). Unidades u1-01, u6-01, u6-20, u6-26, u6-21 y u6-02. |
 | K2 | Columnas de deshacer | C: `undo_status`, tabla `import_run_effects`. D: `revert_status`, efectos dentro de `receipt`, `compensation`, tabla `import_reverts` | Se usan **ambas tablas**: `import_run_effects` (C; efectos indexables para detectar movimientos posteriores) e `import_reverts` (D; cada operación de deshacer). En `import_run_items`: nombres de D (`revert_status`, `revert_reason`, `revert_message`, `revert_id`) + `movement`, `group_key` (D) + `table_id`, `row_ref`, `normalized_row`, `after`, `applied_at` (C). `receipt` queda solo para aprovisionamiento y cartera; las compensaciones van en `import_run_effects.compensated_by_ref_id`. Ver §4.6. |
 | K3 | Traza en `bulk_upload_logs` | A (C3): el nuevo no escribe ahí. C (§11.5): escribe una fila resumen `upload_type = 'import'` | **A**: no se escribe; el historial une `bulk_upload_logs` e `import_runs` con columna «Vía». Así no cambian los contadores ni la huella de duplicados de la vía vieja (D4). |
 | K4 | Locks | A (C5): el nuevo toma el mismo lock por tienda + tipo. C: lock propio `import` + los viejos comprueban el lock `import` | **A + lock propio, sin `BulkUploadJobLockService`** (su `acquire` usa `logId` numérico, `bulk-upload-job-lock.service.ts:22-49`): el importador escribe en las mismas llaves un valor `import:<public_id>` y toma además su lock de tienda (SP6, §3.2). Los importadores viejos no cambian; sus caminos síncronos no toman lock y solo los cubre la sonda (R-K3). |
@@ -432,7 +432,7 @@ El contador de pendientes cuenta solo las `open`. Aceptar la sugerida cuesta 0 c
 
 **Destinos aún no integrados (andamiaje, §2.4).** Si R o K deciden `deferred:<kind>`, la tabla queda `deferred` con `deferred_kind`: sin staging, sin L, fuera de lo que se carga. Si todas las tablas son `deferred`, el run queda en `ready` y solo se puede guardar el archivo (`confirm_mode = save_only`, §18.2). Una foto o un PDF escaneado sin encabezados se clasifica con el **primer lote** aceptado (`document_kind`, §7.2 E3); si resulta `deferred`, no se lee más y se cobra solo ese lote. Al cerrar E1 no queda ninguna clave.
 
-**Datos sin módulo.** Si R o K reconocen un dato sin módulo que lo reciba, la tabla queda `status = 'unsupported'` con `unsupported_kind` de la **lista cerrada única** `IMPORT_UNSUPPORTED_KINDS` (§5.6; tipos en §18.3). Sin staging, sin L y fuera de lo que se carga; sus filas se cuentan en `row_ledger` (u6-21) y el texto es el de §14.9. Una hoja oculta con datos entra aquí con `unsupported_kind = 'hidden_sheet'`, sin clasificarla. En O6 se trata como destino de archivo (u6-03). Spec de u2-02: un CSV de ventas con fecha, factura y total → tabla `unsupported`, 0 filas en staging, 0 llamadas de IA.
+**Datos sin módulo.** Si R o K reconocen un dato sin módulo que lo reciba, la tabla queda `status = 'unsupported'` con `unsupported_kind` de la **lista cerrada única** `IMPORT_UNSUPPORTED_KINDS` (§5.6; tipos en §18.3). Sin staging, sin L y fuera de lo que se carga; sus filas se cuentan en `row_ledger` (u6-21) y el texto es el de §14.9. Una hoja oculta con datos entra aquí con `unsupported_kind = 'hidden_sheet'`, sin clasificarla: sus encabezados solo se comparan con las firmas de empleados y nómina, para saber qué permiso exige su descarga (`is_payroll`, §18.2). En O6 se trata como destino de archivo (u6-03). Spec de u2-02: un CSV de ventas con fecha, factura y total → tabla `unsupported`, 0 filas en staging, 0 llamadas de IA.
 
 **Usos del clasificador (R13):** destino, movimiento, columnas ambiguas, relación entre archivos (solo con coincidencia de valores ≥ 60 % y más de un candidato) y sistema de origen. La normalización de categorías y los duplicados difusos son deterministas. Todas las preguntas de una tabla van en **una llamada**, con techo de 20 llamadas por run (supuesto).
 
@@ -828,7 +828,8 @@ Una migración de tablas (u1-01) más la del enum de notificaciones (§4.2 regla
 | `is_manual BOOLEAN DEFAULT false`, `layout` (`grid`/`raw`/`NULL`, §7.2 E2), `layout_ops JSONB` (§7.6; sin datos personales, §4.2 regla 3) | Tabla a mano (`extracted_by: 'manual'`) y ajustes de tablas `raw` |
 | `document_header JSONB` | Encabezado de factura o remisión (§7.6). **Con datos personales:** se purga con la regla de §4.4 |
 | `classifier_payload JSONB` | Carga útil enmascarada que salió (§3.4 regla 12). Se purga con la regla de §4.4 |
-| `page_mark JSONB NULL` (B1, u6-20) | Página en curso de un escritor que confirma fuera de la transacción del runner (§13.4). Sin valores; se borra con el commit de la página |
+| `page_mark JSONB NULL` (B1, u6-26) | Página en curso de un escritor que confirma fuera de la transacción del runner (§13.4). Sin valores; se borra con el commit de la página |
+| `is_payroll BOOLEAN DEFAULT false` (B1, u6-21) | Hoja oculta cuyos encabezados son de empleados o nómina: descargar el original exige ese permiso (§18.2) |
 | `row_ledger JSONB NULL` (B1, u6-21) | Filas recibidas, primera y última, y rangos descartados con motivo, sin valores; en toda tabla, también `deferred` y `unsupported`. Alimenta el recuento de §18.1. `row_count` sigue contando solo el staging |
 | `atomicity VARCHAR(8)` (`page`/`table`, D9), `row_count`, `apply_order INT`, `apply_cursor JSONB` (`{last_row_id, pages_done}`) | Carga y reanudación (§13.4). Índice `(run_id, apply_order)` |
 
@@ -939,10 +940,10 @@ Dos marcas por movimiento en el catálogo de u0-03:
 
 | Módulo (clave) | Movimientos | Writer | Valida | Escribe | Deshace | Modo | Posterior | Riesgo | Unidad |
 |---|---|---|---|---|---|---|---|---|---|
-| Productos (`products`) | create, update, upsert | `ProductsBulkService.uploadProducts` vía handler (`bulk-import.module.ts:66`), **sin** `initialLoad`, `allowVariantStock` ni `stock_quantity` (H20); adaptador `I/adapters/products-import-target.adapter.ts` (rescate f0-07, §15) | Nombre y precio; SKU único por tienda; precio ≥ 0; impuestos existentes; marca/categoría por tarjeta. Columna «Proveedor»: sus valores forman una tabla `suppliers` derivada (crea o empareja por nombre/NIT, adaptador de u3-04) y Revisar avisa «El vínculo producto–proveedor llega en una próxima entrega» (e2-07) | `products`, `product_variants`, `product_tax_assignments` | `created` → `state = archived` (`schema.prisma:5884-5888`); `updated` → `before` si el hash coincide | `best_effort` (`uploadProducts` no acepta `tx`, `:3709-3721`) | Ventas, ítems de OC, remisiones, cotizaciones, reservas, movimientos ajenos al run, capas consumidas; edición posterior | 1 | u3-03 |
-| Stock de la columna «Cantidad» | el elegido en `column_movement` (§5.3.2 b) | Adaptador de u3-05, emitido por el runner (u2-05) tras el producto, con el mismo `group_key` (orden de §5.4) | §5.3.2 | Un ítem `inventory_adjustments` por fila con valor, `source_module = importSourceModule(run.public_id)` | §9.4 | `exact` | §9.3 | 1, dinero | u3-03 + u3-05 |
+| Productos (`products`) | create, update, upsert | `ProductsBulkService.uploadProducts` vía handler (`bulk-import.module.ts:66`), **sin** `initialLoad`, `allowVariantStock` ni `stock_quantity` (H20); adaptador `I/adapters/products-import-target.adapter.ts` (rescate f0-07, §15) | Nombre y precio; SKU único por tienda; precio ≥ 0; impuestos existentes; marca/categoría por tarjeta. Columna «Proveedor»: no crea ni empareja proveedores; queda en el original guardado y Revisar avisa cómo cargarlos en su propia hoja (§18.4.1, u6-24; el vínculo es de e2-07) | `products`, `product_variants`, `product_tax_assignments` | `created` → `state = archived` (`schema.prisma:5884-5888`); `updated` → `before` si el hash coincide | `best_effort` (`uploadProducts` no acepta `tx`, `:3709-3721`) | Ventas, ítems de OC, remisiones, cotizaciones, reservas, movimientos ajenos al run, capas consumidas; edición posterior | 1 | u3-03 |
+| Stock de la columna «Cantidad» | el elegido en `column_movement` (§5.3.2 b) | Adaptador de u3-05, emitido por el runner (`stockRows`, u6-25) tras el producto, en la transacción de la página y con el mismo `group_key` (orden de §5.4). El movimiento vive en `import_tables.column_map[].movement`; no hay tabla derivada | §5.3.2 | Un ítem `inventory_adjustments` por fila con valor (si se rechaza, el producto queda creado con el aviso `stock_not_loaded`, §18.1), `source_module = importSourceModule(run.public_id)` | §9.4 | `exact` | §9.3 | 1, dinero | u3-03 + u3-05 |
 | Variantes (filas hijas) | create, update | Mismo writer; `buildProductTree` | `parent_sku` existe; combinación única | `product_variants` | Sin estado (H22). Padre **del run** → se archiva el padre con todo su árbol (grupo, §9.5); la variante no se borra. Padre **ajeno** → regla «Variante en producto ajeno» de abajo | `best_effort` | Ídem, por variante | 1 | u3-03 |
-| Categorías y marcas | create (solo tras tarjeta) | u3-03 extrae la lógica de `findOrCreateBrand`/`findOrCreateCategory` (H21) a `resolveBrand(db, …)`/`resolveCategory(db, …)` exportadas en `B/domains/store/products/utils/catalog-refs.ts` (con `generateSlug`/`slugLookupCandidates` de `@common/utils/slug.util`); los métodos privados delegan con `this.prisma` (sin cambio). El adaptador las llama **antes de la página** con `ctx.tx`, registra cada creada como ítem y pasa al writer los ids ya resueltos | Similitud ≥ 0,85 → sugerir vincular | `brands`, `categories` | `state = archived` | `exact` | Producto ajeno al run que la use | 1 | u3-03 |
+| Categorías y marcas | create (solo tras tarjeta) | u3-03 extrae la lógica de `findOrCreateBrand`/`findOrCreateCategory` (H21) a `resolveBrand(db, …)`/`resolveCategory(db, …)` exportadas en `B/domains/store/products/utils/catalog-refs.ts` (con `generateSlug`/`slugLookupCandidates` de `@common/utils/slug.util`); los métodos privados delegan con `this.prisma` (sin cambio). El runner llama a `prepareReferences` del adaptador **antes de la página**, en una transacción propia que guarda cada creada como ítem y hace commit (u6-25); el writer recibe los ids ya resueltos | Similitud ≥ 0,85 → sugerir vincular | `brands`, `categories` | `state = archived` | `exact` | Producto ajeno al run que la use | 1 | u3-03 |
 | Impuestos de producto | update | `product_tax_assignments` (`schema.prisma:2347`) | Categoría de impuesto existe | Asignaciones | Restaura la lista anterior | `best_effort` | Las ventas no bloquean (impuesto congelado); solo aviso | 1, fiscal | u3-03 |
 | Precios | price_update | Writer de productos en modo update | Clave + precios ≥ 0; variación > ±50 % → aviso | `base_price`, `sale_price`, `cost_price` | Restaura `before` si el hash coincide | `best_effort` | Otro cambio de precio (hash) | 1, dinero | u3-03 |
 | Listas de precio (`price_tier_overrides`) | create, update | `upsertProductOverride(…, { tx })` (aditivo, H13; sin `tx`, igual que hoy) | Lista y producto de la tienda; ≥ 0 | `product_price_tier_overrides` | `created` → `removeProductOverride(…, { tx })`, que con `tx` filtra además `product: { store_id }`; `updated` → restaura | `exact` | Cambio posterior (hash) | 1, dinero | u3-08 |
@@ -961,7 +962,7 @@ Dos marcas por movimiento en el catálogo de u0-03:
 2. **Con stock del run** (efectos `inventory_adjustment` del grupo): nunca se borra (el borrado arrastraría en cascada el kardex y las capas del propio run). Su stock se compensa a 0 (§9.4) y la variante queda `blocked/used_downstream` con «XL quedó en 0; elimínala desde el producto si ya no la necesitas».
 3. **Sin stock ni filas en ninguna tabla** (solo `stock_levels` en 0): borrado físico en la `tx` del ítem con `cleanupVariantForeignKeys(tx, id)` (pasa a público sin cambiar su lógica) y el borrado de la variante y su imagen como `removeVariant`.
 
-**Specs de u3-03 (además de los de §15):** fila con «Cantidad» → 1 ítem `products` + 1 ítem `inventory_adjustments` con `source_module = imports:<run>` y el mismo `group_key`; deshacer todo → stock compensado y producto `archived` sin `stock_moved_after`; run que creó «Lácteos» → deshacer → `categories.state = archived`; XL agregada por el run a una camiseta existente, sin stock ni usos → se borra; XL en una OC borrador → `blocked/used_downstream` y la OC conserva su línea; XL con stock cargado por el run → stock en 0, la variante sigue y queda `blocked/used_downstream` con su texto; XL usada en una receta → `blocked/used_downstream` (sin error de `Restrict`); columna «Proveedor» → 23 proveedores creados o emparejados y el aviso del vínculo; `products-bulk.service.spec.ts` (caracterización de u0-06) en verde. Spec de u3-06: un empleado importado no entra con `Vendix2024!` y queda `pending_verification` hasta restablecer; sin la opción, el handler viejo crea igual que hoy. La vía vieja se trata en un ticket aparte (§11).
+**Specs de u3-03 (además de los de §15):** fila con «Cantidad» → 1 ítem `products` + 1 ítem `inventory_adjustments` con `source_module = imports:<run>` y el mismo `group_key`; deshacer todo → stock compensado y producto `archived` sin `stock_moved_after`; run que creó «Lácteos» → deshacer → `categories.state = archived`; XL agregada por el run a una camiseta existente, sin stock ni usos → se borra; XL en una OC borrador → `blocked/used_downstream` y la OC conserva su línea; XL con stock cargado por el run → stock en 0, la variante sigue y queda `blocked/used_downstream` con su texto; XL usada en una receta → `blocked/used_downstream` (sin error de `Restrict`); columna «Proveedor» → 0 proveedores y su aviso (spec en u6-24); `products-bulk.service.spec.ts` (caracterización de u0-06) en verde. Spec de u3-06: un empleado importado no entra con `Vendix2024!` y queda `pending_verification` hasta restablecer; sin la opción, el handler viejo crea igual que hoy. La vía vieja se trata en un ticket aparte (§11).
 
 **Specs de u3-17, u3-18 y u3-20** (no aplica «foto tras Leer con IA» a imágenes ZIP ni a habitaciones): u3-17 «Excel de 50 seriales → 50 `available`; deshacer → 0; uno vendido → `blocked/used_downstream`» y «ZIP con 3 carpetas de SKU → 3 imágenes; deshacer → filas y objetos S3 borrados; SKU inexistente → fila con error»; u3-18 «12 habitaciones → 12 `lodging_units`; deshacer → desactivadas; una con reserva → bloqueada»; u3-20 «CSV de 40 correos → 38 agregados y 2 `not_found`; deshacer → los 38 salen del segmento; foto de una lista de documentos → filas de identificadores tras “Leer con IA”».
 
@@ -2356,7 +2357,7 @@ Todo ejecutor de esta tabla que corre fuera de una petición (job, reconciliador
 | Visión o LLM: lote fallido por otra causa (no `AI_POOL_001` ni estado de suscripción) | Tras los reintentos del motor, un lote que termina en `ai_failed`, timeout, rate limit persistente (`AI_APP_004`) o JSON inválido tras la reparación **no** detiene la lectura ni falla el run: sus páginas pasan a `failed_ai` con el código (`import_sources.pages_failed_ai`, `ImportSourceView.pages_failed_ai`), el `usage` que haya (solo si hubo respuesta) suma a `ai_usage` y a `since_consent`, y el bucle sigue con el lote siguiente, salvo el cortacircuitos de §7.2 (2 lotes seguidos con error del proveedor → el resto pasa a `failed_ai` sin más llamadas y se emite una alerta de plataforma). El `rate_limit` de la app es global por app (`ai-engine.service.ts:2965-2985`): u4-02 lo fija en el seed de `import_document_extract` para que una tienda no corte las lecturas de otra. Mientras la fuente tenga páginas `failed_ai`, sus tablas tienen `can_confirm = false` y ofrece `retry_pages` (vuelve a leerlas con `POST …/pages/reread { selector: 'failed_ai' }`, §7.6: un estimado y un modal con su `provider_note`) y `exclude_pages` (las pasa a `excluded` y la tabla sigue con lo leído). `AI_APP_*` de configuración (`AI_APP_001` app inexistente, `AI_APP_003` desactivada, `AI_APP_005` modelo incompatible; `B/common/errors/error-codes.ts:2865-2898`) se trata como `SUBSCRIPTION_005` sin `gate`: defecto nuestro, la **fuente** queda `failed` con alerta de plataforma y sin más llamadas (§7.2 «Fallos de un lote», §8.5), sin puerta y nunca `ai_unavailable` (§13.5). Spec de u4-02: timeout en el lote 2 de 3 → lotes 1 y 3 guardados, páginas 3–4 `failed_ai`, 2 cobros (lotes 1 y 3; el lote sin respuesta no se cobra); `confirm` → 409 hasta `retry_pages` o `exclude_pages` |
 | Visión o LLM: pool agotado (`AI_POOL_001`) a mitad | No es error: lo leído ya está en staging, las páginas restantes van a `import_sources.pages_pending` (tablas en `pending_ai`) y el run pasa a `needs_input(ai_quota)` (§8.5) |
 | Carga: página con error transitorio | `IMPORT_RETRY_BACKOFF_MS` (`[2000, 4000, 8000]` ms, igual que `bulk-upload-job.types.ts:26-27`), salvo handlers no reintentables (hoy `customers: false`, `:38-43`). Como la página, sus ítems y sus efectos van en una transacción (§3.5), un reintento nunca encuentra la mitad escrita |
-| Carga: handler no reintentable, `undo` distinto de `exact` o página dudosa (u6-20) | Antes de llamar al escritor, el runner guarda en una transacción propia la **marca de la página** (`import_tables.page_mark`, sin valores: cursor, ids de las filas cuya llave fuerte no existía y hora) y la quita en el commit de la página. Antes de reintentar o continuar una página marcada, **reconciliación**: las filas con ítem del run se saltan; las marcadas cuyo registro ya existe se **adoptan** como ítem `created` `best_effort`, con resultado `created` y su stock, si coinciden la llave, los datos confirmados y la hora; si no, error de fila «revisar», nunca `existing`. Spec: cortar entre el escritor y el commit → continuar → N creados, N ítems, stock una sola vez y 0 «Ya existe» |
+| Carga: handler no reintentable, `undo` distinto de `exact` o página dudosa (u6-26) | Antes de crear categorías o marcas (`prepareReferences`) y de llamar al escritor, el runner guarda en una transacción propia la **marca de la página** (`import_tables.page_mark`, sin valores: cursor, ids de las filas cuya llave fuerte no existía y hora) y la quita en el commit de la página. Antes de reintentar o continuar una página marcada, **reconciliación**: las filas con ítem del run se saltan; las marcadas cuyo registro ya existe se **adoptan** como ítem `created` `best_effort`, con resultado `created` y su stock, si coinciden la llave, los datos confirmados y la hora; si no, error de fila «revisar», nunca `existing`. Spec: cortar tras las categorías, y entre el escritor y el commit → continuar → N creados, N ítems, stock una sola vez y 0 «Ya existe» |
 | Carga: ajustes pendientes de aprobación (409) | No es error: `needs_input(approval)` (§13.2, §5.3.2) |
 | Deshacer: conflicto de serialización (P2034) | La transacción es por ítem (o por `group_key`): se reintenta **el ítem** hasta 3 veces con `IMPORT_RETRY_BACKOFF_MS`; luego ese ítem queda `failed` y el resto sigue |
 | Deshacer: ítem bloqueado | Los bloqueos (sonda, periodo cerrado vía `resolveVoidPlacement`, gate de aprobación con `adjustmentGateInput` + `operationIsGoverned`, capas consumidas, dependientes bloqueados por `IMPORT_REVERT_DEPENDENCIES`, `ACC_CONFLICT_001`) se evalúan **antes** de escribir y sin lanzar dentro de la transacción: el ítem queda `blocked` con su motivo. Spec de u3-13: «página de 500 con 1 ítem en periodo cerrado → 499 deshechos, 1 bloqueado» |
@@ -2623,7 +2624,7 @@ Escritorio (≥ `lg`), con todo lo que puede aparecer (export de Siigo con produ
 | > [folder-open] productos_siigo.xlsx · clientes.csv                                       |
 | Lo que encontramos                                                                        |
 |   [package Productos 412] ──18 nuevas──> [layers Categorías]                              |
-|   [package Productos 412] ──6 coinciden──> [truck Proveedores]  [link Relacionar con…]    |
+|   [package Productos 412] ──6 coinciden──> [layers Marcas]      [link Relacionar con…]    |
 | [help-circle] Necesitamos 1 decisión                                                      |
 | +- [alert-triangle] ¿Qué hacemos con la columna «Cantidad»? ------------------------+    |
 | | ( ) Stock inicial: crea tu inventario desde cero en Bodega Principal              |    |
@@ -3040,6 +3041,8 @@ El contador de la barra y «Necesitamos N decisiones» cuentan solo las `open`. 
 | Hoja oculta | «Hoja oculta: no se carga. Si la necesitas, muéstrala en Excel y vuelve a subir el archivo» |
 | SKU o código tomado de otro dato | «Usamos el código de barras como SKU» · «Usamos el NIT como código del proveedor» |
 | Falta el dato que identifica | «Escribe el SKU o el código de barras» · «Escribe el código o el NIT del proveedor» |
+| Columna «Proveedor» en Productos | «Para crear proveedores, sube una hoja con su NIT o código. El dato queda en tu archivo guardado» |
+| Creado sin inventario | Resumen: «367 creados · 2 sin inventario» · fila: «El producto se creó, pero su inventario no se cargó: <motivo>. Cárgalo en Inventario → Ajustes» |
 | Repetido | «Ya existe: mismo código de barras 7701234567890» (o «mismo SKU», «mismo documento», «mismo correo», «mismo NIT») |
 | Repetido de otra tienda (hasta O2) | «Ya existe en otra tienda de tu organización. Podrás agregarlo a esta tienda en la próxima versión» · resumen: «N ya existen en otra tienda» |
 | Posible repetido | «Posible repetido: se llama igual que <nombre>. Si es otro, escríbele su código o documento» |
@@ -3310,7 +3313,7 @@ Ids retirados (no se reutilizan): e2-01 → u3-14, e2-02 → u4-07, e2-08 → u2
 
 - **Escritor:** worker permitido (Sonnet por defecto) por unidad, con handoff por referencia: `Spec: odd/tasks/importador-universal.md, <id>, <S#>`, más `files`, `acceptance`, `tests`, `covers` y `risk` de la unidad (los inyecta el pipeline tras u0-04), skills del área (backend, prisma-migrations, inventory-stock, accounting-rules, auto-entries, fiscal-scope, ai-*, vex-agent, zoneless-signals, frontend-icons, frontend-modal…) y su comando de verificación. Un diff fuera de `files` se rechaza.
 - **Fuente de verdad:** el detalle de cada unidad (alcance, archivos, aceptación, tests) vive solo en `UNITS-ODD2.json`; el diseño, en §2–§14 y en la cabecera. Si una unidad contradice su sección de diseño, manda la sección: el escritor lo reporta y la sigue, y el padre corrige el JSON al integrar.
-- **Verificador independiente + RDD** (el modelo grande, nunca el que escribió) en las 57 unidades cuyo `risk` incluye «verificador independiente» (en las de riesgo alto, además, dos revisores ciegos de cuentas distintas): u0-01, u0-07, u1-01, u1-02, u2-01, u2-03, u2-05, u2-06, u2-09, u2-11, u3-01, u3-02, u3-03, u3-05, u3-06, u3-08, u3-09, u3-10, u3-11, u3-12, u3-13, u3-14, u3-15, u3-17, u3-18, u3-19, u3-21, u4-02, u4-05, u4-07, u5-12a, u5-12b, u5-13, u5-14, u5-18, u6-00, u6-00b, u6-01, u6-01b, u6-02, u6-03, u6-04, u6-06, u6-07, u6-08, u6-09, u6-10, u6-11, u6-12, u6-13, u6-14, u6-16, u6-17, u6-20, u6-21, u6-22, u6-23. Las demás que tocan un ítem de alto riesgo llevan la justificación escrita en su `risk`: u0-03, u0-06, u1-03, u2-04, u2-07, u2-10, u2-12, u3-04, u3-07, u3-16, u3-20, u4-00, u4-04, u5-04, u5-05, u5-08 y u5-19.
+- **Verificador independiente + RDD** (el modelo grande, nunca el que escribió) en las 60 unidades cuyo `risk` incluye «verificador independiente» (en las de riesgo alto, además, dos revisores ciegos de cuentas distintas): u0-01, u0-07, u1-01, u1-02, u2-01, u2-03, u2-05, u2-06, u2-09, u2-11, u3-01, u3-02, u3-03, u3-05, u3-06, u3-08, u3-09, u3-10, u3-11, u3-12, u3-13, u3-14, u3-15, u3-17, u3-18, u3-19, u3-21, u4-02, u4-05, u4-07, u5-12a, u5-12b, u5-13, u5-14, u5-18, u6-00, u6-00b, u6-01, u6-01b, u6-02, u6-03, u6-04, u6-06, u6-07, u6-08, u6-09, u6-10, u6-11, u6-12, u6-13, u6-14, u6-16, u6-17, u6-20, u6-21, u6-22, u6-23, u6-24, u6-25, u6-26. Las demás que tocan un ítem de alto riesgo llevan la justificación escrita en su `risk`: u0-03, u0-06, u1-03, u2-04, u2-07, u2-10, u2-12, u3-04, u3-07, u3-16, u3-20, u4-00, u4-04, u5-04, u5-05, u5-08 y u5-19.
 - **Runner de specs (u0-02):** `cd apps/backend && ~/.openclaw/workspace/scripts/heavy-lock.sh run -- npx jest --config jest.isolated.config.js --runInBand --runTestsByPath <spec>`, una ruta por invocación. Es la config que ya usa CI (`ci.yml:263`); sin typecheck por unidad. Frontend: spec puntual del componente. **Pantalla:** ninguna unidad ni QA prende servidores; donde una ficha pide Playwright en el vhost, ese recorrido se hace una vez por entrega, después del squash, en un entorno que ya esté levantado con `develop`, y es requisito para publicar en `main`.
 - **Verificación por unidad:** sus specs con ese runner; los specs «sin cambios» que nombra su campo `tests` (caracterización de u0-06 y no regresión); `curl` con el usuario seed contra `store/imports` cuando hay endpoint; los adaptadores se aceptan sobre su contrato (`validateRows`/`apply`/`laterActivity`/`revert` con fixture y filas en la base), siempre con el harness de dos tiendas de u3-01 (`test/imports/two-store.harness.ts`, ancestro de todos los adaptadores: lo escrito con `ctx.tx` no tiene scope de tienda) y sus criterios por API y en pantalla viven en u5-17; `npm run prisma-singleton:audit` si toca un `*.module.ts`. Nunca suites completas.
 - **CI (u0-07):** cada PR de entrega de una fase a `develop` corre el paso «Importador» (todos los `src/domains/store/imports/**/*.spec.ts` + caracterizaciones de u0-06, sin el tope de 25) y Karma con `**/settings/imports/**/*.spec.ts`.
@@ -3321,10 +3324,10 @@ Ids retirados (no se reutilizan): e2-01 → u3-14, e2-02 → u4-07, e2-08 → u2
 
 | Archivo compartido | Dueño único | Regla para las demás |
 |---|---|---|
-| Contratos (`libs/shared-types/imports-contract.ts`, `import-decisions.ts` y sus 2 espejos) e `I/contracts/import-target-handler.types.ts` (incluida la parte de `5c5054099`) | u0-03 → u6-00b (solo `IMPORT_PERMISSIONS`) → u6-00 (B1) → u6-17 (O2) → u6-01b (O6) → u6-12, en serie | No los editan; si falta un campo, lo agrega el padre al integrar (1 commit, prueba de deriva). Incluyen la tabla de adyacencia de estados (que `I/runs/import-run-state.ts` de u2-07 importa), `IMPORT_REVERT_DEPENDENCIES` e `IMPORT_LIMITS`. u0-01 depende de u0-03. cada handler de u3-14 a u3-20 saca su tipo de `IMPORT_DEFERRED_KINDS` con una línea del padre al integrarlo; la lista queda vacía al cerrar E1 |
+| Contratos (`libs/shared-types/imports-contract.ts`, `import-decisions.ts` y sus 2 espejos) e `I/contracts/import-target-handler.types.ts` (incluida la parte de `5c5054099`) | u0-03 → u6-00b (solo `IMPORT_PERMISSIONS`) → u6-24 (solo `RawTableChunk.merges`) → u6-00 (B1) → u6-17 (O2) → u6-01b (O6) → u6-12, en serie | No los editan; si falta un campo, lo agrega el padre al integrar (1 commit, prueba de deriva). Incluyen la tabla de adyacencia de estados (que `I/runs/import-run-state.ts` de u2-07 importa), `IMPORT_REVERT_DEPENDENCIES` e `IMPORT_LIMITS`. u0-01 depende de u0-03. cada handler de u3-14 a u3-20 saca su tipo de `IMPORT_DEFERRED_KINDS` con una línea del padre al integrarlo; la lista queda vacía al cerrar E1 |
 | `I/common/import-tenant-sql.ts` (predicados con tenant obligatorio en `tx`, SQL crudo y `upsert`) | u0-03 | u2-04, u2-05, u2-06, u3-01, u3-13 y u3-19 lo usan sin editarlo |
 | `B/common/errors/error-codes.ts` (catálogo `IMPORT_*`, incluidos `IMPORT_VEX_HANDOFF_REQUIRED`, `IMPORT_RUN_ROW_LIMIT`, `IMPORT_TABLE_LAYOUT_INVALID`, `IMPORT_TABLE_OPENING_EXISTS`, `IMPORT_UNDO_WINDOW_CLOSED`, `IMPORT_ATTACHMENT_NOT_FOUND`, `IMPORT_AI_CONSENT_REQUIRED`, `IMPORT_AI_RANGE_INVALID`, `IMPORT_SPLIT_ORDER`) | u0-03 | Las demás solo usan los códigos; u2-08 genera los reportes |
-| `schema.prisma` y migraciones | u1-01 → u6-01 → u6-20 → u6-21 (B1) → u6-23 (O5) → u6-02 (O6), en serie; solo INSERT de permisos en u6-00b, u3-12 y u6-04 | Nadie más toca el esquema en O2 a O5 |
+| `schema.prisma` y migraciones | u1-01 → u6-01 → u6-20 → u6-26 → u6-21 (B1) → u6-23 (O5) → u6-02 (O6), en serie; solo INSERT de permisos en u6-00b, u3-12 y u6-04 | Nadie más toca el esquema en O2 a O5 |
 | `B/ai-engine/ai-engine.service.ts`, `B/common/ai-ingest/extraction/ai-extraction.service.ts` (`planGate`, `providerPreferences`, `extractWithUsage`) y `B/ai-engine/providers/openai-compatible.provider.ts` (`provider` solo si viene la opción y la config es OpenRouter) | u1-02 | u4-02 y u4-04 los consumen sin editarlos |
 | `B/ai-engine/interfaces/ai-provider.interface.ts` | u1-02 (`planGate`, `providerPreferences`), luego u5-13 (`ui_block.kind` += `import_handoff`), en serie | u5-13 desciende de u1-02 |
 | `B/ai-engine/ai-agent.service.ts` | u5-12a (propaga `agent_key`/`conversation_id` en `:3440,4365,4690`), luego u5-13 (`uiBlockOf`), en serie | u5-13 depende de u5-12a; ambas con verificador |
@@ -3353,7 +3356,7 @@ Ids retirados (no se reutilizan): e2-01 → u3-14, e2-02 → u4-07, e2-08 → u2
 | `B/domains/store/accounting/bank-reconciliation/bank-transactions.service.ts` (`insertParsedTransactions` extraída; `importStatement` la sigue llamando) y `bank-accounts.service.ts` (`updateBalance(…, tx?)` aditivo) | u3-14 | u5-12b toca solo `bank-transactions.controller.ts` |
 | `B/domains/store/expenses/expenses.service.ts` y `expense-flow/expense-flow.service.ts` (`{ tx? }` aditivo en `create` y `cancel`) | u3-15 | Spec de no regresión sin `tx` |
 | `B/domains/superadmin/ai-engine/ai-engine-apps.service.ts` y `ai-engine.service.ts` (422 `AI_APP_RETENTION_PROVIDER_REQUIRED` para las apps `import_*` sin OpenRouter) | u4-02 | Usa `isOpenRouterProviderConfig`, que exporta u1-02 de `openai-compatible.provider.ts` |
-| `B/domains/store/bulk-import/bulk-import.module.ts` | El padre | Los registradores que envuelven un handler viejo son providers de **BulkImportModule** (usan handlers que ese módulo no exporta, `W:bulk-import.module.ts:34,79-81`; y BulkImportModule ya importa ImportsModule, `:63`, así que lo contrario crea un ciclo): u3-03 (`products-import-targets.registrar.ts`), u3-06 (`employees-import-targets.registrar.ts`), u3-07 (`restaurant-import-targets.registrar.ts`) y u3-11 (`journal-entries-import-targets.registrar.ts`). El padre agrega 1 línea de provider por registrador al integrar y corre `prisma-singleton:audit`. u3-04 no agrega línea: `PartyImportTargetsRegistrar` (F0) ya es provider de este módulo (`W:bulk-import.module.ts:34,79`) |
+| `B/domains/store/bulk-import/bulk-import.module.ts` | u6-25 (`ProductsImportTargetsRegistrar`, con spec del módulo real); las demás líneas, el padre | Los registradores que envuelven un handler viejo son providers de **BulkImportModule** (usan handlers que ese módulo no exporta, `W:bulk-import.module.ts:34,79-81`; y BulkImportModule ya importa ImportsModule, `:63`, así que lo contrario crea un ciclo): u3-03 (`products-import-targets.registrar.ts`), u3-06 (`employees-import-targets.registrar.ts`), u3-07 (`restaurant-import-targets.registrar.ts`) y u3-11 (`journal-entries-import-targets.registrar.ts`). El padre agrega 1 línea de provider por registrador al integrar y corre `prisma-singleton:audit`. u3-04 no agrega línea: `PartyImportTargetsRegistrar` (F0) ya es provider de este módulo (`W:bulk-import.module.ts:34,79`) |
 | `B/ai-engine/tools/domains/fiscal-import-vex.tools.ts` (+ spec) y `bulk-import.tools.ts` | u5-14 | `apply_fiscal_import` corre en proceso: su guarda D7 vive aquí, no en u5-12a/u5-12b |
 | `vexi-attachments.service.ts` | u2-06 (`deleteImportedAttachment`, con el predicado de vínculo de la purga de conversaciones) | u1-03 la usa sin editarla |
 | `I/cleanup/` | u2-06 → u6-01 → u6-21 (`import-store-purge.ts`) → u2-11 (`import-retention.service.ts`) → u6-02, en serie | Toda tabla `import_*` nueva se suma a `import-store-purge.ts` en la unidad que la crea |
@@ -3364,23 +3367,23 @@ Ids retirados (no se reutilizan): e2-01 → u3-14, e2-02 → u4-07, e2-08 → u2
 | Listas de Bancos, Gastos, Remisiones, POP, Seriales, Habitaciones, Ajustes de organización y Segmentos CRM (botón «Importar») | u5-19 | Los handlers u3-14 a u3-20 no tocan frontend |
 | `pop.component.ts`, `pop-bulk-data-modal.component.ts`, `dispatch-notes.component.ts` e `item-picker-step.component.ts` (recibir líneas por `?import_run&table`) | u5-20 | Sin esos parámetros, igual que hoy; u5-19 toca solo las listas |
 | `crm-segment-members.service.ts` (`matchIdentifiers` extraída; `importIdentifiers` la sigue llamando) | u3-20 | Spec del servicio sin cambios |
-| `I/apply/` | u2-05 → u6-20 → u6-21 (B1) → u6-17 (O2) → u6-02 (O6), en serie | u3-19 implementa `affectedStoreIds` en su adaptador (depende de u2-05) |
-| `I/staging/` y `I/match/` | u2-04 → u6-00 → u6-01 → u6-20 → u6-21 → u6-22 (B1) → u6-17 (O2) → u6-23 (O5, solo `import-run-lifecycle.service.ts`) → u6-03 (O6), en serie | — |
+| `I/apply/` | u2-05 → u6-25 → u6-20 → u6-26 → u6-21 (B1) → u6-17 (O2) → u6-02 (O6), en serie | u3-19 implementa `affectedStoreIds` en su adaptador (depende de u2-05) |
+| `I/staging/` y `I/match/` | u2-04 → u6-00 → u6-01 → u6-20 → u6-26 (solo `I/match/`) → u6-21 → u6-22 (B1) → u6-17 (O2) → u6-23 (O5, solo `import-run-lifecycle.service.ts`) → u6-03 (O6), en serie | — |
 | `B/domains/store/stores/stores.service.ts` (gancho al borrar la tienda) | u6-01 → u6-14, en serie | Spec de no regresión del borrado |
 | `I/adapters/accounting/double-count.rule.ts` | u3-12 → u6-09 → u6-10, en serie | — |
 | `FA/private/layouts/store-admin/store-admin-menu-items.ts` (etiqueta «Importación inteligente», misma llave de `panel_ui`) | u5-05 | — |
-| `I/imports.module.ts` e `I/registry/import-target-registry.ts` | El padre | Registradores sin handler viejo (u3-05, u3-08, u3-09, u3-10, u3-12, u3-14 a u3-20, u4-07): cada unidad entrega el suyo y el padre agrega 1 línea al integrar y corre `prisma-singleton:audit`. Cada `scope` dice en qué módulo se registra |
+| `I/imports.module.ts` e `I/registry/import-target-registry.ts` | u6-24 (cascada y perfiles) → u6-25 (`InventoryAdjustmentsImportTargetsRegistrar`), en serie; las demás líneas, el padre | Registradores sin handler viejo (u3-05, u3-08, u3-09, u3-10, u3-12, u3-14 a u3-20, u4-07): cada unidad entrega el suyo y el padre agrega 1 línea al integrar y corre `prisma-singleton:audit`. Cada `scope` dice en qué módulo se registra |
 | Lo común del frontend: `FI/constants/import-templates.ts` (`IMPORT_TEMPLATES` de «Descargar plantilla»), `FI/services/import-run.api.ts`, `FI/state/` (estado y SSE), `imports.routes.ts` (rutas perezosas con stubs), `FI/pages/run/run-shell/`, `import-status-badge`, `FI/components/import-dropzone/`, `FI/components/import-progress-bar/`, `FI/services/import-progress.sse.ts`, `FI/constants/copy/index.ts` (índice) y `copy/common.ts` (incluidas las etiquetas de «Acciones por motivo», §14.9), `FA/shared/services/import-launcher.service.ts` | u5-01 (sin iconos nuevos: `code` y `maximize` ya existen) | Cada unidad de UI es dueña de su carpeta de página, su `FI/services/<pantalla>.api.ts` y su `FI/constants/copy/<pantalla>.ts` y reemplaza el stub de su carpeta; la línea del índice de textos la agrega el padre. u5-08 y u5-09 usan el lanzador sin editarlo |
 | Montajes de componentes de UI en páginas de otra unidad | El padre, al integrar (1 línea + spec) | `import-revert-dialog` (u5-06) → Listo (u5-04) e historial (u5-05); `import-vex-banner` (u5-13) → run-shell (u5-01); `import-ai-usage-chip` (u5-07) → Analizando y barra de Revisar; una línea en `copy/index.ts` por cada `copy/<pantalla>.ts` (§14.11) |
 | Visor de páginas (endpoint firmado de `…/pages/`) | u4-06 | u4-02 escribe los objetos; u5-03 lo consume (depende de u4-06) |
 | `I/architecture.spec.ts` | u0-05, luego u2-03 (en serie) | El inventario de cargas masivas lo genera `apps/backend/scripts/imports-bulk-endpoints.inventory.ts` (u0-05) |
 | `prisma/seeds/import-ai.application.ts` | u1-02, luego u4-02 (en serie) | — |
-| `.github/workflows/ci.yml` | u0-07 → u3-04 → u6-20 (paso de Postgres del importador), en serie | — |
+| `.github/workflows/ci.yml` | u0-07 → u3-04 → u6-20 → u6-26 (paso de Postgres del importador), en serie | — |
 | `apps/frontend/src/app/routes/private/store_admin.routes.ts` (redirección de `settings/bulk-uploads` al historial) | u5-05 | — |
 | `apps/backend/test/imports/two-store.harness.ts` | u3-01 | u2-05, los adaptadores de O3 y u5-17 lo usan sin editarlo |
-| `I/extract/tabular/` | u1-04 → u6-00 → u6-21 (B1) → u5-18 (solo si se activa) → u6-12 (O6), en serie | — |
-| `I/analysis/` | u2-03 → u6-00 (B1: tope de filas) → u6-21 (B1: carril rápido y escritor del run) → u4-05 (carril de IA) → u6-23 (O5), en serie | u4-05 y u6-21 no comparten archivos |
-| `I/classify/cascade/` e `I/normalize/` | u2-02 y u1-05 → u6-00 → u6-21 (B1) → u6-02 → u6-03 (O6), en serie | — |
+| `I/extract/tabular/` | u1-04 → u6-24 (celdas combinadas) → u6-00 → u6-21 (B1) → u5-18 (solo si se activa) → u6-12 (O6), en serie | — |
+| `I/analysis/` | u2-03 → u6-24 (B1: etapas 2 a 7) → u6-00 (B1: tope de filas) → u6-21 (B1: carril rápido y escritor del run) → u4-05 (carril de IA) → u6-23 (O5), en serie | u4-05 y u6-21 no comparten archivos |
+| `I/classify/cascade/` e `I/normalize/` | u2-02 y u1-05 → u6-24 (solo la cascada) → u6-00 → u6-21 (B1) → u6-02 → u6-03 (O6), en serie | — |
 | `.github/workflows/deploy-backend-ec2.yml` | Nadie en E1 (Q24 = A: u5-18 no toca el deploy) | — |
 
 **Comprobación de choques.** Cada unidad de rescate declara en `files` **todo** lo que su rango o su WIP modifica y lo que no entra queda nombrado en su `scope` (ODD v1, `bulk-import.module.ts`, `tsconfig.tmp-f009.json`): u0-01 (`d507e9357` + parte de adaptador de `5c5054099`), u0-03 (parte de contratos de `5c5054099`), u3-03 (`6975c202a^..7207011cc`), u3-05 (WIP f0-10: dto, servicio bulk, adaptador; lo del spec de caracterización pasa a `…parsed-rows.spec.ts`), u3-06 (WIP f0-11, con `employees-bulk.service.receipt.spec.ts`) y u3-07 (`fae2e67e1` + WIP f0-09, con `services-bulk-import.handler.ts` y los specs de los 4 adaptadores). Sobre ese conjunto (`files ∪ reuse_from ∪ WIP`), un script verifica que dos unidades sin relación de dependencia (directa o transitiva) no declaran el mismo archivo ni carpetas anidadas: **0 choques** (recalculado por `d21_units.py`, que compara las unidades nuevas y las movidas contra todas las pendientes). Las superficies compartidas de la tabla anterior están todas en serie por dependencia.
@@ -3480,10 +3483,10 @@ Fuera del plan (no pedido): API pública de importación e importación programa
 
 ### 16.6 Grafo de dependencias
 
-115 unidades, 468 aristas, acíclico, 29 niveles, 0 choques de `files`. Lo valida `d21_units.py` al regenerar; el grafo completo es `depends_on` del JSON. El campo `wave` es el nivel; a las pendientes posteriores a B1 se les suman 100 por fase para que el orquestador lance primero O2 y luego lo demás.
+118 unidades, 488 aristas, acíclico, 30 niveles, 0 choques de `files`. Lo valida `d21_units.py` al regenerar; el grafo completo es `depends_on` del JSON. El campo `wave` es el nivel; a las pendientes posteriores a B1 se les suman 100 por fase para que el orquestador lance primero O2 y luego lo demás.
 
-**Camino crítico de B1:** u6-00 → u6-01 → u6-20 → u6-21 → u6-22 → u5-03a → u5-04a → u6-qa1.
-**Camino crítico de lo pendiente:** u6-00 → u6-01 → u6-20 → u6-21 → u6-22 → u5-03a → u5-04a → u5-06a → u6-18 → u5-03 → u6-01b → u6-02 → u6-04 → u6-05 → u6-16 → u6-12 → u6-13 → u6-15.
+**Camino crítico de B1:** u6-00b → u6-24 → u6-00 → u6-01 → u6-20 → u6-26 → u6-21 → u6-22 → u5-03a → u5-04a → u6-qa1.
+**Camino crítico de lo pendiente:** u6-00b → u6-24 → u6-00 → u6-01 → u6-20 → u6-26 → u6-21 → u6-22 → u5-03a → u5-04a → u5-06a → u6-18 → u5-03 → u6-01b → u6-02 → u6-04 → u6-05 → u6-16 → u6-12 → u6-13 → u6-15.
 
 ### 16.7 De las unidades sugeridas por las partes a las definitivas
 
@@ -3540,7 +3543,7 @@ Alto riesgo con verificador independiente y RDD: las 34 unidades de §16.2, igua
 
 ### 17.2 Necesitan respuesta de Rafael (`PREGUNTAS-ICFES.md`)
 
-Numeradas a continuación de Q1–Q22. Q1–Q10 se respondieron como D1–D10 y Q11–Q22 como D11–D20 (8-dic 02:24, aplicadas en todo el plan). Q23, Q24 y Q26 se respondieron el 12-dic (abajo): no queda ninguna abierta de esa serie. R21-1, R21-2 y R21-3 se respondieron el 23-dic; R21-4 está sin responder y el plan sigue con la recomendada (§18.9). **C1 se retiró:** preguntaba cuánto de D10 y D11 entraba en E1, lo que reabría decisiones de Rafael; el plan las cumple completas (§16.5).
+Numeradas a continuación de Q1–Q22. Q1–Q10 se respondieron como D1–D10 y Q11–Q22 como D11–D20 (8-dic 02:24, aplicadas en todo el plan). Q23, Q24 y Q26 se respondieron el 12-dic (abajo): no queda ninguna abierta de esa serie. R21-1, R21-2 y R21-3 se respondieron el 23-dic; R21-4 y R21-5 están sin responder y el plan sigue con las recomendadas (§18.9). **C1 se retiró:** preguntaba cuánto de D10 y D11 entraba en E1, lo que reabría decisiones de Rafael; el plan las cumple completas (§16.5).
 
 | Q | Tema | Respuesta de Rafael | Unidades |
 |---|---|---|---|
@@ -3558,7 +3561,7 @@ SP1–SP32 (sección «Supuestos») y K1–K24 («Contradicciones»).
 
 ## Tasks
 
-Una línea por unidad, generada desde `UNITS-ODD2.json` y el estado del orquestador al 23-dic: 115 unidades, 37 integradas, 71 pendientes y 7 en E2. Ruta: «delegado» = escritor worker vía pipeline (`sopus`); «+ verificador» = además verificador independiente; «manual (padre)» = lo hace el padre.
+Una línea por unidad, generada desde `UNITS-ODD2.json` y el estado del orquestador al 23-dic: 118 unidades, 37 integradas, 74 pendientes y 7 en E2. Ruta: «delegado» = escritor worker vía pipeline (`sopus`); «+ verificador» = además verificador independiente; «manual (padre)» = lo hace el padre.
 
 | Id | Fase | S# | Cubre | Ruta | Estado | Commit |
 |---|---|---|---|---|---|---|
@@ -3576,12 +3579,15 @@ Una línea por unidad, generada desde `UNITS-ODD2.json` y el estado del orquesta
 | u1-05 | O1 | S4, S17 | R4, D8 | delegado | integrada | 93a75513ff |
 | u6-00b | B1 | S20, S27 | D21 | delegado + verificador | pendiente | — |
 | u3-04 | B1 | S4, S12 | R4, D2 | delegado | pendiente | — |
+| u6-24 | B1 | S4, S24, S27 | D21, R4, D20 | delegado + verificador | pendiente | — |
 | u6-00 | B1 | S27 | D21, D6, D20 | delegado + verificador | pendiente | — |
+| u6-25 | B1 | S8, S18, S27 | D21, R8, D9 | delegado + verificador | pendiente | — |
 | u5-05 | B1 | S2, S12, S13, S14 | D4, D2, R2, D5 | delegado | pendiente | — |
 | u5-02a | B1 | S6, S27 | D21, R6 | delegado | pendiente | — |
 | u5-08 | B1 | S2, S13 | R2, D4, D11 | delegado | pendiente | — |
 | u6-01 | B1 | S14, S20, S25 | D21, D5 | delegado + verificador | pendiente | — |
 | u6-20 | B1 | S5, S8, S27 | D21, R5, R8 | delegado + verificador | pendiente | — |
+| u6-26 | B1 | S6, S12, S27 | D21, R6 | delegado + verificador | pendiente | — |
 | u6-21 | B1 | S25, S26 | D21, R6, D15 | delegado + verificador | pendiente | — |
 | u2-11 | B1 | S12, S14, S17, S20 | D5, D2, D8, D15 | delegado + verificador | pendiente | — |
 | u6-22 | B1 | S8, S18, S27 | D21, D9 | delegado + verificador | pendiente | — |
@@ -3702,6 +3708,7 @@ Una línea por unidad, generada desde `UNITS-ODD2.json` y el estado del orquesta
 - **L20 (2026-12-23, corrección de la revisión D21 r1, 56/100, 1 P0, 18 P1, 10 P2):** permisos con migración (u6-00b); compuerta única en el contrato y tope temporal de 10.000 filas (u6-00); original copiado al confirmar y borrable por el dueño (u6-01); repetidos (u6-20); resultado por fila y recuento permanentes (u6-21); asiento del stock a la vista (u6-22); O2 con u3-13, u6-17, u5-06a, u6-18 y u6-qa2; en O6, contrato único (u6-01b), relleno del archivo (u6-16) y freno de Perla (u6-hold-perla). §16.1 reescrita con lo que enciende cada fase; Tasks, §16.4 y la matriz regeneradas del JSON.
 - **L21 (2026-12-23, corrección de la revisión D21 r2, 82/100, 0 P0, 3 P1, 8 P2):** recuento con definición única, hojas ocultas incluidas (u6-21, ahora L); SKU y código tomados del código de barras y del NIT (R21-4 = A, supuesto sin respuesta de Rafael); filas leídas de PDF y fotos conservadas (u6-23, nueva, O5); «Dividir» (u2-10) pasa a O5; llaves contables con los nombres del contrato, sin traslado del resultado del ejercicio; clientes de otra tienda sin datos a la vista.
 - **L22 (2026-12-23, corrección de la revisión D21 r3, 76/100, 0 P0, 5 P1, 5 P2):** «Guardar archivo» cuando no hay nada nuevo que cargar y tope de 10.000 contado después de clasificar (u6-00, u6-01, u6-21); el reintento hereda el original del padre (u6-01); marca de página y adopción tras una caída (u6-20); el gerente conserva `use`, `read` y `revert` (u6-00b); los asientos históricos nunca pierden líneas y el asiento inicial se revierte, con freno `u3-hold-apertura`; borrado real de la tienda, permiso de nómina al descargar y §6.2 y §16.3 alineadas con el contrato §4b.
+- **L23 (2026-12-23, corrección de la revisión D21 r4, 58/100, 2 P0, 2 P1, 3 P2):** el análisis se conecta de verdad (u6-24, nueva) y la carga crea categorías y marcas y mete el inventario (u6-25, nueva); la carga interrumpida sale de u6-20 a u6-26; la columna «Proveedor» de Productos no crea proveedores (R21-5 = A, supuesto sin respuesta de Rafael); el recuento solo cuenta filas físicas y muestra aparte lo creado sin inventario; descartadas con pie y sin títulos; una hoja oculta de nómina exige su permiso al descargar.
 
 ## Cambios ODD v1 → v2
 
@@ -3723,7 +3730,7 @@ Una línea por unidad, generada desde `UNITS-ODD2.json` y el estado del orquesta
 | Vex | `import_*` + deep link; regla por recomendación | Regla D7 en el servidor y fail-closed (`X-Vendix-Agent` siempre en `write_endpoint`, contexto de herramienta con agente y conversación, también al aprobar la tarjeta, en cargas por archivo y en rutas de lote), alto impacto = solo stock y contabilidad (flag `vex_handoff`, K23; gastos en el chat, SP30), rutas de IA, layout y deshacer solo desde el Importador (`importer_only`), toda lectura con IA se acepta en el Importador (Vex muestra el enlace con el estimado), bloque de enlace persistente, herramientas viejas solo de respaldo | D7, D12, D13 | §10, SP25, SP29, SP30, u5-11…u5-14 |
 | Límite de filas | 50.000 provisional | 50.000 firme, con 10.000 temporales hasta la medición u5-15, y plan de crecimiento en 7 pasos | D6 | §12 |
 | Concurrencia | Una cola de análisis (3 global); carga en `bulk-upload-jobs` | Carriles rápido e IA + cola propia `import-apply` (no satura la cola de los viejos) | D4, D6, D10 | §3.2 |
-| Fases | F0–F4 | O0, O1, B1 y O2 a O6 (115 unidades con E2); cada fase enciende lo suyo; adaptadores aceptados sobre su contrato y prueba por destino (u5-17) | D9 + D10 + D11 + D21 + R14 | §16, §18 |
+| Fases | F0–F4 | O0, O1, B1 y O2 a O6 (118 unidades con E2); cada fase enciende lo suyo; adaptadores aceptados sobre su contrato y prueba por destino (u5-17) | D9 + D10 + D11 + D21 + R14 | §16, §18 |
 | Runner, CI y orquestador | Runner propio por definir; pipeline leía `UNITS.json` | Runner `jest.isolated.config.js` de CI (u0-02); paso «Importador» en CI para los PR de entrega a `develop` (u0-07); `pipeline.py` con siete cambios, incluidas las unidades bloqueadas que esperan y la regla de contingencia u5-15 → u5-18 (u0-04) | R14 | §15, §16.2, u0-02, u0-04, u0-07 |
 | F4 v1: API pública e importación programada | En el plan (F4) | Fuera de E1 y E2 (SP27): D19 trae la migración desde otros sistemas por archivo y no las exige | D19 | §16.5 |
 | Inventario | Inventario del 4-dic (base `db7632dad`) | 40 puntos de entrada (base `13e1ef800`): nuevos asientos/saldos por Vex (FV8), segmentos CRM, mesas en lote | Código nuevo en develop | §2.1 |
@@ -3754,7 +3761,7 @@ Vigente desde el 23-dic con R21-1 = A, R21-2 = A y R21-3 = C (§18.9). Manda sob
 - **Promete:** cada fila y cada columna que traiga la exportación queda en un módulo de Vendix, en el archivo histórico de solo consulta, o en ambos. Nada se descarta en silencio.
 - **No promete:** lo que el otro sistema no exporte, contraseñas (cada usuario crea la suya) ni volver a emitir facturas electrónicas ya emitidas. Tampoco abre ni guarda copias de seguridad o bases de datos (`.bak`, `.sql`, `.dbf`, `.mdb`): se rechazan al subir y se pide exportarlas a Excel o CSV.
 
-**Recuento (S26a), definición única.** Recibidas = por cada tabla, todas las filas después del encabezado, desde la primera hasta la última que tenga algún valor. Cuentan las vacías intermedias, los totales, los encabezados repetidos y los pies. No cuentan el encabezado, los títulos que lo preceden ni las vacías del final. Las hojas ocultas también son tablas. En PDF, fotos y texto libre, recibidas = filas leídas (u6-23). Cada fila tiene un solo resultado y la suma siempre da las recibidas:
+**Recuento (S26a), definición única.** Recibidas = por cada tabla, todas las filas después del encabezado, desde la primera hasta la última que tenga algún valor. Cuentan las vacías intermedias, los totales, los encabezados repetidos y los pies. No cuentan el encabezado, los títulos que lo preceden ni las vacías del final. Las hojas ocultas también son tablas. Solo cuentan filas físicas del archivo: el inventario que sale de la columna «Cantidad» no suma, así que 412 productos con cantidad son 412 recibidas. En PDF, fotos y texto libre, recibidas = filas leídas (u6-23). Cada fila tiene un solo resultado y la suma siempre da las recibidas:
 
 | Resultado | Cuándo |
 |---|---|
@@ -3765,6 +3772,8 @@ Vigente desde el 23-dic con R21-1 = A, R21-2 = A y R21-3 = C (§18.9). Manda sob
 | `pending` | Falta por cargar en una carga parcial |
 | `out_of_scope` | Todas las filas de una tabla que todavía no se carga (B1), que queda en solo consulta (O6) o que está en una hoja oculta |
 | `discarded` | Fila vacía intermedia, de totales, pie o encabezado repetido |
+
+**Producto creado sin su inventario.** El resultado de una fila es el de su registro principal. Si el producto se creó y su inventario no, sigue en `created` con el motivo `stock_not_loaded`; el resumen lo dice aparte, sin sumarlo («367 creados · 2 sin inventario»), y la fila sale en la descarga de lo no cargado.
 
 El análisis guarda por tabla las recibidas y qué filas se descartaron (`row_ledger`); al cargar se guardan el recuento y el resultado por fila. Todo sin datos personales y sin purga (u6-21). En un reintento de filas con error, las recibidas son las filas reintentadas; el padre conserva su recuento, los dos se enlazan y nunca se suman. **S26b** compara los totales con el sistema anterior y llega en O6 (u6-13).
 
@@ -3781,7 +3790,7 @@ El análisis guarda por tabla las recibidas y qué filas se descartaron (`row_le
 | Copia de filas leídas (O5, u6-23) | Lo que se leyó de un PDF, una foto o un texto se guarda al confirmar junto al original, tal como se leyó y con su número de fila. Sin esta unidad no se enciende la lectura de documentos. Si el tipo no tiene módulo, no se gasta IA en leerlo completo: queda el documento y lo que se haya leído |
 | Solo lectura | Ninguna ruta de usuario edita el contenido. El estado (cargada, deshecha, suprimida) va aparte. No alimenta reportes, inventario, caja, contabilidad ni DIAN |
 | Cuánto dura | Mientras exista la tienda, y el dueño lo puede eliminar (R21-1 = A). No hay purga por antigüedad. Desactivar la tienda no borra nada. Borrarla físicamente borra antes sus tablas `import_*`, en la misma transacción, y después del commit su prefijo de S3 (u6-01); si la tienda no se puede borrar por otra causa, no se pierde nada |
-| Descarga | La entrega el backend, con `store:imports:archive:read` y auditoría. Sin enlaces firmados. Si alguna tabla del archivo se reconoció como empleados o nómina, descargarlo (B1) o consultarlo (O6) exige además el permiso de lectura de ese módulo |
+| Descarga | La entrega el backend, con `store:imports:archive:read` y auditoría. Sin enlaces firmados. Si alguna tabla del archivo, también una hoja oculta (por sus encabezados, u6-21), se reconoció como empleados o nómina, descargarlo (B1) o consultarlo (O6) exige además el permiso de lectura de ese módulo |
 | Eliminar | B1: el dueño elimina un archivo original, con confirmación escrita y `store:imports:archive:delete` (u6-01). O6: un conjunto completo o los datos de una persona (u6-14). Siempre con todas las versiones del objeto |
 | Datos personales | D21 manda aquí sobre D15 (§4.4). El documento de un tercero va en el índice como HMAC por tienda, nunca en claro. La política de privacidad lo dice antes de publicar (puerta de §18.4) |
 | Tamaño | Lo que escribe en módulos mantiene su tope, contado después de clasificar (§12.1). Solo archivo: en B1, hasta 50.000 filas leídas por importación; en O6, hasta 1.000.000 de filas y 500 MB (supuesto; lo calibra u6-12) |
@@ -3817,24 +3826,29 @@ Hasta que llega su fase, todo queda en el original guardado, con el motivo por f
 
 **No entra:** cambiar lo que ya existe, deshacer (los dos llegan en O2), PDF, fotos, texto libre, IA, saldos, cartera y asientos importados, «Dividir» ni Vex. Tampoco los clientes que ya estén en otra tienda de la misma organización: quien abre su segunda tienda los podrá agregar en O2 (§18.4.3).
 
+**Lo que faltaba conectar.** En el código integrado, el análisis avanza sin leer ni guardar filas, y la carga no crea categorías ni marcas nuevas, no mete el inventario ni tiene Productos en su registro. u6-24 y u6-25 lo conectan y van antes que las unidades que dependen de ello.
+
 «Espera a» lista solo lo pendiente; las dependencias completas están en el JSON, que manda. Igual en §18.4.3 y §18.6.
 
 | Id | Qué hace | Espera a | Tamaño · riesgo |
 |---|---|---|---|
 | u6-00b | permisos del importador en producción: dueño, administrador y gerente | — | S · alto · permisos en producción |
 | u3-04 | terceros (clientes, proveedores y socios con el cliente que crean) | — | M · medio · 1, 3 |
-| u6-00 | alcance encendido por fase (compuerta única) | u6-00b | L · alto · 3 (contrato compartido por todas las unidades) |
+| u6-24 | el análisis lee, clasifica y guarda las filas de Excel y CSV | u6-00b | L · alto · 1 (datos), 3 (carril compartido) |
+| u6-00 | alcance encendido por fase (compuerta única) | u6-00b, u6-24 | L · alto · 3 (contrato compartido por todas las unidades) |
+| u6-25 | la carga crea categorías y marcas, y mete el inventario | u6-24 | L · alto · 1 (datos), 3 (runner compartido), contabilidad |
 | u5-05 | historial unificado con columna «Vía» | u6-00 | M · medio · 3 evitado: la vía vieja no se edita (endpoint nuevo) |
 | u5-02a | paso Analizar para Excel y CSV | u6-00 | M · bajo |
 | u5-08 | «Importar» y «Carga con plantilla» en los módulos con vía vieja | u5-05, u6-00 | M · medio · 3 (menús de flujos viejos; sus modales no se tocan) |
 | u6-01 | conservar el archivo original (D21 reemplaza D5) | u6-00, u6-00b | L · alto · 1 (datos), 2 (datos personales), 5 (S3) |
-| u6-20 | crear lo nuevo y mostrar los repetidos sin tocarlos | u6-00, u6-01, u3-04 | L · alto · 1 (datos), 3 (runner compartido) |
-| u6-21 | resultado por fila y recuento que no se borran | u6-20 | L · alto · 1 (datos), 4 |
+| u6-20 | crear lo nuevo y mostrar los repetidos sin tocarlos | u6-00, u6-01, u6-25, u3-04 | L · alto · 1 (datos), 3 (runner compartido) |
+| u6-26 | continuar una carga interrumpida sin duplicar ni perder | u6-20, u6-25 | M · alto · 1 (datos), 3 (runner compartido) |
+| u6-21 | resultado por fila y recuento que no se borran | u6-26 | L · alto · 1 (datos), 4 |
 | u2-11 | retención del staging y del rastro pasados 7 días | u6-01, u6-21 | S · alto · 1 (borrado de datos) |
-| u6-22 | stock inicial de lo que se crea, con su asiento a la vista | u6-20, u6-21 | M · alto · 1, contabilidad |
+| u6-22 | stock inicial de lo que se crea, con su asiento a la vista | u6-20, u6-21, u6-25 | M · alto · 1, contabilidad |
 | u5-03a | paso Revisar para Excel y CSV, con los repetidos a la vista | u5-02a, u6-00, u6-20, u6-22 | L · medio |
 | u5-04a | confirmar, cargar y resultado con recuento completo | u5-03a, u5-05, u6-01, u6-21, u6-22 | L · medio · 3 (campana compartida, solo se agregan tipos, con spec de no regresión) |
-| u6-qa1 | aceptación de la entrega básica | u3-04, u2-11, u5-05, u5-08, u6-00, u6-00b, u6-01, u6-20, u6-21, u6-22, u5-02a, u5-03a, u5-04a | M · bajo · solo verificación |
+| u6-qa1 | aceptación de la entrega básica | u3-04, u2-11, u5-05, u5-08, u6-00, u6-00b, u6-01, u6-24, u6-25, u6-20, u6-26, u6-21, u6-22, u5-02a, u5-03a, u5-04a | M · bajo · solo verificación |
 
 #### 18.4.1 Repetidos en B1 (R21-3 = C)
 | Caso | Qué hace B1 |
@@ -3845,7 +3859,8 @@ Hasta que llega su fase, todo queda en el original guardado, con el motivo por f
 | Variante nueva de un producto que ya existe; registro archivado | «Ya existe». No se carga |
 | Cliente de otra tienda de la organización | «Ya existe en otra tienda de tu organización. Podrás agregarlo a esta tienda en la próxima versión», sin mostrar su nombre, sus datos ni un enlace. No se carga y se cuenta aparte en el resumen |
 | Dos datos de la misma fila apuntan a registros distintos | Error de fila |
-| Categoría o marca que ya existe | Se vincula; no se edita |
+| Categoría o marca que ya existe | Se vincula; no se edita. La que no existe se crea antes que sus productos (u6-25) |
+| Columna «Proveedor» en la hoja de Productos (R21-5 = A, supuesto; §18.9) | No crea proveedores, traiga o no el NIT. El dato queda en el archivo guardado, con el aviso «Para crear proveedores, sube una hoja con su NIT o código» |
 
 **Lo nuevo sin SKU o sin código de proveedor (R21-4 = A, supuesto; §18.9).** Vendix exige los dos. Para que nadie tenga que digitarlos, y antes de buscar repetidos:
 
@@ -3858,7 +3873,7 @@ Hasta que llega su fase, todo queda en el original guardado, con el motivo por f
 El servidor lo comprueba en la vista previa y otra vez al escribir. La fila ya guarda el motivo y una elección (`keep`), y la pantalla reserva el lugar del selector: O2 lo agrega sin rehacer nada.
 
 #### 18.4.2 El inventario inicial sí genera asiento
-Si la tienda tiene activa la contabilidad automática de inventario, el stock con costo registra el asiento de carga inicial que ya hace el motor: inventario contra saldo de apertura. Revisar y Confirmar muestran el valor y las cuentas. Como pide el contrato contable (§3), la vista previa valida las cuentas y no deja cargar el inventario si alguna no sirve; nunca usa «Partidas por clasificar». Solo recibe stock lo que crea la misma importación. Mientras no exista el deshacer (O2), un asiento equivocado se anula a mano en Contabilidad.
+Si la tienda tiene activa la contabilidad automática de inventario, el stock con costo registra el asiento de carga inicial que ya hace el motor: inventario contra saldo de apertura. Revisar y Confirmar muestran el valor y las cuentas. Como pide el contrato contable (§3), la vista previa valida las cuentas y no deja cargar el inventario si alguna no sirve; nunca usa «Partidas por clasificar». La cantidad se carga enseguida del producto, en la misma página (u6-25). Solo recibe stock lo que crea la misma importación. Mientras no exista el deshacer (O2), un asiento equivocado se anula a mano en Contabilidad.
 
 #### Puerta para publicar B1 en `main`
 No frena el PR a `develop`. Aurora la revisa antes de publicar:
@@ -3928,7 +3943,7 @@ Por `JournalEntriesService.importEntries`, con `source_type` propio y cuentas de
 **Una sola cuenta de apertura.** `inventory.initial_load.equity` (stock inicial, u6-22) y `opening_balance.equity` (u3-10, u3-12, u6-09, u6-10) significan lo mismo; el contrato §7 deja su unificación pendiente. Se cierra con Perla antes de u3-10 (`u3-hold-apertura`) y el resultado se escribe aquí. No frena B1: u6-22 usa una llave que ya existe.
 
 ### 18.7 Orden y conteo
-B1 → O2 → O3 → O4 → O5 → O6. Pendientes: B1 14 · O2 5 · O3 11 · O4 4 · O5 20 · O6 17 = **71**. El orquestador solo lanza unidades de B1 hasta que B1 esté en `develop`; después sigue sin esperar, primero con O2.
+B1 → O2 → O3 → O4 → O5 → O6. Pendientes: B1 17 · O2 5 · O3 11 · O4 4 · O5 20 · O6 17 = **74**. El orquestador solo lanza unidades de B1 hasta que B1 esté en `develop`; después sigue sin esperar, primero con O2.
 
 ### 18.8 Riesgos
 | Riesgo | Mitigación |
@@ -3941,10 +3956,10 @@ B1 → O2 → O3 → O4 → O5 → O6. Pendientes: B1 14 · O2 5 · O3 11 · O4 
 | Guardar datos personales por más tiempo | Permisos, auditoría, HMAC en el índice, borrado por el dueño desde B1 y por persona en O6 |
 | Un recuento que cuadra porque perdió filas | El lector cuenta aparte lo que entrega y el análisis falla si no coincide; cifras escritas a mano en los specs (u6-21) |
 | Memoria del worker | Tope de 10.000 filas por cargar hasta la medición de u5-15; u6-qa1 mide además un archivo de 50.000 filas leídas |
-| Carga de productos interrumpida a mitad de una página | Marca de página y adopción de lo ya creado (§13.4, u6-20) |
+| Carga de productos interrumpida a mitad de una página | Marca de página y adopción de lo ya creado (§13.4, u6-26) |
 | Servicios que no sirven para aperturas: el plan separe cobra y exige caja; el de lotes parece leer campos con otro nombre (leído en código, sin probar) | Escritor propio en u6-10; comprobación y prueba antes de usarlo en u6-08 |
 
-### 18.9 Decisiones de Rafael (23-dic) y pregunta abierta
+### 18.9 Decisiones de Rafael (23-dic) y preguntas abiertas
 - **R21-1 = A.** El histórico se guarda mientras exista la tienda y el dueño lo puede borrar.
 - **R21-2 = A.** Dos entregas: primero lo básico (B1).
 - **R21-3 = C.** B1 crea lo nuevo y muestra los repetidos. Editar o reemplazar los repetidos va inmediatamente después (O2), con deshacer.
@@ -3955,22 +3970,28 @@ B1 → O2 → O3 → O4 → O5 → O6. Pendientes: B1 14 · O2 5 · O3 11 · O4 
 - **C.** Exigir siempre SKU y código.
 - **D.** Preguntar en cada importación, para toda la tabla.
 
+**Sin responder (no frena): R21-5.** Tu Excel de productos trae el nombre del proveedor, pero no su NIT ni su código. ¿Qué hacemos en la primera entrega? El plan sigue con la recomendada, **A**; cambiarla toca u6-24 y, en B, C y D, también u6-20.
+- **A (recomendada).** No crear proveedores desde Productos. El dato queda en el archivo guardado y se avisa cómo cargarlos en su propia hoja.
+- **B.** Crear el proveedor solo con el nombre y un código generado por Vendix.
+- **C.** Mostrar esos proveedores en Revisar para que la persona escriba el NIT o el código, o los excluya.
+- **D.** Vincular los que ya existan con el mismo nombre e ignorar los demás, con aviso. Exige adelantar el vínculo producto–proveedor (e2-07).
+
 ---
 
 ## Matriz de trazabilidad
 
-Cada R/D → specs → unidades → secciones. Generada desde `covers` de `UNITS-ODD2.json` (115 unidades); ninguna fila vacía. S2, S7 y S19 están completas en E1 (SP4, §16.5).
+Cada R/D → specs → unidades → secciones. Generada desde `covers` de `UNITS-ODD2.json` (118 unidades); ninguna fila vacía. S2, S7 y S19 están completas en E1 (SP4, §16.5).
 
 | R/D | Specs | Unidades | Secciones |
 |---|---|---|---|
 | R1 | S1 | u2-02, u5-03, u5-16 | §3, §14 |
 | R2 | S2 | u5-01, u5-05, u5-08, u5-09, u5-19, u5-11, u5-12a, u5-12b, u5-13, u5-14, u5-16, e2-11 | §2.4, §10, §14.2 |
 | R3 | S3, S23 | u1-03, u1-04, u2-04, u2-12, u4-02, u5-01, u5-16 | §3.1, §7, §14.3 |
-| R4 | S4, S23 | u0-03, u0-06, u1-04, u1-05, u2-02, u2-12, u3-03, u3-04, u3-09, u4-02, u5-03, u5-17, u5-16, e2-07 | §3, §5 |
+| R4 | S4, S23 | u0-03, u0-06, u1-04, u1-05, u2-02, u2-12, u3-03, u3-04, u3-09, u4-02, u5-03, u5-17, u5-16, e2-07, u6-24 | §3, §5 |
 | R5 | S5 | u1-01, u2-04, u2-08, u3-03, u3-13, u4-03, u5-03, u5-04, u5-06, u5-17, u5-16, u6-20, u5-03a, u5-04a, u6-17, u5-06a, u6-18 | §3.1, §4, §14.3 |
-| R6 | S6 | u2-03, u2-07, u2-08, u2-09, u3-13, u4-04, u4-05, u5-02, u5-04, u5-06, u5-16, u6-21, u5-02a, u5-04a, u5-06a | §13, §14.3 |
+| R6 | S6 | u2-03, u2-07, u2-08, u2-09, u3-13, u4-04, u4-05, u5-02, u5-04, u5-06, u5-16, u6-26, u6-21, u5-02a, u5-04a, u5-06a | §13, §14.3 |
 | R7 | S7 | u0-01, u0-05, u2-05, u3-06, u3-07, u3-08, u3-14, u3-15, u3-16, u3-17, u3-18, u3-19, u3-20, u4-07, u5-09, u5-19, u5-20, u5-16 | §2.2, §3.6, §5, §16.1, §16.5 |
-| R8 | S8 | u0-03, u1-01, u2-02, u2-04, u2-10, u3-03, u3-05, u3-08, u3-09, u3-10, u3-11, u3-16, u4-07, u5-03, u5-17, u5-16, u6-20, u6-17 | §3.3, §5.2, §12.1 («Dividir») |
+| R8 | S8 | u0-03, u1-01, u2-02, u2-04, u2-10, u3-03, u3-05, u3-08, u3-09, u3-10, u3-11, u3-16, u4-07, u5-03, u5-17, u5-16, u6-25, u6-20, u6-17 | §3.3, §5.2, §12.1 («Dividir») |
 | R9 | S1 | u2-12, u5-15, u5-18, u5-16, e2-09 | §12, §6, §3.3 |
 | R10 | S9 | u1-02, u2-01, u2-02, u5-16 | §3.3 |
 | R11 | S9 | u1-02, u2-01, u2-02, u5-16 | §3.3 |
@@ -3985,7 +4006,7 @@ Cada R/D → specs → unidades → secciones. Generada desde `covers` de `UNITS
 | D6 | S15 | u0-03, u0-04, u1-01, u1-03, u1-04, u2-03, u2-04, u2-05, u2-10, u4-00, u5-15, u5-18, u5-16, e2-09, u6-00, u6-12 | §12 |
 | D7 | S16 | u0-03, u0-04, u2-08, u3-05, u5-04, u5-11, u5-12a, u5-12b, u5-13, u5-14, u5-16, e2-11 | §10.3 |
 | D8 | S17 | u0-03, u0-04, u1-05, u2-01, u2-06, u2-11, u4-02, u5-16 | §3.4 |
-| D9 | S18 | u0-03, u0-04, u1-01, u2-05, u2-07, u3-02, u3-09, u3-10, u3-11, u3-12, u3-13, u3-21, u5-09, u5-17, u5-16, u6-22 | §6, §5.3.4 |
+| D9 | S18 | u0-03, u0-04, u1-01, u2-05, u2-07, u3-02, u3-09, u3-10, u3-11, u3-12, u3-13, u3-21, u5-09, u5-17, u5-16, u6-25, u6-22 | §6, §5.3.4 |
 | D10 | S19 | u0-03, u0-04, u1-01, u1-04, u2-03, u3-14, u3-15, u3-16, u3-17, u3-18, u3-19, u3-20, u4-00, u4-01, u4-02, u4-03, u4-06, u4-07, u5-01, u5-03, u5-09, u5-19, u5-20, u5-17, u5-16, u6-23 | §7, §16.1, §16.5 |
 | D11 | S2 | u0-04, u2-02, u3-14, u3-15, u3-16, u3-17, u3-18, u3-19, u3-20, u5-01, u5-08, u5-09, u5-19, u5-20, u5-16 | §2.4, §3.3, §14.2, §16.5 |
 | D12 | S16 | u0-04, u5-14, u5-16 | §2.5, §10.2 |
@@ -3996,8 +4017,8 @@ Cada R/D → specs → unidades → secciones. Generada desde `covers` de `UNITS
 | D17 | S18 | u0-04, u3-05, u3-12, u5-03, u5-16 | §6.4 |
 | D18 | S19 | u0-04, u4-01, u4-07, u5-03, u5-16 | §5.3.3, §7.2, §16.1 |
 | D19 | S23 | u0-04, u1-04, u2-12, u5-03, u5-16 | §3.3, §14.3, §16.1 |
-| D20 | S24 | u0-04, u2-02, u2-04, u4-01, u4-05, u5-02, u5-03, u5-16, u6-00, u5-03a | §3.3, §8.5, §14.3 |
-| D21 | S25, S26, S27 | u6-00, u6-00b, u6-01, u6-20, u6-21, u6-22, u5-02a, u5-03a, u5-04a, u6-qa1, u6-17, u6-18, u6-qa2, u6-23, u6-01b, u6-02, u6-03, u6-04, u6-05, u6-06, u6-07, u6-08, u6-09, u6-10, u6-11, u6-12, u6-13, u6-14, u6-16, u6-15, e2-12, e2-13, e2-14, e2-15 | §18, §16.1 |
+| D20 | S24 | u0-04, u2-02, u2-04, u4-01, u4-05, u5-02, u5-03, u5-16, u6-24, u6-00, u5-03a | §3.3, §8.5, §14.3 |
+| D21 | S25, S26, S27 | u6-00, u6-00b, u6-24, u6-25, u6-26, u6-01, u6-20, u6-21, u6-22, u5-02a, u5-03a, u5-04a, u6-qa1, u6-17, u6-18, u6-qa2, u6-23, u6-01b, u6-02, u6-03, u6-04, u6-05, u6-06, u6-07, u6-08, u6-09, u6-10, u6-11, u6-12, u6-13, u6-14, u6-16, u6-15, e2-12, e2-13, e2-14, e2-15 | §18, §16.1 |
 
 **Specs sin R/D propia:** S20 (seguridad y auditoría) → u0-01, u1-01, u1-03, u2-01, u2-03, u2-05, u2-06, u2-11, u3-06, u3-13, u4-02, u5-12a, u5-12b, u5-16 · S21 (sin `apps/mobile`) → regla transversal de todas las unidades de frontend (§14, §16.2).
 
