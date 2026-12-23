@@ -50,10 +50,26 @@ export const SETTLEMENT_REASON_LABELS: Record<string, string> = {
 
 export const SETTLEMENT_CONTRACT_LABELS: Record<string, string> = {
   indefinite: 'Indefinido',
-  fixed_term: 'Termino Fijo',
+  fixed_term: 'Término Fijo',
+  obra_labor: 'Obra o Labor',
   service: 'Prestación de Servicios',
   apprentice: 'Aprendizaje',
 };
+
+export const SETTLEMENT_CONCEPT_LABELS: Record<string, string> = {
+  severance: 'Cesantías',
+  severance_interest: 'Intereses sobre Cesantías',
+  bonus: 'Prima de Servicios',
+  vacation: 'Vacaciones',
+  pending_salary: 'Salario Pendiente',
+  indemnification: 'Indemnización',
+  health_deduction: 'Salud',
+  pension_deduction: 'Pensión',
+};
+
+export function getSettlementConceptLabel(concept: string): string {
+  return SETTLEMENT_CONCEPT_LABELS[concept] || concept;
+}
 
 export function getSettlementStatusLabel(status: string): string {
   return SETTLEMENT_STATUS_LABELS[status] || status;

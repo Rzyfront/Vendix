@@ -36,6 +36,7 @@ interface SettlementFormControls {
   termination_date: FormControl<string>;
   termination_reason: FormControl<string>;
   pending_salary_days: FormControl<number | null>;
+  vacation_days_taken: FormControl<number | null>;
   notes: FormControl<string>;
 }
 
@@ -88,6 +89,16 @@ interface SettlementFormControls {
             formControlName="pending_salary_days"
             [control]="form.get('pending_salary_days')"
             placeholder="Opcional"
+          ></app-input>
+
+          <app-input
+            label="Días de Vacaciones ya Disfrutados"
+            type="number"
+            [min]="0"
+            formControlName="vacation_days_taken"
+            [control]="form.get('vacation_days_taken')"
+            placeholder="Opcional"
+            helperText="Días hábiles disfrutados o pagados en todo el contrato. Si lo dejas vacío, se restan los registrados en la nómina de Vendix."
           ></app-input>
 
           <div>
@@ -159,6 +170,9 @@ export class SettlementCreateComponent {
       validators: [Validators.required],
     }),
     pending_salary_days: new FormControl<number | null>(null),
+    vacation_days_taken: new FormControl<number | null>(null, [
+      Validators.min(0),
+    ]),
     notes: new FormControl('', { nonNullable: true }),
   });
 
@@ -206,6 +220,7 @@ export class SettlementCreateComponent {
       termination_reason: val.termination_reason,
       notes: val.notes || undefined,
       pending_salary_days: val.pending_salary_days ?? undefined,
+      vacation_days_taken: this.optionalNumber(val.vacation_days_taken),
     };
 
     this.payrollService
@@ -230,6 +245,11 @@ export class SettlementCreateComponent {
           this.submitting.set(false);
         },
       });
+  }
+
+  /** El input numérico entrega texto y deja '' al borrarlo: eso es «sin dato», no cero. */
+  private optionalNumber(value: number | string | null): number | undefined {
+    return value === null || value === '' ? undefined : Number(value);
   }
 
   onClose(): void {
