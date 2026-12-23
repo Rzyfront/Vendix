@@ -1086,6 +1086,8 @@ export class CatalogService {
     show_out_of_stock?: boolean;
     enable_sale_unit_selector?: boolean;
     show_preparation_time?: boolean;
+    /** «Permitir sobreventa» de la tienda (QUI-1363), de la misma lectura. */
+    allow_oversell?: boolean;
   }> {
     if (!storeId) return {};
 
@@ -1094,10 +1096,10 @@ export class CatalogService {
       select: { settings: true },
     });
 
-    return ((settings?.settings as any)?.ecommerce?.catalog ?? {}) as {
-      show_out_of_stock?: boolean;
-      enable_sale_unit_selector?: boolean;
-      show_preparation_time?: boolean;
+    const raw = settings?.settings as any;
+    return {
+      ...(raw?.ecommerce?.catalog ?? {}),
+      allow_oversell: raw?.inventory?.allow_negative_stock === true,
     };
   }
 
@@ -1115,18 +1117,20 @@ export class CatalogService {
    * del carrito, en `public-sale-unit.util.ts`). Si solo gateara el display, un
    * `curl` con `price_tier_id` compraría en una presentación no publicada.
    */
-  private async isSaleUnitSelectorEnabled(
-    storeId?: number | null,
-  ): Promise<boolean> {
-    const id = storeId ?? RequestContextService.getStoreId();
-    if (!id) return false;
+  private async getListingPolicy(
+    storeId: number,
+  ): Promise<{ saleUnitSelector: boolean; hideStock: boolean }> {
     try {
-      const settings = await this.getCatalogSettings(id);
-      return settings.enable_sale_unit_selector === true;
+      const settings = await this.getCatalogSettings(storeId);
+      return {
+        saleUnitSelector: settings.enable_sale_unit_selector === true,
+        // QUI-1363: con sobreventa el cliente no se entera de las existencias.
+        hideStock: settings.allow_oversell === true,
+      };
     } catch {
       // Sin settings legibles no se publica el selector: fallar cerrado deja la
       // vitrina exactamente como antes de la feature.
-      return false;
+      return { saleUnitSelector: false, hideStock: false };
     }
   }
 
@@ -1376,7 +1380,7 @@ export class CatalogService {
     products: any[],
   ): Promise<void> {
     const comboIds = products
-      .filter((p) => p?.is_combo === true)
+      .filter((p) => p?.is_combo === true && p.__hide_stock !== true)
       .map((p) => Number(p.id));
     if (!comboIds.length) return;
     const byCombo = await resolveComboAvailability(
@@ -1431,14 +1435,18 @@ export class CatalogService {
    */
   private async buildPublicStockFilters(
     storeId: number,
-    catalogSettings: { show_out_of_stock?: boolean },
+    catalogSettings: { show_out_of_stock?: boolean; allow_oversell?: boolean },
   ): Promise<any[]> {
     if (catalogSettings.show_out_of_stock === true) return [];
+    const allowOversell = catalogSettings.allow_oversell === true;
     const filters: any[] = [
       {
         OR: [
           { product_type: 'service' },
           { track_inventory: false },
+          // QUI-1363: con «Permitir sobreventa» nada se oculta por existencias,
+          // salvo lo que exige número de serie (no se puede vender sin unidad).
+          ...(allowOversell ? [{ requires_serial_numbers: false }] : []),
           { stock_quantity: { gt: 0 } },
           {
             product_variants: {
@@ -1455,6 +1463,7 @@ export class CatalogService {
     ];
     // QUI-432: a combo passes the filter above through
     // `track_inventory = false`; hide it when its components are short.
+    if (allowOversell) return filters;
     const soldOutComboIds = await this.resolveSoldOutComboIds(storeId);
     if (soldOutComboIds.length) {
       filters.push({ id: { notIn: soldOutComboIds } });
@@ -1477,6 +1486,51 @@ export class CatalogService {
     return [...byCombo]
       .filter(([, combo]) => combo.available === 0)
       .map(([id]) => id);
+  }
+
+  /**
+   * QUI-1363 — con «Permitir sobreventa» activa la respuesta pública no dice
+   * nada de las existencias, haya o no: cantidades en `null`, siempre
+   * disponible y sin rastreo (el contrato que la tienda ya lee como «no
+   * agotado»). Con el ajuste apagado devuelve la misma respuesta.
+   */
+  private withoutPublicStock<T extends object>(product: any, response: T): T {
+    if (product?.__hide_stock !== true) return response;
+    const { variants, available_sale_units: saleUnits } = response as {
+      variants?: any[];
+      available_sale_units?: PublicSaleUnitProjection[];
+    };
+    return {
+      ...response,
+      stock_hidden: true,
+      is_available: true,
+      stock_quantity: null,
+      available_stock: null,
+      available_stock_units: null,
+      track_inventory: false,
+      effective_track_inventory: false,
+      ...(variants
+        ? {
+            variants: variants.map((variant) => ({
+              ...variant,
+              is_available: true,
+              stock_quantity: null,
+              available_stock: null,
+              track_inventory_override: null,
+              effective_track_inventory: false,
+            })),
+          }
+        : {}),
+      ...(saleUnits
+        ? {
+            available_sale_units: saleUnits.map((unit) => ({
+              ...unit,
+              is_available: true,
+              available_packages: null,
+            })),
+          }
+        : {}),
+    };
   }
 
   private async mapProductToResponse(
@@ -1538,7 +1592,7 @@ export class CatalogService {
           effectiveTracking,
         );
 
-    return {
+    return this.withoutPublicStock(product, {
       id: product.id,
       name: product.name,
       slug: product.slug,
@@ -1631,7 +1685,7 @@ export class CatalogService {
       plan_duration_days: isMultiDayPlan(product) ? (planDaysOf(product) ?? product.plan_duration_days) : null,
       is_multi_day: isMultiDayPlan(product),
       plan_price_mode: isPlanProduct(product) ? (product.plan_price_mode ?? 'per_group') : null,
-    };
+    });
   }
 
   private async mapProductDetailToResponse(
@@ -1712,7 +1766,7 @@ export class CatalogService {
           effectiveTracking,
         );
 
-    return {
+    return this.withoutPublicStock(product, {
       id: product.id,
       name: product.name,
       slug: product.slug,
@@ -1808,7 +1862,7 @@ export class CatalogService {
       plan_duration_nights: isMultiDayPlan(product) ? (product.plan_duration_nights ?? null) : null,
       is_multi_day: isMultiDayPlan(product),
       plan_price_mode: isPlanProduct(product) ? (product.plan_price_mode ?? 'per_group') : null,
-    };
+    });
   }
 
   /**
@@ -1986,7 +2040,11 @@ export class CatalogService {
 
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return;
-    if (!(await this.isSaleUnitSelectorEnabled(storeId))) return;
+    const policy = await this.getListingPolicy(storeId);
+    if (policy.hideStock) {
+      for (const product of pending) product.__hide_stock = true;
+    }
+    if (!policy.saleUnitSelector) return;
 
     try {
       const { byProduct, defaultTierByProduct } =
