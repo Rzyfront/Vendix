@@ -362,6 +362,12 @@ export interface CreditSaleLifecycleEvent {
   user_id?: number;
 }
 
+/**
+ * Tray row of a cancellation or reactivation that failed before it had an entry
+ * to post. `source_id` is the order; its retry reads the order again.
+ */
+export const CREDIT_SALE_LIFECYCLE_SOURCE = 'credit_sale.lifecycle';
+
 /** Description prefixes of the lines `onCreditSaleCreated` posts. */
 const CREDIT_SALE_LINE = {
   receivable: 'CxC venta a crédito',
@@ -640,6 +646,9 @@ export class AutoEntryService {
 
   /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
   private readonly source_documents = new SourceDocumentResolverService();
+
+  /** Errors `createAutoEntry` already left in the failures tray. */
+  private readonly errors_in_tray = new WeakSet<Error>();
 
   private order_return_slots = ORDER_RETURN_LOCK_SLOTS;
   private readonly order_return_queue: (() => void)[] = [];
@@ -3536,6 +3545,7 @@ export class AutoEntryService {
         event_data,
         error as Error,
       );
+      if (error instanceof Error) this.errors_in_tray.add(error);
       throw error;
     }
   }
@@ -6898,7 +6908,7 @@ export class AutoEntryService {
    * and reactivations (`reinstated`, reverses the cancellation). Each link has
    * the id of the entry it reverses as `source_id`, so it is posted only once.
    * `pending`: the next link failed and waits in the tray, where a retry would
-   * post it.
+   * post it. `last_void`: the cancellation the last reactivation undid.
    */
   private async creditSaleStanding(order_id: number, organization_id: number) {
     const db = this.prisma.withoutScope();
@@ -6929,7 +6939,7 @@ export class AutoEntryService {
     if (!sale) return null;
     let entry: SaleEntry = sale;
     let voided = false;
-    let reinstated = false;
+    let last_void: SaleEntry | null = null;
     for (;;) {
       const next: SaleEntry | null = await find(
         voided ? 'credit_sale.reinstated' : 'credit_sale.voided',
@@ -6940,11 +6950,11 @@ export class AutoEntryService {
           source_type: voided ? 'credit_sale.reinstated' : 'credit_sale.voided',
           source_id: entry.id,
         });
-        return { entry, voided, reinstated, pending: waiting.length > 0 };
+        return { entry, voided, last_void, pending: waiting.length > 0 };
       }
+      if (voided) last_void = entry;
       entry = next;
       voided = !voided;
-      reinstated ||= !voided;
     }
   }
 
@@ -6984,7 +6994,8 @@ export class AutoEntryService {
   /**
    * QUI-1361 — what the returns of a credit sale take back from its entry:
    * booked (or waiting in the tray) and still to be booked by a refund.
-   * `since`: a reactivated sale only answers for the documents after it.
+   * `since`: a reactivated sale only answers for the documents after the
+   * cancellation it undid (its own entry may have been posted late, by a retry).
    */
   private async creditSaleReturned(
     order_id: number,
@@ -7142,12 +7153,12 @@ export class AutoEntryService {
         this.logger.debug(`credit_sale.voided #${data.order_id}: la reversa ya espera en la bandeja`);
         return null;
       }
-      const { entry, reinstated } = standing;
+      const { entry, last_void } = standing;
       const returned = await this.creditSaleReturned(
         data.order_id,
         data.organization_id,
-        reinstated ? entry.created_at : null,
-        entry.id,
+        last_void?.created_at ?? null,
+        last_void?.id ?? entry.id,
       );
       const lines = AutoEntryService.remainingCreditSaleLines(
         entry.accounting_entry_lines.map((line) => AutoEntryService.mirrorLine(line)),
@@ -7190,6 +7201,50 @@ export class AutoEntryService {
       order_number: order.order_number,
       store_id: order.store_id,
     });
+  }
+
+  /**
+   * QUI-1361 — a cancellation or reactivation failed. If its entry is not in the
+   * tray yet (reading the sale or its returns failed), the event itself goes
+   * there, so the sale does not stay in the books unnoticed. Never throws.
+   */
+  async recordCreditSaleLifecycleFailure(event: CreditSaleLifecycleEvent, error: unknown) {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    if (this.errors_in_tray.has(cause)) return;
+    await this.entry_failure_service.recordFailure(
+      {
+        source_type: CREDIT_SALE_LIFECYCLE_SOURCE,
+        source_id: event.order_id,
+        organization_id: event.organization_id,
+        store_id: event.store_id,
+        user_id: event.user_id,
+        description: `Cancelación o reactivación de venta a crédito${event.order_number ? ` - Orden ${event.order_number}` : ` #${event.order_id}`}`,
+        lines: [],
+      },
+      cause,
+    );
+  }
+
+  /**
+   * Retry of that row. The sale may have been reactivated or cancelled again
+   * since: the state of the order today decides, and both paths post only what
+   * is missing.
+   */
+  async retryCreditSaleLifecycle(data: { order_id: number; organization_id: number; user_id?: number }) {
+    const order = await this.prisma.withoutScope().orders.findFirst({
+      where: { id: data.order_id, stores: { organization_id: data.organization_id } },
+      select: { state: true, order_number: true, store_id: true },
+    });
+    if (!order) return;
+    const enabled = await this.fiscal_gate.isSubflowEnabled(
+      data.organization_id,
+      order.store_id,
+      'credit_sales',
+    );
+    if (!enabled) return;
+    const event = { ...data, order_number: order.order_number, store_id: order.store_id };
+    if (order.state === 'cancelled') await this.onCreditSaleVoided(event);
+    else await this.onCreditSaleReactivated(event);
   }
 
   /** QUI-1361 — credit_sale.reactivated: undoes the entry of the cancellation. */

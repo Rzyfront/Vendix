@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Job } from 'bullmq';
 import { RequestContextService } from '../../../../../common/context/request-context.service';
-import { AutoEntryService, AutoEntryEventData } from '../auto-entry.service';
+import { AutoEntryService, AutoEntryEventData, CREDIT_SALE_LIFECYCLE_SOURCE } from '../auto-entry.service';
 import { ManualRefundDeliveryService, MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 import {
   ACCOUNTING_ENTRY_RETRY_QUEUE,
@@ -128,15 +128,32 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
         return;
       }
 
+      const context = {
+        is_super_admin: false,
+        is_owner: false,
+        store_id: payload.store_id,
+        organization_id: payload.organization_id,
+        user_id: payload.user_id,
+        request_id: `accounting-retry-${failure_id}`,
+      };
+      // QUI-1361: el aviso falló antes de armar su asiento. Se repite entero, y no
+      // dejar asiento también es un resultado válido (ya no queda nada pendiente).
+      if (payload.source_type === CREDIT_SALE_LIFECYCLE_SOURCE && payload.source_id) {
+        const order_id = payload.source_id;
+        await RequestContextService.run(context, () =>
+          this.auto_entry_service.retryCreditSaleLifecycle({
+            order_id,
+            organization_id: payload.organization_id,
+            user_id: payload.user_id,
+          }),
+        );
+        await this.failure_service.markResolved(failure_id);
+        this.logger.log(`Auto-entry failure #${failure_id} resolved on retry (order #${order_id})`);
+        return;
+      }
+
       const entry = await RequestContextService.run(
-        {
-          is_super_admin: false,
-          is_owner: false,
-          store_id: payload.store_id,
-          organization_id: payload.organization_id,
-          user_id: payload.user_id,
-          request_id: `accounting-retry-${failure_id}`,
-        },
+        context,
         async () => {
           const posted = await this.auto_entry_service.postAutoEntry(payload);
           // Before closing the failure, so an error here is retried too.

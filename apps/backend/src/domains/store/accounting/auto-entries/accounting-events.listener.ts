@@ -476,6 +476,7 @@ export class AccountingEventsListener {
         `Failed to process ${name} #${event.order_id}: ${error.message}`,
         error.stack,
       );
+      await this.auto_entry_service.recordCreditSaleLifecycleFailure(event, error);
     }
   }
 

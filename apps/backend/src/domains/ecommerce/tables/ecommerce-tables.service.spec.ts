@@ -601,6 +601,17 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(25000);
     });
 
+    it('QUI-1360: a crédito, un pago en línea aprobado tarde no cuenta como pagado', async () => {
+      arrange({
+        payment_form: '2', total_paid: 0, remaining_balance: TOTAL,
+        payments: [{
+          state: 'succeeded', amount: 50000,
+          gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+        }],
+      });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 0, balance_due: TOTAL });
+    });
+
     it('QUI-1360: a crédito sin saldo guardado todavía, se le cobra el total', async () => {
       arrange({ payment_form: '2', total_paid: 0, remaining_balance: 0 });
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: TOTAL });

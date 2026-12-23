@@ -24,7 +24,7 @@ import { NotificationsService } from '../../store/notifications/notifications.se
 import { StorePaymentMethodsService } from '../../store/payments/services/store-payment-methods.service';
 import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
 import { getSettledOrderAmount } from '../../store/payments/services/payment-validator.service';
-import { creditOrderBalanceDue } from '../../store/payments/utils/order-balance-sync.util';
+import { creditOrderBalanceDue, creditSettledCents } from '../../store/payments/utils/order-balance-sync.util';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
@@ -276,8 +276,10 @@ function dinerPaidAmount(
 ): number {
   const stored = Number(order?.total_paid ?? 0);
   if (!order || order.active_financial_split_id != null) return stored;
-  const settled = getSettledOrderAmount(order).toNumber();
-  return order.payment_form === '2' ? Math.max(stored, settled) : settled;
+  if (order.payment_form === '2') {
+    return Math.max(stored, creditSettledCents(order.payments) / 100);
+  }
+  return getSettledOrderAmount(order).toNumber();
 }
 
 /** QUI-1360 — what the diner owes, with the same rule as the staff screen. */

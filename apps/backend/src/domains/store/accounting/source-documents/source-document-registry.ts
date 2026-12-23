@@ -179,6 +179,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // Su source_id es el asiento que reversan; la orden va en source_document.
   'credit_sale.voided': doc('Venta a crédito cancelada', null),
   'credit_sale.reinstated': doc('Venta a crédito reactivada', null),
+  // Solo en la bandeja de fallos: el aviso falló antes de tener un asiento.
+  'credit_sale.lifecycle': doc('Cancelación o reactivación de venta a crédito', 'order'),
   'lodging.folio_sale': doc('Venta de hospedaje', 'order'),
   'lodging.folio_sale_settlement': doc('Venta de hospedaje', 'order'),
   'order.zero_total_sale': doc('Venta sin cobro', 'order'),

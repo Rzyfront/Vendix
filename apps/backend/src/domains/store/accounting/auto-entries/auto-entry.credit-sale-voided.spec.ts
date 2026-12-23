@@ -75,6 +75,7 @@ function build() {
         .filter((line) => matches(line, where))),
   };
   db.chart_of_accounts = { findFirst: jest.fn(async () => ({ id: 1 })) };
+  const failures = { recordFailure: jest.fn(), recordSkip: jest.fn() };
   const service = new AutoEntryService(
     {
       ...db, withoutScope: () => db,
@@ -88,7 +89,7 @@ function build() {
     } as any,
     { resolveAccountingEntityForFiscal: jest.fn() } as any,
     { isAreaEnabled: jest.fn(async () => true), isSubflowEnabled: jest.fn(async () => true) } as any,
-    { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+    failures as any,
   );
   jest.spyOn(service as any, 'resolveSaleRevenueLines').mockImplementation(async (p: any) => [
     { account_code: '413505', description: p.label, debit_amount: 0, credit_amount: p.revenue_total },
@@ -183,7 +184,7 @@ function build() {
     for (const code of ['130505', '240802', '238005', '135515', '110505']) expect([code, balance(code)]).toEqual([code, 0]);
   };
   return {
-    t, service, create, sale, abono, refundRow, bookRefund, note, post, balance, expectNoSale,
+    t, db, failures, service, create, sale, abono, refundRow, bookRefund, note, post, balance, expectNoSale,
     cancel: () => service.onCreditSaleVoided(order) as Promise<any>,
     reactivate: () => service.onCreditSaleReactivated(order) as Promise<any>,
     entries: (type: string) => t.accounting_entries.filter((entry) => entry.source_type === type),
@@ -459,6 +460,90 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
     });
   });
 
+  it('una reactivación contabilizada tarde no olvida lo devuelto mientras esperaba', async () => {
+    const h = build();
+    await h.sale();
+    await h.cancel();
+    // La venta ya está activa, pero su asiento entra después de este reembolso.
+    await h.abono(1, 10000);
+    h.refundRow(801, 10000, 1596.64);
+    await h.bookRefund(801);
+    await h.reactivate();
+    expect(h.balance('130505')).toBe(109000);
+    expect((await h.cancel()).total_credit).toBe(109000);
+    h.expectNoSale();
+  });
+
+  describe('un fallo antes de armar el asiento', () => {
+    const event = { order_id: ORDER, order_number: 'CR-70', organization_id: ORG, store_id: STORE };
+    const listen = (h: ReturnType<typeof build>) => {
+      const instance = Object.create(AccountingEventsListener.prototype) as AccountingEventsListener;
+      Object.assign(instance, {
+        auto_entry_service: h.service, logger: { log: jest.fn(), error: jest.fn() }, isFlowEnabled: jest.fn(async () => true),
+      });
+      return instance;
+    };
+    const setState = (h: ReturnType<typeof build>, state: string) => {
+      h.t.orders = [{ id: ORDER, state, order_number: 'CR-70', store_id: STORE, stores: { organization_id: ORG } }];
+      h.db.orders.findFirst.mockImplementation(async () => h.t.orders[0]);
+    };
+    const retry = (h: ReturnType<typeof build>) =>
+      h.service.retryCreditSaleLifecycle({ order_id: ORDER, organization_id: ORG });
+
+    it('al leer las devoluciones: queda en la bandeja y el reintento reversa una sola vez', async () => {
+      const h = build();
+      await h.sale();
+      h.db.refunds.findMany.mockRejectedValueOnce(new Error('timeout'));
+      await listen(h).handleCreditSaleVoided(event);
+      expect(h.entries('credit_sale.voided')).toHaveLength(0);
+      expect(h.failures.recordFailure).toHaveBeenCalledTimes(1);
+      expect(h.failures.recordFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ source_type: 'credit_sale.lifecycle', source_id: ORDER, organization_id: ORG, store_id: STORE }),
+        expect.objectContaining({ message: 'timeout' }),
+      );
+
+      setState(h, 'cancelled');
+      await retry(h);
+      await retry(h);
+      expect(h.entries('credit_sale.voided')).toHaveLength(1);
+      h.expectNoSale();
+    });
+
+    it('si la venta se reactivó antes del reintento, no la saca de los libros', async () => {
+      const h = build();
+      await h.sale();
+      h.db.accounting_entries.findFirst.mockRejectedValueOnce(new Error('timeout'));
+      await listen(h).handleCreditSaleVoided(event);
+      await listen(h).handleCreditSaleReactivated(event);
+      setState(h, 'processing');
+      await retry(h);
+      expect(h.entries('credit_sale.voided')).toHaveLength(0);
+      expect(h.balance('130505')).toBe(119000);
+    });
+
+    it('al reactivar: el reintento la devuelve a los libros', async () => {
+      const h = build();
+      await h.sale();
+      await h.cancel();
+      h.db.accounting_entries.findFirst.mockRejectedValueOnce(new Error('timeout'));
+      await listen(h).handleCreditSaleReactivated(event);
+      expect(h.failures.recordFailure).toHaveBeenCalledTimes(1);
+      setState(h, 'processing');
+      await retry(h);
+      expect(h.balance('130505')).toBe(119000);
+    });
+
+    it('si falla el asiento ya armado, solo queda su propia fila', async () => {
+      const h = build();
+      await h.sale();
+      h.create.mockRestore();
+      jest.spyOn(h.service, 'postAutoEntry').mockRejectedValue(new Error('sin cuenta'));
+      await listen(h).handleCreditSaleVoided(event);
+      expect(h.failures.recordFailure).toHaveBeenCalledTimes(1);
+      expect(h.failures.recordFailure.mock.calls[0][0]).toMatchObject({ source_type: 'credit_sale.voided' });
+    });
+  });
+
   it('reactivar una venta que no se había reversado no crea nada', async () => {
     const h = build();
     await h.sale();
@@ -470,7 +555,9 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
 describe('AccountingEventsListener — venta a crédito cancelada (QUI-1361)', () => {
   const event = { order_id: ORDER, organization_id: ORG, store_id: STORE };
   const listener = (enabled: boolean) => {
-    const auto = { onCreditSaleVoided: jest.fn(), onCreditSaleReactivated: jest.fn() };
+    const auto = {
+      onCreditSaleVoided: jest.fn(), onCreditSaleReactivated: jest.fn(), recordCreditSaleLifecycleFailure: jest.fn(),
+    };
     const instance = Object.create(AccountingEventsListener.prototype) as AccountingEventsListener;
     Object.assign(instance, {
       auto_entry_service: auto, logger: { log: jest.fn(), error: jest.fn() }, isFlowEnabled: jest.fn(async () => enabled),

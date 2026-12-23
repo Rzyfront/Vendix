@@ -24,6 +24,11 @@ const METHODS: Record<number, any> = {
   [COD]: { id: COD, state: 'enabled', system_payment_method: { type: 'cash_on_delivery', processing_mode: 'ON_DELIVERY', is_active: true } },
 };
 
+/** Los Decimal se guardan como número: `structuredClone` no los copia. */
+const plain = (data: any) => Object.fromEntries(
+  Object.entries(data).map(([key, value]) => [key, Prisma.Decimal.isDecimal(value) ? Number(value) : value]),
+);
+
 const NEQUI = { type: 'NEQUI', phone_number: '3001234567' };
 
 function build(overrides: Record<string, unknown> = {}) {
@@ -77,10 +82,7 @@ function build(overrides: Record<string, unknown> = {}) {
     orders: {
       findFirst: jest.fn(async () => orderView()),
       update: jest.fn(async ({ data }: any) =>
-        // Los Decimal se guardan como número: `structuredClone` no los copia.
-        Object.assign(db.order, Object.fromEntries(
-          Object.entries(data).map(([key, value]) => [key, Prisma.Decimal.isDecimal(value) ? Number(value) : value]),
-        ))),
+        Object.assign(db.order, plain(data))),
     },
     store_payment_methods: {
       findFirst: jest.fn(async ({ where }: any) => METHODS[where.id] ?? null),
@@ -104,7 +106,10 @@ function build(overrides: Record<string, unknown> = {}) {
     },
     order_installments: {
       findFirst: jest.fn(async ({ where }: any) => db.installments.find((row: any) => matches(row, where)) ?? null),
-      findMany: jest.fn(async ({ where }: any) => db.installments.filter((row: any) => matches(row, where))),
+      findMany: jest.fn(async ({ where, orderBy }: any) => {
+        const rows = db.installments.filter((row: any) => matches(row, where));
+        return orderBy?.installment_number === 'desc' ? rows.reverse() : rows;
+      }),
       update: jest.fn(async ({ where, data }: any) =>
         Object.assign(db.installments.find((row: any) => row.id === where.id), data)),
     },
@@ -120,7 +125,7 @@ function build(overrides: Record<string, unknown> = {}) {
       findFirst: jest.fn(async ({ where }: any) =>
         db.receivables.find((ar: any) => where.status.in.includes(ar.status)) ?? null),
       update: jest.fn(async ({ where, data }: any) =>
-        Object.assign(db.receivables.find((ar: any) => ar.id === where.id), data)),
+        Object.assign(db.receivables.find((ar: any) => ar.id === where.id), plain(data))),
     },
     ar_payments: {
       // Sin `payment_id` en el filtro se piden todas las filas de la cartera.
@@ -260,7 +265,11 @@ function build(overrides: Record<string, unknown> = {}) {
       for (const model of ['order_items', 'kitchen_ticket_items', 'kitchen_tickets', 'accounts_receivable', 'ar_payments', 'invoices', 'table_sessions', 'order_promotions']) {
         prisma[model] ??= empty();
       }
-      prisma.order_installments.updateMany = jest.fn(async () => ({ count: 0 }));
+      prisma.order_installments.updateMany = jest.fn(async ({ where, data }: any) => {
+        const rows = db.installments.filter((row: any) => matches(row, where));
+        rows.forEach((row: any) => Object.assign(row, data));
+        return { count: rows.length };
+      });
       prisma.orders.updateMany = jest.fn(async ({ where, data }: any) => {
         if (!where.state.in.includes(db.order.state)) return { count: 0 };
         Object.assign(db.order, data);
@@ -287,6 +296,13 @@ function build(overrides: Record<string, unknown> = {}) {
       emitter.emitAsync = jest.fn(async () => []);
       flow.refundFlowService = refunds;
       return run(() => service.cancelOrder(1, { reason: 'El cliente desistió' } as any));
+    },
+    /** `reactivateOrder` real, sin productos que reservar. */
+    reactivate: (): Promise<any> => {
+      prisma.lodging_folios = { findFirst: jest.fn(async () => null) };
+      prisma.orders.findFirst.mockImplementation(async () => ({ ...orderView(), order_items: [] }));
+      finish.mockImplementation(async (_id: number, state: string) => Object.assign(db.order, { state }));
+      return run(() => service.reactivateOrder(1, { reason: 'El cliente volvió' } as any));
     },
     refunds,
     forgive: (installmentId: number): Promise<any> => run(() => service.forgiveInstallment(1, installmentId)),
@@ -979,6 +995,133 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
     expect(h.events('credit_sale.voided')).toEqual([
       { order_id: 1, order_number: 'CR-1', organization_id: 9, store_id: 4, user_id: 33 },
     ]);
+  });
+
+  describe('QUI-1361: reactivar un crédito cancelado', () => {
+    const cartera = (h: any) => h.db().receivables[0];
+    const cuotas = (h: any) => h.db().installments.map((i: any) => [i.amount_paid, i.remaining_balance, i.state]);
+    const legsOf = (h: any, call: number) => h.refunds.recordCancellationPendingRefunds.mock.calls[call]?.[2] ?? [];
+    /** Venta de 119.000 en dos cuotas de 59.500, con un abono de 40.000. */
+    const sale = async (via: 'cartera' | 'orden') => {
+      const h = build({ grand_total: 119000, remaining_balance: 119000 });
+      h.db().installments.forEach((i: any) => Object.assign(i, { amount: 59500, remaining_balance: 59500 }));
+      if (via === 'orden') {
+        await h.pay({ store_payment_method_id: TRANSFER, amount: 40000 });
+        h.openReceivable(0, 119000);
+      } else {
+        Object.assign(h.db().order, { total_paid: 40000, remaining_balance: 79000 });
+        Object.assign(h.db().installments[0], { amount_paid: 40000, remaining_balance: 19500, state: 'partial' });
+        h.openReceivable(40000, 119000);
+      }
+      return h;
+    };
+    /** Cancela y deja el abono de Cartera con su reembolso, como en la base. */
+    const cancel = async (h: any) => {
+      await h.cancelSale();
+      for (const call of h.refunds.recordCancellationPendingRefunds.mock.calls) {
+        for (const leg of call[2]) {
+          const row = h.db().arPayments.find((abono: any) => abono.id === leg.ar_payment_id);
+          if (row) row.refunds = { state: 'completed' };
+        }
+      }
+    };
+
+    it.each(['cartera', 'orden'] as const)(
+      'con 40.000 devueltos (abono desde %s): orden, cuotas y Cartera deben 79.000, una sola vez',
+      async (via) => {
+        const h = await sale(via);
+        await cancel(h);
+        expect(cartera(h)).toMatchObject({ balance: 0, cancelled_amount: 79000, status: 'cancelled' });
+        expect(cuotas(h)).toEqual([[40000, 0, 'cancelled'], [0, 0, 'cancelled']]);
+
+        await h.reactivate();
+        expect(h.db().order).toMatchObject({ state: 'processing', total_paid: 0, remaining_balance: 79000 });
+        expect(cartera(h)).toMatchObject({
+          original_amount: 119000, paid_amount: 40000, cancelled_amount: 0, balance: 79000,
+          status: 'partial', cancelled_at: null, cancellation_reason: null, due_date: new Date('2027-01-15'),
+        });
+        expect(cuotas(h)).toEqual([[40000, 19500, 'partial'], [0, 59500, 'pending']]);
+        expect(h.events('credit_sale.reactivated')).toHaveLength(1);
+
+        // Doble clic: el segundo no suma otra vez.
+        const before = structuredClone(h.db());
+        expect(codeOf(await h.reactivate().catch((e: any) => e))).toBe('ORD_STATUS_001');
+        expect(h.db()).toEqual(before);
+      },
+    );
+
+    it.each(['cartera', 'orden'] as const)(
+      'volver a cancelar no devuelve otra vez el abono (desde %s) y Cartera queda en cero',
+      async (via) => {
+        const h = await sale(via);
+        await cancel(h);
+        expect(legsOf(h, 0)).toHaveLength(1);
+        await h.reactivate();
+        await cancel(h);
+        expect(legsOf(h, 1)).toEqual([]);
+        expect(cartera(h)).toMatchObject({ balance: 0, cancelled_amount: 79000, status: 'cancelled' });
+        await h.reactivate();
+        expect(h.db().order.remaining_balance).toBe(79000);
+        expect(cartera(h).balance).toBe(79000);
+      },
+    );
+
+    it('abonar y anular ese pago después deja la misma deuda en las tres', async () => {
+      const h = await sale('cartera');
+      await cancel(h);
+      await h.reactivate();
+      h.db().order.state = 'delivered';
+      await h.pay({ store_payment_method_id: CASH, amount: 30000 });
+      expect(h.db().order).toMatchObject({ total_paid: 30000, remaining_balance: 49000 });
+      const paid = h.db().payments.at(-1);
+      h.db().arPayments.push({ id: 400, payment_id: paid.id, amount: 30000, accounts_receivable_id: 90, payment_date: new Date() });
+      Object.assign(cartera(h), { paid_amount: 70000, balance: 49000 });
+
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 79000 });
+      expect(cartera(h).balance).toBe(79000);
+      expect(cuotas(h).reduce((sum: number, row: any[]) => sum + row[1], 0)).toBe(79000);
+    });
+
+    it('una cuota condonada antes de cancelar no revive', async () => {
+      const h = await sale('cartera');
+      await h.forgive(12);
+      await cancel(h);
+      await h.reactivate();
+      expect(h.db().order.remaining_balance).toBe(19500);
+      expect(cartera(h)).toMatchObject({ balance: 19500, cancelled_amount: 59500 });
+      expect(cuotas(h)).toEqual([[40000, 19500, 'partial'], [0, 0, 'forgiven']]);
+    });
+
+    it('una cuenta castigada sigue castigada, con su mismo saldo', async () => {
+      const h = await sale('cartera');
+      cartera(h).status = 'written_off';
+      await cancel(h);
+      await h.reactivate();
+      expect(cartera(h)).toMatchObject({ status: 'written_off', balance: 79000, cancelled_amount: 0 });
+      expect(h.db().order.remaining_balance).toBe(79000);
+    });
+
+    it('un pago en línea aprobado mientras estaba cancelada sigue por conciliar', async () => {
+      const h = await sale('cartera');
+      await h.pay({ store_payment_method_id: WOMPI, amount: 30000, wompi_payment_method: NEQUI });
+      const online = h.db().payments.at(-1).id;
+      await cancel(h);
+      await h.settle('succeeded', online);
+      await h.reactivate();
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 79000 });
+      expect(cartera(h).balance).toBe(79000);
+    });
+
+    it('una venta de contado no toca Cartera ni cuotas', async () => {
+      const h = build({ payment_form: '1' });
+      await h.cancelSale();
+      h.prisma.accounts_receivable.update.mockClear();
+      await h.reactivate();
+      expect(h.prisma.accounts_receivable.update).not.toHaveBeenCalled();
+      expect(h.prisma.order_installments.update).not.toHaveBeenCalled();
+      expect(h.events('credit_sale.reactivated')).toEqual([]);
+    });
   });
 
   it('QUI-1361: cancelar una venta de contado no avisa de ninguna venta a crédito', async () => {

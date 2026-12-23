@@ -8,8 +8,9 @@ import { GATEWAY_TABLE_PAYMENT_EVENT } from '../../tables/gateway-table-payment.
  */
 const SETTLED = ['succeeded', 'captured', 'partially_refunded', 'refunded'];
 
-function build(input: { amount: number; order?: Record<string, any>; abono?: number; payment?: Record<string, any> }) {
+function build(input: { amount: number; order?: Record<string, any>; abono?: number; payment?: Record<string, any>; others?: Array<Record<string, any>> }) {
   const abono = input.abono ?? 40000;
+  const others = input.others ?? [];
   const order: Record<string, any> = {
     id: 12, store_id: 3, order_number: 'M-12', customer_id: 5, state: 'delivered', payment_form: '2',
     active_financial_split_id: null, grand_total: 100000, subtotal_amount: 100000, discount_amount: 0, tax_amount: 0,
@@ -23,7 +24,7 @@ function build(input: { amount: number; order?: Record<string, any>; abono?: num
   const tx: any = {
     $queryRaw: jest.fn(async () => [{ id: 12, state: order.state }]),
     orders: {
-      findUnique: jest.fn(async () => ({ ...order, payments: [{ ...payment }] })),
+      findUnique: jest.fn(async () => ({ ...order, payments: [...others, { ...payment }] })),
       update: jest.fn(async ({ data }: any) => Object.assign(order, data)),
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
@@ -33,7 +34,7 @@ function build(input: { amount: number; order?: Record<string, any>; abono?: num
         ...payment, orders: { ...order }, store_payment_method: { system_payment_method: { type: 'wompi' } },
       })),
       findMany: jest.fn(async ({ where }: any) =>
-        SETTLED.includes(payment.state) && where.id?.not !== payment.id ? [{ ...payment }] : []),
+        [...others, payment].filter((row) => SETTLED.includes(row.state) && where.id?.not !== row.id).map((row) => ({ ...row }))),
       update: jest.fn(async ({ data }: any) => Object.assign(payment, data)),
       updateMany: jest.fn(async ({ data }: any) => {
         Object.assign(payment, data);
@@ -112,6 +113,43 @@ describe('Pago en línea en una mesa a crédito con abono en Cartera (QUI-1360)'
     expect(h.order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
     expect(h.events('payment.received')).toEqual([]);
     expect(h.events('credit.online_payment_unapplied')).toEqual([expect.objectContaining({ unapplied_amount: 50000 })]);
+  });
+
+  describe('un cobro anulado que Wompi aprueba después', () => {
+    const open = { total_paid: 0, remaining_balance: 100000 };
+
+    it('queda recibido y por conciliar, sin bajar la deuda ni registrar una venta', async () => {
+      const h = build({ amount: 60000, abono: 0, order: { ...open }, payment: { state: 'cancelled' } });
+      await h.approve();
+      expect(h.payment).toMatchObject({
+        state: 'succeeded',
+        gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+      });
+      expect(h.payment.gateway_response).not.toHaveProperty('applied_amount');
+      expect(h.order).toMatchObject(open);
+      await h.approve();
+      expect(h.order).toMatchObject(open);
+      expect(h.events('payment.received')).toEqual([]);
+      expect(h.events(GATEWAY_TABLE_PAYMENT_EVENT)).toHaveLength(1);
+    });
+
+    it.each([[100000, 0], [40000, 60000]])(
+      'un segundo pago por Wompi de %d se aplica entero y deja %d por cobrar',
+      async (amount, remaining_balance) => {
+        const h = build({
+          amount, abono: 0, order: { ...open },
+          others: [{
+            id: 70, state: 'succeeded', amount: 60000, withheld_amount: 0, paid_at: new Date(),
+            gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+          }],
+        });
+        await h.approve();
+        expect(h.order).toMatchObject({ total_paid: amount, remaining_balance });
+        // Cartera baja con este aviso: el mismo monto que la orden, sin sobrante.
+        expect(h.events('payment.received')).toEqual([expect.objectContaining({ payment_id: 77, amount })]);
+        expect(h.events('credit.online_payment_unapplied')).toEqual([]);
+      },
+    );
   });
 
   it('una mesa de contado con un pago de más sigue igual', async () => {

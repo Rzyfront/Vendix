@@ -3,17 +3,17 @@ import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
 import { getSettledOrderAmount } from '../services/payment-validator.service';
-import { fromCents, saleMoneyCents, toCents } from './credit-payment-legs.util';
+import { creditMoneyCents, fromCents, toCents } from './credit-payment-legs.util';
 
-type SalePayment = Parameters<typeof saleMoneyCents>[0] &
+type SalePayment = Parameters<typeof creditMoneyCents>[0] &
   NonNullable<Parameters<typeof getSettledOrderAmount>[0]['payments']>[number];
 
-/** Settled payments, without the part of an online abono left to reconcile. */
-function creditSettledCents(payments: readonly SalePayment[]): number {
+/** Settled payments, without the online money left to reconcile. */
+export function creditSettledCents(payments: readonly SalePayment[]): number {
   return payments
     .filter((payment) => SETTLED_PAYMENT_STATES.has(payment.state))
     .reduce(
-      (sum, payment) => sum + saleMoneyCents(payment) + toCents(payment.withheld_amount),
+      (sum, payment) => sum + creditMoneyCents(payment) + toCents(payment.withheld_amount),
       0,
     );
 }

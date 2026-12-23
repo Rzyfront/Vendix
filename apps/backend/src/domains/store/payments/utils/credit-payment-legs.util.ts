@@ -91,6 +91,8 @@ export function readCreditOnlineLeg(
 
 /** `gateway_event.source` del pago en línea que el personal descartó a mano. */
 export const CREDIT_DISCARD_SOURCE = 'manual_discard';
+/** `reconciliation_reason` del pago aprobado con el cobro o la venta ya anulados. */
+export const LATE_APPROVAL_REASON = 'approved_after_local_cancellation';
 /** `gateway_event.source` del pago en línea que venció sin confirmarse. */
 export const CREDIT_EXPIRED_SOURCE = 'credit_online_expired';
 
@@ -179,6 +181,23 @@ export function saleMoneyCents(payment: {
   }
   if (!wasCreditOnlineApproved(payment)) return 0;
   return toCents(payment.amount) - toCents(creditUnappliedAmount(payment));
+}
+
+/**
+ * QUI-1360 — dinero (en centavos) que un pago le abonó a una venta A CRÉDITO. Un pago en línea aprobado cuando su cobro ya estaba anulado
+ * se recibe sin tocar la orden ni Cartera: no es un abono hasta que se aplique
+ * (`applied_amount`) o se resuelva su conciliación.
+ */
+export function creditMoneyCents(payment: Parameters<typeof saleMoneyCents>[0]): number {
+  const response = asRecord(payment.gateway_response);
+  if (
+    response.reconciliation_required === true &&
+    response.reconciliation_reason === LATE_APPROVAL_REASON &&
+    response.applied_amount == null
+  ) {
+    return 0;
+  }
+  return saleMoneyCents(payment);
 }
 
 /** El pago no es un tramo en línea sin aprobar ni uno que quedó entero por conciliar. */

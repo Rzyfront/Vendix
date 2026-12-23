@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { creditBalanceDue, syncOrderBalanceFromPayments } from './order-balance-sync.util';
+import { assertWithinCreditBalance, creditBalanceDue, syncOrderBalanceFromPayments } from './order-balance-sync.util';
 
 /** QUI-1360 — el saldo de una venta a crédito cuenta los abonos de Cuentas por cobrar. */
 function ledger(input: {
@@ -31,6 +31,11 @@ function ledger(input: {
   return { db, mocks, sync: () => syncOrderBalanceFromPayments(mocks as unknown as Prisma.TransactionClient, 1) };
 }
 const paid = (amount: number, extra = {}) => ({ state: 'succeeded', amount, withheld_amount: 0, ...extra });
+/** Wompi lo aprobó después de anular su cobro: recibido, sin aplicar a la venta. */
+const late = (amount: number, response = {}) => paid(amount, {
+  paid_at: new Date(),
+  gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation', ...response },
+});
 const cuotas = (h: ReturnType<typeof ledger>) =>
   h.db.installments.map((row) => [row.amount_paid, row.remaining_balance, row.state]);
 
@@ -86,6 +91,28 @@ describe('syncOrderBalanceFromPayments (QUI-1360)', () => {
     expect(h.db.order).toMatchObject({ total_paid: 10000, remaining_balance: 90000 });
   });
 
+  it('un pago en línea aprobado tarde no cuenta hasta que se aplica, y entonces una sola vez', async () => {
+    // $100.000; Wompi aprueba $60.000 de un cobro anulado y luego se confirma una transferencia de $40.000.
+    const h = ledger({
+      order: { total_paid: 0, remaining_balance: 100000 }, payments: [late(60000), paid(40000)], installments: [50000, 50000],
+    });
+    await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 40000, remaining_balance: 60000 });
+    expect(cuotas(h)).toEqual([[40000, 10000, 'partial'], [0, 50000, 'pending']]);
+
+    h.mocks.payments.findMany.mockResolvedValue([late(60000, { applied_amount: 60000 }), paid(40000)]);
+    await h.sync();
+    await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+    expect(cuotas(h)).toEqual([[50000, 0, 'paid'], [50000, 0, 'paid']]);
+  });
+
+  it('de contado, el pago aprobado tarde sigue contando como hasta ahora', async () => {
+    const h = ledger({ order: { payment_form: '1', total_paid: 0, remaining_balance: 100000 }, payments: [late(60000)] });
+    await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 60000, remaining_balance: 40000 });
+  });
+
   it('una venta de contado sigue igual: total menos pagos, sin mirar la cartera', async () => {
     const h = ledger({
       order: { payment_form: '1', total_paid: 0, remaining_balance: 0 }, payments: [paid(48000, { withheld_amount: 2000 })],
@@ -103,7 +130,18 @@ describe('creditBalanceDue (QUI-1360)', () => {
     ['un pago ya escrito no resta dos veces', { total_paid: 70000, remaining_balance: 30000 }, [paid(30000)], 30000],
     ['un pago que la orden aún no refleja sí resta', { total_paid: 0, remaining_balance: 100000 }, [paid(30000)], 70000],
     ['un pago por confirmar no resta', { total_paid: 0, remaining_balance: 100000 }, [{ ...paid(30000), state: 'pending' }], 100000],
+    ['un pago aprobado tarde no resta', { total_paid: 0, remaining_balance: 100000 }, [late(60000)], 100000],
+    ['un pago aprobado tarde y ya aplicado no resta dos veces', { total_paid: 60000, remaining_balance: 40000 }, [late(60000, { applied_amount: 60000 })], 40000],
+    ['un pago tardío que reabrió la venta sí resta', { total_paid: 0, remaining_balance: 100000 }, [late(60000, { reconciliation_required: false })], 40000],
   ])('%s', (_case, order, payments, due) => {
     expect(creditBalanceDue(order, payments)).toBe(due);
+  });
+});
+
+describe('assertWithinCreditBalance (QUI-1360)', () => {
+  const order = { payment_form: '2', grand_total: 100000, total_paid: 0, remaining_balance: 100000 };
+  it('Pagos recibe una transferencia por todo el saldo aunque haya un pago tardío sin aplicar', () => {
+    expect(() => assertWithinCreditBalance(order, [late(60000)], 100000)).not.toThrow();
+    expect(() => assertWithinCreditBalance(order, [late(60000)], 100001)).toThrow();
   });
 });

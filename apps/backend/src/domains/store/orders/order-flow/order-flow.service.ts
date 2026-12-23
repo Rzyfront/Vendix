@@ -193,13 +193,14 @@ import {
   CREDIT_DISCARD_SOURCE,
   CREDIT_EXPIRED_SOURCE,
   CREDIT_ONLINE_PENDING_STATES,
+  creditMoneyCents,
   creditUnappliedAmount,
+  LATE_APPROVAL_REASON,
   wasCreditOnlineApproved,
   fromCents,
   pendingCreditOnlineCents,
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
-  saleMoneyCents,
   sumLegCents,
   toCents,
   type CreditLegMethod,
@@ -556,6 +557,23 @@ function isCouponOutOfUses(error: unknown): boolean {
   const stage = (error.getResponse() as { details?: { stage?: string } })
     .details?.stage;
   return stage === 'commit_coupon_exhausted' || stage === 'commit_coupon_race';
+}
+
+/**
+ * Abono de Cartera cuyo dinero ya se devolvió al cancelar la venta: su fila sigue
+ * en la cuenta de una venta reactivada, pero ya no está abonado.
+ */
+function returnedAbonoFilter(
+  payments: ReadonlyArray<{ id: number; state: string }>,
+): (row: { payment_id: number | null; refunds?: { state: string } | null }) => boolean {
+  const voidedIds = new Set(
+    payments
+      .filter((payment) => ['cancelled', 'failed'].includes(payment.state))
+      .map((payment) => payment.id),
+  );
+  return (row) =>
+    (row.refunds != null && !['failed', 'cancelled'].includes(row.refunds.state)) ||
+    (row.payment_id != null && voidedIds.has(row.payment_id));
 }
 
 @Injectable()
@@ -4779,16 +4797,8 @@ export class OrderFlowService {
       },
       select: { payment_id: true, amount: true, refunds: { select: { state: true } } },
     });
-    // Lo que se devolvió al cancelar la venta ya no está abonado, aunque su fila
-    // siga en la cartera de una venta reactivada.
-    const returnedIds = new Set(
-      order.payments
-        .filter((payment) => ['cancelled', 'failed'].includes(payment.state))
-        .map((payment) => payment.id),
-    );
-    const isHeld = (row: (typeof rows)[number]) =>
-      (!row.refunds || ['failed', 'cancelled'].includes(row.refunds.state)) &&
-      (row.payment_id == null || !returnedIds.has(row.payment_id));
+    const isReturned = returnedAbonoFilter(order.payments);
+    const isHeld = (row: (typeof rows)[number]) => !isReturned(row);
     const mirrored = new Set(rows.map((row) => row.payment_id));
     const sumRows = (kept: typeof rows) =>
       kept.reduce((sum, row) => sum + toCents(row.amount), 0);
@@ -4803,7 +4813,7 @@ export class OrderFlowService {
           ['captured', 'partially_refunded', 'refunded'].includes(payment.state) &&
           !mirrored.has(payment.id),
       )
-      .reduce((sum, payment) => sum + saleMoneyCents(payment), 0);
+      .reduce((sum, payment) => sum + creditMoneyCents(payment), 0);
     return {
       total: new Prisma.Decimal(fromCents(mirroredCents + looseCents)),
       receivableOnly: new Prisma.Decimal(
@@ -5135,7 +5145,7 @@ export class OrderFlowService {
           creditPaid.receivableOnly,
           activePayments
             .filter((p) => p.state === 'succeeded')
-            .reduce((sum, p) => sum + saleMoneyCents(p), 0),
+            .reduce((sum, p) => sum + creditMoneyCents(p), 0),
         );
         await this.restoreReceivableAfterVoid(tx, freshOrder, cancelledPaymentIds);
       }
@@ -10495,12 +10505,13 @@ export class OrderFlowService {
           },
           OR: [{ payment_id: null }, { payment_id: { notIn: [...coveredIds] } }],
         },
-        select: { amount: true },
+        select: { amount: true, payment_id: true, refunds: { select: { state: true } } },
       });
+      const isReturned = returnedAbonoFilter(order.payments);
       const receivedCents = [
         cashReversal?.amount,
         cashReversal?.withheld,
-        ...receivableAbonos.map((abono) => abono.amount),
+        ...receivableAbonos.filter((abono) => !isReturned(abono)).map((abono) => abono.amount),
         ...nonCashLegs.flatMap((leg) => [leg.amount, leg.withheld_amount]),
       ].reduce((sum: number, value) => sum + toCents(value), unappliedCents);
       if (receivedCents > toCents(order.grand_total) + 1) {
@@ -10887,7 +10898,11 @@ export class OrderFlowService {
    */
   private async voidOrderCreditBalances(
     tx: Prisma.TransactionClient,
-    order: { id: number; store_id: number },
+    order: {
+      id: number;
+      store_id: number;
+      payments: ReadonlyArray<{ id: number; state: string }>;
+    },
     reason: string,
     coveredPaymentIds: Set<number>,
   ): Promise<CancellationPendingLeg[]> {
@@ -10897,14 +10912,23 @@ export class OrderFlowService {
         store_id: order.store_id,
         source_type: { in: ['credit_sale', 'order'] },
       },
-      include: { ar_payments: { orderBy: { id: 'asc' } } },
+      include: {
+        ar_payments: {
+          orderBy: { id: 'asc' },
+          include: { refunds: { select: { state: true } } },
+        },
+      },
     });
+    const isReturned = returnedAbonoFilter(order.payments);
     const legs: CancellationPendingLeg[] = [];
     for (const ar of ars) {
       for (const abono of ar.ar_payments) {
         if (abono.payment_id != null && coveredPaymentIds.has(abono.payment_id)) {
           continue;
         }
+        // QUI-1361: una venta reactivada conserva en Cartera los abonos que su
+        // cancelación anterior ya devolvió.
+        if (isReturned(abono)) continue;
         legs.push({
           ar_payment_id: abono.id,
           amount: new Prisma.Decimal(abono.amount as any),
@@ -10940,6 +10964,91 @@ export class OrderFlowService {
       data: { state: 'cancelled', remaining_balance: 0, updated_at: new Date() },
     });
     return legs;
+  }
+
+  /**
+   * QUI-1361 — inverso de {@link voidOrderCreditBalances} al reactivar la venta:
+   * Cartera y las cuotas vuelven a deber lo que la orden conservó pendiente. Lo
+   * ya devuelto al cancelar no se revive: deja de contar como pagado en la orden
+   * y tampoco se vuelve a cobrar. Lo condonado y lo castigado siguen igual. Corre
+   * con la orden bloqueada.
+   */
+  private async restoreCreditOnReactivation(
+    tx: Prisma.TransactionClient,
+    order: { id: number; store_id: number; total_paid?: unknown; remaining_balance?: unknown },
+  ): Promise<void> {
+    const remainingCents = toCents(order.remaining_balance);
+    if (remainingCents <= 0) return;
+
+    // Las cuotas se pagan de la primera en adelante: lo pendiente se reparte
+    // desde la última.
+    const installments = await tx.order_installments.findMany({
+      where: { order_id: order.id, state: 'cancelled' },
+      orderBy: { installment_number: 'desc' },
+    });
+    let owedCents = remainingCents;
+    let nextDueDate: Date | null = null;
+    for (const row of installments) {
+      const paidCents = toCents(row.amount_paid);
+      const backCents = Math.min(toCents(row.amount) - paidCents, owedCents);
+      if (backCents <= 0) continue;
+      owedCents -= backCents;
+      nextDueDate = row.due_date;
+      await tx.order_installments.update({
+        where: { id: row.id },
+        data: {
+          remaining_balance: fromCents(backCents),
+          state: paidCents > 0 ? 'partial' : 'pending',
+          updated_at: new Date(),
+        },
+      });
+    }
+
+    const receivables = await tx.accounts_receivable.findMany({
+      where: {
+        source_id: order.id,
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+      },
+      orderBy: { id: 'asc' },
+    });
+    let missingCents =
+      remainingCents - receivables.reduce((sum, ar) => sum + toCents(ar.balance), 0);
+    for (const ar of receivables) {
+      if (ar.status !== 'cancelled') continue;
+      const backCents = Math.min(toCents(ar.cancelled_amount), missingCents);
+      if (backCents <= 0) continue;
+      missingCents -= backCents;
+      await tx.accounts_receivable.update({
+        where: { id: ar.id },
+        data: {
+          cancelled_amount: fromCents(toCents(ar.cancelled_amount) - backCents),
+          balance: fromCents(toCents(ar.balance) + backCents),
+          // El vencimiento lo pone el proceso diario.
+          status: toCents(ar.paid_amount) > 0 ? 'partial' : 'open',
+          cancelled_at: null,
+          cancellation_reason: null,
+          ...(nextDueDate ? { due_date: nextDueDate } : {}),
+          updated_at: new Date(),
+        },
+      });
+    }
+
+    const payments = await tx.payments.findMany({
+      where: { order_id: order.id },
+      select: { id: true, state: true, amount: true, paid_at: true, gateway_response: true },
+    });
+    const { total } = await this.sumCreditStillPaidInTx(
+      tx,
+      { id: order.id, store_id: order.store_id, payments },
+      [],
+    );
+    if (toCents(total) < toCents(order.total_paid)) {
+      await tx.orders.update({
+        where: { id: order.id },
+        data: { total_paid: total, updated_at: new Date() },
+      });
+    }
   }
 
   /**
@@ -11150,6 +11259,9 @@ export class OrderFlowService {
    * The reservation is BLOCKING: if any of those items lacks enough stock
    * the whole transaction is rolled back and a 400 is returned listing the
    * missing products. The cancelled payments are left as-is (audit trail).
+   *
+   * A credit sale also gets its debt back in Cartera and its installments
+   * ({@link restoreCreditOnReactivation}).
    */
   private async assertNoLiveRetentionFeeOrder(
     tx: Prisma.TransactionClient,
@@ -11259,6 +11371,20 @@ export class OrderFlowService {
       // and invoiced `GR-<id>` order. Reactivating while it is alive would charge
       // the customer the reservation fee AND the order: void it first.
       await this.assertNoLiveRetentionFeeOrder(tx, order.internal_notes);
+
+      // QUI-1361 — the debt comes back with the sale, once: a second click waits
+      // for the lock and finds the order already reactivated.
+      if (order.payment_form === '2') {
+        const locked = await lockOrderLifecycle(tx, orderId, order.store_id);
+        if (locked.state !== 'cancelled') {
+          throw new VendixHttpException(
+            ErrorCodes.ORD_STATUS_001,
+            `Cannot reactivate order in state '${locked.state}'. ` +
+              `Reactivation is only allowed from 'cancelled'.`,
+          );
+        }
+        await this.restoreCreditOnReactivation(tx, order);
+      }
 
       // 4. Re-reserve stock (BLOCKING).
       const missing: { product_id: number; product_name: string; available: number; required: number }[] = [];
@@ -12575,7 +12701,7 @@ export class OrderFlowService {
                   reconciliation_required: true,
                   reconciliation_reason: canApply
                     ? 'credit_balance_already_settled'
-                    : 'approved_after_local_cancellation',
+                    : LATE_APPROVAL_REASON,
                   previous_payment_state: payment.state,
                 }
               : {}),

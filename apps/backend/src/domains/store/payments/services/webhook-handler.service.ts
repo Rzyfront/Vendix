@@ -1,7 +1,7 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
-import { CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE, readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
+import { CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE, LATE_APPROVAL_REASON, readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   Injectable,
@@ -390,7 +390,7 @@ export class WebhookHandlerService {
           ...(prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {}),
           gateway_event: gatewayResponse,
           reconciliation_required: true,
-          reconciliation_reason: 'approved_after_local_cancellation',
+          reconciliation_reason: LATE_APPROVAL_REASON,
           previous_payment_state: payment.state,
           order_state: locked.state,
           ...(reopenClaimed ? { [LATE_REOPEN_CLAIMED_KEY]: true } : {}),
