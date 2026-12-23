@@ -311,6 +311,21 @@ describe('RefundMethodsService — refund overhaul availability', () => {
       expect(original.available).toBe(available);
       if (!available) expect(original.reason_unavailable).toContain('hechos con tarjeta');
     });
+
+    it.each([
+      ['nada entregado', 'processing', [null, null], false],
+      ['una parte entregada: lo decide la selección', 'processing', [new Date(), null], true],
+      ['entregada', 'finished', [new Date()], true],
+      ['mesa cerrada sin marca de entrega', 'finished', [null], true],
+    ])('%s', async (_name, state, delivered, available) => {
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        ...wompi(null), state, order_items: delivered.map((delivered_at) => ({ delivered_at })),
+      });
+      const { methods } = await service.getAvailableMethods(1);
+      const original = findMethod(methods, 'original_payment');
+      expect(original.available).toBe(available);
+      if (!available) expect(original.reason_unavailable).toContain('no se haya entregado');
+    });
   });
 
   describe('regression guard — el servicio NO consulta store_settings', () => {

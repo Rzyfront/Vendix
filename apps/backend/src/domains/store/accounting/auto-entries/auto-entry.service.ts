@@ -89,12 +89,6 @@ import {
  * (`saas_subscription_expense`) does follow it.
  */
 /**
- * QUI-1359 — what the per-unit tax rounding can add to a refund over the sum of its
- * lines (well under a cent per unit). Anything above it is not rounding.
- */
-const REFUND_LINE_ROUNDING_CENTS = 100n;
-
-/**
  * FQ3 r1 · P1-1: advisory-lock namespace that serializes a payroll run's
  * accrual (approval and payment can request it at the same time).
  */
@@ -117,6 +111,14 @@ const ORDER_RETURN_LOCK_KEY = 471211;
  * two connections (lock and writes), so the pool must never fill with locks.
  */
 const ORDER_RETURN_LOCK_SLOTS = 4;
+
+/**
+ * QUI-1359 — what the per-unit tax rounding can add to a refund over the sum of its
+ * lines: under a cent per returned unit, so the limit grows with the quantity (never
+ * below $1). Anything above it is not rounding.
+ */
+const refundLineRoundingCents = (lines: { quantity?: number | null }[]): bigint =>
+  BigInt(Math.max(100, lines.reduce((units, line) => units + Number(line.quantity ?? 0), 0)));
 
 /**
  * r7 H1 — liabilities that the payroll payment drains. Each one is debited
@@ -8802,7 +8804,7 @@ export class AutoEntryService {
         where: { order_id: data.order_id, state: 'completed' },
         select: {
           id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true,
-          refund_items: { select: { refund_amount: true } },
+          refund_items: { select: { refund_amount: true, quantity: true } },
         },
       });
       const returns = await db.return_orders.findMany({
@@ -8844,13 +8846,13 @@ export class AutoEntryService {
             const value = getCents(row.amount ?? 0) - residual;
             // QUI-1359: a gateway refund is worth what the gateway returned, a few
             // cents of rounding above its lines, which are what the note bills.
-            const lines = (row.refund_items ?? []) as { refund_amount: unknown }[];
+            const lines = (row.refund_items ?? []) as { refund_amount: unknown; quantity?: number | null }[];
             const billed =
               getCents(row.shipping_refund ?? 0) +
               lines.reduce((total, line) => total + getCents((line.refund_amount ?? 0) as any), 0n);
             const rounding = value - billed;
             const within_rounding =
-              lines.length > 0 && rounding > 0n && rounding <= REFUND_LINE_ROUNDING_CENTS;
+              lines.length > 0 && rounding > 0n && rounding <= refundLineRoundingCents(lines);
             return sum + (within_rounding ? billed : value);
           },
           0n,

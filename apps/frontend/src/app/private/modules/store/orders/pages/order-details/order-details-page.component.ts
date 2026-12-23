@@ -5878,6 +5878,12 @@ export class OrderDetailsPageComponent {
             (err as { message?: string })?.message ||
             'No se pudo resolver el reembolso';
           this.toastService.error(message);
+          // QUI-1359: al consultarla, la pasarela dijo que ya devolvió. El historial
+          // recargado lo avisa y solo deja completarlo por ese canal.
+          if (code === 'REFUND_GATEWAY_REVERSED_001' || code === 'REFUND_GATEWAY_CHANNEL_001') {
+            this.closeResolveRefundModal();
+            this.loadRefunds();
+          }
         },
       });
   }

@@ -29,10 +29,14 @@ import { OPEN_GATEWAY_REFUND_STATES, gatewayRefundClaim } from '../utils/gateway
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
 
+/** Consulta de si la pasarela ya devolvió: hay una persona esperando la respuesta. */
+const REVERSAL_QUERY_TIMEOUT_MS = 10_000;
+
 /** Devolución ya reservada en `refunds`, a la espera de la pasarela. */
 interface RefundClaim {
   id: number;
   order_id: number;
+  store_id: number;
   payment_id: number;
   reason: string | null;
   /** Dinero que se le pide a la pasarela. */
@@ -630,7 +634,7 @@ export class PaymentGatewayService {
     return await processor.refundPayment(transactionId, amount);
   }
 
-  async getPaymentStatus(transactionId: string): Promise<PaymentStatus> {
+  async getPaymentStatus(transactionId: string, timeoutMs?: number): Promise<PaymentStatus> {
     try {
       const payment = await this.prisma.payments.findFirst({
         where: { transaction_id: transactionId },
@@ -649,12 +653,32 @@ export class PaymentGatewayService {
       const processor = this.getProcessor(
         payment.store_payment_method?.system_payment_method?.type || 'card',
       );
-      return await processor.getPaymentStatus(transactionId);
+      return await processor.getPaymentStatus(transactionId, timeoutMs);
     } catch (error) {
       if (error instanceof PaymentError) {
         throw error;
       }
       throw new PaymentError(PaymentErrorCodes.PROCESSOR_ERROR, error.message);
+    }
+  }
+
+  /**
+   * QUI-1359 — ¿la pasarela ya devolvió este pago? `null`: no se pudo saber.
+   * Solo Wompi, que es la única que anula el pago y responde su estado real.
+   */
+  async wasPaymentReversed(transactionId: string): Promise<boolean | null> {
+    try {
+      const { gatewayResponse } = await this.getPaymentStatus(
+        transactionId,
+        REVERSAL_QUERY_TIMEOUT_MS,
+      );
+      const status = (gatewayResponse as { status?: unknown } | undefined)?.status;
+      return typeof status === 'string' ? status === 'VOIDED' : null;
+    } catch (error) {
+      this.logger.warn(
+        `Payment ${transactionId}: reversal status could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
     }
   }
 
@@ -1197,7 +1221,7 @@ export class PaymentGatewayService {
         },
         select: { id: true, reason: true },
       });
-      return { ...refund, order_id, payment_id: payment.id, cash_cents, withheld_cents };
+      return { ...refund, order_id, store_id, payment_id: payment.id, cash_cents, withheld_cents };
     });
   }
 
@@ -1221,8 +1245,8 @@ export class PaymentGatewayService {
     const where = { id: claim.id, state: refunds_state_enum.processing };
     const cash_cents = completed && result.amount > 0 ? toCents(result.amount) : claim.cash_cents;
     const amount = fromCents(cash_cents + claim.withheld_cents);
-    try {
-      const { count } = await this.prisma.refunds.updateMany({
+    const save = async (db: Prisma.TransactionClient | StorePrismaService) => {
+      const { count } = await (db as Prisma.TransactionClient).refunds.updateMany({
         where,
         data: {
           state,
@@ -1241,14 +1265,33 @@ export class PaymentGatewayService {
         },
       });
       if (count !== 1) throw new Error(`Refund #${claim.id} is no longer open`);
-      await this.updateOrderAfterRefund(claim.order_id, {
-        id: claim.id,
-        payment_id: claim.payment_id,
-        amount,
-        state,
-        refund_transaction_id,
-        reason: claim.reason,
-      });
+      await this.updateOrderAfterRefund(
+        claim.order_id,
+        {
+          id: claim.id,
+          payment_id: claim.payment_id,
+          amount,
+          state,
+          refund_transaction_id,
+          reason: claim.reason,
+        },
+        db,
+      );
+    };
+    try {
+      if (completed) {
+        // El reembolso y la orden se cierran juntos: si la orden no se puede marcar,
+        // el reembolso sigue abierto y se puede resolver a mano.
+        await this.prisma.$transaction(
+          async (tx) => {
+            await lockOrderLifecycle(tx, claim.order_id, claim.store_id);
+            await save(tx);
+          },
+          { timeout: 20_000, maxWait: 5_000 },
+        );
+      } else {
+        await save(this.prisma);
+      }
     } catch (error) {
       this.logger.error(
         `Refund #${claim.id} (order #${claim.order_id}): gateway answered '${result.status}' but it could not be saved: ${error instanceof Error ? error.message : String(error)}`,
@@ -1288,8 +1331,10 @@ export class PaymentGatewayService {
       refund_transaction_id: string | null;
       reason?: string | null;
     },
+    client: Prisma.TransactionClient | StorePrismaService = this.prisma,
   ) {
-    const order = await this.prisma.orders.findUnique({
+    const db = client as Prisma.TransactionClient;
+    const order = await db.orders.findUnique({
       where: { id: orderId },
       include: {
         payments: true,
@@ -1306,7 +1351,7 @@ export class PaymentGatewayService {
     // `RefundFlowService.recordCancellationPendingRefunds`: el reembolso vuelve
     // por el riel original del pago (`refund_method: 'original_payment'`).
     if (refund) {
-      await this.orderHistory?.record(this.prisma, {
+      await this.orderHistory?.record(db, {
         orderId,
         storeId: order.store_id,
         organizationId: (order as any).stores?.organization_id ?? undefined,
@@ -1334,7 +1379,7 @@ export class PaymentGatewayService {
       (refund.state === refunds_state_enum.completed ||
         refund.state === refunds_state_enum.failed)
     ) {
-      await this.orderHistory?.record(this.prisma, {
+      await this.orderHistory?.record(db, {
         orderId,
         storeId: order.store_id,
         organizationId: (order as any).stores?.organization_id ?? undefined,
@@ -1366,7 +1411,7 @@ export class PaymentGatewayService {
 
     if (netAmount <= 0 && totalRefunded > 0 && order.state !== 'refunded') {
       const previousState = order.state;
-      await this.prisma.orders.update({
+      await db.orders.update({
         where: { id: orderId },
         data: {
           state: 'refunded',
@@ -1375,7 +1420,7 @@ export class PaymentGatewayService {
       });
       // Plan order-truth-and-invoice-tz (Step 6) — mismo criterio de
       // origen que `updateOrderStatus`: confirmación de pasarela.
-      await this.orderHistory?.record(this.prisma, {
+      await this.orderHistory?.record(db, {
         orderId,
         storeId: order.store_id,
         organizationId: (order as any).stores?.organization_id ?? undefined,

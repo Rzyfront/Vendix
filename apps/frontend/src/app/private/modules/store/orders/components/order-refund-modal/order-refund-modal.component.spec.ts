@@ -202,6 +202,28 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
       expect(component.canSubmit()).toBeTrue();
     });
 
+    it('QUI-1359: al cambiar entre «Pago original» y otro método, el total por Wompi se cotiza otra vez', () => {
+      const component = open(1);
+      const quote = (total_refund: number, returns_whole_payment?: boolean) => ({
+        items: [], subtotal_refund: total_refund, tax_refund: 0, shipping_refund: 0, total_refund,
+        is_full_refund: true, already_refunded: 0, max_refundable: 18000, returns_whole_payment,
+      } as RefundCalculationResult);
+      component.refundMethod.set('original_payment');
+      component.preview.set(quote(18000, true));
+      previewRefund.calls.reset();
+      previewRefund.and.returnValue(of(quote(17999.99, true)));
+      component.selectRefundMethod('cash');
+      expect((previewRefund.calls.argsFor(0)[1] as CreateRefundRequest).refund_method).toBe('cash');
+      expect(component.effectiveTotalRefund()).toBe(17999.99);
+      component.selectRefundMethod('bank_transfer');
+      expect(previewRefund).toHaveBeenCalledTimes(1);
+
+      // Una venta sin Wompi vale lo mismo por cualquier método.
+      component.preview.set(quote(18000));
+      component.selectRefundMethod('original_payment');
+      expect(previewRefund).toHaveBeenCalledTimes(1);
+    });
+
     describe('el paso 3 nunca queda sin salida cuando la cotización rechaza la propina', () => {
       const quote = (over: Partial<RefundCalculationResult> = {}): RefundCalculationResult => ({
         items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,

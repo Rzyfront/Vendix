@@ -1,5 +1,7 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { FormControl, FormGroup, Validators } from '@angular/forms';
+import { throwError } from 'rxjs';
 import { OrderDetailsPageComponent } from './order-details-page.component';
 
 /** QUI-1359 — «Resolver manualmente» cuando consta que la pasarela ya devolvió. */
@@ -33,5 +35,27 @@ describe('OrderDetailsPageComponent — resolver un reembolso a mano', () => {
     const self = page();
     self.openResolveRefundModal({ id: 902, gateway_response: null });
     expect(channel(self)).toBe('');
+  });
+
+  it('si al consultarla la pasarela ya devolvió, cierra el formulario y recarga el historial', () => {
+    const self = page();
+    Object.assign(self, {
+      orderId: '1', ERROR_COPY: {}, destroyRef: { onDestroy: () => () => undefined },
+      isProcessingAction: signal(false),
+      toastService: { error: jasmine.createSpy('error') },
+      loadRefunds: jasmine.createSpy('loadRefunds'),
+      ordersFlowService: {
+        resolveRefund: () => throwError(() => new HttpErrorResponse({
+          status: 409, error: { error_code: 'REFUND_GATEWAY_REVERSED_001', message: 'ya devolvió' },
+        })),
+      },
+    });
+    self.openResolveRefundModal({ id: 900, gateway_response: { awaiting_gateway: true } });
+    self.resolveRefundForm.patchValue({ target_state: 'failed', resolution_notes: 'No aparece' });
+    self.syncResolvePayoutValidators('failed');
+    self.submitResolveRefund();
+    expect(self.toastService.error).toHaveBeenCalled();
+    expect(self.showResolveRefundModal()).toBeFalse();
+    expect(self.loadRefunds).toHaveBeenCalledTimes(1);
   });
 });

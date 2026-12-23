@@ -691,7 +691,7 @@ interface RefundItemState {
                   <button
                     type="button"
                     [attr.aria-pressed]="refundMethod() === method.value"
-                    (click)="refundMethod.set(method.value); selectedBankAccountId.set(null)"
+                    (click)="selectRefundMethod(method.value)"
                     [disabled]="!method.available"
                     class="w-full min-h-11 px-3 py-2 flex items-center gap-2.5 rounded-xl border text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                     [ngClass]="refundMethod() === method.value
@@ -1449,6 +1449,21 @@ export class OrderRefundModalComponent {
     // Re-fetch preview with updated shipping flag. Es seguro aun con «Otro
     // valor» inválido: la cotización omite ese valor (ver `buildPreviewDto`).
     this.loadPreview();
+  }
+
+  selectRefundMethod(method: RefundMethod): void {
+    const previous = this.refundMethod();
+    this.refundMethod.set(method);
+    this.selectedBankAccountId.set(null);
+    // QUI-1359 — la devolución total por Wompi vale lo pagado; por otro medio, lo que
+    // suman las líneas. Pueden diferir en centavos: se cotiza otra vez.
+    if (
+      this.preview()?.returns_whole_payment &&
+      (previous === 'original_payment') !== (method === 'original_payment')
+    ) {
+      this.clearPreviewDebounce();
+      this.loadPreview();
+    }
   }
 
   selectTipMode(mode: RefundTipMode): void {

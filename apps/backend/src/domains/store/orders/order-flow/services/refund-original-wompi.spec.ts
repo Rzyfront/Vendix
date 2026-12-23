@@ -461,6 +461,61 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     expect(h.db().stockReturned).toBe(2);
   });
 
+  /** Se pierde la respuesta y Wompi anula después: el reembolso quedó «En proceso». */
+  const voidedLate = async () => {
+    const h = build();
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    h.remote.status = 'VOIDED';
+    return h;
+  };
+
+  it('si Wompi confirmó tarde, «Fallido» se rechaza y solo se completa por la pasarela', async () => {
+    const h = await voidedLate();
+    await expect(h.resolve('failed')).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REVERSED_001' });
+    expect(h.db().refunds[0]).toMatchObject({
+      state: 'processing', gateway_response: { gateway_reversed: true, awaiting_gateway: false, stock_pending: true },
+    });
+    await expect(h.refund(2, 'cash')).rejects.toThrow();
+    intact(h);
+
+    await h.resolve('completed');
+    expect(h.db().order.state).toBe('refunded');
+    expect(h.db().stockReturned).toBe(2);
+    expect(h.voids).toHaveLength(1);
+  });
+
+  it('si Wompi confirmó tarde, tampoco se completa como devuelto por otro medio', async () => {
+    const h = await voidedLate();
+    await expect(h.resolve('completed', 900, RefundPayoutChannel.BANK_TRANSFER))
+      .rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_CHANNEL_001' });
+    expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
+    expect(h.delivery.deliver).not.toHaveBeenCalled();
+    intact(h);
+  });
+
+  it.each(['offline', 'hang'] as const)('si no se puede consultar a Wompi (%s), «Fallido» espera y queda la salida por otro medio', async (down) => {
+    const h = build();
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    h.remote[down] = true;
+    await expect(h.resolve('failed')).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_UNCHECKED_001' });
+    expect(h.db().refunds[0].state).toBe('processing');
+    await h.resolve('completed', 900, RefundPayoutChannel.BANK_TRANSFER);
+    expect(h.db().refunds[0]).toMatchObject({ state: 'completed', refund_method: 'bank_transfer' });
+  });
+
+  it('al completarla a mano, un intento en línea que sigue pendiente no queda «Reembolsado»', async () => {
+    const h = build();
+    h.db().payments.unshift({
+      ...h.db().payments[0], id: 99, state: 'pending', transaction_id: 'intento-viejo', paid_at: null, amount: 0,
+    });
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    await h.resolve('completed');
+    expect(h.db().payments.map((p: any) => [p.id, p.state])).toEqual([[99, 'pending'], [100, 'refunded']]);
+  });
+
   it('un reembolso antiguo en proceso, que ya había movido inventario, no lo repone otra vez', async () => {
     const h = build();
     h.remote.onVoid = () => new TypeError('socket hang up');
@@ -746,6 +801,7 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       ['2 × 38.000 al 8 %', sale([{ price: 38000, qty: 2, rate: 0.08, type: 'inc' }]), 1],
       ['2 × 2.000 al 5 %', sale([{ price: 2000, qty: 2, rate: 0.05 }]), 1],
       ['100 × 2.000 al 19 % (varios centavos)', sale([{ price: 2000, qty: 100, rate: 0.19 }]), 27],
+      ['372 × 2.000 al 19 % (más de un peso)', sale([{ price: 2000, qty: 372, rate: 0.19 }]), 101],
       ['varias líneas al 19, 8, 5 y 0 %', sale([
         { price: 9000, qty: 2, rate: 0.19 }, { price: 11000, qty: 2, rate: 0.08, type: 'inc' },
         { price: 12000, qty: 3, rate: 0.19 }, { price: 7000, qty: 3, rate: 0.05 }, { price: 4810, qty: 1, rate: 0 },
@@ -874,6 +930,12 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       // También si el resumen se pidió con otro método elegido.
       expect(await code({ include_shipping: false, refund_method: 'cash' })).toBe('REFUND_GATEWAY_FULL_ONLY_001');
       expect(await code({ refund_method: 'cash' })).toBeUndefined();
+      // Sin entregar se rechaza al enviar: el resumen también lo dice antes.
+      h.db().order.state = 'processing';
+      expect(await code({})).toBeUndefined();
+      h.db().items[0].delivered_at = null;
+      expect(await code({})).toBe('REFUND_PRE_DELIVERY_GATEWAY_001');
+      h.db().order.state = 'finished';
       h.db().payments[0].store_payment_method = { system_payment_method: { type: 'cash' } };
       expect(await code({ include_shipping: false })).toBeUndefined();
     });
@@ -949,6 +1011,18 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       await expect(h.direct()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
       expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
       await expect(h.direct()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_IN_PROGRESS_001' });
+      expect(h.voids).toHaveLength(1);
+    });
+
+    it('si la orden no se puede marcar, el reembolso de Vexi no queda «Completado» y se cierra a mano', async () => {
+      const h = build();
+      h.prisma.orders.update.mockRejectedValueOnce(new Error('orden bloqueada'));
+      await expect(h.direct()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
+      expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
+      intact(h);
+      await h.resolve('completed');
+      expect(h.db().refunds[0].state).toBe('completed');
+      expect(h.db().order.state).toBe('refunded');
       expect(h.voids).toHaveLength(1);
     });
 

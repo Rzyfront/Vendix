@@ -461,7 +461,7 @@ export class WompiProcessor extends BasePaymentProcessor {
 
   // ── Consulta de estado ──────────────────────
 
-  async getPaymentStatus(transactionId: string): Promise<PaymentStatus> {
+  async getPaymentStatus(transactionId: string, timeoutMs?: number): Promise<PaymentStatus> {
     try {
       const payment = await this.prisma.payments.findFirst({
         where: { transaction_id: transactionId },
@@ -480,7 +480,7 @@ export class WompiProcessor extends BasePaymentProcessor {
         config,
       );
 
-      const response = await client.getTransaction(transactionId);
+      const response = await client.getTransaction(transactionId, timeoutMs);
       const txn = response.data;
 
       return {

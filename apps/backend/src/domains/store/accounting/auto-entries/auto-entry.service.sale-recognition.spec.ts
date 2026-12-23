@@ -1251,14 +1251,16 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
     // QUI-1359 — Wompi devuelve el pago completo: el reembolso vale unos centavos
     // más que sus líneas, que son las que factura la nota crédito.
     it.each([
-      ['un centavo de redondeo: la NC ya reversó la venta', 0.01, false],
-      ['dos pesos de más no son redondeo: se registra la devolución', 2, true],
-    ])('%s', async (_name, extra, posts) => {
+      ['un centavo de redondeo: la NC ya reversó la venta', 0.01, 1, false],
+      ['372 unidades redondean $1,01: la NC ya reversó la venta', 1.01, 372, false],
+      ['$1,01 en una sola unidad no es redondeo: se registra la devolución', 1.01, 1, true],
+      ['dos pesos de más no son redondeo: se registra la devolución', 2, 1, true],
+    ])('%s', async (_name, extra, quantity, posts) => {
       const { service, createAutoEntry } = build({
         ...ncLane,
         refunds: [{
           id: 31, amount: 5950 + extra, subtotal_refund: 5000 + extra, tax_refund: 950,
-          shipping_refund: 0, refund_items: [{ refund_amount: 5950 }],
+          shipping_refund: 0, refund_items: [{ refund_amount: 5950, quantity }],
         }],
       });
 

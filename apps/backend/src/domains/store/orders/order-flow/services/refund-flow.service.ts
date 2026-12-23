@@ -1201,6 +1201,7 @@ export class RefundFlowService {
           },
         },
         refunds: { select: { state: true, amount: true } },
+        order_items: { where: { cancelled_at: null }, select: { id: true, delivered_at: true } },
       },
     });
 
@@ -1239,7 +1240,13 @@ export class RefundFlowService {
     });
     if (paymentType !== 'wompi') return calculation;
     // QUI-1359 — se avisa en el resumen, no después de enviar.
-    const block = this.gatewayReturnBlock(channelPayments, paymentType, calculation);
+    const returned = new Set(dto.items.map((item) => item.order_item_id));
+    const undelivered =
+      isPreDeliveryRefundState(order.state) &&
+      order.order_items.some((line) => returned.has(line.id) && line.delivered_at == null);
+    const block = undelivered
+      ? ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001
+      : this.gatewayReturnBlock(channelPayments, paymentType, calculation);
     return block
       ? { ...calculation, original_payment_block: { code: block.code, message: block.devMessage } }
       : calculation;
@@ -2534,6 +2541,41 @@ export class RefundFlowService {
     }
   }
 
+  /**
+   * QUI-1359 — the gateway may have returned the money after its answer was lost.
+   * Before closing that refund as «Fallido», or as paid through another channel, ask
+   * it: if it did, the refund keeps that record and can only be completed as gateway.
+   */
+  private async assertGatewayDidNotReturn(
+    refund: { id: number; order_id: number; open: OpenGatewayRefund },
+    payment: RefundLeg | undefined,
+    targetState: 'completed' | 'failed',
+  ): Promise<void> {
+    if (!payment?.transaction_id || refundPaymentType(payment) !== 'wompi') return;
+    const reversed = await this.paymentGatewayService.wasPaymentReversed(payment.transaction_id);
+    if (reversed === false) return;
+    if (reversed === null) {
+      // `failed` frees the money to be returned again, so it needs the answer.
+      // Completing it does not: it stays as the way out if the gateway never answers.
+      if (targetState === 'completed') return;
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_UNCHECKED_001);
+    }
+    await this.prisma.refunds.updateMany({
+      where: { id: refund.id, order_id: refund.order_id, state: { in: OPEN_GATEWAY_REFUND_STATES } },
+      data: {
+        gateway_response: {
+          ...refund.open, awaiting_gateway: false, gateway_reversed: true,
+        } as Prisma.InputJsonObject,
+        updated_at: new Date(),
+      },
+    });
+    throw new VendixHttpException(
+      targetState === 'failed'
+        ? ErrorCodes.REFUND_GATEWAY_REVERSED_001
+        : ErrorCodes.REFUND_GATEWAY_CHANNEL_001,
+    );
+  }
+
   /** QUI-1359 — rejects, before writing anything, what the gateway cannot return. */
   private assertGatewayCanReturn(
     ...args: Parameters<RefundFlowService['gatewayReturnBlock']>
@@ -3740,6 +3782,7 @@ export class RefundFlowService {
             state: true,
             amount: true,
             paid_at: true,
+            transaction_id: true,
             gateway_response: true,
             store_payment_method: {
               select: { system_payment_method: { select: { type: true } } },
@@ -3816,6 +3859,16 @@ export class RefundFlowService {
     if (openGateway.answer_due_at && Date.parse(openGateway.answer_due_at) > Date.now()) {
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_ANSWERING_001);
     }
+    if (
+      openGateway.awaiting_gateway === true &&
+      (targetState === 'failed' || payoutChannel !== RefundPayoutChannel.GATEWAY)
+    ) {
+      await this.assertGatewayDidNotReturn(
+        { id: refundId, order_id: orderId, open: openGateway },
+        order.payments.find((p) => p.id === refund.payment_id),
+        targetState,
+      );
+    }
     // The money did leave: `failed` would free the ceiling to return it twice.
     if (targetState === 'failed' && openGateway.gateway_reversed === true) {
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_REVERSED_001);
@@ -3878,7 +3931,12 @@ export class RefundFlowService {
       REFUNDABLE_STATES.includes(order.state);
     // Piernas liquidadas con el mismo predicado del paso 2: una pierna
     // `partially_refunded` sigue en juego para promoverse a `refunded`.
-    const settledLegs = selectRefundableLegs(order.payments);
+    // QUI-1359 — una devolución por pasarela solo toca el pago que se cobró, nunca un
+    // intento en línea que sigue pendiente (igual que su cierre automático).
+    const settledLegs =
+      openGateway.awaiting_gateway || openGateway.gateway_reversed
+        ? selectRefundChannelPayments(order.payments)
+        : selectRefundableLegs(order.payments);
 
     const newState = targetState === 'completed'
       ? refunds_state_enum.completed
