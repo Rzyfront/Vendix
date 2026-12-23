@@ -292,6 +292,11 @@
                 <div class="flex items-baseline justify-between gap-3 text-text-secondary">
                   <dt>Impuestos</dt><dd class="font-mono tabular-nums text-right">{{ money(order()?.tax_amount || 0) | currency }}</dd>
                 </div>
+                @if ((money(order()?.tip_amount) ?? 0) > 0) {
+                  <div class="flex items-baseline justify-between gap-3 text-text-secondary">
+                    <dt>Propina</dt><dd class="font-mono tabular-nums text-right">{{ money(order()?.tip_amount) | currency }}</dd>
+                  </div>
+                }
                 <div class="flex items-baseline justify-between gap-3 font-bold text-text-primary">
                   <dt>Total</dt><dd class="font-mono tabular-nums text-right">{{ money(order()?.grand_total) | currency }}</dd>
                 </div>
@@ -302,7 +307,7 @@
                   <dt>Saldo</dt><dd class="font-mono tabular-nums text-right text-base">{{ balance() | currency }}</dd>
                 </div>
               </dl>
-              @if (budget() && Number(order()?.grand_total) > Number(budget()?.amount)) {
+              @if (budget() && (money(order()?.grand_total) ?? 0) - (money(order()?.tip_amount) ?? 0) > Number(budget()?.amount)) {
                 <div class="p-3 rounded-xl border border-warning/25 bg-warning/10 text-xs text-text-primary flex items-start gap-2" role="status">
                   <app-icon name="alert-triangle" [size]="14" class="shrink-0 mt-0.5 text-warning" />
                   <span class="min-w-0 break-words">La cuenta supera el presupuesto autorizado por el cliente ({{ money(budget()?.amount) | currency }}). Ajusta el techo en «Techo de presupuesto autorizado» para poder cobrarla.</span>

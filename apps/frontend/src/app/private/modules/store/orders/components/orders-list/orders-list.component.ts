@@ -51,6 +51,8 @@ import {
 } from '../../interfaces/order.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { orderStateColor } from '../../../../../../shared/utils/status-tone.util';
+import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPrintService } from '../../services/order-print.service';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
@@ -187,6 +189,8 @@ export class OrdersListComponent {
   private authFacade = inject(AuthFacade);
   /** QUI-1328 — ver `ORDERS_LIST_EMBEDDED`. */
   readonly embedded = inject(ORDERS_LIST_EMBEDDED, { optional: true }) === true;
+  /** Solo la tabla incrustada muestra la hora, siempre en la zona de la tienda. */
+  private readonly storeSettings = this.embedded ? inject(StoreSettingsFacade) : null;
   /** T10 B3 — gate de industria reusado por `columns` y `cardConfig`. */
   readonly isRestaurant = computed<boolean>(() => this.authFacade.isRestaurant());
   /** Gate de industria para la columna Estación (espejo de Mesa). */
@@ -713,12 +717,18 @@ export class OrdersListComponent {
     const money = 'whitespace-nowrap tabular-nums';
     const overrides: Record<string, Partial<TableColumn>> = {
       order_number: { label: 'Orden', cellClass: () => 'whitespace-nowrap' },
+      created_at: {
+        label: 'Fecha',
+        cellClass: () => 'whitespace-nowrap tabular-nums',
+        transform: (value: unknown) => this.formatEmbeddedDate(value),
+      },
       customer_name: {
         label: 'Cliente',
         sortable: false,
         grow: true,
         cellClass: () => 'w-20 !min-w-full truncate',
       },
+      channel: { label: 'Canal' },
       mesa: {
         label: 'Mesa',
         // La zona se corta solo donde la mitad es angosta.
@@ -828,6 +838,8 @@ export class OrdersListComponent {
       detailKeys.push({
         key: 'mesa',
         label: 'Mesa',
+        // Mesa o estación, nunca las dos: solo la que tenga la orden.
+        show: (item) => !!item?.mesa,
         transform: (value: unknown) =>
           value == null || value === '' ? '—' : (value as string),
         infoIconTransform: (value: unknown) =>
@@ -840,6 +852,7 @@ export class OrdersListComponent {
       detailKeys.push({
         key: 'estacion',
         label: 'Estación',
+        show: (item) => !!item?.estacion && !item?.mesa,
         transform: (value: unknown) =>
           value == null || value === '' ? '—' : (value as string),
         infoIconTransform: (value: unknown) =>
@@ -2303,6 +2316,23 @@ export class OrdersListComponent {
     };
     return (
       statusMap[status] || status.charAt(0).toUpperCase() + status.slice(1)
+    );
+  }
+
+  /** «22 dic, 5:21 p. m.»; con el año solo si no es el actual. */
+  private formatEmbeddedDate(value: unknown): string {
+    if (typeof value !== 'string' || !value) return '—';
+    const timezone = this.storeSettings?.timezone() ?? 'America/Bogota';
+    const year = (date: string | Date) => formatStoreDateTime(date, timezone, { year: 'numeric' });
+    return (
+      formatStoreDateTime(value, timezone, {
+        day: 'numeric',
+        month: 'short',
+        ...(year(value) === year(new Date()) ? {} : { year: '2-digit' as const }),
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      }) || '—'
     );
   }
 
