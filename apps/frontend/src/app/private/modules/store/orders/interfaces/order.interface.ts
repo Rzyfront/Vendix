@@ -710,6 +710,8 @@ export interface OrderItem {
       status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
       daily_number?: number | null;
       fired_at?: string | Date | null;
+      /** QUI-1366 — estación (KDS) del ticket: «Barra». */
+      kds?: { name: string } | null;
     };
   }>;
   /**
@@ -1440,6 +1442,8 @@ export type OrderEventType =
   | 'customer_changed'
   // QUI-1284 — vendedor corregido: payload {from_user_id, from_label, to_user_id, to_label}.
   | 'seller_changed'
+  // QUI-1366 — la barra lo dejó listo para el mesero: payload {station_name, product_name}.
+  | 'item_ready'
   | 'item_delivered'
   | 'item_cancelled'
   | 'item_delivery_reverted'

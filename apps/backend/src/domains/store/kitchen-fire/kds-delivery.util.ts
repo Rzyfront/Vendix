@@ -5,7 +5,8 @@ import { normalizeKitchenMode, usesKdsBoard } from './kitchen-mode.util';
 /**
  * QUI-1278 — regla ÚNICA de «Entrega por KDS»: un producto que no se prepara
  * (agua, gaseosa, cerveza) llega a la pantalla de su estación como «Por
- * entregar» y alguien lo cierra con «Entregar».
+ * entregar». QUI-1366: entra en «Pendientes», la estación lo marca «Listo» y
+ * solo entonces la mesa o la orden lo pueden entregar.
  *
  * Todos los canales (caja, mesa, QR de mesa, tienda en línea, pedidos
  * programados, cambios de ítems) la usan a través de

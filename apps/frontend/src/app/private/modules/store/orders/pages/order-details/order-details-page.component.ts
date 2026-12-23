@@ -216,7 +216,12 @@ import { formatStockWarningSummary } from '../../../../../../core/utils/stock-sh
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { PosShippingService } from '../../../pos/services/pos-shipping.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
-import { kitchenLineLabel } from '../../../restaurant-ops/kds/utils/order-item-service-state.util';
+import {
+  awaitingStationLabel,
+  awaitingStationText,
+  awaitsStation,
+  kitchenLineLabel,
+} from '../../../restaurant-ops/kds/utils/order-item-service-state.util';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { ResendDishModalComponent } from '../../../restaurant-ops/kds/components/resend-dish-modal/resend-dish-modal.component';
 import { PosShippingOption } from '../../../pos/models/shipping.model';
@@ -1315,6 +1320,13 @@ export function orderEventLabel(
     const count = Array.isArray(itemIds) ? itemIds.length : 0;
     if (count === 0) return base;
     return `${base} — ${count} ${count === 1 ? 'plato' : 'platos'}`;
+  }
+  if (evt.event_type === 'item_ready') {
+    // QUI-1366: primer paso de la entrega por KDS, de la estación al mesero.
+    const station = evt.payload?.['station_name'];
+    const product = evt.payload?.['product_name'];
+    const base = `Listo en ${typeof station === 'string' && station ? station : 'barra'}`;
+    return typeof product === 'string' && product ? `${base} — ${product}` : base;
   }
   if (evt.event_type === 'balance_adjusted') {
     // QUI-1127: partial route delivery collected only the delivered value.
@@ -7084,6 +7096,24 @@ export class OrderDetailsPageComponent {
     return kitchenStateForItem(item); // items are pre-sorted desc by the backend include
   }
 
+  /** QUI-1366 — la barra (u otra estación) aún no lo marca listo en su pantalla. */
+  awaitsStation(item: OrderItem): boolean {
+    const ks = this.kitchenStateFor(item);
+    return (
+      !item.delivered_at &&
+      !item.cancelled_at &&
+      awaitsStation({
+        isDeliveryOnly: ks?.is_delivery_only,
+        kitchenStatus: ks?.status,
+        physicalKitchen: this.kitchenTicketPrint.isPhysicalKitchen(),
+      })
+    );
+  }
+
+  private stationNameOf(item: OrderItem): string | null {
+    return item.kitchen_ticket_items?.[0]?.kitchen_ticket?.kds?.name ?? null;
+  }
+
   /**
    * Restaurant Suite — KDS deep-link: navega al board del KDS abriendo el
    * modal de ESTE ticket (`?ticket=<kitchen_ticket_id>`). Disparado al
@@ -8142,7 +8172,8 @@ export class OrderDetailsPageComponent {
   });
 
   private buildItemRow(item: OrderItem): OrderItemRowView {
-    const ks = this.managedByKitchen(item) ? this.kitchenStateFor(item) : null;
+    const waiting = this.awaitsStation(item);
+    const ks = this.managedByKitchen(item) || waiting ? this.kitchenStateFor(item) : null;
     const po = item.production_order;
     const attributes = this.parseVariantAttributes(item.variant_attributes);
     // QUI-1152: la reserva viaja en la nota como `[BOOKING:{...}]`; nunca se
@@ -8171,7 +8202,9 @@ export class OrderDetailsPageComponent {
       kitchen: ks
         ? {
             physical: this.kitchenTicketPrint.isPhysicalKitchen(),
-            label: this.kitchenStateLabel(ks),
+            label: waiting
+              ? awaitingStationLabel(this.stationNameOf(item))
+              : this.kitchenStateLabel(ks),
             variant: this.kitchenBadgeVariant(ks),
             ticketId: ks.kitchen_ticket_id ?? null,
           }
@@ -8228,7 +8261,9 @@ export class OrderDetailsPageComponent {
             : 'Entregado'
           : delivery === 'deliverable'
             ? 'Marcar entregado'
-            : 'Aún no está listo para entregar',
+            : waiting
+              ? awaitingStationText(this.stationNameOf(item))
+              : 'Aún no está listo para entregar',
     };
   }
 
