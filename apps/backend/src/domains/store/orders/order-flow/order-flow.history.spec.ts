@@ -1005,7 +1005,7 @@ describe('OrderFlowService.deliverOrderItem — la barra aún no lo marca listo 
     const service = new OrderFlowService(
       prismaMock as unknown as StorePrismaService,
       { emit: jest.fn() } as any,
-      {} as any, {} as any, {} as any, {} as any, {} as any,
+      {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
       { commitOrderLines } as any,
     );
     jest.spyOn(service as any, 'getOrder').mockResolvedValue({
