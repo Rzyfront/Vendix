@@ -8,7 +8,7 @@ import { RefundCalculationService } from './refund-calculation.service';
 import { RefundFlowService } from './refund-flow.service';
 import { RefundPayoutChannel } from '../dto/resolve-refund.dto';
 import { WebhookHandlerService } from '../../../payments/services/webhook-handler.service';
-import { GATEWAY_VOID_NOTICED_EVENT } from '../../../payments/utils/gateway-refund-claim.util';
+import { GATEWAY_VOID_NOTICED_EVENT, LATE_VOID_WINDOW_MS } from '../../../payments/utils/gateway-refund-claim.util';
 
 /**
  * QUI-1359 — «Pago original» sobre una venta de contado pagada toda por Wompi.
@@ -276,13 +276,24 @@ function build(sold?: ReturnType<typeof sale>) {
   const preview = (over: Record<string, unknown> = {}) => service.previewRefund(1, everything(over));
   /** La otra ruta: `POST /store/payments/:id/refund`, la que usa Vexi. */
   const direct = (amount?: number) => gateway.refundPayment(TX, amount, 'Vexi');
-  /** «Resolver manualmente» desde el historial de la orden. */
-  const resolve = (
+  /** «Resolver manualmente» desde el historial de la orden, sin esperar. */
+  const resolveNow = (
     state: 'completed' | 'failed', id = 900, channel = RefundPayoutChannel.GATEWAY,
   ): Promise<any> => service.manuallyResolveRefund(
     1, id, state, 'Revisado en Wompi', 3,
     ...(state === 'completed' ? ['COMP-1', channel] as const : []),
   );
+  /** Pasa el plazo de espera de una devolución sin confirmar. */
+  const waitOver = () => db.refunds.forEach((row: any) => {
+    if (row.gateway_response?.late_void_until) {
+      row.gateway_response = { ...row.gateway_response, late_void_until: new Date(Date.now() - 1).toISOString() };
+    }
+  });
+  /** Lo mismo, con el plazo ya vencido. */
+  const resolve = (...args: Parameters<typeof resolveNow>): Promise<any> => {
+    waitOver();
+    return resolveNow(...args);
+  };
   const webhook = new WebhookHandlerService(
     prisma, emitter as any, { runInStoreContext: (_store: number, work: any) => work() } as any,
     { recordGatewayVoid: (input: any) => service.recordGatewayVoid(input) } as any,
@@ -294,7 +305,7 @@ function build(sold?: ReturnType<typeof sale>) {
   const alerts = () => emitter.emit.mock.calls
     .filter((call) => call[0] === GATEWAY_VOID_NOTICED_EVENT).map((call) => call[1]);
   return {
-    notice, alerts,
+    notice, alerts, waitOver, resolveNow,
     resolve, delivery, coverage, refundAll, preview, direct,
     db: () => db, remote, voids, refund, prisma, stock, history,
     events: (name: string) => emitter.emit.mock.calls.filter((call) => call[0] === name),
@@ -784,6 +795,217 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       expect(h.db().refunds[0]).not.toHaveProperty('gateway_response');
       expect(h.alerts()).toEqual([expect.objectContaining({ payment_id: 100, refund_id: null, outcome })]);
       untouched(h);
+    });
+  });
+
+  describe('plazo de espera de una devolución sin confirmar', () => {
+    const unconfirmed = async (ask: 'refund' | 'direct' = 'refund') => {
+      const h = build();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h[ask]();
+      return h;
+    };
+    const { CASH, BANK_TRANSFER, STORE_CREDIT } = RefundPayoutChannel;
+
+    it.each(['refund', 'direct'] as const)('(%s) no se libera como «Fallido» ni por otro canal, y dice cuánto falta', async (ask) => {
+      const h = await unconfirmed(ask);
+      const error = await h.resolveNow('failed').catch((e) => e);
+      expect(error.errorCode).toBe('REFUND_GATEWAY_WAIT_001');
+      expect(error.message).toContain(`Faltan ${LATE_VOID_WINDOW_MS / 60_000} minutos.`);
+      for (const channel of [CASH, BANK_TRANSFER, STORE_CREDIT]) {
+        await expect(h.resolveNow('completed', 900, channel)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_WAIT_001' });
+      }
+      expect(h.db().refunds[0].state).toBe('processing');
+      expect(h.delivery.deliver).not.toHaveBeenCalled();
+      intact(h);
+
+      h.waitOver();
+      await h.resolveNow('failed');
+      expect(h.db().refunds[0].state).toBe('failed');
+    });
+
+    it('en el último minuto dice que falta 1 minuto', async () => {
+      const h = await unconfirmed();
+      h.db().refunds[0].gateway_response.late_void_until = new Date(Date.now() + 20_000).toISOString();
+      expect((await h.resolveNow('failed').catch((e) => e)).message).toContain('Falta 1 minuto.');
+    });
+
+    it.each(['offline', 'hang'] as const)('sin poder consultar a Wompi (%s) también espera, y después no queda trabada', async (down) => {
+      const h = await unconfirmed();
+      h.remote[down] = true;
+      await expect(h.resolveNow('completed', 900, CASH)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_WAIT_001' });
+      h.waitOver();
+      await h.resolveNow('completed', 900, CASH);
+      expect(h.db().refunds[0]).toMatchObject({ state: 'completed', refund_method: 'cash' });
+    });
+
+    it('si Wompi la anula durante la espera, al consultarla solo se cierra por la pasarela, sin esperar', async () => {
+      const h = await unconfirmed();
+      h.remote.status = 'VOIDED';
+      await expect(h.resolveNow('completed', 900, CASH)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_CHANNEL_001' });
+      await h.resolveNow('completed');
+      expect(h.db().refunds).toEqual([expect.objectContaining({ state: 'completed', refund_method: 'gateway' })]);
+      expect(h.db().order.state).toBe('refunded');
+    });
+
+    it('el aviso que llega durante la espera alerta una vez y deja cerrarla de inmediato', async () => {
+      const h = await unconfirmed();
+      await h.notice();
+      await h.notice();
+      expect(h.alerts()).toEqual([expect.objectContaining({ refund_id: 900, outcome: 'to_close' })]);
+      h.waitOver();
+      await expect(h.resolveNow('failed')).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REVERSED_001' });
+      await h.resolveNow('completed');
+      expect(h.db().order.state).toBe('refunded');
+    });
+
+    it('el reintento después de «Fallido» tiene su propia espera', async () => {
+      const h = await unconfirmed();
+      await h.resolve('failed');
+      await h.refund();
+      expect(h.db().refunds.map((r: any) => r.state)).toEqual(['failed', 'processing']);
+      await expect(h.resolveNow('failed', 901)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_WAIT_001' });
+      await h.resolve('failed', 901);
+      expect(h.db().refunds.map((r: any) => r.state)).toEqual(['failed', 'failed']);
+    });
+
+    it('si el proceso murió sin respuesta, la espera ya había quedado guardada', async () => {
+      const h = build();
+      let claimed: any;
+      const accept = h.remote.onVoid;
+      h.remote.onVoid = () => { claimed = structuredClone(h.db().refunds[0].gateway_response); return accept(); };
+      await h.refund();
+      expect(Date.parse(claimed.late_void_until) - Date.parse(claimed.answer_due_at)).toBe(LATE_VOID_WINDOW_MS);
+    });
+
+    it('dos personas la cierran a la vez por canales distintos: queda una sola salida', async () => {
+      const h = await unconfirmed();
+      h.waitOver();
+      const results = await Promise.allSettled([
+        h.resolveNow('completed', 900, CASH), h.resolveNow('completed', 900, BANK_TRANSFER),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(h.delivery.deliver).toHaveBeenCalledTimes(1);
+      expect(h.db().stockReturned).toBe(2);
+    });
+  });
+
+  describe('reembolsar por otro medio un pago que Wompi ya anuló', () => {
+    const VOIDED = { errorCode: 'REFUND_PAYMENT_VOIDED_001' };
+    const byCash = (h: ReturnType<typeof build>, over: Record<string, unknown> = {}) =>
+      h.refundAll({ refund_method: 'cash', ...over });
+    const oneUnit = { items: [{ order_item_id: 11, quantity: 1, inventory_action: 'restock' }], include_shipping: false };
+
+    it.each(['cash', 'bank_transfer', 'store_credit'])('por «%s» exige confirmarlo y sin eso no registra nada', async (refund_method) => {
+      const h = build();
+      await h.notice();
+      await expect(byCash(h, { refund_method })).rejects.toMatchObject(VOIDED);
+      await expect(byCash(h, { refund_method, confirm_voided_payment: false })).rejects.toMatchObject(VOIDED);
+      expect(h.db().refunds).toEqual([]);
+      expect(h.db().stockReturned).toBe(0);
+      intact(h);
+
+      expect((await byCash(h, { refund_method, confirm_voided_payment: true })).state).toBe('completed');
+      expect(h.history.record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        type: 'refund_created', payload: expect.objectContaining({ voided_payment_confirmed: true }),
+      }));
+    });
+
+    it('el resumen lo avisa antes de enviar, con el valor del pago', async () => {
+      const h = build();
+      expect(await h.preview({ refund_method: 'cash' })).not.toHaveProperty('voided_payment');
+      await h.notice();
+      expect((await h.preview({ refund_method: 'cash' })).voided_payment)
+        .toMatchObject({ amount: TOTAL, code: 'REFUND_PAYMENT_VOIDED_001' });
+    });
+
+    it('sin la constancia nada cambia', async () => {
+      const h = build();
+      expect((await byCash(h)).state).toBe('completed');
+      const created = h.history.record.mock.calls.find((call) => call[1].type === 'refund_created');
+      expect(created[1].payload).not.toHaveProperty('voided_payment_confirmed');
+    });
+
+    it('por «Pago original» no hay nada que confirmar: Wompi no devuelve dos veces', async () => {
+      const h = build();
+      await h.notice();
+      h.remote.status = 'VOIDED';
+      expect((await h.refund()).state).toBe('completed');
+      expect(h.voids).toEqual([]);
+    });
+
+    it('si el aviso entra mientras la persona envía, el servidor también lo rechaza', async () => {
+      const h = build();
+      const [, refund] = await Promise.allSettled([h.notice(), byCash(h)]);
+      expect(refund).toMatchObject({ status: 'rejected', reason: VOIDED });
+      expect(h.db().refunds).toEqual([]);
+    });
+
+    it('una parte en efectivo también lo exige', async () => {
+      const h = build();
+      await h.notice();
+      await expect(byCash(h, oneUnit)).rejects.toMatchObject(VOIDED);
+      expect((await byCash(h, { ...oneUnit, confirm_voided_payment: true })).state).toBe('completed');
+    });
+
+    it('si una parte ya había salido y luego Wompi anula, devolver el resto exige confirmarlo', async () => {
+      const h = build();
+      await byCash(h, oneUnit);
+      await h.notice();
+      await h.notice();
+      expect(h.alerts()).toEqual([expect.objectContaining({ outcome: 'paid_twice' })]);
+      await expect(byCash(h, oneUnit)).rejects.toMatchObject(VOIDED);
+      expect((await byCash(h, { ...oneUnit, confirm_voided_payment: true })).state).toBe('completed');
+      expect(h.db().order.state).toBe('refunded');
+    });
+
+    it('el aviso repetido después de confirmarlo no vuelve a alertar', async () => {
+      const h = build();
+      await h.notice();
+      await byCash(h, { confirm_voided_payment: true });
+      await h.notice();
+      expect(h.alerts()).toEqual([expect.objectContaining({ outcome: 'no_refund' })]);
+    });
+
+    it('con dos pagos y uno solo anulado, avisa por el valor de ese pago', async () => {
+      const h = build();
+      h.db().payments[0].amount = 60000;
+      h.db().payments.push({
+        ...h.db().payments[0], id: 101, transaction_id: 'efectivo-1', amount: 40000,
+        store_payment_method: { system_payment_method: { type: 'cash' } },
+      });
+      await h.notice();
+      expect((await h.preview({ refund_method: 'cash' })).voided_payment?.amount).toBe(60000);
+      await expect(byCash(h, oneUnit)).rejects.toMatchObject(VOIDED);
+
+      // Cuando ese pago ya tiene su reembolso por la pasarela, el otro no pregunta.
+      h.db().refunds.push({
+        id: 900, order_id: 1, payment_id: 100, amount: 60000, state: 'completed', refund_method: 'gateway',
+      });
+      expect(await h.preview({ ...oneUnit, items: [], refund_method: 'cash' })).not.toHaveProperty('voided_payment');
+    });
+
+    it('dos personas a la vez: cada una necesita su propia confirmación', async () => {
+      const h = build();
+      await h.notice();
+      const results = await Promise.allSettled([
+        byCash(h, { ...oneUnit, confirm_voided_payment: true }), byCash(h, oneUnit),
+      ]);
+      expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+      expect(results[1]).toMatchObject({ reason: VOIDED });
+      expect(h.db().refunds).toHaveLength(1);
+    });
+
+    it('un reembolso abierto de ese pago no se cierra por otro medio aunque Wompi no responda', async () => {
+      const h = build();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.refund();
+      h.db().payments[0].gateway_response = { void_noticed_at: new Date().toISOString() };
+      h.remote.offline = true;
+      await expect(h.resolve('completed', 900, RefundPayoutChannel.CASH))
+        .rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_CHANNEL_001' });
+      await h.resolve('completed');
+      expect(h.db().order.state).toBe('refunded');
     });
   });
 

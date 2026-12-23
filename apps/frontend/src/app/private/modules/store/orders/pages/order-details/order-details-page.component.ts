@@ -6843,6 +6843,14 @@ export class OrderDetailsPageComponent {
    * F2 de cocina). Solo presentación. Sin motivo (o código desconocido)
    * devuelve `null` y el template deja el badge actual intacto.
    */
+  /** QUI-1359 — Wompi anuló este pago y Vendix todavía lo cuenta como recibido. */
+  isVoidedByGateway(payment: Payment): boolean {
+    return (
+      !!payment.gateway_response?.void_noticed_at &&
+      ['succeeded', 'captured', 'partially_refunded'].includes(payment.state)
+    );
+  }
+
   paymentCancellationLabel(payment: Payment): string | null {
     if (payment?.state !== 'cancelled') return null;
     const code = (

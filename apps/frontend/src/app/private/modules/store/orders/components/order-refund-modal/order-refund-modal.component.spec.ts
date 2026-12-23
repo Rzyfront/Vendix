@@ -224,6 +224,24 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
       expect(previewRefund).toHaveBeenCalledTimes(1);
     });
 
+    it('QUI-1359: una cotización que llega tarde no pisa a la última ni al modal ya cerrado', () => {
+      const component = open(1);
+      const quote = (total_refund: number) => ({ items: [], total_refund } as unknown as RefundCalculationResult);
+      const [first, second, third] = [1, 2, 3].map(() => new Subject<RefundCalculationResult>());
+      previewRefund.and.returnValues(first, second, third);
+      component.loadPreview();
+      component.loadPreview();
+      second.next(quote(200));
+      first.next(quote(100));
+      expect(component.preview()?.total_refund).toBe(200);
+      expect(component.isLoadingPreview()).toBeFalse();
+
+      component.loadPreview();
+      component.onModalClosed();
+      third.next(quote(300));
+      expect(component.preview()).toBeNull();
+    });
+
     describe('el paso 3 nunca queda sin salida cuando la cotización rechaza la propina', () => {
       const quote = (over: Partial<RefundCalculationResult> = {}): RefundCalculationResult => ({
         items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
@@ -412,6 +430,37 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
         component.refundMethod.set('cash');
         expect(component.originalPaymentWarning()).toBeNull();
         expect(component.canSubmit()).toBeTrue();
+      });
+
+      it('si Wompi ya anuló un pago, por otro medio no deja enviar sin confirmarlo', () => {
+        const { component } = submit(throwError(() => new Error('x')));
+        component.preview.update((preview) => ({
+          ...preview!, voided_payment: { amount: 56500, code: 'REFUND_PAYMENT_VOIDED_001', message: 'Ya devuelto' },
+        }));
+        component.selectRefundMethod('original_payment');
+        expect(component.voidedPaymentWarning()).toBeNull();
+        expect(component.canSubmit()).toBeTrue();
+
+        component.selectRefundMethod('cash');
+        expect(component.voidedPaymentWarning()?.amount).toBe(56500);
+        expect(component.canSubmit()).toBeFalse();
+        expect(component['buildDto']().confirm_voided_payment).toBeUndefined();
+        component.voidedPaymentConfirmed.set(true);
+        expect(component.canSubmit()).toBeTrue();
+        expect(component['buildDto']().confirm_voided_payment).toBeTrue();
+
+        // Cambiar de método exige confirmarlo otra vez.
+        component.selectRefundMethod('bank_transfer');
+        expect(component.canSubmit()).toBeFalse();
+      });
+
+      it('si el aviso de Wompi llegó después del resumen, vuelve a cotizar para pedir la confirmación', () => {
+        previewRefund.calls.reset();
+        const { component } = submit(
+          throwError(() => Object.assign(new Error('Ya devuelto'), { errorCode: 'REFUND_PAYMENT_VOIDED_001' })),
+        );
+        expect(previewRefund).toHaveBeenCalledTimes(1);
+        expect(component.submitError()).toContain('Ya devuelto');
       });
 
       it('tras un error, al cerrar pide recargar la orden una sola vez', () => {
@@ -747,5 +796,27 @@ describe('OrderRefundModalComponent — plantilla real (QUI-1300)', () => {
     component.refundMethod.set('original_payment');
     fixture.detectChanges();
     expect(text()).toContain('solo sirve para devolver el pago completo');
+  });
+
+  it('QUI-1359: el resumen muestra el pago ya anulado y la casilla para confirmarlo', async () => {
+    const component = await openTipped();
+    previewRefund.and.returnValue(of({
+      items: [], subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+      tip_total: 11300, tip_already_refunded: 5000, tip_pending: 6300,
+      tip_refund: 6300, tip_refundable: 6300, total_refund: 6300,
+      is_full_refund: true, already_refunded: 118000, max_refundable: 6300,
+      voided_payment: { amount: 124300, code: 'REFUND_PAYMENT_VOIDED_001', message: 'Puede recibir el dinero dos veces.' },
+    } as RefundCalculationResult));
+    component.reason.set('Propina pendiente');
+    component.refundMethod.set('cash');
+    component.nextStep();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(text()).toContain('Pago ya devuelto por Wompi');
+    expect(component.canSubmit()).toBeFalse();
+    (fixture.nativeElement as HTMLElement).ownerDocument
+      .querySelector<HTMLInputElement>('[data-testid="refund-voided-payment-confirm"]')!.click();
+    expect(component.canSubmit()).toBeTrue();
   });
 });

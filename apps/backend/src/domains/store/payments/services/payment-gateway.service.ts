@@ -28,6 +28,7 @@ import { fromCents, readCreditOnlineLeg, toCents } from '../utils/credit-payment
 import {
   OPEN_GATEWAY_REFUND_STATES,
   gatewayRefundClaim,
+  lateVoidWait,
   lockRefundAndReadVoidNotice,
 } from '../utils/gateway-refund-claim.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
@@ -1260,6 +1261,7 @@ export class PaymentGatewayService {
             state === refunds_state_enum.processing
               ? {
                   awaiting_gateway: true,
+                  ...lateVoidWait(),
                   message: result.message ?? null,
                   gateway: result.gatewayResponse ?? null,
                 }

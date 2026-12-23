@@ -12,6 +12,12 @@ import { Prisma, refunds_state_enum } from '@prisma/client';
 /** Longer than the worst case of a gateway call (bounded by its own timeouts). */
 export const GATEWAY_ANSWER_WINDOW_MS = 3 * 60_000;
 
+/**
+ * Espera antes de liberar un reembolso sin confirmar («Fallido» u otro canal): la
+ * pasarela puede anular el pago minutos después de no haber respondido.
+ */
+export const LATE_VOID_WINDOW_MS = 10 * 60_000;
+
 /** Estados de un reembolso por pasarela que todavía no tiene respuesta final. */
 export const OPEN_GATEWAY_REFUND_STATES: refunds_state_enum[] = [
   refunds_state_enum.processing,
@@ -22,7 +28,59 @@ export const OPEN_GATEWAY_REFUND_STATES: refunds_state_enum[] = [
 export const gatewayRefundClaim = (now = Date.now()) => ({
   awaiting_gateway: true,
   answer_due_at: new Date(now + GATEWAY_ANSWER_WINDOW_MS).toISOString(),
+  // Si el proceso muere sin respuesta, la espera ya quedó guardada.
+  ...lateVoidWait(now + GATEWAY_ANSWER_WINDOW_MS),
 });
+
+/** Hasta cuándo un reembolso sin confirmar no se puede liberar. */
+export const lateVoidWait = (from = Date.now()) => ({
+  late_void_until: new Date(from + LATE_VOID_WINDOW_MS).toISOString(),
+});
+
+/** Minutos que faltan para `until`, hacia arriba. `0`: ya venció o no hay plazo. */
+export function minutesUntil(until: string | null | undefined, now = Date.now()): number {
+  const left = until ? Date.parse(until) - now : 0;
+  return left > 0 ? Math.ceil(left / 60_000) : 0;
+}
+
+export const waitText = (minutes: number): string =>
+  minutes === 1 ? 'Falta 1 minuto.' : `Faltan ${minutes} minutos.`;
+
+/** Cuándo avisó la pasarela que anuló este pago (`payments.gateway_response`). */
+export function readVoidNoticedAt(response: unknown): string | null {
+  const at = (response as { void_noticed_at?: unknown } | null | undefined)?.void_noticed_at;
+  return typeof at === 'string' ? at : null;
+}
+
+/**
+ * Pagos que la pasarela ya anuló y Vendix todavía cuenta como dinero recibido:
+ * devolverlos por otro medio le daría el dinero dos veces al cliente. No cuentan los
+ * que ya tienen su propio reembolso por la pasarela, abierto o completado.
+ */
+export function voidedPaymentsStillHeld<
+  P extends { id: number; state: string; amount?: unknown; gateway_response?: unknown },
+>(
+  payments: readonly P[] | null | undefined,
+  refunds:
+    | ReadonlyArray<{ state: string; payment_id?: number | null; refund_method?: string | null }>
+    | null
+    | undefined,
+): P[] {
+  const settledByGateway = (paymentId: number) =>
+    (refunds ?? []).some(
+      (r) =>
+        r.payment_id === paymentId &&
+        (r.refund_method === 'original_payment' || r.refund_method === 'gateway') &&
+        (r.state === refunds_state_enum.completed ||
+          (OPEN_GATEWAY_REFUND_STATES as string[]).includes(r.state)),
+    );
+  return (payments ?? []).filter(
+    (p) =>
+      ['succeeded', 'captured', 'partially_refunded'].includes(p.state) &&
+      readVoidNoticedAt(p.gateway_response) !== null &&
+      !settledByGateway(p.id),
+  );
+}
 
 /**
  * Bloquea la fila del reembolso antes de guardar una respuesta SIN confirmar. `true`:

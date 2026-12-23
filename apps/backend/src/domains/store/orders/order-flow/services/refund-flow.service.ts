@@ -73,7 +73,12 @@ import {
   GATEWAY_VOID_NOTICED_EVENT,
   OPEN_GATEWAY_REFUND_STATES,
   gatewayRefundClaim,
+  lateVoidWait,
   lockRefundAndReadVoidNotice,
+  minutesUntil,
+  readVoidNoticedAt,
+  voidedPaymentsStillHeld,
+  waitText,
   type GatewayVoidNoticedEvent,
 } from '../../../payments/utils/gateway-refund-claim.util';
 import {
@@ -186,6 +191,8 @@ interface OpenGatewayRefund {
   stock_error?: string;
   /** Until then the request that asked the gateway owns the refund. */
   answer_due_at?: string;
+  /** Until then it can only be closed as returned by the gateway. */
+  late_void_until?: string;
   /** When the store was told that the gateway returned it (`recordGatewayVoid`). */
   void_noticed_at?: string;
 }
@@ -385,6 +392,8 @@ function refundPaymentType(
 export interface RefundPreviewResult extends RefundCalculationResult {
   /** QUI-1359 — por qué «Pago original» no puede devolver esta selección. */
   original_payment_block?: { code: string; message: string };
+  /** QUI-1359 — Wompi ya anuló un pago de la venta: por otro medio hay que confirmarlo. */
+  voided_payment?: { amount: number; code: string; message: string };
 }
 
 export interface RefundAllocationLeg {
@@ -1219,7 +1228,7 @@ export class RefundFlowService {
             store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
           },
         },
-        refunds: { select: { state: true, amount: true } },
+        refunds: { select: { state: true, amount: true, payment_id: true, refund_method: true } },
         order_items: { where: { cancelled_at: null }, select: { id: true, delivered_at: true } },
       },
     });
@@ -1245,7 +1254,7 @@ export class RefundFlowService {
     // otro techo que el que valida la creación es una promesa rota.
     const channelPayments = selectRefundChannelPayments(order.payments);
     const paymentType = refundPaymentType(channelPayments[0]);
-    const calculation = await this.calculationService.calculate({
+    const quote = await this.calculationService.calculate({
       order_id: orderId,
       items: dto.items,
       include_shipping: dto.include_shipping,
@@ -1257,6 +1266,15 @@ export class RefundFlowService {
         ? { whole_payment: dto.refund_method === 'original_payment' ? 'settle' as const : 'check' as const }
         : {}),
     });
+    const voided = voidedPaymentsStillHeld(order.payments, order.refunds);
+    const calculation: RefundPreviewResult = voided.length === 0 ? quote : {
+      ...quote,
+      voided_payment: {
+        amount: fromCents(voided.reduce((sum, p) => sum + toCents(p.amount), 0)),
+        code: ErrorCodes.REFUND_PAYMENT_VOIDED_001.code,
+        message: ErrorCodes.REFUND_PAYMENT_VOIDED_001.devMessage,
+      },
+    };
     if (paymentType !== 'wompi') return calculation;
     // QUI-1359 — se avisa en el resumen, no después de enviar.
     const returned = new Set(dto.items.map((item) => item.order_item_id));
@@ -1572,8 +1590,10 @@ export class RefundFlowService {
             state: true,
             grand_total: true,
             active_financial_split_id: true,
-            payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
-            refunds: { select: { state: true, amount: true, refund_method: true } },
+            payments: {
+              select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+            },
+            refunds: { select: { state: true, amount: true, payment_id: true, refund_method: true } },
           },
         });
         if (!fresh || !REFUNDABLE_STATES.includes(fresh.state)) {
@@ -1595,6 +1615,16 @@ export class RefundFlowService {
           // Re-checked under the lock: an invoice issued since the pre-tx
           // check freezes the lines (ORD_INVOICED_LOCKED_001).
           await assertOrderNotInvoiceLocked(tx, orderId);
+        }
+        // QUI-1359 — read under the lock: the gateway's notice may have just arrived.
+        // Through the gateway there is nothing to confirm: it does not pay twice.
+        const voidedPayments = awaitsReversal
+          ? []
+          : voidedPaymentsStillHeld(fresh.payments, fresh.refunds);
+        if (voidedPayments.length > 0 && dto.confirm_voided_payment !== true) {
+          throw new VendixHttpException(ErrorCodes.REFUND_PAYMENT_VOIDED_001, undefined, {
+            payment_ids: voidedPayments.map((p) => p.id),
+          });
         }
         if (!gatewayClaim) {
           this.assertNoGatewayRefundInProgress(dto.refund_method, order.payments, fresh.refunds);
@@ -1705,6 +1735,7 @@ export class RefundFlowService {
             refund_id: refund.id,
             refund_method: dto.refund_method,
             is_full_refund: calculation.is_full_refund,
+            ...(voidedPayments.length > 0 ? { voided_payment_confirmed: true } : {}),
           },
         });
 
@@ -2571,7 +2602,8 @@ export class RefundFlowService {
    * QUI-1359 — the gateway may have returned the money after its answer was lost.
    * Before closing that refund by hand, ask it. If it did return it, the refund keeps
    * that record and can only be completed as gateway; if the payment is still
-   * approved, it cannot be completed as returned by the gateway.
+   * approved, it cannot be completed as returned by the gateway, and closing it any
+   * other way waits until `late_void_until`.
    */
   private async assertGatewayAgrees(
     refund: { id: number; order_id: number; open: OpenGatewayRefund },
@@ -2579,8 +2611,23 @@ export class RefundFlowService {
     targetState: 'completed' | 'failed',
     throughGateway: boolean,
   ): Promise<void> {
-    if (!payment?.transaction_id || refundPaymentType(payment) !== 'wompi') return;
-    const reversed = await this.paymentGatewayService.wasPaymentReversed(payment.transaction_id);
+    // Freeing the balance (or paying through another channel) waits: the gateway may
+    // still void the payment. It always expires, so nothing stays stuck.
+    const assertWaitIsOver = () => {
+      const minutes = throughGateway ? 0 : minutesUntil(refund.open.late_void_until);
+      if (minutes === 0) return;
+      throw new VendixHttpException(
+        ErrorCodes.REFUND_GATEWAY_WAIT_001,
+        `${ErrorCodes.REFUND_GATEWAY_WAIT_001.devMessage} ${waitText(minutes)}`,
+        { retry_at: refund.open.late_void_until },
+      );
+    };
+    if (!payment?.transaction_id || refundPaymentType(payment) !== 'wompi') return assertWaitIsOver();
+    // The gateway's own notice settles it, even if it cannot be asked now.
+    const reversed =
+      readVoidNoticedAt(payment.gateway_response) !== null ||
+      (await this.paymentGatewayService.wasPaymentReversed(payment.transaction_id));
+    if (reversed !== true) assertWaitIsOver();
     if (reversed === false) {
       if (!throughGateway) return;
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_STILL_APPROVED_001);
@@ -2754,7 +2801,7 @@ export class RefundFlowService {
             gateway_response: {
               ...(returned
                 ? { gateway_reversed: true, void_noticed_at: new Date().toISOString() }
-                : { awaiting_gateway: true }),
+                : { awaiting_gateway: true, ...lateVoidWait() }),
               stock_pending: true,
               message: reversal.message ?? null,
               gateway: reversal.gatewayResponse ?? null,
@@ -2809,7 +2856,9 @@ export class RefundFlowService {
           id: true,
           store_id: true,
           order_number: true,
-          payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+          payments: {
+            select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+          },
           refunds: {
             select: {
               id: true, state: true, amount: true, payment_id: true, refund_method: true,
@@ -2848,7 +2897,11 @@ export class RefundFlowService {
           receivedCents(order.payments);
       // The request that asked for it is still running: it closes the refund itself,
       // and if it cannot, it finds this record and tells the store.
-      const alreadyTold = !!saved.void_noticed_at;
+      const holdsBalance = !!open || reopens;
+      const alreadyTold =
+        !!saved.void_noticed_at ||
+        // Told before that refund existed: whoever paid it out confirmed knowing it.
+        (!holdsBalance && readVoidNoticedAt(payment.gateway_response) !== null);
       await tx.refunds.updateMany({
         where: { id: target.id, order_id: orderId, state: target.state },
         data: {
@@ -2866,8 +2919,10 @@ export class RefundFlowService {
           updated_at: new Date(),
         },
       });
+      // Nothing reserves what is left of this payment: the next refund must ask first.
+      if (!holdsBalance && payment.state !== 'refunded') await this.noteVoidOnPayment(tx, paymentId);
       const outcome: GatewayVoidNoticedEvent['outcome'] =
-        open || reopens ? 'to_close' : elsewhere ? 'paid_twice' : 'failed';
+        holdsBalance ? 'to_close' : elsewhere ? 'paid_twice' : 'failed';
       return { order, payment, refundId: target.id, reopens, outcome, tell: !answering && !alreadyTold };
     });
     if (!noticed) return;
@@ -2889,26 +2944,7 @@ export class RefundFlowService {
     },
     P extends { id: number; amount: unknown; withheld_amount?: unknown },
   >(tx: Prisma.TransactionClient, order: O, payment: P) {
-    // Its `gateway_response` also keeps the recognized sale: read it under the row lock.
-    await tx.$queryRaw`SELECT id FROM payments WHERE id = ${payment.id} FOR UPDATE`;
-    const row = await tx.payments.findUnique({
-      where: { id: payment.id },
-      select: { gateway_response: true },
-    });
-    const saved = row?.gateway_response;
-    const fields =
-      saved && typeof saved === 'object' && !Array.isArray(saved)
-        ? saved
-        : saved == null ? {} : { message: saved };
-    if ('void_noticed_at' in fields) return null;
-    await tx.payments.update({
-      where: { id: payment.id },
-      data: {
-        gateway_response: {
-          ...fields, void_noticed_at: new Date().toISOString(),
-        } as Prisma.InputJsonObject,
-      },
-    });
+    if (!(await this.noteVoidOnPayment(tx, payment.id))) return null;
     // Another payment's refund already returned part of this one.
     const returned = order.refunds
       .filter((r) => r.state === 'completed')
@@ -2916,6 +2952,31 @@ export class RefundFlowService {
     const outcome: GatewayVoidNoticedEvent['outcome'] =
       returned + settledCents(payment) > receivedCents(order.payments) ? 'paid_twice' : 'no_refund';
     return { order, payment, refundId: null, reopens: false, outcome, tell: true };
+  }
+
+  /** Keeps the notice in the payment. `false`: it was already there. */
+  private async noteVoidOnPayment(tx: Prisma.TransactionClient, paymentId: number): Promise<boolean> {
+    // Its `gateway_response` also keeps the recognized sale: read it under the row lock.
+    await tx.$queryRaw`SELECT id FROM payments WHERE id = ${paymentId} FOR UPDATE`;
+    const row = await tx.payments.findUnique({
+      where: { id: paymentId },
+      select: { gateway_response: true },
+    });
+    const saved = row?.gateway_response;
+    const fields =
+      saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? saved
+        : saved == null ? {} : { message: saved };
+    if ('void_noticed_at' in fields) return false;
+    await tx.payments.update({
+      where: { id: paymentId },
+      data: {
+        gateway_response: {
+          ...fields, void_noticed_at: new Date().toISOString(),
+        } as Prisma.InputJsonObject,
+      },
+    });
+    return true;
   }
 
   private announceGatewayVoid(
@@ -4067,7 +4128,11 @@ export class RefundFlowService {
     // QUI-1359 — while the gateway answers, that request closes the refund:
     // closing it by hand now could hide a refund that did go out.
     if (openGateway.answer_due_at && Date.parse(openGateway.answer_due_at) > Date.now()) {
-      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_ANSWERING_001);
+      throw new VendixHttpException(
+        ErrorCodes.REFUND_GATEWAY_ANSWERING_001,
+        `${ErrorCodes.REFUND_GATEWAY_ANSWERING_001.devMessage} ${waitText(minutesUntil(openGateway.answer_due_at))}`,
+        { retry_at: openGateway.answer_due_at },
+      );
     }
     const throughGateway =
       targetState === 'completed' && payoutChannel === RefundPayoutChannel.GATEWAY;

@@ -37,7 +37,7 @@ describe('OrderDetailsPageComponent — resolver un reembolso a mano', () => {
     expect(channel(self)).toBe('');
   });
 
-  const submitWithError = (self: any, code: string, form: Record<string, string>) => {
+  const submitWithError = (self: any, code: string, form: Record<string, string>, message = 'aviso') => {
     Object.assign(self, {
       orderId: '1', ERROR_COPY: {}, destroyRef: { onDestroy: () => () => undefined },
       isProcessingAction: signal(false),
@@ -45,7 +45,7 @@ describe('OrderDetailsPageComponent — resolver un reembolso a mano', () => {
       loadRefunds: jasmine.createSpy('loadRefunds'),
       ordersFlowService: {
         resolveRefund: () => throwError(() => new HttpErrorResponse({
-          status: 409, error: { error_code: code, message: 'aviso' },
+          status: 409, error: { error_code: code, message },
         })),
       },
     });
@@ -61,6 +61,23 @@ describe('OrderDetailsPageComponent — resolver un reembolso a mano', () => {
     expect(self.toastService.error).toHaveBeenCalled();
     expect(self.showResolveRefundModal()).toBeFalse();
     expect(self.loadRefunds).toHaveBeenCalledTimes(1);
+  });
+
+  it('durante la espera muestra cuánto falta y deja el formulario abierto', () => {
+    const self = page();
+    submitWithError(self, 'REFUND_GATEWAY_WAIT_001', { target_state: 'failed' },
+      'Wompi todavía puede confirmar esta devolución. Faltan 7 minutos.');
+    expect(self.toastService.error).toHaveBeenCalledOnceWith(jasmine.stringContaining('Faltan 7 minutos'));
+    expect(self.showResolveRefundModal()).toBeTrue();
+  });
+
+  it('avisa en el pago que Wompi ya anuló, mientras siga contando como recibido', () => {
+    const self = page();
+    const payment = (state: string, void_noticed_at?: string) => ({ state, gateway_response: { void_noticed_at } });
+    expect(self.isVoidedByGateway(payment('succeeded', '2026-12-22T10:00:00Z'))).toBeTrue();
+    expect(self.isVoidedByGateway(payment('refunded', '2026-12-22T10:00:00Z'))).toBeFalse();
+    expect(self.isVoidedByGateway(payment('succeeded'))).toBeFalse();
+    expect(self.isVoidedByGateway({ state: 'succeeded' })).toBeFalse();
   });
 
   it('si la pasarela dice que el pago sigue aprobado, avisa y deja el formulario abierto para cambiar', () => {
