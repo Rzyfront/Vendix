@@ -407,6 +407,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_CARD_ONLY_001:
     'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_NOT_FOUND_001:
+    'No encontramos este pago en la pasarela, así que no se le puede pedir la devolución. Elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_REJECTED_001:
     'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_IN_PROGRESS_001:

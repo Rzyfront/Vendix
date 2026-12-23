@@ -1252,15 +1252,22 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
     // más que sus líneas, que son las que factura la nota crédito.
     it.each([
       ['un centavo de redondeo: la NC ya reversó la venta', 0.01, 1, false],
+      ['50 centavos de redondeo: la NC ya reversó la venta', 0.5, 1, false],
       ['372 unidades redondean $1,01: la NC ya reversó la venta', 1.01, 372, false],
       ['$1,01 en una sola unidad no es redondeo: se registra la devolución', 1.01, 1, true],
       ['dos pesos de más no son redondeo: se registra la devolución', 2, 1, true],
-    ])('%s', async (_name, extra, quantity, posts) => {
+      ['50 centavos en un reembolso en efectivo no son redondeo', 0.5, 1, true, 'cash', null],
+      ['pedido a la pasarela y cerrado en efectivo: conserva el redondeo', 0.5, 1, false, 'cash', { message: 'x' }],
+    ])('%s', async (
+      _name: string, extra: number, quantity: number, posts: boolean,
+      refund_method: string = 'original_payment', gateway_response: unknown = null,
+    ) => {
       const { service, createAutoEntry } = build({
         ...ncLane,
         refunds: [{
           id: 31, amount: 5950 + extra, subtotal_refund: 5000 + extra, tax_refund: 950,
           shipping_refund: 0, refund_items: [{ refund_amount: 5950, quantity }],
+          refund_method, gateway_response,
         }],
       });
 

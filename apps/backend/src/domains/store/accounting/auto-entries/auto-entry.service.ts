@@ -8804,6 +8804,7 @@ export class AutoEntryService {
         where: { order_id: data.order_id, state: 'completed' },
         select: {
           id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true,
+          refund_method: true, gateway_response: true,
           refund_items: { select: { refund_amount: true, quantity: true } },
         },
       });
@@ -8851,8 +8852,13 @@ export class AutoEntryService {
               getCents(row.shipping_refund ?? 0) +
               lines.reduce((total, line) => total + getCents((line.refund_amount ?? 0) as any), 0n);
             const rounding = value - billed;
+            // One closed by hand through another channel keeps the gateway's answer.
+            const by_gateway =
+              row.refund_method === 'original_payment' ||
+              row.refund_method === 'gateway' ||
+              row.gateway_response != null;
             const within_rounding =
-              lines.length > 0 && rounding > 0n && rounding <= refundLineRoundingCents(lines);
+              by_gateway && lines.length > 0 && rounding > 0n && rounding <= refundLineRoundingCents(lines);
             return sum + (within_rounding ? billed : value);
           },
           0n,

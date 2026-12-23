@@ -7006,6 +7006,11 @@ export class OrderDetailsPageComponent {
   readonly hasReceivedLodgingDeposit = hasReceivedLodgingDeposit;
   readonly isLodgingOrderClosed = isLodgingOrderClosed;
 
+  /** QUI-1359 — fecha y hora en la zona horaria de la tienda. */
+  storeDateTime(value: string): string {
+    return formatStoreDateTime(value, this.settingsFacade.timezone());
+  }
+
   /** QUI-1063 — fecha del anticipo en la zona horaria de la tienda. */
   lodgingDepositDate(value: string | Date | null | undefined): string {
     return lodgingDepositDate(value, this.settingsFacade.timezone());

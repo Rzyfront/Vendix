@@ -31,6 +31,7 @@ import {
   lateVoidWait,
   lockRefundAndReadVoidNotice,
 } from '../utils/gateway-refund-claim.util';
+import { knownWompiTransactionId, saveWompiTransactionId } from '../utils/wompi-transaction-id.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
 
@@ -555,6 +556,9 @@ export class PaymentGatewayService {
         select: {
           id: true,
           order_id: true,
+          transaction_id: true,
+          gateway_reference: true,
+          gateway_response: true,
           orders: { select: { store_id: true } },
           store_payment_method: {
             select: { system_payment_method: { select: { type: true } } },
@@ -565,10 +569,14 @@ export class PaymentGatewayService {
         throw new PaymentError(PaymentErrorCodes.INVALID_ORDER, 'Payment not found');
       }
 
+      const transactionId =
+        payment.store_payment_method?.system_payment_method?.type === 'wompi'
+          ? await this.ensureWompiTransactionId(payment)
+          : paymentId;
       const claim = await this.claimRefund(payment, amount, reason);
       let result: RefundResult;
       try {
-        result = await this.reversePaymentWithProcessor(paymentId, amount);
+        result = await this.reversePaymentWithProcessor(transactionId, amount);
       } catch (error) {
         await this.closeRefundClaim(claim, {
           success: false,
@@ -586,6 +594,23 @@ export class PaymentGatewayService {
       }
       throw new PaymentError(PaymentErrorCodes.PROCESSOR_ERROR, error.message);
     }
+  }
+
+  /**
+   * QUI-1359 — antes de pedirle la devolución a Wompi, deja guardado en el pago el
+   * identificador de su transacción: los de la tienda en línea se aprobaban sin él.
+   */
+  async ensureWompiTransactionId(payment: {
+    id: number;
+    transaction_id?: string | null;
+    gateway_reference?: string | null;
+    gateway_response?: unknown;
+  }): Promise<string> {
+    const transactionId = knownWompiTransactionId(payment);
+    if (!transactionId || !(await saveWompiTransactionId(this.prisma, payment, transactionId))) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_NOT_FOUND_001);
+    }
+    return transactionId;
   }
 
   /**

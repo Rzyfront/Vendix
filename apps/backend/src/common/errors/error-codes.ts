@@ -2882,6 +2882,12 @@ export const ErrorCodes = {
     devMessage:
       'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera del cliente.',
   },
+  REFUND_GATEWAY_NOT_FOUND_001: {
+    code: 'REFUND_GATEWAY_NOT_FOUND_001',
+    httpStatus: 409,
+    devMessage:
+      'No encontramos este pago en la pasarela, así que no se le puede pedir la devolución. Elige efectivo, transferencia o billetera del cliente.',
+  },
   REFUND_GATEWAY_REJECTED_001: {
     code: 'REFUND_GATEWAY_REJECTED_001',
     httpStatus: 409,

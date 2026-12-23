@@ -129,9 +129,11 @@ function build(sold?: ReturnType<typeof sale>) {
     order_items: { findMany: jest.fn(async () => db.items), findFirst: jest.fn(async () => null) },
     payments: {
       findFirst: jest.fn(async ({ where }: any) => {
-        const row = db.payments.find((payment: any) => (where.gateway_reference
-          ? payment.gateway_reference === where.gateway_reference
-          : payment.transaction_id === where.transaction_id));
+        const row = db.payments.find((payment: any) => (where.id
+          ? payment.id === where.id
+          : where.gateway_reference
+            ? payment.gateway_reference === where.gateway_reference
+            : payment.transaction_id === where.transaction_id));
         return row ? { ...row, orders: { store_id: db.order.store_id } } : null;
       }),
       findUnique: jest.fn(async ({ where }: any) => {
@@ -142,7 +144,15 @@ function build(sold?: ReturnType<typeof sale>) {
         db.payments.filter((row: any) => matches(row.state, where.state)).map((row: any) => ({ ...row }))),
       update: jest.fn(async ({ where, data }: any) =>
         Object.assign(db.payments.find((row: any) => row.id === where.id), data)),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const rows = db.payments.filter((row: any) => row.id === where.id
+          && (where.transaction_id === undefined || row.transaction_id === where.transaction_id)
+          && (!where.state?.notIn || !where.state.notIn.includes(row.state)));
+        rows.forEach((row: any) => Object.assign(row, data));
+        return { count: rows.length };
+      }),
     },
+    table_sessions: { findFirst: jest.fn(async () => null) },
     ar_payments: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
     accounts_receivable: { findMany: jest.fn(async () => []) },
     service_deposits: { findMany: jest.fn(async () => []) },
@@ -302,10 +312,15 @@ function build(sold?: ReturnType<typeof sale>) {
   /** Aviso `transaction.updated` de Wompi con el pago anulado. */
   const notice = (id = TX, reference?: string) =>
     webhook.applyWompiTransaction({ id, status: 'VOIDED', reference });
+  /** Aviso `transaction.updated` de Wompi con cualquier estado. */
+  const gatewayNotice = (status: string, id: string, reference: string) =>
+    webhook.applyWompiTransaction({
+      id, status, reference, amount_in_cents: db.payments[0].amount * 100, payment_method_type: remote.type,
+    });
   const alerts = () => emitter.emit.mock.calls
     .filter((call) => call[0] === GATEWAY_VOID_NOTICED_EVENT).map((call) => call[1]);
   return {
-    notice, alerts, waitOver, resolveNow,
+    notice, gatewayNotice, alerts, waitOver, resolveNow,
     resolve, delivery, coverage, refundAll, preview, direct,
     db: () => db, remote, voids, refund, prisma, stock, history,
     events: (name: string) => emitter.emit.mock.calls.filter((call) => call[0] === name),
@@ -1469,6 +1484,116 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       h.db().order.state = 'finished';
       h.db().payments[0].store_payment_method = { system_payment_method: { type: 'cash' } };
       expect(await code({ include_shipping: false })).toBeUndefined();
+    });
+  });
+
+  describe('pago de la tienda en línea: el checkout lo crea sin identificador', () => {
+    const REF = 'vendix_10_1_1766000000000';
+    /** Como lo crea el checkout: pendiente, sin `transaction_id`, con la referencia del widget. */
+    const checkout = () => {
+      const h = build();
+      Object.assign(h.db().payments[0], {
+        state: 'pending', transaction_id: null, gateway_reference: REF, gateway_response: null, paid_at: null,
+      });
+      return h;
+    };
+    /** Ya aprobado antes de esta corrección: el identificador solo quedó en la respuesta. */
+    const approvedBefore = (transaction_id: string | null = null, gateway_response: unknown = {
+      transaction: { id: TX, status: 'APPROVED', reference: REF, payment_method_type: 'CARD' },
+      recognized_sale: { amount: TOTAL },
+    }) => {
+      const h = build();
+      Object.assign(h.db().payments[0], { transaction_id, gateway_reference: REF, gateway_response });
+      return h;
+    };
+
+    it('al aprobarse guarda el identificador y «Pago original» le pide la devolución a Wompi', async () => {
+      const h = checkout();
+      await h.gatewayNotice('APPROVED', TX, REF);
+      expect(h.db().payments[0]).toMatchObject({ state: 'succeeded', transaction_id: TX });
+      expect((await h.preview()).original_payment_block).toBeUndefined();
+      expect((await h.refund()).state).toBe('completed');
+      expect(h.voids).toHaveLength(1);
+      expect(h.db().order.state).toBe('refunded');
+    });
+
+    it('un intento rechazado no le deja su identificador', async () => {
+      const h = checkout();
+      h.db().order.state = 'created';
+      await h.gatewayNotice('DECLINED', 'rechazada-1', REF).catch(() => undefined);
+      expect(h.db().payments[0]).toMatchObject({ state: 'failed', transaction_id: null });
+    });
+
+    it.each([
+      ['sin identificador', null],
+      ['con uno provisional', 'TXN-1766000000000-AB12CD34E'],
+    ])('aprobado antes de la corrección, %s: el resumen no lo bloquea y Wompi lo devuelve', async (_name, id) => {
+      const h = approvedBefore(id);
+      expect((await h.preview()).original_payment_block).toBeUndefined();
+      expect(h.db().payments[0].transaction_id).toBe(id);
+      expect((await h.refund()).state).toBe('completed');
+      expect(h.voids).toHaveLength(1);
+      expect(h.db().payments[0]).toMatchObject({ transaction_id: TX, state: 'refunded' });
+    });
+
+    it('dos clics a la vez sobre un pago sin identificador: solo uno llega a Wompi', async () => {
+      const h = approvedBefore();
+      const results = await Promise.allSettled([h.refund(), h.refund()]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(h.voids).toHaveLength(1);
+    });
+
+    it.each([
+      ['el identificador está en la respuesta', undefined],
+      ['no consta en ninguna parte', {}],
+    ])('si lo anulan desde Wompi y %s: avisa, lo guarda y en efectivo exige confirmarlo', async (_name, response) => {
+      const h = approvedBefore(null, response);
+      await h.notice(TX, REF);
+      await h.notice(TX, REF);
+      intact(h);
+      expect(h.alerts()).toEqual([expect.objectContaining({ payment_id: 100, outcome: 'no_refund' })]);
+      expect(h.db().payments[0]).toMatchObject({
+        transaction_id: TX, gateway_response: { void_noticed_at: expect.any(String) },
+      });
+      await expect(h.refund(2, 'cash')).rejects.toMatchObject({ errorCode: 'REFUND_PAYMENT_VOIDED_001' });
+      h.remote.status = 'VOIDED';
+      expect((await h.refund()).state).toBe('completed');
+      expect(h.voids).toEqual([]);
+    });
+
+    it('la anulación de otro intento se sigue ignorando', async () => {
+      const h = approvedBefore();
+      await h.notice('intento-duplicado', REF);
+      expect(h.alerts()).toEqual([]);
+      expect(h.db().payments[0].transaction_id).toBeNull();
+    });
+
+    it('si el personal lo registró en efectivo, anular el intento en línea no avisa nada', async () => {
+      const h = approvedBefore(null, {});
+      h.db().payments[0].store_payment_method.system_payment_method.type = 'cash';
+      await h.notice(TX, REF);
+      expect(h.alerts()).toEqual([]);
+      expect(h.db().payments[0].transaction_id).toBeNull();
+    });
+
+    it.each([
+      ['no consta', {}],
+      ['es de un intento rechazado', { transaction: { id: TX, status: 'DECLINED', reference: REF } }],
+      ['es de otra referencia', { transaction: { id: TX, status: 'APPROVED', reference: 'vendix_10_2_1' } }],
+    ])('si el identificador %s, lo dice antes de enviar y no culpa a la pasarela', async (_name, response) => {
+      const h = approvedBefore(null, response);
+      expect((await h.preview()).original_payment_block).toMatchObject({ code: 'REFUND_GATEWAY_NOT_FOUND_001' });
+      await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_FOUND_001' });
+      expect(h.db().refunds).toEqual([]);
+      expect(h.voids).toEqual([]);
+      intact(h);
+    });
+
+    it('si ese identificador ya es de otro pago, no lo toma ni registra nada', async () => {
+      const h = approvedBefore();
+      h.prisma.payments.findFirst.mockResolvedValueOnce({ id: 101 });
+      await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_FOUND_001' });
+      expect(h.db().refunds).toEqual([]);
     });
   });
 

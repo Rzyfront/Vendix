@@ -41,7 +41,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     recordRefundMovement: jest.Mock;
     recordNonCashRefundMovement: jest.Mock;
   };
-  let paymentGatewayService: { reversePaymentWithProcessor: jest.Mock };
+  let paymentGatewayService: { reversePaymentWithProcessor: jest.Mock; ensureWompiTransactionId: jest.Mock };
 
   const mockPrisma = {
     orders: { findFirst: jest.fn(), update: jest.fn() },
@@ -95,6 +95,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     // gateway response it wants to exercise.
     paymentGatewayService = {
       reversePaymentWithProcessor: jest.fn(),
+      ensureWompiTransactionId: jest.fn(async (payment: any) => payment.transaction_id),
     };
     manualRefundDelivery.deliver.mockResolvedValue(undefined);
     manualRefundDelivery.enqueue.mockResolvedValue(undefined);

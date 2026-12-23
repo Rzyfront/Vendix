@@ -81,6 +81,7 @@ import {
   waitText,
   type GatewayVoidNoticedEvent,
 } from '../../../payments/utils/gateway-refund-claim.util';
+import { knownWompiTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
 import {
   ManualRefundDeliveryService,
   MANUAL_REFUND_DELIVERY_KEY,
@@ -1224,7 +1225,7 @@ export class RefundFlowService {
         payments: {
           select: {
             id: true, state: true, transaction_id: true, amount: true, withheld_amount: true,
-            gateway_response: true, paid_at: true,
+            gateway_reference: true, gateway_response: true, paid_at: true,
             store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
           },
         },
@@ -1520,6 +1521,10 @@ export class RefundFlowService {
     if (awaitsReversal) {
       this.assertGatewayCanReturn(channelPayments, paymentType, calculation);
       await this.assertSerialsCanReturn(calculation.items, order.order_items);
+      if (paymentType === 'wompi') {
+        const [paid] = channelPayments;
+        paid.transaction_id = await this.paymentGatewayService.ensureWompiTransactionId(paid);
+      }
     }
 
     // QUI-893 — gate único de caja ANTES de la tx: un reembolso que saca
@@ -2682,13 +2687,18 @@ export class RefundFlowService {
     payments: ReadonlyArray<{
       state: string;
       transaction_id?: string | null;
+      gateway_reference?: string | null;
       amount?: unknown;
       gateway_response?: unknown;
     }>,
     paymentType: string | null,
     calculation: RefundCalculationResult,
   ) {
-    if (!payments[0]?.transaction_id) return ErrorCodes.REFUND_GATEWAY_REJECTED_001;
+    const transactionId =
+      paymentType === 'wompi'
+        ? knownWompiTransactionId(payments[0])
+        : payments[0]?.transaction_id;
+    if (!transactionId) return ErrorCodes.REFUND_GATEWAY_NOT_FOUND_001;
     if (paymentType === 'wompi') {
       if (payments.some(paidWithoutCardOnWompi)) return ErrorCodes.REFUND_GATEWAY_CARD_ONLY_001;
       if (payments.length > 1 || !calculation.returns_whole_payment) {

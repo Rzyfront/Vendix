@@ -2893,7 +2893,7 @@
                       >
                         La pasarela todavía no confirma esta devolución. No la pidas otra vez: revisa el pago en la pasarela y, según lo que veas allí, pulsa «Resolver manualmente». Los productos vuelven al inventario solo si la marcas como completada.
                         @if (refund.gateway_response?.late_void_until; as waitUntil) {
-                          Podrás marcarla como «Fallido» o completarla por otro medio desde: {{ waitUntil | date: 'short' }}.
+                          Podrás marcarla como «Fallido» o completarla por otro medio desde: {{ storeDateTime(waitUntil) }}.
                         }
                       </p>
                     }
