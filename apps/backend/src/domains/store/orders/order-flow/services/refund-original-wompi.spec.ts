@@ -1899,6 +1899,89 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       returnedOnce(h, 2);
     });
 
+    /** Ana cierra en efectivo; mientras Wompi le contesta que sigue aprobada, pasa `meanwhile`. */
+    const payWhile = async (h: ReturnType<typeof build>, meanwhile: () => Promise<unknown>) => {
+      const real = global.fetch;
+      let first = true;
+      global.fetch = jest.fn(async (url: any, init: any) => {
+        const answer = await real(url, init);
+        if (first) {
+          first = false;
+          await meanwhile();
+        }
+        return answer;
+      }) as any;
+      return h.resolve('completed', 900, CASH).catch((error: unknown) => error);
+    };
+
+    it('la pagan en efectivo y, durante la consulta a Wompi, otra persona la pide otra vez: no sale dos veces', async () => {
+      const h = await refused();
+      let release: () => void = () => undefined;
+      const answered = new Promise<void>((resolve) => { release = resolve; });
+      let asked: Promise<any> | undefined;
+      const ana = await payWhile(h, async () => {
+        // La petición de Beto llega a Wompi y queda sin respuesta hasta que Ana termina.
+        const reached = new Promise<void>((resolve) => {
+          const real = global.fetch;
+          global.fetch = jest.fn(async (url: any, init: any) => {
+            if (init.method === 'POST') { resolve(); await answered; }
+            return real(url, init);
+          }) as any;
+        });
+        h.remote.onVoid = accepted(h);
+        asked = retry(h);
+        await reached;
+      });
+      expect(ana.errorCode).toBe('REFUND_GATEWAY_ANSWERING_001');
+      release();
+      expect((await asked).state).toBe('completed');
+      expect(h.db().refunds[0].refund_method).toBe('gateway');
+      expect(h.alerts()).toEqual([]);
+      returnedOnce(h, 2);
+    });
+
+    it('si esa otra petición ya terminó sin confirmar, tampoco se paga en efectivo', async () => {
+      const h = await refused();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      const ana = await payWhile(h, () => retry(h));
+      expect(ana.errorCode).toBe('REF_RESOLUTION_CONFLICT_001');
+      expect(left(h)).toEqual([[TOTAL, 'processing']]);
+      await expect(h.resolveNow('completed', 900, CASH)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_WAIT_001' });
+    });
+
+    it.each(['sin conexión', 'rechazo'])('un reintento fallido (%s) no borra la espera de una anulación sin respuesta', async (how) => {
+      const h = undelivered();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await cancel(h);
+      const { late_void_until } = h.db().refunds[0].gateway_response;
+      if (how === 'rechazo') h.remote.onVoid = reject;
+      else h.remote.offline = true;
+      expect((await retry(h)).state).toBe('processing');
+      expect(h.db().refunds[0].gateway_response).toMatchObject({ awaiting_gateway: true, late_void_until });
+      await expect(h.resolveNow('completed', 900, CASH)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_WAIT_001' });
+      await expect(h.resolveNow('failed')).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_WAIT_001' });
+
+      // La primera anulación se confirma tarde: se cierra por la pasarela, una vez.
+      h.remote.offline = false;
+      h.remote.status = 'VOIDED';
+      await h.notice();
+      await expect(h.resolveNow('completed', 900, CASH)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_CHANNEL_001' });
+      await h.resolveNow('completed');
+      expect(h.alerts().some(({ outcome }: any) => outcome === 'paid_twice')).toBe(false);
+      returnedOnce(h, how === 'rechazo' ? 2 : 1);
+    });
+
+    it('vencida la espera, un reintento rechazado deja la salida por otro medio', async () => {
+      const h = undelivered();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await cancel(h);
+      h.waitOver();
+      h.remote.onVoid = reject;
+      await expect(retry(h)).rejects.toMatchObject({ errorCode: 'REFUND_CANCELLED_REJECTED_001' });
+      await h.resolveNow('completed', 900, CASH);
+      returnedOnce(h, 2);
+    });
+
     it('doble clic en cancelar: una sola orden cancelada y una sola devolución', async () => {
       const h = undelivered();
       const answers = await Promise.allSettled([cancel(h), cancel(h)]);
@@ -1958,6 +2041,7 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       });
       await cancel(h);
       expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
+      expect(h.events('refund.cancellation_unreturned')).toHaveLength(1);
       await expect(retry(h)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_CHANNEL_001' });
       await expect(h.resolve('completed', 900, CASH)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_CHANNEL_001' });
       await h.resolve('completed');

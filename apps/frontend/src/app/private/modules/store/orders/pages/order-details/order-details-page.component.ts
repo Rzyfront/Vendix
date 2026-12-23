@@ -1248,19 +1248,21 @@ export function wompiMoneyToReturn(order: Pick<Order, 'payments'> | null | undef
  * `OrderFlowService.cancelPayment`): `shipped`/`delivered` conservan su
  * estado; `pending_payment`/`processing` vuelven a «Creada». En ningún caso
  * se vuelve a descontar el stock ya entregado al cobrar de nuevo. Con propina
- * avisa que también se quita: el backend anula la que entró con el pago. Pura,
+ * avisa que también se quita: el backend anula la que entró con el pago. A
+ * crédito no avisa: allí la propina es parte de la deuda y se conserva. Pura,
  * para spec sin TestBed.
  */
 export function cancelPaymentCopy(
   state: string | null | undefined,
   tipAmount?: number | string | null,
+  paymentForm?: string | null,
 ): {
   confirm: string;
   success: string;
 } {
   const keepsState = state === 'shipped' || state === 'delivered';
   const tip =
-    Number(tipAmount ?? 0) > 0
+    Number(tipAmount ?? 0) > 0 && paymentForm !== '2'
       ? ' También se quitará la propina de este pago; si el cliente la mantiene, agrégala al cobrar de nuevo.'
       : '';
   if (keepsState) {
@@ -6916,7 +6918,8 @@ export class OrderDetailsPageComponent {
       return;
     }
 
-    const copy = cancelPaymentCopy(this.order()?.state, this.order()?.tip_amount);
+    const order = this.order();
+    const copy = cancelPaymentCopy(order?.state, order?.tip_amount, order?.payment_form);
     this.dialogService
       .confirm({
         title: 'Cancelar Pago',

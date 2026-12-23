@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { isCancelledCreditSale } from '../credit-sale-closed.util';
 import {
   belongsToSale,
@@ -1008,7 +1009,10 @@ export class RefundFlowService {
         this.announceCancellationUnreturned(order, result, left.status);
       } catch (error) {
         // The refund was born reserved: it stays `processing`, never as returned.
-        if (result.leg.asks_gateway) awaiting = awaiting.plus(money);
+        if (result.leg.asks_gateway) {
+          awaiting = awaiting.plus(money);
+          this.announceCancellationUnreturned(order, result, 'awaiting_gateway');
+        }
         this.logger.error(
           `Order #${order.id}: cancellation refund #${result.refund.id} completion failed: ${error instanceof Error ? error.message : String(error)}`,
           error instanceof Error ? error.stack : undefined,
@@ -1089,6 +1093,8 @@ export class RefundFlowService {
    * The gateway did not return a cancelled sale: the refund stays `processing`, with
    * its provisional reference so the real receipt can replace it. An unconfirmed
    * answer also waits (`late_void_until`) before it can be paid out another way.
+   * `pendingVoidUntil`: an earlier request is still unanswered until then. A later
+   * attempt that fails says nothing about it, so that wait is kept.
    * `returned`: its own notice says it did return it. `closed`: somebody closed it.
    */
   private async leaveCancellationRefundOpen(
@@ -1096,8 +1102,12 @@ export class RefundFlowService {
     refundId: number,
     keep: Record<string, unknown>,
     outcome: GatewayReversalOutcome,
+    pendingVoidUntil?: string,
   ): Promise<'manual_payout' | 'awaiting_gateway' | 'returned' | 'closed'> {
-    const unconfirmed = outcome.status === 'processing';
+    const wait =
+      outcome.status === 'processing'
+        ? lateVoidWait()
+        : minutesUntil(pendingVoidUntil) > 0 ? { late_void_until: pendingVoidUntil } : null;
     return this.prisma.$transaction(async (tx) => {
       await lockOrderLifecycle(tx, order.id, order.store_id);
       // El aviso de la pasarela pudo llegar mientras tanto: pedir que lo
@@ -1108,8 +1118,8 @@ export class RefundFlowService {
         data: {
           gateway_response: {
             ...keep,
-            ...(unconfirmed
-              ? { awaiting_gateway: true, ...lateVoidWait(), gateway: outcome.gatewayResponse ?? null }
+            ...(wait
+              ? { awaiting_gateway: true, ...wait, gateway: outcome.gatewayResponse ?? null }
               : { manual_payout_required: true }),
             message: outcome.message ?? null,
           } as Prisma.InputJsonObject,
@@ -1117,7 +1127,7 @@ export class RefundFlowService {
         },
       });
       if (count === 0) return 'closed' as const;
-      return unconfirmed ? ('awaiting_gateway' as const) : ('manual_payout' as const);
+      return wait ? ('awaiting_gateway' as const) : ('manual_payout' as const);
     });
   }
 
@@ -1212,17 +1222,19 @@ export class RefundFlowService {
         },
       });
       const cash = new Prisma.Decimal(refund.amount).minus(refund.withholding_reversed ?? 0).toNumber();
-      return { payment, methodType, cash, keep };
+      return { payment, methodType, cash, keep, pendingVoidUntil: open.late_void_until };
     });
 
-    const { payment, methodType, cash, keep } = claim;
+    const { payment, methodType, cash, keep, pendingVoidUntil } = claim;
     const outcome: GatewayReversalOutcome =
       readVoidNoticedAt(payment.gateway_response) !== null
         ? { status: 'completed' }
         : await this.askGatewayForCancelledPayment(payment, methodType, cash);
 
     if (outcome.status !== 'completed') {
-      const left = await this.leaveCancellationRefundOpen(order, refundId, keep, outcome);
+      const left = await this.leaveCancellationRefundOpen(
+        order, refundId, keep, outcome, pendingVoidUntil,
+      );
       if (left === 'closed') throw new VendixHttpException(ErrorCodes.REF_RESOLUTION_CONFLICT_001);
       if (left === 'manual_payout') {
         const base = ErrorCodes.REFUND_CANCELLED_REJECTED_001.devMessage;
@@ -4496,13 +4508,15 @@ export class RefundFlowService {
     const openGateway = readOpenGatewayRefund(refund.gateway_response);
     // QUI-1359 — while the gateway answers, that request closes the refund:
     // closing it by hand now could hide a refund that did go out.
-    if (openGateway.answer_due_at && Date.parse(openGateway.answer_due_at) > Date.now()) {
+    const assertGatewayIsNotAnswering = (open: OpenGatewayRefund) => {
+      if (!open.answer_due_at || Date.parse(open.answer_due_at) <= Date.now()) return;
       throw new VendixHttpException(
         ErrorCodes.REFUND_GATEWAY_ANSWERING_001,
-        `${ErrorCodes.REFUND_GATEWAY_ANSWERING_001.devMessage} ${waitText(minutesUntil(openGateway.answer_due_at))}`,
-        { retry_at: openGateway.answer_due_at },
+        `${ErrorCodes.REFUND_GATEWAY_ANSWERING_001.devMessage} ${waitText(minutesUntil(open.answer_due_at))}`,
+        { retry_at: open.answer_due_at },
       );
-    }
+    };
+    assertGatewayIsNotAnswering(openGateway);
     const throughGateway =
       targetState === 'completed' && payoutChannel === RefundPayoutChannel.GATEWAY;
     // Nor a cancellation left for a person to pay out: somebody may have voided the
@@ -4634,7 +4648,14 @@ export class RefundFlowService {
           where: { id: refundId, order_id: orderId },
           select: { gateway_response: true },
         });
-        assertClosesReturnedMoney(readOpenGatewayRefund(current?.gateway_response));
+        const currentGateway = readOpenGatewayRefund(current?.gateway_response);
+        assertClosesReturnedMoney(currentGateway);
+        // Somebody may have asked the gateway again while this request was asking it:
+        // what was checked above no longer holds, and both could pay the customer.
+        assertGatewayIsNotAnswering(currentGateway);
+        if (!throughGateway && !isDeepStrictEqual(currentGateway, openGateway)) {
+          throw new VendixHttpException(ErrorCodes.REF_RESOLUTION_CONFLICT_001);
+        }
         const prior = await tx.refunds.findMany({
           where: { order_id: orderId, state: 'completed' },
           select: { id: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },

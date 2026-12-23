@@ -189,4 +189,9 @@ describe('«Cancelar pago» avisa que también se quita la propina', () => {
       }
     }
   });
+
+  it('en una venta a crédito no, porque allí la propina se conserva', () => {
+    expect(cancelPaymentCopy('delivered', '5000.00', '2').confirm).not.toContain('propina');
+    expect(cancelPaymentCopy('delivered', '5000.00', '1').confirm).toContain('propina');
+  });
 });
