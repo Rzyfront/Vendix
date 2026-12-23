@@ -1,0 +1,529 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
+import { parseAiJson } from '../../../../../ai-engine/utils/ai-json.util';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import {
+  AgreedPayment,
+  ChatOrderAlreadyCreatedError,
+  ChatOrderOrigin,
+  findChatOrders,
+  overlappingChatOrders,
+} from '../../../orders/order-history/chat-order-origin.util';
+import { CreatePosPaymentDto } from '../../../payments/dto/create-pos-payment.dto';
+import { PaymentsService } from '../../../payments/payments.service';
+import { ProductOptionsService } from '../../../product-options/product-options.service';
+import { NEVER_SELLABLE_WHERE } from '../../../products/services/product-usage-nature.util';
+import { CrmConversationsService } from '../conversations/crm-conversations.service';
+import { resolveInboxViewer } from '../conversations/crm-inbox-viewer';
+import {
+  buildExtractionInput,
+  CHAT_ORDER_APP_KEY,
+  ChatOrderExtraction,
+  ChatOrderSource,
+  emptyExtraction,
+  ExtractedLine,
+  readExtraction,
+} from './chat-order-extraction.util';
+import {
+  clearWinner,
+  matchScore,
+  matchStatus,
+  OPTION_SCORE,
+  rankCandidates,
+} from './chat-order-match.util';
+import { matchPaymentMethod, StorePaymentOption } from './chat-order-payment.util';
+import { CreateChatOrderDto, DraftChatOrderDto } from './dto/chat-orders.dto';
+
+/** All of them: read the chat, sell in the POS and create orders. */
+export const CHAT_ORDER_PERMISSIONS = [
+  'store:crm_inbox:manage',
+  'store:pos:access',
+  'store:orders:create',
+];
+
+const AI_DEADLINE_MS = 30_000;
+/** Text sent to the AI: 50 messages of a chat are far below it. */
+const MAX_SOURCE_TEXT = 4000;
+const CATALOG_PAGE = 5000;
+
+export type ChatOrderAiStatus = 'ok' | 'no_text' | 'no_balance' | 'unavailable';
+
+/** Shape of `req.user` this service hands over to the POS service. */
+export interface ChatOrderUser {
+  id: number;
+  organization_id?: number;
+  roles?: string[];
+}
+
+interface CatalogVariant {
+  id: number;
+  name: string;
+}
+
+interface CatalogProduct {
+  id: number;
+  name: string;
+  variants: CatalogVariant[];
+}
+
+/** «Roja / M» from the name of the variant or, without one, its attributes. */
+function variantLabel(variant: {
+  name: string | null;
+  sku: string;
+  attributes: Prisma.JsonValue;
+}): string {
+  if (variant.name?.trim()) return variant.name.trim();
+  const attributes = variant.attributes;
+  if (attributes && typeof attributes === 'object' && !Array.isArray(attributes)) {
+    const values = Object.values(attributes).filter(
+      (value): value is string | number =>
+        typeof value === 'string' || typeof value === 'number',
+    );
+    if (values.length) return values.join(' / ');
+  }
+  return variant.sku;
+}
+
+/**
+ * Only what «Crear orden» of the POS sends. Everything about charging, tables,
+ * other orders or another seller is left out: this lane creates an unpaid
+ * order and nothing else.
+ */
+const SALE_FIELDS = [
+  'customer_id',
+  'customer_alias',
+  'customer_email',
+  'store_id',
+  'items',
+  'subtotal',
+  'tax_amount',
+  'promotion_ids',
+  'coupon_id',
+  'coupon_code',
+  'total_amount',
+  'currency',
+  'delivery_type',
+  'shipping_method_id',
+  'shipping_cost',
+  'shipping_address_snapshot',
+  'shipping_address_id',
+  'shipping_rate_id',
+  'manual_shipping_price',
+  'manual_shipping_reason',
+  'register_id',
+  'internal_notes',
+  'notes',
+] as const satisfies ReadonlyArray<keyof CreatePosPaymentDto>;
+
+/**
+ * QUI-1312 · Order from the messages the person selected. `draft` proposes and
+ * writes nothing; `create` runs on the person's click and goes through the
+ * POS service, so stock, taxes, promotions, shipping and history are the POS's.
+ */
+@Injectable()
+export class ChatOrdersService {
+  private readonly logger = new Logger(ChatOrdersService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly conversations: CrmConversationsService,
+    private readonly payments: PaymentsService,
+    private readonly productOptions: ProductOptionsService,
+    private readonly ai: AIEngineService,
+  ) {}
+
+  async draft(conversationId: number, dto: DraftChatOrderDto, user: ChatOrderUser) {
+    this.assertAllowed();
+    const { store_id } = resolveInboxViewer();
+    await this.assertWhatsapp(conversationId);
+    const messages = await this.selectedMessages(conversationId, dto.message_ids);
+
+    const sources: ChatOrderSource[] = [];
+    const skipped: Array<{ message_id: number; types: string[] }> = [];
+    for (const message of messages) {
+      const text = message.body?.trim();
+      const media = mediaTypes(message.media);
+      if (text) {
+        sources.push({
+          message_id: message.id,
+          text: text.slice(0, MAX_SOURCE_TEXT),
+          created_at: message.created_at,
+        });
+      }
+      // Voice notes and images are not read by the inbox: said, never hidden.
+      if (media.length || !text) {
+        skipped.push({ message_id: message.id, types: media.length ? media : ['other'] });
+      }
+    }
+
+    const [reading, methods, orders] = await Promise.all([
+      this.read(sources),
+      this.paymentOptions(store_id, user),
+      findChatOrders(this.prisma, store_id, conversationId, firstDate(messages)),
+    ]);
+    const { extraction, status } = reading;
+    const lines = extraction.lines.length
+      ? await this.matchLines(store_id, extraction.lines)
+      : [];
+
+    return {
+      conversation_id: conversationId,
+      ai_status: status,
+      skipped_messages: skipped,
+      existing_orders: overlappingChatOrders(orders, dto.message_ids).map(
+        ({ order_id, order_number }) => ({ order_id, order_number }),
+      ),
+      lines,
+      customer: extraction.customer,
+      delivery: extraction.delivery,
+      payments: extraction.payments.map((payment) => ({
+        ...payment,
+        store_payment_method_id: matchPaymentMethod(payment.method, methods)?.id ?? null,
+      })),
+      order_note: extraction.order_note,
+    };
+  }
+
+  async create(conversationId: number, dto: CreateChatOrderDto, user: ChatOrderUser) {
+    this.assertAllowed();
+    const { store_id } = resolveInboxViewer();
+    await this.assertWhatsapp(conversationId);
+    const messages = await this.selectedMessages(conversationId, dto.message_ids);
+    const first_message_at = firstDate(messages);
+
+    // Retry of a request that already created its order: the same answer,
+    // before anything (stock, prices) can fail the second time.
+    const previous = (
+      await findChatOrders(this.prisma, store_id, conversationId, first_message_at)
+    ).find((order) => order.client_request_id === dto.client_request_id);
+    if (previous) {
+      return { order_id: previous.order_id, order_number: previous.order_number, replayed: true };
+    }
+
+    const origin: ChatOrderOrigin = {
+      conversation_id: conversationId,
+      message_ids: dto.message_ids,
+      client_request_id: dto.client_request_id,
+      confirm_duplicate: dto.confirm_duplicate === true,
+      first_message_at,
+      agreed_payments: await this.agreedPayments(store_id, dto, user),
+    };
+
+    let order: { id: number; order_number: string };
+    try {
+      const result = await this.payments.processPosPayment(
+        this.toDraftSale(dto.sale, origin, user),
+        user,
+      );
+      if (!result.success || !result.order) {
+        throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_004, result.message);
+      }
+      order = result.order;
+    } catch (error) {
+      // Double click: the other request got there first.
+      if (error instanceof ChatOrderAlreadyCreatedError) {
+        return {
+          order_id: error.order.order_id,
+          order_number: error.order.order_number,
+          replayed: true,
+        };
+      }
+      throw error;
+    }
+
+    // The order exists: a failed note must not look like a failed order.
+    try {
+      await this.conversations.addSystemNote(
+        conversationId,
+        `Orden ${order.order_number} creada desde la conversación`,
+        { business_ref_type: 'order', business_ref_id: Number(order.id) },
+      );
+    } catch (error) {
+      this.logger.error(
+        `Order ${order.id} created from conversation ${conversationId} without its note: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+    return { order_id: Number(order.id), order_number: order.order_number, replayed: false };
+  }
+
+  private toDraftSale(
+    sale: CreatePosPaymentDto,
+    origin: ChatOrderOrigin,
+    user: ChatOrderUser,
+  ): CreatePosPaymentDto {
+    const clean = new CreatePosPaymentDto();
+    for (const field of SALE_FIELDS) {
+      if (sale[field] !== undefined) Object.assign(clean, { [field]: sale[field] });
+    }
+    clean.is_draft = true;
+    clean.requires_payment = false;
+    clean.update_inventory = false;
+    // As the POS: who is selling is the signed-in user, never what the body says.
+    clean.seller_user_id = String(user.id);
+    clean.chat_origin = origin;
+    return clean;
+  }
+
+  private assertAllowed(): void {
+    const context = RequestContextService.getContext();
+    const allowed =
+      !!context?.is_super_admin ||
+      !!context?.is_owner ||
+      CHAT_ORDER_PERMISSIONS.every((name) => context?.permissions?.includes(name));
+    if (!allowed) throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+  }
+
+  /** The inbox's own visibility rule: a hidden conversation answers 404. */
+  private async assertWhatsapp(conversationId: number): Promise<void> {
+    const conversation = await this.conversations.findOne(conversationId);
+    if (conversation.channel !== 'whatsapp') {
+      throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_001);
+    }
+  }
+
+  /** Exactly the selected ones, all of them received in this conversation. */
+  private async selectedMessages(conversationId: number, ids: number[]) {
+    const messages = await this.prisma.crm_messages.findMany({
+      where: {
+        id: { in: ids },
+        conversation_id: conversationId,
+        direction: 'inbound',
+        channel: 'whatsapp',
+      },
+      orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+      select: { id: true, body: true, media: true, created_at: true },
+    });
+    if (messages.length !== ids.length) {
+      throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_001);
+    }
+    return messages;
+  }
+
+  /** One AI call with only the selected texts. Any failure opens the form empty. */
+  private async read(
+    sources: ChatOrderSource[],
+  ): Promise<{ extraction: ChatOrderExtraction; status: ChatOrderAiStatus }> {
+    if (!sources.length) return { extraction: emptyExtraction(), status: 'no_text' };
+    try {
+      const response = await this.ai.run(
+        CHAT_ORDER_APP_KEY,
+        {},
+        [{ role: 'user', content: buildExtractionInput(sources) }],
+        { deadlineMs: Date.now() + AI_DEADLINE_MS },
+      );
+      if (!response.success || !response.content?.trim()) {
+        this.logger.warn(`Chat order reading failed: ${response.error_code ?? 'no content'}`);
+        return { extraction: emptyExtraction(), status: 'unavailable' };
+      }
+      return {
+        extraction: readExtraction(parseAiJson(response.content), sources),
+        status: 'ok',
+      };
+    } catch (error) {
+      const code = error instanceof VendixHttpException ? error.errorCode : '';
+      this.logger.warn(
+        `Chat order reading failed: ${code || (error instanceof Error ? error.message : error)}`,
+      );
+      return {
+        extraction: emptyExtraction(),
+        status: /^(AI_POOL|SUBSCRIPTION)_/.test(code) ? 'no_balance' : 'unavailable',
+      };
+    }
+  }
+
+  private async matchLines(storeId: number, lines: ExtractedLine[]) {
+    const catalog = await this.sellableCatalog();
+    const matched = lines.map((line) => {
+      const wanted = line.variant ? `${line.product} ${line.variant}` : line.product;
+      const ranked = rankCandidates(catalog, (product) =>
+        product.variants.length
+          ? Math.max(matchScore(line.product, product.name), matchScore(wanted, product.name))
+          : matchScore(wanted, product.name),
+      );
+      return { line, wanted, ranked, status: matchStatus(ranked) };
+    });
+    // Add-ons only for the options shown on lines that ask for one.
+    const optionProductIds = [
+      ...new Set(
+        matched
+          .filter(({ line }) => line.additions.length)
+          .flatMap(({ ranked }) => ranked.map(({ item }) => item.id)),
+      ),
+    ];
+    const optionsByProduct = await this.optionsOf(storeId, optionProductIds);
+
+    return matched.map(({ line, wanted, ranked, status }, index) => ({
+      key: `${line.message_id ?? 'x'}-${index}`,
+      phrase: line.phrase,
+      message_id: line.message_id,
+      product_text: line.product,
+      variant_text: line.variant,
+      quantity: line.quantity,
+      note: line.note,
+      status,
+      candidates: ranked.map(({ item, score }) => {
+        const additions = this.matchAdditions(line.additions, optionsByProduct.get(item.id) ?? []);
+        return {
+          product_id: item.id,
+          name: item.name,
+          score,
+          variant_id: this.matchVariant(line, wanted, item),
+          option_ids: additions.option_ids,
+          unmatched_additions: additions.unmatched,
+        };
+      }),
+      additions: line.additions,
+    }));
+  }
+
+  /** The variant the customer named, or the only one. Otherwise the person chooses. */
+  private matchVariant(
+    line: ExtractedLine,
+    wanted: string,
+    product: CatalogProduct,
+  ): number | null {
+    if (!product.variants.length) return null;
+    if (product.variants.length === 1) return product.variants[0].id;
+    if (line.variant) {
+      const variantText = line.variant;
+      const winner = clearWinner(
+        rankCandidates(product.variants, (variant) => matchScore(variantText, variant.name), {
+          min: OPTION_SCORE,
+        }),
+      );
+      if (winner) return winner.id;
+    }
+    const exact = product.variants.filter(
+      (variant) => matchScore(wanted, `${product.name} ${variant.name}`) === 100,
+    );
+    return exact.length === 1 ? exact[0].id : null;
+  }
+
+  private matchAdditions(
+    additions: string[],
+    options: Array<{ id: number; name: string }>,
+  ): { option_ids: number[]; unmatched: string[] } {
+    const option_ids: number[] = [];
+    const unmatched: string[] = [];
+    for (const addition of additions) {
+      const winner = clearWinner(
+        rankCandidates(options, (option) => matchScore(addition, option.name), {
+          min: OPTION_SCORE,
+        }),
+      );
+      if (!winner) unmatched.push(addition);
+      else if (!option_ids.includes(winner.id)) option_ids.push(winner.id);
+    }
+    return { option_ids, unmatched };
+  }
+
+  private async optionsOf(storeId: number, productIds: number[]) {
+    const byProduct = new Map<number, Array<{ id: number; name: string }>>();
+    // Small groups: each product takes a few queries of the shared pool.
+    for (let at = 0; at < productIds.length; at += 5) {
+      await Promise.all(
+        productIds.slice(at, at + 5).map(async (productId) => {
+          const groups = await this.productOptions.applicableForProduct(storeId, productId, {
+            withCost: false,
+          });
+          byProduct.set(
+            productId,
+            groups.flatMap((group) => group.options.map(({ id, name }) => ({ id, name }))),
+          );
+        }),
+      );
+    }
+    return byProduct;
+  }
+
+  /**
+   * Names of what the POS can sell (same rule as its product list). Compared
+   * here, never sent to the AI: the size of the catalog does not change the
+   * AI call.
+   */
+  private async sellableCatalog(): Promise<CatalogProduct[]> {
+    const products: CatalogProduct[] = [];
+    let after = 0;
+    for (;;) {
+      const rows = await this.prisma.products.findMany({
+        where: {
+          id: { gt: after },
+          state: 'active',
+          NOT: NEVER_SELLABLE_WHERE,
+          lodging_unit_type: { is: null },
+        },
+        orderBy: { id: 'asc' },
+        take: CATALOG_PAGE,
+        select: {
+          id: true,
+          name: true,
+          product_variants: {
+            select: { id: true, name: true, sku: true, attributes: true },
+            orderBy: { id: 'asc' },
+          },
+        },
+      });
+      for (const row of rows) {
+        products.push({
+          id: row.id,
+          name: row.name,
+          variants: row.product_variants.map((variant) => ({
+            id: variant.id,
+            name: variantLabel(variant),
+          })),
+        });
+      }
+      if (rows.length < CATALOG_PAGE) return products;
+      after = rows[rows.length - 1].id;
+    }
+  }
+
+  private async paymentOptions(
+    storeId: number,
+    user: ChatOrderUser,
+  ): Promise<StorePaymentOption[]> {
+    const methods = await this.payments.getStorePaymentMethods(storeId, user);
+    return methods.map((method) => ({
+      id: method.id,
+      name:
+        method.display_name ||
+        method.system_payment_method.display_name ||
+        method.system_payment_method.name,
+      type: method.system_payment_method.type,
+    }));
+  }
+
+  private async agreedPayments(
+    storeId: number,
+    dto: CreateChatOrderDto,
+    user: ChatOrderUser,
+  ): Promise<AgreedPayment[]> {
+    if (!dto.agreed_payments.length) return [];
+    const methods = await this.paymentOptions(storeId, user);
+    return dto.agreed_payments.map((payment) => {
+      const method = methods.find(({ id }) => id === payment.store_payment_method_id);
+      if (!method) throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_003);
+      return {
+        store_payment_method_id: method.id,
+        label: method.name,
+        amount: payment.amount ?? null,
+      };
+    });
+  }
+}
+
+function firstDate(messages: ReadonlyArray<{ created_at: Date }>): Date {
+  return new Date(Math.min(...messages.map(({ created_at }) => created_at.getTime())));
+}
+
+function mediaTypes(media: Prisma.JsonValue): string[] {
+  if (!Array.isArray(media)) return [];
+  return media.map((item) => {
+    const type =
+      item && typeof item === 'object' && !Array.isArray(item) ? item.type : null;
+    return typeof type === 'string' ? type : 'other';
+  });
+}
