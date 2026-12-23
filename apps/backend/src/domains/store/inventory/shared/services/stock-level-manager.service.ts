@@ -860,8 +860,8 @@ export class StockLevelManager {
    *   Existe porque `validate_availability = false` se usa hoy con DOS
    *   intenciones distintas que el flag no distingue:
    *
-   *     a) "ya validé arriba" — checkout, payments, `reactivateOrder` y el
-   *        listener de remisiones. Ahí un disponible negativo significa que la
+   *     a) "ya validé arriba" — checkout, payments, `reactivateOrder` (los
+   *        tres, sin «Permitir sobreventa») y el listener de remisiones. Ahí un disponible negativo significa que la
    *        validación previa era incorrecta o perdió una carrera, y el sistema
    *        debe fallar fuerte en vez de corromper la fila.
    *     b) "vender igual" — POS y el pago de una orden, donde sobrevender es

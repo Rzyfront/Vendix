@@ -312,7 +312,7 @@ const ORDER_ITEM_CANCEL_SELECT = {
   stock_units_consumed: true,
   product_name: true,
   inventory_consumed_at_fire: true,
-  products: { select: { product_type: true } },
+  products: { select: { product_type: true, is_combo: true } },
   cancelled_at: true,
   // 1060 paso 1 — el guard de entregado vive acá (el select debe
   // traerlo; sin él la guarda sería ciega).
@@ -1911,6 +1911,110 @@ export class OrderFlowService {
         product_name: leaf.name,
       }))
       .filter((group) => group.demand > 0);
+  }
+
+  /**
+   * QUI-1365 — a combo line sold outside restaurants reserves the products it
+   * includes, so cancelling units of it must give those back. Reservations are
+   * kept per order, not per line: only what the other live lines of the order
+   * no longer need is released, so a combo that never reserved (or was already
+   * deducted) cannot take the reservation of a sibling line. Call it before the
+   * line is rewritten; `unitsAfter` is 0 when the whole line goes.
+   */
+  private async releaseComboLineReservationsInTx(
+    tx: any,
+    params: {
+      storeId: number;
+      orderId: number;
+      orderItemId: number;
+      comboProductId: number;
+      unitsBefore: number;
+      unitsAfter: number;
+    },
+  ): Promise<void> {
+    const { storeId, orderId, orderItemId, comboProductId } = params;
+    const ownLeaves = (await loadComboLeaves(tx, storeId, [comboProductId])).get(comboProductId);
+    if (!ownLeaves) return;
+    const demandOf = (leaves: ComboLeaf[], units: number) =>
+      this.collectComboReservationDemand(
+        {
+          quantity: units,
+          stock_units_consumed: null,
+          cancelled_at: null,
+          inventory_committed: false,
+          inventory_consumed_at_fire: false,
+        },
+        leaves,
+      );
+    const before = demandOf(ownLeaves, params.unitsBefore);
+    if (before.length === 0) return;
+
+    const siblings = await tx.order_items.findMany({
+      where: { order_id: orderId, id: { not: orderItemId }, cancelled_at: null },
+      include: {
+        products: {
+          select: {
+            id: true,
+            name: true,
+            track_inventory: true,
+            product_type: true,
+            is_combo: true,
+          },
+        },
+        product_variants: {
+          select: { id: true, name: true, track_inventory_override: true },
+        },
+      },
+    });
+    const siblingLeaves = await loadComboLeaves(
+      tx,
+      storeId,
+      siblings.flatMap((item: any) => (item.products?.is_combo === true ? [item.product_id] : [])),
+    );
+    // Units of each included product that must stay reserved.
+    const needed = new Map<number, number>();
+    const keep = (groups: ReservationGroup[]) => {
+      for (const group of groups) {
+        if (group.product_variant_id != null) continue;
+        needed.set(group.product_id, (needed.get(group.product_id) ?? 0) + group.demand);
+      }
+    };
+    if (params.unitsAfter > 0) keep(demandOf(ownLeaves, params.unitsAfter));
+    for (const item of siblings) {
+      const leaves = siblingLeaves.get(item.product_id);
+      keep(
+        leaves
+          ? this.collectComboReservationDemand(item, leaves)
+          : this.collectDraftReservationDemand({ order_items: [item] }, false, () => true),
+      );
+    }
+
+    for (const part of before) {
+      const held = await tx.stock_reservations.aggregate({
+        where: {
+          reserved_for_type: 'order',
+          reserved_for_id: orderId,
+          product_id: part.product_id,
+          product_variant_id: null,
+          status: 'active',
+        },
+        _sum: { quantity: true },
+      });
+      const surplus = Math.min(
+        part.demand,
+        Number(held._sum.quantity ?? 0) - (needed.get(part.product_id) ?? 0),
+      );
+      if (surplus <= 0) continue;
+      await this.stockLevelManager.releaseReservationQuantity(
+        'order',
+        orderId,
+        part.product_id,
+        undefined,
+        surplus,
+        'cancelled',
+        tx,
+      );
+    }
   }
 
   /**
@@ -7331,6 +7435,16 @@ export class OrderFlowService {
         tx,
       );
     }
+    if (orderItem.products?.is_combo === true && orderItem.product_id != null) {
+      await this.releaseComboLineReservationsInTx(tx, {
+        storeId: order.store_id,
+        orderId,
+        orderItemId,
+        comboProductId: orderItem.product_id,
+        unitsBefore: releaseQty,
+        unitsAfter: 0,
+      });
+    }
 
     // Soft cancel: el ítem queda VISIBLE marcado como cancelado, pero
     // EXCLUIDO de los totales. Motivo + tipo contable persistidos para
@@ -7631,6 +7745,16 @@ export class OrderFlowService {
         'cancelled',
         tx,
       );
+    }
+    if (classification.orderItem.products?.is_combo === true && line.product_id != null) {
+      await this.releaseComboLineReservationsInTx(tx, {
+        storeId: order.store_id,
+        orderId,
+        orderItemId,
+        comboProductId: line.product_id,
+        unitsBefore: line.stock_units_consumed ?? line.quantity,
+        unitsAfter: split.newStockUnits ?? split.keepUnits,
+      });
     }
 
     await tx.order_items.update({
@@ -8505,6 +8629,16 @@ export class OrderFlowService {
             'cancelled',
             tx,
           );
+          if (orderItem.products?.is_combo === true) {
+            await this.releaseComboLineReservationsInTx(tx, {
+              storeId: order.store_id,
+              orderId,
+              orderItemId,
+              comboProductId: orderItem.product_id,
+              unitsBefore: restockQty,
+              unitsAfter: 0,
+            });
+          }
         }
       }
 
@@ -11244,14 +11378,23 @@ export class OrderFlowService {
               });
               continue;
             }
-            stockWarnings.push({
-              product_id: demand.product_id,
-              product_variant_id: demand.product_variant_id ?? null,
-              product_name: demand.product_name,
-              kind: 'product',
-              requested: required,
-              available: allocation.available,
-            });
+            // Two lines of the same product are one notice with the total.
+            const variantId = demand.product_variant_id ?? null;
+            const noticed = stockWarnings.find(
+              (w) => w.product_id === demand.product_id && w.product_variant_id === variantId,
+            );
+            if (noticed) {
+              noticed.requested += required;
+            } else {
+              stockWarnings.push({
+                product_id: demand.product_id,
+                product_variant_id: variantId,
+                product_name: demand.product_name,
+                kind: 'product',
+                requested: required,
+                available: allocation.available,
+              });
+            }
             slices = this.sellableStockAllocator!.absorbShortfall(
               allocation,
               allocation.slices[0]?.location_id ??

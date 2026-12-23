@@ -6,6 +6,7 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../../testing/destructive-e2e.guard';
+import { DispatchNoteEventsListener } from '../../../dispatch-notes/listeners/dispatch-note-events.listener';
 import { OrderFlowService } from '../../../orders/order-flow/order-flow.service';
 import { WebhookHandlerService } from '../../../payments/services/webhook-handler.service';
 import { InventoryTransactionsService } from '../../transactions/inventory-transactions.service';
@@ -62,7 +63,15 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
     logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
     updateOrderState: (id: number, state: any, _meta: unknown, { inTx }: any) =>
       inTx.tx.orders.update({ where: { id }, data: { state } }),
+    // Cancelar una línea: el recálculo de totales y la cocina son de otro spec.
+    kitchenFireService: {},
+    cancelLatestKitchenItemInTx: async () => null,
+    recalcOrderTotalsAfterItemCancelInTx: async () => undefined,
   });
+  // Entrega de la remisión: el evento real, sin lo que no mueve inventario.
+  const dispatchListener = new DispatchNoteEventsListener(
+    prisma, stock, commit, undefined, undefined, undefined, undefined, undefined, validator,
+  );
 
   // Aprobación de la pasarela: solo el paso que descuenta el inventario.
   const webhook: any = new WebhookHandlerService(
@@ -179,17 +188,23 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
         userId,
       };
       if (how === 'con remisión') {
-        await commit.commitDispatchDelivery(
-          {
-            id: order.id,
+        const note = await db.dispatch_notes.create({
+          data: {
             store_id: shop.storeId,
+            dispatch_number: `SV-${run}-${order.id}`,
+            status: 'delivered',
+            delivered_at: new Date(),
             order_id: order.id,
-            dispatch_note_items: [
-              { product_id: shop.productId, product_variant_id: null, dispatched_quantity: order.quantity },
-            ],
+            dispatch_note_items: {
+              create: [{ product_id: shop.productId, dispatched_quantity: order.quantity }],
+            },
           },
-          { ...opts, movementType: 'stock_out' },
-        );
+        });
+        await dispatchListener.handleDelivered({
+          dispatch_note_id: note.id,
+          dispatch_number: note.dispatch_number,
+          store_id: shop.storeId,
+        } as any);
         return;
       }
       await db.$transaction((tx) =>
@@ -416,6 +431,103 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
       expect(await balance(shop)).toEqual({ fisico: 3, reservado: 4, disponible: -1 });
     },
   );
+
+  describe('cancelar solo la línea de un combo', () => {
+    /** Pedido con una línea de `combos` combos (2 unidades c/u) y otra de 3 sueltas. */
+    async function openComboOrder(combos: number) {
+      const shop = await openShop(false, 20);
+      const combo = await db.products.create({
+        data: {
+          store_id: shop.storeId,
+          name: `Combo ${run}-${sequence}`,
+          slug: `combo-linea-sv-${run}-${sequence}`,
+          base_price: 1000,
+          track_inventory: false,
+          is_combo: true,
+        },
+      });
+      await db.recipes.create({
+        data: {
+          store_id: shop.storeId,
+          product_id: combo.id,
+          yield_quantity: 1,
+          yield_unit: 'unidad',
+          is_active: true,
+          items: { create: [{ component_product_id: shop.productId, quantity: 2 }] },
+        },
+      });
+      const order = await placeOrder(shop, 3);
+      const line = await db.order_items.create({
+        data: {
+          order_id: order.id,
+          product_id: combo.id,
+          product_name: 'Combo',
+          quantity: combos,
+          unit_price: 1000,
+          total_price: 1000 * combos,
+        },
+      });
+      return { shop, order, line };
+    }
+
+    const cancelLine = (
+      shop: Shop,
+      order: { id: number },
+      orderItemId: number,
+      partial?: { units: number; expectedQuantity: number },
+    ) =>
+      asStaff(shop, () =>
+        prisma.$transaction((tx: any) => {
+          const params = {
+            order: { id: order.id, store_id: shop.storeId, stores: { organization_id: organizationId } },
+            orderItemId,
+            reason: 'el cliente ya no lo quiere',
+          };
+          return partial
+            ? orderFlow.cancelOrderItemUnitsInTx(tx, { ...params, ...partial })
+            : orderFlow.cancelOrderItemInTx(tx, params);
+        }),
+      );
+
+    it('devuelve sus productos por partes y conserva lo de la otra línea', async () => {
+      const { shop, order, line } = await openComboOrder(3);
+      await cancel(shop, order);
+      await reactivate(shop, order);
+      expect(await balance(shop)).toEqual({ fisico: 20, reservado: 9, disponible: 11 });
+      await cancelLine(shop, order, line.id, { units: 1, expectedQuantity: 3 });
+      expect(await balance(shop)).toEqual({ fisico: 20, reservado: 7, disponible: 13 });
+      await cancelLine(shop, order, line.id);
+      expect(await balance(shop)).toEqual({ fisico: 20, reservado: 3, disponible: 17 });
+    });
+
+    it('si el combo nunca apartó, no suelta lo que apartó la otra línea', async () => {
+      const { shop, order, line } = await openComboOrder(3);
+      expect(await balance(shop)).toEqual({ fisico: 20, reservado: 3, disponible: 17 });
+      await cancelLine(shop, order, line.id);
+      expect(await balance(shop)).toEqual({ fisico: 20, reservado: 3, disponible: 17 });
+    });
+  });
+
+  it('dos líneas del mismo producto dan un solo aviso con el total', async () => {
+    const shop = await openShop(true, 2);
+    const order = await placeOrder(shop, 5);
+    await cancel(shop, order);
+    await db.order_items.create({
+      data: {
+        order_id: order.id,
+        product_id: shop.productId,
+        product_name: 'Producto',
+        quantity: 4,
+        unit_price: 1000,
+        total_price: 4000,
+      },
+    });
+    const result = await reactivate(shop, order);
+    expect(result.stock_warnings).toEqual([
+      expect.objectContaining({ product_id: shop.productId, requested: 9, available: 2 }),
+    ]);
+    expect(await balance(shop)).toEqual({ fisico: 2, reservado: 9, disponible: -7 });
+  });
 
   it('no deja reactivar el pedido de otra tienda', async () => {
     const shop = await openShop(true);
