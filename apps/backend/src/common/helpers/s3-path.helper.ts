@@ -233,6 +233,14 @@ export class S3PathHelper {
   }
 
   /**
+   * Biblioteca oficial de documentos fiscales (global, sin organización).
+   * @returns global/fiscal-library
+   */
+  buildFiscalLibraryPath(): string {
+    return 'global/fiscal-library';
+  }
+
+  /**
    * Builds the path for global notification sound assets (no org/store scope).
    * @returns global/notification-sounds
    */

@@ -138,6 +138,10 @@
     }
   </app-card>
 
+  @if (!isOrganization) {
+    <app-reference-documents-card />
+  }
+
   <!-- Modal crear/editar -->
   <app-tax-form-modal
     [(isOpen)]="modalOpen"
