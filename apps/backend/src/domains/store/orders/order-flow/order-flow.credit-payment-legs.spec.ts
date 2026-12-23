@@ -928,6 +928,37 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
     });
   });
 
+  it('QUI-1360: el recaudo en ruta que espera a Wompi solo cobra lo que quedó debiendo', async () => {
+    const h = build({ state: 'shipped' });
+    await h.pay({ store_payment_method_id: WOMPI, amount: 70000, wompi_payment_method: NEQUI });
+    let approved = false;
+    h.prisma.$queryRaw.mockImplementation(async () => {
+      if (!approved) {
+        approved = true;
+        await h.settle('succeeded', 501);
+      }
+      return [{ id: 1, state: h.db().order.state }];
+    });
+    h.prisma.orders.updateMany = jest.fn(async ({ data }: any) => {
+      Object.assign(h.db().order, data);
+      return { count: 1 };
+    });
+    h.prisma.dispatch_notes = { findFirst: jest.fn(async () => ({ order_id: 1 })) };
+    const collect = () => h.service.applyDispatchCodPayment({
+      storeId: 4, dispatchNoteId: 60, stopId: 7, amount: 100000, correlationKey: 'route-stop-7',
+    });
+    await collect();
+    expect(approved).toBe(true);
+    expect(h.db().order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+    expect(h.db().payments.map((p: any) => p.amount)).toEqual([70000, 30000]);
+    expect(h.db().installments.map((i: any) => i.remaining_balance)).toEqual([0, 0]);
+
+    // El mismo recaudo repetido no cobra otra vez.
+    await collect();
+    expect(h.db().payments).toHaveLength(2);
+    expect(h.db().order.total_paid).toBe(100000);
+  });
+
   describe('condonar una cuota', () => {
     it('un pago en línea que entra mientras espera el bloqueo conserva su rebaja', async () => {
       const h = build({ state: 'delivered' });
@@ -1081,6 +1112,21 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 79000 });
       expect(cartera(h).balance).toBe(79000);
       expect(cuotas(h).reduce((sum: number, row: any[]) => sum + row[1], 0)).toBe(79000);
+    });
+
+    it('pagado del todo desde Cartera y devuelto al cancelar: deja de aparecer como pagado', async () => {
+      const h = build({ total_paid: 100000, remaining_balance: 0 });
+      h.db().installments.forEach((i: any) => Object.assign(i, { amount: 50000, amount_paid: 50000, remaining_balance: 0, state: 'paid' }));
+      h.openReceivable(100000);
+      h.db().receivables[0].status = 'paid';
+      await cancel(h);
+      expect(legsOf(h, 0)).toEqual([expect.objectContaining({ ar_payment_id: 399 })]);
+      const before = structuredClone(cuotas(h));
+
+      await h.reactivate();
+      expect(h.db().order).toMatchObject({ state: 'processing', total_paid: 0, remaining_balance: 0 });
+      expect(cartera(h).balance).toBe(0);
+      expect(cuotas(h)).toEqual(before);
     });
 
     it('una cuota condonada antes de cancelar no revive', async () => {

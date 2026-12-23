@@ -10996,8 +10996,9 @@ export class OrderFlowService {
     tx: Prisma.TransactionClient,
     order: { id: number; store_id: number; total_paid?: unknown; remaining_balance?: unknown },
   ): Promise<void> {
-    const remainingCents = toCents(order.remaining_balance);
-    if (remainingCents <= 0) return;
+    // Con saldo 0 no hay deuda que revivir, pero lo devuelto sí deja de contar
+    // como pagado (último paso).
+    const remainingCents = Math.max(toCents(order.remaining_balance), 0);
 
     // Las cuotas se pagan de la primera en adelante: lo pendiente se reparte
     // desde la última.

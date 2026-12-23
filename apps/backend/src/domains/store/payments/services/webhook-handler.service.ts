@@ -386,8 +386,11 @@ export class WebhookHandlerService {
         const reopenClaimed = lateApproval && locked.state === 'cancelled' && !posReservedPayment &&
           !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state) &&
           await this.isReopenableBookingOrder(tx, order.store_id, order.id, payment.id);
+        // QUI-1361 — un pago ya anulado devolvió lo que había abonado: que la
+        // pasarela repita su aprobación no lo vuelve a aplicar.
+        const { applied_amount: _returned, ...unappliedMarker } = priorMarker;
         const response = lateApproval ? {
-          ...(prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {}),
+          ...(payment.state === 'cancelled' ? unappliedMarker : priorMarker),
           gateway_event: gatewayResponse,
           reconciliation_required: true,
           reconciliation_reason: LATE_APPROVAL_REASON,

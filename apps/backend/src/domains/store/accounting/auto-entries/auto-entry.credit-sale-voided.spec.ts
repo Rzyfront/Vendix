@@ -22,6 +22,8 @@ const matches = (row: any, where: any): boolean =>
       notIn: (c) => !c.includes(value),
       not: (c) => (c !== null && typeof c === 'object' ? !matches({ v: value }, { v: c }) : value !== c),
       gte: (c) => value !== null && value >= c,
+      lt: (c) => value !== null && value < c,
+      lte: (c) => value !== null && value <= c,
       startsWith: (c) => String(value ?? '').startsWith(c),
     };
     const keys = Object.keys(cond);
@@ -57,11 +59,14 @@ function build() {
   const t: Record<string, Row[]> = Object.fromEntries(
     ['invoices', 'refunds', 'return_orders', 'payments', 'invoice_data_requests', 'accounting_entries',
       'accounting_entry_failures', 'invoice_items', 'withholding_concepts', 'fiscal_transmissions',
-      'accounts_receivable', 'orders'].map((name) => [name, [] as Row[]]),
+      'accounts_receivable', 'orders', 'order_events'].map((name) => [name, [] as Row[]]),
   );
   const db: any = Object.fromEntries(Object.keys(t).map((name) => [name, {
     findMany: jest.fn(async ({ where }: any = {}) => t[name].filter((row) => matches(row, where))),
-    findFirst: jest.fn(async ({ where }: any = {}) => t[name].find((row) => matches(row, where)) ?? null),
+    findFirst: jest.fn(async ({ where, orderBy }: any = {}) => {
+      const rows = t[name].filter((row) => matches(row, where));
+      return (orderBy?.created_at === 'desc' ? rows.at(-1) : rows[0]) ?? null;
+    }),
     updateMany: jest.fn(async ({ where, data }: any) => {
       const rows = t[name].filter((row) => matches(row, where));
       rows.forEach((row) => Object.assign(row, data));
@@ -186,7 +191,12 @@ function build() {
   return {
     t, db, failures, service, create, sale, abono, refundRow, bookRefund, note, post, balance, expectNoSale,
     cancel: () => service.onCreditSaleVoided(order) as Promise<any>,
-    reactivate: () => service.onCreditSaleReactivated(order) as Promise<any>,
+    reactivate: () => {
+      t.order_events.push({ order_id: ORDER, from_state: 'cancelled', created_at: now() });
+      return service.onCreditSaleReactivated(order) as Promise<any>;
+    },
+    /** El mismo aviso otra vez, sin que la orden se haya vuelto a reactivar. */
+    repeatReactivation: () => service.onCreditSaleReactivated(order) as Promise<any>,
     entries: (type: string) => t.accounting_entries.filter((entry) => entry.source_type === type),
   };
 }
@@ -346,6 +356,162 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
     expect((await h.cancel()).total_credit).toBe(69000);
     expect(h.entries('credit_sale.voided')).toHaveLength(2);
     h.expectNoSale();
+  });
+
+  describe('reactivar una venta cancelada con nota crédito total', () => {
+    /** Lo que la orden y Cartera vuelven a deber, con su ingreso y su IVA. */
+    const expectOwed = (h: ReturnType<typeof build>, owed: number, tax: number) => {
+      expect(h.balance('130505')).toBe(owed);
+      expect(h.balance('240802')).toBeCloseTo(-tax, 2);
+      expect(h.balance(...INCOME)).toBeCloseTo(tax - owed, 2);
+    };
+
+    it('sin abonos: vuelve entera, una sola vez, y al pagarla la cuenta por cobrar queda en cero', async () => {
+      const h = build();
+      await h.sale();
+      await h.note(20, 100000, 19000);
+      expect(await h.cancel()).toBeNull();
+      expect((await h.reactivate()).total_credit).toBe(119000);
+      await h.repeatReactivation();
+      expect(h.entries('credit_sale.reinstated')).toHaveLength(1);
+      expectOwed(h, 119000, 19000);
+
+      await h.abono(1, 119000);
+      expect(h.balance('130505')).toBe(0);
+      expect(h.balance('110505')).toBe(119000);
+    });
+
+    it('con 40.000 devueltos al cancelar: vuelve por los 79.000 que la orden debe', async () => {
+      const h = build();
+      await h.sale();
+      await h.abono(1, 40000);
+      await h.note(20, 100000, 19000);
+      h.refundRow(801, 40000, 6386.55);
+      await h.bookRefund(801);
+      expect(await h.cancel()).toBeNull();
+      expect((await h.reactivate()).total_credit).toBe(79000);
+      expectOwed(h, 79000, 12613.45);
+      expect(h.balance('110505')).toBe(0);
+    });
+
+    it('con un reembolso que la pasarela confirma después de reactivar: cuadra al confirmarse', async () => {
+      const h = build();
+      await h.sale();
+      await h.abono(1, 40000);
+      await h.note(20, 100000, 19000);
+      h.refundRow(801, 40000, 6386.55, { state: 'processing' });
+      await h.cancel();
+      await h.reactivate();
+      h.t.refunds[0].state = 'completed';
+      await h.bookRefund(801);
+      expectOwed(h, 79000, 12613.45);
+    });
+
+    it('con propina, que la nota no cubre: vuelven la venta y la propina', async () => {
+      const h = build();
+      await h.sale({ tip_amount: 5000, total_amount: 124000 });
+      await h.note(20, 100000, 19000);
+      expect((await h.cancel()).total_credit).toBe(5000);
+      h.expectNoSale();
+      expect((await h.reactivate()).total_credit).toBe(124000);
+      expect(h.balance('130505')).toBe(124000);
+      expect(h.balance('238005')).toBe(-5000);
+    });
+
+    it('un crédito pagado del todo y devuelto al cancelar no debe nada: no crea asiento', async () => {
+      const h = build();
+      await h.sale();
+      await h.abono(1, 119000);
+      await h.note(20, 100000, 19000);
+      h.refundRow(801, 119000, 19000);
+      await h.bookRefund(801);
+      await h.cancel();
+      expect(await h.reactivate()).toBeNull();
+      h.expectNoSale();
+    });
+
+    it('una devolución posterior reversa su parte, y cancelar otra vez deja todo en cero', async () => {
+      const h = build();
+      await h.sale();
+      await h.abono(1, 40000);
+      await h.note(20, 100000, 19000);
+      h.refundRow(801, 40000, 6386.55);
+      await h.bookRefund(801);
+      await h.cancel();
+      await h.reactivate();
+
+      await h.abono(2, 10000);
+      h.refundRow(802, 10000, 1596.64);
+      await h.bookRefund(802);
+      expectOwed(h, 69000, 11016.81);
+      expect((await h.cancel()).total_credit).toBe(69000);
+      h.expectNoSale();
+      expect((await h.reactivate()).total_credit).toBe(69000);
+      expectOwed(h, 69000, 11016.81);
+    });
+
+    it('facturada de nuevo y cancelada otra vez con su nota: cero, y reactivar la devuelve', async () => {
+      const h = build();
+      await h.sale();
+      await h.note(20, 100000, 19000);
+      await h.cancel();
+      await h.reactivate();
+      h.t.invoices.push({ ...h.t.invoices[0], id: 30, created_at: new Date(2026, 11, 2) });
+      h.t.invoices.push({
+        ...h.t.invoices[1], id: 31, related_invoice_id: 30, related_invoice: h.t.invoices[2], created_at: new Date(2026, 11, 2, 1),
+      });
+      await h.service.onCreditNoteAccepted({
+        invoice_id: 31, organization_id: ORG, store_id: STORE, subtotal: 100000, tax_amount: 19000,
+        tax_breakdown: [{ tax_type: 'iva', tax_amount: 19000 }], total: 119000,
+      });
+      expect(await h.cancel()).toBeNull();
+      h.expectNoSale();
+      h.t.order_events.push({ order_id: ORDER, from_state: 'cancelled', created_at: new Date(2026, 11, 3) });
+      expect((await h.repeatReactivation()).total_credit).toBe(119000);
+      expectOwed(h, 119000, 19000);
+    });
+
+    it('la nota que la DIAN acepta después de reactivar no vuelve a sacar la venta', async () => {
+      const h = build();
+      await h.sale();
+      await h.cancel();
+      const issued_at = new Date(2026, 11, 1, 0, 0, 30);
+      await h.reactivate();
+      const accept = h.service.onCreditNoteAccepted.bind(h.service);
+      const spy = jest.spyOn(h.service, 'onCreditNoteAccepted').mockImplementation((data: any) => {
+        h.t.invoices.at(-1)!.created_at = issued_at;
+        return accept(data);
+      });
+      expect(await h.note(20, 100000, 19000)).toMatchObject({ skipped: true });
+      spy.mockRestore();
+      expectOwed(h, 119000, 19000);
+    });
+
+    it('volver a cancelar retira la reactivación que espera en la bandeja', async () => {
+      const h = build();
+      await h.sale();
+      await h.note(20, 100000, 19000);
+      await h.cancel();
+      h.t.accounting_entry_failures.push({
+        organization_id: ORG, source_type: 'credit_sale.reinstated', source_id: h.entries('credit_sale.created')[0].id,
+        resolved_at: null, error_message: 'FISCAL_PERIOD_CLOSED', event_payload: { lines: [] },
+      });
+      await h.cancel();
+      expect(h.t.accounting_entry_failures[0].resolved_at).not.toBeNull();
+      h.expectNoSale();
+    });
+
+    it('la nota de una devolución parcial sigue contando: solo vuelve lo cancelado', async () => {
+      const h = build();
+      await h.sale();
+      await h.abono(1, 23800);
+      h.refundRow(801, 23800, 3800);
+      await h.note(20, 20000, 3800, 801);
+      await h.bookRefund(801);
+      await h.cancel();
+      expect((await h.reactivate()).total_credit).toBe(95200);
+      expectOwed(h, 95200, 15200);
+    });
   });
 
   describe('con un paso que falló y espera en la bandeja', () => {

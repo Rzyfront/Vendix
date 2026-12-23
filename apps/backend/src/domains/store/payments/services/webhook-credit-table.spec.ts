@@ -1,4 +1,5 @@
 import { WebhookHandlerService } from './webhook-handler.service';
+import { creditMoneyCents } from '../utils/credit-payment-legs.util';
 import { GATEWAY_TABLE_PAYMENT_EVENT } from '../../tables/gateway-table-payment.event';
 
 /**
@@ -45,6 +46,7 @@ function build(input: { amount: number; order?: Record<string, any>; abono?: num
     order_installments: { findMany: jest.fn(async () => []), update: jest.fn() },
     order_items: { findMany: jest.fn(async () => []) },
     table_sessions: { findFirst: jest.fn(async () => ({ id: 6 })) },
+    order_events: { findFirst: jest.fn(async () => null) },
   };
   const events = { emit: jest.fn() };
   const handler = new WebhookHandlerService(
@@ -150,6 +152,22 @@ describe('Pago en línea en una mesa a crédito con abono en Cartera (QUI-1360)'
         expect(h.events('credit.online_payment_unapplied')).toEqual([]);
       },
     );
+  });
+
+  it('un pago con sobrante, devuelto al cancelar, no se vuelve a aplicar si Wompi repite la aprobación', async () => {
+    const h = build({
+      amount: 100000, order: { state: 'cancelled' },
+      payment: {
+        state: 'cancelled', paid_at: new Date(),
+        gateway_response: { reconciliation_required: true, reconciliation_reason: 'table_overpaid', applied_amount: 60000 },
+      },
+    });
+    await h.approve();
+    expect(h.payment.gateway_response).toMatchObject({ reconciliation_reason: 'approved_after_local_cancellation' });
+    expect(h.payment.gateway_response).not.toHaveProperty('applied_amount');
+    expect(creditMoneyCents(h.payment)).toBe(0);
+    expect(h.order).toMatchObject({ total_paid: 40000, remaining_balance: 60000 });
+    expect(h.events('payment.received')).toEqual([]);
   });
 
   it('una mesa de contado con un pago de más sigue igual', async () => {
