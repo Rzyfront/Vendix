@@ -31,6 +31,7 @@ import {
   isPresentialPosSale,
 } from '../../invoicing/pos/presential-pos-sale';
 import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
+import { StockValidatorService } from '../../inventory/shared/services/stock-validator.service';
 import { buildOrderSaleTaxPayload } from '../utils/order-sale-tax-payload.util';
 import {
   bookedPaymentAmount,
@@ -114,6 +115,10 @@ export class WebhookHandlerService {
     @Optional()
     @Inject(forwardRef(() => SplitAccountPaymentService))
     private readonly financialAccounts?: SplitAccountPaymentService,
+    // QUI-1365: optional and last only for the specs that build this service by
+    // hand; PaymentsModule always provides it.
+    @Optional()
+    private readonly stockValidator?: StockValidatorService,
   ) {}
 
   async handleWebhook(event: WebhookEvent): Promise<void> {
@@ -1269,10 +1274,11 @@ export class WebhookHandlerService {
    * `blockOnInsufficient: false` — a diferencia del cobro en banda, aquí el
    * dinero YA entró y la transacción del pago ya commiteó: lanzar
    * `INV_STOCK_002` no desharía el cargo, sólo dejaría el libro peor (plata
-   * adentro, mercancía sin mover). El faltante residual se descuenta con piso
-   * 0 y queda logueado como alerta, la misma semántica que la entrega de
-   * remisión. En el caso normal no hay faltante: la reserva creada al cobrar
-   * sigue activa y `commitOrderDelivery` la libera antes de asignar.
+   * adentro, mercancía sin mover). Con «Permitir sobreventa» el faltante deja
+   * el físico en negativo, igual que los demás cobros (QUI-1365); sin ella se
+   * descuenta con piso 0 y queda logueado como alerta para conciliar. En el
+   * caso normal no hay faltante: la reserva creada al cobrar sigue activa y
+   * `commitOrderDelivery` la libera antes de asignar.
    *
    * Un fallo se registra para conciliación y se propaga al llamador. La
    * pasarela puede recibir ACK según su controlador; esto no promete retry
@@ -1284,6 +1290,7 @@ export class WebhookHandlerService {
         where: { id: orderId },
         select: {
           id: true,
+          store_id: true,
           channel: true,
           delivery_type: true,
           order_items: {
@@ -1304,16 +1311,27 @@ export class WebhookHandlerService {
       );
       if (hasSerialized) return;
 
+      const policy = await this.stockValidator?.resolveInventoryPolicy(order.store_id);
+      const allowOversell = policy?.allowOversell === true;
+
       const commit = await this.orderStockCommit.commitOrderDelivery(orderId, {
         movementType: 'sale',
         blockOnInsufficient: false,
+        allowNegativeOnShortfall: allowOversell,
         consumeSerials: true,
         reason: 'POS Sale (pago digital confirmado)',
-        onShortfall: (item) => this.logger.error(
-          `Order ${orderId}: faltante al confirmar pago digital — ${item.product_name} ` +
-          `(producto ${item.product_id}, variante ${item.product_variant_id ?? 'base'}): ` +
-          `requerido ${item.requested}, disponible ${item.available}. Conciliar inventario.`,
-        ),
+        onShortfall: (item) => {
+          const detail =
+            `${item.product_name} (producto ${item.product_id}, variante ${item.product_variant_id ?? 'base'}): ` +
+            `requerido ${item.requested}, disponible ${item.available}.`;
+          if (allowOversell) {
+            this.logger.warn(`Order ${orderId}: sobreventa permitida al confirmar pago digital — ${detail}`);
+            return;
+          }
+          this.logger.error(
+            `Order ${orderId}: faltante al confirmar pago digital — ${detail} Conciliar inventario.`,
+          );
+        },
       });
 
       await this.recordStockReconciliation(orderId, null);

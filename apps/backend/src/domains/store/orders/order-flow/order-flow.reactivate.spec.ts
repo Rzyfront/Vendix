@@ -1,5 +1,6 @@
 import { OrderFlowService } from './order-flow.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { SellableStockAllocator } from '../../inventory/shared/services/sellable-stock-allocator.service';
 
 /**
  * Reactivar una orden cancelada re-reserva su stock y la devuelve a su
@@ -12,7 +13,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
   const ORDER_ID = 300;
 
-  const build = (opts: { available?: number; allowOversell?: boolean; serialized?: boolean; items?: any[]; productionOrders?: any[] } = {}) => {
+  const build = (opts: { available?: number; levels?: Array<{ location_id: number; quantity_available: number }>; allowOversell?: boolean; serialized?: boolean; items?: any[]; productionOrders?: any[] } = {}) => {
     const events: string[] = [];
     let committed = false;
     const cancelledOrder = {
@@ -45,8 +46,11 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
         }),
       },
       stock_levels: {
-        findFirst: jest.fn().mockResolvedValue({ quantity_available: opts.available ?? 10 }),
+        findMany: jest.fn().mockResolvedValue(
+          opts.levels ?? [{ location_id: 7, quantity_available: opts.available ?? 10 }],
+        ),
       },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       production_orders: { findMany: jest.fn().mockResolvedValue(opts.productionOrders ?? []) },
       $queryRaw: jest.fn(async () => {
         events.push('lock');
@@ -80,6 +84,7 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
       prisma, emitter as any, {} as any, {} as any, {} as any,
       stock as any, {} as any, {} as any, {} as any,
     );
+    (service as any).sellableStockAllocator = new SellableStockAllocator(prisma);
     (service as any).stockValidator = {
       resolveInventoryPolicy: jest.fn().mockResolvedValue({
         allowOversell: opts.allowOversell ?? false,
@@ -185,6 +190,20 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
 
     const reserved = (stock.reserveStock.mock.calls as any[][]).map((c) => [c[0], c[3]]);
     expect(reserved).toEqual([[1, 50], [5, 1]]);
+  });
+
+  it('reparte entre bodegas igual que la venta antes de dar algo por faltante', async () => {
+    const { service, stock } = build({
+      allowOversell: false,
+      levels: [
+        { location_id: 7, quantity_available: 1 },
+        { location_id: 8, quantity_available: 1 },
+      ],
+    });
+
+    await service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any);
+
+    expect((stock.reserveStock.mock.calls as any[][]).map((c) => [c[2], c[3]])).toEqual([[7, 1], [8, 1]]);
   });
 
   it('un producto con serial sigue exigiendo unidades aunque haya sobreventa', async () => {

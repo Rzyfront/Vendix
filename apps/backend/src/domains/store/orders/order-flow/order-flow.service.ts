@@ -21,6 +21,7 @@ import { lockOrderLifecycle } from './order-lifecycle-lock.util';
 import { tableLineSentOrDelivered } from '../../tables/utils/table-line-remove-block.util';
 import { serviceBudgetBlocks } from '../utils/service-budget-cap.util';
 import { lineConsumesOwnStock } from '../utils/resolve-line-destination.util';
+import { loadComboLeaves, type ComboLeaf } from '../../inventory/shared/helpers/combo-availability.helper';
 import {
   getCancellationBlocker,
   SETTLED_PAYMENT_STATES,
@@ -1881,6 +1882,35 @@ export class OrderFlowService {
       }
     }
     return Array.from(groups.values());
+  }
+
+  /**
+   * QUI-1365 — tracked products a combo line still needs reserved (reactivation
+   * outside restaurants). Same units the sale reserves and delivery consumes.
+   */
+  private collectComboReservationDemand(
+    item: {
+      quantity: number;
+      stock_units_consumed: number | null;
+      cancelled_at: Date | null;
+      inventory_committed: boolean;
+      inventory_consumed_at_fire: boolean;
+    },
+    leaves: ComboLeaf[],
+  ): ReservationGroup[] {
+    if (item.cancelled_at != null || item.inventory_committed || item.inventory_consumed_at_fire) {
+      return [];
+    }
+    const combos = Number(item.stock_units_consumed ?? item.quantity);
+    return leaves
+      .filter((leaf) => leaf.track_inventory)
+      .map((leaf) => ({
+        product_id: leaf.product_id,
+        product_variant_id: undefined,
+        demand: Math.ceil(leaf.quantity * combos - 1e-9),
+        product_name: leaf.name,
+      }))
+      .filter((group) => group.demand > 0);
   }
 
   /**
@@ -11073,6 +11103,7 @@ export class OrderFlowService {
                   track_inventory: true,
                   product_type: true,
                   requires_serial_numbers: true,
+                  is_combo: true,
                 },
               },
               product_variants: {
@@ -11159,76 +11190,100 @@ export class OrderFlowService {
           })
         : [];
 
+      // Outside restaurants a combo deducts the products it includes, never its
+      // own stock (`loadComboLeaves` returns nothing for restaurants).
+      const comboLeavesById = await loadComboLeaves(
+        tx,
+        order.store_id,
+        order.order_items.flatMap((item) =>
+          item.product_id != null && item.products?.is_combo === true
+            ? [item.product_id]
+            : [],
+        ),
+      );
+
       for (const item of order.order_items) {
-        const [demand] = this.collectDraftReservationDemand(
-          { order_items: [item] },
-          isRestaurant,
-          (line) =>
-            findProductionOrderForLine(productionOrders, line)?.status === 'completed',
-        );
-        if (!demand) continue;
-        const required = demand.demand;
+        const comboLeaves =
+          item.product_id != null && lineConsumesOwnStock(item)
+            ? comboLeavesById.get(item.product_id)
+            : undefined;
+        const demands = comboLeaves
+          ? this.collectComboReservationDemand(item, comboLeaves)
+          : this.collectDraftReservationDemand(
+              { order_items: [item] },
+              isRestaurant,
+              (line) =>
+                findProductionOrderForLine(productionOrders, line)?.status === 'completed',
+            );
 
-        const location_id =
-          await this.stockLevelManager.getDefaultLocationForProduct(
-            item.product_id,
-            item.product_variant_id || undefined,
-            tx,
-          );
-
-        // Direct read inside the tx to make the decision atomic with the
-        // reservation that follows.
-        const stockLevel = await tx.stock_levels.findFirst({
-          where: {
-            product_id: item.product_id,
-            product_variant_id: item.product_variant_id ?? null,
-            location_id,
-          },
-          select: { quantity_available: true },
-        });
-
-        const available = stockLevel?.quantity_available ?? 0;
-        const oversells =
-          available < required &&
+        // Serialized products need units in stock, like when selling them.
+        const allowOversell =
           inventoryPolicy?.allowOversell === true &&
           item.products?.requires_serial_numbers !== true;
-        if (available < required && !oversells) {
-          missing.push({
-            product_id: item.product_id,
-            product_name: item.products?.name ?? `Product #${item.product_id}`,
-            available,
-            required,
-          });
-          continue;
-        }
-        if (oversells) {
-          stockWarnings.push({
-            product_id: item.product_id,
-            product_variant_id: item.product_variant_id ?? null,
-            product_name: demand.product_name,
-            kind: 'product',
-            requested: required,
-            available: Math.max(0, available),
-          });
-        }
 
-        await this.stockLevelManager.reserveStock(
-          item.product_id,
-          item.product_variant_id || undefined,
-          location_id,
-          required,
-          'order',
-          orderId,
-          userId,
-          // Availability was just verified above; skip the internal check to
-          // avoid a TOCTOU between our read and the reservation.
-          false,
-          tx,
-          undefined, // expires_at
-          false, // skip_reservation
-          undefined, // quantity already expressed in stock units
-          oversells, // allow_negative_available
-        );
+        for (const demand of demands) {
+          const required = demand.demand;
+          // Same split across sellable locations as the sale and the delivery.
+          const allocation = await this.sellableStockAllocator!.allocateForLine(
+            order.store_id,
+            demand.product_id,
+            demand.product_variant_id,
+            required,
+            [],
+            tx,
+            { orderId },
+          );
+          let slices = allocation.slices;
+          if (allocation.shortfall > 0) {
+            if (!allowOversell) {
+              missing.push({
+                product_id: demand.product_id,
+                product_name: demand.product_name,
+                available: allocation.available,
+                required,
+              });
+              continue;
+            }
+            stockWarnings.push({
+              product_id: demand.product_id,
+              product_variant_id: demand.product_variant_id ?? null,
+              product_name: demand.product_name,
+              kind: 'product',
+              requested: required,
+              available: allocation.available,
+            });
+            slices = this.sellableStockAllocator!.absorbShortfall(
+              allocation,
+              allocation.slices[0]?.location_id ??
+                allocation.restricted_location_ids?.[0] ??
+                (await this.stockLevelManager.getDefaultLocationForProduct(
+                  demand.product_id,
+                  demand.product_variant_id,
+                  tx,
+                )),
+            );
+          }
+
+          for (const slice of slices) {
+            await this.stockLevelManager.reserveStock(
+              demand.product_id,
+              demand.product_variant_id,
+              slice.location_id,
+              slice.quantity,
+              'order',
+              orderId,
+              userId,
+              // Availability was just verified above; `reserveStock` still
+              // refuses to go negative unless the store allows it.
+              false,
+              tx,
+              undefined, // expires_at
+              false, // skip_reservation
+              undefined, // quantity already expressed in stock units
+              allowOversell, // allow_negative_available
+            );
+          }
+        }
       }
 
       if (missing.length > 0) {

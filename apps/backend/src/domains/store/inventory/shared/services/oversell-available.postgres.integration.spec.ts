@@ -7,6 +7,7 @@ import {
   describeDestructiveE2E,
 } from '../../../../../testing/destructive-e2e.guard';
 import { OrderFlowService } from '../../../orders/order-flow/order-flow.service';
+import { WebhookHandlerService } from '../../../payments/services/webhook-handler.service';
 import { InventoryTransactionsService } from '../../transactions/inventory-transactions.service';
 import { CostingMethodResolverService } from './costing-method-resolver.service';
 import { CostingService } from './costing.service';
@@ -57,13 +58,20 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
     prisma,
     stockLevelManager: stock,
     stockValidator: validator,
+    sellableStockAllocator: allocator,
     logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
     updateOrderState: (id: number, state: any, _meta: unknown, { inTx }: any) =>
       inTx.tx.orders.update({ where: { id }, data: { state } }),
   });
 
+  // Aprobación de la pasarela: solo el paso que descuenta el inventario.
+  const webhook: any = new WebhookHandlerService(
+    prisma, {} as any, {} as any, {} as any, {} as any, {} as any, commit,
+    undefined, undefined, validator,
+  );
+
   type Shop = { storeId: number; locationId: number; productId: number; oversell: boolean };
-  type Delivery = 'sin remisión' | 'con remisión';
+  type Delivery = 'sin remisión' | 'con remisión' | 'pago digital';
 
   const asStaff = <T>(shop: Shop, fn: () => Promise<T>): Promise<T> =>
     RequestContextService.runIsolated(
@@ -159,6 +167,10 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
 
   const deliver = (shop: Shop, order: { id: number; quantity: number }, how: Delivery) =>
     asStaff(shop, async () => {
+      if (how === 'pago digital') {
+        await webhook.commitConfirmedPosStock(order.id);
+        return;
+      }
       const opts = {
         blockOnInsufficient: false,
         allowNegativeOnShortfall: shop.oversell,
@@ -242,6 +254,7 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
   describe.each<[Delivery, 'pos' | 'ecommerce']>([
     ['sin remisión', 'pos'],
     ['con remisión', 'pos'],
+    ['pago digital', 'pos'],
     ['sin remisión', 'ecommerce'],
     ['con remisión', 'ecommerce'],
   ])('sobreventa activa, %s, canal %s', (how, channel) => {
@@ -338,6 +351,88 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
     expect(await balance(shop)).toEqual({ fisico: 0, reservado: 50, disponible: -50 });
   });
 
+  it('reactivar reparte entre bodegas igual que la venta', async () => {
+    const shop = await openShop(false, 5);
+    const second = await db.inventory_locations.create({
+      data: {
+        organization_id: organizationId,
+        store_id: shop.storeId,
+        name: 'Segunda',
+        code: `SV2-${run}-${sequence}`,
+        stock_levels: {
+          create: { product_id: shop.productId, quantity_on_hand: 5, quantity_available: 5 },
+        },
+      },
+    });
+    const order = await placeOrder(shop, 5);
+    await cancel(shop, order);
+    await db.order_items.updateMany({ where: { order_id: order.id }, data: { quantity: 10 } });
+    await reactivate(shop, order);
+    const levels = await db.stock_levels.findMany({ where: { product_id: shop.productId } });
+    expect(levels.map((l) => [l.location_id, l.quantity_available]).sort()).toEqual(
+      [[shop.locationId, 0], [second.id, 0]].sort(),
+    );
+  });
+
+  it.each([true, false])(
+    'reactivar un combo aparta los productos que incluye (sobreventa %s)',
+    async (oversell) => {
+      const shop = await openShop(oversell, 3);
+      const combo = await db.products.create({
+        data: {
+          store_id: shop.storeId,
+          name: `Combo ${run}-${sequence}`,
+          slug: `combo-sv-${run}-${sequence}`,
+          base_price: 1000,
+          track_inventory: false,
+          is_combo: true,
+        },
+      });
+      await db.recipes.create({
+        data: {
+          store_id: shop.storeId,
+          product_id: combo.id,
+          yield_quantity: 1,
+          yield_unit: 'unidad',
+          is_active: true,
+          items: { create: [{ component_product_id: shop.productId, quantity: 2 }] },
+        },
+      });
+      const order = await placeOrder(shop, 2);
+      await cancel(shop, order);
+      await db.order_items.updateMany({
+        where: { order_id: order.id },
+        data: { product_id: combo.id },
+      });
+      if (!oversell) {
+        await expect(reactivate(shop, order)).rejects.toMatchObject({ errorCode: 'ORD_VALIDATE_001' });
+        expect(await balance(shop)).toEqual({ fisico: 3, reservado: 0, disponible: 3 });
+        return;
+      }
+      const result = await reactivate(shop, order);
+      expect(result.stock_warnings).toEqual([
+        expect.objectContaining({ product_id: shop.productId, requested: 4, available: 3 }),
+      ]);
+      expect(await balance(shop)).toEqual({ fisico: 3, reservado: 4, disponible: -1 });
+    },
+  );
+
+  it('no deja reactivar el pedido de otra tienda', async () => {
+    const shop = await openShop(true);
+    const order = await placeOrder(shop, 5);
+    await cancel(shop, order);
+    // Sin nada por reservar: el rechazo tiene que venir de la orden misma.
+    await db.order_items.updateMany({
+      where: { order_id: order.id },
+      data: { cancelled_at: new Date() },
+    });
+    const other = await openShop(true);
+    await expect(reactivate(other, order)).rejects.toMatchObject({ status: 404 });
+    const after = await db.orders.findUniqueOrThrow({ where: { id: order.id } });
+    expect(after.state).toBe('cancelled');
+    expect(await balance(shop)).toEqual({ fisico: 0, reservado: 0, disponible: 0 });
+  });
+
   it.each([true, false])(
     'dos reactivaciones a la vez reservan una sola vez (sobreventa %s)',
     async (oversell) => {
@@ -389,6 +484,17 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
       await deliver(shop, a, 'sin remisión');
       await cancel(shop, b);
       expect(await balance(shop)).toEqual({ fisico: 7, reservado: 0, disponible: 7 });
+    });
+
+    it('el pago digital confirmado conserva el piso en cero si falta stock', async () => {
+      const shop = await openShop(false, 5);
+      const order = await placeOrder(shop, 5);
+      await db.stock_levels.updateMany({
+        where: { product_id: shop.productId },
+        data: { quantity_on_hand: 2, quantity_available: -3 },
+      });
+      await deliver(shop, order, 'pago digital');
+      expect(await balance(shop)).toEqual({ fisico: 0, reservado: 0, disponible: 0 });
     });
 
     it('no deja reservar ni reactivar sin existencias', async () => {

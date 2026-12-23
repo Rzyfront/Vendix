@@ -5907,7 +5907,10 @@ export class OrderDetailsPageComponent {
           this.toastService.success('Orden reactivada');
           if (order?.stock_warnings?.length) {
             this.toastService.warning(
-              formatStockWarningSummary(order.stock_warnings),
+              formatStockWarningSummary(
+                order.stock_warnings,
+                'Se apartaron productos sin stock suficiente',
+              ),
             );
           }
           this.loadData();
