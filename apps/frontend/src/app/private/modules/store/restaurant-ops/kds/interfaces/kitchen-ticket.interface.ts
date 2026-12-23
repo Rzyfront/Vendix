@@ -241,6 +241,8 @@ export interface KitchenTicket {
      * aplanada por el backend desde la última sesión de la orden.
      */
     table_note?: string | null;
+    /** QUI-1366 — mesa o atención abierta: al cliente le entrega el mesero, no el KDS. */
+    served_in_place?: boolean;
     users?: { first_name: string; last_name: string } | null;
     /** HOTFIX 18-dic: mesero que abrió la orden (usuario creador). */
     users_orders_created_by?: { first_name: string | null; last_name: string | null } | null;

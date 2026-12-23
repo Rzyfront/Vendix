@@ -1016,6 +1016,55 @@ describe('OrderFlowService.deliverOrderItem — item_delivered', () => {
   });
 });
 
+describe('OrderFlowService.deliverOrderItem — la barra aún no lo marca listo (QUI-1366)', () => {
+  it('la mesa y la orden no pueden entregarlo: 409 con la estación, sin sello ni descuento', async () => {
+    const prismaMock: any = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      order_items: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 701,
+          order_id: 2001,
+          product_name: 'Cerveza',
+          item_type: 'physical',
+          skip_kds: true,
+          products: { product_type: 'physical' },
+          delivered_at: null,
+          kitchen_ticket_items: [
+            {
+              id: 900,
+              status: 'pending',
+              is_delivery_only: true,
+              kitchen_ticket: { kds: { name: 'Barra' } },
+            },
+          ],
+        }),
+        updateMany: jest.fn(),
+      },
+      $transaction: jest.fn(),
+    };
+    const commitOrderLines = jest.fn();
+    const service = new OrderFlowService(
+      prismaMock as unknown as StorePrismaService,
+      { emit: jest.fn() } as any,
+      {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      { commitOrderLines } as any,
+    );
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      id: 2001,
+      store_id: 4,
+      state: 'processing',
+      stores: { organization_id: 9, industries: ['restaurant'] },
+    });
+
+    const err = await service.deliverOrderItem(2001, 701).catch((e: any) => e);
+
+    expect(err.errorCode).toBe('ORDER_ITEM_NOT_DELIVERABLE');
+    expect(JSON.stringify(err.getResponse())).toContain('todavía no está listo en Barra');
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    expect(commitOrderLines).not.toHaveBeenCalled();
+  });
+});
+
 describe('OrderFlowService.deliverOrderItem — doble toque concurrente (QUI-1278)', () => {
   const ORDER_ID = 2001;
   const ITEM_ID = 701;

@@ -32,6 +32,7 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   item_updated: 'items',
   item_price_overridden: 'items',
   item_cancelled: 'items',
+  item_ready: 'items',
   item_delivered: 'items',
   item_delivery_reverted: 'items',
   kitchen_fired: 'items',

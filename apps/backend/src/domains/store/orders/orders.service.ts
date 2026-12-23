@@ -2128,6 +2128,8 @@ export class OrdersService {
                     status: true,
                     daily_number: true,
                     fired_at: true,
+                    // QUI-1366 — «En Barra» mientras la estación no lo despacha.
+                    kds: { select: { name: true } },
                   },
                 },
               },

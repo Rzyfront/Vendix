@@ -98,7 +98,7 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
       expect(tx.kitchen_tickets.create).not.toHaveBeenCalled();
     });
 
-    it('«Solo los que yo elija»: el agua marcada nace «Por entregar» en su estación; la gaseosa no marcada no va', async () => {
+    it('«Solo los que yo elija»: el agua marcada entra en «Pendientes» de su estación; la gaseosa no marcada no va', async () => {
       const tx = buildTx({ mode: 'selected', lines: [line(1, true, 3), line(2, null, 3)] });
       const { service } = build();
       const res = await service.sendDeliveryLinesInTx(tx as any, 1, 7);
@@ -111,13 +111,14 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
         order_id: 7,
         table_id: 4,
         kds_id: 3,
-        status: 'ready',
+        status: 'pending',
         daily_number: 3,
       });
+      expect(data).not.toHaveProperty('ready_at');
       expect(data.items.create).toEqual([
         expect.objectContaining({
           order_item_id: 1,
-          status: 'ready',
+          status: 'pending',
           is_delivery_only: true,
           quantity: 2,
         }),
@@ -136,7 +137,12 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
 
       expect(res.joinedTicketIds).toEqual([40]);
       expect(tx.kitchen_ticket_items.createMany.mock.calls[0][0].data).toEqual([
-        expect.objectContaining({ kitchen_ticket_id: 40, order_item_id: 1, is_delivery_only: true }),
+        expect.objectContaining({
+          kitchen_ticket_id: 40,
+          order_item_id: 1,
+          is_delivery_only: true,
+          status: 'pending',
+        }),
       ]);
       expect(res.createdTicketIds).toEqual([500]);
       expect(tx.kitchen_tickets.create.mock.calls[0][0].data.kds_id).toBe(2);
@@ -181,8 +187,9 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
   });
 
   describe('deliverTicketItem', () => {
-    const row = (status: string, is_delivery_only = true) => ({
+    const row = (status: string, is_delivery_only = true, is_takeaway = false) => ({
       id: 70,
+      order_item: { is_takeaway },
       status,
       is_delivery_only,
       order_item_id: 11,
@@ -190,14 +197,55 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
       kitchen_ticket: { id: 40, kds_id: 2, order_id: 7 },
     });
 
-    function prismaWith(r: unknown) {
-      return {
-        kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(r) },
+    function prismaWith(r: unknown, open: { table?: boolean; station?: boolean } = {}) {
+      const prisma: any = {
+        $transaction: jest.fn((cb: any) => cb(prisma)),
+        table_sessions: { findFirst: jest.fn().mockResolvedValue(open.table ? { id: 5 } : null) },
+        service_sessions: { findFirst: jest.fn().mockResolvedValue(open.station ? { id: 6 } : null) },
+        kitchen_ticket_items: {
+          findFirst: jest.fn().mockResolvedValue(r),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
         kitchen_tickets: {
           findFirst: jest.fn().mockResolvedValue({ id: 40, status: 'delivered', items: [] }),
         },
       };
+      return prisma;
     }
+
+    // QUI-1366 (R46) — «barra entrega y solo después puede entregar el mesero».
+    it.each([
+      ['mesa', { table: true }],
+      ['atención de estación', { station: true }],
+    ])('con la %s abierta el KDS no cierra la entrega: la hace el mesero', async (_l, open) => {
+      const orderSync = { deliverOrderItem: jest.fn() };
+      const { service } = build({ prisma: prismaWith(row('ready'), open), orderSync });
+      await expect(service.deliverTicketItem(70)).rejects.toMatchObject({
+        errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY',
+      });
+      expect(orderSync.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('un tablero viejo que toca «Entregar» en lo pendiente de una mesa solo lo deja listo', async () => {
+      const orderSync = { deliverOrderItem: jest.fn() };
+      const { service } = build({ prisma: prismaWith(row('pending'), { table: true }), orderSync });
+      const ready = jest.spyOn(service, 'markTicketItemReady');
+      const toggle = jest
+        .spyOn(service as any, 'setTicketItemReady')
+        .mockResolvedValue({ id: 40, status: 'ready' });
+      await service.deliverTicketItem(70);
+      expect(toggle).toHaveBeenCalledWith(70, true);
+      expect(ready).not.toHaveBeenCalled();
+      expect(orderSync.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('lo que es para llevar lo cierra la estación aunque la cuenta sea de mesa', async () => {
+      const orderSync = { deliverOrderItem: jest.fn().mockResolvedValue({}) };
+      const prisma = prismaWith(row('ready', true, true), { table: true });
+      const { service } = build({ prisma, orderSync });
+      await service.deliverTicketItem(70);
+      expect(orderSync.deliverOrderItem).toHaveBeenCalledWith(7, 11);
+    });
 
     it('un toque entrega por la entrega de ítem de la orden (quién, cuándo e inventario una sola vez)', async () => {
       const prisma = prismaWith(row('ready'));
