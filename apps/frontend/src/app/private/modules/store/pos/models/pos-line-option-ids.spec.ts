@@ -19,16 +19,21 @@ describe('posLineOptionIds', () => {
   });
 });
 
-/** QUI-1277 — `option_ids` hacia la cuenta de una mesa: solo con adiciones. */
+/** QUI-1362 — hacia la cuenta de una mesa, la misma regla del cobro directo. */
 describe('tableLineOptionIds', () => {
+  const line = (product: Partial<CartItem['product']>, option_ids?: number[]) =>
+    ({ product, option_ids }) as Pick<CartItem, 'option_ids' | 'product'>;
+
   it('con adiciones manda sus ids', () => {
-    expect(tableLineOptionIds([11, 12])).toEqual({ option_ids: [11, 12] });
+    expect(tableLineOptionIds(line({ pricing_type: 'unit' }, [11, 12]))).toEqual({ option_ids: [11, 12] });
   });
 
-  it('sin adiciones no manda el campo (un backend anterior lo rechaza)', () => {
-    expect(tableLineOptionIds([])).toEqual({});
-    expect(tableLineOptionIds(undefined)).toEqual({});
-    expect(tableLineOptionIds(null)).toEqual({});
-    expect('option_ids' in tableLineOptionIds([])).toBeFalse();
+  it('sin adiciones manda la lista vacía: el servidor exige las obligatorias', () => {
+    expect(tableLineOptionIds(line({ pricing_type: 'unit' }))).toEqual({ option_ids: [] });
+  });
+
+  it('por peso o con seriales va sin el campo', () => {
+    expect('option_ids' in tableLineOptionIds(line({ pricing_type: 'weight' }))).toBeFalse();
+    expect('option_ids' in tableLineOptionIds(line({ requires_serial_numbers: true }))).toBeFalse();
   });
 });

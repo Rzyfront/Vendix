@@ -1620,7 +1620,7 @@ export class TableSessionsService {
         select: { state: true },
       }),
     ]);
-    // Mandan los pagos vigentes: `paid_at` queda puesta aunque el cobro se anule.
+    // Mandan los pagos vigentes, no la marca `paid_at`.
     const charged = hasSettledLinePayment(settledPayments);
     const removeBlock = tableLineRemoveBlock(freshLine ?? item, charged);
     if (removeBlock) {
@@ -3166,6 +3166,60 @@ export class TableSessionsService {
   }
 
   /**
+   * QUI-1362 — the payment of an order was voided: its OPEN table session is no
+   * longer paid, so the mark is removed and the next charge can set it again.
+   * Runs inside the void's transaction. Returns the session it changed, or null.
+   */
+  async clearSessionPaidMark(
+    orderId: number,
+    storeId: number,
+    tx: Prisma.TransactionClient,
+  ): Promise<number | null> {
+    const session = await tx.table_sessions.findFirst({
+      where: {
+        order_id: orderId,
+        store_id: storeId,
+        closed_at: null,
+        paid_at: { not: null },
+      },
+      select: { id: true },
+    });
+    if (!session) return null;
+    await tx.table_sessions.updateMany({
+      where: { id: session.id, store_id: storeId, closed_at: null },
+      data: { paid_at: null, updated_at: new Date() },
+    });
+    return session.id;
+  }
+
+  /**
+   * Counterpart of `emitSessionPaid`: the floor map stops showing «Pagada».
+   * Staff only, after the commit, best-effort.
+   */
+  emitSessionPaymentVoided(
+    storeId: number,
+    sessionId: number,
+    orderId: number,
+  ): void {
+    try {
+      this.notificationsSseService.push(storeId, {
+        id: 0,
+        type: 'session_payment_voided',
+        title: 'Cobro anulado',
+        body: 'La cuenta de la mesa volvió a quedar por cobrar',
+        data: { table_session_id: sessionId, order_id: orderId },
+        created_at: new Date().toISOString(),
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to push session_payment_voided for session ${sessionId}: ${
+          (err as Error).message
+        }`,
+      );
+    }
+  }
+
+  /**
    * Push the canonical `session_closed` SSE event on the per-store subject.
    * Consumed by both the staff dashboard stream (whitelisted in
    * `TableSessionsController`) and the comensal stream (whitelisted in
@@ -3368,6 +3422,8 @@ export class TableSessionsService {
             id: true,
             state: true,
             grand_total: true,
+            payment_form: true,
+            payments: { select: { state: true } },
             users: {
               select: {
                 id: true,
@@ -3388,7 +3444,14 @@ export class TableSessionsService {
         table_id: r.table_id,
         order_id: r.order_id,
         opened_at: r.opened_at,
-        paid_at: r.paid_at,
+        // QUI-1362 — a charge voided before the mark was cleared on void left
+        // `paid_at` behind: with money owed and no live payment it is not paid.
+        paid_at:
+          Number(r.order.grand_total ?? 0) > 0 &&
+          r.order.payment_form !== '2' &&
+          !hasSettledLinePayment(r.order.payments)
+            ? null
+            : r.paid_at,
         guest_count: r.guest_count,
         table: r.table
           ? {
@@ -3434,6 +3497,7 @@ export class TableSessionsService {
             subtotal_amount: true,
             tax_amount: true,
             discount_amount: true,
+            tip_amount: true,
             // QUI-1333 r4 — promociones con dinero: el modal de cancelación
             // decide si ofrece la parcial con el mismo criterio que el backend
             // (`partial-cancel-discount.ts`). Las de $0 no se proyectan.
@@ -3725,7 +3789,11 @@ export class TableSessionsService {
             // QUI-1343: lo que falta por cobrar decide si la mesa ofrece «Cobrar». Cocina no lo recibe (ADR-10).
             ...(this.isKitchenRole()
               ? {}
-              : { balance_due: tableOrderBalanceDue(order, order.payments) }),
+              : {
+                  balance_due: tableOrderBalanceDue(order, order.payments),
+                  // QUI-1362: propina ya incluida en el total (también la de un cobro anulado).
+                  tip_amount: order.tip_amount,
+                }),
             order_promotions: order.order_promotions,
             order_items: order.order_items.map((it) => ({
               id: it.id,

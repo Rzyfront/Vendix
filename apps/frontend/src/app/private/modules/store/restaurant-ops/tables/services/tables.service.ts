@@ -779,7 +779,7 @@ export class TablesService {
               ? { bank_account_id: payload.bank_account_id }
               : {}),
           }),
-      ...(payload.tip_amount != null && payload.tip_amount > 0
+      ...(payload.tip_amount != null
         ? {
             tip_amount: payload.tip_amount,
             ...(payload.tip_type != null ? { tip_type: payload.tip_type } : {}),

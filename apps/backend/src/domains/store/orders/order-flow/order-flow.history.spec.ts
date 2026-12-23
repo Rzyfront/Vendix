@@ -559,15 +559,15 @@ describe('OrderFlowService.confirmPayment — payment_registered + state_changed
     );
   });
 
-  it('con opts.source="webhook": ambos eventos llevan source webhook', async () => {
+  it('con opts.source="webhook": solo cambia de estado; no registra el pago que sigue pendiente (QUI-1360)', async () => {
     const { service, orderHistoryService } = buildHarness();
     jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder());
 
     await service.confirmPayment(ORDER_ID, { source: 'webhook' });
 
-    expect(orderHistoryService.record).toHaveBeenCalledWith(
+    expect(orderHistoryService.record).not.toHaveBeenCalledWith(
       prismaMock,
-      expect.objectContaining({ type: 'payment_registered', source: 'webhook' }),
+      expect.objectContaining({ type: 'payment_registered' }),
     );
     expect(orderHistoryService.record).toHaveBeenCalledWith(
       prismaMock,
@@ -688,6 +688,47 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
         toState: 'created',
       }),
     );
+  });
+
+  describe('QUI-1362: la mesa abierta deja de estar pagada', () => {
+    const run = async (abono?: string) => {
+      const { service } = buildHarness();
+      const calls: string[] = [];
+      const tables = {
+        clearSessionPaidMark: jest.fn(async () => { calls.push('clear'); return 41; }),
+        emitSessionPaymentVoided: jest.fn(() => { calls.push('mesa'); }),
+      };
+      (service as any).resolveTableSessions = () => tables;
+      (service as any).eventEmitter.emit.mockImplementation((name: string) => { calls.push(name); });
+      if (abono) {
+        jest.spyOn(service as any, 'sumReceivableAbonosInTx').mockResolvedValue(new Prisma.Decimal(abono));
+      }
+      prismaMock.$queryRaw = jest.fn()
+        .mockResolvedValueOnce([{ id: ORDER_ID, state: 'processing' }])
+        .mockResolvedValue([]);
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue(buildOrder({
+        id: ORDER_ID,
+        state: 'processing',
+        grand_total: new Prisma.Decimal('59.50'),
+        stores: { organization_id: 1 },
+        payments: [directCashPayment()],
+      }));
+      await service.cancelPayment(ORDER_ID, { reason: 'QA' } as any, 'admin');
+      return { tables, calls };
+    };
+
+    it('quita la marca en la misma transacción y avisa al plano antes que a las demás pantallas', async () => {
+      const { tables, calls } = await run();
+      expect(tables.clearSessionPaidMark).toHaveBeenCalledWith(ORDER_ID, 100, prismaMock);
+      expect(tables.emitSessionPaymentVoided).toHaveBeenCalledWith(100, 41, ORDER_ID);
+      expect(calls).toEqual(['clear', 'mesa', 'payment.voided']);
+    });
+
+    it('si un abono vigente cubre toda la orden, la mesa sigue pagada', async () => {
+      const { tables } = await run('59.50');
+      expect(tables.clearSessionPaidMark).not.toHaveBeenCalled();
+      expect(tables.emitSessionPaymentVoided).not.toHaveBeenCalled();
+    });
   });
 });
 

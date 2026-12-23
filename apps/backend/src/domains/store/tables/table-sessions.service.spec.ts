@@ -362,6 +362,59 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     });
   });
 
+  describe('QUI-1362: anular el cobro de una mesa abierta', () => {
+    it('quita la marca de pagada solo en la mesa abierta de esa orden', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue({ id: 77 });
+      await expect(
+        service.clearSessionPaidMark(9001, STORE_ID, prismaMock as Prisma.TransactionClient),
+      ).resolves.toBe(77);
+      expect(prismaMock.table_sessions.findFirst).toHaveBeenCalledWith({
+        where: { order_id: 9001, store_id: STORE_ID, closed_at: null, paid_at: { not: null } },
+        select: { id: true },
+      });
+      expect(prismaMock.table_sessions.updateMany).toHaveBeenCalledWith({
+        where: { id: 77, store_id: STORE_ID, closed_at: null },
+        data: { paid_at: null, updated_at: expect.any(Date) },
+      });
+    });
+
+    it('sin mesa abierta marcada no escribe nada', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue(null);
+      await expect(
+        service.clearSessionPaidMark(9001, STORE_ID, prismaMock as Prisma.TransactionClient),
+      ).resolves.toBeNull();
+      expect(prismaMock.table_sessions.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('el plano en vivo no recibe como pagada una mesa anulada antes de esta versión', async () => {
+      const paid_at = new Date('2026-12-22T14:00:00Z');
+      const row = (id: number, order: Record<string, unknown>) => ({
+        id, store_id: STORE_ID, table_id: id, order_id: id, opened_at: paid_at, paid_at, guest_count: 1, table: null,
+        order: { id, state: 'created', grand_total: 100, payment_form: '1', users: null, ...order },
+      });
+      prismaMock.table_sessions.findMany = jest.fn().mockResolvedValue([
+        row(1, { payments: [{ state: 'cancelled' }] }),
+        row(2, { payments: [{ state: 'cancelled' }, { state: 'succeeded' }] }),
+        row(3, { payments: [], payment_form: '2' }),
+        row(4, { payments: [], grand_total: 0 }),
+      ]);
+      const sessions = await service.listActiveSessions();
+      expect(sessions.map((s) => s.paid_at)).toEqual([null, paid_at, paid_at, paid_at]);
+      expect(sessions[0].order).not.toHaveProperty('payments');
+    });
+
+    it('avisa al plano, y si el aviso falla no rompe la anulación', () => {
+      const push = (service as any).notificationsSseService.push as jest.Mock;
+      service.emitSessionPaymentVoided(STORE_ID, 77, 9001);
+      expect(push).toHaveBeenCalledWith(STORE_ID, expect.objectContaining({
+        type: 'session_payment_voided',
+        data: { table_session_id: 77, order_id: 9001 },
+      }));
+      push.mockImplementationOnce(() => { throw new Error('sse'); });
+      expect(() => service.emitSessionPaymentVoided(STORE_ID, 77, 9001)).not.toThrow();
+    });
+  });
+
   describe('QUI-1351: al saldar la cuenta se anulan los pagos que el comensal dejó por confirmar', () => {
     const DINER = { id: 8, amount: 100, gateway_response: { table_session_id: 77, method_type: 'bank_transfer' } };
     const arrange = (pending: unknown[], received: number, claimed = 0) => {
@@ -3932,6 +3985,16 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
           },
         });
         expect(((await service.findOne(83)).order as any).balance_due).toBe(30000);
+      });
+
+      it('QUI-1362: expone la propina incluida en el total', async () => {
+        const row = findOneRow();
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+          ...row,
+          order: { ...row.order, grand_total: 60000, tip_amount: 10000, payments: [{ state: 'cancelled', amount: 60000 }] },
+        });
+        const order = (await service.findOne(83)).order as any;
+        expect(order).toMatchObject({ tip_amount: 10000, balance_due: 60000, has_settled_payment: false });
       });
     });
 
