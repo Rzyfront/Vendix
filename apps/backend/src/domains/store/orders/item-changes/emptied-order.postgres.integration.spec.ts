@@ -10,6 +10,7 @@ import {
   MANUAL_REFUND_DELIVERY_KEY,
   ManualRefundDeliveryService,
 } from '../../accounting/auto-entries/manual-refund-delivery.service';
+import { computeSessionProductSales } from '../../analytics/services/session-product-sales.calculator';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
 import { OrderFlowService } from '../order-flow/order-flow.service';
 import { RefundPayoutChannel } from '../order-flow/dto/resolve-refund.dto';
@@ -369,6 +370,53 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     ]);
     expect(order.payments.map((p) => p.state)).toEqual(['refunded']);
     expect(events.emit.mock.calls.filter(([name]) => name === 'refund.completed')).toHaveLength(1);
+  });
+
+  it('cancelar una venta ya reembolsada deja igual el reporte de productos de las dos cajas', async () => {
+    const register = await db.cash_registers.create({
+      data: { store_id: storeId, name: 'Caja', code: `VAC-${run}` },
+    });
+    const shift = (day: number) =>
+      db.cash_register_sessions.create({
+        data: {
+          cash_register_id: register.id, store_id: storeId, opened_by: userId, closed_by: userId,
+          status: 'closed', opening_amount: 0,
+          opened_at: new Date(Date.UTC(2026, 11, day, 13)), closed_at: new Date(Date.UTC(2026, 11, day, 23)),
+        },
+      });
+    const [sale, back] = [await shift(14), await shift(15)];
+    const sell = async (shipping: number) => {
+      const orderId = await emptiedOrder(shipping);
+      const [order_item] = await db.order_items.findMany({ where: { order_id: orderId } });
+      const [refund] = await db.refunds.findMany({ where: { order_id: orderId } });
+      await db.refunds.update({ where: { id: refund.id }, data: { cash_session_id: back.id } });
+      await db.refund_items.create({
+        data: { refund_id: refund.id, order_item_id: order_item.id, quantity: 1, refund_amount: PRICE, tax_amount: 0 },
+      });
+      await db.cash_register_movements.create({
+        data: { session_id: sale.id, store_id: storeId, user_id: userId, type: 'sale', amount: PRICE, order_id: orderId },
+      });
+      return orderId;
+    };
+    const report = (id: number) =>
+      computeSessionProductSales(db as any, { store_id: storeId, session_ids: [id] });
+    const products = async () => {
+      const [a, b] = [await report(sale.id), await report(back.id)];
+      return [a.rows, a.totals, a.orders_count, b.rows, b.totals];
+    };
+    const orderIds = [await sell(0), await sell(SHIPPING)];
+    const before = await products();
+    expect((await report(sale.id)).totals).toMatchObject({ sold_quantity: 2, net_amount: 2 * PRICE });
+    expect((await report(back.id)).totals).toMatchObject({ returned_quantity: 2, net_amount: -2 * PRICE });
+
+    for (const orderId of orderIds) await cancel(orderId);
+
+    expect(await products()).toEqual(before);
+    // El cierre ya no suma ninguna: el cuadre lo explica con el valor vendido.
+    expect((await report(sale.id)).reconciliation).toMatchObject({
+      close_sales_amount: 0,
+      causes: [{ kind: 'fully_refunded_orders', count: 2, amount: 2 * PRICE }],
+    });
   });
 
   it('pago en línea anulado y pagado después: «Cancelar» lo devuelve una vez y sin asiento', async () => {

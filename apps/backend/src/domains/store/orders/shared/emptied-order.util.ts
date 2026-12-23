@@ -108,8 +108,15 @@ interface EmptiedRefund {
   refund_method?: string | null;
   notes?: string | null;
   withholding_reversed?: Money;
+  subtotal_refund?: Money;
   shipping_refund?: Money;
   tax_refund?: Money;
+  refund_items?: ReadonlyArray<{
+    order_item_id: number;
+    quantity: number;
+    refund_amount?: Money;
+    tax_amount?: Money;
+  }> | null;
 }
 
 const ZERO = new Prisma.Decimal(0);

@@ -4,6 +4,7 @@ import { customerCreditAmount } from '../../payments/utils/credit-payment-legs.u
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import { OrderFlowService } from './order-flow.service';
+import { RefundCalculationService } from './services/refund-calculation.service';
 import {
   canCancel,
   canConfirmDelivery,
@@ -440,7 +441,10 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       {} as any, {} as any, { logCustom: jest.fn() } as any, undefined as any,
     );
     const refundFlow = {
-      recordCancellationCashRefund: jest.fn().mockResolvedValue({ refund: { id: 81 }, breakdown: {} }),
+      recordCancellationCashRefund: jest.fn().mockResolvedValue({
+        refund: { id: 81 },
+        breakdown: { amount: D(0), tax: D(0), shipping: D(0), shippingTax: D(0), tip: D(0) },
+      }),
       recordCancellationPendingRefunds: jest.fn().mockResolvedValue([{ refund: { id: 82 } }]),
       completeCancellationCashRefund: jest.fn().mockResolvedValue({}),
       emitCancellationCashRefund: jest.fn().mockResolvedValue(undefined),
@@ -772,6 +776,50 @@ describe('OrderFlowService — orden sin ítems activos', () => {
         expect(r.totals.tax_amount.toNumber()).toBe(9.5);
         expect(r.states).toEqual([[11, 'refunded']]);
         expect(r.warnings).toBeUndefined();
+      });
+    });
+
+    describe('productos y propina ya reembolsados: lo que queda es el envío, igual que de contado', () => {
+      // Productos $100, envío $20 (IVA incluido $3,19), propina $10; pagada completa.
+      const over = {
+        state: 'processing', total_paid: D(130), grand_total: D(30), shipping_cost: D(20),
+        shipping_tax_amount: D(3.19), shipping_tax_type: 'iva', tip_amount: D(10),
+        payments: [pay(10, 'partially_refunded', 130, 'card')],
+      };
+      const line = {
+        id: 1, cancelled_at: new Date(), total_price: D(100), discount_amount: null,
+        tax_amount_item: null, quantity: 1, order_item_taxes: [],
+      };
+      const returned = (items: number, tip: number, shipping = 0) =>
+        refund(10, items + tip + shipping, {
+          subtotal_refund: D(items), tax_refund: D(0), shipping_refund: D(shipping),
+          refund_items: items > 0
+            ? [{ order_item_id: 1, quantity: 1, refund_amount: D(items), tax_amount: D(0) }]
+            : [],
+        });
+      const run = async (payment_form: string, refunds: any[]) => {
+        const { service, db, refundFlow } = credit({ ...over, payment_form }, [], refunds);
+        const others = db.order_items.findMany.getMockImplementation();
+        db.order_items.findMany.mockImplementation(async (args: any) =>
+          args.select?.tax_amount_item && args.where.cancelled_at === undefined ? [line] : others(args),
+        );
+        await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+        const [, totals, [leg]] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+        const result = await new RefundCalculationService({} as any).calculateCancellationRefund(
+          ORDER_ID, leg.amount, db, totals,
+        );
+        const { amount, subtotal, tax, shipping, shippingTax, tip } = result;
+        return [amount, subtotal, tax, shipping, shippingTax, tip].map(Number);
+      };
+
+      it.each([
+        ['en una devolución', [returned(100, 10)], [20, 0, 0, 20, 3.19, 0]],
+        ['en dos devoluciones', [returned(0, 10), returned(100, 0)], [20, 0, 0, 20, 3.19, 0]],
+        ['con parte del envío', [returned(100, 10, 5)], [15, 0, 0, 15, 2.39, 0]],
+      ])('%s', async (_name, refunds, expected) => {
+        const onCredit = await run('2', refunds);
+        expect(onCredit).toEqual(expected);
+        expect(await run('1', refunds)).toEqual(onCredit);
       });
     });
 

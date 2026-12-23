@@ -185,6 +185,7 @@ import { ShippingTaxService } from '../../shipping/services/shipping-tax.service
 import { ShippingCalculatorService } from '../../shipping/shipping-calculator.service';
 import {
   EMPTY_SHIPPING_TAX,
+  prorateShippingTaxRefundCents,
   type ShippingTaxSnapshot,
 } from '../../shipping/utils/shipping-tax.util';
 import {
@@ -209,6 +210,11 @@ import {
   type NormalizedLeg,
   type PaymentLegMethodInfo,
 } from '../../payments/utils/payment-legs.util';
+import {
+  pendingRefundConcepts,
+  splitRefundByPending,
+  totalsAfterRefund,
+} from '../shared/cancellation-refund-split.util';
 import { bookEmptiedOrderPayment } from '../../payments/utils/emptied-order-payment.util';
 import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors';
 import {
@@ -9894,7 +9900,7 @@ export class OrderFlowService {
       );
       // Totales con los que se reparte la devolución (envío, propina): los de
       // la orden, o solo lo que falta devolver si ya no tiene ítems activos.
-      const refundTotals = settlement
+      let refundTotals = settlement
         ? { ...freshOrder, ...settlement.refundTotals }
         : freshOrder;
       cashReversal = legs.cashReversal;
@@ -9907,6 +9913,8 @@ export class OrderFlowService {
           tx, refundTotals, cashReversal.paymentIds, cashReversal.amount, dto.reason,
           cashReversal.withheld,
         );
+        // Lo que ya devolvió el efectivo no se reparte otra vez en los demás pagos.
+        refundTotals = totalsAfterRefund(refundTotals, cancellationRefund.breakdown);
       }
       // ADR-12: CxC fiada — anula el saldo no cobrado y convierte cada abono
       // real en pierna de reembolso. Los abonos cobrados por un pago que ya
@@ -10452,9 +10460,14 @@ export class OrderFlowService {
         refund_method: true,
         notes: true,
         withholding_reversed: true,
+        subtotal_refund: true,
         shipping_refund: true,
         tax_refund: true,
+        refund_items: {
+          select: { order_item_id: true, quantity: true, refund_amount: true, tax_amount: true },
+        },
       },
+      orderBy: { id: 'asc' },
     });
     if (hasPendingRefund(refunds)) {
       throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001);
@@ -10545,12 +10558,7 @@ export class OrderFlowService {
         grand_total: booked,
         tax_amount: new Prisma.Decimal(0),
         shipping_cost: shipping,
-        shipping_tax_amount: shippingCost.gt(0)
-          ? new Prisma.Decimal(order.shipping_tax_amount ?? 0)
-              .mul(shipping)
-              .div(shippingCost)
-              .toDecimalPlaces(2)
-          : new Prisma.Decimal(0),
+        shipping_tax_amount: this.pendingShippingTax(order, returned, shipping),
         tip_amount: tip,
       },
     };
@@ -10574,8 +10582,9 @@ export class OrderFlowService {
 
   /**
    * QUI-1311 — reparto de lo abonado a un crédito cuyas líneas se cancelaron
-   * todas: impuesto, envío y propina en la misma proporción que tenían en la
-   * venta. Los totales de la orden ya no sirven porque quedaron sin productos.
+   * todas: en proporción a lo que falta por devolver de cada concepto (la venta
+   * menos lo ya devuelto). Los totales de la orden ya no sirven porque quedaron
+   * sin productos.
    */
   private async creditAbonoRefundTotals(
     order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
@@ -10586,7 +10595,10 @@ export class OrderFlowService {
     const lines = await client.order_items.findMany({
       where: { order_id: order.id },
       select: {
+        id: true,
+        cancelled_at: true,
         total_price: true,
+        discount_amount: true,
         tax_amount_item: true,
         quantity: true,
         weight: true,
@@ -10594,33 +10606,32 @@ export class OrderFlowService {
         order_item_taxes: { select: { tax_amount: true } },
       },
     });
-    const zero = new Prisma.Decimal(0);
-    const net = lines.reduce((sum, line) => sum.plus(line.total_price), zero);
-    const tax = lines.reduce((sum, line) => sum.plus(resolveOrderLineTaxTotal(line)), zero);
-    const shipping = new Prisma.Decimal(order.shipping_cost ?? 0);
-    const tip = new Prisma.Decimal(order.tip_amount ?? 0);
-    const sold = Prisma.Decimal.max(net.minus(order.discount_amount ?? 0), 0)
-      .plus(tax)
-      .plus(shipping)
-      .plus(tip);
-    const share = sold.gt(0) ? Prisma.Decimal.min(retained.div(sold), 1) : zero;
-    const part = (value: Prisma.Decimal) => value.mul(share).toDecimalPlaces(2);
-    // Nunca se devuelve más impuesto ni envío del que queda por devolver.
-    const left = (value: Prisma.Decimal, key: 'tax_refund' | 'shipping_refund') =>
-      Prisma.Decimal.min(
-        part(value),
-        Prisma.Decimal.max(
-          returned.reduce((rest, r) => rest.minus(r[key] ?? 0), value),
-          0,
-        ),
-      );
+    const part = splitRefundByPending(retained, pendingRefundConcepts(order, lines, returned));
     return {
       grand_total: retained,
-      tax_amount: left(tax, 'tax_refund'),
-      shipping_cost: left(shipping, 'shipping_refund'),
-      shipping_tax_amount: part(new Prisma.Decimal(order.shipping_tax_amount ?? 0)),
-      tip_amount: part(tip),
+      tax_amount: part.tax,
+      shipping_cost: part.shipping,
+      shipping_tax_amount: this.pendingShippingTax(order, returned, part.shipping),
+      tip_amount: part.tip,
     };
+  }
+
+  /** Impuesto incluido en el envío que se devuelve ahora; el último cierra al centavo. */
+  private pendingShippingTax(
+    order: { shipping_cost?: Prisma.Decimal | null; shipping_tax_amount?: Prisma.Decimal | null },
+    returned: ReturnType<typeof returnedRefunds>,
+    shipping: Prisma.Decimal,
+  ): Prisma.Decimal {
+    const cents = (value: Prisma.Decimal.Value | null | undefined) =>
+      new Prisma.Decimal(value ?? 0).times(100).round().toNumber();
+    return new Prisma.Decimal(
+      prorateShippingTaxRefundCents(
+        cents(order.shipping_cost),
+        cents(order.shipping_tax_amount),
+        returned.map((refund) => cents(refund.shipping_refund)),
+        cents(shipping),
+      ),
+    ).div(100);
   }
 
   /**

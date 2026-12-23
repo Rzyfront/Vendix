@@ -19,6 +19,7 @@ import {
   settledPaymentDecimal,
 } from '../../../payments/utils/payment-settled-amount.util';
 import { totalRefundedTipCents } from '../utils/refund-tip.util';
+import { splitRefundByPending } from '../../shared/cancellation-refund-split.util';
 import type { RefundTipMode } from '../dto/create-refund.dto';
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
@@ -1016,11 +1017,34 @@ export class RefundCalculationService {
       );
     }
     const booked = amount.minus(unbookedAmount);
-    const ratio = booked.isZero() ? booked : booked.div(totals.grand_total);
-    const tax = new Prisma.Decimal(totals.tax_amount).mul(ratio).toDecimalPlaces(2);
-    const shipping = new Prisma.Decimal(totals.shipping_cost).mul(ratio).toDecimalPlaces(2);
-    const shippingTax = new Prisma.Decimal(totals.shipping_tax_amount).mul(ratio).toDecimalPlaces(2);
-    const tip = new Prisma.Decimal(totals.tip_amount ?? 0).mul(ratio).toDecimalPlaces(2);
+    const ratio =
+      booked.isZero() || totals.retained_remainder ? new Prisma.Decimal(0) : booked.div(totals.grand_total);
+    const concepts = {
+      tax: new Prisma.Decimal(totals.tax_amount),
+      shipping: new Prisma.Decimal(totals.shipping_cost),
+      tip: new Prisma.Decimal(totals.tip_amount ?? 0),
+    };
+    // Sin ítems activos, `totals` es lo pendiente de cada concepto: el reparto
+    // cierra al centavo y ninguno queda negativo.
+    const { tax, shipping, tip } = totals.retained_remainder
+      ? splitRefundByPending(booked, {
+          ...concepts,
+          goods: new Prisma.Decimal(totals.grand_total)
+            .minus(concepts.tax)
+            .minus(concepts.shipping)
+            .minus(concepts.tip),
+        })
+      : {
+          tax: concepts.tax.mul(ratio).toDecimalPlaces(2),
+          shipping: concepts.shipping.mul(ratio).toDecimalPlaces(2),
+          tip: concepts.tip.mul(ratio).toDecimalPlaces(2),
+        };
+    // El impuesto del envío sigue al envío devuelto, así nunca lo supera.
+    const shippingRatio =
+      totals.retained_remainder && concepts.shipping.gt(0) ? shipping.div(concepts.shipping) : ratio;
+    const shippingTax = new Prisma.Decimal(totals.shipping_tax_amount)
+      .mul(shippingRatio)
+      .toDecimalPlaces(2);
     let withholdingReversalLines: WithholdingLine[] = [];
     if (withholdingReversal.greaterThan(0)) {
       // Lo ya reversado: reembolsos vivos de la orden (incluidas las piernas

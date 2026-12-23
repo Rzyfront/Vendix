@@ -98,6 +98,7 @@ import {
   refundedOnCancelledLines,
 } from '../../shared/refund-cancelled-lines.util';
 import { refundTipCents } from '../utils/refund-tip.util';
+import { totalsAfterRefund } from '../../shared/cancellation-refund-split.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
 // `['delivered', 'finished']`; now reuses the single source of truth in
@@ -653,6 +654,7 @@ export class RefundFlowService {
       );
     }
     const created: CancellationLegRefundResult[] = [];
+    let totals = order;
     for (const leg of legs) {
       const hasPayment = leg.payment_id != null;
       const hasArPayment = leg.ar_payment_id != null;
@@ -684,8 +686,9 @@ export class RefundFlowService {
         continue;
       }
       const breakdown = await this.calculationService.calculateCancellationRefund(
-        order.id, amount, tx, order, undefined, leg.withheld_amount ?? 0, leg.unbooked_amount ?? 0,
+        order.id, amount, tx, totals, undefined, leg.withheld_amount ?? 0, leg.unbooked_amount ?? 0,
       );
+      totals = totalsAfterRefund(totals, breakdown, leg.unbooked_amount ?? 0);
       const refund = await tx.refunds.create({
         data: {
           order_id: order.id,
