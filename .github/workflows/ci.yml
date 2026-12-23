@@ -1345,6 +1345,7 @@ jobs:
           --include='**/products/components/product-reservations/product-reservations.component.spec.ts'
           --include='**/products/components/product-list/product-list.component.spec.ts'
           --include='**/products/products.component.url-filters.spec.ts'
+          --include='**/products/bulk-edit/bulk-selection-panel.categories.spec.ts'
           --include='**/products/utils/product-list-url.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
           --include='**/products/utils/reserved-inventory-change.util.spec.ts'

@@ -65,7 +65,7 @@ import {
   FormGroup,
 } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import type { Observable } from 'rxjs';
+import type { Observable, Subscription } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
@@ -80,9 +80,7 @@ import { KdsStationsService } from '../../restaurant-ops/kds/services';
 import { UomService } from '../../inventory/services/uom.service';
 import { readProductListReturnParams } from '../utils/product-list-url.util';
 import {
-  ProductState,
   type Product,
-  type ProductQueryDto,
   type TaxCategory,
 } from '../interfaces';
 import { TaxesService } from '../services/taxes.service';
@@ -98,6 +96,7 @@ import {
 import {
   BulkSelectionPanelComponent,
   EMPTY_BULK_SELECTION_FILTERS,
+  type BulkCategoriesStatus,
   type BulkSelectionFilters,
 } from './bulk-selection-panel.component';
 import {
@@ -139,7 +138,7 @@ import {
 } from './bulk-edit.interface';
 import {
   ProductsBulkEditService,
-  type BulkEditProductQuery,
+  buildBulkSelectionQuery,
 } from './products-bulk-edit.service';
 import { coerceBulkTaxAction } from '../utils/product-tax-inclusive.util';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
@@ -188,6 +187,8 @@ export class ProductsBulkEditPageComponent {
 
   readonly products = signal<Product[]>([]);
   readonly fetching = signal<boolean>(false);
+  private pageRequest?: Subscription;
+  private idsRequest?: Subscription;
   readonly page = signal<number>(1);
   readonly limit = PAGE_SIZE;
   readonly totalItems = signal<number>(0);
@@ -428,6 +429,7 @@ export class ProductsBulkEditPageComponent {
 
   /** Categorías de la tienda (`optionsRef: 'categories'`). */
   readonly categoryOptions = signal<SelectorOption[]>([]);
+  readonly categoriesStatus = signal<BulkCategoriesStatus>('loading');
   /** Marcas de la tienda (`optionsRef: 'brands'`). */
   readonly brandOptions = signal<SelectorOption[]>([]);
 
@@ -599,7 +601,8 @@ export class ProductsBulkEditPageComponent {
     this.loadTemplateCatalog();
     this.loadTaxCategories();
     this.loadPriceTiers();
-    this.loadClassificationCatalogs();
+    this.loadCategories();
+    this.loadBrands();
 
     // Las estaciones KDS solo existen para tiendas con industria restaurante:
     // se piden una única vez, cuando la señal de industrias lo confirma.
@@ -615,10 +618,13 @@ export class ProductsBulkEditPageComponent {
   // ───────────────────────────────────────────────────────────────────────────
 
   private fetchPage(): void {
+    // Varios toques seguidos: una respuesta vieja que llega tarde no puede
+    // pisar la lista ni el contador del filtro actual.
+    this.pageRequest?.unsubscribe();
     this.fetching.set(true);
-    this.bulkEditService
+    this.pageRequest = this.bulkEditService
       .getProductsPage({
-        ...this.queryFromFilters(),
+        ...buildBulkSelectionQuery(this.selectionFilters()),
         page: this.page(),
         limit: this.limit,
       })
@@ -709,18 +715,28 @@ export class ProductsBulkEditPageComponent {
       });
   }
 
-  /** Categorías y marcas de la tienda (mismo origen que el form individual). */
-  private loadClassificationCatalogs(): void {
+  /** Categorías de la tienda: filtro del panel y campo «Categorías». */
+  loadCategories(): void {
+    this.categoriesStatus.set('loading');
     this.categoriesService
       .getAllCategories()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (categories) =>
+        next: (categories) => {
           this.categoryOptions.set(
             (categories ?? []).map((cat) => ({ value: cat.id, label: cat.name })),
-          ),
-        error: () => this.categoryOptions.set([]),
+          );
+          this.categoriesStatus.set('ready');
+        },
+        error: () => {
+          this.categoryOptions.set([]);
+          this.categoriesStatus.set('error');
+        },
       });
+  }
+
+  /** Marcas de la tienda (mismo origen que el form individual). */
+  private loadBrands(): void {
     this.brandsService
       .getAllBrands()
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -782,30 +798,6 @@ export class ProductsBulkEditPageComponent {
     });
   }
 
-  /**
-   * Traduce los filtros del panel a la query del backend.
-   *
-   * Los vacíos se OMITEN en lugar de mandarse como `''`: `state=` llegaría al
-   * `where` de Prisma como un estado literal vacío y el listado saldría en cero.
-   * El servicio también los descarta, pero no se delega una regla de correctitud
-   * a la capa de transporte.
-   */
-  private queryFromFilters(): BulkEditProductQuery {
-    const filters = this.selectionFilters();
-    const query: BulkEditProductQuery = {};
-    if (filters.search) {
-      query.search = filters.search;
-    }
-    if (filters.state) {
-      query.state = filters.state as ProductState;
-    }
-    if (filters.product_type) {
-      query.product_type =
-        filters.product_type as ProductQueryDto['product_type'];
-    }
-    return query;
-  }
-
   // ───────────────────────────────────────────────────────────────────────────
   // Handlers
   // ───────────────────────────────────────────────────────────────────────────
@@ -815,6 +807,9 @@ export class ProductsBulkEditPageComponent {
     // Filtro nuevo ⇒ la paginación anterior ya no significa nada.
     this.page.set(1);
     this.capped.set(false);
+    // «Seleccionar los N» pendiente del filtro anterior: ya no es lo que se ve.
+    this.idsRequest?.unsubscribe();
+    this.pickingAll.set(false);
     this.fetchPage();
   }
 
@@ -833,8 +828,8 @@ export class ProductsBulkEditPageComponent {
    */
   onSelectAllFiltered(): void {
     this.pickingAll.set(true);
-    this.bulkEditService
-      .getProductIds(this.queryFromFilters())
+    this.idsRequest = this.bulkEditService
+      .getProductIds(buildBulkSelectionQuery(this.selectionFilters()))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
