@@ -1874,6 +1874,10 @@ export class TableSessionsService {
       session.table_id,
       session.order_id,
     );
+    // QUI-1366 — sin mesa abierta, la barra vuelve a poder entregar lo ya listo.
+    if (session.order_id != null) {
+      await this.kitchenFireService.emitOpenDeliveryTicketsOfOrder(session.order_id);
+    }
 
     this.logger.log(
       `Table session closed: session=${sessionId} table=${session.table_id} order=${session.order_id} (order state unchanged — see docblock)`,

@@ -130,6 +130,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       cancelTicketInTx: jest.fn(),
       emitTicketCancelledEvent: jest.fn(),
       emitTicketUpdatedEvent: jest.fn().mockResolvedValue(undefined),
+      emitOpenDeliveryTicketsOfOrder: jest.fn().mockResolvedValue(undefined),
       // QUI-1278: con la entrega por KDS en «No» no se envía nada.
       sendDeliveryLinesInTx: jest
         .fn()
@@ -2467,6 +2468,26 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       // La sesión y la mesa sí deben haberse actualizado.
       expect(prismaMock.table_sessions.update).toHaveBeenCalledTimes(1);
       expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1366 — al cerrar reenvía a la barra lo que quedó por entregar; repetir el cierre no', async () => {
+      const resend = (service as any).kitchenFireService.emitOpenDeliveryTicketsOfOrder;
+      prismaMock.tables.update.mockResolvedValue({});
+      // El aviso sale con la mesa ya cerrada: si no, la barra seguiría sin botón.
+      prismaMock.table_sessions.update.mockImplementation(async () => {
+        expect(resend).not.toHaveBeenCalled();
+        return {};
+      });
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(mockSession());
+      await service.closeSession(77);
+      expect(resend).toHaveBeenCalledTimes(1);
+      expect(resend).toHaveBeenCalledWith(10);
+
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(
+        mockSession({ closed_at: new Date() }),
+      );
+      await service.closeSession(77);
+      expect(resend).toHaveBeenCalledTimes(1);
     });
 
     it('does NOT touch the order state when the order is in "created" (option 2)', async () => {

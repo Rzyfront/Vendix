@@ -43,6 +43,7 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
         findFirst: jest.fn(async ({ where }: any) =>
           where.store_id === state.store_id ? structuredClone(state) : null,
         ),
+        findMany: jest.fn().mockResolvedValue([{ id: 40 }]),
         update: jest.fn(async ({ data }: any) => Object.assign(state, data)),
       },
       table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -385,6 +386,30 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
         errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY',
       });
       expect(t.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('al cerrar la mesa se reenvía solo lo que sigue por entregar, sin cambiar su estado', async () => {
+      const t = build('ready', [beer(1, 'ready')]);
+      await t.service.emitOpenDeliveryTicketsOfOrder(7);
+      const { where } = t.prisma.kitchen_tickets.findMany.mock.calls[0][0];
+      expect(where.order_id).toBe(7);
+      expect(where.status.in).not.toContain('delivered');
+      expect(where.items.some.is_delivery_only).toBe(true);
+      expect(t.events()).toEqual(['ticket.updated']);
+      expect(t.statuses()).toEqual(['ready']);
+
+      // Un fallo al avisar no tumba el cierre, que ya quedó guardado.
+      t.prisma.kitchen_tickets.findMany.mockRejectedValue(new Error('db'));
+      await expect(t.service.emitOpenDeliveryTicketsOfOrder(7)).resolves.toBeUndefined();
+    });
+
+    it('si la entrega falla, el tablero se entera de que quedó lista', async () => {
+      const t = build('pending', [beer(1)]);
+      t.deliverOrderItem.mockRejectedValueOnce(new Error('sin existencias'));
+      await expect(t.service.deliverTicketItem(1)).rejects.toThrow('sin existencias');
+      expect(t.state.status).toBe('ready');
+      expect(t.statuses()).toEqual(['ready']);
+      expect(t.events()).toEqual(['ticket.ready']);
     });
 
     it('cancelarla desde el KDS sigue bloqueado: su inventario lo devuelve la orden', async () => {
