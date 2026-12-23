@@ -30,8 +30,10 @@ const NO_SALE: PaymentReceivedSaleFields = {
  * de la orden la entrada no cuadraba y solo quedaba asentada la salida.
  *
  * `null` si no aplica y el llamador sigue su camino de siempre: orden con ítems,
- * venta a crédito, o venta ya reconocida por factura (su recaudo sí cuadra).
- * El llamador tiene bloqueada la orden.
+ * venta a crédito, o venta facturada (su recaudo sí cuadra). Un borrador no
+ * cuenta como factura: con los ítems cancelados ya no se puede emitir. El
+ * llamador tiene bloqueada la orden y marca el evento con `emptied_order`, para
+ * que el asiento no vuelva a decidir con el criterio general.
  */
 export async function bookEmptiedOrderPayment(
   tx: Prisma.TransactionClient,
@@ -52,6 +54,7 @@ export async function bookEmptiedOrderPayment(
   const { has_invoice } = await resolvePaymentInvoiceBranch(db, {
     order_id: payment.order_id,
     organization_id: order.stores.organization_id,
+    ignore_drafts: true,
   });
   if (has_invoice) return null;
 

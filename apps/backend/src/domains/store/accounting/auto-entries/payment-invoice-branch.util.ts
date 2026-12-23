@@ -32,7 +32,15 @@ export interface PaymentInvoiceBranch {
 
 export async function resolvePaymentInvoiceBranch(
   db: PaymentInvoiceBranchDb,
-  params: { order_id?: number | null; organization_id: number },
+  params: {
+    order_id?: number | null;
+    organization_id: number;
+    /**
+     * QUI-1311 — solo para una orden sin ítems activos: su borrador ya no se
+     * puede emitir, así que nunca registrará la venta que saldaría la 1305.
+     */
+    ignore_drafts?: boolean;
+  },
 ): Promise<PaymentInvoiceBranch> {
   if (!params.order_id) {
     return { has_real_invoice: false, has_credit_sale: false, has_invoice: false };
@@ -40,7 +48,11 @@ export async function resolvePaymentInvoiceBranch(
   const invoice = await db.invoices.findFirst({
     where: {
       order_id: params.order_id,
-      status: { notIn: ['cancelled', 'voided'] },
+      status: {
+        notIn: params.ignore_drafts
+          ? ['cancelled', 'voided', 'draft']
+          : ['cancelled', 'voided'],
+      },
     },
     select: { id: true },
   });

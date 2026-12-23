@@ -4586,17 +4586,21 @@ export class OrdersService {
 
   /**
    * QUI-1311 — una orden sin ítems activos que ya tuvo dinero o tiene un cobro en
-   * línea sigue en otra orden (R32): «Modificar» la crea, estas rutas no.
+   * línea sigue en otra orden (R32): «Modificar» la crea, estas rutas no. A
+   * crédito solo se cancela (R1).
    */
   private async assertNotContinuedElsewhere(
     orderId: number,
-    order: { state: string },
+    order: { state: string; payment_form?: string | null },
   ): Promise<void> {
     const order_items = await this.prisma.order_items.findMany({
       where: { order_id: orderId },
       select: { cancelled_at: true, quantity: true, refunded_qty: true },
     });
     if (!isEmptiedOrder({ state: order.state, order_items })) return;
+    if (order.payment_form === '2') {
+      throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_CREDIT_001);
+    }
     const payments = await this.prisma.payments.findMany({
       where: { order_id: orderId },
       select: {

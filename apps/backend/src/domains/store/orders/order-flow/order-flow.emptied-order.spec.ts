@@ -138,6 +138,16 @@ describe('orden sin ítems activos — reglas puras', () => {
     expect(canEditOrder(order, ADMIN)).toEqual({ enabled: false, reason: 'ORD_EMPTIED_CREDIT_001' });
   });
 
+  it.each(['created', 'draft', 'processing'])(
+    'venta a crédito vaciada en «%s»: tampoco se modifica; con productos activos sí se edita como antes',
+    (state) => {
+      const credit = { state, payment_form: '2', total_paid: 0, payments: [], refunds: [] };
+      expect(canEditOrder(snapshot(credit), ADMIN)).toEqual({ enabled: false, reason: 'ORD_EMPTIED_CREDIT_001' });
+      const active = snapshot({ ...credit, order_items: [CANCELLED, { ...REFUNDED, refunded_qty: 0 }] });
+      expect(canEditOrder(active, ADMIN)).toEqual({ enabled: state !== 'processing' });
+    },
+  );
+
   it('crédito con abonos devueltos: se cancela si ya se devolvió todo, no si falta una parte', () => {
     const credit = (total_paid: number, over: Record<string, unknown> = {}) =>
       snapshot({ payment_form: '2', total_paid, ...over });

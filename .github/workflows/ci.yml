@@ -859,6 +859,7 @@ jobs:
           src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
           src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts

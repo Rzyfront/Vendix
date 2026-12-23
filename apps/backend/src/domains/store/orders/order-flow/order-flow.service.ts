@@ -4567,6 +4567,7 @@ export class OrderFlowService {
                 ...confirmedPayment,
                 sale_share,
                 ...(booked !== received ? { received_amount: received } : {}),
+                ...(result.emptiedBooking ? { emptied_order: true } : {}),
               },
               leg: {
                 amount: booked,
@@ -15313,13 +15314,17 @@ export class OrderFlowService {
       // una fila sin asiento que el certificado contaba dos veces. Mismo
       // criterio que el asiento (`resolvePaymentInvoiceBranch`). Si la
       // comprobación falla se conserva el comportamiento previo.
+      // QUI-1311 — sin ítems activos tampoco hay base sobre la que retener.
+      const emptiedOrder = legPayments.some(({ payment }) => payment.emptied_order === true);
       let orderAlreadyInvoiced = false;
       try {
-        const branch = await resolvePaymentInvoiceBranch(this.prisma as any, {
-          order_id: orderId,
-          organization_id: order.stores?.organization_id,
-        });
-        orderAlreadyInvoiced = branch.has_invoice;
+        const branch = emptiedOrder
+          ? null
+          : await resolvePaymentInvoiceBranch(this.prisma as any, {
+              order_id: orderId,
+              organization_id: order.stores?.organization_id,
+            });
+        orderAlreadyInvoiced = branch?.has_invoice === true;
       } catch (error) {
         this.logger.warn(
           `[emitLegPaymentReceivedEvents] order=${orderId}: no se pudo comprobar si la orden ya está facturada; se sigue sin ese corte: ${
@@ -15327,7 +15332,11 @@ export class OrderFlowService {
           }`,
         );
       }
-      if (orderAlreadyInvoiced) {
+      if (emptiedOrder) {
+        this.logger.log(
+          `[emitLegPaymentReceivedEvents] order=${orderId}: orden sin ítems activos; payment.received se emite sin retención.`,
+        );
+      } else if (orderAlreadyInvoiced) {
         this.logger.log(
           `[emitLegPaymentReceivedEvents] order=${orderId}: orden ya facturada; payment.received se emite sin retención.`,
         );
@@ -15388,7 +15397,7 @@ export class OrderFlowService {
       // persistencia falla, se emite sin retención y se deja log.error —
       // misma regla que `invoice-flow.service.ts` (`resolveAndPersist...`).
       let emittedLines: WithholdingLine[] = [];
-      if (this.withholdingFlow && !orderAlreadyInvoiced) {
+      if (this.withholdingFlow && !orderAlreadyInvoiced && !emptiedOrder) {
         const persistable = proratedLines.filter(
           (line) => typeof line.concept_id === 'number' && line.amount > 0,
         );
@@ -15432,6 +15441,7 @@ export class OrderFlowService {
           id: payment.id,
           amount: leg.amount,
           received_amount: payment.received_amount,
+          emptied_order: payment.emptied_order,
           currency: payment.currency,
           accounting_method: leg.accounting_method,
           sale_share: (payment as any).sale_share as

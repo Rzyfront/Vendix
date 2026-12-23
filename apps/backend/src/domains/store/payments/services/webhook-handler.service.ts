@@ -68,6 +68,8 @@ interface WebhookPaymentTransition {
   staleReopenClaim?: boolean;
   /** QUI-1343 — approved gateway payment of a table check. */
   tablePayment?: GatewayTablePaymentEvent;
+  /** QUI-1311 — the paid order had no active items: its invoice branch is already decided. */
+  emptiedOrder?: boolean;
 }
 
 /** A reopen claim older than this, with the order still cancelled, is considered abandoned. */
@@ -438,6 +440,7 @@ export class WebhookHandlerService {
         if (cas.count === 0) return base;
         // A late approval is never booked: finance reconciles it by hand.
         let bookedAmount = lateTableMoney ? 0 : receivedAmount;
+        let emptiedOrder = false;
         if (lateTableMoney) {
           // Credit orders keep abonos outside `payments`, and a closed order
           // keeps the balance its cancellation left.
@@ -456,6 +459,7 @@ export class WebhookHandlerService {
           const emptied = await bookEmptiedOrderPayment(tx, this.prisma, {
             id: payment.id, order_id: order.id, amount: receivedAmount, gateway_response: finalResponse,
           });
+          emptiedOrder = emptied != null;
           if (emptied) await syncOrderBalanceFromPayments(tx, order.id);
         }
         if (posReservedPayment && ['failed', 'cancelled'].includes(status)) {
@@ -467,7 +471,7 @@ export class WebhookHandlerService {
           });
         }
         return { ...base, transitioned: true, reconciliationRequired: lateApproval,
-          posReservedPayment, reopenClaimed,
+          posReservedPayment, reopenClaimed, emptiedOrder,
           ...(tableSession && (!lateApproval || lateTableMoney) ? { tablePayment: {
             store_id: order.store_id, order_id: order.id, order_number: order.order_number ?? null,
             table_session_id: tableSession.id, payment_id: payment.id,
@@ -495,7 +499,7 @@ export class WebhookHandlerService {
     const nothingToBook = !reopened && result.tablePayment != null &&
       result.tablePayment.unbooked_amount >= result.tablePayment.amount;
     if (moneyEntersSale && result.paymentId && !nothingToBook) {
-      await this.emitPaymentReceivedAccounting(result.paymentId);
+      await this.emitPaymentReceivedAccounting(result.paymentId, result.emptiedOrder);
     }
     // A reopened order follows the normal paid flow: nothing to reconcile.
     if (result.tablePayment && !reopened) {
@@ -928,7 +932,7 @@ export class WebhookHandlerService {
    * accounting service's race-susceptible duplicate guard could
    * theoretically let a second entry slip through.
    */
-  private async emitPaymentReceivedAccounting(paymentId: number): Promise<void> {
+  private async emitPaymentReceivedAccounting(paymentId: number, emptiedOrder = false): Promise<void> {
     let financial = false;
     let reservedPos = false;
     try {
@@ -1060,6 +1064,7 @@ export class WebhookHandlerService {
         order_number: order.order_number,
         amount: booked,
         ...(booked !== Number(payment.amount) ? { received_amount: Number(payment.amount) } : {}),
+        ...(emptiedOrder ? { emptied_order: true } : {}),
         subtotal_amount: saleShare?.subtotal_amount ?? Number(order.subtotal_amount || 0),
         tax_amount: saleShare?.tax_amount ?? sale_tax.tax_amount,
         shipping_amount: saleShare?.shipping_amount ?? sale_tax.shipping_amount,

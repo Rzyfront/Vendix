@@ -3888,8 +3888,8 @@ describe('OrdersService', () => {
     });
     const PASSED = new Error('pasó la regla');
 
-    const edit = async (route: 'items' | 'editor', items: unknown[], payments: unknown[]) => {
-      const order = { id: 500, store_id: 1, state: 'draft', active_financial_split_id: null };
+    const edit = async (route: 'items' | 'editor', items: unknown[], payments: unknown[], payment_form = '1') => {
+      const order = { id: 500, store_id: 1, state: 'draft', active_financial_split_id: null, payment_form };
       jest.spyOn(service, 'findOne').mockResolvedValue(order as any);
       jest.spyOn(service, 'assertTableOrderEditable').mockResolvedValue(undefined);
       // Primer control después de la regla: si se llega, la regla dejó pasar.
@@ -3919,6 +3919,11 @@ describe('OrdersService', () => {
     it.each(['items', 'editor'] as const)('PUT /%s la deja si nunca tuvo cobro, o si le queda un producto', async (route) => {
       expect(await edit(route, [line], [])).toBe(PASSED);
       expect(await edit(route, [line, { ...line, cancelled_at: null }], [online('pending')])).toBe(PASSED);
+    });
+
+    it.each(['items', 'editor'] as const)('PUT /%s rechaza un crédito sin productos: solo se cancela', async (route) => {
+      expect(await edit(route, [line], [], '2')).toMatchObject({ errorCode: 'ORD_EMPTIED_CREDIT_001' });
+      expect(await edit(route, [{ ...line, cancelled_at: null }], [], '2')).toBe(PASSED);
     });
   });
 

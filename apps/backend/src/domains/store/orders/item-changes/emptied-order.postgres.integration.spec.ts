@@ -10,6 +10,8 @@ import {
   MANUAL_REFUND_DELIVERY_KEY,
   ManualRefundDeliveryService,
 } from '../../accounting/auto-entries/manual-refund-delivery.service';
+import { AccountingEventsListener } from '../../accounting/auto-entries/accounting-events.listener';
+import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import { FinancialAnalyticsService } from '../../analytics/services/financial-analytics.service';
 import { computeSessionProductSales } from '../../analytics/services/session-product-sales.calculator';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
@@ -78,7 +80,8 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
   const webhook = new WebhookHandlerService(
     prisma, events as any,
     { runInStoreContext: (_id: number, fn: () => Promise<unknown>) => asStaff(fn) } as any,
-    orderFlow, {} as any, {} as any, {} as any,
+    orderFlow, {} as any, {} as any,
+    { commitOrderDelivery: async () => ({ committedItemCount: 0, totalCost: 0 }) } as any,
   );
   const orders: any = Object.assign(Object.create(OrdersService.prototype), {
     prisma,
@@ -841,6 +844,259 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       expect(await payByHand(orderId, refunds[2].id)).toEqual([
         expect.objectContaining({ amount: 20_000, subtotal: 20_000, tip_amount: 0 }),
       ]);
+    });
+  });
+
+  describe('con factura: el libro queda en cero al devolver, la emita o no la tienda', () => {
+    const CODES: Record<string, string> = {
+      'payment.received.cash': '110505', 'payment.received.bank': '111005',
+      'payment.received.wompi': '111005', 'payment.received.vat_payable': '240802',
+      'payment.received.accounts_receivable': '130505', 'payment.received.revenue': '413505',
+      'payment.received.shipping_income': '414505', 'payment.received.iva_payable': '240802',
+      'payment.received.tip_payable': '238005', 'refund.completed.revenue': '417505',
+      'refund.completed.shipping_income_reversal': '414505', 'refund.completed.iva_payable': '240802',
+      'refund.completed.cash': '110505', 'refund.completed.bank_transfer': '111005',
+      'refund.completed.original_payment': '111005',
+    };
+    const IVA = 800;
+    const TIP = 2_000;
+    let entityId: number;
+    let periodId: number;
+    const accounts = new Map<string, number>();
+    const missed: string[] = [];
+
+    // Reglas de asiento reales; solo se reemplazan el plan de cuentas y la numeración.
+    const autoEntry = new AutoEntryService(
+      prisma,
+      {
+        resolveForPosting: async (_org: number, key: string) =>
+          CODES[key] ? { account_code: CODES[key], source: 'default', origin: 'system' } : null,
+        resolve: async ({ mapping_key }: any) =>
+          CODES[mapping_key] ? { account_code: CODES[mapping_key] } : null,
+      } as any,
+      {} as any,
+      { isSubflowEnabled: async () => true } as any,
+      { recordFailure: async () => undefined, recordSkip: async (s: any) => void missed.push(s.cause) } as any,
+    );
+    const listener = new AccountingEventsListener(
+      autoEntry, {} as any, { isSubflowEnabled: async () => true } as any, {} as any, {} as any,
+    );
+
+    beforeAll(async () => {
+      entityId = (
+        await db.accounting_entities.create({
+          data: { organization_id: organizationId, store_id: storeId, scope: 'STORE', name: `Vac ${run}` },
+        })
+      ).id;
+      periodId = (
+        await db.fiscal_periods.create({
+          data: {
+            organization_id: organizationId, accounting_entity_id: entityId, name: `Vac ${run}`,
+            start_date: new Date('2026-01-01'), end_date: new Date('2026-12-31'),
+          },
+        })
+      ).id;
+      for (const code of new Set(Object.values(CODES))) {
+        const account = await db.chart_of_accounts.create({
+          data: {
+            organization_id: organizationId, accounting_entity_id: entityId, code, name: code,
+            account_type: 'asset', nature: 'debit', accepts_entries: true,
+          },
+        });
+        accounts.set(code, account.id);
+      }
+      jest
+        .spyOn(autoEntry as any, 'resolveSaleRevenueLines')
+        .mockImplementation(async (sale: any) =>
+          sale.revenue_total > 0
+            ? [{ account_code: '413505', description: sale.label, debit_amount: 0, credit_amount: sale.revenue_total }]
+            : [],
+        );
+      jest.spyOn(autoEntry, 'createAutoEntry').mockImplementation(async (entry: any, tx: any = db) => {
+        const lines = entry.lines.filter(Boolean);
+        const total = (side: string) => lines.reduce((sum: number, l: any) => sum + Math.round(l[side] * 100), 0);
+        if (total('debit_amount') !== total('credit_amount')) throw new Error(`descuadrado: ${JSON.stringify(lines)}`);
+        const source = { organization_id: organizationId, source_type: entry.source_type, source_id: entry.source_id };
+        const found = await tx.accounting_entries.findFirst({ where: source });
+        return found ?? tx.accounting_entries.create({
+          data: {
+            ...source, store_id: storeId, accounting_entity_id: entityId, fiscal_period_id: periodId,
+            entry_number: `${entry.source_type}-${entry.source_id}`, status: 'posted', entry_date: new Date(),
+            description: entry.description, total_debit: total('debit_amount') / 100, total_credit: total('credit_amount') / 100,
+            accounting_entry_lines: {
+              create: lines.map((l: any) => ({
+                account_id: accounts.get(l.account_code)!, description: l.description,
+                debit_amount: l.debit_amount, credit_amount: l.credit_amount,
+              })),
+            },
+          },
+        });
+      });
+    });
+
+    beforeEach(() => {
+      missed.length = 0;
+      postRefund.mockImplementation((payload: any, tx?: any) => autoEntry.onRefundCompleted(payload, tx) as any);
+    });
+    afterAll(() => {
+      postRefund.mockImplementation(async () => ({ id: 1 }));
+    });
+
+    /** Contabiliza lo emitido, con el listener de producción y cada evento dos veces. */
+    const post = async () => {
+      const calls = [...events.emit.mock.calls, ...events.emitAsync.mock.calls];
+      events.emit.mockClear();
+      events.emitAsync.mockClear();
+      for (const [name, payload] of [...calls, ...calls] as any[]) {
+        if (name === 'payment.received') await asStaff(() => listener.handlePaymentReceived(payload));
+        if (name === 'refund.completed') await asStaff(() => listener.handleRefundCompleted(payload));
+      }
+    };
+    /** Saldo por cuenta de los asientos de la orden; las cuentas en cero no salen. */
+    const ledger = async (orderId: number) => {
+      const { payments, refunds } = await snapshot(orderId);
+      const lines = await db.accounting_entry_lines.findMany({
+        where: {
+          entry: {
+            organization_id: organizationId,
+            OR: [
+              { source_type: 'payment.received', source_id: { in: payments.map((p) => p.id) } },
+              { source_type: 'refund.completed', source_id: { in: refunds.map((r) => r.id) } },
+            ],
+          },
+        },
+        include: { account: true },
+      });
+      const balance: Record<string, number> = {};
+      for (const line of lines) {
+        balance[line.account.code] =
+          (balance[line.account.code] ?? 0) + Number(line.debit_amount) - Number(line.credit_amount);
+      }
+      return Object.fromEntries(Object.entries(balance).filter(([, value]) => Math.abs(value) > 0.001));
+    };
+    const invoice = (orderId: number, status: string) =>
+      db.invoices.create({
+        data: {
+          organization_id: organizationId, store_id: storeId, accounting_entity_id: entityId,
+          invoice_type: 'sales_invoice', status: status as any, order_id: orderId,
+          subtotal_amount: PRICE, total_amount: PRICE, issue_date: new Date(),
+        },
+      });
+    const close = async (orderId: number) => {
+      const results = await Promise.allSettled([cancel(orderId), cancel(orderId)]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      await post();
+      for (const refund of (await snapshot(orderId)).refunds.filter((r) => r.state === 'processing')) {
+        await payByHand(orderId, refund.id);
+      }
+      expect((await snapshot(orderId)).state).toBe('cancelled');
+    };
+    const WITH_SHIPPING = {
+      shipping_tax_amount: IVA, shipping_tax_type: 'iva', tip_amount: TIP, grand_total: SHIPPING + TIP,
+    };
+
+    const cases = (['online', 'transfer'] as const).flatMap((kind) => [
+      ...[0, SHIPPING].map((shipping) => [kind, shipping, 'draft', 'draft'] as const),
+      ...['cancelled', 'validated'].map((later) => [kind, SHIPPING, 'draft', later] as const),
+      ...['validated', 'sent', 'rejected', 'cancelled', 'voided'].map(
+        (status) => [kind, SHIPPING, status, status] as const,
+      ),
+      [kind, SHIPPING, 'rejected', 'voided'] as const,
+    ]);
+
+    it.each(cases)(
+      'pago tardío (%s, envío %s), factura %s y luego %s: entra, se cancela y se devuelve sin saldo',
+      async (kind, shipping, at_payment, at_cancel) => {
+        const reference = `inv-${run}-${sequence}`;
+        const tip = shipping > 0 ? TIP : 0;
+        const total = PRICE + shipping + tip;
+        const orderId = await onlineOrder(
+          'pending_payment',
+          {
+            state: 'pending', gateway_reference: reference, amount: total,
+            ...(kind === 'online' ? {} : { store_payment_method_id: transferMethodId }),
+          },
+          shipping,
+          shipping > 0 ? WITH_SHIPPING : {},
+        );
+        const { id: invoiceId } = await invoice(orderId, at_payment);
+        const paymentId = (await snapshot(orderId)).payments[0].id;
+        const approve = () =>
+          kind === 'online'
+            ? (webhook as any).updatePaymentStatus(reference, 'succeeded', { status: 'APPROVED' })
+            : asStaff(() =>
+                orderFlow.confirmPayment(orderId, { source: 'http', paymentId, manualValidation: true }),
+              );
+        await Promise.allSettled([approve(), approve()]);
+        await post();
+
+        const issued = ['validated', 'sent', 'rejected'].includes(at_payment);
+        const bank = issued ? total : shipping + tip;
+        const income: Record<string, number> = issued
+          ? { '130505': tip - total }
+          : { '414505': IVA - shipping, '240802': -IVA };
+        expect(await ledger(orderId)).toEqual(
+          bank > 0 ? { '111005': bank, '238005': -tip, ...income } : {},
+        );
+
+        await db.invoices.update({ where: { id: invoiceId }, data: { status: at_cancel as any } });
+        await close(orderId);
+        const { refunds } = await snapshot(orderId);
+        expect(refunds.map((r) => [Number(r.amount), r.state])).toEqual([[total, 'completed']]);
+        expect(await ledger(orderId)).toEqual({});
+        expect(missed).toEqual([]);
+      },
+    );
+
+    it('un pago antes de vaciar la orden y otro después, con borrador: cada uno sale por donde entró', async () => {
+      const reference = `two-${run}-${sequence}`;
+      const orderId = await onlineOrder(
+        'pending_payment',
+        { state: 'pending', gateway_reference: reference, amount: PRICE + SHIPPING },
+        SHIPPING,
+        { ...WITH_SHIPPING, tip_amount: 0, subtotal_amount: PRICE, grand_total: PRICE + SHIPPING },
+      );
+      await db.orders.update({ where: { id: orderId }, data: { state: 'processing' } });
+      await db.order_items.updateMany({ where: { order_id: orderId }, data: { cancelled_at: null } });
+      await invoice(orderId, 'draft');
+      // Pagada con productos activos: el borrador todavía se puede emitir y va a cartera.
+      const first = await db.payments.create({
+        data: {
+          order_id: orderId, amount: PRICE + SHIPPING, state: 'succeeded', paid_at: new Date(),
+          store_payment_method_id: methodId,
+        },
+      });
+      const booking = { organization_id: organizationId, store_id: storeId, order_id: orderId };
+      await asStaff(() =>
+        autoEntry.onPaymentReceived({
+          ...booking, payment_id: first.id, payment_method: 'cash', amount: PRICE + SHIPPING,
+        }),
+      );
+      expect(await ledger(orderId)).toEqual({ '110505': PRICE + SHIPPING, '130505': -PRICE - SHIPPING });
+      // Se reembolsan los productos en efectivo: la orden queda sin ítems.
+      const refund = await db.refunds.create({
+        data: {
+          order_id: orderId, payment_id: first.id, amount: PRICE, subtotal_refund: PRICE,
+          state: 'completed', refund_method: 'cash',
+        },
+      });
+      await db.order_items.updateMany({ where: { order_id: orderId }, data: { refunded_qty: 1 } });
+      await db.payments.update({ where: { id: first.id }, data: { state: 'partially_refunded' } });
+      await asStaff(() =>
+        listener.handleRefundCompleted({
+          ...booking, refund_id: refund.id, amount: PRICE, subtotal: PRICE, tax_amount: 0, effective_channel: 'cash',
+        }),
+      );
+      expect(await ledger(orderId)).toEqual({ '110505': SHIPPING, '130505': -SHIPPING });
+
+      const approve = () => (webhook as any).updatePaymentStatus(reference, 'succeeded', { status: 'APPROVED' });
+      await Promise.allSettled([approve(), approve()]);
+      await post();
+      await close(orderId);
+
+      const returned = (await snapshot(orderId)).refunds.map((r) => Number(r.amount)).sort((a, b) => a - b);
+      expect(returned).toEqual([SHIPPING, PRICE, PRICE + SHIPPING]);
+      expect(await ledger(orderId)).toEqual({});
     });
   });
 

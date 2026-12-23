@@ -29,7 +29,10 @@ function build(order: Record<string, unknown> = {}, others: any[] = [], invoice:
     payments: { findMany: jest.fn().mockResolvedValue(others), update: jest.fn().mockResolvedValue({}) },
   };
   const db: any = {
-    invoices: { findFirst: jest.fn().mockResolvedValue(invoice) },
+    invoices: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        invoice && !where.status.notIn.includes(invoice.status) ? invoice : null),
+    },
     withoutScope: () => ({ accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) } }),
   };
   const book = (amount: number) =>
@@ -73,10 +76,28 @@ describe('bookEmptiedOrderPayment', () => {
     expect(unbookedPaymentAmount({ amount: 300, gateway_response: saved() })).toBe(0);
   });
 
+  // El borrador ya no se puede emitir: no hay factura que vaya a registrar la venta.
+  it.each(['draft', 'cancelled', 'voided'])('factura %s: igual que sin factura', async (status) => {
+    const alone = build({}, [], { id: 7, status });
+    expect(await alone.book(8000)).toMatchObject({ booked: 0 });
+    expect(unbookedPaymentAmount({ amount: 8000, gateway_response: alone.saved() })).toBe(8000);
+
+    const shipped = build(
+      { shipping_cost: D(1190), shipping_tax_amount: D(190), tip_amount: D(300), grand_total: D(1490) },
+      [], { id: 7, status },
+    );
+    expect(await shipped.book(9490)).toMatchObject({
+      booked: 1490, sale: { subtotal_amount: 0, shipping_amount: 1000, tax_amount: 190, tip_amount: 300 },
+    });
+    expect(unbookedPaymentAmount({ amount: 9490, gateway_response: shipped.saved() })).toBe(8000);
+  });
+
   it.each([
     ['con un ítem vigente', { order_items: [CANCELLED, ACTIVE] }, null],
     ['venta a crédito', { payment_form: '2' }, null],
-    ['venta ya facturada: su recaudo cuadra contra cartera', {}, { id: 7 }],
+    ...['validated', 'sent', 'rejected', 'accepted'].map(
+      (status) => [`factura ${status}: su recaudo va contra cartera`, {}, { id: 7, status }] as const,
+    ),
   ])('no cambia nada: %s', async (_name, order, invoice) => {
     const { book, tx } = build(order as any, [], invoice);
     expect(await book(8000)).toBeNull();

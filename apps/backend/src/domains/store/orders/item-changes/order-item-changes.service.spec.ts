@@ -323,8 +323,8 @@ describe('OrderItemChangesService (QUI-650)', () => {
       ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_REFUND_PENDING_001' });
     });
 
-    it('una venta a crédito vaciada no se reabre: su deuda no seguiría al total nuevo', async () => {
-      const ctx = emptied({ state: 'pending_payment', payment_form: '2', total_paid: 0, payments: [] }, []);
+    it.each(['pending_payment', 'created', 'draft'])('una venta a crédito vaciada en «%s» no se reabre: su deuda no seguiría al total nuevo', async (state) => {
+      const ctx = emptied({ state, payment_form: '2', total_paid: 0, payments: [] }, []);
       const blocked = { errorCode: 'ORD_EMPTIED_CREDIT_001' };
       await expect(ctx.service.preview(ORDER_ID, dto)).rejects.toMatchObject(blocked);
       await expect(

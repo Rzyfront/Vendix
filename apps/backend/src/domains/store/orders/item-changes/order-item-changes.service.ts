@@ -2480,7 +2480,9 @@ export class OrderItemChangesService {
    * siempre. Solo consulta las líneas si no se puede editar tal como está. */
   private async resolveEmptiedMode(db: any, order: any): Promise<EmptiedMode | null> {
     const inNewOrder = continuesInNewOrder(order.payments);
-    if (EDITABLE_ORDER_STATES.includes(order.state) && !inNewOrder) return null;
+    if (
+      EDITABLE_ORDER_STATES.includes(order.state) && !inNewOrder && order.payment_form !== '2'
+    ) return null;
     const order_items = await db.order_items.findMany({
       where: { order_id: order.id },
       select: { cancelled_at: true, quantity: true, refunded_qty: true },
@@ -2499,6 +2501,7 @@ export class OrderItemChangesService {
       select: {
         id: true,
         state: true,
+        payment_form: true,
         payments: {
           select: {
             state: true,

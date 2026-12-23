@@ -644,12 +644,15 @@ export function canEditOrder(
 
 /**
  * QUI-1311 — orden sin ítems activos que no se edita tal como está: ya salió de
- * `draft`/`created` (se vuelve a abrir) o sigue en otra (`continuesInNewOrder`).
+ * `draft`/`created` (se vuelve a abrir), sigue en otra (`continuesInNewOrder`) o
+ * es a crédito, que en cualquier estado solo se cancela (R1).
  */
 export function isEmptiedReopen(order: OrderActionSnapshot): boolean {
   return (
     isEmptiedOrder(order) &&
-    (!EDITABLE_ORDER_STATES.has(order.state) || continuesInNewOrder(order.payments))
+    (order.payment_form === '2' ||
+      !EDITABLE_ORDER_STATES.has(order.state) ||
+      continuesInNewOrder(order.payments))
   );
 }
 

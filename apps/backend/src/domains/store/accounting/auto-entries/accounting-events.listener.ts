@@ -258,6 +258,8 @@ export class AccountingEventsListener {
     amount: number;
     /** Lo que entró, si solo una parte (`amount`) se asienta. */
     received_amount?: number;
+    /** QUI-1311 — orden sin ítems activos: un borrador no la hace facturada. */
+    emptied_order?: boolean;
     subtotal_amount?: number;
     tax_amount?: number;
     tax_breakdown?: TaxBreakdownItem[];
@@ -336,6 +338,7 @@ export class AccountingEventsListener {
         user_id: event.user_id,
         customer: event.customer,
         ...(is_route_collection ? { route_collection: true } : {}),
+        ...(event.emptied_order ? { emptied_order: true } : {}),
       });
       this.logger.log(
         `Auto-entry created for payment.received #${event.payment_id}`,
