@@ -56,7 +56,7 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
   border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.2);
 }
@@ -137,7 +137,7 @@
   justify-content: center;
   flex: 0 0 auto;
   border-radius: 0.75rem;
-  color: var(--color-primary);
+  color: var(--vx-primary-text-strong, var(--color-primary));
   background: var(--color-surface);
   border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.26);
   font-size: 1.125rem;
@@ -262,7 +262,7 @@
 
 .guest-contact-pill.is-info {
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.14);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .customer-contact-icon {
@@ -272,7 +272,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 0.5rem;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
 }
 
@@ -365,7 +365,7 @@
   justify-content: center;
   flex: 0 0 auto;
   border-radius: 0.5rem;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1);
   border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.18);
 }
@@ -689,6 +689,12 @@ span {
   overflow-wrap: anywhere;
 }
 
+/* QUI-1357: motivo de hasta 500 caracteres, completo y sin desbordar. */
+.oi-override-reason {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
 .oi-desk-text app-icon {
   display: inline-flex;
   margin-right: 0.25rem;
@@ -958,7 +964,7 @@ span {
 
 .oi-more--open {
   border-color: var(--color-primary);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .oi-focus:focus-visible {

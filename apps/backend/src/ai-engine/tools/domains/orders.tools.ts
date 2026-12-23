@@ -2,7 +2,7 @@ import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import {
   OrdersService,
   SORTABLE_COLUMNS,
@@ -43,6 +43,7 @@ import {
   summarizeItems,
   toStockLines,
 } from '../_adapters/order.adapter';
+import { hasApprovedOnlineCreditPayment } from '../../../domains/store/payments/utils/credit-payment-legs.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
@@ -303,15 +304,22 @@ function resolveRefundMethodAvailability(order: any): Array<{
     ['succeeded', 'pending', 'partially_refunded'].includes(payment.state),
   );
   const hasPayments = activePayments.length > 0;
+  // QUI-1287: misma regla que `RefundMethodsService` para abonos en línea.
+  const onlineBlocked = hasApprovedOnlineCreditPayment(activePayments);
   const hasCustomer = !!order.customer_id;
   return [
     {
       value: 'original_payment',
       label: 'Pago original',
-      available: hasPayments,
-      ...(hasPayments
-        ? {}
-        : { reason_unavailable: 'La orden no tiene pagos registrados' }),
+      available: hasPayments && !onlineBlocked,
+      ...(onlineBlocked
+        ? {
+            reason_unavailable:
+              'La venta tiene un pago en línea que no se puede devolver por aquí. Elige efectivo, transferencia o billetera',
+          }
+        : hasPayments
+          ? {}
+          : { reason_unavailable: 'La orden no tiene pagos registrados' }),
     },
     { value: 'cash', label: 'Efectivo', available: true },
     { value: 'bank_transfer', label: 'Transferencia', available: true },
@@ -387,6 +395,16 @@ function methodAvailabilityError(
     };
   }
   return null;
+}
+
+const VOIDED_PAYMENT_NEXT_STEP =
+  'Explícale esto a la persona y, solo si confirma, repite con confirm_voided_payment: true.';
+
+/** QUI-1359 — Wompi ya anuló un pago de la venta y el dinero saldría por otro medio. */
+function voidedPaymentNotice(calc: any, method: unknown): string | null {
+  return calc?.voided_payment && method !== 'original_payment'
+    ? String(calc.voided_payment.message)
+    : null;
 }
 
 export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
@@ -2354,6 +2372,14 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             metodos_nota:
               'La cuenta bancaria destino (si eliges transferencia) se elige al aplicar el reembolso.',
             techo_preview: num(calcAny.max_refundable),
+            ...(calcAny.voided_payment
+              ? {
+                  pago_ya_anulado: {
+                    monto: num(calcAny.voided_payment.amount),
+                    aviso: calcAny.voided_payment.message,
+                  },
+                }
+              : {}),
             next_step:
               'Pasa techo_preview tal cual a refund_order junto con el método elegido y el motivo. Si cambian los renglones, vuelve a llamar este preview.',
           });
@@ -2434,6 +2460,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             description: 'Motivo del reembolso. Obligatorio.',
           },
           notes: { type: 'string', description: 'Notas internas. Opcional.' },
+          confirm_voided_payment: {
+            type: 'boolean',
+            description:
+              'Solo si preview_refund trae pago_ya_anulado: Wompi ya le devolvió ese pago al cliente. Explícaselo a la persona y pasa true únicamente si confirma que quiere devolver dinero por otro medio. Nunca lo pongas por tu cuenta.',
+          },
           techo_preview: {
             type: 'number',
             description:
@@ -2552,6 +2583,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ? { refund_method: String(args.refund_method) }
             : {}),
           ...(args.reason ? { reason: String(args.reason) } : {}),
+          ...(args.confirm_voided_payment === true
+            ? { confirm_voided_payment: true }
+            : {}),
           ...(args.notes ? { notes: String(args.notes) } : {}),
         });
         if (!validated.ok) {
@@ -2602,6 +2636,15 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             message: `${methodError.error} ${methodError.next_step}`,
           };
         }
+        const voidedNotice = voidedPaymentNotice(calc, args.refund_method);
+        if (voidedNotice && args.confirm_voided_payment !== true) {
+          return {
+            status: 'error',
+            target: `Orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            message: `${voidedNotice} ${VOIDED_PAYMENT_NEXT_STEP}`,
+          };
+        }
         const total = num(calc.total_refund);
         return {
           status: 'ok',
@@ -2635,6 +2678,16 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               from: null,
               to: String(args.refund_method),
             },
+            ...(voidedNotice
+              ? [
+                  {
+                    field: 'pago_ya_anulado',
+                    label: 'Atención: posible devolución doble',
+                    from: null,
+                    to: `Wompi ya devolvió ${num(calc.voided_payment.amount)} de esta venta`,
+                  },
+                ]
+              : []),
             {
               field: 'renglones',
               label: 'Renglones',
@@ -2736,6 +2789,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ? { refund_method: String(args.refund_method) }
             : {}),
           ...(args.reason ? { reason: String(args.reason) } : {}),
+          ...(args.confirm_voided_payment === true
+            ? { confirm_voided_payment: true }
+            : {}),
           ...(args.notes ? { notes: String(args.notes) } : {}),
         });
         if (!validated.ok) {
@@ -2776,14 +2832,21 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               estado: created?.state ?? created?.status ?? null,
               metodo: validated.dto.refund_method,
             },
-            nota: 'El reembolso quedó registrado; el dinero sale por el método elegido.',
+            nota:
+              created?.state === 'processing'
+                ? 'El reembolso quedó EN PROCESO: la pasarela todavía no confirma que devolvió el dinero. No lo pidas otra vez; se revisa en el historial de reembolsos de la orden.'
+                : created?.gateway_response?.stock_pending
+                  ? 'El dinero ya se devolvió, pero los productos NO volvieron al inventario: hay que ajustar las existencias a mano.'
+                  : 'El reembolso quedó registrado; el dinero sale por el método elegido.',
           });
         } catch (error: any) {
           const info = describeError(error);
           return JSON.stringify({
             error: `No se pudo reembolsar: ${info.message}`,
             next_step:
-              'Repite preview_refund para cotizar con el estado actual y reintenta.',
+              info.code === ErrorCodes.REFUND_PAYMENT_VOIDED_001.code
+                ? VOIDED_PAYMENT_NEXT_STEP
+                : 'Repite preview_refund para cotizar con el estado actual y reintenta.',
           });
         }
       },

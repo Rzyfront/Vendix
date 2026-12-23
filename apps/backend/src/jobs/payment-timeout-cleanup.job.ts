@@ -3,6 +3,10 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { syncDenormalizedProductStock } from '../domains/store/inventory/shared/helpers/sync-product-stock.helper';
+import {
+  lockActiveReservations,
+  lockStockLevel,
+} from '../domains/store/inventory/shared/helpers/stock-lock.helper';
 import { OrderHistoryService } from '../domains/store/orders/order-history/order-history.service';
 import { OrderLineBookingsService } from '../domains/store/reservations/order-line-bookings.service';
 import {
@@ -93,6 +97,26 @@ export class PaymentTimeoutCleanupJob {
                   },
                 },
               },
+            },
+            // QUI-1311: una orden que quedó sin ítems activos no se cierra
+            // sola; la tienda decide entre cancelarla y modificarla. Espejo de
+            // `isEmptiedOrder`, en positivo: `refunded_qty` nulo haría que un
+            // `every` diera por cerrada una línea vigente.
+            {
+              OR: [
+                { order_items: { none: {} } },
+                {
+                  order_items: {
+                    some: {
+                      cancelled_at: null,
+                      OR: [
+                        { refunded_qty: null },
+                        { refunded_qty: { lt: this.prisma.order_items.fields.quantity } },
+                      ],
+                    },
+                  },
+                },
+              ],
             },
           ],
           // checkout-whatsapp-location-fallback (Paso 1): órdenes con envío
@@ -217,7 +241,9 @@ export class PaymentTimeoutCleanupJob {
     stores?: { organization_id: number | null } | null;
   }) {
     await this.prisma.$transaction(async (tx) => {
-      // Find active reservations for this order
+      // Find active reservations for this order. QUI-1365: locked, like each
+      // balance below, so a simultaneous delivery is never overwritten.
+      await lockActiveReservations(tx, 'order', order.id);
       const reservations = await tx.stock_reservations.findMany({
         where: {
           reserved_for_type: 'order',
@@ -233,6 +259,7 @@ export class PaymentTimeoutCleanupJob {
           data: { status: 'cancelled', updated_at: new Date() },
         });
 
+        await lockStockLevel(tx, reservation);
         const stockLevel = await tx.stock_levels.findFirst({
           where: {
             product_id: reservation.product_id,
@@ -351,11 +378,15 @@ export class PaymentTimeoutCleanupJob {
     quantity: number;
   }) {
     await this.prisma.$transaction(async (tx) => {
-      await tx.stock_reservations.update({
-        where: { id: reservation.id },
+      // QUI-1365: the list was read before this transaction; a reservation
+      // delivered or cancelled meanwhile must not give its units back again.
+      const claimed = await tx.stock_reservations.updateMany({
+        where: { id: reservation.id, status: 'active' },
         data: { status: 'expired', updated_at: new Date() },
       });
+      if (claimed.count === 0) return;
 
+      await lockStockLevel(tx, reservation);
       const stockLevel = await tx.stock_levels.findFirst({
         where: {
           product_id: reservation.product_id,

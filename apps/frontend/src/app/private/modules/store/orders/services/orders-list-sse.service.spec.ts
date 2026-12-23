@@ -358,4 +358,29 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(lastInstance.close).toHaveBeenCalled();
     expect(service.connectionState()).toBe('closed');
   });
+
+  it('QUI-1328: listChanged sube con órdenes, pagos, despacho, cocina y mesas; con lo ajeno no', async () => {
+    service.connect();
+    await flush();
+    lastInstance.onopen?.();
+    const send = (payload: unknown) =>
+      lastInstance.onmessage?.({ data: JSON.stringify(payload) });
+    for (const type of [
+      'order.created',
+      'order.status_changed',
+      'order.list_updated',
+      'ticket.ready',
+      'item_added',
+      'session_opened',
+    ]) {
+      const before = service.listChanged();
+      send({ id: 1, type, data: { order_id: 4 }, ticket: { order_id: 4 } });
+      expect(service.listChanged()).withContext(type).toBe(before + 1);
+    }
+    const before = service.listChanged();
+    send({ id: 2, type: 'table_call_waiter', data: { table_id: 1 } });
+    send({ id: 3, type: 'new_customer', data: {} });
+    lastInstance.onmessage?.({ data: ': heartbeat 1' });
+    expect(service.listChanged()).toBe(before);
+  });
 });

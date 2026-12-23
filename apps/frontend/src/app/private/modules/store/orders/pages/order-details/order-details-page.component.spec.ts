@@ -493,6 +493,26 @@ describe('order-truth-and-invoice-tz plan (Paso 7) — orderStateLabel / orderEv
     expect(orderEventLabel(baseEvent({ event_type: 'kitchen_fired' }), formatAmount)).toBe('Enviado a cocina');
   });
 
+  it('una bebida que sale por KDS espera a su estación hasta «Listo» (QUI-1366)', () => {
+    const waits = (status: string, physical = false) =>
+      OrderDetailsPageComponent.prototype.awaitsStation.call(
+        {
+          kitchenStateFor: (item: any) => item.kitchen_ticket_items[0],
+          kitchenTicketPrint: { isPhysicalKitchen: () => physical },
+        } as any,
+        { kitchen_ticket_items: [{ status, is_delivery_only: true }] } as any,
+      );
+    expect(waits('pending')).toBeTrue();
+    expect(waits('ready')).toBeFalse();
+    expect(waits('pending', true)).toBeFalse();
+  });
+
+  it('orderEventLabel dice qué estación dejó listo el producto (QUI-1366)', () => {
+    const payload = { station_name: 'Barra', product_name: 'Cerveza' };
+    expect(orderEventLabel(baseEvent({ event_type: 'item_ready', payload }), formatAmount)).toBe('Listo en Barra — Cerveza');
+    expect(orderEventLabel(baseEvent({ event_type: 'item_ready' }), formatAmount)).toBe('Listo en barra');
+  });
+
   it('orderEventLabel cubre el resto del mapa determinístico por event_type', () => {
     const cases: Array<[OrderEvent['event_type'], string]> = [
       ['payment_cancelled', 'Pago anulado'],
@@ -897,6 +917,8 @@ describe('T8 — cancelar un plato con el sistema ocupado (503)', () => {
       cancellationTarget: signal<unknown>(null),
       cancellationError: signal<string | null>(null),
       cancellationNeedsDisposition: () => false,
+      cancellationMaxUnits: () => 1,
+      kitchenTicketPrint: { printCorrection: jasmine.createSpy('printCorrection') },
       cancellingItemId: signal<number | null>(null),
       reversingItemId: signal<number | null>(null),
       dialogService: {

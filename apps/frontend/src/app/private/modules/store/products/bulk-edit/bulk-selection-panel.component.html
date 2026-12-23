@@ -1,4 +1,4 @@
-<app-card [responsive]="true" [padding]="false" [fullHeight]="true">
+<app-card [responsive]="true" [padding]="false" [fullHeight]="true" overflow="visible">
   <!-- ═══ Buscador + filtros ══════════════════════════════════════════════ -->
   <div class="border-b border-border px-3 py-3 md:px-4" [formGroup]="filterForm">
     <div class="flex flex-col gap-2">
@@ -38,6 +38,53 @@
           (valueChange)="onTypeChange($event)"
         />
       </div>
+
+      <!--
+        QUI-1364 — categorías a un toque (fila desplazable) y, si son muchas,
+        el selector con buscador. Los dos escriben el mismo filtro.
+      -->
+      <div class="rounded-xl bg-background p-1">
+        <app-scrollable-tabs
+          size="sm"
+          ariaLabel="Filtrar por categoría"
+          tabTestIdPrefix="bulk-category-"
+          [tabs]="categoryTabs()"
+          [activeTab]="activeCategoryTab()"
+          [extraActiveTabs]="activeCategoryTabs()"
+          (tabChange)="onCategoryTab($event)"
+        >
+          @if (categoriesStatus() === 'loading') {
+            <span
+              class="ml-1 flex shrink-0 items-center gap-1"
+              role="status"
+              aria-label="Cargando categorías"
+            >
+              <span class="h-6 w-16 animate-pulse rounded-xl bg-muted/15"></span>
+              <span class="h-6 w-20 animate-pulse rounded-xl bg-muted/15"></span>
+            </span>
+          } @else if (categoriesStatus() === 'error') {
+            <app-button
+              class="ml-1 shrink-0"
+              variant="ghost"
+              size="xsm"
+              (clicked)="retryCategories.emit()"
+            >
+              <app-icon slot="icon" name="refresh-cw" [size]="13" />
+              Reintentar categorías
+            </app-button>
+          }
+        </app-scrollable-tabs>
+      </div>
+
+      @if (showCategorySearch()) {
+        <app-multi-selector
+          size="sm"
+          formControlName="categories"
+          [options]="categorySearchOptions()"
+          placeholder="Buscar categoría por nombre..."
+          (valueChange)="onCategoriesChange($event)"
+        />
+      }
     </div>
   </div>
 
@@ -68,7 +115,7 @@
         variant="outline"
         size="xsm"
         [loading]="pickingAll()"
-        [disabled]="total() === 0"
+        [disabled]="total() === 0 || fetching()"
         (clicked)="selectAllFiltered.emit()"
       >
         <app-icon slot="icon" name="list-checks" [size]="13" />

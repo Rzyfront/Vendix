@@ -19,7 +19,7 @@ import {
 import {
   TableColumn,
   TableAction,
-  InputsearchComponent,
+  ListSearchBarComponent,
   IconComponent,
   ButtonComponent,
   SelectorComponent,
@@ -30,7 +30,6 @@ import {
   EmptyStateComponent,
   CardComponent} from '../../../../shared/components/index';
 import {
-  FormsModule,
   ReactiveFormsModule,
   FormBuilder,
   FormGroup} from '@angular/forms';
@@ -39,13 +38,12 @@ import {
   selector: 'app-audit',
   standalone: true,
   imports: [
-    FormsModule,
     ReactiveFormsModule,
     AuditStatsComponent,
     EmptyStateComponent,
     AuditDetailsModalComponent,
     ResponsiveDataViewComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     IconComponent,
     ButtonComponent,
     SelectorComponent,

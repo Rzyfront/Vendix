@@ -671,7 +671,7 @@ export function takeCashSessionReturnParam(): number | null {
     }
 
     .sd-row-link .sd-row-order {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       text-decoration: underline;
       text-underline-offset: 2px;
     }

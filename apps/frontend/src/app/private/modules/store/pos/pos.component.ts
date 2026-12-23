@@ -1,3 +1,4 @@
+import { UnsavedWorkService } from '../../../../core/app-update/unsaved-work.service';
 import {
   Component,
   signal,
@@ -1427,6 +1428,15 @@ export class PosComponent {
       this.vexiHosts.unregister(this.vexiHostAdapter),
     );
 
+    // QUI-1332 — antes de recargar por una versión nueva: el carrito se conserva solo
+    // (PosCartService); lo que vive en esta pantalla se avisa.
+    this.destroyRef.onDestroy(
+      inject(UnsavedWorkService).register({
+        hasWork: () => this.unsavedOnReload() !== null,
+        preserve: () => this.unsavedOnReload(),
+      }),
+    );
+
     // The cart travels with every turn as prompt context, not as a tool result.
     // `ui_pos_read_cart` is a `clientSide` tool, so the browser runs it and the
     // server never learns the answer — for a *read* that is the whole point of
@@ -1541,6 +1551,18 @@ export class PosComponent {
       const serviceSession = this.cashRegisterService.activeSession();
       this.activeSession.set(serviceSession);
     });
+  }
+
+  /** QUI-1332 — lo que una recarga borraría de esta pantalla, en palabras del cajero. */
+  private unsavedOnReload(): string | null {
+    if (this.showCheckoutModal() || this.chargeModalOpen() || this.showSplitAccounts()) {
+      return 'el cobro que tienes abierto';
+    }
+    if (this.showReservationModal()) return 'la reserva que estás agendando';
+    if (this.editingQuotationId() && this.cartItems().length > 0) {
+      return 'los cambios de la cotización que estás editando';
+    }
+    return null;
   }
 
   @HostListener('window:resize')
@@ -1678,6 +1700,11 @@ export class PosComponent {
       this.chargeModalOpen() ||
       this.loading()
     ) {
+      return true;
+    }
+
+    // Selector de adiciones: vive en el catálogo y no usa app-modal.
+    if (this.productSelectionList().some((c) => c.optionSelector() !== null)) {
       return true;
     }
 
@@ -2361,6 +2388,8 @@ export class PosComponent {
       fulfillment: result.fulfillment,
       tableId: result.tableId,
       firedToKitchen: result.firedToKitchen,
+      // QUI-1358 — el resumen espera la comanda solo si algo fue a cocina.
+      kitchenExpected: result.firedToKitchen,
       items: this.cartState()?.items.map((it) => ({
         product_id: (it.product as any).id,
         product_name: it.product.name,
@@ -2635,8 +2664,7 @@ export class PosComponent {
         line.notes = trimmedNote;
       }
       // QUI-1277 — adiciones de la línea; el servidor valida reglas y precio.
-      // Solo viaja con adiciones (ver `tableLineOptionIds`).
-      Object.assign(line, tableLineOptionIds(it.option_ids));
+      Object.assign(line, tableLineOptionIds(it));
       if (it.option_notes?.length) line.option_notes = it.option_notes;
       items.push(line);
     }
@@ -3078,7 +3106,10 @@ export class PosComponent {
       ...(submit.amountReceived != null
         ? { amount_received: Number(submit.amountReceived) }
         : {}),
-      ...(submit.amount != null ? { amount: Number(submit.amount) } : {}),
+      // Al quitar la propina se cobra el saldo completo: `amount` aún la trae.
+      ...(submit.amount != null && !submit.removesPriorTip
+        ? { amount: Number(submit.amount) }
+        : {}),
       ...(submit.reference ? { payment_reference: submit.reference } : {}),
       ...(submit.tip != null && submit.tip > 0
         ? {
@@ -3091,7 +3122,9 @@ export class PosComponent {
               ? { tip_waiter_id: Number(submit.tipWaiterId) }
               : {}),
           }
-        : {}),
+        : submit.removesPriorTip
+          ? { tip_amount: 0 } // QUI-1362 — quita la propina del cobro anulado.
+          : {}),
       ...(submit.bankAccountId != null
         ? { bank_account_id: Number(submit.bankAccountId) }
         : {}),
@@ -3283,6 +3316,8 @@ export class PosComponent {
 
       this.completedOrder.set({
         ...(paymentData.order || {}),
+        // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
+        kitchenExpected: this.hasUnfiredPreparedItems(),
         isCreditSale: !!paymentData.isCreditSale,
         isAnonymousSale: !!paymentData.isAnonymousSale,
         items:
@@ -4359,6 +4394,8 @@ export class PosComponent {
 
       this.completedOrder.set({
         ...(shippingData.order || {}),
+        // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
+        kitchenExpected: this.hasUnfiredPreparedItems(),
         isShippingSale: true,
         items:
           shippingData.order?.items ||
@@ -4613,6 +4650,9 @@ export class PosComponent {
                 this.editingOrderNumber.set(order.order_number);
                 this.editingOrder.set(order);
                 this.mode.set('edit');
+                if (this.cartService.restoreEditAfterUpdate(Number(orderId))) {
+                  this.toastService.info('Conservamos los cambios que tenías sin guardar en esta orden.');
+                }
                 // Modificar una orden de mesa sin cobrar: la orden ya trae su
                 // sesion de mesa abierta. Se hidrata en la integracion para que
                 // el checkout no vuelva a pedir mesa y el cobro use la MISMA
@@ -4892,6 +4932,11 @@ export class PosComponent {
           : {}),
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
+        // QUI-1357 — motivo del cambio de precio (solo auditoría: el servidor
+        // calcula la línea igual que sin él).
+        ...(item?.isPriceOverridden === true && item?.priceOverrideReason
+          ? { price_override_reason: item.priceOverrideReason }
+          : {}),
         // Hotfix G — the KDS, comanda and production read `order_items.notes`.
         // Always sent as text: '' clears it; the server keeps the line's
         // internal schedule marker.

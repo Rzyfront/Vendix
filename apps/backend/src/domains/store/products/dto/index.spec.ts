@@ -123,6 +123,15 @@ describe('ProductQueryDto.without_category / without_brand (ValidationPipe real)
   it('rechaza valores no booleanos', async () => {
     await expect(transform({ without_category: 'quizas' })).rejects.toBeDefined();
   });
+
+  it('category_ids acepta coma o repetido, vacío no filtra y lo inválido se rechaza (QUI-1364)', async () => {
+    expect((await transform({ category_ids: '3,7' })).category_ids).toEqual([3, 7]);
+    expect((await transform({ category_ids: ['3', '7'] })).category_ids).toEqual([3, 7]);
+    expect((await transform({ category_ids: '' })).category_ids).toBeUndefined();
+    for (const bad of ['abc', '0', '3,-1', '1.5']) {
+      await expect(transform({ category_ids: bad })).rejects.toBeDefined();
+    }
+  });
 });
 
 /**

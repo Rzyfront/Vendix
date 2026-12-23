@@ -55,8 +55,8 @@
         label="Dirección"
         formControlName="address_line1"
         placeholder="Calle y número"
-        [control]="form.get('address_line1')!"
-        [required]="true"
+        [control]="optional() ? null : form.get('address_line1')"
+        [required]="!optional()"
       ></app-input>
       @if (showErrors() && line1Invalid()) {
         <p class="field-error" role="alert">
@@ -103,7 +103,7 @@
           [value]="selectedDepartmentCode()"
           [searchable]="true"
           [disabled]="departmentsLoading() || !!departmentCatalogError()"
-          [required]="true"
+          [required]="!optional()"
           (valueChange)="onDepartmentChange($event)"
         ></app-selector>
         @if (departmentsLoading()) {
@@ -117,7 +117,9 @@
         }
         @if (departmentCatalogError(); as error) {
           <p class="field-error" role="alert">{{ error }}</p>
-          <button type="button" class="field-hint" (click)="retryDepartments()">Reintentar</button>
+          @if (departmentCatalogRetryable()) {
+            <button type="button" class="field-hint" (click)="retryDepartments()">Reintentar</button>
+          }
         }
       </div>
 
@@ -129,7 +131,7 @@
           [value]="selectedMunicipalityCode()"
           [searchable]="true"
           [disabled]="municipalitySelectorDisabled()"
-          [required]="true"
+          [required]="!optional()"
           (valueChange)="onCityChange($event)"
         ></app-selector>
         @if (municipalitiesLoading()) {
@@ -137,7 +139,9 @@
         }
         @if (municipalityCatalogError(); as error) {
           <p class="field-error" role="alert">{{ error }}</p>
-          <button type="button" class="field-hint" (click)="retryMunicipalities()">Reintentar</button>
+          @if (municipalityCatalogRetryable()) {
+            <button type="button" class="field-hint" (click)="retryMunicipalities()">Reintentar</button>
+          }
         }
         @if (legacyAddressHint(); as hint) {
           <p class="field-hint" role="status">{{ hint }} · Elige una ciudad del catálogo.</p>

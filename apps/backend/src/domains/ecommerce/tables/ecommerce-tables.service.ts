@@ -5,6 +5,7 @@ import {
   Logger,
   ConflictException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { assertNoActiveFinancialSplit } from '../../store/orders/shared/financial-split-policy';
 import { Prisma } from '@prisma/client';
 import type Redis from 'ioredis';
@@ -21,10 +22,20 @@ import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availabil
 import { NotificationsSseService } from '../../store/notifications/notifications-sse.service';
 import { NotificationsService } from '../../store/notifications/notifications.service';
 import { StorePaymentMethodsService } from '../../store/payments/services/store-payment-methods.service';
+import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
+import { getSettledOrderAmount } from '../../store/payments/services/payment-validator.service';
+import {
+  creditOrderBalanceDue,
+  creditSettledCents,
+  withCreditReceivable,
+  type CreditReceivable,
+} from '../../store/payments/utils/order-balance-sync.util';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
+import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-sse.service';
+import { PaymentReceiptUploadService } from '../../store/payment-validation/services/payment-receipt-upload.service';
 import { S3Service } from '@common/services/s3.service';
 import {
   resolveTip,
@@ -95,6 +106,11 @@ export interface ResolveByTokenResult {
    * carril `session_closed`, cuyo mensaje al comensal es distinto).
    */
   session_moved?: boolean;
+  /**
+   * Solo en recargas (`resume`): la cuenta de esa visita ya no está abierta. No
+   * se vuelve a abrir ni se entrega la de quien ocupe la mesa ahora.
+   */
+  session_closed?: boolean;
 }
 
 /**
@@ -206,10 +222,15 @@ export interface BillView {
     amount: number;
     total_with_tip: number;
   } | null;
-  /** Sum of applied (succeeded) payments against this order. */
+  /** Sum of settled payments against this order (see `dinerPaidAmount`). */
   total_paid: number;
-  /** Outstanding amount the diner still owes (`grand_total − total_paid`). */
+  /** Outstanding amount the diner still owes (see `dinerBalanceDue`). */
   balance_due: number;
+  /**
+   * QUI-1351 — manual payments still waiting for the cash register, so the diner
+   * can attach the receipt after reloading the page. Never the file itself.
+   */
+  pending_payments: DinerPendingPayment[];
   currency: string;
   /**
    * C.7 (ADR-12) — gate fiscal del documento, resuelto por
@@ -220,6 +241,72 @@ export interface BillView {
    * desglosa impuesto aunque `tax_amount` sea positivo.
    */
   prints_vat_breakdown: boolean;
+}
+
+export interface DinerPendingPayment {
+  payment_id: number;
+  amount: number;
+  method_type: string;
+  has_receipt: boolean;
+}
+
+/** QUI-1351 — métodos que confirma el personal y admiten comprobante. */
+const MANUAL_TABLE_METHODS = ['cash', 'bank_transfer', 'card'] as const;
+
+/** Intentos de subir comprobante por cuenta de mesa y ventana de tiempo. */
+const DINER_RECEIPT_MAX_ATTEMPTS = 10;
+const DINER_RECEIPT_WINDOW_SECONDS = 60 * 60;
+
+/** QUI-1343 — what `dinerPaidAmount` reads from the order. */
+const DINER_PAID_SELECT = {
+  id: true,
+  store_id: true,
+  grand_total: true,
+  total_paid: true,
+  remaining_balance: true,
+  payment_form: true,
+  active_financial_split_id: true,
+  payments: {
+    select: {
+      state: true,
+      amount: true,
+      withheld_amount: true,
+      paid_at: true,
+      gateway_response: true,
+    },
+  },
+} satisfies Prisma.ordersSelect;
+
+/**
+ * QUI-1343 — what the diner already paid, from the settled payments, as the
+ * staff screen does: `total_paid` may miss an online payment and would ask for
+ * the money again. A split check is paid by account and keeps `total_paid`; a
+ * credit order also has abonos outside `payments`, so the larger one counts.
+ */
+function dinerPaidAmount(
+  order: Prisma.ordersGetPayload<{ select: typeof DINER_PAID_SELECT }> | null,
+): number {
+  const stored = Number(order?.total_paid ?? 0);
+  if (!order || order.active_financial_split_id != null) return stored;
+  if (order.payment_form === '2') {
+    return Math.max(stored, creditSettledCents(order.payments) / 100);
+  }
+  return getSettledOrderAmount(order).toNumber();
+}
+
+/** QUI-1360 — what the diner owes, with the same rule as the staff screen. */
+function dinerBalanceDue(
+  order:
+    | (Prisma.ordersGetPayload<{ select: typeof DINER_PAID_SELECT }> & {
+        receivable: CreditReceivable | null;
+      })
+    | null,
+  grandTotal: number,
+): number {
+  if (order?.payment_form === '2' && order.active_financial_split_id == null) {
+    return creditOrderBalanceDue(order, order.payments);
+  }
+  return Math.max(Math.round((grandTotal - dinerPaidAmount(order)) * 100) / 100, 0);
 }
 
 /**
@@ -309,6 +396,9 @@ export class EcommerceTablesService {
     private readonly wompiClientFactory: WompiClientFactory,
     private readonly s3Service: S3Service,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly webhookHandler: WebhookHandlerService,
+    private readonly receiptUploads: PaymentReceiptUploadService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   // ------------------------------------------------------------- settings
@@ -368,10 +458,13 @@ export class EcommerceTablesService {
    *   tener persistida para este token. Su ausencia preserva exactamente el
    *   comportamiento anterior; cuando llega, habilita el marcador
    *   `session_moved` (ver `ResolveByTokenResult`).
+   * @param resume El comensal recargó la página de una visita en curso: solo se
+   *   lee el estado, sin abrir cuenta, marcar la mesa ni avisar al mesero.
    */
   async resolveByToken(
     token: string,
     knownSessionId?: number,
+    resume = false,
   ): Promise<ResolveByTokenResult> {
     if (!token || typeof token !== 'string') {
       throw new VendixHttpException(
@@ -406,7 +499,38 @@ export class EcommerceTablesService {
 
     let session_id: number | undefined;
 
-    switch (behavior) {
+    // La cuenta que el comensal ya tenía sigue abierta en esta mesa: reescanear
+    // lo devuelve a ella, sin efectos nuevos.
+    let activeSession =
+      resume || knownSessionId != null
+        ? await this.tablesService.getActiveSession(table.id)
+        : null;
+    const same_session =
+      knownSessionId != null && activeSession?.id === knownSessionId;
+    if (same_session) session_id = knownSessionId;
+
+    // HIGH-6 — defensa en frío contra el cambio de mesa. El comensal puede
+    // llegar sin SSE (recarga dura, pestaña reabierta) trayendo en su
+    // `localStorage` una sesión que ya no vive aquí. Sólo se marca
+    // `session_moved` cuando esa sesión sigue ABIERTA en OTRA mesa: si se
+    // cerró, el carril correcto es `session_closed`, no éste.
+    // Va antes de los efectos: reabrir el link de la mesa anterior no debe abrir
+    // allí otra cuenta, ocuparla ni llamar al mesero.
+    let session_moved = false;
+    if (
+      knownSessionId != null &&
+      knownSessionId !== (activeSession?.id ?? null)
+    ) {
+      const previousSession = await this.prisma.table_sessions.findFirst({
+        where: { id: knownSessionId, closed_at: null },
+        select: { table_id: true },
+      });
+      session_moved =
+        !!previousSession && previousSession.table_id !== table.id;
+    }
+    const is_new_scan = !resume && !same_session && !session_moved;
+
+    switch (is_new_scan ? behavior : null) {
       case 'menu_only':
         // No-op — the diner sees the digital menu only.
         break;
@@ -439,17 +563,26 @@ export class EcommerceTablesService {
         break;
 
       default:
-        // Unknown behavior — fall back to menu_only (safest).
+        // Reload / same account, or unknown behavior (menu_only, safest).
         break;
     }
+
+    const session_closed =
+      resume &&
+      !same_session &&
+      !session_moved &&
+      (knownSessionId != null || behavior === 'open_tab');
 
     // Step 4 — resolve the identity attached to the table's active session
     // (if any) so the welcome wizard can pre-fill / skip the identity step.
     // Works for every mode: `open_tab` just opened one; the others may still
     // have a POS-opened session. Derived SERVER-SIDE from `orders.customer_id`.
     let customer: { id: number; name: string } | null = null;
-    const activeSession = await this.tablesService.getActiveSession(table.id);
-    if (activeSession) {
+    if (is_new_scan) {
+      activeSession = await this.tablesService.getActiveSession(table.id);
+    }
+    // Visita terminada: quien ocupa la mesa ahora es otro grupo.
+    if (activeSession && !session_closed && !session_moved) {
       customer = await this.resolveOrderCustomer(activeSession.order_id);
     }
 
@@ -467,24 +600,6 @@ export class EcommerceTablesService {
       }
     }
 
-    // HIGH-6 — defensa en frío contra el cambio de mesa. El comensal puede
-    // llegar sin SSE (recarga dura, pestaña reabierta) trayendo en su
-    // `localStorage` una sesión que ya no vive aquí. Sólo se marca
-    // `session_moved` cuando esa sesión sigue ABIERTA en OTRA mesa: si se
-    // cerró, el carril correcto es `session_closed`, no éste.
-    let session_moved = false;
-    if (
-      knownSessionId != null &&
-      knownSessionId !== (activeSession?.id ?? null)
-    ) {
-      const previousSession = await this.prisma.table_sessions.findFirst({
-        where: { id: knownSessionId, closed_at: null },
-        select: { table_id: true },
-      });
-      session_moved =
-        !!previousSession && previousSession.table_id !== table.id;
-    }
-
     return {
       store_id,
       table: { id: table.id, name: table.name },
@@ -496,6 +611,7 @@ export class EcommerceTablesService {
       customer,
       ...(session_id !== undefined && { session_id }),
       ...(session_moved && { session_moved: true }),
+      ...(session_closed && { session_closed: true }),
     };
   }
 
@@ -965,7 +1081,10 @@ export class EcommerceTablesService {
     const { table, session } = await this.resolveActiveSessionByToken(token);
 
     // Reuse the store-scoped session view for the projected items/totals.
-    const view = await this.tableSessionsService.findOne(session.id);
+    // Its line photos are not used here: the diner lines below sign their own.
+    const view = await this.tableSessionsService.findOne(session.id, {
+      signImages: false,
+    });
     const order = view.order;
 
     // `findOne` intentionally omits currency; read it cheaply from the
@@ -975,15 +1094,11 @@ export class EcommerceTablesService {
       where: { id: session.order_id },
       select: {
         currency: true,
-        grand_total: true,
-        total_paid: true,
         tip_amount: true,
-        // `remaining_balance` exists on the order but is refreshed ONLY when
-        // a payment is applied (bumpOrderBalanceInTx); for an unpaid draft
-        // tab it stays 0 while items accumulate. We therefore derive the
-        // live balance from `grand_total − total_paid` (the same formula
-        // bumpOrderBalanceInTx uses) instead of reading it directly.
-        remaining_balance: true,
+        // `remaining_balance` is not read: it is refreshed only when a payment
+        // is applied and stays 0 on an unpaid draft tab while items accumulate.
+        // The live balance is `grand_total` − settled payments.
+        ...DINER_PAID_SELECT,
         // C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — insumos de
         // `resolvePrintsVatBreakdownForPrint`, misma forma que los providers
         // del gateway de impresión. La cuenta QR-mesa es `@OptionalAuth`: no
@@ -1007,9 +1122,9 @@ export class EcommerceTablesService {
       orderRow?.stores,
     );
 
-    // Diner-safe line projection. `findOne` (the staff session view) does NOT
-    // carry per-item images, and we must not enrich that shared view. Instead
-    // read the order's lines directly with a lightweight, image-only include.
+    // Diner-safe line projection: instead of trimming `findOne` (the staff
+    // session view), read the order's lines directly with only what the diner
+    // may see, photo included.
     // `this.prisma` (StorePrismaService) scopes `order_items` relationally via
     // `orders.store_id`, and the `order_id` was already resolved from a
     // store-scoped table + active-session lookup — so this stays tenant-safe.
@@ -1102,8 +1217,11 @@ export class EcommerceTablesService {
     );
 
     const grandTotal = Number(orderRow?.grand_total ?? order?.grand_total ?? 0);
-    const totalPaid = Number(orderRow?.total_paid ?? 0);
-    const balanceDue = Math.max(Math.round((grandTotal - totalPaid) * 100) / 100, 0);
+    const totalPaid = dinerPaidAmount(orderRow);
+    const balanceDue = dinerBalanceDue(
+      orderRow && (await withCreditReceivable(this.prisma, orderRow)),
+      grandTotal,
+    );
 
     // Propina sugerida (informativa). Base = productos brutos del bill.
     let suggestedTip: BillView['suggested_tip'] = null;
@@ -1155,6 +1273,7 @@ export class EcommerceTablesService {
       grand_total: Number(order?.grand_total ?? 0),
       total_paid: totalPaid,
       balance_due: balanceDue,
+      pending_payments: await this.listDinerPendingPayments(session.order_id, balanceDue),
       suggested_tip: suggestedTip,
       currency: orderRow?.currency ?? 'COP',
       prints_vat_breakdown: printsVatBreakdown,
@@ -1442,15 +1561,8 @@ export class EcommerceTablesService {
     const order = await this.prisma.orders.findFirst({
       where: { id: session.order_id },
       select: {
-        id: true,
-        grand_total: true,
-        total_paid: true,
-        // Denormalized column; stale (0) for an unpaid draft tab — see the
-        // balance derivation below. Selected for completeness/parity with
-        // getBill; the live balance is computed from grand_total/total_paid.
-        remaining_balance: true,
         currency: true,
-        active_financial_split_id: true,
+        ...DINER_PAID_SELECT,
       },
     });
     if (!order) {
@@ -1459,16 +1571,13 @@ export class EcommerceTablesService {
     // Cuenta dividida: la orden principal es informativa; se cobra por cuenta.
     assertNoActiveFinancialSplit(order);
 
-    // Outstanding balance = grand_total − succeeded payments (total_paid).
-    // Derived instead of reading `remaining_balance` directly because that
-    // column is only refreshed when a payment is applied (bumpOrderBalanceInTx)
-    // and stays 0 for an unpaid draft tab while items accumulate. `total_paid`
-    // counts succeeded payments only, so this is the true amount owed.
+    // Outstanding balance, same as getBill. `remaining_balance` stays 0 on an
+    // unpaid draft tab, so only a credit order uses it.
     const currencyCode = order.currency ?? 'COP';
-    const balanceDue =
-      Math.round(
-        Math.max(Number(order.grand_total) - Number(order.total_paid), 0) * 100,
-      ) / 100;
+    const balanceDue = dinerBalanceDue(
+      await withCreditReceivable(this.prisma, order),
+      Number(order.grand_total),
+    );
 
     // Default to the full outstanding balance when the diner does not pass
     // an explicit amount (full-bill pay). A client-supplied amount is
@@ -1553,12 +1662,19 @@ export class EcommerceTablesService {
           table_id: table.id,
           table_name: table.name,
           table_session_id: session.id,
+          order_id: session.order_id,
           payment_id: payment.id,
           method_type: methodType,
           amount,
           payment_reference: dto.payment_reference ?? null,
         },
       );
+
+      // Mesa y detalle de la orden abiertos en la tienda recargan sus pagos.
+      this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, {
+        store_id,
+        order_id: session.order_id,
+      });
 
       return { payment_id: payment.id, state: 'pending' };
     }
@@ -1601,18 +1717,35 @@ export class EcommerceTablesService {
         wompiConfig,
       );
 
-      // Reuse reference if one was already issued for this order so
-      // the Widget reuses the same pending transaction instead of
-      // orphaning the previous one.
-      const existingPayment = await this.prisma.payments.findFirst({
-        where: { order_id: session.order_id },
+      // QUI-1343 — a reference belongs to ONE amount: reuse it only while its
+      // Wompi payment is pending for the same amount. If the check grew, a new
+      // payment is created, so what is registered is what the widget charges.
+      const pendingOnline = await this.prisma.payments.findMany({
+        where: {
+          order_id: session.order_id,
+          state: 'pending',
+          financial_account_id: null,
+          gateway_reference: { not: null },
+          store_payment_method: { system_payment_method: { type: 'wompi' } },
+        },
+        select: { id: true, amount: true, gateway_reference: true },
         orderBy: { created_at: 'desc' },
       });
+      const reusable = pendingOnline.find(
+        (p) => Math.round(Number(p.amount) * 100) === Math.round(amount * 100),
+      );
+      await this.assertNoOverlappingWompiCharge(
+        client,
+        pendingOnline.filter((p) => p.id !== reusable?.id),
+        amount,
+        balanceDue,
+        currencyCode,
+      );
       let reference: string;
       let paymentId: number;
-      if (existingPayment?.gateway_reference) {
-        reference = existingPayment.gateway_reference;
-        paymentId = existingPayment.id;
+      if (reusable?.gateway_reference) {
+        reference = reusable.gateway_reference;
+        paymentId = reusable.id;
       } else {
         reference = `vendix_${store_id}_${session.order_id}_${Date.now()}`;
         const created = await this.prisma.payments.create({
@@ -1675,21 +1808,154 @@ export class EcommerceTablesService {
   }
 
   /**
+   * QUI-1351 — el comensal adjunta la foto del comprobante de un pago de SU mesa
+   * mientras siga pendiente. Subirlo no confirma nada: eso lo hace caja. La
+   * respuesta no trae enlace al archivo: quien escanee el QR después no lo ve.
+   */
+  async uploadPaymentReceipt(
+    token: string,
+    paymentId: number,
+    file: Express.Multer.File | undefined,
+  ): Promise<{ payment_id: number; has_receipt: true }> {
+    const { store_id, session } = await this.resolveActiveSessionByToken(token);
+    const { enable_table_checkout } = await this.getQrSettings();
+    if (!enable_table_checkout) {
+      throw new VendixHttpException(
+        ErrorCodes.TABLE_INVALID_STATUS,
+        'El cobro desde la mesa está deshabilitado. Muéstrale el comprobante al personal.',
+      );
+    }
+    const payment = await this.prisma.payments.findFirst({
+      where: {
+        id: paymentId,
+        order_id: session.order_id,
+        financial_account_id: null,
+        store_payment_method: {
+          system_payment_method: { type: { in: [...MANUAL_TABLE_METHODS] } },
+        },
+      },
+      select: { id: true, state: true },
+    });
+    if (!payment) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
+    if (payment.state !== 'pending') {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_DINER_NOT_PENDING);
+    }
+    await this.assertDinerReceiptAttempts(store_id, session.id);
+    await this.receiptUploads.uploadForDiner(session.order_id, payment.id, file);
+    return { payment_id: payment.id, has_receipt: true };
+  }
+
+  /** Los que ya no caben en lo que falta por pagar no se podrían confirmar: no se esperan. */
+  private async listDinerPendingPayments(
+    orderId: number,
+    balanceDue: number,
+  ): Promise<DinerPendingPayment[]> {
+    const rows = await this.prisma.payments.findMany({
+      where: {
+        order_id: orderId,
+        state: 'pending',
+        financial_account_id: null,
+        store_payment_method: {
+          system_payment_method: { type: { in: [...MANUAL_TABLE_METHODS] } },
+        },
+      },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        amount: true,
+        receipt_s3_key: true,
+        store_payment_method: {
+          select: { system_payment_method: { select: { type: true } } },
+        },
+      },
+    });
+    return rows.filter((row) => Number(row.amount) <= balanceDue + 0.01).map((row) => ({
+      payment_id: row.id,
+      amount: Number(row.amount),
+      method_type: row.store_payment_method?.system_payment_method?.type ?? '',
+      has_receipt: !!row.receipt_s3_key,
+    }));
+  }
+
+  /**
+   * Tope por cuenta de mesa. La hora corre desde el primer intento: insistir no
+   * la alarga. Si Redis falla, no se bloquea al comensal.
+   */
+  private async assertDinerReceiptAttempts(storeId: number, sessionId: number): Promise<void> {
+    const key = `table-receipt:${storeId}:${sessionId}`;
+    let attempts = 0;
+    try {
+      const replies = await this.redis
+        .multi()
+        .set(key, 0, 'EX', DINER_RECEIPT_WINDOW_SECONDS, 'NX')
+        .incr(key)
+        .exec();
+      attempts = Number(replies?.[1]?.[1] ?? 0);
+    } catch (error) {
+      this.logger.warn(`diner receipt limit unavailable: ${(error as Error)?.message}`);
+    }
+    if (attempts > DINER_RECEIPT_MAX_ATTEMPTS) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_DINER_LIMIT);
+    }
+  }
+
+  /**
+   * QUI-1343 — another online payment of this check may still be in progress at
+   * Wompi (PSE, for example). If both together exceed what is owed, the diner
+   * would pay twice. An attempt that never reached Wompi blocks nothing.
+   */
+  private async assertNoOverlappingWompiCharge(
+    client: WompiClient,
+    others: Array<{ id: number; amount: unknown; gateway_reference: string | null }>,
+    amount: number,
+    balanceDue: number,
+    currency: string,
+  ): Promise<void> {
+    let inProgress = 0;
+    let unverified = false;
+    for (const other of others) {
+      try {
+        const found = await client.getTransactionsByReference(other.gateway_reference!);
+        const live = (found?.data ?? []).find((t) =>
+          ['PENDING', 'APPROVED'].includes(String(t.status)),
+        );
+        if (live) inProgress += Number(live.amount_in_cents ?? Number(other.amount) * 100) / 100;
+      } catch (err) {
+        // Unknown is not «free»: counting it avoids charging the diner twice.
+        inProgress += Number(other.amount);
+        unverified = true;
+        this.logger.warn(
+          `payTable: could not check Wompi payment ${other.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (inProgress > 0 && amount + inProgress > balanceDue + 0.01) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_TABLE_CHARGE_IN_PROGRESS_001,
+        unverified
+          ? 'No pudimos verificar si tu pago en línea anterior ya se hizo. Vuelve a intentar en un momento o pídele al mesero que cobre.'
+          : `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
+      );
+    }
+  }
+
+  /**
    * Force-confirms a Wompi payment registered via `payTable` by polling
    * the Wompi API for the transaction state. Mirrors
    * `CheckoutService.confirmWompiPayment` so the diner's return from
    * the widget sees a deterministic state immediately.
    *
    * Idempotent: if the payment is already terminal (succeeded / failed
-   * / cancelled / refunded) it is returned as-is and no push is fired.
+   * / cancelled / refunded) it is returned as-is; a paid one only refreshes
+   * the open screens (SSE), without a new staff notification.
    * If Wompi doesn't know the reference yet (user closed the widget
    * before submitting) the payment row stays `pending` and we report
    * that — the canonical webhook (C4) is still responsible for the
    * terminal state transition.
    *
    * On terminal success, fires:
-   *   - `payment.confirmed` onto the per-store SSE subject (diner
-   *     filter, see `matchesDiner`).
+   *   - `payment.confirmed` onto the per-store SSE subject, through
+   *     `GATEWAY_TABLE_PAYMENT_EVENT` (diner filter, see `matchesDiner`).
    *   - `table_payment_confirmed` staff notification (bell + push).
    */
   async confirmWompiTablePayment(
@@ -1740,6 +2006,23 @@ export class EcommerceTablesService {
       'refunded',
     ];
     if (terminal.includes(payment.state)) {
+      // The webhook landed first: refresh the screens that missed its event.
+      if (['succeeded', 'captured'].includes(payment.state)) {
+        this.sseService.push(store_id, {
+          id: Date.now(),
+          type: 'payment.confirmed',
+          title: 'Pago confirmado',
+          body: `Mesa ${table.name}`,
+          data: {
+            table_session_id: session.id,
+            payment_id: payment.id,
+            amount: Number(payment.amount),
+            method: 'wompi',
+            state: payment.state,
+          },
+          created_at: new Date().toISOString(),
+        });
+      }
       const order = await this.prisma.orders.findFirst({
         where: { id: payment.order_id },
         select: { state: true },
@@ -1831,45 +2114,36 @@ export class EcommerceTablesService {
       return { state: payment.state, order_state: 'pending_payment' };
     }
 
-    await this.applyWompiState(txn, payment);
+    // Same path as the webhook (QUI-1343): one place moves the payment, books the
+    // sale and updates the order balance, whoever arrives first.
+    await this.webhookHandler.applyWompiTransaction(txn);
     const finalPayment = await this.prisma.payments.findUnique({
       where: { id: payment.id },
-      select: { state: true, transaction_id: true },
+      select: { state: true, transaction_id: true, amount: true },
     });
     const finalOrder = await this.prisma.orders.findFirst({
       where: { id: payment.order_id },
       select: { state: true },
     });
 
-    // Terminal success → post-commit diner push + staff notification.
+    // Terminal success → staff notification. The open screens were already told
+    // by GATEWAY_TABLE_PAYMENT_EVENT, emitted by whoever moved the payment.
     const finalState = finalPayment?.state ?? payment.state;
     if (finalState === 'succeeded' || finalState === 'captured') {
-      this.sseService.push(store_id, {
-        id: Date.now(),
-        type: 'payment.confirmed',
-        title: 'Pago confirmado',
-        body: `Mesa ${table.name}`,
-        data: {
-          table_session_id: session.id,
-          payment_id: payment.id,
-          amount: Number(payment.amount),
-          method: 'wompi',
-          state: finalState,
-        },
-        created_at: new Date().toISOString(),
-      });
+      // The row now holds what Wompi really charged.
+      const paidAmount = Number(finalPayment?.amount ?? payment.amount);
       await this.notificationsService.createAndBroadcast(
         store_id,
         'table_payment_confirmed',
         'Pago confirmado de mesa',
-        `Mesa ${table.name} — wompi — ${this.formatMoney(Number(payment.amount))}`,
+        `Mesa ${table.name} — wompi — ${this.formatMoney(paidAmount)}`,
         {
           table_id: table.id,
           table_name: table.name,
           table_session_id: session.id,
           payment_id: payment.id,
           method_type: 'wompi',
-          amount: Number(payment.amount),
+          amount: paidAmount,
         },
       );
     }
@@ -1877,52 +2151,6 @@ export class EcommerceTablesService {
       state: finalState,
       order_state: finalOrder?.state ?? 'unknown',
     };
-  }
-
-  /**
-   * CAS-protected Wompi state-transition for the table-pay flow. Mirrors
-   * `webhookHandler.applyWompiTransaction` but is invoked from the
-   * user-facing `/pay/confirm` poll instead of the webhook. Refuses to
-   * overwrite terminal states. Returns the new payment state on
-   * transition, or `null` when Wompi still reports the txn as PENDING.
-   */
-  private async applyWompiState(
-    txn: any,
-    payment: { id: number; state: string; transaction_id: string | null },
-  ): Promise<string | null> {
-    const statusMap: Record<string, string> = {
-      APPROVED: 'succeeded',
-      DECLINED: 'failed',
-      VOIDED: 'cancelled',
-      ERROR: 'failed',
-    };
-    const mapped = statusMap[txn.status];
-    if (!mapped) {
-      // PENDING — leave as-is.
-      return null;
-    }
-    const terminal = [
-      'succeeded',
-      'captured',
-      'failed',
-      'cancelled',
-      'refunded',
-    ];
-    if (terminal.includes(payment.state)) {
-      return payment.state;
-    }
-    await this.prisma.payments.update({
-      where: { id: payment.id },
-      data: {
-        state: mapped,
-        transaction_id: payment.transaction_id ?? txn.id,
-        gateway_response: { transaction: txn },
-        paid_at:
-          mapped === 'succeeded' || mapped === 'captured' ? new Date() : null,
-        updated_at: new Date(),
-      },
-    });
-    return mapped;
   }
 
   /**

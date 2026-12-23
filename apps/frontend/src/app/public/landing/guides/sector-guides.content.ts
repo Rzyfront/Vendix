@@ -310,6 +310,12 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       'Revisar los mínimos de lo que se agotó o sobró.',
       'Conteo completo una o dos veces al año.',
     ],
+    video: {
+      youtubeId: '3jzDGTkG-94',
+      title: 'Cómo llevar el inventario de tu tienda (y cuándo dejar el Excel)',
+      caption:
+        'Grabado en la tienda de demostración de Vendix con datos de prueba: carga masiva, ventas y compras, movimientos, conteos y alertas de stock bajo.',
+    },
   },
   'elegir-software-pos': {
     title: 'Cómo elegir un software POS para tu negocio en Colombia',

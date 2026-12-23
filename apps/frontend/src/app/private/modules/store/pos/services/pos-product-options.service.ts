@@ -41,6 +41,11 @@ export interface PosOptionSelection {
   delta: number;
   /** per_unit/per_line sums: the cart re-derives the unit delta per quantity. */
   delta_parts: OptionDeltaParts;
+  /**
+   * Unidades elegidas en el selector. Solo viaja con `[showQuantity]` (cuenta de
+   * la mesa); el POS no lo usa y agrega una unidad como siempre.
+   */
+  quantity?: number;
 }
 
 /** Aviso cuando los grupos de adiciones no se pudieron cargar (red o servidor). */
@@ -49,8 +54,8 @@ export const OPTION_GROUPS_LOAD_FAILED_MESSAGE =
 
 /**
  * Los grupos de adiciones no llegaron por una falla de red o del servidor. El
- * llamador no agrega el producto: la mesa y el QR ya no mandan `option_ids`
- * vacío, así que el servidor no frenaría un grupo obligatorio sin elegir.
+ * llamador no agrega el producto: no se sabe si hay un grupo obligatorio, y el
+ * QR no manda `option_ids` vacío para que el servidor lo frene.
  */
 export class OptionGroupsLoadError extends Error {
   constructor() {

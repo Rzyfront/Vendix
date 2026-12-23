@@ -933,7 +933,7 @@ function staleExpectedNow(err: unknown): number | null {
       display: inline-flex;
       align-items: center;
       min-height: 44px;
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       font-weight: 600;
       text-decoration: underline;
     }

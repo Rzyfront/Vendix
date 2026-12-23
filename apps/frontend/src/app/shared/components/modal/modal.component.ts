@@ -179,6 +179,11 @@ export class ModalComponent {
   // `[closeOnBackdrop]="true"`.
   readonly closeOnBackdrop = input<boolean>(false);
   readonly closeOnEscape = input<boolean>(true);
+  /**
+   * Mientras sea `true`, Escape no cierra este modal (se lee al pulsar). Para
+   * un padre que pinta algo propio encima y cierra eso primero con Escape.
+   */
+  readonly escapeSuspended = input<boolean>(false);
   readonly showCloseButton = input<boolean>(true);
   readonly overlayCloseButton = input<boolean>(false);
   readonly customClasses = input<string>('');
@@ -266,7 +271,7 @@ export class ModalComponent {
    */
   readonly contentClasses = computed(() => {
     const base =
-      'bg-[var(--color-surface)] shadow-xl overflow-hidden flex flex-col';
+      'vx-window bg-[var(--color-surface)] shadow-xl overflow-hidden flex flex-col';
 
     if (this.isFull()) {
       return `${base} h-full w-full max-h-full`;
@@ -367,9 +372,17 @@ export class ModalComponent {
       }
     });
 
+    // `closeOnEscape` se sigue leyendo al construir, como siempre (no cambia
+    // a ningún consumidor). `escapeSuspended` sí se lee al pulsar: un padre lo
+    // enciende mientras muestra un cajón o diálogo propio encima (la mesa).
     if (this.isBrowser && this.closeOnEscape()) {
       this.escapeListener = (event: KeyboardEvent) => {
-        if (event.key === 'Escape' && this.isOpen() && this.isTopmostOpenModal()) {
+        if (
+          event.key === 'Escape' &&
+          !this.escapeSuspended() &&
+          this.isOpen() &&
+          this.isTopmostOpenModal()
+        ) {
           this.close();
         }
       };

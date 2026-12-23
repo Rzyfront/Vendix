@@ -5,19 +5,34 @@ import {
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { Inject, Injectable, Logger, Optional, forwardRef } from '@nestjs/common';
-import { Prisma, table_status_enum } from '@prisma/client';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  payment_methods_type_enum,
+  payments_state_enum,
+  Prisma,
+  table_status_enum,
+} from '@prisma/client';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { TablesService } from './tables.service';
+import {
+  GATEWAY_TABLE_PAYMENT_EVENT,
+  type GatewayTablePaymentEvent,
+} from './gateway-table-payment.event';
 import { SettingsService } from '../settings/settings.service';
 import {
   assertTableSessionSettled,
   blocksCloseWithoutPayment,
 } from './utils/table-unpaid-balance.util';
+import { S3Service } from '@common/services/s3.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
+import {
+  ORDER_ITEMS_CHANGED_EVENT,
+  ORDER_PAYMENTS_CHANGED_EVENT,
+} from '../orders/services/order-sse.service';
+import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../cash-registers/movements/movements.service';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
@@ -35,7 +50,23 @@ import {
   resolveLineUnits,
   TypedTaxRate,
 } from '../taxes/utils/final-price.util';
-import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
+import {
+  resolvePaymentReceivedSaleFields,
+  withRecognizedSale,
+} from '../payments/utils/payment-sale-share.util';
+import {
+  creditOrderBalanceDue,
+  syncOrderBalanceFromPayments,
+  withCreditReceivable,
+  type CreditReceivable,
+} from '../payments/utils/order-balance-sync.util';
+import {
+  assertNoOrderChargeInProgress,
+  formatTableMoney,
+  rejectTableAlreadyCharged,
+  rejectTableBalanceChanged,
+} from './utils/table-charge-guard.util';
+import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import {
   applyOptionNotes,
   OptionPricingService,
@@ -45,8 +76,10 @@ import { PromotionEngineService } from '../promotions/promotion-engine/promotion
 import { loadLinePromotionLabels } from '../promotions/utils/line-promotion-label.util';
 import { buildOrderLineBreakdown } from '../orders/utils/order-breakdown.util';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
+import { RETAINED_TOLERANCE, isEmptiedOrder, retainedMoney } from '../orders/shared/emptied-order.util';
 import { canReassignOrderToTable } from '../orders/shared/order-table-reassignment-policy.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { assertCreditSaleTakesPayments } from '../orders/order-flow/credit-sale-closed.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../orders/utils/service-budget-cap.util';
 import {
   FullTaxRow,
@@ -66,9 +99,52 @@ function hasSettledLinePayment(
 ): boolean {
   return (payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
 }
+
+/** Pagos que confirma una persona; los demás los cierra su pasarela. */
+const STAFF_CONFIRMED_METHODS: ReadonlySet<payment_methods_type_enum> = new Set([
+  'cash',
+  'bank_transfer',
+  'card',
+]);
+
+/** QUI-1343 — order total minus its settled payments, never negative. */
+function orderBalanceDue(
+  grandTotal: Prisma.Decimal | number | null,
+  payments: Parameters<typeof getSettledOrderAmount>[0]['payments'],
+): number {
+  const due = new Prisma.Decimal(grandTotal ?? 0).minus(
+    getSettledOrderAmount({ payments }),
+  );
+  return due.gt(0) ? due.toDecimalPlaces(2).toNumber() : 0;
+}
+
+/** QUI-1360 — same, but a credit sale also counts the abonos from Cartera. */
+function tableOrderBalanceDue(
+  order: {
+    grand_total: Prisma.Decimal | number | null;
+    payment_form?: string | null;
+    total_paid?: unknown;
+    remaining_balance?: unknown;
+    receivable: CreditReceivable | null;
+  },
+  payments: Parameters<typeof creditOrderBalanceDue>[1],
+): number {
+  return order.payment_form === '2'
+    ? creditOrderBalanceDue(order, payments)
+    : orderBalanceDue(order.grand_total, payments);
+}
+
 import { OpenTableSessionDto, AddItemsToTableSessionDto } from './dto';
 import type { CancellationType } from './dto';
-import { ReassignTableSessionDto } from './dto/table-session.dto';
+import { AssignOrderToTableDto, ReassignTableSessionDto } from './dto/table-session.dto';
+import {
+  isOrderFullyPaid,
+  planOrderTableAssignment,
+  type OrderTableAssignmentPlan,
+} from './order-table-assignment.policy';
+import { isOrderInvoiceLocked } from '../orders/utils/invoice-lock.util';
+import { EMPTY_SHIPPING_TAX } from '../shipping/utils/shipping-tax.util';
+import type { OrderFieldChange } from '../orders/order-history/order-history.types';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import { nextPosOrderNumber } from '../orders/utils/pos-order-number.util';
@@ -135,6 +211,10 @@ export interface TableSessionView {
     is_mixed_order: boolean;
     /** QUI-1210 — algún pago liquidado en la orden (booleano, sin montos: la lee cocina). */
     has_settled_payment: boolean;
+    /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
+    balance_due?: number;
+    /** QUI-1333 r4 — solo las promociones con monto > 0 (bloquean la cancelación parcial). */
+    order_promotions: Array<{ discount_amount: Prisma.Decimal | number }>;
     order_items: Array<{
       id: number;
       product_id: number | null;
@@ -148,12 +228,16 @@ export interface TableSessionView {
       // sigue siendo el nombre BASE del producto (no se toca).
       variant_label: string | null;
       product_name: string;
+      /** QUI-1356 — foto firmada (variante o producto, como en la orden). */
+      image_url?: string | null;
       quantity: number;
       /** QUI-1277 — adiciones de la línea, sin precio (la vista la lee cocina). */
       order_item_options?: Array<{
         option_id: number | null;
         group_name: string;
         option_name: string;
+        /** QUI-1333 — `per_line` no admite cancelación parcial. */
+        scope?: string;
         note: string | null;
       }>;
       unit_price: Prisma.Decimal | number;
@@ -287,6 +371,22 @@ export interface CreatedOpenSession {
  */
 export type TransferMode = 'transfer' | 'swap';
 
+/** Hotfix asignar mesa — vista previa para la confirmación del detalle. */
+export interface OrderTableAssignmentPreview {
+  order_id: number;
+  delivery_type: string | null;
+  current_table: { id: number; name: string | null } | null;
+  plan: OrderTableAssignmentPlan;
+}
+
+/** Hotfix asignar mesa — resultado de la escritura. */
+export interface AssignOrderToTableResult {
+  mode: 'opened' | 'moved' | 'unchanged';
+  order_id: number;
+  table_session: TableSessionView;
+  plan: Extract<OrderTableAssignmentPlan, { allowed: true }>;
+}
+
 export interface TransferTableSessionsResult {
   mode: TransferMode;
   source_session: TableSessionView;
@@ -373,6 +473,8 @@ export class TableSessionsService {
     // QUI-1277 — adiciones: misma validación y precio que los demás canales.
     // Opcional solo para los specs; `TablesModule` siempre lo provee.
     @Optional() private readonly optionPricing?: OptionPricingService,
+    // QUI-1356 — firma la foto de cada línea. Opcional solo para los specs.
+    @Optional() private readonly s3Service?: S3Service,
   ) {}
 
   // ------------------------------------------------------------------ helpers
@@ -804,6 +906,34 @@ export class TableSessionsService {
 
   // ----------------------------------------------------------------- add
   /**
+   * QUI-1311 — el dinero que entró con la cuenta ya sin ítems no paga lo nuevo:
+   * entró sin asiento y se devuelve al cancelar esa orden. Con el candado de la
+   * orden tomado, un pago que llega a la vez no se cuela.
+   */
+  private async assertNoRetainedMoneyOnEmptiedCheck(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ): Promise<void> {
+    const order = await tx.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: {
+        state: true,
+        payment_form: true,
+        total_paid: true,
+        order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
+        payments: {
+          select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+        },
+        refunds: { select: { state: true, amount: true, payment_id: true, notes: true } },
+      },
+    });
+    if (order && isEmptiedOrder(order) && retainedMoney(order).gt(RETAINED_TOLERANCE)) {
+      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_MONEY_RETAINED_001);
+    }
+  }
+
+  /**
    * Append a batch of items to the draft order backing a table session.
    *
    * Validates the order is still in 'draft' state (cannot mutate a
@@ -969,6 +1099,8 @@ export class TableSessionsService {
       if (lockedOrders[0].state !== 'draft') {
         throw new VendixHttpException(ErrorCodes.TABLE_SESSION_ORDER_NOT_DRAFT);
       }
+
+      await this.assertNoRetainedMoneyOnEmptiedCheck(tx, session.order_id, storeId);
 
       // CP-POLLO-ARABE-727 C.4 — validación ERR-15 ANTES del bucle, en UN solo
       // `findMany` (no un findFirst por ítem — presión de pool, ver A.7). Una
@@ -1382,6 +1514,10 @@ export class TableSessionsService {
       ).createdTicketIds;
     }, { timeout: 20_000, maxWait: 5_000 });
 
+    // Primero que los demás avisos: el total ya está guardado y un fallo en
+    // ellos no debe dejar viejos el listado de órdenes ni las mesas ocupadas.
+    this.announceAccountItemsChanged(storeId, session.order_id);
+
     await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
       storeId,
       kdsDeliveryTicketIds,
@@ -1401,6 +1537,18 @@ export class TableSessionsService {
     return stockWarnings.length > 0
       ? { ...view, stock_warnings: stockWarnings }
       : view;
+  }
+
+  /**
+   * QUI-1328 — cambió el total de la cuenta (producto agregado o quitado):
+   * `OrderSseService` lo reenvía al SSE de la tienda como `order.list_updated`.
+   * Siempre después del commit.
+   */
+  private announceAccountItemsChanged(storeId: number, orderId: number): void {
+    this.eventEmitter.emit(ORDER_ITEMS_CHANGED_EVENT, {
+      store_id: storeId,
+      order_id: orderId,
+    });
   }
 
   /** QUI-1277 — adiciones de una línea de la cuenta, con sus notas. */
@@ -1456,10 +1604,14 @@ export class TableSessionsService {
     orderItemId: number,
     reason: string,
     cancellationType?: CancellationType,
-  ): Promise<TableSessionView> {
+    /** QUI-1333 — cancelación parcial (N de las unidades vistas). */
+    units: { quantity?: number; expectedQuantity?: number } = {},
+  ): Promise<
+    TableSessionView & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: true }
+  > {
     // Mirror addItems: only store context is required (the POS controller path
     // is already gated by @Permissions('store:table_sessions:update')).
-    this.requireStoreContext();
+    const { storeId } = this.requireStoreContext();
 
     const session = await this.findOne(sessionId);
     if (session.closed_at) {
@@ -1502,7 +1654,8 @@ export class TableSessionsService {
         select: { state: true },
       }),
     ]);
-    const charged = !!session.paid_at || hasSettledLinePayment(settledPayments);
+    // Mandan los pagos vigentes, no la marca `paid_at`.
+    const charged = hasSettledLinePayment(settledPayments);
     const removeBlock = tableLineRemoveBlock(freshLine ?? item, charged);
     if (removeBlock) {
       throw new VendixHttpException(
@@ -1511,20 +1664,40 @@ export class TableSessionsService {
       );
     }
 
-    // Delegar al seam compartido. Su return es la vista de la orden (forma
-    // `getOrder`), que descartamos — al caller de mesa le interesa la vista
-    // de la sesión, que recargamos para que vea el `cancelled_at` nuevo.
-    await this.orderFlowService.cancelOrderItem(
+    // Delegar al seam compartido. De su return (forma `getOrder`) solo se
+    // conservan las comandas de corrección (QUI-1333): al caller de mesa le
+    // interesa la vista de la sesión, que recargamos para que vea el
+    // `cancelled_at` nuevo.
+    const cancelled = await this.orderFlowService.cancelOrderItem(
       session.order_id,
       orderItemId,
       reason,
       cancellationType,
       // Re-checked under the order lock: a fire may land after the read above.
-      { rejectSentOrDeliveredMessage: LINE_FIRED_OR_DELIVERED_TEXT },
+      {
+        rejectSentOrDeliveredMessage: LINE_FIRED_OR_DELIVERED_TEXT,
+        quantity: units.quantity,
+        expectedQuantity: units.expectedQuantity,
+      },
     );
     await this.repriceOpenAccountAfterItemChange(session.order_id);
+    // El seam ya avisó, pero antes de recotizar la promo: este total es el final.
+    this.announceAccountItemsChanged(storeId, session.order_id);
 
-    return this.findOne(sessionId);
+    const view = await this.findOne(sessionId);
+    // QUI-1333 — comandas ya impresas que piden hoja de corrección.
+    const correctionIds: string[] | undefined =
+      cancelled && 'kitchen_correction_document_ids' in cancelled
+        ? cancelled.kitchen_correction_document_ids
+        : undefined;
+    // y petición vieja (doble clic u otro equipo): no se canceló nada.
+    const stale = !!cancelled && 'item_cancel_stale' in cancelled;
+    if (!correctionIds?.length && !stale) return view;
+    return {
+      ...view,
+      ...(correctionIds?.length ? { kitchen_correction_document_ids: correctionIds } : {}),
+      ...(stale ? { item_cancel_stale: true as const } : {}),
+    };
   }
 
   /**
@@ -1534,12 +1707,39 @@ export class TableSessionsService {
    */
   private async repriceOpenAccountAfterItemChange(
     orderId: number,
+    opts: { fromPayments?: boolean } = {},
   ): Promise<void> {
     const promotion = this.openOrderPromotion;
     if (!promotion) return;
     try {
       await this.prisma.$transaction(
         async (tx: any) => {
+          if (opts.fromPayments) {
+            await tx.$queryRaw`
+              SELECT id FROM orders
+              WHERE id = ${orderId} AND store_id = ${RequestContextService.getStoreId()}
+              FOR UPDATE
+            `;
+            // Otro equipo pudo cobrarla o dividirla mientras tanto.
+            const current = await tx.orders.findFirst({
+              where: { id: orderId },
+              select: {
+                grand_total: true,
+                payment_form: true,
+                active_financial_split_id: true,
+                payments: { select: { state: true, amount: true, withheld_amount: true } },
+              },
+            });
+            if (
+              !current ||
+              current.payment_form === '2' ||
+              current.active_financial_split_id != null ||
+              (hasSettledLinePayment(current.payments) &&
+                orderBalanceDue(current.grand_total, current.payments) <= 0.01)
+            ) {
+              return;
+            }
+          }
           const before = await tx.orders.findFirst({
             where: { id: orderId },
             select: {
@@ -1583,6 +1783,7 @@ export class TableSessionsService {
               updated_at: new Date(),
             },
           });
+          if (opts.fromPayments) await syncOrderBalanceFromPayments(tx, orderId);
         },
         { timeout: 20_000, maxWait: 5_000 },
       );
@@ -1591,6 +1792,15 @@ export class TableSessionsService {
         `No se pudo recotizar la promo de la cuenta order=${orderId}: ${(error as Error).message}`,
       );
     }
+  }
+
+  /**
+   * QUI-1343 — el cobro se rechazó porque el total guardado ya no vale (venció
+   * una promoción): se guarda el actual para que la pantalla lo muestre y el
+   * reintento no se rechace siempre. Bloquea la orden; nunca lanza.
+   */
+  refreshOpenAccountTotals(orderId: number): Promise<void> {
+    return this.repriceOpenAccountAfterItemChange(orderId, { fromPayments: true });
   }
 
   /**
@@ -1698,6 +1908,10 @@ export class TableSessionsService {
       session.table_id,
       session.order_id,
     );
+    // QUI-1366 — sin mesa abierta, la barra vuelve a poder entregar lo ya listo.
+    if (session.order_id != null) {
+      await this.kitchenFireService.emitOpenDeliveryTicketsOfOrder(session.order_id);
+    }
 
     this.logger.log(
       `Table session closed: session=${sessionId} table=${session.table_id} order=${session.order_id} (order state unchanged — see docblock)`,
@@ -1839,6 +2053,585 @@ export class TableSessionsService {
     this.emitSessionOpened(storeId, newSession);
     this.emitTransferTableStatus(storeId, targetTable, 'occupied');
     return this.findOne(newSession.id);
+  }
+
+  // ------------------------------------------- assign order to table (hotfix)
+  /**
+   * Hotfix «asignar mesa desde el detalle de la orden» — lectura de la
+   * confirmación. Usa la MISMA política pura que la escritura
+   * (`planOrderTableAssignment`), así que el «Se quitará el envío de $X;
+   * nuevo total $Y» que se muestra es lo que se aplicará (la escritura la
+   * re-evalúa bajo el lock de la orden).
+   */
+  async previewOrderTableAssignment(
+    orderId: number,
+  ): Promise<OrderTableAssignmentPreview> {
+    const { storeId } = this.requireContext();
+    const snapshot = await this.loadOrderTableAssignmentSnapshot(
+      this.prisma as unknown as Prisma.TransactionClient,
+      orderId,
+      storeId,
+    );
+    return {
+      order_id: orderId,
+      delivery_type: snapshot.order.delivery_type,
+      current_table: snapshot.openSession
+        ? { id: snapshot.openSession.table_id, name: snapshot.openSession.table_name }
+        : null,
+      plan: snapshot.plan,
+    };
+  }
+
+  /**
+   * Hotfix «asignar mesa desde el detalle de la orden» — escritura atómica.
+   *
+   * Una sola transacción, bajo `lockOrderLifecycle` (serializa con pagos,
+   * cobros y otros cambios de la orden):
+   *   1. Re-evalúa la política de dinero y el estado de la orden.
+   *   2. Reclama la mesa destino (`available` → `occupied`, write
+   *      condicional, igual que `reassignSessionToTable`). Una mesa con
+   *      cuenta abierta se rechaza: el modelo admite UNA sesión abierta por
+   *      mesa y UNA orden por sesión (`table_sessions_one_open_per_table`).
+   *   3. Si la orden ya tenía mesa abierta, re-apunta esa sesión (misma rama
+   *      de traslado de `transferSession`: la mesa anterior queda en
+   *      `cleaning`); si no, abre una sesión nueva sobre la orden existente.
+   *   4. Re-sella los tickets KDS de la orden con la mesa nueva.
+   *   5. Pasa la orden a `dine_in`, limpia método/tarifa de envío y, solo si
+   *      la política lo permite, quita el envío y recalcula total y saldo.
+   *   6. Registra el cambio en el historial de la orden.
+   * Eventos en vivo SOLO post-commit.
+   */
+  async assignOrderToTable(
+    dto: AssignOrderToTableDto,
+  ): Promise<AssignOrderToTableResult> {
+    const { storeId, userId } = this.requireContext();
+    const organizationId =
+      RequestContextService.getContext()?.organization_id ?? null;
+
+    // El lock raw necesita un par id/tienda salido de una lectura con scope.
+    const scopedOrder = await this.prisma.orders.findFirst({
+      where: { id: dto.order_id, store_id: storeId },
+      select: { id: true, store_id: true },
+    });
+    if (!scopedOrder) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+
+    let outcome: {
+      mode: 'opened' | 'moved' | 'unchanged';
+      sessionId: number;
+      created: CreatedOpenSession | null;
+      sourceTable: { id: number; name: string; zone: string | null } | null;
+      sourceFinalStatus: 'occupied' | 'cleaning' | null;
+      targetTable: { id: number; name: string; zone: string | null };
+      ticketIds: number[];
+      plan: Extract<OrderTableAssignmentPlan, { allowed: true }>;
+      orderChanged: boolean;
+    };
+
+    try {
+      outcome = await this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          await lockOrderLifecycle(tx, scopedOrder.id, scopedOrder.store_id);
+
+          const snapshot = await this.loadOrderTableAssignmentSnapshot(
+            tx,
+            scopedOrder.id,
+            storeId,
+          );
+          const { order, plan, openSession, lastGuestCount } = snapshot;
+          if (!plan.allowed) {
+            throw new VendixHttpException(
+              plan.reason === 'order_closed'
+                ? ErrorCodes.ORD_TABLE_REASSIGN_ORDER_STATE_001
+                : ErrorCodes.ORD_TABLE_REASSIGN_NOT_ELIGIBLE_001,
+              plan.message,
+              { reason: plan.reason },
+            );
+          }
+          if (
+            dto.expected_shipping_cost != null &&
+            Math.abs(Number(dto.expected_shipping_cost) - plan.shipping_cost) >= 0.01
+          ) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              'El envío de la orden cambió mientras confirmabas; revisa el resumen y vuelve a intentarlo',
+            );
+          }
+          if (
+            dto.expected_grand_total != null &&
+            Math.abs(Number(dto.expected_grand_total) - plan.new_grand_total) >= 0.01
+          ) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              'El total de la orden cambió mientras confirmabas; revisa el resumen y vuelve a intentarlo',
+            );
+          }
+
+          const target = await tx.tables.findFirst({
+            where: { id: dto.target_table_id, store_id: storeId },
+            select: { id: true, name: true, zone: true, status: true },
+          });
+          if (!target) throw new VendixHttpException(ErrorCodes.TABLE_NOT_FOUND);
+
+          const now = new Date();
+          const sameTable = openSession?.table_id === target.id;
+          let mode: 'opened' | 'moved' | 'unchanged' = 'unchanged';
+          let sessionId = openSession?.id ?? 0;
+          let created: CreatedOpenSession | null = null;
+          let sourceTable: { id: number; name: string; zone: string | null } | null = null;
+          let sourceFinalStatus: 'occupied' | 'cleaning' | null = null;
+          let ticketIds: number[] = [];
+
+          if (!sameTable) {
+            if (target.status === 'occupied') {
+              throw new VendixHttpException(
+                ErrorCodes.TABLE_SESSION_ALREADY_OPEN,
+                `${target.name} ya tiene una cuenta abierta; elige una mesa disponible`,
+              );
+            }
+            if (target.status !== 'available') {
+              throw new VendixHttpException(
+                ErrorCodes.TABLE_INVALID_STATUS,
+                target.status === 'reserved'
+                  ? `${target.name} está reservada; elige otra mesa`
+                  : `${target.name} está en limpieza; márcala disponible o elige otra mesa`,
+              );
+            }
+            const occupied = await tx.table_sessions.findFirst({
+              where: { table_id: target.id, store_id: storeId, closed_at: null },
+              select: { id: true },
+            });
+            if (occupied) {
+              throw new VendixHttpException(
+                ErrorCodes.TABLE_SESSION_ALREADY_OPEN,
+                `${target.name} ya tiene una cuenta abierta; elige una mesa disponible`,
+              );
+            }
+            const tableClaim = await tx.tables.updateMany({
+              where: { id: target.id, store_id: storeId, status: 'available' },
+              data: { status: 'occupied', updated_at: now },
+            });
+            if (tableClaim.count !== 1) {
+              throw new VendixHttpException(
+                ErrorCodes.SYS_CONFLICT_001,
+                'La mesa cambió de estado; actualiza y vuelve a intentarlo',
+              );
+            }
+
+            if (openSession) {
+              // Rama de traslado de `transferSession` (F1/F3): la sesión se
+              // mueve; la mesa anterior queda en limpieza salvo que otra
+              // cuenta abierta haya aterrizado en ella.
+              // Guard condicional (F1 de `transferSession`): un «Cambiar de
+              // mesa» concurrente no toma el lock de la orden; si la sesión
+              // ya se movió o cerró, nada se escribe a ciegas.
+              const moved = await tx.table_sessions.updateMany({
+                where: {
+                  id: openSession.id,
+                  store_id: storeId,
+                  table_id: openSession.table_id,
+                  closed_at: null,
+                },
+                data: { table_id: target.id, updated_at: now },
+              });
+              if (moved.count !== 1) {
+                throw new VendixHttpException(
+                  ErrorCodes.SYS_CONFLICT_001,
+                  'La mesa de la orden cambió mientras confirmabas; actualiza y vuelve a intentarlo',
+                );
+              }
+              const stillOpenOnSource = await tx.table_sessions.findFirst({
+                where: { table_id: openSession.table_id, store_id: storeId, closed_at: null },
+                select: { id: true },
+              });
+              sourceFinalStatus = stillOpenOnSource ? 'occupied' : 'cleaning';
+              const source = await tx.tables.update({
+                where: { id: openSession.table_id },
+                data: { status: sourceFinalStatus, updated_at: now },
+                select: { id: true, name: true, zone: true },
+              });
+              sourceTable = source;
+              mode = 'moved';
+            } else {
+              // Misma definición que la política: la única orden con pagos
+              // que llega aquí es la cobrada por completo.
+              const fullyPaid = isOrderFullyPaid(order);
+              const session = await tx.table_sessions.create({
+                data: {
+                  store_id: storeId,
+                  table_id: target.id,
+                  order_id: order.id,
+                  opened_by: userId,
+                  guest_count: lastGuestCount,
+                  // Orden ya pagada (p. ej. tienda en línea): la mesa nace
+                  // «ocupada pagada», como la deja `markSessionPaid`.
+                  ...(fullyPaid ? { paid_at: now } : {}),
+                  updated_at: now,
+                },
+              });
+              sessionId = session.id;
+              created = {
+                id: session.id,
+                order_id: session.order_id,
+                table_id: session.table_id,
+                opened_at: session.opened_at,
+                opened_by: session.opened_by,
+                previous_table_status: target.status,
+              };
+              mode = 'opened';
+            }
+
+            await tx.kitchen_tickets.updateMany({
+              where: { order_id: order.id, store_id: storeId },
+              data: { table_id: target.id },
+            });
+            const tickets = await tx.kitchen_tickets.findMany({
+              where: { order_id: order.id, store_id: storeId },
+              select: { id: true },
+            });
+            ticketIds = tickets.map((t) => t.id);
+          }
+
+          const orderChanged =
+            order.delivery_type !== 'dine_in' ||
+            order.shipping_method_id != null ||
+            order.shipping_rate_id != null ||
+            plan.remove_shipping ||
+            (plan.clear_shipping_address && order.shipping_address_id != null);
+
+          if (orderChanged) {
+            await tx.orders.update({
+              where: { id: order.id },
+              data: {
+                delivery_type: 'dine_in',
+                shipping_method_id: null,
+                shipping_rate_id: null,
+                ...(plan.remove_shipping
+                  ? {
+                      shipping_cost: 0,
+                      ...EMPTY_SHIPPING_TAX,
+                      shipping_tax_is_inclusive: null,
+                      grand_total: plan.new_grand_total,
+                      ...(plan.new_remaining_balance != null
+                        ? { remaining_balance: plan.new_remaining_balance }
+                        : {}),
+                    }
+                  : {}),
+                ...(plan.clear_shipping_address
+                  ? {
+                      shipping_address_id: null,
+                      shipping_address_snapshot: Prisma.DbNull,
+                    }
+                  : {}),
+                updated_at: now,
+              },
+            });
+          }
+
+          if (orderChanged || mode !== 'unchanged') {
+            const changes: OrderFieldChange[] = [];
+            if (order.delivery_type !== 'dine_in') {
+              changes.push({
+                field: 'delivery_type',
+                from: order.delivery_type,
+                to: 'dine_in',
+              });
+            }
+            if (mode !== 'unchanged') {
+              changes.push({
+                field: 'table_id',
+                from: openSession?.table_id ?? null,
+                to: target.id,
+                from_label: openSession?.table_name ?? null,
+                to_label: target.name,
+              });
+            }
+            if (order.shipping_method_id != null) {
+              changes.push({
+                field: 'shipping_method_id',
+                from: order.shipping_method_id,
+                to: null,
+                from_label: order.shipping_method_name ?? null,
+                to_label: null,
+              });
+            }
+            if (order.shipping_rate_id != null) {
+              changes.push({
+                field: 'shipping_rate_id',
+                from: order.shipping_rate_id,
+                to: null,
+              });
+            }
+            if (plan.remove_shipping) {
+              const moneyOrNull = (v: unknown): number | null =>
+                v == null ? null : Number(v);
+              changes.push(
+                { field: 'shipping_cost', from: plan.shipping_cost, to: 0 },
+                {
+                  field: 'grand_total',
+                  from: plan.current_grand_total,
+                  to: plan.new_grand_total,
+                },
+                {
+                  field: 'shipping_tax_amount',
+                  from: moneyOrNull(order.shipping_tax_amount),
+                  to: EMPTY_SHIPPING_TAX.shipping_tax_amount,
+                },
+                {
+                  field: 'shipping_tax_type',
+                  from: order.shipping_tax_type ?? null,
+                  to: EMPTY_SHIPPING_TAX.shipping_tax_type,
+                },
+                {
+                  field: 'shipping_tax_is_inclusive',
+                  from: order.shipping_tax_is_inclusive ?? null,
+                  to: null,
+                },
+              );
+              if (plan.new_remaining_balance != null) {
+                changes.push({
+                  field: 'remaining_balance',
+                  from: moneyOrNull(order.remaining_balance),
+                  to: plan.new_remaining_balance,
+                });
+              }
+            }
+            if (plan.clear_shipping_address && order.shipping_address_id != null) {
+              changes.push({
+                field: 'shipping_address_id',
+                from: order.shipping_address_id,
+                to: null,
+              });
+            }
+            await this.orderHistory.record(tx, {
+              orderId: order.id,
+              storeId,
+              organizationId,
+              type: 'order_updated',
+              payload: {
+                origin: 'table_assignment',
+                mode,
+                table_session_id: sessionId,
+                changes: changes as unknown as Prisma.InputJsonArray,
+              },
+            });
+          }
+
+          return {
+            mode,
+            sessionId,
+            created,
+            sourceTable,
+            sourceFinalStatus,
+            targetTable: { id: target.id, name: target.name, zone: target.zone },
+            ticketIds,
+            plan,
+            orderChanged,
+          };
+        },
+      );
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError) {
+        if (error.code === 'P2002') {
+          throw new VendixHttpException(ErrorCodes.TABLE_SESSION_ALREADY_OPEN);
+        }
+        if (error.code === 'P2034') {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Conflicto de escritura al asignar la mesa; vuelve a intentarlo',
+          );
+        }
+      }
+      throw error;
+    }
+
+    // Post-commit only: un rollback nunca llega al plano, a cocina ni a listas.
+    if (outcome.mode === 'opened' && outcome.created) {
+      this.emitSessionOpened(storeId, outcome.created);
+    }
+    if (outcome.mode === 'moved' && outcome.sourceTable) {
+      this.emitSessionMoved(storeId, {
+        mode: 'transfer',
+        sourceTableId: outcome.sourceTable.id,
+        targetTableId: outcome.targetTable.id,
+        sourceSessionId: outcome.sessionId,
+        targetSessionId: null,
+        sourceOrderId: scopedOrder.id,
+        targetOrderId: null,
+      });
+      this.emitTransferTableStatus(
+        storeId,
+        outcome.sourceTable,
+        outcome.sourceFinalStatus ?? 'cleaning',
+      );
+    }
+    if (outcome.mode !== 'unchanged') {
+      this.emitTransferTableStatus(storeId, outcome.targetTable, 'occupied');
+      for (const ticketId of outcome.ticketIds) {
+        await this.kitchenFireService
+          .emitTicketUpdatedEvent(ticketId)
+          .catch((err: unknown) =>
+            this.logger.warn(
+              `ticket.updated tras asignar mesa falló (ticket ${ticketId}): ${(err as Error)?.message}`,
+            ),
+          );
+      }
+    }
+    if (outcome.orderChanged) {
+      // Mismo evento que `OrdersService.assignShipping`: lo consumen la lista
+      // de órdenes, el detalle y el seguimiento del comprador.
+      this.eventEmitter.emit('order.shipping_assigned', {
+        store_id: storeId,
+        order_id: scopedOrder.id,
+        shipping_method_id: null,
+        delivery_type: 'dine_in',
+      });
+    }
+
+    this.logger.log(
+      `Order assigned to table: order=${scopedOrder.id} table=${outcome.targetTable.id} mode=${outcome.mode} shipping_removed=${outcome.plan.remove_shipping} user=${userId}`,
+    );
+
+    return {
+      mode: outcome.mode,
+      order_id: scopedOrder.id,
+      table_session: await this.findOne(outcome.sessionId),
+      plan: outcome.plan,
+    };
+  }
+
+  /**
+   * Quitar el envío baja el total de la orden: exige `store:orders:update`,
+   * igual que `PATCH /orders/:id/shipping`. Permisos del contexto (nombres
+   * activos, `RequestContextInterceptor`); sin contexto ⇒ no (fail-closed).
+   */
+  private canEditOrderShipping(): boolean {
+    const ctx = RequestContextService.getContext();
+    if (!ctx) return false;
+    if (ctx.is_super_admin === true || (ctx.roles ?? []).includes('super_admin')) {
+      return true;
+    }
+    return (ctx.permissions ?? []).includes('store:orders:update');
+  }
+
+  /** Lectura única (preview y escritura bajo lock) de lo que decide la política. */
+  private async loadOrderTableAssignmentSnapshot(
+    client: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ) {
+    const order = await client.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: {
+        id: true,
+        state: true,
+        service_session_id: true,
+        delivery_type: true,
+        subtotal_amount: true,
+        tax_amount: true,
+        discount_amount: true,
+        shipping_cost: true,
+        tip_amount: true,
+        grand_total: true,
+        total_paid: true,
+        remaining_balance: true,
+        payment_form: true,
+        active_financial_split_id: true,
+        shipping_method_id: true,
+        shipping_rate_id: true,
+        shipping_address_id: true,
+        shipping_tax_amount: true,
+        shipping_tax_type: true,
+        shipping_tax_is_inclusive: true,
+        dispatch_pool_at: true,
+        claimed_by_carrier_user_id: true,
+        shipping_method: { select: { name: true } },
+      },
+    });
+    if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+
+    const [
+      payments,
+      dispatchNotes,
+      paymentLinks,
+      invoiceLocked,
+      invoiceDraft,
+      openReceivable,
+      sessions,
+    ] = await Promise.all([
+      client.payments.findMany({
+        where: { order_id: order.id },
+        select: { state: true },
+      }),
+      client.dispatch_notes.findMany({
+        where: { order_id: order.id, store_id: storeId },
+        select: { status: true },
+      }),
+      client.payment_links.findMany({
+        where: { order_id: order.id, store_id: storeId },
+        select: { status: true },
+      }),
+      isOrderInvoiceLocked(
+        client as unknown as Pick<StorePrismaService, 'invoices'>,
+        order.id,
+      ),
+      // Borrador de factura: ya tiene consecutivo y copia el envío; quitarlo
+      // lo dejaría desfasado (mismo set de tipos que `isOrderInvoiceLocked`).
+      client.invoices.findFirst({
+        where: {
+          order_id: order.id,
+          invoice_type: {
+            in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
+          },
+          status: 'draft',
+          financial_account_id: null,
+        },
+        select: { id: true },
+      }),
+      // Cartera abierta (mismo filtro que el cambio de titular en órdenes).
+      client.accounts_receivable.findFirst({
+        where: {
+          store_id: storeId,
+          source_type: { in: ['credit_sale', 'order'] },
+          source_id: order.id,
+          balance: { gt: 0 },
+          status: { notIn: ['paid', 'cancelled', 'written_off'] },
+        },
+        select: { id: true },
+      }),
+      client.table_sessions.findMany({
+        where: { order_id: order.id, store_id: storeId },
+        orderBy: [{ opened_at: 'desc' }, { id: 'desc' }],
+        select: {
+          id: true,
+          table_id: true,
+          closed_at: true,
+          guest_count: true,
+          table: { select: { name: true } },
+        },
+      }),
+    ]);
+
+    const plan = planOrderTableAssignment(
+      {
+        ...order,
+        payments,
+        dispatch_notes: dispatchNotes,
+        payment_links: paymentLinks,
+        invoice_locked: invoiceLocked,
+        invoice_draft: invoiceDraft != null,
+        open_receivable: openReceivable != null,
+      },
+      { can_remove_shipping: this.canEditOrderShipping() },
+    );
+    const open = sessions.find((s) => s.closed_at == null) ?? null;
+    return {
+      order: { ...order, shipping_method_name: order.shipping_method?.name ?? null },
+      plan,
+      openSession: open
+        ? { id: open.id, table_id: open.table_id, table_name: open.table?.name ?? null }
+        : null,
+      lastGuestCount: sessions[0]?.guest_count ?? null,
+    };
   }
 
   // ------------------------------------------------------- transfer / swap
@@ -2202,7 +2995,7 @@ export class TableSessionsService {
     orderId: number,
     paymentId: number,
     tx?: Prisma.TransactionClient,
-  ): Promise<{ sessionId: number; emitAfterCommit: () => void } | null> {
+  ): Promise<{ sessionId: number; alreadyPaid: boolean; emitAfterCommit: () => void } | null> {
     const { storeId } = this.requireStoreContext();
     const run = async (client: Prisma.TransactionClient) => {
       const openSession = await client.table_sessions.findFirst({
@@ -2233,11 +3026,14 @@ export class TableSessionsService {
       }
 
       const marked = await this.markSessionPaid(openSession.id, paymentId, client);
+      const cancelledPending = await this.cancelDinerPendingPayments(client, orderId, storeId);
       let emitted = false;
       return {
         sessionId: openSession.id,
+        alreadyPaid: !marked.newlyPaid,
         emitAfterCommit: () => {
-          if (marked.newlyPaid && !emitted) {
+          // Con pagos anulados también se avisa: el celular del comensal los espera.
+          if ((marked.newlyPaid || cancelledPending > 0) && !emitted) {
             emitted = true;
             this.emitSessionPaid(storeId, openSession.id, orderId, paymentId);
           }
@@ -2250,6 +3046,87 @@ export class TableSessionsService {
     return projection;
   }
 
+  /**
+   * QUI-1351 — la cuenta quedó saldada: los pagos que el comensal pidió desde su
+   * celular y nadie confirmó ya no se van a recibir. Se anulan con el cobro, para
+   * que ni él ni caja los sigan esperando. No mueven saldo, caja ni asientos: un
+   * pago pendiente nunca los tuvo. Los pagos en línea los cierra su pasarela.
+   */
+  private async cancelDinerPendingPayments(
+    client: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ): Promise<number> {
+    const pending = (
+      await client.payments.findMany({
+        where: {
+          order_id: orderId,
+          state: 'pending',
+          financial_account_id: null,
+          store_payment_method: {
+            system_payment_method: { type: { in: [...STAFF_CONFIRMED_METHODS] } },
+          },
+        },
+        select: { id: true, amount: true, gateway_response: true },
+      })
+    ).filter(
+      (payment) =>
+        (payment.gateway_response as { table_session_id?: number } | null)
+          ?.table_session_id != null,
+    );
+    if (!pending.length) return 0;
+
+    const order = await client.orders.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        store_id: true,
+        grand_total: true,
+        payment_form: true,
+        total_paid: true,
+        remaining_balance: true,
+        stores: { select: { organization_id: true } },
+      },
+    });
+    const settled = await client.payments.findMany({
+      where: {
+        order_id: orderId,
+        state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
+      },
+      select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
+    });
+    if (!order || tableOrderBalanceDue(await withCreditReceivable(client, order), settled) > 0.01) {
+      return 0;
+    }
+
+    let cancelled = 0;
+    for (const payment of pending) {
+      const { count } = await client.payments.updateMany({
+        where: { id: payment.id, state: 'pending' },
+        data: {
+          state: 'cancelled',
+          updated_at: new Date(),
+          gateway_response: {
+            ...(payment.gateway_response as Prisma.JsonObject),
+            cancelled_at: new Date().toISOString(),
+            cancellation_reason: 'La cuenta de la mesa se cobró de otra forma',
+          },
+        },
+      });
+      if (count !== 1) continue;
+      cancelled += 1;
+      await this.orderHistory.record(client, {
+        orderId,
+        storeId,
+        organizationId: order.stores?.organization_id ?? undefined,
+        type: 'payment_cancelled',
+        paymentId: payment.id,
+        amount: Number(payment.amount),
+      });
+    }
+    return cancelled;
+  }
+
   /** True when `paymentId` is received and the order's received payments cover its total. */
   private async paymentSettlesOrder(
     client: Prisma.TransactionClient,
@@ -2259,14 +3136,32 @@ export class TableSessionsService {
     const [order, received] = await Promise.all([
       client.orders.findUnique({
         where: { id: orderId },
-        select: { grand_total: true },
+        select: {
+          id: true,
+          store_id: true,
+          grand_total: true,
+          payment_form: true,
+          total_paid: true,
+          remaining_balance: true,
+        },
       }),
       client.payments.findMany({
         where: { order_id: orderId, state: { in: ['succeeded', 'captured'] } },
-        select: { id: true, amount: true },
+        select: {
+          id: true,
+          state: true,
+          amount: true,
+          withheld_amount: true,
+          paid_at: true,
+          gateway_response: true,
+        },
       }),
     ]);
     if (!order || !received?.some((p) => p.id === paymentId)) return false;
+    // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
+    if (order.payment_form === '2') {
+      return creditOrderBalanceDue(await withCreditReceivable(client, order), received) <= 0.01;
+    }
     const paid = received.reduce(
       (sum, p) => sum.plus(p.amount ?? 0),
       new Prisma.Decimal(0),
@@ -2319,6 +3214,60 @@ export class TableSessionsService {
       return { ...current, newlyPaid: claimed.count === 1 };
     };
     return tx ? run(tx) : this.prisma.$transaction(run);
+  }
+
+  /**
+   * QUI-1362 — the payment of an order was voided: its OPEN table session is no
+   * longer paid, so the mark is removed and the next charge can set it again.
+   * Runs inside the void's transaction. Returns the session it changed, or null.
+   */
+  async clearSessionPaidMark(
+    orderId: number,
+    storeId: number,
+    tx: Prisma.TransactionClient,
+  ): Promise<number | null> {
+    const session = await tx.table_sessions.findFirst({
+      where: {
+        order_id: orderId,
+        store_id: storeId,
+        closed_at: null,
+        paid_at: { not: null },
+      },
+      select: { id: true },
+    });
+    if (!session) return null;
+    await tx.table_sessions.updateMany({
+      where: { id: session.id, store_id: storeId, closed_at: null },
+      data: { paid_at: null, updated_at: new Date() },
+    });
+    return session.id;
+  }
+
+  /**
+   * Counterpart of `emitSessionPaid`: the floor map stops showing «Pagada».
+   * Staff only, after the commit, best-effort.
+   */
+  emitSessionPaymentVoided(
+    storeId: number,
+    sessionId: number,
+    orderId: number,
+  ): void {
+    try {
+      this.notificationsSseService.push(storeId, {
+        id: 0,
+        type: 'session_payment_voided',
+        title: 'Cobro anulado',
+        body: 'La cuenta de la mesa volvió a quedar por cobrar',
+        data: { table_session_id: sessionId, order_id: orderId },
+        created_at: new Date().toISOString(),
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to push session_payment_voided for session ${sessionId}: ${
+          (err as Error).message
+        }`,
+      );
+    }
   }
 
   /**
@@ -2524,6 +3473,8 @@ export class TableSessionsService {
             id: true,
             state: true,
             grand_total: true,
+            payment_form: true,
+            payments: { select: { state: true } },
             users: {
               select: {
                 id: true,
@@ -2544,7 +3495,14 @@ export class TableSessionsService {
         table_id: r.table_id,
         order_id: r.order_id,
         opened_at: r.opened_at,
-        paid_at: r.paid_at,
+        // QUI-1362 — a charge voided before the mark was cleared on void left
+        // `paid_at` behind: with money owed and no live payment it is not paid.
+        paid_at:
+          Number(r.order.grand_total ?? 0) > 0 &&
+          r.order.payment_form !== '2' &&
+          !hasSettledLinePayment(r.order.payments)
+            ? null
+            : r.paid_at,
         guest_count: r.guest_count,
         table: r.table
           ? {
@@ -2571,7 +3529,11 @@ export class TableSessionsService {
   }
 
   // ---------------------------------------------------------------- read
-  async findOne(id: number): Promise<TableSessionView> {
+  /** `signImages: false` para quien no usa la foto de cada línea (la cuenta del comensal firma las suyas). */
+  async findOne(
+    id: number,
+    { signImages = true }: { signImages?: boolean } = {},
+  ): Promise<TableSessionView> {
     const session = await this.prisma.table_sessions.findFirst({
       where: { id },
       include: {
@@ -2586,8 +3548,22 @@ export class TableSessionsService {
             subtotal_amount: true,
             tax_amount: true,
             discount_amount: true,
-            // QUI-1210: solo el estado de los pagos (sin montos: la vista la lee cocina) para saber si la cuenta está cobrada.
-            payments: { select: { state: true } },
+            tip_amount: true,
+            // QUI-1333 r4 — promociones con dinero: el modal de cancelación
+            // decide si ofrece la parcial con el mismo criterio que el backend
+            // (`partial-cancel-discount.ts`). Las de $0 no se proyectan.
+            order_promotions: {
+              where: { discount_amount: { gt: 0 } },
+              select: { discount_amount: true },
+            },
+            // QUI-1210 / QUI-1343: para saber si la cuenta está cobrada y cuánto falta. Los pagos no salen en la vista.
+            store_id: true,
+            payment_form: true,
+            total_paid: true,
+            remaining_balance: true,
+            payments: {
+              select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
+            },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
             // Customer of the draft order. orders.customer_id is Int?
@@ -2635,6 +3611,18 @@ export class TableSessionsService {
                 product_variants: {
                   select: { name: true },
                 },
+                // QUI-1356 — foto de la línea, con la regla del detalle de la
+                // orden: la de la variante vendida o la principal del producto.
+                variant_image_url: true,
+                products: {
+                  select: {
+                    product_images: {
+                      where: { is_main: true },
+                      take: 1,
+                      select: { image_url: true },
+                    },
+                  },
+                },
                 // Snapshot of product_type (see addItems at L311).
                 // Read-only projection: lets the table-session UI hide
                 // the kitchen controls for non-dish items.
@@ -2645,7 +3633,9 @@ export class TableSessionsService {
                 // esta vista también la lee cocina); ya va en la línea.
                 order_item_options: {
                   orderBy: { id: 'asc' },
-                  select: { option_id: true, group_name: true, option_name: true, note: true },
+                  // QUI-1333 — `scope`: una adición por línea no admite
+                  // cancelar solo una parte de las unidades.
+                  select: { option_id: true, group_name: true, option_name: true, scope: true, note: true },
                 },
                 // QUI-653 — el item se empaca y el cliente se lo lleva. El
                 // derivado "pedido mixto" se calcula sobre estas lineas, no se
@@ -2804,6 +3794,9 @@ export class TableSessionsService {
         // Cosmético: la cuenta sigue mostrando precio y descuento.
       }
     }
+    const imageUrlByItemId = await this.signLineImages(
+      signImages ? (order?.order_items ?? []) : [],
+    );
     return {
       ...rest,
       table: session.table
@@ -2845,12 +3838,25 @@ export class TableSessionsService {
               order.order_items.some((it) => !it.is_takeaway),
             // QUI-1210: no monetario; la mesa no ofrece quitar nada de una cuenta con pago liquidado.
             has_settled_payment: hasSettledLinePayment(order.payments),
+            // QUI-1343: lo que falta por cobrar decide si la mesa ofrece «Cobrar». Cocina no lo recibe (ADR-10).
+            ...(this.isKitchenRole()
+              ? {}
+              : {
+                  balance_due: tableOrderBalanceDue(
+                    await withCreditReceivable(this.prisma, order),
+                    order.payments,
+                  ),
+                  // QUI-1362: propina ya incluida en el total (también la de un cobro anulado).
+                  tip_amount: order.tip_amount,
+                }),
+            order_promotions: order.order_promotions,
             order_items: order.order_items.map((it) => ({
               id: it.id,
               product_id: it.product_id,
               product_variant_id: it.product_variant_id,
               variant_label: this.variantLabelFor(it),
               product_name: it.product_name,
+              image_url: imageUrlByItemId.get(it.id) ?? null,
               quantity: it.quantity,
               unit_price: it.unit_price,
               total_price: it.total_price,
@@ -2897,6 +3903,37 @@ export class TableSessionsService {
           }
         : undefined,
     };
+  }
+
+  /**
+   * QUI-1356 — foto firmada por línea. La base guarda la llave de S3; una foto
+   * repetida se firma una sola vez y, si falla, la línea sale sin foto.
+   */
+  private async signLineImages(
+    items: Array<{
+      id: number;
+      variant_image_url?: string | null;
+      products?: { product_images?: Array<{ image_url: string }> } | null;
+    }>,
+  ): Promise<Map<number, string>> {
+    const signedByKey = new Map<string, Promise<string | undefined>>();
+    const byItemId = new Map<number, string>();
+    await Promise.all(
+      items.map(async (it) => {
+        const key =
+          it.variant_image_url || it.products?.product_images?.[0]?.image_url;
+        if (!key || !this.s3Service) return;
+        if (!signedByKey.has(key)) {
+          signedByKey.set(
+            key,
+            this.s3Service.signUrl(key).catch(() => undefined),
+          );
+        }
+        const url = await signedByKey.get(key);
+        if (url) byItemId.set(it.id, url);
+      }),
+    );
+    return byItemId;
   }
 
   /**
@@ -3209,12 +4246,21 @@ export class TableSessionsService {
    * `TABLE_SESSION_NOT_FOUND` before we touch the payments table.
    */
   async listPendingPayments(sessionId: number) {
+    return this.listSessionPayments(sessionId, ['pending']);
+  }
+
+  /** QUI-1351 — pendientes y ya recibidos: a un pago confirmado también se le adjunta el comprobante. */
+  async listPayments(sessionId: number) {
+    return this.listSessionPayments(sessionId, ['pending', ...SETTLED_PAYMENT_STATES]);
+  }
+
+  private async listSessionPayments(sessionId: number, states: readonly string[]) {
     const session = await this.findOne(sessionId);
 
     const rows = await this.prisma.payments.findMany({
       where: {
         order_id: session.order_id,
-        state: 'pending',
+        state: { in: [...states] as payments_state_enum[] },
       },
       orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
       include: {
@@ -3231,15 +4277,25 @@ export class TableSessionsService {
         },
       },
     });
+    const uploaders = await loadReceiptUploaders(
+      this.prisma,
+      this.requireContext().storeId,
+      rows,
+    );
 
     return rows.map((p) => ({
       id: p.id,
       order_id: p.order_id,
+      financial_account_id: p.financial_account_id ?? null,
       amount: p.amount,
       currency: p.currency,
       state: p.state,
       created_at: p.created_at,
+      paid_at: p.paid_at ?? null,
       transaction_id: p.transaction_id,
+      has_receipt: !!p.receipt_s3_key,
+      receipt_uploaded_at: p.receipt_s3_key ? (p.receipt_uploaded_at ?? null) : null,
+      receipt_uploaded_by: uploaders.get(p.id) ?? null,
       method: p.store_payment_method
         ? {
             store_payment_method_id: p.store_payment_method.id,
@@ -3267,6 +4323,8 @@ export class TableSessionsService {
    *      wallet payments are NEVER re-confirmed by staff — those are
    *      finalized by the gateway webhook (`webhook-handler.service.ts`)
    *      and the auto-entry listener (`AccountingEventsListener`).
+   *   5. The payment fits in what the check still owes (QUI-1343), read under
+   *      the order lock that the table charge also takes.
    *
    * On success:
    *   - Updates the payment to `succeeded` + `paid_at` (CAS: no-op if the
@@ -3318,6 +4376,9 @@ export class TableSessionsService {
       select: { service_session_id: true },
     });
     const result = await this.prisma.$transaction(async (tx) => {
+      // QUI-1343 — order first, then its payments: same order as the table
+      // charge, so a simultaneous «Cobrar» and «Confirmar» see each other.
+      await lockOrderLifecycle(tx, session.order_id, storeId);
       const payment = await tx.payments.findFirst({
         where: { id: paymentId, order_id: session.order_id },
         include: {
@@ -3327,6 +4388,8 @@ export class TableSessionsService {
           orders: {
             select: {
               id: true,
+              state: true,
+              updated_at: true,
               order_number: true,
               store_id: true,
               service_session_id: true,
@@ -3337,6 +4400,8 @@ export class TableSessionsService {
               tip_amount: true,
               grand_total: true,
               total_paid: true,
+              payment_form: true,
+              remaining_balance: true,
               customer_id: true,
               active_financial_split_id: true,
               stores: { select: { organization_id: true } },
@@ -3366,11 +4431,18 @@ export class TableSessionsService {
         payment.store_payment_method?.system_payment_method?.type ?? null;
       // 3. Manual-only gate. Wompi/webhook payments are finalized by the
       //    gateway; staff must not re-confirm them.
-      const MANUAL_METHODS = new Set(['cash', 'bank_transfer', 'card']);
-      if (!methodType || !MANUAL_METHODS.has(methodType)) {
+      if (!methodType || !STAFF_CONFIRMED_METHODS.has(methodType)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_METHOD_DISABLED_001,
           `El método de pago (${methodType ?? 'desconocido'}) no puede ser confirmado por staff. Use el webhook del procesador.`,
+        );
+      }
+
+      // QUI-1351 — anulado al cobrar la cuenta: no se puede dar por confirmado.
+      if (payment.state === 'cancelled') {
+        throw new VendixHttpException(
+          ErrorCodes.POS_TABLE_SESSION_ALREADY_CHARGED,
+          'Este pago se anuló porque la cuenta ya se cobró de otra forma.',
         );
       }
 
@@ -3386,10 +4458,37 @@ export class TableSessionsService {
           orderId: payment.orders.id,
           shouldProject:
             payment.state === 'succeeded' &&
-            Number(payment.orders.total_paid || 0) >=
-              Number(payment.orders.grand_total || 0),
+            (payment.orders.payment_form === '2'
+              ? Number(payment.orders.remaining_balance || 0) <= 0.01
+              : Number(payment.orders.total_paid || 0) >=
+                Number(payment.orders.grand_total || 0)),
         };
       }
+
+      // QUI-1361 — bajo el bloqueo: una venta a crédito cancelada o reembolsada
+      // conserva su saldo en la orden, pero ya no se le cobra.
+      assertCreditSaleTakesPayments(payment.orders);
+
+      // QUI-1343 — the check may have been charged after the diner asked to pay.
+      const settledPayments = await tx.payments.findMany({
+        where: {
+          order_id: payment.orders.id,
+          state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
+        },
+        select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
+      });
+      const balanceDue = tableOrderBalanceDue(
+        await withCreditReceivable(tx, payment.orders),
+        settledPayments,
+      );
+      if (Number(payment.amount) > balanceDue + 0.01) {
+        if (balanceDue <= 0.01) rejectTableAlreadyCharged();
+        rejectTableBalanceChanged(
+          `Este pago es de ${formatTableMoney(Number(payment.amount))} y a la cuenta solo le falta ${formatTableMoney(balanceDue)}. Cobra ese saldo con «Cobrar».`,
+          balanceDue,
+        );
+      }
+      assertNoOrderChargeInProgress(payment.orders);
 
       if (payment.orders.service_session_id != null) {
         const budget = await tx.service_budgets.findFirst({
@@ -3450,11 +4549,7 @@ export class TableSessionsService {
       }, tx);
 
       const order = payment.orders;
-      const orderTotalPaid = await this.bumpOrderBalanceInTx(
-        tx,
-        order.id,
-        Number(payment.amount),
-      );
+      const orderTotalPaid = await syncOrderBalanceFromPayments(tx, order.id);
 
       // Plan order-truth-and-invoice-tz (Step 6).
       await this.orderHistory.record(tx, {
@@ -3476,6 +4571,14 @@ export class TableSessionsService {
         order_id: order.id,
         payment_id: payment.id,
         amount: Number(payment.amount),
+      });
+      // The check stays open and may still grow: keep what THIS payment
+      // recognized, so the balance only recognizes what is missing.
+      await tx.payments.update({
+        where: { id: payment.id },
+        data: {
+          gateway_response: withRecognizedSale(payment.gateway_response, sale_fields),
+        },
       });
       this.eventEmitter.emit('payment.received', {
         payment_id: payment.id,
@@ -3508,7 +4611,10 @@ export class TableSessionsService {
         amount: Number(payment.amount),
         methodType,
         newTotalPaid: orderTotalPaid,
-        shouldProject: orderTotalPaid >= Number(order.grand_total || 0),
+        shouldProject:
+          order.payment_form === '2'
+            ? balanceDue - Number(payment.amount) <= 0.01
+            : orderTotalPaid >= Number(order.grand_total || 0),
       };
     }, serviceOrderTxOptions(serviceOrder?.service_session_id)).catch((error: unknown) => {
       if ((error as { code?: string })?.code === 'P2034') {
@@ -3584,6 +4690,13 @@ export class TableSessionsService {
     //    the confirmation happened. They are safe to retry on idempotent
     //    state (`table_payment_confirmed` dedup is up to the consumer).
     if (!result.noop) {
+      // `payment.received` sale dentro de la transacción: quien recargue con ese
+      // aviso puede leer el pago aún pendiente. Este sale ya guardado (QUI-1351).
+      this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, {
+        store_id: storeId,
+        order_id: result.orderId,
+      });
+
       // 7a. SSE push — `payment.confirmed` so the comensal UI updates the
       //     live check (the `payments.pending` row disappears). Goes through
       //     the per-store subject — `TableSessionsController.stream` whitelists
@@ -3612,6 +4725,7 @@ export class TableSessionsService {
         {
           route: `/admin/restaurant-ops/tables/session/${sessionId}`,
           table_session_id: sessionId,
+          order_id: result.orderId,
           payment_id: result.payment_id,
           method: result.methodType,
         },
@@ -3635,6 +4749,60 @@ export class TableSessionsService {
       payment_id: result.payment_id,
       ...(effectsPending ? { effects_pending: true } : {}),
     };
+  }
+
+  /**
+   * QUI-1343 — an online payment entered through the gateway webhook, with no
+   * diner back on the page: refresh the open table screens. If it exceeds what
+   * the table owed (it was charged another way meanwhile), or it was approved
+   * after its charge was voided, tell the staff.
+   * Never throws: the payment is already committed.
+   */
+  @OnEvent(GATEWAY_TABLE_PAYMENT_EVENT)
+  async handleGatewayTablePayment(event: GatewayTablePaymentEvent): Promise<void> {
+    try {
+      this.notificationsSseService.push(event.store_id, {
+        id: 0,
+        type: 'payment.confirmed',
+        title: 'Pago confirmado',
+        body: `Pago #${event.payment_id} confirmado`,
+        data: {
+          table_session_id: event.table_session_id,
+          payment_id: event.payment_id,
+          amount: event.amount,
+          method: 'online',
+        },
+        created_at: new Date().toISOString(),
+      });
+      if (!event.overpaid && !event.late) return;
+      const order = event.order_number ? `la orden ${event.order_number}` : `la orden #${event.order_id}`;
+      const surplus = event.overpaid
+        ? ` y sobran ${formatTableMoney(event.overpaid_amount)}. Revisa los pagos y devuelve lo que sobra.`
+        : '.';
+      const detail = event.late === 'order_closed'
+        ? ', que ya estaba cancelada o reembolsada. Revisa si hay que devolverlo.'
+        : event.late
+          ? `, después de anularse o rechazarse ese cobro${surplus}`
+          : surplus;
+      await this.notificationsService.createAndBroadcast(
+        event.store_id,
+        'table_payment_confirmed',
+        event.late ? 'Pago en línea tardío en una mesa' : 'Pago en línea de más en una mesa',
+        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order}${detail} En contabilidad faltan ${formatTableMoney(event.unbooked_amount)} por registrar.`,
+        {
+          route: `/admin/orders/sales/${event.order_id}`,
+          order_id: event.order_id,
+          table_session_id: event.table_session_id,
+          payment_id: event.payment_id,
+          amount: event.amount,
+          reason: event.late ? 'table_late_approval' : 'table_overpaid',
+        },
+      );
+    } catch (error) {
+      this.logger.warn(
+        `[handleGatewayTablePayment] payment ${event.payment_id}: ${(error as Error)?.message ?? error}`,
+      );
+    }
   }
 
   /**
@@ -3686,37 +4854,6 @@ export class TableSessionsService {
     this.logger.log(
       `[confirmPayment] cash-register sale movement recorded for session ${session.id}, order ${orderId}, payment ${paymentId}`,
     );
-  }
-
-  /**
-   * GAP-2-equivalent balance bump — re-reads `grand_total` and `total_paid`
-   * INSIDE the transaction (so we see the latest values) and writes
-   * `total_paid += payment.amount` / `remaining_balance = max(0, ...)` on
-   * the order. Returns the NEW total_paid so callers (e.g. SSE push) can
-   * surface the running sum without a follow-up read.
-   */
-  private async bumpOrderBalanceInTx(
-    tx: Prisma.TransactionClient,
-    orderId: number,
-    paidAmount: number,
-  ): Promise<number> {
-    const order = await tx.orders.findUnique({
-      where: { id: orderId },
-      select: { grand_total: true, total_paid: true },
-    });
-    if (!order) return 0;
-    const grandTotal = Number(order.grand_total || 0);
-    const newTotalPaid = Number(order.total_paid || 0) + Number(paidAmount || 0);
-    const remainingBalance = Math.max(grandTotal - newTotalPaid, 0);
-    await tx.orders.update({
-      where: { id: orderId },
-      data: {
-        total_paid: Math.round(newTotalPaid * 100) / 100,
-        remaining_balance: Math.round(remainingBalance * 100) / 100,
-        updated_at: new Date(),
-      },
-    });
-    return Math.round(newTotalPaid * 100) / 100;
   }
 
   /**

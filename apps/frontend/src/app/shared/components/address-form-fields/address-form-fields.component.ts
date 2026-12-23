@@ -1,4 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
+import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -111,6 +112,14 @@ export interface AddressPayload {
 const UNLOCATED_ADDRESS_WARNING =
   'No pudimos ubicar tu dirección. Marca el punto en el mapa para calcular la tarifa de envío.';
 
+/** Shown when the DANE catalog answers 403: retrying won't fix a missing permission. */
+const CATALOG_PERMISSION_DENIED_MESSAGE =
+  'Tu rol no tiene permiso para consultar departamentos y ciudades. Pide al administrador de la tienda que lo habilite.';
+
+function isPermissionDenied(err: unknown): boolean {
+  return err instanceof HttpErrorResponse && err.status === 403;
+}
+
 /**
  * Reusable shipping/delivery address form with optional collapsible map.
  *
@@ -197,6 +206,12 @@ export class AddressFormFieldsComponent {
    * form as touched. Default false → no visual change for existing consumers.
    */
   readonly showErrors = input<boolean>(false);
+  /**
+   * Opt-in: the whole address may be left blank, so street, department and city
+   * show neither the required mark nor the "required" message. Presentation
+   * only: validators and `validChange` are untouched. Default false.
+   */
+  readonly optional = input<boolean>(false);
   /**
    * Opt-out: when false, the map's native "locate me" (GPS) control is
    * hidden via CSS (`.no-gps`, see the stylesheet). Default true keeps the
@@ -434,6 +449,9 @@ export class AddressFormFieldsComponent {
   readonly municipalitiesLoading = signal(false);
   readonly departmentCatalogError = signal<string | null>(null);
   readonly municipalityCatalogError = signal<string | null>(null);
+  /** False when the catalog failed for lack of permission: retrying can't help. */
+  readonly departmentCatalogRetryable = signal(true);
+  readonly municipalityCatalogRetryable = signal(true);
   readonly legacyAddressHint = signal<string | null>(null);
   /** Phone that arrived prefilled (hydration) and is valid; null otherwise. */
   private readonly prefilledPhone = signal<string | null>(null);
@@ -832,10 +850,16 @@ export class AddressFormFieldsComponent {
           this.departments.set(departments);
           this.departmentsLoading.set(false);
         },
-        error: () => {
+        error: (err: unknown) => {
           if (generation !== this.departmentRequestGeneration) return;
           this.departmentsLoading.set(false);
-          this.departmentCatalogError.set('No pudimos cargar los departamentos DANE. Intenta de nuevo.');
+          const denied = isPermissionDenied(err);
+          this.departmentCatalogRetryable.set(!denied);
+          this.departmentCatalogError.set(
+            denied
+              ? CATALOG_PERMISSION_DENIED_MESSAGE
+              : 'No pudimos cargar los departamentos DANE. Revisa tu conexión e intenta de nuevo.',
+          );
         },
       });
   }
@@ -855,11 +879,17 @@ export class AddressFormFieldsComponent {
           this.municipalitiesForDepartment.set(municipalities);
           this.municipalitiesLoading.set(false);
         },
-        error: () => {
+        error: (err: unknown) => {
           if (generation !== this.municipalityRequestGeneration ||
               departmentCode !== this.selectedDepartmentCode()) return;
           this.municipalitiesLoading.set(false);
-          this.municipalityCatalogError.set('No pudimos cargar las ciudades de este departamento. Intenta de nuevo.');
+          const denied = isPermissionDenied(err);
+          this.municipalityCatalogRetryable.set(!denied);
+          this.municipalityCatalogError.set(
+            denied
+              ? CATALOG_PERMISSION_DENIED_MESSAGE
+              : 'No pudimos cargar las ciudades de este departamento. Revisa tu conexión e intenta de nuevo.',
+          );
         },
       });
   }

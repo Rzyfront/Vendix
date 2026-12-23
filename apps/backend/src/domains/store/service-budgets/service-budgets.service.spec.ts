@@ -489,7 +489,7 @@ describe('ServiceBudgetsService', () => {
       });
       // Stock por el mismo camino que addItemTx: sin escrituras directas.
       expect(stockValidator.resolveInventoryPolicy).toHaveBeenCalledWith(1, tx);
-      expect(allocator.allocateForLine).toHaveBeenCalledWith(1, 2, undefined, 2, [], tx);
+      expect(allocator.allocateForLine).toHaveBeenCalledWith(1, 2, undefined, 2, [], tx, { orderId: 33 });
       expect(stockLevelManager.reserveStock).toHaveBeenCalledWith(
         2,
         undefined,
@@ -606,7 +606,7 @@ describe('ServiceBudgetsService', () => {
       tx.orders.findFirst.mockResolvedValue({ service_version: 4, currency: 'COP', discount_amount: 0 });
       tx.products.findFirst.mockResolvedValue({ id: 2, track_inventory: true, product_type: 'physical' });
       // El recálculo ya lee el descuento acumulado de la orden (se escribe antes del recalc).
-      tx.orders.findUnique.mockResolvedValue({ total_paid: 0, discount_amount: new Prisma.Decimal(20000) });
+      tx.orders.findUnique.mockResolvedValue({ total_paid: 0, discount_amount: new Prisma.Decimal(20000), tip_amount: 5000 });
       tx.order_items.findMany.mockResolvedValue([
         {
           total_price: 100000,
@@ -628,15 +628,15 @@ describe('ServiceBudgetsService', () => {
 
       const result = await run(() => service.decideWithToken(token, decideDto));
 
-      // Base 120.000 + IVA 22.800 = 142.800; menos 20.000 de descuento = 122.800.
+      // Base 120.000 + IVA 22.800 = 142.800; menos 20.000 de descuento = 122.800; más 5.000 de propina ya guardada (QUI-1362).
       expect(tx.orders.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 33 },
           data: expect.objectContaining({
             subtotal_amount: 120000,
             tax_amount: 22800,
-            grand_total: 122800,
-            remaining_balance: 122800,
+            grand_total: 127800,
+            remaining_balance: 127800,
           }),
         }),
       );
@@ -646,6 +646,7 @@ describe('ServiceBudgetsService', () => {
           data: expect.objectContaining({ discount_amount: new Prisma.Decimal(20000) }),
         }),
       );
+      // El tope se compara sin propina.
       expect(Number(tx.service_budgets.create.mock.calls[0][0].data.amount)).toBe(122800);
       expect(result).toMatchObject({ status: 'approved' });
     });

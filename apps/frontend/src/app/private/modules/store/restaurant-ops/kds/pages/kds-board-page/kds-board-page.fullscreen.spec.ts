@@ -12,6 +12,7 @@ import {
 import { of } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { KitchenTicketPrintService } from '../../services/kitchen-ticket-print.service';
 import {
   DialogService,
   ToastService,
@@ -70,6 +71,7 @@ describe('KdsBoardPageComponent · pantalla completa y scroll', () => {
           provide: KdsSseService,
           useValue: {
             tickets,
+            closed: signal(new Map()),
             snapshotVersion: signal(1),
             connectionState: signal('open'),
             lastReconnect: signal(null),
@@ -110,6 +112,10 @@ describe('KdsBoardPageComponent · pantalla completa y scroll', () => {
         { provide: DialogService, useValue: {} },
         { provide: RecipesService, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        {
+          provide: KitchenTicketPrintService,
+          useValue: { canPrintTickets: () => false, printOnPreparation: () => {}, printTickets: () => {} },
+        },
         { provide: AuthFacade, useValue: { hasPermission: () => false } },
         KdsDisplayService,
       ],

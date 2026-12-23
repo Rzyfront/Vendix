@@ -8,6 +8,7 @@ import {
   output,
   signal,
 } from '@angular/core';
+import { Subscription } from 'rxjs';
 import { NgClass } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ModalComponent } from '../../../../../../shared/components';
@@ -32,6 +33,7 @@ import {
 } from '../../interfaces/order.interface';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
+import { hasApprovedOnlineAbono } from '../../utils/order-settlement.util';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -508,7 +510,7 @@ interface RefundItemState {
                   [attr.aria-checked]="includeShipping()"
                   aria-label="Incluir envío proporcional"
                   (click)="toggleShipping()"
-                  class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                  class="vx-switch relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                   [ngClass]="includeShipping() ? 'bg-primary' : 'bg-border'"
                 >
                   <span
@@ -690,7 +692,7 @@ interface RefundItemState {
                   <button
                     type="button"
                     [attr.aria-pressed]="refundMethod() === method.value"
-                    (click)="refundMethod.set(method.value); selectedBankAccountId.set(null)"
+                    (click)="selectRefundMethod(method.value)"
                     [disabled]="!method.available"
                     class="w-full min-h-11 px-3 py-2 flex items-center gap-2.5 rounded-xl border text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                     [ngClass]="refundMethod() === method.value
@@ -716,6 +718,31 @@ interface RefundItemState {
                 }
               </div>
             </div>
+
+            @if (originalPaymentWarning(); as warning) {
+              <div class="flex items-start gap-2 p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary" role="status">
+                <app-icon name="alert-circle" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
+                <span class="min-w-0 break-words">{{ warning }}</span>
+              </div>
+            }
+
+            @if (voidedPaymentWarning(); as warning) {
+              <div class="p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary space-y-2" role="alert" data-testid="refund-voided-payment">
+                <div class="flex items-start gap-2">
+                  <app-icon name="alert-circle" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
+                  <span class="min-w-0 break-words tabular-nums">Pago ya devuelto por Wompi: {{ warning.amount | currency }}. {{ warning.message }}</span>
+                </div>
+                <label class="flex items-center gap-2 min-h-11 text-sm font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="refund-voided-payment-confirm"
+                    [ngModel]="voidedPaymentConfirmed()"
+                    (ngModelChange)="voidedPaymentConfirmed.set($event)"
+                  />
+                  Ya lo revisé: quiero devolver este dinero por otro medio
+                </label>
+              </div>
+            }
 
             @if (refundMethod() === 'bank_transfer' && bankAccounts().length > 0) {
               <app-selector
@@ -855,7 +882,17 @@ export class OrderRefundModalComponent {
   // ── Signal Outputs ──────────────────────────────────────────
   isOpenChange = output<boolean>();
   closed = output<void>();
-  refundSubmitted = output<void>();
+  /**
+   * Emite el estado con el que quedó: `processing` = la pasarela aún no confirma;
+   * `stock_pending` = dinero devuelto, pero los productos no volvieron.
+   */
+  refundSubmitted = output<string | undefined>();
+  /**
+   * Se cierra tras un envío con error: pudo dejar un reembolso «En proceso» o
+   * «Fallido» en el historial. Se avisa al cerrar porque recargar la orden con el
+   * modal abierto lo reinicia y borra el motivo.
+   */
+  orderStale = output<void>();
 
   // ── Services ────────────────────────────────────────────────
   private ordersService = inject(StoreOrdersService);
@@ -904,6 +941,11 @@ export class OrderRefundModalComponent {
     () => this.hasTip() && this.ledgerTipPending() > 0,
   );
   refundMethod = signal<RefundMethod>('original_payment');
+  private submitFailed = false;
+  /** QUI-1359 — solo vale la última cotización pedida. */
+  private previewRequest: Subscription | null = null;
+  /** QUI-1359 — la persona aceptó devolver por otro medio un pago que Wompi ya anuló. */
+  readonly voidedPaymentConfirmed = signal(false);
   preview = signal<RefundCalculationResult | null>(null);
   /** QUI-576 (regla A) — retención sufrida que la devolución reversa (0 sin retención). */
   readonly withholdingReversal = computed(() =>
@@ -1014,9 +1056,29 @@ export class OrderRefundModalComponent {
       Math.round(this.effectiveTipRefund() * 100)
     );
   });
+  /**
+   * QUI-1359 — Wompi solo devuelve el pago completo. Se avisa al elegir «Pago
+   * original» con una parte de la venta, no después de enviar; la cotización
+   * vigente trae el motivo.
+   */
+  readonly originalPaymentWarning = computed(() => {
+    const block = this.preview()?.original_payment_block;
+    if (!block || this.refundMethod() !== 'original_payment') return null;
+    return block.code === 'REFUND_GATEWAY_FULL_ONLY_001'
+      ? '«Pago original» solo sirve para devolver el pago completo: todos los productos, el envío y la propina, en una venta con un solo pago y sin devoluciones previas. Para devolver una parte, elige otro método.'
+      : block.message;
+  });
+  /** QUI-1359 — Wompi ya devolvió un pago de la venta; por «Pago original» no sale otra vez. */
+  readonly voidedPaymentWarning = computed(() =>
+    this.refundMethod() === 'original_payment'
+      ? null
+      : (this.preview()?.voided_payment ?? null),
+  );
   readonly canSubmit = computed(
     () =>
       !this.isProcessing() &&
+      (this.voidedPaymentWarning() === null || this.voidedPaymentConfirmed()) &&
+      this.originalPaymentWarning() === null &&
       !!this.preview() &&
       !this.isLoadingPreview() &&
       !this.isTipInputInvalid() &&
@@ -1317,8 +1379,21 @@ export class OrderRefundModalComponent {
           // si la orden es anónima (customer_id null), deshabilitamos la
           // opción con la razón correspondiente.
           const customerId = this.order()?.customer_id;
+          // QUI-1287: el servidor rechaza «Pago original» con un abono en línea.
+          const onlineBlocked = hasApprovedOnlineAbono(this.order()?.payments);
+          if (onlineBlocked && this.refundMethod() === 'original_payment') {
+            this.refundMethod.set('cash');
+          }
           this.availableMethods.set([
-            { value: 'original_payment', label: 'Pago original', icon: 'rotate-ccw', available: true },
+            {
+              value: 'original_payment',
+              label: 'Pago original',
+              icon: 'rotate-ccw',
+              available: !onlineBlocked,
+              reason_unavailable: onlineBlocked
+                ? 'La venta tiene un pago en línea que no se puede devolver por aquí. Elige efectivo, transferencia o billetera.'
+                : undefined,
+            },
             { value: 'cash', label: 'Efectivo', icon: 'banknote', available: true },
             { value: 'bank_transfer', label: 'Transferencia', icon: 'landmark', available: true },
             {
@@ -1404,6 +1479,22 @@ export class OrderRefundModalComponent {
     // Re-fetch preview with updated shipping flag. Es seguro aun con «Otro
     // valor» inválido: la cotización omite ese valor (ver `buildPreviewDto`).
     this.loadPreview();
+  }
+
+  selectRefundMethod(method: RefundMethod): void {
+    const previous = this.refundMethod();
+    this.refundMethod.set(method);
+    this.selectedBankAccountId.set(null);
+    this.voidedPaymentConfirmed.set(false);
+    // QUI-1359 — la devolución total por Wompi vale lo pagado; por otro medio, lo que
+    // suman las líneas. Pueden diferir en centavos: se cotiza otra vez.
+    if (
+      this.preview()?.returns_whole_payment &&
+      (previous === 'original_payment') !== (method === 'original_payment')
+    ) {
+      this.clearPreviewDebounce();
+      this.loadPreview();
+    }
   }
 
   selectTipMode(mode: RefundTipMode): void {
@@ -1501,6 +1592,9 @@ export class OrderRefundModalComponent {
       ...(this.hasTip() ? this.buildTipFields() : {}),
       refund_method: method,
       reason: this.reason().trim(),
+      ...(this.voidedPaymentWarning() && this.voidedPaymentConfirmed()
+        ? { confirm_voided_payment: true }
+        : {}),
       notes: this.notes.trim() || undefined,
       bank_account_id: bankAccountId,
     };
@@ -1558,7 +1652,8 @@ export class OrderRefundModalComponent {
     dto: CreateRefundRequest,
     allowTipFallback: boolean,
   ): void {
-    this.ordersService
+    this.previewRequest?.unsubscribe();
+    this.previewRequest = this.ordersService
       .previewRefund(orderId, dto)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -1607,9 +1702,14 @@ export class OrderRefundModalComponent {
       .createRefund(orderId.toString(), this.buildDto())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (refund) => {
           this.isProcessing.set(false);
-          this.refundSubmitted.emit();
+          this.submitFailed = false;
+          this.refundSubmitted.emit(
+            refund?.state === 'completed' && refund.gateway_response?.stock_pending
+              ? 'stock_pending'
+              : refund?.state,
+          );
           this.onModalClosed();
         },
         error: (err) => {
@@ -1618,18 +1718,27 @@ export class OrderRefundModalComponent {
             extractApiErrorMessage(err) ||
               'No se pudo procesar el reembolso. Intenta de nuevo.',
           );
+          this.submitFailed = true;
+          // El aviso de Wompi llegó después del resumen: se vuelve a cotizar para
+          // mostrar la confirmación.
+          if (err?.errorCode === 'REFUND_PAYMENT_VOIDED_001') this.loadPreview();
         },
       });
   }
 
   onModalClosed(): void {
+    const orderStale = this.submitFailed;
     this.resetState();
     this.closed.emit();
+    if (orderStale) this.orderStale.emit();
     this.isOpenChange.emit(false);
   }
 
   private resetState(): void {
     this.clearPreviewDebounce();
+    this.previewRequest?.unsubscribe();
+    this.previewRequest = null;
+    this.voidedPaymentConfirmed.set(false);
     this.currentStep.set(0);
     this.refundItems.set([]);
     this.itemsLoaded.set(false);
@@ -1640,6 +1749,7 @@ export class OrderRefundModalComponent {
     this.customTipRaw.set('');
     this.ledgerTipPending.set(0);
     this.submitError.set(null);
+    this.submitFailed = false;
     this.refundMethod.set('original_payment');
     this.preview.set(null);
     this.previewError.set(null);

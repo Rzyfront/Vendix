@@ -128,6 +128,7 @@
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-lg);
   overflow: hidden;
+  box-shadow: var(--vx-card-shadow, none);
   transition: all var(--transition-fast) ease;
   cursor: pointer;
 
@@ -422,7 +423,7 @@
 }
 
 .text-primary {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .text-warning {
@@ -505,7 +506,7 @@
 
   // Variant: primary
   &.action-primary {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     background: linear-gradient(135deg, color-mix(in srgb, var(--color-primary) 8%, var(--color-surface)), color-mix(in srgb, var(--color-primary) 14%, var(--color-surface)));
     &:hover:not(:disabled) { background: linear-gradient(135deg, color-mix(in srgb, var(--color-primary) 14%, var(--color-surface)), color-mix(in srgb, var(--color-primary) 22%, var(--color-surface))); }
   }
@@ -635,7 +636,7 @@
   }
 
   &.menu-item-primary {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     &:hover:not(:disabled) { background: color-mix(in srgb, var(--color-primary) 10%, transparent); }
   }
 
@@ -804,7 +805,7 @@
 
     &:hover:not(:disabled) {
       background-color: rgba(var(--color-primary-rgb), 0.1);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 }

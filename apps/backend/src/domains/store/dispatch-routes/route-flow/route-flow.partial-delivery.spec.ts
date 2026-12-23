@@ -102,6 +102,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
 
   beforeEach(() => {
     prismaMock = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 3000, state: 'shipped' }]),
       dispatch_routes: {
         findFirst: jest.fn().mockResolvedValue(buildRoute()),
         findFirstOrThrow: jest.fn(),
@@ -418,6 +419,42 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
           expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
         },
       );
+
+      describe('QUI-1361: recaudo en ruta de una venta a crédito cancelada o reembolsada', () => {
+        const closedStop = (credit_type: string | null, state: string) => {
+          const stop = creditStop(credit_type);
+          (stop.dispatch_note.order as any).state = state;
+          return stop;
+        };
+        const nothingWritten = () => {
+          expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+          expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+        };
+
+        it.each([['free', 'cancelled'], ['installments', 'cancelled'], ['free', 'refunded']])(
+          'crédito %s en %s: no se recauda y pide marcar la parada como rechazada',
+          async (creditType, state) => {
+            prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(closedStop(creditType, state));
+            await expect(settle({ result: 'delivered', collected_amount: 200, payment_method: 'cash' }))
+              .rejects.toMatchObject({ errorCode: 'ORD_CREDIT_CLOSED_001', message: expect.stringContaining('rechazada') });
+            nothingWritten();
+          },
+        );
+
+        it('si la cancelan mientras se liquida, tampoco queda el recaudo', async () => {
+          prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(closedStop('free', 'shipped'));
+          prismaMock.$queryRaw.mockResolvedValue([{ id: 3000, state: 'cancelled' }]);
+          await expect(settle({ result: 'delivered', collected_amount: 200, payment_method: 'cash' }))
+            .rejects.toMatchObject({ errorCode: 'ORD_CREDIT_CLOSED_001' });
+          nothingWritten();
+        });
+
+        it('la parada se puede marcar como rechazada', async () => {
+          prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(closedStop('free', 'cancelled'));
+          await settle({ result: 'rejected' });
+          expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalled();
+        });
+      });
 
       it("a credit sale with 'full' settles the partial and leaves the receivable whole", async () => {
         prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(creditStop('free'));

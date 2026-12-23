@@ -109,6 +109,24 @@ export interface TableSessionSummary {
    * en `GET /store/tables/floor-map`. `null` = consumidor final.
    */
   customer_label?: string | null;
+  /** QUI-1326 — cómo va la cuenta; solo en `GET /store/tables/floor-map`. */
+  account?: TableAccountSummary | null;
+}
+
+export interface TableAccountMoney {
+  grand_total: number;
+  balance_due: number;
+  payment_state: 'unpaid' | 'partial' | 'paid' | 'credit';
+}
+
+/** Cantidades en unidades, sin las líneas canceladas. */
+export interface TableAccountSummary {
+  item_count: number;
+  to_fire_count: number;
+  in_kitchen_count: number;
+  to_deliver_count: number;
+  /** `null` para el rol cocina, que no recibe montos. */
+  money: TableAccountMoney | null;
 }
 
 export interface TableSession {
@@ -158,8 +176,18 @@ export interface TableSessionOrder {
   subtotal_amount: number | string;
   tax_amount: number | string;
   discount_amount: number | string;
+  /**
+   * QUI-1333 r4 — promociones con monto > 0 de la orden: junto con
+   * `discount_amount` deciden si se ofrece la cancelación parcial (mismo
+   * criterio compartido que el backend).
+   */
+  order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
+  /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
+  balance_due?: number;
+  /** Propina ya incluida en `grand_total`. Ausente para el rol cocina. */
+  tip_amount?: number | string | null;
   /**
    * Customer assigned to the order, or `null` when the table is
    * anonymous. Populated by the enriched `GET /store/table-sessions/:id`
@@ -204,6 +232,8 @@ export interface TableSessionOrderItem {
   product_variant_id: number | null;
   variant_label: string | null;
   product_name: string;
+  /** QUI-1356 — foto firmada (variante o producto). Opcional: servidor sin actualizar. */
+  image_url?: string | null;
   quantity: number;
   unit_price: number | string;
   total_price: number | string;
@@ -241,8 +271,12 @@ export interface TableSessionOrderItem {
     option_id: number | null;
     group_name: string;
     option_name: string;
+    /** QUI-1333 — `per_line` no admite cancelar solo parte de las unidades. */
+    scope?: string | null;
     note: string | null;
   }>;
+  /** Línea por peso: solo se cancela entera (QUI-1333). */
+  weight?: number | string | null;
   /**
    * QUI-653 — el item se empaca y el cliente se lo lleva, aunque siga
    * perteneciendo a la cuenta de esta mesa. La cabecera marca "pedido mixto"
@@ -311,6 +345,8 @@ export interface KitchenTicketItemRef {
     fired_at: string | Date;
     /** QUI-1304 — estación (KDS) que prepara el ticket: «Cocina», «Barra». */
     station_name?: string | null;
+    /** La misma estación, como llega en la atención de una estación (QUI-1366). */
+    kds?: { name: string } | null;
   };
 }
 
@@ -502,6 +538,10 @@ export interface SplitAccountPayment {
   created_at: string | null;
   can_confirm: boolean;
   next_action: SplitPaymentNextAction | unknown;
+  /** QUI-1351 — comprobante de este pago. */
+  has_receipt?: boolean;
+  receipt_uploaded_at?: string | null;
+  receipt_uploaded_by?: string | null;
 }
 
 export type SplitResultMode = 'equal' | 'custom' | 'items';
@@ -551,6 +591,9 @@ export interface SplitSourceItem {
   total_price?: string | number | null;
   unit_price?: string | number | null;
   variant_name?: string | null;
+  image_url?: string | null;
+  variant_image_url?: string | null;
+  products?: { image_url?: string | null } | null;
 }
 
 export interface SplitPaymentNextAction { type?: string; url?: string; message?: string; }
@@ -614,6 +657,8 @@ export interface PayTableSessionDto {
   store_payment_method_id: number;
   subtotal: number;
   total_amount: number;
+  /** QUI-1343 — lo que la pantalla mostraba por cobrar, sin la propina nueva. */
+  expected_amount_due?: number;
   /** Cash received (only for cash methods, enables change calculation). */
   amount_received?: number;
   /** Reference for non-cash methods (transfer/card). */
@@ -707,8 +752,12 @@ export interface PaymentPendingView {
   /** Total amount the diner paid (manual methods only). */
   amount: number | string;
   currency: string;
-  /** Always 'pending' — terminal rows are filtered out by the service. */
-  state: 'pending';
+  /** 'pending' por confirmar; 'succeeded' / 'captured' ya recibido. */
+  state: string;
+  /** QUI-1351 — comprobante del pago, con quién lo subió y cuándo. */
+  has_receipt?: boolean;
+  receipt_uploaded_at?: string | Date | null;
+  receipt_uploaded_by?: string | null;
   created_at: string | Date;
   /** Gateway reference (e.g. cash voucher id, transfer reference). */
   transaction_id: string | null;
@@ -759,6 +808,51 @@ export interface TableOrderReassignmentEvidence {
   payments: Array<{ state: string }>;
   // The orders detail endpoint currently projects only its latest invoice.
   invoices: Array<{ status: string }>;
+}
+
+/**
+ * Hotfix «asignar mesa desde el detalle de la orden». Misma decisión que
+ * aplica el backend (`planOrderTableAssignment`): quitar el envío y
+ * recalcular el total, solo cambiar método y mesa, o bloquear.
+ */
+export type OrderTableAssignmentPlan =
+  | {
+      allowed: true;
+      remove_shipping: boolean;
+      clear_shipping_address: boolean;
+      shipping_cost: number;
+      current_grand_total: number;
+      new_grand_total: number;
+      new_remaining_balance: number | null;
+    }
+  | {
+      allowed: false;
+      reason: string;
+      message: string;
+      shipping_cost: number;
+      current_grand_total: number;
+    };
+
+export interface OrderTableAssignmentPreview {
+  order_id: number;
+  delivery_type: string | null;
+  current_table: { id: number; name: string | null } | null;
+  plan: OrderTableAssignmentPlan;
+}
+
+export interface AssignOrderToTableDto {
+  order_id: number;
+  target_table_id: number;
+  expected_shipping_cost?: number;
+  /** Total mostrado en la confirmación; si cambió, el backend responde 409. */
+  expected_grand_total?: number;
+}
+
+export interface AssignOrderToTableResult {
+  mode: 'opened' | 'moved' | 'unchanged';
+  order_id: number;
+  table_session: TableSession;
+  plan: Extract<OrderTableAssignmentPlan, { allowed: true }>;
 }
 
 export type TransferMode = 'transfer' | 'swap';

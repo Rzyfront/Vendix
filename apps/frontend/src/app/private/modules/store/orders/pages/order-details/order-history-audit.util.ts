@@ -24,12 +24,15 @@ export const ORDER_HISTORY_FILTERS: ReadonlyArray<{
 const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   order_created: 'state',
   order_scheduled: 'state',
+  order_continued: 'state',
   state_changed: 'state',
   state_forced: 'state',
   item_added: 'items',
   item_removed: 'items',
   item_updated: 'items',
+  item_price_overridden: 'items',
   item_cancelled: 'items',
+  item_ready: 'items',
   item_delivered: 'items',
   item_delivery_reverted: 'items',
   kitchen_fired: 'items',
@@ -284,6 +287,19 @@ export function auditEventLabel(
         ? `Ítem agregado — ${qty} × ${productName}`
         : `Ítem agregado — ${productName}`;
     }
+    case 'item_cancelled': {
+      // QUI-1333 — cancelación parcial: cuántas de cuántas. La línea entera
+      // conserva el título de siempre («Ítem cancelado»).
+      if (payload['partial'] !== true) return null;
+      const cancelled = payload['quantity_cancelled'];
+      const before = payload['quantity_before'];
+      const after = payload['quantity_after'];
+      if (typeof cancelled !== 'number' || typeof before !== 'number') {
+        return 'Ítem cancelado parcialmente';
+      }
+      const rest = typeof after === 'number' ? ` (quedan ${after})` : '';
+      return `Ítem cancelado parcialmente — ${cancelled} de ${before} × ${productName}${rest}`;
+    }
     case 'item_removed':
       return `Ítem quitado — ${productName}`;
     case 'item_updated':
@@ -291,6 +307,28 @@ export function auditEventLabel(
     default:
       return null;
   }
+}
+
+/**
+ * QUI-1357 — título del precio de un ítem cambiado a mano: producto, precio
+ * cobrado y el anterior si quedó guardado. El motivo y quién lo hizo los pinta
+ * la línea del historial. `null` para otros tipos.
+ */
+export function itemPriceOverrideEventLabel(
+  evt: Pick<OrderEvent, 'event_type' | 'amount' | 'payload'>,
+  formatAmount: (amount: number | string | null | undefined) => string,
+): string | null {
+  if (evt.event_type !== 'item_price_overridden') return null;
+  const payload = evt.payload ?? {};
+  const name = payload['product_name'];
+  const previous = payload['previous_price'];
+  const product = typeof name === 'string' && name ? ` — ${name}` : '';
+  const charged = evt.amount != null ? `: ${formatAmount(evt.amount)}` : '';
+  const before =
+    typeof previous === 'number' || (typeof previous === 'string' && previous !== '')
+      ? ` (antes ${formatAmount(previous)})`
+      : '';
+  return `Precio modificado${product}${charged}${before}`;
 }
 
 /**

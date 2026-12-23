@@ -49,6 +49,10 @@ const CODES: Record<string, string> = {
   'invoice.validated.iva_payable': '240802',
   'invoice.validated.inc_payable': '243605',
   'invoice.validated.shipping_income': '414505',
+  'payment.received.cash': '110505',
+  'payment.received.accounts_receivable': '130505',
+  'payment.received.iva_payable': '240802',
+  'payment.received.shipping_income': '414505',
   'payment.received.revenue': '413505',
   'payment.received.tip_payable': '238005',
   'credit_note.accepted.sales_returns': '417505',
@@ -107,6 +111,7 @@ const build = () => {
     refunds: [],
     return_orders: [],
     payments: [],
+    order_items: [],
     invoice_data_requests: [],
     accounting_entries: [],
     accounting_entry_failures: [],
@@ -135,9 +140,26 @@ const build = () => {
   };
   db.chart_of_accounts = { findFirst: jest.fn(async () => ({ id: 1 })) };
 
+  /** `pg_advisory_xact_lock`: held until the transaction that took it ends. */
+  const locks = new Map<string, Promise<void>>();
+  const $transaction = jest.fn(async (run: (tx: any) => Promise<unknown>) => {
+    const releases: (() => void)[] = [];
+    const $executeRaw = async (_sql: TemplateStringsArray, ...key: number[]) => {
+      const name = key.join(':');
+      const previous = locks.get(name);
+      locks.set(name, new Promise<void>((resolve) => releases.push(resolve)));
+      await previous;
+    };
+    try {
+      return await run({ ...db, $executeRaw });
+    } finally {
+      releases.forEach((release) => release());
+    }
+  });
+
   const recordSkip = jest.fn().mockResolvedValue(undefined);
   const service = new AutoEntryService(
-    { ...db, withoutScope: () => db } as any,
+    { ...db, $transaction, withoutScope: () => db } as any,
     {
       resolveForPosting: jest.fn(async (_org: number, key: string) =>
         CODES[key] ? { account_code: CODES[key], source: 'default', origin: 'system' } : null,
@@ -313,6 +335,21 @@ const build = () => {
       ],
     });
   };
+
+  /** Credit sale: `credit_sale.created` recognised the sale against 1305. */
+  const creditSale = (base = 1000) =>
+    post({
+      source_type: 'credit_sale.created',
+      source_id: ORDER,
+      organization_id: ORG,
+      store_id: STORE,
+      description: `Venta a crédito #${ORDER}`,
+      lines: [
+        { account_code: '130505', debit_amount: money(base * 1.19), credit_amount: 0 },
+        { account_code: '413505', debit_amount: 0, credit_amount: base },
+        { account_code: '240802', debit_amount: 0, credit_amount: money(base * 0.19) },
+      ],
+    });
 
   const note = async (
     id: number,
@@ -575,7 +612,7 @@ const build = () => {
         0,
       ) / 100;
 
-  return { service, t, db, recordSkip, failing, retryTray, invoice, collect, tipCollected, posSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
+  return { service, t, db, $transaction, recordSkip, failing, retryTray, invoice, collect, tipCollected, posSale, creditSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
 };
 
 type Ctx = ReturnType<typeof build>;
@@ -783,6 +820,279 @@ describe('Devoluciones de una factura que contabilizó su propio ingreso (QUI-12
   });
 });
 
+/**
+ * QUI-1280 — Como responsable de la contabilidad, quiero que una devolución de
+ * una venta a crédito se descuente una sola vez, llegue primero el reembolso o
+ * la nota crédito, para que los ingresos y el IVA queden correctos.
+ */
+describe('Devoluciones de una venta a crédito del POS facturada (QUI-1280)', () => {
+  const round = (n: number) => Math.round(n * 100) / 100 || 0;
+  const sold = async (paid = 0) => {
+    const ctx = build();
+    ctx.creditSale();
+    await ctx.invoice(10);
+    // The credit sale booked the revenue: the invoice posts nothing.
+    expect(ctx.t.invoices[0].accounting_status).toBe('not_applicable');
+    if (paid) ctx.collect(paid);
+    return ctx;
+  };
+  /** `returned` and `refunded` are bases (without tax). */
+  const expectBooks = (
+    ctx: Ctx,
+    p: { paid: number; returned: number; refunded: number },
+  ) => {
+    expect(round(ctx.balance('413505') + ctx.balance('417505'))).toBe(round(p.returned - 1000));
+    expect(ctx.balance('240802')).toBe(round((p.returned - 1000) * 0.19));
+    expect(ctx.balance('110505')).toBe(round(p.paid - p.refunded * 1.19));
+    // Sale − collected − returned + money given back.
+    expect(ctx.balance('130505')).toBe(
+      round(1190 - p.paid - (p.returned - p.refunded) * 1.19),
+    );
+  };
+  const inOrder = async (events: (() => Promise<unknown>)[], note_first: boolean) => {
+    for (const run of note_first ? events : [...events].reverse()) await run();
+  };
+
+  for (const note_first of [true, false]) {
+    const order = note_first ? 'nota y luego reembolso' : 'reembolso y luego nota';
+    for (const paid of [0, 500, 1190]) {
+      for (const base of [1000, 400]) {
+        for (const refund_id of [31, undefined]) {
+          const link = refund_id ? 'nota ligada' : 'nota sin ligar';
+          it(`${order} · abonado ${paid} · devuelto ${base} · ${link}`, async () => {
+            const ctx = await sold(paid);
+            await inOrder(
+              [() => ctx.note(20, base, { refund_id }), () => ctx.refund(31, base)],
+              note_first,
+            );
+            expectBooks(ctx, { paid, returned: base, refunded: base });
+          });
+        }
+      }
+    }
+
+    it(`${order}: devolución completa con abono parcial, solo se devuelve lo abonado`, async () => {
+      const ctx = await sold(476);
+      await inOrder(
+        [() => ctx.note(20, 1000, { refund_id: 31 }), () => ctx.refund(31, 400)],
+        note_first,
+      );
+      for (const code of ['240802', '110505', '130505']) expect(ctx.balance(code)).toBe(0);
+      expect(round(ctx.balance('413505') + ctx.balance('417505'))).toBe(0);
+    });
+
+    it(`${order}: dos devoluciones distintas se restan por separado`, async () => {
+      const ctx = await sold(1190);
+      await inOrder(
+        [
+          () => ctx.note(20, 400, { product: A }),
+          () => ctx.refund(31, 300, { product: B }),
+        ],
+        note_first,
+      );
+      expectBooks(ctx, { paid: 1190, returned: 700, refunded: 300 });
+    });
+
+    it(`${order}: repetir los eventos no cambia los asientos`, async () => {
+      const ctx = await sold(500);
+      const events = [
+        () => ctx.note(20, 400, { refund_id: 31 }),
+        () => ctx.refund(31, 400),
+      ];
+      await inOrder(events, note_first);
+      const entries = JSON.stringify(ctx.t.accounting_entries);
+      await inOrder(events, note_first);
+      await inOrder(events, !note_first);
+      expect(JSON.stringify(ctx.t.accounting_entries)).toBe(entries);
+      expectBooks(ctx, { paid: 500, returned: 400, refunded: 400 });
+    });
+
+    it(`${order}: devolución (return_order)`, async () => {
+      const ctx = await sold(1190);
+      await inOrder(
+        [() => ctx.note(20, 400), () => ctx.refund(31, 400, { return_order: true })],
+        note_first,
+      );
+      expectBooks(ctx, { paid: 1190, returned: 400, refunded: 400 });
+    });
+
+    it(`${order}: factura refacturada a otro titular, se devuelve la nueva`, async () => {
+      const ctx = await sold(1190);
+      ctx.t.invoice_data_requests.push({
+        order_id: ORDER, invoice_id: 10, status: 'completed', new_invoice_id: 11,
+      });
+      ctx.t.invoices.push({ ...ctx.t.invoices[0], id: 11, created_at: new Date(2026, 0, 1, 1) });
+      await ctx.note(20, 1000, { of: 10, parts: { [A]: 595, [B]: 595 } });
+      expectBooks(ctx, { paid: 1190, returned: 0, refunded: 0 });
+      await inOrder(
+        [
+          () => ctx.note(21, 1000, { of: 11, refund_id: 31 }),
+          () => ctx.refund(31, 1000, { no_items: true }),
+        ],
+        note_first,
+      );
+      expectBooks(ctx, { paid: 1190, returned: 1000, refunded: 1000 });
+    });
+  }
+
+  it('nota sin reembolso: baja lo que debe el cliente, sin tocar la caja', async () => {
+    const ctx = await sold();
+    await ctx.note(20, 1000);
+    expectBooks(ctx, { paid: 0, returned: 1000, refunded: 0 });
+    expect(ctx.balance('130505')).toBe(0);
+  });
+
+  // An unlinked note over a product already refunded cannot be told apart from
+  // that refund (QUI-1231) until the refund's own linked note arrives.
+  it('nota sin ligar de otras unidades del mismo producto: cierra bien al llegar la nota ligada', async () => {
+    const ctx = await sold(1190);
+    await ctx.refund(31, 200);
+    await ctx.note(20, 300);
+    expectBooks(ctx, { paid: 1190, returned: 300, refunded: 200 });
+    await ctx.note(21, 200, { refund_id: 31 });
+    expectBooks(ctx, { paid: 1190, returned: 500, refunded: 200 });
+  });
+
+  it('con la nota ligada ya contabilizada, la nota sin ligar resta completa', async () => {
+    const ctx = await sold(1190);
+    await ctx.refund(31, 200);
+    await ctx.note(21, 200, { refund_id: 31 });
+    await ctx.note(20, 300);
+    expectBooks(ctx, { paid: 1190, returned: 500, refunded: 200 });
+  });
+
+  it('varias devoluciones con los dos documentos, llegando intercaladas', async () => {
+    const ctx = await sold(1190);
+    await ctx.refund(31, 400);
+    await ctx.note(21, 300, { refund_id: 32, product: B });
+    await ctx.note(20, 400, { refund_id: 31 });
+    await ctx.refund(32, 300, { product: B });
+    expectBooks(ctx, { paid: 1190, returned: 700, refunded: 700 });
+  });
+});
+
+describe('Nota crédito y reembolso que se contabilizan a la vez (QUI-1280)', () => {
+  const lanes: Record<string, (ctx: Ctx) => Promise<unknown>> = {
+    'venta a crédito': async (ctx) => {
+      ctx.creditSale();
+      await ctx.invoice(10);
+      ctx.collect(1190);
+    },
+    'factura con asiento propio': async (ctx) => {
+      await ctx.invoice(10);
+      ctx.collect(1190);
+    },
+    'venta POS pagada': async (ctx) => {
+      ctx.posSale();
+      await ctx.invoice(10);
+    },
+  };
+  const expectReturnedOnce = (ctx: Ctx) => {
+    for (const code of ['240802', '110505', '130505', '280505']) {
+      expect([code, ctx.balance(code)]).toEqual([code, 0]);
+    }
+    expect(ctx.balance('413505') + ctx.balance('417505')).toBe(0);
+  };
+
+  for (const [name, sell] of Object.entries(lanes)) {
+    for (const note_first of [true, false]) {
+      it(`${name}, ${note_first ? 'nota' : 'reembolso'} por delante: una sola reversa`, async () => {
+        const ctx = build();
+        await sell(ctx);
+        const events = [
+          () => ctx.note(20, 1000, { refund_id: 31 }),
+          () => ctx.refund(31, 1000),
+        ];
+        // Both documents exist before either one is posted.
+        const post = jest.spyOn(ctx.service, 'onCreditNoteAccepted').mockResolvedValue(null as any);
+        await events[0]();
+        post.mockRestore();
+        await Promise.all((note_first ? events : events.reverse()).map((run) => run()));
+        expectReturnedOnce(ctx);
+      });
+    }
+  }
+
+  for (const [name, sell] of Object.entries(lanes)) {
+    it(`${name}: la nota se crea y se acepta mientras se contabiliza el reembolso`, async () => {
+      const ctx = build();
+      await sell(ctx);
+      // The refund starts when the order has no credit note yet.
+      const refund = ctx.refund(31, 1000);
+      expect(ctx.t.invoices.some((row) => row.invoice_type === 'credit_note')).toBe(false);
+      await Promise.all([refund, ctx.note(20, 1000, { refund_id: 31 })]);
+      expectReturnedOnce(ctx);
+    });
+  }
+
+  it('muchas devoluciones a la vez: pocas ocupan conexión y todas terminan', async () => {
+    const ctx = build();
+    await lanes['venta a crédito'](ctx);
+    const transaction = ctx.$transaction.getMockImplementation()!;
+    let open = 0;
+    let most = 0;
+    let calls = 0;
+    ctx.$transaction.mockImplementation(async (run) => {
+      most = Math.max(most, ++open);
+      try {
+        // One of them cannot take the lock: its slot must be released too.
+        if (++calls === 2) throw new Error('Unable to start a transaction');
+        return await transaction(run);
+      } finally {
+        open--;
+      }
+    });
+    await Promise.all(Array.from({ length: 10 }, (_, i) => ctx.refund(31 + i, 100)));
+    expect(calls).toBe(10);
+    expect(most).toBe(4);
+    expect(ctx.balance('110505')).toBe(0);
+    expect(ctx.balance('413505') + ctx.balance('417505')).toBe(0);
+    expect(ctx.balance('240802')).toBe(0);
+  });
+
+  it('sin candado disponible, el asiento se contabiliza igual', async () => {
+    const ctx = build();
+    await lanes['venta a crédito'](ctx);
+    ctx.$transaction.mockRejectedValue(new Error('Unable to start a transaction'));
+    await ctx.refund(31, 1000);
+    await ctx.note(20, 1000, { refund_id: 31 });
+    expectReturnedOnce(ctx);
+  });
+
+  it('si el candado se pierde al cerrar, el asiento no se repite ni se reporta fallido', async () => {
+    const ctx = build();
+    await lanes['venta a crédito'](ctx);
+    await ctx.refund(31, 1000);
+    const run_note = jest.spyOn(ctx.service as any, 'postCreditNoteAccepted');
+    ctx.$transaction.mockImplementation(async (run) => {
+      await run({ ...ctx.db, $executeRaw: async () => 0 });
+      throw new Error('Transaction already closed');
+    });
+    await ctx.note(20, 1000, { refund_id: 31 });
+    expect(run_note).toHaveBeenCalledTimes(1);
+    expectReturnedOnce(ctx);
+  });
+
+  it('un reembolso de una orden sin factura no espera candado', async () => {
+    const ctx = build();
+    ctx.posSale();
+    await ctx.refund(31, 1000);
+    expect(ctx.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('el reembolso con transacción propia toma el candado en ella', async () => {
+    const ctx = build();
+    await lanes['venta a crédito'](ctx);
+    await ctx.note(20, 1000, { refund_id: 31 });
+    ctx.$transaction.mockClear();
+    const $executeRaw = jest.fn(async (_sql: TemplateStringsArray, ..._key: number[]) => 0);
+    await ctx.refund(31, 1000, { tx: { ...ctx.db, $executeRaw } });
+    expect($executeRaw.mock.calls.map(([, ...key]) => key)).toEqual([[471211, ORDER]]);
+    expect(ctx.$transaction).not.toHaveBeenCalled();
+    expectReturnedOnce(ctx);
+  });
+});
+
 describe('Re-emisión nominativa de una factura autorretenedora (QUI-1230)', () => {
   const reissue = async (ctx: Ctx, new_id = 11) => {
     const request: Row = {
@@ -959,7 +1269,7 @@ describe('Reverso de autorretención que falla dentro de la transacción del ree
 
   it('fallo de base de datos: se relanza y la bandeja queda sin fila', async () => {
     const ctx = await prepare();
-    const tx = { ...ctx.db };
+    const tx = { ...ctx.db, $executeRaw: jest.fn(async () => 0) };
     // Postgres rejects every statement once the transaction is aborted.
     ctx.recordSkip.mockImplementation(async (_row: any, client: any) => {
       if (client) throw new Error('current transaction is aborted');
@@ -971,7 +1281,7 @@ describe('Reverso de autorretención que falla dentro de la transacción del ree
 
   it('fallo de configuración: el reembolso sigue y el aviso viaja en su transacción', async () => {
     const ctx = await prepare();
-    const tx = { ...ctx.db };
+    const tx = { ...ctx.db, $executeRaw: jest.fn(async () => 0) };
     await ctx.refund(31, 400, { tx });
     expect(ctx.recordSkip).toHaveBeenCalledTimes(1);
     expect(ctx.recordSkip).toHaveBeenCalledWith(
@@ -1609,6 +1919,7 @@ describe('Entrega del reembolso manual con un fallo dentro de su transacción (Q
     const tx = {
       ...db,
       $queryRaw: jest.fn(async () => [{ id: 1 }]),
+      $executeRaw: jest.fn(async () => 0),
       orders: { findFirst: jest.fn(async () => order) },
       accounting_entry_failures: {
         ...db.accounting_entry_failures,
@@ -1655,5 +1966,231 @@ describe('Entrega del reembolso manual con un fallo dentro de su transacción (Q
     expect(ctx.balance('240802')).toBe(-114);
     expect(ctx.balance('236570')).toBe(-15);
     expect(t.accounting_entry_failures[0].resolved_at).not.toBeNull();
+  });
+});
+
+/**
+ * QUI-1311 — como contador, quiero que el dinero que entró a cartera con una
+ * factura en borrador vuelva a cartera cuando la orden queda sin productos, para
+ * que no aparezca la devolución de una venta que nunca se registró.
+ */
+describe('Orden sin ítems activos: factura en cualquier estado, entrada y salida (QUI-1311)', () => {
+  const GOODS: Part[] = [{ product: A, base: 1000, tax: 190, type: 'iva' }];
+  const OTHER: Part[] = [{ product: B, base: 500, tax: 95, type: 'iva' }];
+  const SHIPPING: Part[] = [{ product: null, base: 100, tax: 19, type: 'iva' }];
+  const NOT_BOOKED = ['draft', 'validated', 'sent', 'rejected'];
+
+  const order = () => {
+    const ctx = build();
+    ctx.t.order_items.push({ id: 1, order_id: ORDER, cancelled_at: null, quantity: 1, refunded_qty: 0 });
+    jest
+      .spyOn(ctx.service as any, 'resolveSaleRevenueLines')
+      .mockImplementation(async (p: any) => [
+        { account_code: '413505', description: p.label, debit_amount: 0, credit_amount: p.revenue_total },
+      ]);
+    const amounts = (parts: Part[], tip: number) => ({
+      organization_id: ORG,
+      store_id: STORE,
+      order_id: ORDER,
+      amount: Math.round((grossOf(parts) + tip) * 100) / 100,
+      tax_amount: taxOf(parts),
+      tax_breakdown: breakdownOf(parts),
+      tip_amount: tip,
+    });
+    const base = (parts: Part[], shipping: boolean) =>
+      sumOf(parts, (part) => (isShipping(part) === shipping ? part.base : 0));
+    return {
+      ...ctx,
+      empty: () => ctx.t.order_items.forEach((line) => (line.cancelled_at = new Date())),
+      /** `emptied` = entra con la orden ya vacía: `bookEmptiedOrderPayment` decidió los montos. */
+      pay: (id: number, parts: Part[], opts: { tip?: number; emptied?: boolean } = {}) => {
+        ctx.t.payments.push({ id, order_id: ORDER });
+        return ctx.service.onPaymentReceived({
+          ...amounts(parts, opts.tip ?? 0),
+          payment_id: id,
+          payment_method: 'cash',
+          subtotal_amount: base(parts, false),
+          shipping_amount: base(parts, true),
+          ...(opts.emptied ? { emptied_order: true } : {}),
+        });
+      },
+      giveBack: (id: number, parts: Part[], tip = 0) => {
+        ctx.refundRow(id, parts, true);
+        return ctx.service.onRefundCompleted({
+          ...amounts(parts, tip),
+          refund_id: id,
+          subtotal: base(parts, false),
+          shipping: sumOf(parts, (part) => (isShipping(part) ? part.base + part.tax : 0)),
+          effective_channel: 'cash',
+        });
+      },
+      invoiceAs: (status: string, parts: Part[]) => ctx.invoiceOf(10, parts, { status: 'draft' }).then(() => {
+        ctx.t.invoices[0].status = status;
+      }),
+      /** La DIAN la acepta: recién ahí la factura registra la venta. */
+      accept: (parts: Part[]) => {
+        ctx.t.invoices[0].status = 'accepted';
+        return ctx.service.onInvoiceValidated({
+          invoice_id: 10,
+          organization_id: ORG,
+          store_id: STORE,
+          subtotal: sumOf(parts, (part) => part.base),
+          shipping_amount: base(parts, true),
+          tax_amount: taxOf(parts),
+          tax_breakdown: breakdownOf(parts),
+          total: grossOf(parts),
+        });
+      },
+    };
+  };
+  type Order = ReturnType<typeof order>;
+
+  /** Nada colgado: cartera, caja, impuesto y propina en cero, y lo devuelto igual a lo vendido. */
+  const expectClosed = (ctx: Order) => {
+    for (const code of ['130505', '110505', '240802', '238005', '414505']) {
+      expect([code, ctx.balance(code) || 0]).toEqual([code, 0]);
+    }
+    expect(ctx.balance('417505') + ctx.balance('413505')).toBeCloseTo(0, 2);
+  };
+
+  describe('pago antes de vaciar la orden, con la factura en un estado y la devolución en otro', () => {
+    const cases = NOT_BOOKED.flatMap((at_payment) =>
+      [...NOT_BOOKED, 'cancelled', 'voided'].map((at_refund) => [at_payment, at_refund]),
+    );
+
+    it.each(cases)('%s → %s: el dinero vuelve a cartera y no hay devolución en ventas', async (at_payment, at_refund) => {
+      const ctx = order();
+      const parts = [...GOODS, ...SHIPPING];
+      await ctx.invoiceAs(at_payment, parts);
+      await ctx.pay(900, parts, { tip: 50 });
+      expect(ctx.balance('130505')).toBe(-1309);
+      ctx.t.invoices[0].status = at_refund;
+      ctx.empty();
+      await ctx.giveBack(31, parts, 50);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(0);
+    });
+
+    it.each(NOT_BOOKED)('%s → aceptada antes de devolver: se reversa la venta que registró la factura', async (status) => {
+      const ctx = order();
+      await ctx.invoiceAs(status, GOODS);
+      await ctx.pay(900, GOODS);
+      await ctx.accept(GOODS);
+      ctx.empty();
+      await ctx.giveBack(31, GOODS);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(1000);
+    });
+
+    it.each(['validated', 'sent'])('%s, devuelto, y la DIAN la acepta después: la nota crédito la cierra', async (status) => {
+      const ctx = order();
+      await ctx.invoiceAs(status, GOODS);
+      await ctx.pay(900, GOODS);
+      ctx.empty();
+      await ctx.giveBack(31, GOODS);
+      await ctx.accept(GOODS);
+      await ctx.noteOf(20, GOODS);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(1000);
+    });
+
+    it('borrador creado después del pago: la venta quedó registrada y se reversa como siempre', async () => {
+      const ctx = order();
+      await ctx.pay(900, GOODS);
+      await ctx.invoiceAs('draft', GOODS);
+      ctx.empty();
+      await ctx.giveBack(31, GOODS);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(1000);
+    });
+  });
+
+  describe('pago que entra con la orden ya vacía', () => {
+    it.each(NOT_BOOKED)('%s: el envío se asienta como venta y sale por lo mismo, con su IVA', async (status) => {
+      const ctx = order();
+      await ctx.invoiceAs(status, [...GOODS, ...SHIPPING]);
+      ctx.empty();
+      await ctx.pay(900, SHIPPING, { tip: 50, emptied: true });
+      expect(ctx.balance('130505')).toBe(0);
+      expect([ctx.balance('414505'), ctx.balance('240802'), ctx.balance('238005')]).toEqual([-100, -19, -50]);
+      await ctx.giveBack(31, SHIPPING, 50);
+      expectClosed(ctx);
+    });
+
+    it('la venta aceptada y ya devuelta: un segundo pago va a cartera y vuelve de ahí', async () => {
+      const ctx = order();
+      await ctx.invoiceAs('draft', GOODS);
+      await ctx.accept(GOODS);
+      await ctx.pay(900, GOODS);
+      ctx.empty();
+      await ctx.giveBack(31, GOODS);
+      await ctx.pay(901, GOODS);
+      expect(ctx.balance('130505')).toBe(-1190);
+      await ctx.giveBack(32, GOODS);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(1000);
+    });
+
+    it('un pago antes (cartera) y otro después (venta), devueltos en cualquier orden', async () => {
+      for (const refunds of [[GOODS, SHIPPING], [SHIPPING, GOODS]]) {
+        const ctx = order();
+        await ctx.invoiceAs('draft', [...GOODS, ...SHIPPING]);
+        await ctx.pay(900, GOODS);
+        ctx.empty();
+        await ctx.pay(901, SHIPPING, { emptied: true });
+        await ctx.giveBack(31, refunds[0]);
+        await ctx.giveBack(32, refunds[1]);
+        expect(ctx.balance('130505') || 0).toBe(0);
+        expect(ctx.balance('110505') || 0).toBe(0);
+      }
+    });
+  });
+
+  it('un pago antes del borrador y otro después: solo se reversa lo que se registró', async () => {
+    const ctx = order();
+    await ctx.pay(900, OTHER);
+    await ctx.invoiceAs('draft', [...GOODS, ...OTHER]);
+    await ctx.pay(901, GOODS);
+    ctx.empty();
+    await ctx.giveBack(31, [...GOODS, ...OTHER]);
+    expectClosed(ctx);
+    expect(ctx.balance('417505')).toBe(500);
+  });
+
+  it('dos reembolsos: el que vacía la orden también corrige el anterior', async () => {
+    const ctx = order();
+    const all = [...GOODS, ...OTHER, ...SHIPPING];
+    await ctx.invoiceAs('draft', all);
+    await ctx.pay(900, all);
+    await ctx.giveBack(31, OTHER);
+    // Con productos activos nada cambia: el borrador todavía se puede emitir.
+    expect([ctx.balance('417505'), ctx.balance('240802')]).toEqual([500, 95]);
+    ctx.empty();
+    await ctx.giveBack(32, GOODS);
+    expect([ctx.balance('417505'), ctx.balance('130505')]).toEqual([0, -119]);
+    await ctx.giveBack(33, SHIPPING);
+    expectClosed(ctx);
+  });
+
+  it('evento de devolución repetido: un solo asiento', async () => {
+    const ctx = order();
+    await ctx.invoiceAs('draft', GOODS);
+    await ctx.pay(900, GOODS);
+    ctx.empty();
+    await ctx.giveBack(31, GOODS);
+    await ctx.giveBack(31, GOODS);
+    expect(ctx.t.accounting_entries).toHaveLength(2);
+    expectClosed(ctx);
+  });
+
+  it('una venta a crédito no usa esta regla: su cartera la abrió la venta', async () => {
+    const ctx = order();
+    ctx.creditSale();
+    await ctx.pay(900, GOODS);
+    ctx.empty();
+    await ctx.invoiceAs('draft', GOODS);
+    await ctx.giveBack(31, GOODS);
+    expectClosed(ctx);
+    expect(ctx.balance('417505')).toBe(1000);
   });
 });

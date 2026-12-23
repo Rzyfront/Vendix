@@ -1231,6 +1231,30 @@ export class PosCheckoutShellComponent {
    * «Pedido» no se da por respondido con los datos del cliente anterior.
    */
   private readonly pendingDeliveryCustomerId = signal<number | null>(null);
+  /**
+   * Hotfix pos-cliente — el cliente elegido/creado para el domicilio vuelve a
+   * «Pedido»: en cuanto llega al carrito, si falta la dirección el foco va al
+   * formulario de dirección (no a la lista de métodos).
+   */
+  private readonly deliveryAddressFocusPending = signal<boolean>(false);
+
+  /**
+   * Hotfix pos-cliente — venta a domicilio: el formulario de crear cliente
+   * trae la dirección de entrega (opcional) para guardarla en el mismo paso.
+   */
+  readonly newCustomerDeliveryAddress = computed<boolean>(
+    () => this.effectiveIntent() === 'delivery' && !(this.shippingStep()?.isPickupMethod() ?? false),
+  );
+  /** Único municipio que cubre la tienda: la ciudad de la dirección llega prellenada. */
+  readonly newCustomerDeliveryLock = computed(
+    () => this.shippingStep()?.addressScope()?.single_municipality ?? null,
+  );
+  /** Mapa y ubicación de la dirección solo si se cobra por distancia. */
+  readonly newCustomerDeliveryRequiresLocation = computed<boolean>(() => {
+    const ship = this.shippingStep();
+    if (!ship) return true;
+    return ship.selectedShippingMethod() ? ship.requiresMapPoint() : !ship.storeFixedRateOnly();
+  });
   /** Cliente elegido por el cajero (o ya puesto en el carrito antes de cobrar). */
   readonly clienteChosen = computed<boolean>(
     () => this.clientePicked() || !!this.cartState()?.customer,
@@ -2052,6 +2076,25 @@ export class PosCheckoutShellComponent {
       untracked(() => this.onSectionInteraction(key, { flashMissing: false, deferred: true }));
     });
 
+    // Hotfix pos-cliente — foco en la dirección del domicilio cuando el
+    // cliente recién elegido/creado ya está en el carrito y en el motor.
+    effect(() => {
+      if (!this.deliveryAddressFocusPending()) return;
+      if (!this.isOpen() || !this.unifiedDelivery()) {
+        untracked(() => this.deliveryAddressFocusPending.set(false));
+        return;
+      }
+      const ship = this.shippingStep();
+      const customerId = this.cartState()?.customer?.id ?? null;
+      if (customerId == null || this.awaitingPickedCustomer()) return;
+      if (!ship || (ship.cartState()?.customer?.id ?? null) !== customerId ||
+        ship.addressBelongsToOtherCustomer()) return;
+      untracked(() => {
+        this.deliveryAddressFocusPending.set(false);
+        afterNextRender(() => queueMicrotask(() => this.focusDeliveryAddress()), { injector: this.injector });
+      });
+    });
+
     // Hotfix pos-direccion-cliente (H4) — red de seguridad: si el cliente del
     // carrito cambia estando en «Cobro» con envío a domicilio y el nuevo no
     // trae dirección, se vuelve a «Pedido» con el formulario a la vista; nunca
@@ -2724,6 +2767,7 @@ export class PosCheckoutShellComponent {
     this.deliveryDetailsOpen.set(false);
     this.deliveryIdentityPending.set(true);
     this.pendingDeliveryCustomerId.set(customerId);
+    this.deliveryAddressFocusPending.set(true);
     this.goToStep(index);
     this.tapAdvancePending.set('entrega');
     this.onSectionInteraction('entrega', { flashMissing: false, deferred: true });
@@ -2927,6 +2971,10 @@ export class PosCheckoutShellComponent {
         tax_rate: typeof it.taxRate === 'number' ? it.taxRate : undefined,
         tax_category_id: it.taxCategoryId ?? undefined,
         applied_price_tier_id: it.appliedPriceTierId ?? undefined,
+        // QUI-1357 — motivo del cambio de precio, igual que `pos.component.ts`.
+        ...(it.isPriceOverridden === true && it.priceOverrideReason
+          ? { price_override_reason: it.priceOverrideReason }
+          : {}),
         ...(booking ? { booking } : {}),
       };
     });
@@ -3523,6 +3571,28 @@ export class PosCheckoutShellComponent {
     (choice ?? panel).focus({ preventScroll: true });
   }
 
+  /**
+   * Hotfix pos-cliente — «Pedido» espera la dirección del domicilio: el foco
+   * va al primer campo vacío del formulario de dirección (la calle) y lo trae
+   * a la vista. Si la dirección ya está completa (p. ej. se guardó al crear
+   * el cliente) o el panel ya siguió a Cobro, no se toca nada.
+   */
+  private focusDeliveryAddress(): void {
+    if (this.currentStepKey() !== 'entrega') return;
+    const ship = this.shippingStep();
+    if (!ship?.requiresAddress() || ship.deliveryDetailsComplete()) return;
+    const root = this.host.nativeElement as HTMLElement | null;
+    const inputs = Array.from(
+      root?.querySelectorAll<HTMLInputElement>(
+        '[data-testid="pedido-delivery"] app-address-form-fields input:not([disabled]):not([type="hidden"])',
+      ) ?? [],
+    ).filter((el) => isRenderedVisible(el));
+    const target = inputs.find((el) => !el.value.trim()) ?? inputs[0];
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }
+
   private focusVisiblePrimaryCta(): void {
     const root = this.host.nativeElement as HTMLElement | null;
     const ctas = root?.querySelectorAll<HTMLButtonElement>(
@@ -3761,6 +3831,7 @@ export class PosCheckoutShellComponent {
       // «Pedido» no se da por respondido sin él (ni con el anterior, H3).
       this.deliveryIdentityPending.set(true);
       this.pendingDeliveryCustomerId.set(customer.id ?? null);
+      this.deliveryAddressFocusPending.set(true);
       this.tapAdvancePending.set('entrega');
       this.onSectionInteraction('entrega', { flashMissing: false });
       return;
@@ -4101,9 +4172,8 @@ export class PosCheckoutShellComponent {
         }),
         // Nota del mesero por línea capturada en el carrito
         ...(it.notes?.trim() && { notes: it.notes.trim() }),
-        // QUI-1277 — adiciones: el servidor valida reglas y precio. Solo
-        // viaja con adiciones (ver `tableLineOptionIds`).
-        ...tableLineOptionIds(it.option_ids),
+        // QUI-1277 — adiciones: el servidor valida reglas y precio.
+        ...tableLineOptionIds(it),
         ...(it.option_notes?.length && { option_notes: it.option_notes }),
       }));
     if (items.length === 0) {

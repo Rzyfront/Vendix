@@ -213,6 +213,11 @@ class ShippingStub {
   );
   readonly requiresAddress = signal(true);
   readonly addressSummary = signal('Cra 7 # 12-30, Bogotá');
+  // Hotfix pos-cliente — lo que el shell lee para la dirección del cliente nuevo.
+  readonly isPickupMethod = signal(false);
+  readonly addressScope = signal<unknown>(null);
+  readonly requiresMapPoint = signal(false);
+  readonly storeFixedRateOnly = signal(true);
   readonly addressEditing = signal(false);
   readonly addressId = signal<number | null>(31);
   readonly quoteFailure = signal<'unlocated' | 'no_rate' | 'error' | null>(null);
@@ -320,6 +325,9 @@ class CustomerSelectorStub {
   readonly searchLimit = input(3);
   readonly splitByEstablishment = input(false);
   readonly enterPicksHighlighted = input(false);
+  readonly deliveryAddress = input(false);
+  readonly deliveryLockedLocation = input<unknown>(null);
+  readonly deliveryRequiresLocation = input(true);
   readonly customerSelected = output<unknown>();
   readonly customerCleared = output<void>();
   readonly searchDismissed = output<void>();
@@ -4122,10 +4130,9 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       product_id: 9,
       quantity: 2,
       product_variant_id: undefined,
+      // QUI-1362 — vacío a propósito: el servidor exige las obligatorias.
+      option_ids: [],
     });
-    // QUI-1277 — sin adiciones `option_ids` no viaja: un backend anterior lo
-    // rechaza (forbidNonWhitelisted) durante el despliegue.
-    expect('option_ids' in lines[0]).toBeFalse();
     expect(lines[1]).toEqual(
       jasmine.objectContaining({ product_id: 10, is_takeaway: true }),
     );
@@ -4308,6 +4315,26 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       shippingAddressId: 1, shippingCost: 100, shippingRateId: 2 });
     return { state, update, error, ship };
   };
+
+  it('QUI-1357: el editor recibe el motivo solo en la línea con precio cambiado', () => {
+    const { state, update } = prepareShippingEdit();
+    const base = { itemType: 'product', quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 };
+    fixture.componentRef.setInput('cartState', {
+      ...state,
+      items: [
+        { ...base, product: { id: '7', name: 'Corte' }, isPriceOverridden: true, priceOverrideReason: 'Convenio' },
+        { ...base, product: { id: '8', name: 'Barba' }, isPriceOverridden: false, priceOverrideReason: 'viejo' },
+      ],
+    });
+    fixture.detectChanges();
+
+    component.onPrimaryConfirm();
+
+    const items = update.calls.mostRecent().args[1].items;
+    expect(items[0].price_override_reason).toBe('Convenio');
+    expect('is_price_overridden' in items[0]).toBeFalse();
+    expect('price_override_reason' in items[1]).toBeFalse();
+  });
 
   // Hotfix G — «Cobrar» en modo edición guarda por el editor: la nota de cada
   // línea viaja en `notes` (vacía la borra) y no se copia a `description`.

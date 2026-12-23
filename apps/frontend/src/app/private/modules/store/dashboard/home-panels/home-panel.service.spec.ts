@@ -213,6 +213,60 @@ describe('HomePanelService (QUI-967)', () => {
     expect(ids(service)).toEqual(['summary']);
   });
 
+  describe('«Mi restaurante» (QUI-1328)', () => {
+    const enable = () =>
+      settings.set({
+        home_panel: {
+          default_panel: 'my_restaurant',
+          enabled_panels: ['my_restaurant', 'summary'],
+        },
+      });
+
+    it('is offered only to stores with the Mesas module, never suggested', () => {
+      const service = setup();
+      const offered = () => service.eligiblePanels().map((p) => p.id);
+      expect(offered()).not.toContain('my_restaurant');
+      industries.set(['restaurant']);
+      expect(offered()).toContain('my_restaurant');
+      expect(service.suggestedSettings().enabled_panels).not.toContain('my_restaurant');
+      expect(ids(service)).toEqual(['summary']);
+      settings.set({ panel_ui: { STORE_ADMIN: { restaurant_ops_tables: false } } });
+      expect(offered()).not.toContain('my_restaurant');
+    });
+
+    it('shows each user only the halves they may use', () => {
+      industries.set(['restaurant']);
+      enable();
+      const service = setup();
+      expect(service.visibleSectionIds('my_restaurant')).toEqual(['tables', 'orders']);
+
+      owner = false;
+      for (const [granted, halves] of [
+        [['store:tables:read', 'store:orders:read'], ['tables', 'orders']],
+        [['store:tables:read'], ['tables']],
+        [['store:orders:read'], ['orders']],
+      ]) {
+        permissions = granted;
+        settings.set({ ...settings() });
+        expect(service.visibleSectionIds('my_restaurant')).toEqual(halves);
+        expect(ids(service)).toEqual(['my_restaurant']);
+      }
+
+      permissions = ['store:dashboard:view'];
+      settings.set({ ...settings() });
+      expect(ids(service)).toEqual(['summary']);
+    });
+
+    it('a user without the Mesas module keeps the orders half', () => {
+      industries.set(['restaurant']);
+      userHidden = ['restaurant_ops_tables'];
+      enable();
+      const service = setup();
+      expect(ids(service)).toEqual(['my_restaurant', 'summary']);
+      expect(service.visibleSectionIds('my_restaurant')).toEqual(['orders']);
+    });
+  });
+
   it('registers its entry rule for the sidebar and the guards', () => {
     owner = false;
     permissions = ['store:crm_pipeline:read'];
@@ -231,7 +285,8 @@ describe('HomePanelService (QUI-967)', () => {
     for (const [id, panel] of Object.entries(HOME_PANEL_REGISTRY)) {
       expect(panel.id).toBe(id as any);
       expect(typeof panel.loadComponent).toBe('function');
-      expect(panel.id === 'summary' || !!panel.route).toBeTrue();
+      // «Mi restaurante» une dos módulos: cada mitad enlaza al suyo.
+      expect(panel.id === 'summary' || !!panel.route || !!panel.sections).toBeTrue();
     }
   });
 

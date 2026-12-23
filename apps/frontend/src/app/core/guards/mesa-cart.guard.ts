@@ -15,6 +15,10 @@ import { TableContextService } from '../../private/modules/ecommerce/services/ta
  * If the user lands on `/cart` or `/checkout` while a mesa is active, we
  * redirect them to the carta (`/cartas`) where the comensal flow lives.
  *
+ * It only looks at the live visit: a table remembered by the browser never
+ * blocks the cart. A cold entry to `/cart?mesa=` is sent to the carta by the
+ * storefront layout once the table resolves.
+ *
  * NOTE: this guard is intentionally silent — no toast — because the
  * legitimate path inside a mesa is the carta itself, not an error state.
  * The "Salir de la mesa" affordance is provided separately by the mesa
@@ -23,15 +27,6 @@ import { TableContextService } from '../../private/modules/ecommerce/services/ta
 export const mesaCartGuard: CanActivateFn = () => {
   const tableContext = inject(TableContextService);
   const router = inject(Router);
-
-  // Anti-race: on a cold deep-link to `/cart` or `/checkout` (e.g. `?mesa=`
-  // active) this guard runs BEFORE the storefront layout's `ngOnInit`, which
-  // is where `hydrate()` normally reads the persisted mesa token from
-  // localStorage. Without hydrating here, `isActive()` would still be false
-  // and the standard cart/checkout would leak through. `hydrate()` is
-  // SSR-safe (it self-guards with `isPlatformBrowser` internally) and
-  // idempotent, so calling it here is a no-op when already hydrated.
-  tableContext.hydrate();
 
   if (tableContext.isActive()) {
     return router.createUrlTree(['/cartas']);

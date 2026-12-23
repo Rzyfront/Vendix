@@ -6,9 +6,9 @@ import {
   effect,
   signal,
   computed,
+  untracked,
 } from '@angular/core';
 import { RouterModule } from '@angular/router';
-import { FormsModule } from '@angular/forms';
 
 import {
   Product,
@@ -24,15 +24,15 @@ import {
   TopCategoriesStatus,
 } from './product-list.constants';
 import { TopSellingCategory } from '../../services/categories.service';
+import { ProductListUrlState } from '../../utils/product-list-url.util';
 
 // Import shared components
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -78,9 +78,7 @@ import './product-list.component.css';
   standalone: true,
   imports: [
     RouterModule,
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     EmptyStateComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
@@ -101,6 +99,13 @@ export class ProductListComponent {
   readonly categories = input<ProductCategory[]>([]);
   readonly brands = input<Brand[]>([]);
   readonly paginationData = input({ page: 1, limit: 10, total: 0, totalPages: 0 });
+
+  /**
+   * QUI-1331 — búsqueda y filtros leídos de la URL. Al cambiar, el buscador, el
+   * menú de opciones y la fila rápida se ponen en ese estado sin emitir nada
+   * (el padre ya cargó la lista con él).
+   */
+  readonly urlState = input<ProductListUrlState | null>(null);
 
   /** Granular permission flag driven by the parent page (FIX QUI-503). */
   readonly canCreate = input(false);
@@ -559,6 +564,36 @@ export class ProductListComponent {
       this.categories();
       this.brands();
       this.updateFilterOptions();
+    });
+    effect(() => {
+      const state = this.urlState();
+      if (state) untracked(() => this.applyUrlState(state));
+    });
+  }
+
+  private applyUrlState({ search, filters }: ProductListUrlState): void {
+    this.searchTerm = search;
+    this.selectedState = filters.state ?? '';
+    this.selectedCategory.set(filters.category_id?.toString() ?? '');
+    this.selectedBrand = filters.brand_id?.toString() ?? '';
+    this.selectedProductType = filters.product_type ?? '';
+    this.activeNature.set(filters.usage_nature ?? ALL_NATURES_TAB);
+
+    const lodging =
+      filters.is_lodging === undefined
+        ? ''
+        : filters.is_lodging
+          ? 'only'
+          : 'exclude';
+    this.filterValues.set({
+      ...PRODUCT_LIST_DEFAULT_FILTER_VALUES,
+      ...(this.selectedState && { state: this.selectedState }),
+      ...(this.selectedCategory() && { category_id: this.selectedCategory() }),
+      ...(this.selectedBrand && { brand_id: this.selectedBrand }),
+      ...(this.selectedProductType && {
+        product_type: this.selectedProductType,
+      }),
+      ...(lodging && { is_lodging: lodging }),
     });
   }
 

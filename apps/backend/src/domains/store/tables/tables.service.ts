@@ -13,6 +13,11 @@ import {
   blocksCloseWithoutPayment,
 } from './utils/table-unpaid-balance.util';
 import {
+  buildTableAccountSummary,
+  TABLE_ACCOUNT_ORDER_SELECT,
+  TableAccountSummary,
+} from './utils/table-account-summary.util';
+import {
   BulkCreateTablesDto,
   CreateTableDto,
   UpdateTableDto,
@@ -58,6 +63,8 @@ export interface FloorMapTable {
      * cuenta es de consumidor final.
      */
     customer_label: string | null;
+    /** QUI-1326 — productos, fase y saldo de la cuenta (pestaña «Ocupadas»). */
+    account: TableAccountSummary | null;
   } | null;
   effective_status: TableStatus;
   pending_bookings?: Array<{
@@ -978,13 +985,8 @@ export class TablesService {
       orderBy: { opened_at: 'desc' },
       include: {
         opener: { select: { id: true, first_name: true, last_name: true } },
-        // QUI-1316 — alias o cliente de la cuenta para la tarjeta de la mesa.
-        order: {
-          select: {
-            customer_alias: true,
-            users: { select: { first_name: true, last_name: true } },
-          },
-        },
+        // QUI-1316 / QUI-1326 — a quién pertenece la cuenta y cómo va.
+        order: { select: TABLE_ACCOUNT_ORDER_SELECT },
       },
     });
 
@@ -1019,6 +1021,9 @@ export class TablesService {
       bookingsByTable.set(b.table_id!, arr);
     }
 
+    // ADR-10: cocina lee el plano (`store:tables:read`) pero nunca montos.
+    const includeMoney = !RequestContextService.getRoles().includes('kitchen');
+
     return tables.map((row): FloorMapTable => {
       // El cliente con scope devuelve `any`: sin este tipo, el resto de la
       // desestructuración pierde los campos de la mesa.
@@ -1046,6 +1051,9 @@ export class TablesService {
               closed_at: active.closed_at,
               guest_count: active.guest_count,
               customer_label: TablesService.accountLabel(active.order),
+              account: active.order
+                ? buildTableAccountSummary(active.order, { includeMoney })
+                : null,
             }
           : null,
         effective_status: active ? 'occupied' : (t.status as TableStatus),

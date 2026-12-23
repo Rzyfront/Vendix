@@ -16,7 +16,7 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   ModalComponent,
   PaginationComponent,
@@ -121,7 +121,7 @@ interface DetailEntry {
     ButtonComponent,
     CardComponent,
     IconComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ModalComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
@@ -145,39 +145,42 @@ interface DetailEntry {
       </div>
 
       <app-card [padding]="false" overflow="hidden">
-        <div class="p-3 md:px-6 md:py-4 border-b border-border flex flex-col gap-3">
-          <div class="flex items-center justify-between gap-3">
-            <div class="min-w-0">
-              <h2 class="text-base font-semibold text-text-primary">
-                Alertas ({{ totalItems() }})
-              </h2>
-              <p class="text-xs text-text-secondary">
-                Fallas de la API y de los trabajos en segundo plano, agrupadas por causa
-              </p>
-            </div>
-            <app-button variant="outline" size="sm" (clicked)="openTestModal()">
-              <app-icon name="send" [size]="16" slot="icon"></app-icon>
-              Alerta de prueba
-            </app-button>
-          </div>
-          <div class="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
-            <app-inputsearch
-              class="md:col-span-2"
-              placeholder="Buscar por título, proceso o tipo..."
-              (searchChange)="onSearch($event)"
-            ></app-inputsearch>
-            <app-selector
-              [options]="statusOptions"
-              [value]="statusFilter()"
-              (valueChange)="onStatusChange($event)"
-            ></app-selector>
-            <app-selector
-              [options]="severityOptions"
-              [value]="severityFilter()"
-              (valueChange)="onSeverityChange($event)"
-            ></app-selector>
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="none"
+          label="Alertas"
+          [total]="totalItems()"
+          itemsName="alertas"
+          placeholder="Buscar por título, proceso o tipo..."
+          (searchChange)="onSearch($event)"
+          [showOptions]="false"
+        >
+          <app-selector
+            class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-44"
+            [options]="statusOptions"
+            [value]="statusFilter()"
+            (valueChange)="onStatusChange($event)"
+          ></app-selector>
+          <app-selector
+            class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-44"
+            [options]="severityOptions"
+            [value]="severityFilter()"
+            (valueChange)="onSeverityChange($event)"
+          ></app-selector>
+          <app-button
+            class="shrink-0"
+            variant="outline"
+            size="sm"
+            [iconOnlyMobile]="true"
+            ariaLabel="Alerta de prueba"
+            (clicked)="openTestModal()"
+          >
+            <app-icon name="send" [size]="16" slot="icon"></app-icon>
+            Alerta de prueba
+          </app-button>
+          <p ngProjectAs="[barBelow]" class="mt-2 text-xs text-text-secondary">
+            Fallas de la API y de los trabajos en segundo plano, agrupadas por causa
+          </p>
+        </app-list-search-bar>
 
         @if (loadFailed()) {
           <p class="px-6 py-3 text-sm text-text-secondary">

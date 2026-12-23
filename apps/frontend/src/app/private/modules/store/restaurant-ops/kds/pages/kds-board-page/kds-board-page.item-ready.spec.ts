@@ -12,6 +12,7 @@ import {
 import { of, Subject } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { KitchenTicketPrintService } from '../../services/kitchen-ticket-print.service';
 import {
   DialogService,
   ToastService,
@@ -82,6 +83,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
           provide: KdsSseService,
           useValue: {
             tickets,
+            closed: signal(new Map()),
             snapshotVersion: signal(1),
             connectionState: signal('open'),
             lastReconnect: signal(null),
@@ -123,6 +125,10 @@ describe('KdsBoardPageComponent · plato por plato', () => {
         { provide: DialogService, useValue: { confirm } },
         { provide: RecipesService, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        {
+          provide: KitchenTicketPrintService,
+          useValue: { canPrintTickets: () => false, printOnPreparation: () => {}, printTickets: () => {} },
+        },
         { provide: AuthFacade, useValue: { hasPermission: () => false } },
         KdsDisplayService,
       ],
@@ -178,6 +184,28 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     page.toggleTicketItem(a);
     await Promise.resolve();
     expect(setItemReady).toHaveBeenCalledOnceWith(1, false);
+  });
+
+  it('QUI-1366: la barra que ocultó «Pendientes» la recupera mientras tenga algo por despachar', () => {
+    const beer = { ...dish(1, 'pending'), is_delivery_only: true };
+    const page = board(ticket('pending', [beer]));
+    spyOn(page.display, 'visibleColumns').and.returnValue(['ready']);
+    expect(page.visibleColumns()).toEqual(['pending', 'ready']);
+    // Un plato pendiente respeta la columna oculta, como siempre.
+    tickets.set([ticket('pending', [dish(1, 'pending')])]);
+    expect(page.visibleColumns()).toEqual(['ready']);
+  });
+
+  it('R48: en «Listos» primero lo que la barra puede entregar y al final lo que espera al mesero', () => {
+    const at = (id: number, minutesAgo: number, deliveryOnly: boolean, servedInPlace: boolean): KitchenTicket => ({
+      ...ticket('ready', [{ ...dish(id, 'ready'), kitchen_ticket_id: id, is_delivery_only: deliveryOnly }]),
+      id,
+      fired_at: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+      order: { served_in_place: servedInPlace } as KitchenTicket['order'],
+    });
+    const page = board(at(1, 30, true, true));
+    tickets.set([at(1, 30, true, true), at(2, 20, false, true), at(3, 10, true, false), at(4, 25, false, true)]);
+    expect(page.readyTickets().map((t) => t.id)).toEqual([3, 4, 2, 1]);
   });
 
   it('sin turno abierto no envía nada y muestra el aviso', () => {

@@ -35,7 +35,7 @@ import {
   WithholdingConcept,
   CreateConceptDto,
 } from '../interfaces/withholding.interface';
-import { withholdingAccountPrefixesFor } from '../../../../../shared/utils/withholding-account-prefixes.util';
+import { withholdingAccountPrefixesFor } from '../../../../../shared/utils/account-prefixes';
 import { AccountMappingDefaultsService } from '../../../../../shared/services/account-mapping-defaults.service';
 import {
   defaultAccountProblemFor,

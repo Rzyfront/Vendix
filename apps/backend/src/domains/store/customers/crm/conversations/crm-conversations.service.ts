@@ -22,6 +22,8 @@ import {
   SendCrmMessageDto,
 } from './dto/crm-conversations.dto';
 import { isActiveStoreStaff } from '../shared/crm-access';
+import { resolveInboxTemplate } from './crm-inbox-template-send';
+import { whatsappFailureText } from './whatsapp-failure-text';
 import {
   emailStatusWhere,
   resolveCreatedRange,
@@ -278,6 +280,12 @@ export class CrmConversationsService {
     if ((!body && !dto.template) || !provider) {
       throw new VendixHttpException(ErrorCodes.CRM_INBOX_005);
     }
+    if (dto.template && conversation.channel !== 'whatsapp') {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_010,
+        'Las plantillas solo se envían por WhatsApp.',
+      );
+    }
     if (
       conversation.channel === 'whatsapp' &&
       !dto.template &&
@@ -289,6 +297,10 @@ export class CrmConversationsService {
     if (conversation.channel === 'sms') {
       await this.smsSpend.assertAvailable(viewer.store_id);
     }
+    // QUI-1337: a template Meta would reject never reaches the queue.
+    const templateVariables = dto.template
+      ? await resolveInboxTemplate(this.prisma, this.s3, dto.template)
+      : undefined;
 
     const key = `crm:inbox:send:${viewer.store_id}:${id}:${dto.client_request_id}`;
     const duplicate = await this.claimSend(key);
@@ -307,9 +319,7 @@ export class CrmConversationsService {
           body,
           template_name: dto.template?.name ?? null,
           template_language: dto.template?.language ?? null,
-          template_variables: dto.template
-            ? (dto.template.variables ?? [])
-            : undefined,
+          template_variables: templateVariables,
           provider,
           sent_by_user_id: viewer.user_id,
           created_at: now,
@@ -1050,7 +1060,9 @@ export class CrmConversationsService {
       // QUI-1215 · Sent by the AI of a flow (badge «IA»).
       is_ai: row.origin === 'flow' && row.origin_key === CRM_AI_ORIGIN_KEY,
       content_protected: row.content_protected,
-      status_reason: statusReasonText(row),
+      // QUI-1337: Meta's English error, in Spanish and with what to do.
+      status_reason:
+        row.channel === 'whatsapp' ? whatsappFailureText(row) : statusReasonText(row),
       has_attachments: row.attachments.length > 0,
       attachments: row.attachments.map((attachment) => ({
         id: attachment.id,

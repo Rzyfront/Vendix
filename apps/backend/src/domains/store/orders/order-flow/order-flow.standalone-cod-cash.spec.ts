@@ -60,9 +60,10 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
     );
     const sessionsService = { assertSessionForSales: jest.fn().mockResolvedValue(undefined) };
     const movementsService = { recordSaleMovement: jest.fn().mockResolvedValue({ id: 1 }) };
+    const eventEmitter = { emit: jest.fn() };
     const service = new OrderFlowService(
       prismaMock as unknown as StorePrismaService,
-      { emit: jest.fn() } as any,
+      eventEmitter as any,
       {} as any,
       sessionsService as any,
       movementsService as any,
@@ -70,7 +71,7 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
       undefined, undefined, undefined, undefined, undefined, undefined,
       { record: jest.fn().mockResolvedValue(null) } as any,
     );
-    return { prismaMock, sessionsService, movementsService, service };
+    return { prismaMock, sessionsService, movementsService, service, eventEmitter };
   };
 
   describe('assertStandaloneCodInvoiceCashSession (gate at invoice time)', () => {
@@ -123,6 +124,30 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
       expect(sessionsService.assertSessionForSales).toHaveBeenCalledWith(USER_ID);
     });
 
+    it.each(['cancelled', 'refunded'])(
+      'QUI-1361 — contra entrega a crédito en «%s»: no se cobra ni se cierra la remisión',
+      async (state) => {
+        const { service, sessionsService } = build({
+          order: { payment_form: '2', state },
+          onDeliveryPayment: { id: 3 },
+        });
+        await expect(gate(service)).rejects.toMatchObject({
+          errorCode: 'ORD_CREDIT_CLOSED_001',
+        });
+        expect(sessionsService.assertSessionForSales).not.toHaveBeenCalled();
+      },
+    );
+
+    it('QUI-1361 — crédito puro cancelado: la remisión no cobra nada, sin bloqueo', async () => {
+      const { service } = build({ order: { payment_form: '2', state: 'cancelled' } });
+      await expect(gate(service)).resolves.toBe(false);
+    });
+
+    it('QUI-1361 — contado cancelado: sin cambios', async () => {
+      const { service } = build({ order: { state: 'cancelled' } });
+      await expect(gate(service)).resolves.toBe(true);
+    });
+
     it('active financial split: rejected with a clear message before the remisión changes, no drawer', async () => {
       const { service, sessionsService } = build({ order: { active_financial_split_id: 77 } });
       await expect(gate(service)).rejects.toMatchObject({
@@ -168,6 +193,56 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
         },
         prismaMock,
       );
+    });
+
+    // QUI-1287 — Wompi aprueba 10.000 mientras se liquida la parada: el saldo que
+    // manda es el que se lee con la orden bloqueada.
+    it.each([
+      ['a crédito', '2'],
+      ['de contado', '1'],
+    ])('venta %s: un pago en línea aprobado al mismo tiempo no pierde su rebaja', async (_name, payment_form) => {
+      const { service, prismaMock } = build({ order: { payment_form } });
+      let locked = false;
+      prismaMock.$queryRaw.mockImplementation(async () => { locked = true; return [{ id: ORDER_ID }]; });
+      const base = await prismaMock.orders.findFirst();
+      prismaMock.orders.findFirst.mockImplementation(async () =>
+        locked ? { ...base, total_paid: 10000, remaining_balance: 20000 } : base);
+
+      await service.applyDispatchCodPayment(
+        input({ stopId: 5, amount: 15000, correlationKey: 'dispatch_route_stop:5' }),
+      );
+
+      expect(prismaMock.orders.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { total_paid: 25000, remaining_balance: 5000 } }),
+      );
+    });
+
+    it('dos avisos simultáneos de la misma parada: el segundo no rebaja ni avisa', async () => {
+      const { service, prismaMock, eventEmitter } = build();
+      let locked = false;
+      prismaMock.$queryRaw.mockImplementation(async () => { locked = true; return [{ id: ORDER_ID }]; });
+      prismaMock.payments.findFirst.mockImplementation(async () => (locked ? { id: PAYMENT_ID } : null));
+
+      await service.applyDispatchCodPayment(input({ stopId: 5, correlationKey: 'dispatch_route_stop:5' }));
+
+      expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1328: tras el commit avisa que bajó el saldo; si la transacción falla, no', async () => {
+      const ok = build();
+      await ok.service.applyDispatchCodPayment(input({ stopId: 5 }));
+      expect(ok.eventEmitter.emit).toHaveBeenCalledWith('order.balance_changed', {
+        store_id: STORE_ID,
+        order_id: ORDER_ID,
+      });
+
+      const failed = build({ session: null });
+      await expect(
+        failed.service.applyDispatchCodPayment(input({ cashUserId: USER_ID })),
+      ).rejects.toBeDefined();
+      expect(failed.eventEmitter.emit).not.toHaveBeenCalled();
     });
 
     it('drawer closed since the invoice: the collection rolls back with CASH_SESSION_REQUIRED_001', async () => {

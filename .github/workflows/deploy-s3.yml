@@ -50,7 +50,7 @@ jobs:
       # shell compartida dist/vendix/browser/index.html siga neutra.
       # Si este build falla (p. ej. la API de planes no responde), el deploy sigue y
       # /marketing/index.html se reemplaza por la shell neutra del build actual: el HTML
-      # anterior referenciaría main-*.js/styles-*.css con hash que el sync --delete borra.
+      # anterior referenciaría main-*.js/styles-*.css con hash que la limpieza borra a los 14 días.
       - name: Build marketing HTML (SEO-TECH-02)
         id: marketing_html
         continue-on-error: true
@@ -61,6 +61,16 @@ jobs:
         run: |
           npm run build:marketing-preview
           node scripts/check-marketing-preview.cjs
+
+      # QUI-1332: identificador de versión por CONTENIDO del bundle, escrito en el HTML de la app y
+      # en dist/app-version/app-version.json. Va antes de la shell noindex, que copia ese HTML.
+      - name: Stamp app version (QUI-1332)
+        id: app_version
+        working-directory: apps/frontend
+        run: |
+          node --test scripts/app-version.test.cjs
+          node scripts/app-version.cjs
+          echo "version=$(node -p "require('./dist/app-version/app-version.json').version")" >> "$GITHUB_OUTPUT"
 
       # SEO-TECH-04: copia de la shell con noindex en el HTML, para las rutas que no deben
       # indexarse (spa-rewrite.js → /noindex/index.html). Si falla, el deploy se detiene antes
@@ -91,17 +101,30 @@ jobs:
           infra/cloudfront/apply-spa-rewrite.sh prepare
           echo "changed=$(cat "$STATE_DIR/changed")" >> "$GITHUB_OUTPUT"
 
+      # QUI-1332: primero TODOS los archivos con hash y al final los HTML. Nunca con --delete: quien
+      # tiene la app abierta sigue pidiendo los archivos de su versión y deben responder 200. Lo que
+      # ya nadie usa lo borra el paso «Clean old assets», con reglas propias.
       - name: Deploy to S3
         run: |
-          # Sync browser directory with all assets
+          # Assets de la app
           aws s3 sync apps/frontend/dist/vendix/browser/ \
             s3://${{ env.S3_BUCKET }}/ \
-            --delete \
             --cache-control "public,max-age=31536000,immutable" \
             --exclude "index.html" \
             --exclude "marketing/*" \
             --exclude "noindex/*"
-          
+
+          # SEO-TECH-02: assets del build comercial (con hash).
+          if [ "${{ steps.marketing_html.outcome }}" = "success" ]; then
+          aws s3 sync apps/frontend/dist/marketing-preview/browser/ \
+            s3://${{ env.S3_BUCKET }}/ \
+            --cache-control "public,max-age=31536000,immutable" \
+            --exclude "*.html"
+          fi
+
+          # QUI-1332: anota qué archivos trae esta versión, para saber cuáles se pueden limpiar.
+          node apps/frontend/scripts/s3-releases.cjs record ${{ env.S3_BUCKET }} apps/frontend/dist
+
           # Upload index.html with no-cache (for SPA routing)
           aws s3 cp apps/frontend/dist/vendix/browser/index.html \
             s3://${{ env.S3_BUCKET }}/index.html \
@@ -114,13 +137,9 @@ jobs:
             --cache-control "public,max-age=0,must-revalidate" \
             --content-type "text/html"
 
-          # SEO-TECH-02: assets del build comercial (con hash, sin borrar nada) y su HTML,
-          # que solo se sirve en vendix.online/. Sube después de la shell neutra.
+          # SEO-TECH-02: HTML del build comercial, que solo se sirve en vendix.online/.
+          # Sube después de la shell neutra.
           if [ "${{ steps.marketing_html.outcome }}" = "success" ]; then
-          aws s3 sync apps/frontend/dist/marketing-preview/browser/ \
-            s3://${{ env.S3_BUCKET }}/ \
-            --cache-control "public,max-age=31536000,immutable" \
-            --exclude "*.html"
           aws s3 cp apps/frontend/dist/marketing-preview/browser/index.html \
             s3://${{ env.S3_BUCKET }}/marketing/index.html \
             --cache-control "public,max-age=0,must-revalidate" \
@@ -144,10 +163,13 @@ jobs:
           fi
 
       - name: Invalidate CloudFront cache
+        id: invalidation
         run: |
-          aws cloudfront create-invalidation \
+          id="$(aws cloudfront create-invalidation \
             --distribution-id ${{ env.CLOUDFRONT_DISTRIBUTION_ID }} \
-            --paths "/*"
+            --paths "/*" \
+            --query Invalidation.Id --output text)"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
       # SEO-TECH-15: publica DEVELOPMENT → LIVE con el ETag probado en "Test CloudFront function".
       # Va después del sync y la invalidación porque la función apunta a /marketing/index.html y
@@ -177,3 +199,24 @@ jobs:
           echo "::error::Las páginas comerciales no responden como se esperaba; se republica el código LIVE anterior de vendix-spa-rewrite."
           infra/cloudfront/apply-spa-rewrite.sh restore
           exit 1
+
+      # QUI-1332: AL FINAL de todo. Este archivo hace salir «Nueva actualización disponible» en las
+      # apps abiertas, así que solo se publica cuando los archivos y los HTML ya están arriba y
+      # CloudFront entrega el HTML nuevo. Si algo falló antes, no se publica y nadie recibe el aviso.
+      # Con el mismo contenido el identificador es el mismo y tampoco avisa.
+      - name: Publish app version (QUI-1332)
+        run: |
+          apps/frontend/scripts/wait-published-shell.sh \
+            "${{ steps.app_version.outputs.version }}" \
+            "${{ env.CLOUDFRONT_DISTRIBUTION_ID }}" \
+            "${{ steps.invalidation.outputs.id }}"
+          aws s3 cp apps/frontend/dist/app-version/app-version.json \
+            s3://${{ env.S3_BUCKET }}/app-version.json \
+            --cache-control "no-store" \
+            --content-type "application/json"
+
+      # QUI-1332: borra solo archivos con hash que no estuvieron en ninguna versión publicada en los
+      # últimos 14 días. Si falla, el deploy ya terminó bien: queda como advertencia.
+      - name: Clean old assets (QUI-1332)
+        continue-on-error: true
+        run: node apps/frontend/scripts/s3-releases.cjs cleanup ${{ env.S3_BUCKET }} apps/frontend/dist

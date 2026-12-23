@@ -186,6 +186,7 @@ describe('InventoryAdjustmentsService — initial_load', () => {
   const tx: any = {
     $executeRawUnsafe: jest.fn(),
     stock_levels: { findFirst: jest.fn() },
+    $queryRaw: jest.fn().mockResolvedValue([]),
     inventory_adjustments: { create: jest.fn() },
     products: { findFirst: jest.fn() },
     product_variants: { findFirst: jest.fn() },
@@ -354,6 +355,7 @@ describe('InventoryAdjustmentsService — u0-06 characterization', () => {
   const tx: any = {
     $executeRawUnsafe: jest.fn(),
     stock_levels: { findFirst: jest.fn() },
+    $queryRaw: jest.fn().mockResolvedValue([]),
     inventory_adjustments: { create: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
     inventory_batches: { findUnique: jest.fn(), update: jest.fn() },
     products: { findFirst: jest.fn() },
@@ -364,6 +366,7 @@ describe('InventoryAdjustmentsService — u0-06 characterization', () => {
   const scoped: any = {
     withoutScope: () => ({ stores: { findFirst: async () => null } }),
     stock_levels: { findFirst: jest.fn() },
+    $queryRaw: jest.fn().mockResolvedValue([]),
     products: { findFirst: jest.fn() },
     inventory_adjustments: { findUnique: jest.fn(), update: jest.fn() },
     $transaction: jest.fn(),

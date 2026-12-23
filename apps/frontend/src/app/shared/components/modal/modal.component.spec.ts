@@ -96,3 +96,86 @@ describe('ModalComponent default dialog (QUI-746)', () => {
     expect(document.activeElement?.id).not.toBe('product-name');
   });
 });
+
+@Component({
+  standalone: true,
+  imports: [ModalComponent],
+  template: `
+    <app-modal [(isOpen)]="open" [dialog]="true" title="Mesa" [escapeSuspended]="suspended()">
+      <button type="button">Agregar</button>
+    </app-modal>
+  `,
+})
+class SuspendEscapeHost {
+  readonly open = signal(true);
+  readonly suspended = signal(false);
+}
+
+@Component({
+  standalone: true,
+  imports: [ModalComponent],
+  template: `
+    <app-modal [(isOpen)]="open" [dialog]="true" title="Remisiones" [closeOnEscape]="false">
+      <button type="button">Generar</button>
+    </app-modal>
+  `,
+})
+class FixedNoEscapeHost {
+  readonly open = signal(true);
+}
+
+const pressEscape = async (fixture: ComponentFixture<unknown>): Promise<void> => {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  fixture.detectChanges();
+  await fixture.whenStable();
+};
+
+describe('ModalComponent escapeSuspended (solo quien lo enciende)', () => {
+  let fixture: ComponentFixture<SuspendEscapeHost>;
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({ imports: [SuspendEscapeHost] }).compileComponents();
+    fixture = TestBed.createComponent(SuspendEscapeHost);
+    fixture.detectChanges();
+    await fixture.whenStable();
+  });
+
+  afterEach(() => fixture.destroy());
+
+  it('se lee al pulsar: no cierra mientras el padre tiene algo encima, y vuelve a cerrar después', async () => {
+    fixture.componentInstance.suspended.set(true);
+    fixture.detectChanges();
+    await pressEscape(fixture);
+    expect(fixture.componentInstance.open()).toBeTrue();
+
+    fixture.componentInstance.suspended.set(false);
+    fixture.detectChanges();
+    await pressEscape(fixture);
+    expect(fixture.componentInstance.open()).toBeFalse();
+  });
+});
+
+describe('ModalComponent Escape en los demás modales (sin cambios)', () => {
+  it('un modal por defecto sigue cerrándose con Escape', async () => {
+    await TestBed.configureTestingModule({ imports: [DefaultModalHost] }).compileComponents();
+    const fixture = TestBed.createComponent(DefaultModalHost);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await pressEscape(fixture);
+    expect(fixture.componentInstance.open()).toBeFalse();
+    fixture.destroy();
+  });
+
+  it('[closeOnEscape]="false" fijo se comporta como antes de este cambio (se lee al construir)', async () => {
+    // Comportamiento heredado, fuera del alcance de la mesa: el input se lee
+    // en el constructor, cuando aún vale su default. Este caso fija que el
+    // arreglo de la mesa no lo altera.
+    await TestBed.configureTestingModule({ imports: [FixedNoEscapeHost] }).compileComponents();
+    const fixture = TestBed.createComponent(FixedNoEscapeHost);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await pressEscape(fixture);
+    expect(fixture.componentInstance.open()).toBeFalse();
+    fixture.destroy();
+  });
+});

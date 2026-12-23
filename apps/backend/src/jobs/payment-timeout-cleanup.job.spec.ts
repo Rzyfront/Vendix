@@ -27,6 +27,7 @@ describe('PaymentTimeoutCleanupJob', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       stock_reservations: {
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),
@@ -39,6 +40,7 @@ describe('PaymentTimeoutCleanupJob', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       payments: {
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
     };
@@ -48,6 +50,7 @@ describe('PaymentTimeoutCleanupJob', () => {
       orders: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      order_items: { fields: { quantity: 'order_items.quantity' } },
       stock_reservations: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -114,6 +117,27 @@ describe('PaymentTimeoutCleanupJob', () => {
             },
           },
         },
+      });
+    });
+
+    it('QUI-1311: una orden que quedó sin ítems activos no se cierra sola', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        OR: [
+          { order_items: { none: {} } },
+          {
+            order_items: {
+              some: {
+                cancelled_at: null,
+                OR: [{ refunded_qty: null }, { refunded_qty: { lt: 'order_items.quantity' } }],
+              },
+            },
+          },
+        ],
       });
     });
 

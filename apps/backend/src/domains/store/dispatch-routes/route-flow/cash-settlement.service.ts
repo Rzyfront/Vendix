@@ -7,6 +7,10 @@ import {
   shouldRecordCashMovement,
   tracksNonCashPayments,
 } from '../../cash-registers/movements/cash-movement-policy.util';
+import {
+  localYear,
+  resolveStoreTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import type { Prisma } from '@prisma/client';
 
 export interface PaymentReceivedInput {
@@ -532,7 +536,11 @@ export class CashSettlementService {
       return [];
     }
 
-    const year = new Date().getFullYear();
+    // Año de la tienda: decide en qué certificado y declaración sale la retención.
+    const year = localYear(
+      new Date(),
+      await resolveStoreTimezoneOrDefault(this.prisma, input.store_id),
+    );
     const types: Array<'retefuente' | 'reteiva' | 'reteica'> = [
       'retefuente',
       'reteiva',

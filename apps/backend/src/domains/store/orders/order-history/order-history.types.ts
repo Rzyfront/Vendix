@@ -35,6 +35,10 @@ export type OrderEventType =
   /** QUI-1284: corrección del vendedor de la orden. Payload: `from_user_id`,
    * `from_label`, `to_user_id`, `to_label` (nombres congelados). */
   | 'seller_changed'
+  /** QUI-1366: la barra (u otra estación) despachó un producto que se entrega por
+   * KDS; desde aquí lo puede entregar el mesero (`item_delivered`). Payload:
+   * `ticket_id`, `kds_id`, `station_name`, `product_name`. */
+  | 'item_ready'
   | 'item_delivered'
   | 'item_cancelled'
   | 'item_delivery_reverted'
@@ -72,12 +76,20 @@ export type OrderEventType =
   | 'item_added'
   | 'item_removed'
   | 'item_updated'
+  /** QUI-1357: precio de un ítem cambiado a mano en la venta. `amount` =
+   * precio unitario cobrado. Payload: `origin`, `product_id`,
+   * `product_variant_id`, `product_name`, `quantity`, `previous_price` (null si
+   * no se guardó), `charged_price`, `reason`. Interno: nunca va al cliente. */
+  | 'item_price_overridden'
   /** Pedido programado: la orden tomó un cupo de la agenda de cumplimiento
    * (`ScheduledOrdersService.createForOrder`), en la misma transacción.
    * Actor = quien lo programó (cliente en la tienda en línea o usuario del
    * panel/POS). Payload: `channel: 'scheduled'`, `scheduled_start`,
    * `scheduled_end`, `fulfillment_type`. */
-  | 'order_scheduled';
+  | 'order_scheduled'
+  /** QUI-1311: una orden vaciada que ya tuvo dinero siguió en otra. Payload:
+   * `to_order_id`/`to_order_number` en la anterior, `from_*` en la nueva. */
+  | 'order_continued';
 
 /** Un campo que cambió: valor anterior y nuevo, ya normalizados a JSON. */
 export interface OrderFieldChange {
@@ -100,7 +112,8 @@ export type OrderAuditOrigin =
   | 'order_items_update'
   | 'order_editor'
   | 'order_item_changes'
-  | 'force_state';
+  | 'force_state'
+  | 'payment_cancelled';
 
 /**
  * Origen del cambio. Determina `actor_source` cuando el llamador no puede
@@ -135,6 +148,9 @@ export interface RecordOrderEventInput {
   toState?: order_state_enum | null;
   source?: OrderEventSource;
   actorUserId?: number | null;
+  /** QUI-1357: no quedó guardado quién hizo el cambio. Con `true` y sin
+   * `actorUserId` el evento va sin persona, en vez de la de la sesión. */
+  actorUnknown?: boolean;
   /** Nombre del actor cuando no es un usuario (p. ej. cliente invitado con
    * alias). Con `actorUserId`, el nombre se resuelve del usuario. */
   actorLabel?: string | null;

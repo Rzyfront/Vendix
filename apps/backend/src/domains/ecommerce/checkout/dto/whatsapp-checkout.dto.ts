@@ -67,6 +67,16 @@ export class WhatsappCheckoutDto {
   @Min(1)
   shipping_rate_id?: number;
 
+  /**
+   * Dirección guardada que eligió el comprador con sesión. Tiene prioridad
+   * sobre `shipping_address`; sin ninguna de las dos se usa la principal.
+   * Prohibida para invitados.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  shipping_address_id?: number;
+
   @IsOptional()
   @ValidateNested()
   @Type(() => CheckoutShippingAddressDto)

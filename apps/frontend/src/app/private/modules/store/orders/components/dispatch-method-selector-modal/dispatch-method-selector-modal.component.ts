@@ -45,7 +45,7 @@ export type DispatchMethod = 'with-note' | 'direct' | 'to-dispatch';
         >
           <div
             class="flex h-10 w-10 items-center justify-center rounded-[0.625rem] flex-shrink-0"
-            style="color: var(--color-primary); background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1); border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.18);"
+            style="color: var(--vx-primary-text, var(--color-primary)); background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1); border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.18);"
           >
             <app-icon name="file-text" [size]="20"></app-icon>
           </div>
@@ -89,7 +89,7 @@ export type DispatchMethod = 'with-note' | 'direct' | 'to-dispatch';
         >
           <div
             class="flex h-10 w-10 items-center justify-center rounded-[0.625rem] flex-shrink-0"
-            style="color: var(--color-primary); background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1); border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.18);"
+            style="color: var(--vx-primary-text, var(--color-primary)); background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1); border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.18);"
           >
             <app-icon name="send" [size]="20"></app-icon>
           </div>

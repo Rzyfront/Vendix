@@ -1,3 +1,4 @@
+import { rejectTableBalanceChanged } from '../tables/utils/table-charge-guard.util';
 import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
@@ -164,6 +165,7 @@ describe('PaymentsService', () => {
       lodging_folios: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
       store_users: {
         findMany: jest.fn(),
       },
@@ -949,6 +951,39 @@ describe('PaymentsService', () => {
         expect(spy).toHaveBeenCalledTimes(1);
       },
     );
+
+    describe('QUI-1359: solo se anuncia como devuelto lo que la pasarela confirmó', () => {
+      const answer = (result: any) => {
+        jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
+          id: 100,
+          transaction_id: 'txn_g',
+          orders: mockOrder,
+          store_payment_method: { system_payment_method: { type: 'wompi' } },
+        } as any);
+        jest
+          .spyOn(prisma.store_users, 'findMany')
+          .mockResolvedValue([{ store_id: 1 }] as any);
+        jest.spyOn(paymentGateway, 'refundPayment').mockResolvedValue(result);
+        return service.refundPayment('txn_g', { paymentId: 'txn_g' }, mockUser);
+      };
+
+      it('rechazada: error claro con el motivo, nunca «reembolsado»', async () => {
+        await expect(
+          answer({ success: false, status: 'failed', amount: 50, message: 'Transacción ya liquidada' }),
+        ).rejects.toMatchObject({
+          errorCode: 'REFUND_GATEWAY_REJECTED_001',
+          message: expect.stringContaining('Motivo: Transacción ya liquidada'),
+        });
+      });
+
+      // Wompi puede contestar `pending` con `success` en true o en false.
+      it.each([true, false])('sin confirmar (success=%s): dice que quedó en proceso', async (success) => {
+        const result = await answer({ success, status: 'pending', amount: 50 });
+        expect(result.success).toBe(false);
+        expect(result.message).toContain('«En proceso»');
+        expect(result.message).not.toMatch(/refunded successfully/i);
+      });
+    });
 
     it('should throw error if payment not found', async () => {
       const refundDto = {
@@ -1849,8 +1884,10 @@ describe('PaymentsService', () => {
       id: 41, order_number: 'POS-41', state: 'draft',
       subtotal_amount: 1000, tax_amount: 0,
     };
-    const tx = (found: any = order, paid: any = null) => ({
+    const tx = (found: any = order, paid: any = null, openTable: any = null) => ({
       $queryRaw: jest.fn().mockResolvedValue([]),
+      // Hotfix asignar mesa: ¿la orden adoptada pasó a una mesa abierta?
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(openTable) },
       // QUI-999: non-restaurant store, so the resolver yields no decision.
       stores: { findUnique: jest.fn().mockResolvedValue({ industries: [] }) },
       orders: {
@@ -1889,6 +1926,36 @@ describe('PaymentsService', () => {
         where: { id: 41, store_id: 1 },
       }));
       expect(client.payments.findFirst).not.toHaveBeenCalled();
+      expect(client.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('hotfix asignar mesa: toma el lock del ciclo de vida antes de leer la orden', async () => {
+      const client = tx(null);
+      await (service as any).createOrUpdateOrderFromPos(client, dto(), user).catch(() => null);
+      expect(client.$queryRaw).toHaveBeenCalled();
+      expect(client.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR UPDATE');
+      expect(client.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        client.orders.findFirst.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('hotfix asignar mesa: un carrito viejo con envío no cobra una orden que ya pasó a mesa', async () => {
+      const client = tx(order, null, { id: 300 });
+      let caught: any;
+      try {
+        await (service as any).createOrUpdateOrderFromPos(
+          client, dto({ shipping_cost: 6000 }), user,
+        );
+      } catch (error) { caught = error; }
+
+      expect(caught).toBeInstanceOf(VendixHttpException);
+      expect(caught.errorCode).toBe(ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001.code);
+      expect(caught.message).toContain('pasó a una mesa');
+      expect(client.table_sessions.findFirst).toHaveBeenCalledWith({
+        where: { order_id: 41, store_id: 1, closed_at: null },
+        select: { id: true },
+      });
+      expect(client.orders.update).not.toHaveBeenCalled();
       expect(client.orders.create).not.toHaveBeenCalled();
     });
 
@@ -2114,7 +2181,10 @@ describe('PaymentsService', () => {
       const result = await (service as any).createOrUpdateOrderFromPos(client, dto(), user);
 
       expect(result.created).toBe(false);
-      expect(client.$queryRaw).not.toHaveBeenCalled();
+      // Solo el lock del ciclo de vida de la orden (hotfix asignar mesa);
+      // nunca el de la sesión de caja del cajero.
+      const rawSql = client.$queryRaw.mock.calls.map((call: any[]) => call[0].join('?'));
+      expect(rawSql.some((sql: string) => sql.includes('cash_register_sessions'))).toBe(false);
       expect(client.orders.update.mock.calls[0][0].data).not.toHaveProperty('origin_cash_session_id');
     });
 
@@ -2410,6 +2480,13 @@ describe('PaymentsService', () => {
         user,
       );
 
+      // La dirección de la propia tienda (sin dueño también) nunca se reutiliza.
+      expect(client.addresses.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: {
+          id: 901, store_id: 1, user_id: null,
+          organization_id: null, type: 'shipping', is_primary: false,
+        },
+      }));
       expect(client.addresses.update).toHaveBeenCalledWith({
         where: { id: 901, store_id: 1 },
         data: expect.objectContaining({ address_line1: 'Calle 5 # 4-3', user_id: null }),
@@ -2417,6 +2494,52 @@ describe('PaymentsService', () => {
       expect(client.addresses.create).not.toHaveBeenCalled();
       expect(client.orders.update).toHaveBeenLastCalledWith(expect.objectContaining({
         data: { shipping_address_id: 901 },
+      }));
+    });
+
+    it('F.2 si la orden apunta a una dirección de la propia tienda, crea la entrega aparte y no la reescribe', async () => {
+      const client: any = tx({ ...order, shipping_address_id: 901 });
+      client.orders.count = jest.fn().mockResolvedValue(0);
+      client.sales_orders = { count: jest.fn().mockResolvedValue(0) };
+      client.bookings.count = jest.fn().mockResolvedValue(0);
+      client.inventory_locations = { count: jest.fn().mockResolvedValue(0) };
+      client.suppliers = { count: jest.fn().mockResolvedValue(0) };
+      client.addresses = {
+        // 901 es el local: solo aparece si la consulta no filtra por tipo.
+        findFirst: jest.fn(async ({ where }: any) =>
+          where.type && where.type !== 'store_physical' ? null : { id: 901 },
+        ),
+        update: jest.fn(),
+        create: jest.fn().mockResolvedValue({ id: 902 }),
+      };
+      jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+      jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+        product_name: 'Artículo', quantity: 1, total_price: 1000, tax_amount_item: 0,
+      });
+      jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+        total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+      });
+      jest.spyOn(service as any, 'calculatePosCouponDiscount').mockResolvedValue({
+        coupon_id: null, coupon_code: null, discount_amount: 0,
+      });
+
+      await (service as any).createOrUpdateOrderFromPos(
+        client,
+        dto({ customer_alias: 'Portería torre B', delivery_type: 'home_delivery',
+          shipping_method_id: 1,
+          shipping_address_snapshot: {
+            address_line1: 'Calle 5 # 4-3', city: 'Bogotá', country_code: 'CO',
+          } }),
+        user,
+      );
+
+      expect(client.addresses.update).not.toHaveBeenCalled();
+      expect(client.addresses.create).toHaveBeenCalledTimes(1);
+      expect(client.addresses.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ address_line1: 'Calle 5 # 4-3', user_id: null }),
+      }));
+      expect(client.orders.update).toHaveBeenLastCalledWith(expect.objectContaining({
+        data: { shipping_address_id: 902 },
       }));
     });
 
@@ -2890,8 +3013,9 @@ describe('PaymentsService', () => {
           }),
           update: jest.fn(),
         },
-        payments: { findFirst: jest.fn(), create: jest.fn() },
+        payments: { findMany: jest.fn(), create: jest.fn() },
         orders: { update: jest.fn() },
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 5 }]),
       };
       let caught: any;
       try {
@@ -2902,7 +3026,7 @@ describe('PaymentsService', () => {
 
       expect(caught).toBeInstanceOf(VendixHttpException);
       expect(caught.errorCode).toBe('SPLIT_ACCOUNT_LOCKED');
-      expect(tx.payments.findFirst).not.toHaveBeenCalled();
+      expect(tx.payments.findMany).not.toHaveBeenCalled();
       expect(tx.orders.update).not.toHaveBeenCalled();
       expect(tx.table_sessions.update).not.toHaveBeenCalled();
     });
@@ -2939,8 +3063,9 @@ describe('PaymentsService', () => {
         // el arrange muere con "Cannot read properties of undefined" antes de
         // llegar al contrato que el test bloquea.
         payments: {
-          findFirst: jest.fn().mockResolvedValue(null),
+          findMany: jest.fn().mockResolvedValue([]),
         },
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 1001 }]),
         orders: {
           update: jest.fn().mockImplementation((args: any) =>
             Promise.resolve({
@@ -3062,10 +3187,10 @@ describe('PaymentsService', () => {
       const { tx, posUser } = arrangeCashSale();
 
       // Pre-existing shim gap (QUI-704): `buildTx` predates the
-      // second-charge guard (`tx.payments.findFirst`), so the shim has
+      // second-charge guard (`tx.payments.findMany`), so the shim has
       // no `payments` client. Scoped to THIS test only (contract:
       // solo el test nuevo) — no `succeeded` payment, close-out proceeds.
-      tx.payments = { findFirst: jest.fn().mockResolvedValue(null) };
+      tx.payments = { findMany: jest.fn().mockResolvedValue([]) };
       // The draft order holds one active line ($10.000) and one line the
       // waiter cancelled earlier. Prisma scoping means `findMany` only
       // resolves what the `where` allows — the cancelled row must never
@@ -6413,6 +6538,7 @@ describe('PaymentsService', () => {
         jest
           .spyOn(service as any, 'hasPendingKitchenItemsTx')
           .mockResolvedValue(false);
+        tx.orders.findFirst = jest.fn().mockResolvedValue({ tip_amount: 700, payments: [] });
 
         await expect(
           service.processPosPayment(buildPosDto(), posUser),
@@ -6420,7 +6546,11 @@ describe('PaymentsService', () => {
 
         expect(tx.payments.create).toHaveBeenCalledWith(
           expect.objectContaining({
-            data: expect.objectContaining({ state: 'succeeded' }),
+            data: expect.objectContaining({
+              state: 'succeeded',
+              // La propina que entró con este pago, para anularla con él.
+              gateway_response: expect.objectContaining({ charged_tip: 700 }),
+            }),
           }),
         );
         expect(tx.orders.update).toHaveBeenCalledWith(
@@ -7464,37 +7594,166 @@ describe('PaymentsService', () => {
       expect(tx.cash_register_movements.create).not.toHaveBeenCalled();
     });
 
-    it('mesa con cobro previo rechaza 409 POS_TABLE_SESSION_ALREADY_CHARGED sin crear filas (QUI-704)', async () => {
-      // Sin espía de orden: la guarda vive en el
-      // `applyPosPaymentToTableSession` real, que corre ANTES de crear los
-      // tramos dentro de la misma transacción.
-      const { tx } = arrangeMultiLegSale(null, false);
+    /** Mesa cuya orden de 100.000 ya tiene `paid` liquidado, por el camino real. */
+    const arrangeTableWithPrior = (paid: number, order: any = {}) => {
+      const arranged = arrangeMultiLegSale(null, false);
+      const { tx, createdPayments } = arranged;
+      const calls: string[] = [];
+      tx.$queryRaw = jest.fn(async () => { calls.push('lock'); return [{ id: 4242 }]; });
       tx.table_sessions.findUnique.mockResolvedValue({
-        id: 99,
-        store_id: 1,
-        order_id: 4242,
-        closed_at: null,
-        order: { id: 4242, store_id: 1 },
+        id: 99, store_id: 1, order_id: 4242, closed_at: null,
+        order: { id: 4242, store_id: 1, grand_total: new Prisma.Decimal(100000), ...order },
       });
-      tx.payments.findFirst.mockResolvedValue({
-        id: 5,
-        transaction_id: 'txn_previo',
-        amount: new Prisma.Decimal(100000),
+      tx.payments.findMany = jest.fn(async ({ where }: any) => {
+        if (where?.state?.in && !where.id) calls.push('payments');
+        return [
+          ...(paid > 0
+            ? [{ id: 5, state: 'succeeded', amount: new Prisma.Decimal(paid), withheld_amount: new Prisma.Decimal(0) }]
+            : []),
+          ...createdPayments,
+        ].filter((row: any) => row.id !== where?.id?.not);
       });
+      return { ...arranged, calls };
+    };
+
+    it('mesa sin saldo rechaza 409 POS_TABLE_SESSION_ALREADY_CHARGED sin crear filas (QUI-704, QUI-1343)', async () => {
+      const { tx, calls } = arrangeTableWithPrior(100000);
 
       const error = await service
-        .processPosPayment(
-          buildMultiDto({ table_session_id: 99 }),
-          posUser,
-        )
+        .processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser)
         .catch((caught) => caught);
 
-      expect(error).toMatchObject({
-        errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED',
-      });
+      expect(error).toMatchObject({ errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED' });
       expect(error.getStatus()).toBe(409);
       expect(tx.payments.create).not.toHaveBeenCalled();
       expect(tx.orders.update).not.toHaveBeenCalled();
+      // El bloqueo de la orden va antes de leer los pagos: el segundo equipo
+      // espera y ve el pago del primero.
+      expect(calls.slice(0, 2)).toEqual(['lock', 'payments']);
+    });
+
+    it('QUI-1343: una orden a crédito con abono no se cobra de contado desde la mesa', async () => {
+      const credit = arrangeTableWithPrior(40000, { payment_form: '2' });
+      await expect(
+        service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+      ).rejects.toMatchObject({ errorCode: 'ORD_PAY_CREDIT_ORDER_001' });
+      expect(credit.tx.payments.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['con abonos solo en Cartera', { total_paid: 40000, remaining_balance: 60000 }, []],
+      ['pagada, devuelta y reactivada', { total_paid: 0, remaining_balance: 0 }, [{ paid_amount: 100000, balance: 0 }]],
+    ])('QUI-1361: una mesa a crédito %s no se cobra por el total', async (_case, balance, receivables) => {
+      const { tx } = arrangeTableWithPrior(0, { payment_form: '2', ...balance });
+      tx.accounts_receivable = { findMany: jest.fn().mockResolvedValue(receivables) };
+      await expect(
+        service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+      ).rejects.toMatchObject({ errorCode: 'ORD_PAY_CREDIT_ORDER_001' });
+      expect(tx.payments.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['mostraba el total viejo', { expected_amount_due: 100000 }],
+      ['no dice qué mostraba', {}],
+    ])('QUI-1343: con 60.000 ya pagados, un cobro de un solo método que %s se rechaza con lo que falta', async (_case, seen) => {
+      const { tx } = arrangeTableWithPrior(60000);
+      const error = await service
+        .processPosPayment(
+          buildMultiDto({
+            table_session_id: 99, payments: undefined,
+            store_payment_method_id: CASH_METHOD_ID, amount_received: 100000, ...seen,
+          }),
+          posUser,
+        )
+        .catch((caught) => caught);
+      expect(error).toMatchObject({ errorCode: 'POS_TABLE_BALANCE_CHANGED_001' });
+      expect(error.getStatus()).toBe(409);
+      expect(error.getResponse()).toMatchObject({
+        message: expect.stringContaining('falta $40.000'),
+        details: { balance_due: 40000 },
+      });
+      expect(tx.payments.create).not.toHaveBeenCalled();
+      expect(tx.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1343: si el total guardado quedó viejo, lo actualiza tras deshacer el cobro', async () => {
+      const { tx } = arrangeTableWithPrior(0, { grand_total: new Prisma.Decimal(90000) });
+      const sessions = (service as any).tableSessionsService;
+      sessions.refreshOpenAccountTotals = jest.fn().mockResolvedValue(undefined);
+      jest.spyOn(service as any, 'createOrUpdateOrderFromPos').mockImplementation(async () =>
+        rejectTableBalanceChanged('El saldo cambió', 100000, 4242));
+      await expect(
+        service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+      ).rejects.toMatchObject({ errorCode: 'POS_TABLE_BALANCE_CHANGED_001' });
+      expect(sessions.refreshOpenAccountTotals).toHaveBeenCalledWith(4242);
+      expect(tx.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1343: el detalle de la orden la está cobrando: la mesa no cobra', async () => {
+      const { tx } = arrangeTableWithPrior(0, { state: 'processing', updated_at: new Date() });
+      await expect(
+        service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+      ).rejects.toMatchObject({ errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' });
+      expect(tx.payments.create).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1343: mesa con pago previo y saldo de 40.000', () => {
+      const arrangeBalance = () => {
+        const arranged = arrangeTableWithPrior(60000);
+        const emitFirst = jest.fn();
+        const sessions = (service as any).tableSessionsService;
+        sessions.emitSessionPaid = jest.fn();
+        sessions.projectOrderPaymentToTableSession.mockResolvedValue({ sessionId: 99, alreadyPaid: true, emitAfterCommit: emitFirst });
+        // La orden ya cuadrada por `applyPosPaymentToTableSession`: 100.000 con 60.000 pagados.
+        jest.spyOn(service as any, 'createOrUpdateOrderFromPos').mockResolvedValue({
+          order: arranged.order, hasSerialized: false, promotionsSnapshot: [], appliedPromotions: [],
+          couponInfo: { coupon_id: null, coupon_code: null, discount_amount: 0 },
+          kitchenFire: null, closedSessionId: null, tableSessionOrderId: 4242, tableBalanceDue: 40000,
+        });
+        return { ...arranged, sessions };
+      };
+
+      it('cobra solo lo que falta, da vuelto sobre ese monto y avisa a los demás equipos', async () => {
+        const { tx, sessions } = arrangeBalance();
+        const result: any = await service.processPosPayment(
+          buildMultiDto({
+            table_session_id: 99, payments: undefined,
+            store_payment_method_id: CASH_METHOD_ID, amount_received: 50000,
+          }),
+          posUser,
+        );
+        expect(tx.payments.create).toHaveBeenCalledTimes(1);
+        expect(tx.payments.create.mock.calls[0][0].data).toMatchObject({ amount: 40000, state: 'succeeded' });
+        expect(result.payment.change).toBe(10000);
+        expect(receivedPayloads().map((p) => Number(p.amount))).toEqual([40000]);
+        expect(result.order.status).toBe('finished');
+        expect(sessions.emitSessionPaid).toHaveBeenCalledTimes(1);
+        // Los 60.000 previos no estaban en `total_paid` (pago por pasarela): el
+        // saldo sale de los pagos y la orden no queda con una deuda falsa.
+        const balances = tx.orders.update.mock.calls
+          .map(([args]: any[]) => args.data)
+          .filter((data: any) => data.total_paid != null);
+        expect(balances.at(-1)).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+      });
+
+      it('rechaza tramos que suman el total de la cuenta en vez del saldo', async () => {
+        const { tx } = arrangeBalance();
+        await expect(
+          service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+        ).rejects.toMatchObject({ errorCode: 'PAY_MULTI_TENDER_SUM_MISMATCH' });
+        expect(tx.payments.create).not.toHaveBeenCalled();
+      });
+    });
+
+    it('QUI-1343: anular el pago y volver a cobrar avisa a los demás equipos aunque siga `paid_at`', async () => {
+      arrangeMultiLegSale(4242);
+      const sessions = (service as any).tableSessionsService;
+      sessions.emitSessionPaid = jest.fn();
+      const emitAfterCommit = jest.fn();
+      sessions.projectOrderPaymentToTableSession.mockResolvedValue({ sessionId: 99, alreadyPaid: true, emitAfterCommit });
+      await service.processPosPayment(buildMultiDto(), posUser);
+      expect(sessions.emitSessionPaid).toHaveBeenCalledTimes(1);
+      expect(emitAfterCommit).not.toHaveBeenCalled();
     });
 
     it('mesa multimétodo proyecta TODOS los ids del acto y emite una sola vez', async () => {

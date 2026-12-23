@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { entity_type_enum, order_items, payments_state_enum, Prisma } from '@prisma/client';
 import { filter } from 'rxjs';
@@ -51,6 +51,9 @@ import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
 import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
+import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
+import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
 import { buildPaymentReceivedEvents } from '../payments/utils/payment-received-event.util';
 import { buildOrderSaleTaxPayload } from '../payments/utils/order-sale-tax-payload.util';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
@@ -182,7 +185,10 @@ const SESSION_ITEM_SERVICE_STATE_INCLUDE = {
       id: true,
       status: true,
       kitchen_ticket_id: true,
-      kitchen_ticket: { select: { id: true, status: true, daily_number: true, fired_at: true } },
+      is_delivery_only: true,
+      kitchen_ticket: {
+        select: { id: true, status: true, daily_number: true, fired_at: true, kds: { select: { name: true } } },
+      },
     },
   },
 } satisfies Prisma.order_itemsInclude;
@@ -271,6 +277,9 @@ export class ServiceSessionsService {
     private readonly moduleRef: ModuleRef,
     // QUI-1196: the store may send the access link with its own template.
     private readonly customerFlows: CustomerFlowSenderService,
+    private readonly orderHistory: OrderHistoryService,
+    // QUI-1366 — opcional solo para los specs; el módulo siempre lo provee.
+    @Optional() private readonly kitchenFire?: KitchenFireService,
   ) {}
 
   /**
@@ -1458,7 +1467,12 @@ export class ServiceSessionsService {
    * same row the attention shows («Cancelado · No se cobra»); this leaves it on the timeline and tells the open
    * screens (attention page, board) live. Called after the order commit (`order.item_cancelled`).
    */
-  async announceItemCancelledFromOrder(orderId: number, orderItemId: number): Promise<number | null> {
+  async announceItemCancelledFromOrder(
+    orderId: number,
+    orderItemId: number,
+    /** QUI-1333 — cancelación parcial: unidades canceladas (ausente = línea entera). */
+    unitsCancelled?: number,
+  ): Promise<number | null> {
     const { storeId, userId } = this.requireContext();
     const session = await this.prisma.service_sessions.findFirst({
       where: { store_id: storeId, order_id: orderId, status: { in: ACTIVE_SESSION_STATUSES } },
@@ -1466,8 +1480,13 @@ export class ServiceSessionsService {
     });
     if (!session) return null;
     const item = await this.prisma.order_items.findFirst({ where: { id: orderItemId, order_id: orderId }, select: { product_name: true } });
+    const productName = item?.product_name ?? 'un ítem';
+    const message =
+      unitsCancelled != null && unitsCancelled > 0
+        ? `Se cancel${unitsCancelled === 1 ? 'ó' : 'aron'} ${unitsCancelled} de ${productName} desde la orden`
+        : `Se canceló ${productName} desde la orden`;
     await this.prisma.$transaction((tx) =>
-      this.writeProgress(tx, storeId, session.id, 'item_cancelled', userId ?? null, `Se canceló ${item?.product_name ?? 'un ítem'} desde la orden`),
+      this.writeProgress(tx, storeId, session.id, 'item_cancelled', userId ?? null, message),
     );
     this.emit(storeId, session.id, 'item_cancelled', { order_id: orderId, item_id: orderItemId });
     return session.id;
@@ -1758,6 +1777,8 @@ export class ServiceSessionsService {
       }
     }
     this.emit(storeId, id, dto.action === 'resume' ? 'resumed' : dto.action === 'pause' ? 'paused' : nextStatus, { status: nextStatus });
+    // QUI-1366 — sin atención abierta, la barra vuelve a poder entregar lo ya listo.
+    if (terminal && existing.order_id) await this.kitchenFire?.emitOpenDeliveryTicketsOfOrder(existing.order_id);
     return { updated, balancePending };
   }
 
@@ -2856,6 +2877,14 @@ export class ServiceSessionsService {
         items.push(await this.addItemTx(tx, storeId, userId ?? null, session, dto, now));
       }
       const orderId = session.order_id!;
+      // QUI-1357: motivo, valor y persona de cada precio cambiado, en la misma transacción.
+      await recordItemPriceOverrides(this.orderHistory, tx, {
+        orderId,
+        storeId,
+        organizationId: RequestContextService.getContext()?.organization_id ?? null,
+        origin: 'service_station',
+        items,
+      });
       const totals = await this.recalcOrderTotals(tx, orderId, now);
       // S8: in recharge mode the consumption cannot pass what the customer has deposited.
       if (live.deposit_exhausted_policy === 'recharge' && live.deposit_policy && DEPOSIT_POLICIES.includes(live.deposit_policy)) {
@@ -2971,7 +3000,7 @@ export class ServiceSessionsService {
     if (priceOverridden) this.requirePosPriceOverridePermission();
     const lineName = variant ? `${product.name} - ${variant.name || variant.sku}` : product.name;
     const tracksInventory = variant?.track_inventory_override ?? product.track_inventory;
-    const taxRows = await resolveFullTaxRowsByProductId(tx, [product.id]);
+    const lineTaxRows = (await resolveFullTaxRowsByProductId(tx, [product.id])).get(product.id) ?? [];
 
     if (!session.order_id) {
       const currency = await this.settings.getStoreCurrency();
@@ -3053,8 +3082,17 @@ export class ServiceSessionsService {
         quantity: qty,
         item_type: product.product_type === 'physical' ? 'physical' : 'service',
         is_price_overridden: priceOverridden,
+        // QUI-1357: por qué, quién y desde qué precio (el final lleva el impuesto, igual que el cobrado).
+        ...(priceOverridden
+          ? {
+              price_override_reason: dto.price_override_reason?.trim() || null,
+              price_overridden_by_user_id: userId,
+              catalog_unit_price: new Prisma.Decimal(catalogPrice),
+              catalog_final_price: buildSessionTaxedLine(catalogPrice, 1, lineTaxRows).final_unit_price,
+            }
+          : {}),
         updated_at: now,
-        ...buildSessionTaxedLine(unitPrice, qty, taxRows.get(product.id) ?? []),
+        ...buildSessionTaxedLine(unitPrice, qty, lineTaxRows),
       },
     });
 
@@ -3065,7 +3103,7 @@ export class ServiceSessionsService {
   /**
    * Totales de la cuenta SVC con el mismo criterio que la cuenta de mesa:
    * subtotal = suma de bases, IVA = suma de `order_item_taxes` (o `tax_amount_item`
-   * por unidad si la línea no tiene desglose), total = subtotal + IVA.
+   * por unidad si la línea no tiene desglose), total = subtotal + IVA - descuento + propina.
    */
   private async recalcOrderTotals(tx: Prisma.TransactionClient, orderId: number, now: Date) {
     const totals = await writeSessionOrderTotals(tx, orderId, now);
@@ -3575,7 +3613,8 @@ export class ServiceSessionsService {
           storeId,
           sessionId,
           orderId,
-          amountCents: toCents(final.grandTotal),
+          // The cap is compared without the tip (`ensureChargeBudget`, `payOrder`).
+          amountCents: toCents(final.grandTotal) - toCents(final.tip),
           currency: prep.currency,
           raiseOnly: true,
           onlyIfCapped: true,
@@ -3903,8 +3942,8 @@ export class ServiceSessionsService {
     const currency = order?.currency ?? (await this.settings.getStoreCurrency());
     const before = await computeSessionOrderTotals(tx, orderId);
     const consumptionCents = toCents(before.grandTotal) - (await reservationFeeGrossCents(tx, orderId, session.id));
-    // Question 6: the rental and extension lines are billed but never count towards the minimum spend.
-    const minimumBasisCents = Math.max(0, consumptionCents - (await nonConsumptionGrossCents(tx, orderId)));
+    // Question 6: the rental and extension lines are billed but never count towards the minimum spend; nor does the tip.
+    const minimumBasisCents = Math.max(0, consumptionCents - toCents(before.tip) - (await nonConsumptionGrossCents(tx, orderId)));
     // A paid or closed account cannot grow lines: its leftover is only refunded or credited.
     const leftoverPolicy = draft ? (session.leftover_policy as SessionLeftoverPolicy | null) : null;
     // Same `planSettlement` the summary and the recharge guard run (`settlementPlanNow`), here with the live lines and the fee policy.

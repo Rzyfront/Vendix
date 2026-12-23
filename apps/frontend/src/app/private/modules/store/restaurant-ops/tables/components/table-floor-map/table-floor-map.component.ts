@@ -2,6 +2,7 @@ import {
   Component,
   ElementRef,
   afterNextRender,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -12,9 +13,12 @@ import {
   viewChild,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import type { IconName } from '../../../../../../../shared/components/icon/icons.registry';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
+import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { Table, TableStatus } from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
 import { AdminTablesSseService, type AdminTablesLivePayload } from '../../services/admin-tables-sse.service';
@@ -114,6 +118,10 @@ const WHEEL_ZOOM_FACTOR = 0.0015;
 })
 export class TableFloorMapComponent {
   private readonly adminTablesSse = inject(AdminTablesSseService);
+  private readonly tablesService = inject(TablesService);
+  private readonly toastService = inject(ToastService);
+  private readonly authFacade = inject(AuthFacade);
+  private readonly destroyRef = inject(DestroyRef);
   readonly tables = input.required<Table[]>();
   readonly editable = input<boolean>(false);
   /**
@@ -145,6 +153,21 @@ export class TableFloorMapComponent {
   readonly callingTableId = input<number | null>(null);
   readonly tableClicked = output<Table>();
   readonly tableMoved = output<TableMovedEvent>();
+  /**
+   * Hotfix «Limpieza → Disponible»: la mesa quedó disponible tras tocar su
+   * píldora de limpieza. El padre recarga su fuente de mesas.
+   */
+  readonly tableReleased = output<Table>();
+
+  /**
+   * La píldora «Limpieza» es accionable solo con el mismo permiso que el
+   * PATCH de estado (`store:tables:update`); sin él, el clic sigue igual.
+   */
+  readonly canMarkAvailable = computed(() =>
+    this.authFacade.userPermissions().includes('store:tables:update'),
+  );
+  /** Mesa cuya liberación está en curso (evita el doble envío). */
+  readonly releasingTableId = signal<number | null>(null);
 
   readonly viewport = viewChild<ElementRef<HTMLElement>>('viewport');
 
@@ -167,7 +190,6 @@ export class TableFloorMapComponent {
 
   /** Id de la mesa con destello visible (expira 1s tras el llamado). */
   private readonly callingVisibleId = signal<number | null>(null);
-  private readonly paidSessionIds = signal<Set<number>>(new Set());
   private callingTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Id de la mesa en drag (null = se está paneando el fondo o nada). */
@@ -197,19 +219,6 @@ export class TableFloorMapComponent {
   private static readonly MAX_FIT_ATTEMPTS = 5;
 
   constructor() {
-    // Only session_paid certifies a settled check. payment.confirmed can be
-    // partial, so the generic live payment_state is not enough for "Pagada".
-    effect(() => {
-      const event = this.adminTablesSse.lastEvent();
-      if (event?.type === 'snapshot') {
-        this.paidSessionIds.set(new Set(
-          event.data.sessions.filter((session) => !!session.paid_at).map((session) => session.id),
-        ));
-      } else if (event?.type === 'session_paid') {
-        this.paidSessionIds.update((ids) => new Set(ids).add(event.data.table_session_id));
-      }
-    });
-
     // Destello dorado del llamado al mesero: refleja `callingTableId`
     // en una señal interna que expira 4s después (signals + setTimeout,
     // sin NgZone). Un llamado nuevo reinicia el temporizador.
@@ -269,7 +278,8 @@ export class TableFloorMapComponent {
     const overrides = this.localPositions();
     const liveMap = this.liveCounts();
     const callingId = this.callingVisibleId();
-    const paidSessionIds = this.paidSessionIds();
+    // Only session_paid certifies a settled check: payment.confirmed can be partial.
+    const paidSessionIds = this.adminTablesSse.paidSessionIds();
     let autoIndex = 0;
     // Reserve all fixed positions before assigning grid slots, regardless of
     // their order in the input list. Drag overrides take precedence here too.
@@ -323,7 +333,13 @@ export class TableFloorMapComponent {
         guestCount: t.active_session?.guest_count ?? null,
         customerLabel: t.active_session?.customer_label?.trim() || null,
         isPaid: sessionId != null && (
-          !!t.active_session?.paid_at || paidSessionIds.has(sessionId)
+          // QUI-1362 — `paid_at` puede ser de un cobro ya anulado: si la cuenta
+          // debe algo y no tiene pagos vigentes, la mesa no está pagada. Una cuenta
+          // de $0 nunca tiene fila de pago: ahí manda la marca.
+          (!!t.active_session?.paid_at &&
+            !(t.active_session.account?.money?.payment_state === 'unpaid' &&
+              Number(t.active_session.account.money.grand_total) > 0)) ||
+          paidSessionIds.has(sessionId)
         ),
         live,
         isCalling: callingId != null && callingId === t.id,
@@ -372,6 +388,52 @@ export class TableFloorMapComponent {
     }
     (ev.target as HTMLElement).setPointerCapture?.(ev.pointerId);
     ev.preventDefault();
+  }
+
+  /** True si la píldora de estado de esta celda marca la mesa disponible. */
+  isCleaningActionable(cell: TableCell): boolean {
+    return cell.displayStatus === 'cleaning' && this.canMarkAvailable();
+  }
+
+  /**
+   * Pointerdown sobre la píldora «Limpieza»: no inicia drag/pan ni el click
+   * de la tarjeta, para que el click lo resuelva solo la píldora.
+   */
+  onStatusPointerDown(ev: PointerEvent, cell: TableCell): void {
+    if (this.isCleaningActionable(cell)) ev.stopPropagation();
+  }
+
+  /**
+   * Un toque (o Enter/Espacio) en la píldora «Limpieza» deja la mesa
+   * disponible sin pasar por el modal de estado. Reutiliza
+   * `TablesService.releaseTable`, que cierra antes la sesión activa si la hay.
+   */
+  markCleaningAvailable(ev: Event, cell: TableCell): void {
+    if (!this.isCleaningActionable(cell)) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+    if (this.releasingTableId() != null) return;
+    const t = cell.table;
+    this.releasingTableId.set(t.id);
+    this.tablesService
+      .releaseTable(t.id, t.active_session?.id ?? null)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.releasingTableId.set(null);
+          // `t.name` ya suele traer el prefijo «Mesa».
+          this.toastService.success(`${t.name} disponible`);
+          this.tableReleased.emit(t);
+        },
+        error: (err: unknown) => {
+          this.releasingTableId.set(null);
+          this.toastService.error(
+            typeof err === 'string'
+              ? err
+              : 'No se pudo marcar la mesa como disponible',
+          );
+        },
+      });
   }
 
   onPointerMove(ev: PointerEvent): void {

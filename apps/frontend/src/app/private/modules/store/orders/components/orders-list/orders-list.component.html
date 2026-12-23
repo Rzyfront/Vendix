@@ -1,77 +1,173 @@
+@if (embedded) {
+<!-- QUI-1328 — incrustado («Mi restaurante»): una barra y siempre tabla. -->
+<div class="flex h-full min-h-0 flex-col" data-testid="orders-embedded">
+  <div
+    class="orders-embedded-bar flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1.5 sm:flex-nowrap"
+    data-testid="orders-embedded-bar"
+  >
+    <div
+      class="scrollbar-none flex min-w-0 max-w-full basis-full items-center gap-1 overflow-x-auto sm:basis-auto"
+      role="group"
+      aria-label="Filtros rápidos de órdenes"
+    >
+      @for (option of quickFilters; track option.id) {
+        <button
+          type="button"
+          data-testid="orders-quick-filter"
+          class="inline-flex h-[var(--orders-control-h)] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+          [class]="quickFilter() === option.id
+            ? 'border-primary/25 bg-primary/10 text-primary-on-tint'
+            : 'border-border bg-surface text-text-secondary hover:text-text-primary'"
+          [attr.aria-pressed]="quickFilter() === option.id"
+          (click)="setQuickFilter(option.id)"
+        >
+          {{ option.label }}
+          @if (quickFilter() === option.id && !loading()) {
+            <span class="tabular-nums">({{ totalItems() }})</span>
+          }
+        </button>
+      }
+    </div>
+    <app-inputsearch
+      class="min-w-24 flex-1 basis-24"
+      size="sm"
+      placeholder="Buscar..."
+      ariaLabel="Buscar órdenes"
+      [debounceTime]="500"
+      [ngModel]="searchTerm()"
+      (searchChange)="onSearchChange($event)"
+    ></app-inputsearch>
+    <app-options-dropdown
+      class="shrink-0"
+      [iconOnly]="true"
+      [panelFit]="true"
+      [filters]="filterConfigs()"
+      [filterValues]="filterValues()"
+      [actions]="dropdownActions()"
+      [isLoading]="loading()"
+      (filterChange)="onFilterChange($event)"
+      (clearAllFilters)="clearFilters()"
+      (actionClick)="onActionClick($event)"
+    ></app-options-dropdown>
+  </div>
+
+  <div class="min-h-0 flex-1">
+    @if (loading() && orders().length === 0) {
+      <div class="h-full overflow-y-auto p-6 text-center" role="status">
+        <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+        <p class="mt-2 text-sm text-text-secondary">Cargando órdenes...</p>
+      </div>
+    } @else if (orders().length === 0) {
+      <app-empty-state
+        class="block h-full overflow-y-auto"
+        icon="shopping-bag"
+        size="sm"
+        [title]="getEmptyStateTitle()"
+        [description]="getEmptyStateDescription()"
+        [showActionButton]="false"
+        [showClearFilters]="hasFilters()"
+        (clearFiltersClick)="clearFilters()"
+      ></app-empty-state>
+    } @else {
+      <!-- Un solo contenedor se desplaza en los dos ejes (el de `app-table`):
+           los títulos quedan fijos y la barra horizontal siempre a la vista.
+           No se desmonta al recargar: así conserva el orden elegido. -->
+      <div class="orders-embedded-table h-full">
+        <app-table
+          class="block h-full"
+          [data]="orders()"
+          [columns]="embeddedColumns()"
+          [actions]="actions"
+          size="sm"
+          customClasses="table-scrollable max-h-full !overflow-auto !rounded-none !border-0 !shadow-none"
+          rowLabelKey="order_number"
+          [loading]="loading()"
+          [sortable]="true"
+          [rowClass]="rowClassFn"
+          (sort)="onSort($event)"
+          (rowClick)="handleViewOrder($event.id)"
+        ></app-table>
+      </div>
+    }
+  </div>
+
+  @if (!loading() && totalPages() > 1) {
+    <div class="shrink-0 border-t border-border px-2 py-1">
+      <app-pagination
+        [currentPage]="_filters.page || 1"
+        [totalPages]="totalPages()"
+        [total]="totalItems()"
+        [limit]="_filters.limit || 10"
+        (pageChange)="onPageChange($event)"
+      ></app-pagination>
+    </div>
+  }
+</div>
+} @else {
 <div class="md:space-y-4">
   <!-- Lista de Órdenes -->
   <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[600px]">
     <!-- Search Section: sticky below stats on mobile, normal on desktop -->
-    <div class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border">
-      <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-        <!-- Title - smaller on mobile, larger on desktop -->
-        <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-          Órdenes ({{ totalItems() }})
-        </h2>
+    <app-list-search-bar
+      label="Órdenes"
+      [total]="totalItems()"
+      itemsName="órdenes"
+      placeholder="Buscar órdenes..."
+      [debounceTime]="1000"
+      [searchValue]="searchTerm()"
+      (searchChange)="onSearchChange($event)"
+      [showOptions]="false"
+    >
+      <app-options-dropdown
+        class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+        [filters]="filterConfigs()"
+        [filterValues]="filterValues()"
+        [headerPin]="salesHeaderPin"
+        [actions]="dropdownActions()"
+        [isLoading]="loading()"
+        (filterChange)="onFilterChange($event)"
+        (clearAllFilters)="clearFilters()"
+        (actionClick)="onActionClick($event)"
+      ></app-options-dropdown>
 
-        <!-- Search row - horizontal on mobile -->
-        <div class="flex items-center gap-2 w-full md:w-auto">
-          <app-inputsearch
-            class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-            size="sm"
-            placeholder="Buscar órdenes..."
-            [debounceTime]="1000"
-            [ngModel]="searchTerm()"
-            (searchChange)="onSearchChange($event)"
-          ></app-inputsearch>
+      <app-button
+        [variant]="dispatchableFilter() ? 'primary' : 'outline'"
+        size="md"
+        [iconOnlyMobile]="true"
+        customClasses="!h-10 !w-10 !px-0 !shadow-none sm:!h-11 sm:!w-11 md:!h-11 md:!w-auto md:!px-4"
+        class="shrink-0"
+        [ariaLabel]="dispatchableFilter() ? 'Quitar filtro Por enviar' : 'Filtrar Por enviar'"
+        [ariaPressed]="dispatchableFilter()"
+        [attr.title]="
+          dispatchableFilter()
+            ? 'Mostrando solo órdenes por enviar — clic para quitar el filtro'
+            : 'Filtrar órdenes pendientes de despacho (state=processing, delivery_type ≠ direct_delivery)'
+        "
+        (clicked)="toggleDispatchable()"
+      >
+        <app-icon slot="icon" name="truck" [size]="16"></app-icon>
+        Por enviar
+      </app-button>
 
-          <app-options-dropdown
-            class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-            [filters]="filterConfigs()"
-            [filterValues]="filterValues()"
-            [headerPin]="salesHeaderPin"
-            [actions]="dropdownActions()"
-            [isLoading]="loading()"
-            (filterChange)="onFilterChange($event)"
-            (clearAllFilters)="clearFilters()"
-            (actionClick)="onActionClick($event)"
-          ></app-options-dropdown>
-
-          <app-button
-            [variant]="dispatchableFilter() ? 'primary' : 'outline'"
-            size="md"
-            [iconOnlyMobile]="true"
-            customClasses="!h-10 !w-10 !px-0 !shadow-none sm:!h-11 sm:!w-11 md:!h-11 md:!w-auto md:!px-4"
-            class="shrink-0"
-            [ariaLabel]="dispatchableFilter() ? 'Quitar filtro Por enviar' : 'Filtrar Por enviar'"
-            [ariaPressed]="dispatchableFilter()"
-            [attr.title]="
-              dispatchableFilter()
-                ? 'Mostrando solo órdenes por enviar — clic para quitar el filtro'
-                : 'Filtrar órdenes pendientes de despacho (state=processing, delivery_type ≠ direct_delivery)'
-            "
-            (clicked)="toggleDispatchable()"
-          >
-            <app-icon slot="icon" name="truck" [size]="16"></app-icon>
-            Por enviar
-          </app-button>
-
-          <app-button
-            [variant]="pendingBalanceFilter() ? 'primary' : 'outline'"
-            size="md"
-            [iconOnlyMobile]="true"
-            customClasses="!h-10 !w-10 !px-0 !shadow-none sm:!h-11 sm:!w-11 md:!h-11 md:!w-auto md:!px-4"
-            class="shrink-0"
-            [ariaLabel]="pendingBalanceFilter() ? 'Quitar filtro Sin pagar' : 'Filtrar Sin pagar'"
-            [ariaPressed]="pendingBalanceFilter()"
-            [attr.title]="
-              pendingBalanceFilter()
-                ? 'Mostrando solo órdenes con saldo por cobrar — clic para quitar el filtro'
-                : 'Ver solo las órdenes sin pagar o pagadas en parte'
-            "
-            (clicked)="togglePendingBalance()"
-          >
-            <app-icon slot="icon" name="hand-coins" [size]="16"></app-icon>
-            Sin pagar
-          </app-button>
-        </div>
-      </div>
-    </div>
+      <app-button
+        [variant]="pendingBalanceFilter() ? 'primary' : 'outline'"
+        size="md"
+        [iconOnlyMobile]="true"
+        customClasses="!h-10 !w-10 !px-0 !shadow-none sm:!h-11 sm:!w-11 md:!h-11 md:!w-auto md:!px-4"
+        class="shrink-0"
+        [ariaLabel]="pendingBalanceFilter() ? 'Quitar filtro Sin pagar' : 'Filtrar Sin pagar'"
+        [ariaPressed]="pendingBalanceFilter()"
+        [attr.title]="
+          pendingBalanceFilter()
+            ? 'Mostrando solo órdenes con saldo por cobrar — clic para quitar el filtro'
+            : 'Ver solo las órdenes sin pagar o pagadas en parte'
+        "
+        (clicked)="togglePendingBalance()"
+      >
+        <app-icon slot="icon" name="hand-coins" [size]="16"></app-icon>
+        Sin pagar
+      </app-button>
+    </app-list-search-bar>
 
     <!-- Estado de Carga -->
     @if (loading()) {
@@ -127,3 +223,4 @@
     }
   </app-card>
 </div>
+}

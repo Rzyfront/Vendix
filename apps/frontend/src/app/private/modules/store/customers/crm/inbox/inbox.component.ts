@@ -13,8 +13,6 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
   EmptyStateComponent,
-  StatsComponent,
-  StickyHeaderComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type { StickyHeaderActionButton } from '../../../../../../shared/components';
@@ -31,12 +29,7 @@ import {
   CrmEmailResendResult,
   CrmMessage,
 } from './crm-inbox.interface';
-import {
-  INBOX_TABS,
-  SENT_EMAILS_ROUTE,
-  inboxQuery,
-  mergeMessages,
-} from './crm-inbox.utils';
+import { figureLabel, inboxQuery, mergeMessages } from './crm-inbox.utils';
 import { CrmInboxFiltersState } from './crm-inbox-filters.state';
 import {
   ConversationListComponent,
@@ -46,6 +39,12 @@ import {
   ConversationThreadComponent,
   ThreadAction,
 } from './components/conversation-thread.component';
+import {
+  InboxConnection,
+  InboxFigure,
+  InboxHeaderComponent,
+} from './components/inbox-header.component';
+import { FillScreenDirective } from './fill-screen.directive';
 import { AssignConversationModalComponent } from './components/assign-conversation-modal.component';
 import { EmailDetailModalComponent } from './components/email-detail-modal.component';
 import { EmailChannelSettingsModalComponent } from './components/email-channel-settings-modal.component';
@@ -67,10 +66,11 @@ const REFRESH_DEBOUNCE_MS = 400;
   selector: 'app-crm-inbox',
   standalone: true,
   providers: [CrmInboxStreamService],
+  hostDirectives: [FillScreenDirective],
+  host: { class: 'block w-full overflow-hidden' },
   imports: [
     EmptyStateComponent,
-    StatsComponent,
-    StickyHeaderComponent,
+    InboxHeaderComponent,
     ConversationListComponent,
     ConversationThreadComponent,
     AssignConversationModalComponent,
@@ -78,69 +78,21 @@ const REFRESH_DEBOUNCE_MS = 400;
     EmailChannelSettingsModalComponent,
     QuickRepliesManagerModalComponent,
   ],
-  styles: [
-    `
-      .inbox-panes {
-        /* Header with tabs, stats and margins (QUI-1198 adds the tabs row). */
-        height: calc(100dvh - 14rem);
-        min-height: 28rem;
-      }
-    `,
-  ],
   template: `
-    <section class="w-full">
-      <app-sticky-header
-        title="Bandeja"
-        subtitle="Conversaciones de WhatsApp, SMS y correo con tus clientes."
-        icon="inbox"
-        [tabs]="tabs"
-        activeTab="conversations"
-        tabsAriaLabel="Vista de la Bandeja"
+    <section class="flex h-full min-h-0 w-full flex-col pb-1 md:pb-2">
+      <app-crm-inbox-header
+        view="conversations"
+        [figures]="figures()"
         [actions]="headerActions()"
-        (tabChanged)="onTab($event)"
+        [connection]="connection()"
+        [minimal]="showThread()"
+        [summary]="unreadSummary()"
+        (figureClicked)="onFigure($event)"
         (actionClicked)="onHeaderAction($event)"
-      ></app-sticky-header>
-
-      <div class="stats-container mb-4">
-        <app-stats
-          title="Abiertas"
-          [value]="stats()?.open ?? 0"
-          iconName="message-circle"
-          [loading]="statsLoading()"
-          [clickable]="true"
-          (click)="filter.set('open')"
-        ></app-stats>
-        @if (canAssign()) {
-          <app-stats
-            title="Sin asignar"
-            [value]="stats()?.unassigned ?? 0"
-            iconName="user-x"
-            iconBgColor="bg-warning/10"
-            iconColor="text-warning"
-            [loading]="statsLoading()"
-            [clickable]="true"
-            (click)="filter.set('unassigned')"
-          ></app-stats>
-        }
-        <app-stats
-          title="Mías"
-          [value]="stats()?.mine ?? 0"
-          iconName="user-check"
-          [loading]="statsLoading()"
-          [clickable]="true"
-          (click)="filter.set('mine')"
-        ></app-stats>
-        <app-stats
-          title="Sin leer"
-          [value]="stats()?.unread ?? 0"
-          iconName="inbox"
-          [smallText]="streamLabel()"
-          [loading]="statsLoading()"
-        ></app-stats>
-      </div>
+      ></app-crm-inbox-header>
 
       <div
-        class="inbox-panes flex overflow-hidden rounded-2xl border border-[var(--color-border)] bg-surface"
+        class="flex min-h-0 flex-1 overflow-hidden rounded-2xl border border-[var(--color-border)] bg-surface"
       >
         <aside
           class="min-h-0 w-full flex-col border-[var(--color-border)] lg:flex lg:w-96 lg:shrink-0 lg:border-r"
@@ -188,6 +140,7 @@ const REFRESH_DEBOUNCE_MS = 400;
               [canAssign]="canAssign()"
               [canCreateCustomer]="canCreateCustomer()"
               [busy]="busy()"
+              [condensed]="keyboardOpen()"
               (back)="deselect()"
               (retry)="openConversation(conversation.id)"
               (loadOlder)="loadOlder()"
@@ -261,11 +214,9 @@ export class InboxComponent {
   private readonly destroyRef = inject(DestroyRef);
   protected readonly auth = inject(AuthFacade);
   private readonly settings = inject(StoreSettingsFacade);
+  protected readonly keyboardOpen = inject(FillScreenDirective).keyboardOpen;
   /** Days of the date filter are store days, like the API reads them (r9 H11). */
   protected readonly timezone = computed(() => this.settings.timezone());
-
-  /** «Conversaciones» and «Correos enviados» (QUI-1198). */
-  protected readonly tabs = INBOX_TABS;
 
   // List
   protected readonly filter = signal<InboxFilter>('all');
@@ -329,17 +280,51 @@ export class InboxComponent {
       this.auth.hasPermission('store:settings:update') || this.auth.isOwner(),
   );
 
-  protected readonly streamLabel = computed(() => {
+  protected readonly connection = computed<InboxConnection | null>(() => {
     switch (this.stream.state()) {
       case 'open':
-        return 'En vivo';
+        return { label: 'En vivo', live: true };
       case 'reconnecting':
-        return 'Reconectando…';
+        return { label: 'Reconectando…', live: false };
       case 'connecting':
-        return 'Conectando…';
+        return { label: 'Conectando…', live: false };
       default:
-        return '';
+        return null;
     }
+  });
+
+  /** QUI-1338 · The figures of the header line; the same ones filter as before. */
+  protected readonly figures = computed<InboxFigure[]>(() => {
+    const stats = this.stats();
+    const figure = (
+      id: keyof CrmConversationStats,
+      one: string,
+      many: string,
+      hint = '',
+    ): InboxFigure => {
+      // Not loaded is «—», never a 0 that reads as «none».
+      const value = stats?.[id] ?? (this.statsLoading() ? '…' : '—');
+      return {
+        id,
+        value,
+        label: figureLabel(value, one, many),
+        clickable: hint !== '',
+        active: this.filter() === id,
+        hint,
+      };
+    };
+    return [
+      figure('open', 'abierta', 'abiertas', 'Ver las conversaciones abiertas'),
+      ...(this.canAssign()
+        ? [figure('unassigned', 'sin asignar', 'sin asignar', 'Ver las conversaciones sin asignar')]
+        : []),
+      figure('mine', 'mía', 'mías', 'Ver mis conversaciones'),
+      figure('unread', 'sin leer', 'sin leer'),
+    ];
+  });
+  protected readonly unreadSummary = computed(() => {
+    const unread = this.stats()?.unread ?? 0;
+    return unread > 0 ? `${unread} sin leer` : '';
   });
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
@@ -411,8 +396,8 @@ export class InboxComponent {
     });
   }
 
-  protected onTab(id: string): void {
-    if (id === 'emails') void this.router.navigateByUrl(SENT_EMAILS_ROUTE);
+  protected onFigure(id: string): void {
+    if (id === 'open' || id === 'unassigned' || id === 'mine') this.filter.set(id);
   }
 
   protected onHeaderAction(id: string): void {

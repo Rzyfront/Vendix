@@ -16,7 +16,7 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
   const SHIPPING_INVOICE_ITEM_ID = 501;
   const UNIT_PRICE = 1000;
 
-  type Refund = { id: number; qty: number; shipping?: number };
+  type Refund = { id: number; qty: number; shipping?: number; state?: string; gateway_response?: unknown };
   type BridgeRow = { refund_item_id: number; status: string; qty: number };
   type CreditedNoteMock = {
     refund_id: number | null;
@@ -46,7 +46,8 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
     const itemQty = opts.itemQty ?? 1;
     const refunds = opts.refunds.map((r) => ({
       id: r.id,
-      state: 'completed',
+      state: r.state ?? 'completed',
+      gateway_response: r.gateway_response ?? null,
       shipping_refund: r.shipping ? dec(r.shipping) : null,
       refund_items:
         r.qty > 0
@@ -178,6 +179,24 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
 
     expect(result.fe_notice).toBeNull();
     expect(result.pending_nc_refund_ids).toEqual([]);
+  });
+
+  it('QUI-1359: sin confirmar por la pasarela no se pide su NC; al confirmarse, el aviso vuelve', async () => {
+    const pendingOf = async (refund: Partial<Refund>) =>
+      (await harness({ itemQty: 2, refunds: [{ id: 11, qty: 1, ...refund }, { id: 12, qty: 1 }] })
+        .service.getCoverage(ORDER_ID)).pending_nc_refund_ids;
+    const waiting = { awaiting_gateway: true };
+
+    expect(await pendingOf({ state: 'processing', gateway_response: waiting })).toEqual([12]);
+    expect(await pendingOf({ state: 'completed', gateway_response: waiting })).toEqual([11, 12]);
+    expect(await pendingOf({ state: 'processing', gateway_response: { gateway_reversed: true } })).toEqual([11, 12]);
+    // Uno en proceso que no espera a la pasarela sigue como antes.
+    expect(await pendingOf({ state: 'processing' })).toEqual([11, 12]);
+
+    const only = await harness({ refunds: [{ id: 11, qty: 1, state: 'processing', gateway_response: waiting }] })
+      .service.getCoverage(ORDER_ID);
+    expect(only.fe_notice).toBeNull();
+    expect(only.lines[0]).toMatchObject({ refunded_qty: 1 });
   });
 
   it('NC ligada al reembolso: ese reembolso queda cubierto y el otro sigue pendiente', async () => {

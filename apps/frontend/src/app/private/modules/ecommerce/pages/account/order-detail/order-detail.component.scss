@@ -32,7 +32,7 @@
   transition: color var(--transition-fast);
 
   &:hover {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 
@@ -63,7 +63,7 @@ app-guest-order-summary {
   align-items: center;
   gap: 0.5rem;
   margin-bottom: 0.75rem;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .section-header h2 {

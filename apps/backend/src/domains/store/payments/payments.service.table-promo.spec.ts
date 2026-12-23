@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+import { staleTableOrderId } from '../tables/utils/table-charge-guard.util';
 import { OpenOrderPromotionService } from '../promotions/open-order-promotion.service';
 
 /**
@@ -116,6 +117,7 @@ describe('Cuenta de mesa con promoción de producto', () => {
       },
       { get: (t: any, m: string) => t[m] ?? model({}) },
     );
+    tx.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID }]);
 
     // Motor: -30 % de producto sobre PINCHOS, calculado de lo que RECIBE
     // (precio bruto pre-descuento × cantidad), como el motor real.
@@ -160,10 +162,10 @@ describe('Cuenta de mesa con promoción de producto', () => {
     jest.spyOn(svc, 'orderHasSerializedItems').mockResolvedValue(false);
     return svc;
   };
-  const charge = (svc: any) =>
+  const charge = (svc: any, extra: Record<string, unknown> = {}) =>
     svc.applyPosPaymentToTableSession(
       tx,
-      { store_id: 105, table_session_id: 5, items: [] },
+      { store_id: 105, table_session_id: 5, items: [], ...extra },
       { id: 1 },
       105,
     );
@@ -257,6 +259,132 @@ describe('Cuenta de mesa con promoción de producto', () => {
     expect(result.promotionsSnapshot).toEqual([
       { promotion_id: 61, discount_amount: 18000 },
     ]);
+  });
+
+  it('QUI-1343: con un pago previo devuelve el saldo del total recalculado y conserva la propina', async () => {
+    tx.payments = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 1, state: 'succeeded', amount: 60000, withheld_amount: 0 },
+      ]),
+    };
+    tx.table_sessions.findUnique.mockResolvedValue({
+      id: 5, store_id: 105, closed_at: null, order_id: ORDER_ID,
+      order: {
+        id: ORDER_ID, store_id: 105, customer_id: null, grand_total: 116800,
+        tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8,
+      },
+    });
+    const result = await charge(payments(), { expected_amount_due: 56800 });
+    const data = ordersUpdate.mock.calls[0][0].data;
+    expect(data.grand_total).toBe(116800);
+    expect(data).toMatchObject({ tip_amount: 5000, tip_type: 'fixed', tip_waiter_id: 8 });
+    expect(result.tableBalanceDue).toBe(56800);
+  });
+
+  describe('QUI-1343: el monto cobrado es el que mostró la pantalla', () => {
+    const openCheck = (grand_total: number, order: any = {}) =>
+      tx.table_sessions.findUnique.mockResolvedValue({
+        id: 5, store_id: 105, closed_at: null, order_id: ORDER_ID,
+        order: { id: ORDER_ID, store_id: 105, customer_id: null, grand_total, ...order },
+      });
+
+    it.each([
+      ['primer cobro', 0, 111800, 129800],
+      ['saldo restante', 60000, 51800, 69800],
+    ])('la promoción venció (%s): 409 con el monto nuevo, sin registrar otro', async (_case, paid, shown, owed) => {
+      await openAccount().repriceInTx(tx, ORDER_ID); // la pantalla muestra 111.800
+      openCheck(111800);
+      tx.payments = {
+        findMany: jest.fn().mockResolvedValue(
+          paid ? [{ id: 1, state: 'succeeded', amount: paid, withheld_amount: 0 }] : [],
+        ),
+      };
+      engine.quoteDiscounts.mockResolvedValue({ total_discount: 0, items: [], applied_promotions: [] });
+      const error = await charge(payments(), { expected_amount_due: shown }).catch((e: any) => e);
+      expect(error).toMatchObject({ errorCode: 'POS_TABLE_BALANCE_CHANGED_001' });
+      expect(error.getResponse().details).toEqual({ balance_due: owed });
+      expect(staleTableOrderId(error)).toBe(ORDER_ID);
+      expect(ordersUpdate).not.toHaveBeenCalled();
+
+      // Con el total ya actualizado, el reintento cobra: no queda en bucle.
+      openCheck(129800);
+      await charge(payments(), { expected_amount_due: owed });
+      expect(ordersUpdate.mock.calls[0][0].data.grand_total).toBe(129800);
+    });
+
+    it('la propina nueva no cuenta como cambio del saldo', async () => {
+      openCheck(111800);
+      await charge(payments(), { expected_amount_due: 111800, tip_amount: 5000, tip_type: 'fixed', tip_value: 5000 });
+      expect(ordersUpdate.mock.calls[0][0].data.grand_total).toBe(116800);
+    });
+
+    it('anulado un pago con propina, se cobra el total mostrado y la propina sigue', async () => {
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
+      await charge(payments(), { expected_amount_due: 116800 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({
+        grand_total: 116800, tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8,
+      });
+    });
+
+    it('anulado un pago con propina, queda solo la propina nueva (QUI-1362)', async () => {
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
+      await charge(payments(), { expected_amount_due: 116800, tip_amount: 2000, tip_type: 'fixed', tip_value: 2000 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({
+        grand_total: 113800, tip_amount: 2000, tip_type: 'fixed', tip_value: 2000,
+      });
+    });
+
+    it('anulado un pago con propina, un 0 explícito la quita; con un pago vigente no', async () => {
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
+      await charge(payments(), { expected_amount_due: 116800, tip_amount: 0 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({
+        grand_total: 111800, tip_amount: 0, tip_type: null, tip_value: null, tip_waiter_id: null,
+      });
+
+      ordersUpdate.mockClear();
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
+      tx.payments = {
+        findMany: jest.fn().mockResolvedValue([{ id: 1, state: 'succeeded', amount: 60000, withheld_amount: 0 }]),
+      };
+      await charge(payments(), { expected_amount_due: 56800, tip_amount: 0 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({ grand_total: 116800, tip_amount: 5000 });
+    });
+
+    it('anulado un cobro ya sin su propina: sin elegir otra cobra el consumo; con una nueva, la suma', async () => {
+      openCheck(111800, { state: 'created', tip_amount: 0, tip_type: null, tip_value: null });
+      await charge(payments(), { expected_amount_due: 111800 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({ grand_total: 111800, tip_amount: 0 });
+
+      ordersUpdate.mockClear();
+      openCheck(111800, { state: 'created', tip_amount: 0, tip_type: null, tip_value: null });
+      await charge(payments(), { expected_amount_due: 111800, tip_amount: 4000, tip_type: 'fixed', tip_value: 4000 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({ grand_total: 115800, tip_amount: 4000 });
+    });
+
+    it('con un pago vigente, la propina nueva sí se suma a la ya recibida', async () => {
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
+      tx.payments = {
+        findMany: jest.fn().mockResolvedValue([{ id: 1, state: 'succeeded', amount: 60000, withheld_amount: 0 }]),
+      };
+      await charge(payments(), { expected_amount_due: 56800, tip_amount: 2000, tip_type: 'fixed', tip_value: 2000 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({ grand_total: 118800, tip_amount: 7000, tip_waiter_id: 8 });
+    });
+
+    it('cobro sin el monto visto y con un pago previo: manda a cobrar desde la mesa', async () => {
+      openCheck(111800);
+      tx.payments = {
+        findMany: jest.fn().mockResolvedValue([{ id: 1, state: 'succeeded', amount: 60000, withheld_amount: 0 }]),
+      };
+      const error = await charge(payments()).catch((e: any) => e);
+      expect(error).toMatchObject({ errorCode: 'POS_TABLE_BALANCE_CHANGED_001' });
+      expect(JSON.stringify(error.getResponse())).toContain('Cobra ese saldo desde la mesa');
+    });
+
+    it('cotiza con el cliente de la cuenta, igual que lo mostrado', async () => {
+      openCheck(111800, { customer_id: 44 });
+      await charge(payments(), { expected_amount_due: 111800 });
+      expect(engine.quoteDiscounts.mock.calls[0][0].customer_id).toBe(44);
+    });
   });
 
   // Hotfix G — la nota del carrito escrita al cobrar la mesa llega a

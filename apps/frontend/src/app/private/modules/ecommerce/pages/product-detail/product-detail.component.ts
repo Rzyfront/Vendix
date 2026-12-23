@@ -37,6 +37,7 @@ import {
 import { formatNextAvailableDetailed } from '../../services/next-available.util';
 import { NextAvailableNoticeComponent } from '../../components/next-available-notice';
 import { AddProductOptions, CartService } from '../../services/cart.service';
+import { StoreUiService } from '../../services/store-ui.service';
 import { EcommerceReviewsService } from '../../services/reviews.service';
 import { TableContextService } from '../../services/table-context.service';
 import { PromotionsAnalyticsService } from '../../services/promotions-analytics.service';
@@ -185,7 +186,9 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                     <span class="s-text">Servicio disponible</span>
                   } @else if (isOnDemand()) {
                     <span class="s-dot on-demand"></span>
-                    <span class="s-text">Disponible bajo pedido</span>
+                    <span class="s-text">{{
+                      product()?.stock_hidden ? 'Disponible' : 'Disponible bajo pedido'
+                    }}</span>
                   } @else if (displayStock() === 0) {
                     <span class="s-dot err"></span>
                     <span class="s-text">Agotado</span>
@@ -361,7 +364,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                         Total por {{ quantity() }} {{ quantity() === 1 ? (selectedPresentation()?.name || 'unidad') : (selectedPresentation()?.name ? quantity() + ' ' + selectedPresentation()?.name : 'unidades') }}:
                       </span>
                       <div class="flex items-baseline gap-2">
-                        <span class="text-xl font-bold text-primary dark:text-primary-light">
+                        <span class="text-xl font-bold text-[color:var(--vx-primary-text,var(--color-primary))]">
                           {{ totalFinalPrice() | currency }}
                         </span>
                         @if (hasActiveDiscount()) {
@@ -973,7 +976,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           color: inherit;
           text-decoration: none;
           &:hover {
-            color: var(--color-primary);
+            color: var(--vx-primary-text, var(--color-primary));
           }
         }
       }
@@ -1087,7 +1090,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
       }
       .brand-name {
         font-size: 0.8rem;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-weight: 700;
         text-transform: uppercase;
       }
@@ -1160,7 +1163,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           padding: 0.2rem 0.5rem;
           border-radius: 999px;
           background: var(--color-success-light);
-          color: var(--color-success);
+          color: var(--vx-success-text, var(--color-success));
           font-size: var(--fs-xs);
           font-weight: var(--fw-bold);
           line-height: 1;
@@ -1377,7 +1380,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           gap: 0.4rem;
           padding: 0.55rem 1rem;
           background: var(--color-primary);
-          color: #fff;
+          color: var(--color-text-on-primary);
           border: 0;
           border-radius: var(--radius-lg);
           font-size: 0.875rem;
@@ -1479,7 +1482,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
             color: var(--color-text-secondary);
             &.active {
               background: var(--color-primary);
-              color: white;
+              color: var(--color-text-on-primary);
               border-color: var(--color-primary);
             }
           }
@@ -1509,7 +1512,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
         }
         .rv-verified {
           font-size: 0.65rem;
-          color: var(--color-success);
+          color: var(--vx-success-text, var(--color-success));
           font-weight: 600;
         }
         .rv-stars {
@@ -1567,7 +1570,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
         .rv-response-label {
           font-size: 0.75rem;
           font-weight: 700;
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
           display: block;
           margin-bottom: 0.25rem;
         }
@@ -1603,7 +1606,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           font-size: 0.8rem;
           &.active {
             background: var(--color-primary);
-            color: white;
+            color: var(--color-text-on-primary);
             border-color: var(--color-primary);
           }
         }
@@ -1652,7 +1655,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           p {
             margin: 0;
             font-size: 0.875rem;
-            color: var(--color-success);
+            color: var(--vx-success-text, var(--color-success));
           }
         }
         .rv-info {
@@ -1770,9 +1773,15 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           gap: 0.75rem;
           margin-bottom: 1.25rem;
         }
+        /* La caja de compra (sticky abajo) no puede subir por encima del
+           borde superior de su panel. En tableta vertical una foto cuadrada a
+           todo el ancho empuja el panel tan abajo que la caja quedaba bajo la
+           barra al abrir el detalle: la foto se limita a 55vh y se centra. En
+           celular el ancho manda y no cambia nada. */
         .main-image-wrapper {
           aspect-ratio: 1 / 1;
-          width: 100%;
+          width: min(100%, 55vh);
+          margin-inline: auto;
         }
         .main-image-wrapper img.main-image {
           width: 100%;
@@ -1965,6 +1974,12 @@ export class ProductDetailComponent implements OnInit {
   });
   private readonly storeSeoCleanup = inject(DestroyRef).onDestroy(() =>
     this.storeSeo.release(this.storeSeoOwner),
+  );
+  // El layout oculta la barra vacía en servicios con reserva (y mientras el
+  // producto carga, para que no parpadee).
+  private readonly storeUi = inject(StoreUiService);
+  private readonly storeUiCleanup = inject(DestroyRef).onDestroy(() =>
+    this.storeUi.setProductDetailBookable(null),
   );
 
   private route = inject(ActivatedRoute);
@@ -2776,12 +2791,15 @@ export class ProductDetailComponent implements OnInit {
     this.isLoading.set(true);
     this.hasError.set(false);
     this.notFound.set(false);
+    // Aún no se sabe si es un servicio con reserva: la barra vacía espera.
+    this.storeUi.setProductDetailBookable(null);
     this.resetReviewsState();
     this.catalogService.getProductBySlug(slug).subscribe({
       next: (response) => {
         if (response.success && response.data) {
           const product = response.data;
           this.product.set(product);
+          this.storeUi.setProductDetailBookable(isBookableService(product));
           this.activeImageUrl.set(product.image_url);
           // Preselección de presentación AQUÍ, en el `next` de la carga, y no
           // en un `effect()`: escribir la señal desde un effect alimentaría
@@ -2813,6 +2831,8 @@ export class ProductDetailComponent implements OnInit {
         } else {
           // success:false or empty payload → treat as not available.
           this.notFound.set(true);
+          // Sin producto no hay reserva: la barra se comporta como siempre.
+          this.storeUi.setProductDetailBookable(false);
         }
         this.isLoading.set(false);
       },
@@ -2832,6 +2852,7 @@ export class ProductDetailComponent implements OnInit {
         } else {
           this.hasError.set(true);
         }
+        this.storeUi.setProductDetailBookable(false);
         this.isLoading.set(false);
       },
     });

@@ -1,18 +1,16 @@
 import { Component, input, output, computed } from '@angular/core';
 
-import { FormsModule } from '@angular/forms';
 
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import { isInboundMovement as resolveMovementDirection } from '../../utils/movement-direction.util';
 
 // Shared Components
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -27,9 +25,7 @@ import { InventoryMovement, MovementType } from '../../../interfaces';
   selector: 'app-movement-list',
   standalone: true,
   imports: [
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
     CardComponent
@@ -106,7 +102,14 @@ export class MovementListComponent {
       key: 'movement_type',
       label: 'Tipo',
       priority: 1,
-      transform: (value: MovementType) => this.getTypeLabel(value),
+      transform: (value: MovementType, item?: InventoryMovement) =>
+        item?.origin?.type_label ?? this.getTypeLabel(value),
+    },
+    {
+      key: 'order_label',
+      label: 'Orden',
+      defaultValue: '-',
+      priority: 2,
     },
     {
       key: 'quantity',
@@ -136,7 +139,7 @@ export class MovementListComponent {
       priority: 2,
     },
     {
-      key: 'reason',
+      key: 'reason_label',
       label: 'Razón',
       defaultValue: '-',
       priority: 3,
@@ -160,8 +163,8 @@ export class MovementListComponent {
     // item-list pasa la fila completa a subtitleTransform (no el valor de
     // subtitleKey); con el valor, la tarjeta mostraba «[object Object]».
     subtitleTransform: (item: InventoryMovement) =>
-      this.getTypeLabel(item.movement_type),
-    badgeKey: 'movement_type',
+      item.origin?.type_label ?? this.getTypeLabel(item.movement_type),
+    badgeKey: 'badge_type',
     badgeConfig: {
       type: 'custom',
       size: 'sm',
@@ -172,13 +175,15 @@ export class MovementListComponent {
         adjustment: '#3b82f6',
         sale: '#f59e0b',
         return: '#06b6d4',
+        cancellation: '#06b6d4',
         damage: '#dc2626',
         expiration: '#6b7280',
         production: '#14b8a6',
         consumption: '#f97316',
       },
     },
-    badgeTransform: (val: MovementType) => this.getTypeLabel(val),
+    badgeTransform: (val: MovementType | 'cancellation') =>
+      val === 'cancellation' ? 'Cancelación' : this.getTypeLabel(val),
     footerKey: 'quantity',
     footerLabel: 'Cantidad',
     footerStyle: 'prominent',
@@ -199,6 +204,12 @@ export class MovementListComponent {
         label: 'Ubicación',
         icon: 'map-pin',
       },
+      {
+        key: 'order_label',
+        label: 'Orden',
+        icon: 'shopping-bag',
+        show: (item: any) => !!item.order_label,
+      },
     ],
   };
 
@@ -214,6 +225,10 @@ export class MovementListComponent {
     this.movements().map((m) => ({
       ...m,
       location_label: this.locationLabel(m),
+      badge_type:
+        m.origin?.type_label === 'Cancelación' ? 'cancellation' : m.movement_type,
+      order_label: m.origin?.order_number ?? null,
+      reason_label: m.origin?.reason_label ?? m.reason ?? null,
     })),
   );
 

@@ -28,6 +28,9 @@ export interface SelectorOption {
   label: string;
   disabled?: boolean;
   description?: string;
+  /** Solo con `searchable`: texto bajo el label (hasta tres líneas), también
+   *  buscable. Para opciones que no se reconocen solo por el nombre. */
+  detail?: string;
   icon?: string;
   /** URL de miniatura opcional; si está presente, el modo searchable la
    * renderiza como avatar a la izquierda del label. Aditivo/retrocompatible. */
@@ -153,10 +156,23 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
                           </span>
                         }
                       }
-                      <span
-                        class="flex-1 min-w-0 text-[var(--color-text-primary)] truncate"
-                        [class.text-primary-700]="option.value == selectedValue()"
-                        >{{ option.label }}</span>
+                      @if (option.detail) {
+                        <span class="flex-1 min-w-0">
+                          <span
+                            class="block break-words text-[var(--color-text-primary)]"
+                            [class.text-primary-700]="option.value == selectedValue()"
+                            >{{ option.label }}</span>
+                          <span
+                            class="block whitespace-pre-line break-words line-clamp-3 text-xs font-normal text-[var(--color-text-secondary)]"
+                            data-testid="selector-option-detail"
+                            >{{ option.detail }}</span>
+                        </span>
+                      } @else {
+                        <span
+                          class="flex-1 min-w-0 text-[var(--color-text-primary)] truncate"
+                          [class.text-primary-700]="option.value == selectedValue()"
+                          >{{ option.label }}</span>
+                      }
                       @if (option.description) {
                         <span
                           class="text-xs text-[var(--color-text-secondary)] truncate whitespace-nowrap overflow-hidden max-w-[40%] shrink-0"
@@ -329,7 +345,8 @@ export class SelectorComponent implements ControlValueAccessor {
     return this.options().filter(
       (o) =>
         o.label.toLowerCase().includes(term) ||
-        (o.description?.toLowerCase().includes(term) ?? false),
+        (o.description?.toLowerCase().includes(term) ?? false) ||
+        (o.detail?.toLowerCase().includes(term) ?? false),
     );
   });
 
@@ -513,6 +530,7 @@ export class SelectorComponent implements ControlValueAccessor {
 
   get selectClasses(): string {
     const baseClasses = [
+      'vx-field',
       'appearance-none',
       'block',
       'w-full',

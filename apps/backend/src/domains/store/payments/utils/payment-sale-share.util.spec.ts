@@ -1,10 +1,14 @@
 import { Prisma } from '@prisma/client';
 import {
+  bookedPaymentAmount,
   computePaymentSaleShare,
   prorateWithholdingLines,
   resolvePaymentReceivedSaleFields,
   settledPaymentAmount,
   splitWithholdingLines,
+  readRecognizedSale,
+  withOverpaidSale,
+  withRecognizedSale,
 } from './payment-sale-share.util';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 
@@ -130,7 +134,7 @@ describe('resolvePaymentReceivedSaleFields', () => {
       expect.objectContaining({
         where: {
           order_id: 70,
-          state: { in: ['succeeded', 'captured'] },
+          state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
           id: { not: 902 },
         },
       }),
@@ -649,5 +653,185 @@ describe('prorateWithholdingLines', () => {
     expect(out).toHaveLength(1);
     expect(out[0].concept_id).toBe(5);
     expect(out[0].amount).toBe(1);
+  });
+});
+
+/** QUI-1343 — la cuenta de una mesa crece después de un pago parcial. */
+describe('resolvePaymentReceivedSaleFields — lo que un pago previo ya reconoció', () => {
+  const resolve = (order: any, prior: any[], amount: number) =>
+    resolvePaymentReceivedSaleFields(
+      {
+        orders: {
+          findUnique: jest.fn().mockResolvedValue({
+            discount_amount: 0, tax_amount: 0, shipping_cost: 0, shipping_tax_amount: 0, tip_amount: 0,
+            ...order,
+          }),
+        },
+        payments: { findMany: jest.fn().mockResolvedValue(prior) },
+      },
+      { order_id: 1, payment_id: 9, amount },
+    );
+  const paid = (amount: number, sale: any) => ({
+    amount,
+    gateway_response: withRecognizedSale(null, sale),
+  });
+  const line = (total_price: number, tax: number) => ({
+    quantity: 1, total_price, tax_amount_item: tax,
+    order_item_taxes: tax ? [{ tax_type: 'inc', tax_amount: tax, tax_rate: 0.08 }] : [],
+  });
+
+  it('54.000 con INC 4.000 y luego 40.000 sin impuesto: el saldo no reconoce más INC', async () => {
+    const first = await resolve(
+      { subtotal_amount: 50000, tax_amount: 4000, grand_total: 54000, order_items: [line(50000, 4000)] },
+      [],
+      54000,
+    );
+    expect(first).toMatchObject({ subtotal_amount: 50000, tax_amount: 4000 });
+
+    const second = await resolve(
+      {
+        subtotal_amount: 90000, tax_amount: 4000, grand_total: 94000,
+        order_items: [line(50000, 4000), line(40000, 0)],
+      },
+      [paid(54000, first)],
+      40000,
+    );
+    expect(second).toMatchObject({ subtotal_amount: 40000, tax_amount: 0, tip_amount: 0 });
+  });
+
+  it('60.000 sin propina y luego 45.000 con 5.000 de propina: toda la propina va en el saldo', async () => {
+    const fields = await resolve(
+      { subtotal_amount: 100000, tip_amount: 5000, grand_total: 105000 },
+      [paid(60000, { subtotal_amount: 60000, discount_amount: 0, tax_amount: 0, tip_amount: 0 })],
+      45000,
+    );
+    expect(fields).toMatchObject({ subtotal_amount: 40000, tip_amount: 5000 });
+  });
+
+  it('el saldo pagado con dos métodos cierra al centavo con lo ya reconocido', async () => {
+    const order = { subtotal_amount: 100000, tip_amount: 5000, grand_total: 105000 };
+    const recorded = paid(60000, { subtotal_amount: 60000, discount_amount: 0, tax_amount: 0, tip_amount: 0 });
+    const a = await resolve(order, [recorded], 15000.01);
+    const b = await resolve(order, [recorded, { amount: 15000.01 }], 29999.99);
+    expect(a.subtotal_amount + b.subtotal_amount).toBeCloseTo(40000, 2);
+    expect(a.tip_amount + b.tip_amount).toBeCloseTo(5000, 2);
+  });
+
+  it('si lo guardado ya no cabe en la orden, usa el reparto de siempre y el asiento cuadra', async () => {
+    const order = { subtotal_amount: 96000, tax_amount: 1000, grand_total: 97000 };
+    const sale = { subtotal_amount: 50000, discount_amount: 0, tax_amount: 4000, tip_amount: 0 };
+    const fields = await resolve(order, [paid(54000, sale)], 43000);
+    expect(fields).toEqual(await resolve(order, [{ amount: 54000 }], 43000));
+    expect(fields.subtotal_amount + fields.tax_amount).toBeCloseTo(43000, 2);
+  });
+});
+
+describe('volver a cobrar con otro pago vigente por una devolución parcial', () => {
+  const line = {
+    quantity: 1, total_price: 100000, tax_amount_item: 8000,
+    order_item_taxes: [{ tax_type: 'inc', tax_amount: 8000, tax_rate: 0.08 }],
+  };
+  const resolve = (order: any, prior: any[], amount: number) =>
+    resolvePaymentReceivedSaleFields(
+      {
+        orders: {
+          findUnique: jest.fn().mockResolvedValue({
+            discount_amount: 0, tax_amount: 0, shipping_cost: 0, shipping_tax_amount: 0, ...order,
+          }),
+        },
+        payments: { findMany: jest.fn().mockResolvedValue(prior) },
+      },
+      { order_id: 1, payment_id: 9, amount },
+    );
+  const refunded = (amount: number, charged_tip?: number) => ({
+    state: 'partially_refunded', amount, gateway_response: charged_tip == null ? {} : { charged_tip },
+  });
+  const cents = (n: number) => Math.round(n * 100);
+  const sum = (shares: any[], key: string) =>
+    shares.reduce((total, share) => total + cents(share[key]), 0) / 100;
+
+  it('consumo 100.000 y propina 10.000 en dos cobros: se anula uno y las propinas asentadas suman 5.000', async () => {
+    const first = await resolve({ subtotal_amount: 100000, tip_amount: 10000, grand_total: 110000 }, [], 55000);
+    expect(first).toMatchObject({ subtotal_amount: 50000, tip_amount: 5000 });
+
+    const after = { subtotal_amount: 100000, tip_amount: 5000, grand_total: 105000 };
+    const again = await resolve(after, [refunded(55000, 5000)], 50000);
+    expect(again).toMatchObject({ subtotal_amount: 50000, tip_amount: 0 });
+    expect(sum([first, again], 'tip_amount')).toBe(5000);
+    expect(sum([first, again], 'subtotal_amount')).toBe(100000);
+  });
+
+  it('con propina nueva en el segundo cobro, toda la nueva es de él', async () => {
+    const order = { subtotal_amount: 100000, tip_amount: 9000, grand_total: 109000 };
+    const again = await resolve(order, [refunded(55000, 5000)], 54000);
+    expect(again).toMatchObject({ subtotal_amount: 50000, tip_amount: 4000 });
+  });
+
+  it('con impuesto y dos métodos, venta, impuesto por tipo y propina cierran al centavo', async () => {
+    const base = { subtotal_amount: 100000, tax_amount: 8000, order_items: [line] };
+    const first = await resolve({ ...base, tip_amount: 10000, grand_total: 118000 }, [], 59000);
+    expect(first).toMatchObject({ subtotal_amount: 50000, tax_amount: 4000, tip_amount: 5000 });
+
+    const after = { ...base, tip_amount: 5000, grand_total: 113000 };
+    const kept = refunded(59000, 5000);
+    const a = await resolve(after, [kept], 20000.01);
+    const b = await resolve(after, [kept, { state: 'succeeded', amount: 20000.01 }], 33999.99);
+    const all = [first, a, b];
+    expect(sum(all, 'subtotal_amount')).toBe(100000);
+    expect(sum(all, 'tax_amount')).toBe(8000);
+    expect(sum(all, 'tip_amount')).toBe(5000);
+    const typed = all.flatMap((share) => share.tax_breakdown ?? []);
+    expect(typed.every((row) => row.tax_type === 'inc')).toBe(true);
+    expect(sum(typed, 'tax_amount')).toBe(8000);
+  });
+
+  it('con descuento de orden también cierra: neto, impuesto y propina', async () => {
+    const base = {
+      subtotal_amount: 100000, discount_amount: 10000, tax_amount: 8000,
+      order_items: [{ ...line, discount_amount: 0 }],
+    };
+    const first = await resolve({ ...base, tip_amount: 10000, grand_total: 108000 }, [], 54000);
+    const again = await resolve(
+      { ...base, tip_amount: 5000, grand_total: 103000 }, [refunded(54000, 5000)], 49000,
+    );
+    expect(sum([first, again], 'tip_amount')).toBe(5000);
+    for (const [share, amount] of [[first, 54000], [again, 49000]] as const) {
+      expect(cents(share.subtotal_amount - share.discount_amount + share.tax_amount +
+        (share.shipping_amount ?? 0) + share.tip_amount)).toBe(cents(amount));
+    }
+    expect(cents(first.tax_amount)).toBe(cents(again.tax_amount));
+  });
+
+  it('usa la porción que guardó un pago de mesa devuelto en parte', async () => {
+    const sale = { subtotal_amount: 50000, discount_amount: 0, tax_amount: 0, tip_amount: 5000 };
+    const kept = { state: 'partially_refunded', amount: 55000, gateway_response: withRecognizedSale(null, sale) };
+    const again = await resolve({ subtotal_amount: 100000, tip_amount: 5000, grand_total: 105000 }, [kept], 50000);
+    expect(again).toMatchObject({ subtotal_amount: 50000, tip_amount: 0 });
+  });
+
+  it('sin la nota, o si el pago devuelto ya no cabe en la orden, reparte como siempre', async () => {
+    const order = { subtotal_amount: 100000, tip_amount: 5000, grand_total: 105000 };
+    const usual = await resolve(order, [], 60000);
+    expect(await resolve(order, [refunded(55000)], 60000)).toEqual(usual);
+    expect(await resolve(order, [refunded(55000, 5000)], 60000)).toEqual(usual);
+    expect(await resolve(order, [refunded(55000, 6000)], 60000)).toEqual(usual);
+  });
+});
+
+describe('QUI-1343: pago de más', () => {
+  const sale = { subtotal_amount: 8000, discount_amount: 0, tax_amount: 2000, tip_amount: 0 };
+
+  it('asienta solo lo que cabía: 60.000 recibidos, 50.000 de más', () => {
+    const response = withOverpaidSale({ a: 1 }, sale, 50000);
+    expect(response).toMatchObject({ a: 1, overpaid_amount: 50000 });
+    expect(bookedPaymentAmount(response, 60000)).toBe(10000);
+    expect(readRecognizedSale(response, 60000)).toMatchObject({ subtotal_amount: 8000, tax_amount: 2000 });
+    // Sin la marca, 10.000 no explican un pago de 60.000.
+    expect(readRecognizedSale(withRecognizedSale({}, sale), 60000)).toBeNull();
+  });
+
+  it('un pago normal asienta todo', () => {
+    expect(bookedPaymentAmount(null, 60000)).toBe(60000);
+    expect(bookedPaymentAmount(withRecognizedSale({}, sale), 10000)).toBe(10000);
   });
 });

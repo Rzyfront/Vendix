@@ -22,6 +22,10 @@ describe('delivery reasons (QUI-1198 S6.3)', () => {
       rendering_failure: 'No se pudo armar el correo con la plantilla.',
       provider_error: 'No se pudo enviar: el proveedor de correo rechazó o no aceptó el envío.',
       invalid_address: 'La dirección de correo no es válida.',
+      store_account_error: 'No se pudo enviar: revisa el remitente, el usuario y la credencial de la cuenta de correo de la tienda.',
+      store_account_unavailable: 'No se pudo enviar: el servicio de correo de la tienda no respondió o tuvo un problema temporal.',
+      send_unconfirmed: 'No se pudo confirmar si el correo salió: revisa en la cuenta de correo de la tienda antes de repetirlo.',
+      plan_limit: 'No se envió: la tienda llegó al límite de llamadas externas de su plan este mes.',
     });
     expect(deliveryReasonText('bounce_no_email')).toBe('La dirección de correo no existe.');
   });

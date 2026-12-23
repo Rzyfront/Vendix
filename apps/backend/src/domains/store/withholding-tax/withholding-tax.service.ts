@@ -8,6 +8,15 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
+import { resolveUvt } from '@common/services/uvt-resolver';
+import {
+  fiscalIssueDate,
+  localCivil,
+  localYear,
+  resolveStoreTimezone,
+  resolveStoreTimezoneOrDefault,
+  zonedWallClockToUtc,
+} from '@common/utils/store-timezone.util';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
 import { WithholdingFlowService } from './withholding-flow.service';
 import {
@@ -391,47 +400,98 @@ export class WithholdingTaxService {
 
   // ===== UVT Values CRUD =====
 
+  /**
+   * UVT por año que usa la organización: la propia si la sobrescribió o la
+   * oficial heredada (QUI-1207).
+   */
   async findAllUvt() {
-    const context = RequestContextService.getContext()!;
+    const organization_id = RequestContextService.getContext()!.organization_id!;
 
-    return this.prisma.uvt_values.findMany({
-      where: { organization_id: context.organization_id },
-      orderBy: { year: 'desc' },
-    });
-  }
+    const [overrides, officials] = await Promise.all([
+      this.prisma.uvt_values.findMany({
+        where: { organization_id },
+        select: { year: true },
+      }),
+      this.prisma.official_uvt_values.findMany({
+        select: { year: true, value_cop: true },
+      }),
+    ]);
+    const official_by_year = new Map(
+      officials.map((row) => [row.year, Number(row.value_cop)]),
+    );
+    const years = [
+      ...new Set([...overrides, ...officials].map((row) => row.year)),
+    ].sort((a, b) => b - a);
 
-  async createUvt(data: { year: number; value_cop: number }) {
-    const context = RequestContextService.getContext()!;
-    const accounting_entity =
-      await this.fiscalScope.resolveAccountingEntityForFiscal({
-        organization_id: context.organization_id!,
-        store_id: context.store_id ?? null,
-      });
-
-    // Upsert: if the year already exists, update; otherwise create
-    const existing = await this.prisma.uvt_values.findFirst({
-      where: {
-        organization_id: context.organization_id,
-        accounting_entity_id: accounting_entity.id,
-        year: data.year,
-      },
-    });
-
-    if (existing) {
-      return this.prisma.uvt_values.update({
-        where: { id: existing.id },
-        data: { value_cop: new Prisma.Decimal(data.value_cop) },
+    const values: Array<{
+      year: number;
+      value_cop: number;
+      source: 'organization' | 'official';
+      official_value_cop: number | null;
+    }> = [];
+    for (const year of years) {
+      const uvt = await resolveUvt(this.prisma, { organization_id, year });
+      if (!uvt || uvt.is_fallback) continue;
+      values.push({
+        year,
+        value_cop: uvt.value,
+        source: uvt.source,
+        official_value_cop: official_by_year.get(year) ?? null,
       });
     }
+    return values;
+  }
 
-    return this.prisma.uvt_values.create({
-      data: {
-        organization_id: context.organization_id,
-        accounting_entity_id: accounting_entity.id,
-        year: data.year,
-        value_cop: new Prisma.Decimal(data.value_cop),
-      },
+  /**
+   * Sobrescribe la UVT de un año para TODA la organización (fila general, sin
+   * entidad contable). Las filas del mismo año de cualquier entidad contable se
+   * alinean: con un NIT por tienda, el cliente con alcance no ve las de las
+   * otras tiendas y esas seguirían calculando con el valor viejo. Por eso va
+   * sin alcance y con `organization_id` explícito.
+   */
+  async createUvt(data: { year: number; value_cop: number }) {
+    const organization_id = RequestContextService.getContext()!.organization_id!;
+    const value_cop = new Prisma.Decimal(data.value_cop);
+    const client = this.prisma.withoutScope();
+
+    const alignAndFindGeneral = async () => {
+      await client.uvt_values.updateMany({
+        where: { organization_id, year: data.year },
+        data: { value_cop, updated_at: new Date() },
+      });
+      return client.uvt_values.findFirst({
+        where: { organization_id, accounting_entity_id: null, year: data.year },
+      });
+    };
+
+    const general = await alignAndFindGeneral();
+    if (general) return general;
+    try {
+      return await client.uvt_values.create({
+        data: {
+          organization_id,
+          accounting_entity_id: null,
+          year: data.year,
+          value_cop,
+        },
+      });
+    } catch (error) {
+      // Otra persona guardó a la vez el primer valor del año: se corrige esa fila.
+      if ((error as { code?: string })?.code !== 'P2002') throw error;
+      return alignAndFindGeneral();
+    }
+  }
+
+  /**
+   * Quita la sobrescritura del año en toda la organización (todas sus entidades
+   * contables, ver `createUvt`): vuelve a heredar la oficial.
+   */
+  async removeUvt(year: number) {
+    const organization_id = RequestContextService.getContext()!.organization_id!;
+    const { count } = await this.prisma.withoutScope().uvt_values.deleteMany({
+      where: { organization_id, year },
     });
+    return { year, removed: count };
   }
 
   // ===== Withholding Calculation =====
@@ -443,11 +503,17 @@ export class WithholdingTaxService {
   ) {
     const context = RequestContextService.getContext()!;
 
+    const timezone = await resolveStoreTimezoneOrDefault(
+      this.prisma,
+      context.store_id,
+    );
+
     return this.calculator.calculateWithholding({
       amount,
       concept_code,
       supplier_type,
       organization_id: context.organization_id!,
+      year: localYear(new Date(), timezone),
     });
   }
 
@@ -566,12 +632,21 @@ export class WithholdingTaxService {
 
     const base_amount = Number(invoice.subtotal_amount || invoice.total_amount);
 
+    // Un documento de un año anterior usa la UVT de su fecha, no la de hoy.
+    const timezone = context.store_id
+      ? await resolveStoreTimezone(this.prisma, context.store_id)
+      : undefined;
+    const year = Number(
+      fiscalIssueDate(invoice.issue_date, timezone).slice(0, 4),
+    );
+
     // Calculate withholding
     const result = await this.calculator.calculateWithholding({
       amount: base_amount,
       concept_code,
       supplier_type,
       organization_id: context.organization_id!,
+      year,
     });
 
     if (!result.applies) {
@@ -591,15 +666,10 @@ export class WithholdingTaxService {
       throw new VendixHttpException(ErrorCodes.WHT_CONCEPT_NOT_FOUND);
     }
 
-    // Get UVT for the current year
-    const year = new Date().getFullYear();
-    const uvt = await this.prisma.uvt_values.findFirst({
-      where: {
-        organization_id: context.organization_id,
-        accounting_entity_id: accounting_entity.id,
-        year,
-      },
-    });
+    const uvt_value_used = await this.calculator.getUvtValue(
+      context.organization_id!,
+      year,
+    );
 
     // ----- Typed fields (A5) -----
     // Legacy `applyWithholding` is always PRACTICED (tenant buys from supplier).
@@ -632,7 +702,7 @@ export class WithholdingTaxService {
         base_amount: new Prisma.Decimal(base_amount),
         withholding_rate: new Prisma.Decimal(result.rate),
         withholding_amount: new Prisma.Decimal(result.withholding_amount),
-        uvt_value_used: uvt ? uvt.value_cop : new Prisma.Decimal(0),
+        uvt_value_used: new Prisma.Decimal(uvt_value_used),
         year,
       },
     });
@@ -1123,10 +1193,22 @@ export class WithholdingTaxService {
 
   async getStats() {
     const context = RequestContextService.getContext()!;
-    const now = new Date();
-    const current_year = now.getFullYear();
-    const current_month = now.getMonth();
-    const start_of_month = new Date(current_year, current_month, 1);
+    // Año y mes de la tienda, no los del servidor (UTC).
+    const timezone = await resolveStoreTimezoneOrDefault(
+      this.prisma,
+      context.store_id,
+    );
+    const { year: current_year, month } = localCivil(new Date(), timezone);
+    const start_of_month = zonedWallClockToUtc(
+      current_year,
+      month,
+      1,
+      0,
+      0,
+      0,
+      0,
+      timezone,
+    );
     const visible = withStoreVisibility(
       {},
       'withholding_calculations',
@@ -1142,11 +1224,9 @@ export class WithholdingTaxService {
       this.prisma.withholding_concepts.count({
         where: { is_active: true },
       }),
-      this.prisma.uvt_values.findFirst({
-        where: {
-          organization_id: context.organization_id,
-          year: current_year,
-        },
+      resolveUvt(this.prisma, {
+        organization_id: context.organization_id!,
+        year: current_year,
       }),
       this.prisma.withholding_calculations.aggregate({
         where: {
@@ -1171,8 +1251,11 @@ export class WithholdingTaxService {
 
     return {
       active_concepts,
-      current_uvt_value: current_uvt ? Number(current_uvt.value_cop) : null,
-      current_uvt_year: current_uvt ? current_uvt.year : null,
+      current_uvt_value: current_uvt?.value ?? null,
+      // Año al que pertenece el valor: el anterior si falta el del año en curso.
+      current_uvt_year: current_uvt?.year_used ?? null,
+      current_uvt_source: current_uvt?.source ?? null,
+      current_uvt_is_fallback: current_uvt?.is_fallback ?? false,
       monthly: {
         total_withheld: Number(
           monthly_withholdings._sum.withholding_amount || 0,

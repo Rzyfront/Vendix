@@ -689,7 +689,8 @@ model order_events {
   /// | customer_changed | seller_changed | item_delivered | item_cancelled |
   /// item_delivery_reverted | shipping_assigned | invoice_issued |
   /// kitchen_fired | order_created | state_forced | order_updated |
-  /// item_added | item_removed | item_updated | order_scheduled.
+  /// item_added | item_removed | item_updated | order_scheduled |
+  /// order_continued.
   event_type      String             @db.VarChar(50)
   from_state      order_state_enum?
   to_state        order_state_enum?
@@ -1054,6 +1055,19 @@ model payroll_system_defaults {
   published_by Int?
   created_at   DateTime? @default(now()) @db.Timestamp(6)
   updated_at   DateTime? @default(now()) @db.Timestamp(6)
+}
+
+// QUI-1207: UVT oficial por año (la fija el súper admin, la heredan todas las
+// organizaciones). `uvt_values` guarda solo la sobrescritura de una organización.
+model official_uvt_values {
+  id             Int       @id @default(autoincrement())
+  year           Int       @unique
+  value_cop      Decimal   @db.Decimal(12, 2)
+  effective_from DateTime  @db.Date
+  source_ref     String?   @db.VarChar(255)
+  updated_by     Int?
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+  updated_at     DateTime? @default(now()) @db.Timestamp(6)
 }
 
 model organization_payment_policies {
@@ -15493,6 +15507,19 @@ model kitchen_tickets {
   business_date DateTime?                 @db.Date
   fired_at      DateTime                  @default(now()) @db.Timestamp(6)
   ready_at      DateTime?                 @db.Timestamp(6)
+  /// QUI-1301 — cocina híbrida: cuándo se imprimió SOLA la comanda. Candado de
+  /// idempotencia (`WHERE auto_printed_at IS NULL`): una vez por ticket. La
+  /// reimpresión manual no la toca.
+  auto_printed_at DateTime?               @db.Timestamp(6)
+  /// QUI-1333 — primera impresión MANUAL («Imprimir comanda») de la comanda.
+  /// Con `auto_printed_at`, dice si cocina tiene la comanda en papel (híbrida)
+  /// y debe recibir la hoja de corrección de una cancelación parcial.
+  manual_printed_at DateTime?             @db.Timestamp(6)
+  /// QUI-1329 — cuándo pasó a entregado / cancelado. Con `fired_at` y `ready_at`
+  /// dan los tiempos de preparación y entrega. Las fija `kitchenTicketStatusTimes`;
+  /// null en tickets anteriores (no se inventa la hora) o si se deshizo el estado.
+  delivered_at  DateTime?                 @db.Timestamp(6)
+  cancelled_at  DateTime?                 @db.Timestamp(6)
   created_at    DateTime?                 @default(now()) @db.Timestamp(6)
   updated_at    DateTime?                 @default(now()) @db.Timestamp(6)
 
@@ -15536,6 +15563,8 @@ model kitchen_ticket_items {
   /// («Por entregar»), no pide receta, no consume inventario en el KDS y se
   /// cierra con «Entregar». false = plato de cocina, como siempre.
   is_delivery_only  Boolean                        @default(false)
+  /// QUI-1333 — unidades canceladas de esta comanda viva (cancelación parcial): el KDS muestra «−N canceladas».
+  cancelled_quantity Int                           @default(0)
   notes             String?                        @db.Text
   created_at        DateTime?                      @default(now()) @db.Timestamp(6)
   updated_at        DateTime?                      @default(now()) @db.Timestamp(6)
@@ -17741,7 +17770,7 @@ model crm_messages {
   template_variables  Json?
   /// [{type, url, mime, s3_key}]
   media               Json?
-  /// meta_cloud | sns_sms | ses_email | internal
+  /// meta_cloud | sns_sms | ses_email | smtp_email | resend_email | sendgrid_email | internal
   provider            String                     @db.VarChar(30)
   provider_message_id String?                    @db.VarChar(160)
   error_code          String?                    @db.VarChar(60)

@@ -161,7 +161,7 @@ const PRINT_BODY_CLASS = 'production-list-printing';
       }
       .pl-prod-link {
         font-size: var(--fs-sm, 0.875rem);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         text-decoration: underline;
         background: none;
         border: 0;

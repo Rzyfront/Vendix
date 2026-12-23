@@ -9,6 +9,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import {
@@ -22,29 +23,31 @@ import { firstValueFrom, fromEvent } from 'rxjs';
 import {
   BadgeComponent,
   ButtonComponent,
-  CardComponent,
   ConfirmationModalComponent,
   EmptyStateComponent,
   IconComponent,
   InputComponent,
   InputsearchComponent,
-  ListSearchBarComponent,
   ModalComponent,
   OptionsDropdownComponent,
   SelectorComponent,
   SpinnerComponent,
-  StatsComponent,
-  StickyHeaderComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type {
   FilterConfig,
   FilterValues,
-  StickyHeaderActionButton,
 } from '../../../../../../shared/components';
-import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
+import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { FillScreenDirective } from '../inbox/fill-screen.directive';
+import { figureLabel } from '../inbox/crm-inbox.utils';
+import {
+  CrmCompactHeaderComponent,
+  CrmHeaderAction,
+  CrmHeaderFigure,
+} from '../shared/crm-compact-header.component';
 import { CrmService } from '../shared/crm.service';
 import {
   CrmBoard,
@@ -80,10 +83,11 @@ import { TaskFormModalComponent } from '../shared/task-form-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 import { CARD_HOLD_MS, CardPressDirective } from './card-press.directive';
+import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
 
 type PipelineView = 'board' | 'list';
 
-/** Same breakpoint as the shared mobile search bar (`md`). */
+/** Below `md` the pipeline picker sits in the header and the view switch in the options. */
 const MOBILE_QUERY = '(max-width: 767.98px)';
 
 /** Compact relative date for the last activity of a card («hoy», «hace 3 d»). */
@@ -127,11 +131,17 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
  * button opens the actions dropdown and never starts a drag. While dragging,
  * CDK auto-scrolls every registered scroll container near the pointer: the
  * stages row (`cdkScrollable`), each column (the drop list itself) and the page.
+ *
+ * QUI-1348: compact like the Bandeja. The figures sit in the header line and the
+ * board (or the list) reaches the bottom of the screen, scrolling inside.
  */
 @Component({
   selector: 'app-crm-pipeline',
   standalone: true,
+  hostDirectives: [FillScreenDirective],
+  host: { class: 'block w-full overflow-hidden' },
   imports: [
+    NgTemplateOutlet,
     FormsModule,
     RouterLink,
     CdkDrag,
@@ -140,20 +150,17 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     CdkScrollable,
     BadgeComponent,
     ButtonComponent,
-    CardComponent,
     ConfirmationModalComponent,
     CurrencyPipe,
     InputComponent,
     EmptyStateComponent,
     IconComponent,
     InputsearchComponent,
-    ListSearchBarComponent,
     ModalComponent,
     OptionsDropdownComponent,
     SelectorComponent,
     SpinnerComponent,
-    StatsComponent,
-    StickyHeaderComponent,
+    CrmCompactHeaderComponent,
     OpportunityFormModalComponent,
     OpportunityDetailModalComponent,
     OpportunityQuickActionsComponent,
@@ -205,97 +212,80 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     `,
   ],
   template: `
-    <section class="w-full">
-      <app-sticky-header
+    <!-- On a phone it goes in the header, next to «Nueva oportunidad»; wider, in the bar of the board. -->
+    <ng-template #pipelinePicker>
+      <div class="flex min-w-0 flex-1 items-center gap-1 md:flex-none md:gap-2" data-testid="pipeline-picker">
+        <div class="min-w-0 flex-1 md:w-52 md:flex-none">
+          <app-selector
+            size="sm"
+            placeholder="Pipeline"
+            [options]="pipelineOptions()"
+            [searchable]="pipelineOptions().length > 6"
+            [value]="currentPipelineId()"
+            (valueChange)="onPipelineSelect($event)"
+          ></app-selector>
+        </div>
+        @if (board(); as current) {
+          <button
+            type="button"
+            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-[var(--color-background)]"
+            [class.text-primary]="isPinned()"
+            [disabled]="pinning()"
+            [attr.aria-pressed]="isPinned()"
+            [attr.aria-label]="isPinned() ? 'Quitar pipeline fijado' : 'Fijar este pipeline'"
+            [title]="isPinned() ? 'Pipeline fijado: se abre al entrar. Clic para quitar' : 'Fijar este pipeline para abrirlo al entrar'"
+            (click)="togglePin()"
+          >
+            <app-icon name="pin" [size]="16"></app-icon>
+          </button>
+          @if (current.pipeline.is_default) {
+            <app-badge class="hidden shrink-0 lg:block" variant="info" size="xs">Predeterminado</app-badge>
+          }
+        }
+        @if (canConfigure()) {
+          <a
+            class="inline-flex h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-xs font-semibold text-primary hover:bg-[var(--color-background)]"
+            routerLink="/admin/customers/pipeline/manage"
+            aria-label="Gestionar pipelines"
+            title="Gestionar pipelines"
+          >
+            <app-icon name="settings" [size]="14"></app-icon>
+            <span class="hidden xl:inline">Gestionar pipelines</span>
+            <span class="hidden md:inline xl:hidden">Gestionar</span>
+          </a>
+        }
+      </div>
+    </ng-template>
+
+    <section class="flex h-full min-h-0 w-full flex-col pb-1 md:pb-2">
+      <!-- Over the bar and the board: the pipeline options open from here on a phone. -->
+      <app-crm-compact-header
+        class="relative z-20"
         title="Pipeline"
-        [subtitle]="board()?.pipeline?.name ? 'Oportunidades de venta · ' + board()!.pipeline.name : 'Oportunidades de venta'"
         icon="trending-up"
+        testPrefix="pipeline"
+        [figures]="figures()"
+        [wrapFigures]="true"
         [actions]="headerActions()"
         (actionClicked)="openNew()"
-      ></app-sticky-header>
+      >
+        @if (isMobile()) {
+          <ng-container [ngTemplateOutlet]="pipelinePicker"></ng-container>
+        }
+      </app-crm-compact-header>
 
-      <div class="stats-container mb-4">
-        <app-stats title="Abiertas" [value]="totals().openCount" iconName="briefcase" [loading]="loading() && !board()"></app-stats>
-        <app-stats title="Valor abierto" [value]="(totals().openAmount | currency)" iconName="dollar-sign" [loading]="loading() && !board()"></app-stats>
-        <app-stats
-          title="Valor ponderado"
-          [value]="(totals().weighted | currency)"
-          smallText="Valor × probabilidad de la etapa"
-          iconName="percent"
-          [loading]="loading() && !board()"
-        ></app-stats>
-        <app-stats
-          title="Ganadas"
-          [value]="totals().wonCount"
-          iconName="trophy"
-          iconBgColor="bg-success/10"
-          iconColor="text-success"
-          [loading]="loading() && !board()"
-        ></app-stats>
-      </div>
-
-      <!-- Mobile: search + options leave the card (shared mobile search bar, under the sticky header); the view switch moves into the options dropdown. -->
-      @if (isMobile()) {
-        <app-list-search-bar
-          class="mb-2"
-          offset="header"
-          [desktopRow]="false"
-          placeholder="Buscar oportunidad o cliente..."
-          [debounceTime]="350"
-          [filters]="filterConfigs()"
-          [filterValues]="filterValues()"
-          [isLoading]="loading()"
-          (searchChange)="search.set($event)"
-          (filterChange)="onFilterChange($event)"
-          (clearAllFilters)="onClearFilters()"
-        ></app-list-search-bar>
-      }
-
-      <app-card [showHeader]="true" customClasses="overflow-hidden">
-        <div slot="header" class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div class="flex min-w-0 flex-wrap items-center gap-3">
-            <div class="flex min-w-0 items-center gap-2">
-              <app-icon name="columns" [size]="18" class="shrink-0"></app-icon>
-              <div class="w-48 min-w-0 sm:w-56">
-                <app-selector
-                  size="sm"
-                  placeholder="Pipeline"
-                  [options]="pipelineOptions()"
-                  [searchable]="pipelineOptions().length > 6"
-                  [value]="currentPipelineId()"
-                  (valueChange)="onPipelineSelect($event)"
-                ></app-selector>
-              </div>
-              @if (board(); as current) {
-                <button
-                  type="button"
-                  class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-[var(--color-background)]"
-                  [class.text-primary]="isPinned()"
-                  [disabled]="pinning()"
-                  [attr.aria-pressed]="isPinned()"
-                  [attr.aria-label]="isPinned() ? 'Quitar pipeline fijado' : 'Fijar este pipeline'"
-                  [title]="isPinned() ? 'Pipeline fijado: se abre al entrar. Clic para quitar' : 'Fijar este pipeline para abrirlo al entrar'"
-                  (click)="togglePin()"
-                >
-                  <app-icon name="pin" [size]="16"></app-icon>
-                </button>
-                @if (current.pipeline.is_default) {
-                  <app-badge variant="info" size="xs">Predeterminado</app-badge>
-                }
-              }
-              @if (canConfigure()) {
-                <a
-                  class="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-semibold text-primary hover:bg-[var(--color-background)]"
-                  routerLink="/admin/customers/pipeline/manage"
-                >
-                  <app-icon name="settings" [size]="14"></app-icon>
-                  <span class="hidden sm:inline">Gestionar pipelines</span>
-                  <span class="sm:hidden">Gestionar</span>
-                </a>
-              }
-            </div>
-            @if (!isMobile()) {
-            <div class="inline-flex w-fit rounded-xl border border-[var(--color-border)] p-0.5" role="group" aria-label="Vista">
+      <div
+        class="flex min-h-0 flex-1 flex-col md:overflow-hidden md:rounded-2xl md:border md:border-border md:bg-surface"
+      >
+        <!-- Over the board: the filters open on top of it. -->
+        <div
+          class="relative z-10 flex shrink-0 items-center gap-2 px-1 pb-1.5 md:flex-wrap md:justify-between md:border-b md:border-border md:p-2"
+          data-testid="pipeline-toolbar"
+        >
+          @if (!isMobile()) {
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <ng-container [ngTemplateOutlet]="pipelinePicker"></ng-container>
+            <div class="inline-flex w-fit shrink-0 rounded-xl border border-[var(--color-border)] p-0.5" role="group" aria-label="Vista">
               <button
                 type="button"
                 class="inline-flex h-8 items-center gap-1 rounded-md px-3 text-sm font-semibold"
@@ -317,28 +307,29 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                 <app-icon name="list" [size]="14"></app-icon> Lista
               </button>
             </div>
-            }
           </div>
-          @if (!isMobile()) {
-          <div class="flex flex-wrap items-center gap-2">
+          }
+          <div class="flex min-w-0 flex-1 items-center gap-2 md:flex-none">
             <app-inputsearch
-              class="min-w-0 flex-1 sm:w-64 sm:flex-none"
+              class="min-w-0 flex-1 md:w-64 md:flex-none"
               placeholder="Buscar oportunidad o cliente..."
               [debounceTime]="350"
+              [ngModel]="search()"
               (searchChange)="search.set($event)"
             ></app-inputsearch>
             <app-options-dropdown
               [filters]="filterConfigs()"
               [filterValues]="filterValues()"
               [isLoading]="loading()"
+              [panelFit]="true"
               (filterChange)="onFilterChange($event)"
               (clearAllFilters)="onClearFilters()"
             ></app-options-dropdown>
           </div>
-          }
         </div>
 
         @if (error() && !board()) {
+          <div class="min-h-0 flex-1 overflow-y-auto p-2">
           <app-empty-state
             icon="alert-triangle"
             title="No pudimos cargar el pipeline"
@@ -347,24 +338,24 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
             [showRefreshButton]="true"
             (refreshClick)="load()"
           ></app-empty-state>
+          </div>
         } @else if (!board()) {
           <div class="flex justify-center py-12"><app-spinner></app-spinner></div>
         } @else if (view() === 'board') {
-          <!-- The card body drops its top padding under a header (pt-0): give the board the same p-6 air. -->
-          <div class="pt-6">
+          <div class="flex min-h-0 flex-1 flex-col md:p-2">
           @if (board()!.truncated) {
-            <p class="mb-2 text-xs text-[var(--color-text-muted)]">
+            <p class="mb-1 shrink-0 px-1 text-xs text-[var(--color-text-muted)]">
               Se muestran las 500 oportunidades más recientes. Usa el buscador para encontrar otras.
             </p>
           }
           <div
-            class="flex gap-2 overflow-x-auto pb-2"
+            class="flex min-h-0 flex-1 gap-2 overflow-x-auto overflow-y-hidden"
             cdkDropListGroup
             cdkScrollable
           >
             @for (stage of stages(); track stage.id) {
-              <div class="board-column flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-background)]">
-                <div class="flex items-center justify-between gap-1 border-b border-[var(--color-border)] px-2 py-1.5">
+              <div class="board-column flex min-h-0 flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-background)]">
+                <div class="flex shrink-0 items-center justify-between gap-1 border-b border-[var(--color-border)] px-2 py-1.5">
                   <div class="min-w-0">
                     <div class="flex items-center gap-1.5">
                       <span class="h-2 w-2 shrink-0 rounded-full" [style.background]="stageColor(stage)"></span>
@@ -405,7 +396,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                   }
                 </div>
                 <div
-                  class="flex max-h-[calc(100dvh-12rem)] min-h-[8rem] flex-1 flex-col gap-1.5 overflow-y-auto p-1.5"
+                  class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-1.5"
                   cdkDropList
                   [id]="'stage-' + stage.id"
                   [cdkDropListData]="stage"
@@ -580,6 +571,10 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
           </div>
           </div>
         } @else {
+          <div
+            class="min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-surface md:rounded-none md:border-0"
+            data-testid="pipeline-list"
+          >
           @if (!allCards().length) {
             <app-empty-state
               icon="trending-up"
@@ -590,9 +585,8 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
               (actionClick)="openNew()"
             ></app-empty-state>
           } @else {
-            <div class="overflow-x-auto">
               <table class="w-full text-left text-sm">
-                <thead class="text-xs uppercase text-[var(--color-text-muted)]">
+                <thead class="sticky top-0 z-[1] bg-surface text-xs uppercase text-[var(--color-text-muted)] shadow-[0_1px_0_var(--color-border)]">
                   <tr>
                     <th class="px-3 py-2">Oportunidad</th>
                     <th class="px-3 py-2">Cliente</th>
@@ -657,10 +651,10 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                   }
                 </tbody>
               </table>
-            </div>
           }
+          </div>
         }
-      </app-card>
+      </div>
 
       <app-modal
         [isOpen]="!!segmentsCard()"
@@ -793,6 +787,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
 export class PipelineComponent {
   private readonly crm = inject(CrmService);
   private readonly toast = inject(ToastService);
+  private readonly currency = inject(CurrencyFormatService);
   private readonly auth = inject(AuthFacade);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly scrollDispatcher = inject(ScrollDispatcher);
@@ -804,7 +799,6 @@ export class PipelineComponent {
   protected readonly error = signal<string | null>(null);
   protected readonly moving = signal(false);
   protected readonly view = signal<PipelineView>('board');
-  /** Below `md` (768px): the search row leaves the card and the view switch goes into the options dropdown. */
   protected readonly isMobile = signal(
     typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
@@ -907,9 +901,9 @@ export class PipelineComponent {
     () =>
       `¿Eliminar la oportunidad «${escapeHtml(this.toDelete()?.title ?? '')}»?<br>Esta acción no se puede deshacer. Las tareas vinculadas se conservan.`,
   );
-  protected readonly headerActions = computed<StickyHeaderActionButton[]>(() =>
+  protected readonly headerActions = computed<CrmHeaderAction[]>(() =>
     this.canManage()
-      ? [{ id: 'new', label: 'Nueva oportunidad', icon: 'plus', variant: 'primary' }]
+      ? [{ id: 'new', label: 'Nueva oportunidad', shortLabel: 'Nueva', icon: 'plus', variant: 'primary' }]
       : [],
   );
   /** View (mobile), owner (only see-all), tag, source, close dates and stale filters for the dropdown. */
@@ -1022,8 +1016,38 @@ export class PipelineComponent {
     }
     return { openCount, openAmount, weighted, wonCount };
   });
+  /** QUI-1348 · The figures of the header line. */
+  protected readonly figures = computed<CrmHeaderFigure[]>(() => {
+    const { openCount, openAmount, weighted, wonCount } = this.totals();
+    // Not loaded is «—», never a 0 that reads as «none».
+    const shown = <T>(value: T): T | string =>
+      this.board() ? value : this.loading() ? '…' : '—';
+    return [
+      { id: 'open', value: shown(openCount), label: figureLabel(openCount, 'abierta', 'abiertas') },
+      { id: 'open-amount', value: shown(this.currency.format(openAmount)), label: 'abierto' },
+      {
+        id: 'weighted',
+        value: shown(this.currency.format(weighted)),
+        label: 'ponderado',
+        hint: 'Valor × probabilidad de la etapa',
+        explained: true,
+      },
+      { id: 'won', value: shown(wonCount), label: figureLabel(wonCount, 'ganada', 'ganadas') },
+    ];
+  });
 
   constructor() {
+    rememberInHomePanel('filters', {
+      view: this.view,
+      pipelineId: this.pipelineId,
+      owner: this.owner,
+      tagId: this.tagId,
+      source: this.source,
+      closeFrom: this.closeFrom,
+      closeTo: this.closeTo,
+      staleOnly: this.staleOnly,
+      search: this.search,
+    });
     effect(() => {
       this.pipelineId();
       this.owner();
@@ -1249,6 +1273,11 @@ export class PipelineComponent {
       this.board.set(board);
     } catch (error) {
       if (request !== this.loadRequest) return;
+      if (!this.board() && this.pipelineId() && parseApiError(error).errorCode === 'CRM_PIPELINE_001') {
+        // The pipeline remembered by the Panel Principal was deleted: open the default one.
+        this.pipelineId.set(null);
+        return;
+      }
       this.error.set(parseApiError(error).userMessage);
       if (this.board()) this.toast.error(parseApiError(error).userMessage);
     } finally {

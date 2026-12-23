@@ -1,7 +1,8 @@
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { Subject, of, throwError } from 'rxjs';
+import { Subject, firstValueFrom, of, throwError } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
 
 import {
@@ -132,6 +133,79 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
     service = TestBed.inject(PosCartService);
   });
 
+  describe('recarga por versión nueva (QUI-1332)', () => {
+    const work = () => TestBed.inject(UnsavedWorkService);
+    const edited = async () => {
+      await firstValueFrom(service.loadFromOrder(buildOrder([buildItem(11, embeddedProduct(11))])));
+      const state = service.getCurrentState();
+      service.cartState.set({
+        ...state,
+        notes: 'cambio sin guardar',
+        items: [{ ...state.items[0], quantity: 7 }],
+        hasUnsavedChanges: true,
+      });
+    };
+    // Karma toma cualquier `beforeunload` como una recarga de la página de pruebas.
+    const karmaUnload = window.onbeforeunload;
+    beforeEach(() => (window.onbeforeunload = null));
+    afterEach(() => {
+      window.onbeforeunload = karmaUnload;
+      localStorage.removeItem('vendix_pos_cart_1');
+      sessionStorage.removeItem('vendix_pos_edit_before_update');
+    });
+
+    it('un carrito vacío no cuenta como trabajo pendiente', () => {
+      expect(work().hasWork()).toBeFalse();
+      expect(work().preserve()).toEqual([]);
+    });
+
+    it('guarda la venta de inmediato, sin esperar los 250 ms', async () => {
+      await edited();
+      expect(work().hasWork()).toBeTrue();
+      expect(work().preserve()).toEqual([]);
+      expect(JSON.parse(localStorage.getItem('vendix_pos_cart_1')!).state.items[0].quantity).toBe(7);
+    });
+
+    it('repone una sola vez los cambios sin guardar de la orden en edición', async () => {
+      await edited();
+      work().preserve();
+      await firstValueFrom(service.loadFromOrder(buildOrder([buildItem(11, embeddedProduct(11))])));
+      expect(service.getCurrentState().items[0].quantity).toBe(2);
+      expect(service.restoreEditAfterUpdate(500)).toBeTrue();
+      const state = service.getCurrentState();
+      expect([state.items[0].quantity, state.notes, state.hasUnsavedChanges]).toEqual([7, 'cambio sin guardar', true]);
+      expect(state.updatedAt instanceof Date).toBeTrue();
+      expect(service.restoreEditAfterUpdate(500)).toBeFalse();
+    });
+
+    it('si la recarga no ocurrió, una orden ya guardada no vuelve a las cantidades viejas', async () => {
+      await edited();
+      work().preserve();
+      work().discardPreserved();
+      expect(service.restoreEditAfterUpdate(500)).toBeFalse();
+      expect(service.getCurrentState().items[0].quantity).toBe(7);
+    });
+
+    it('guardar la orden borra la copia', async () => {
+      await edited();
+      work().preserve();
+      service.markSaved();
+      expect(service.restoreEditAfterUpdate(500)).toBeFalse();
+    });
+
+    it('no mezcla los cambios con otra orden', async () => {
+      await edited();
+      work().preserve();
+      expect(service.restoreEditAfterUpdate(501)).toBeFalse();
+    });
+
+    it('si el navegador no deja guardar, lo dice antes de recargar', async () => {
+      await edited();
+      spyOn(Storage.prototype, 'setItem').and.throwError('quota');
+      expect(work().preserve()).toEqual(['la venta en curso']);
+    });
+  });
+
   it('blocks a named shortage with the switch OFF, but allows and warns with ON', () => {
     const product = { id: '11', name: 'Gaseosa', sku: 'GAS', price: 1000, stock: 0, track_inventory: true } as any;
     const request = { product, quantity: 1 } as any;
@@ -142,6 +216,22 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
     const item = { id: 'line-1', itemType: 'product', product, quantity: 1 } as any;
     service.cartState.set({ ...service.cartState(), items: [item] });
     expect(service.getOversellWarningForItem(item)).toContain('Sobreventa de Gaseosa');
+  });
+
+  it('QUI-1355: el tooltip de «Sobreventa» dice lo justo y sigue la misma regla', () => {
+    inventorySettings.set({ inventory: { allow_negative_stock: true } });
+    const detail = (stock: number, quantity: number) => {
+      const product = { id: '11', name: 'Gaseosa', sku: 'GAS', price: 1000, stock, track_inventory: true } as any;
+      const item = { id: 'line-1', itemType: 'product', product, quantity } as any;
+      service.cartState.set({ ...service.cartState(), items: [item] });
+      return service.getOversellDetailForItem(item);
+    };
+    expect(detail(0, 1)).toBe('Pides 1 y hay 0 disponibles. Actualiza el inventario.');
+    expect(detail(1, 3)).toBe('Pides 3 y hay 1 disponible. Actualiza el inventario.');
+    expect(detail(-4, 1)).toBe('Pides 1 y hay 0 disponibles. Actualiza el inventario.');
+    expect(detail(3, 3)).toBeNull();
+    inventorySettings.set({ inventory: { allow_negative_stock: false } });
+    expect(detail(0, 1)).toBeNull();
   });
 
   it('treats absent or null policy as strict OFF', () => {

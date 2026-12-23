@@ -6,6 +6,7 @@
   [fullScreenOnMobile]="true"
   [title]="'Agregar a la cuenta'"
   [dialog]="true"
+  [escapeSuspended]="modalEscapeSuspended()"
   [subtitle]="headerSubtitle()"
 >
   <!--
@@ -123,7 +124,7 @@
           role="button"
           tabindex="0"
           (keydown.enter)="onRowBodyClick(row)"
-          [attr.aria-label]="'Agregar uno de ' + row.name"
+          [attr.aria-label]="rowAriaLabel(row)"
         >
           <div class="product-thumb">
             @if (row.image_url) {
@@ -143,29 +144,35 @@
               @if (row.product_type) {
                 <span class="type">{{ row.product_type }}</span>
               }
-              @if (rowPromotion(row)) {
+              <!-- Con dos o más variantes distintas elegidas: «desde» la menor. -->
+              @let listPromo = rowListPromoPrice(row);
+              @let fromPrefix = rowHasMixedVariants(row) ? 'desde ' : '';
+              @if (listPromo !== null) {
                 <span class="promo-tag" [attr.title]="promotionLabel(row)">
                   <app-icon name="tag" [size]="12"></app-icon>
                   {{ promotionLabel(row) }}
                 </span>
-                <span class="price price--promo">
-                  <s class="price-regular">{{ rowDisplayPrice(row) | currency }}</s>
-                  {{ rowChargedPrice(row) | currency }}
+                <span class="price price--promo" data-testid="add-items-row-price">
+                  {{ fromPrefix }}<s class="price-regular">{{ rowListPrice(row) | currency }}</s>
+                  {{ listPromo | currency }}
                 </span>
               } @else {
-                <span class="price">
-                  {{ rowDisplayPrice(row) | currency }}
+                <span class="price" data-testid="add-items-row-price">
+                  {{ fromPrefix }}{{ rowListPrice(row) | currency }}
                 </span>
               }
             </div>
           </div>
           <div class="qty-controls" (click)="$event.stopPropagation()">
+            <!-- DV1: con variantes o adiciones el «+» abre su selector y no
+                 suma; el control vuelve a la cantidad real de la fila. -->
             <app-quantity-control
+              #rowQty
               size="sm"
               [min]="0"
               [value]="quantityOf(row.id)"
               [editable]="true"
-              (valueChange)="setQty(row, $event)"
+              (valueChange)="setQty(row, $event); rowQty.syncToValue()"
             ></app-quantity-control>
           </div>
 
@@ -177,19 +184,19 @@
             simetría con los platos sin variantes.
           -->
           @if (hasVariants(row)) {
-            <div
-              class="variant-picker"
-              [class.needs-variant]="variantAlertId() === row.id"
-              (click)="$event.stopPropagation()"
-            >
-              <span class="variant-picker__label">Variante</span>
+            <!-- Cada variante es su propia línea: el botón suma otra, no
+                 cambia la elegida (esa se quita con la × de su línea). -->
+            <div class="variant-picker" (click)="$event.stopPropagation()">
+              <span class="variant-picker__label" data-testid="add-items-variant-chosen">{{
+                selectedVariantLabel(row) || 'Variante'
+              }}</span>
               <button
                 type="button"
                 class="variant-option"
-                [class.is-on]="selectedVariantOf(row.id) != null"
+                data-testid="add-items-variant-button"
                 (click)="openVariantModal(row)"
               >
-                {{ selectedVariantLabel(row) || 'Elegir variante' }}
+                {{ selectedVariantLabel(row) ? '+ Otra variante' : 'Elegir variante' }}
               </button>
             </div>
           }
@@ -208,22 +215,14 @@
           -->
           @if (quantityOf(row.id) > 0) {
             <div class="extras" (click)="$event.stopPropagation()">
-              <!-- QUI-1277: cada combinación de adiciones es su propia línea. -->
-              @for (line of optionLinesOf(row.id); track line.key) {
-                <div class="option-line">
-                  <span class="option-line__text">
-                    {{ line.quantity }} × {{ line.selection.labels.join(', ') || 'Sin adiciones' }}
-                  </span>
-                  <button
-                    type="button"
-                    class="note-field__close"
-                    (click)="removeOptionLine(row, line.key)"
-                    [attr.aria-label]="'Quitar uno de ' + row.name + ' con ' + (line.selection.labels.join(', ') || 'sin adiciones')"
-                    title="Quitar uno"
-                  >
-                    <app-icon name="x" [size]="12"></app-icon>
-                  </button>
-                </div>
+              <!-- QUI-1277: cada combinación (variante + adiciones) es su propia línea. -->
+              @for (line of optionLineViews().get(row.id) ?? []; track line.key) {
+                <app-table-item-line
+                  class="option-line"
+                  [line]="line.view"
+                  [remove]="line.remove"
+                  (removeClicked)="removeOptionLine(row, line.key)"
+                />
               }
               <!-- QUI-1170: "Para llevar" es de la mesa; la estación no lo usa. -->
               @if (!isStation()) {
@@ -311,15 +310,26 @@
     [class.order-summary--compact]="keyboardInset() > 0"
     [style.--add-items-keyboard-inset]="keyboardInsetCss()"
   >
+    <!-- «Ver detalle»: el mismo cajón «Tu pedido» de la tienda en línea
+         (`app-order-detail-sheet`), que sube desde abajo sobre el modal. -->
     @if (detailsVisible()) {
-      <ul class="details-lines" data-testid="add-items-details">
-        @for (line of detailsLines(); track line.id) {
-          <li class="details-lines__row">
-            <span>{{ line.qty }} × {{ line.name }}@if (line.variant) { ({{ line.variant }}) }</span>
-            <span>{{ line.total | currency }}</span>
-          </li>
-        }
-      </ul>
+      <app-order-detail-sheet
+        class="add-items-sheet"
+        data-testid="add-items-details"
+        [itemCount]="detailItemCount()"
+        [lines]="detailSheetLines()"
+        totalLabel="Subtotal estimado"
+        [total]="totalPreview()"
+        [pinTotal]="true"
+        [ctaLabel]="submitLabel()"
+        ctaIcon="plus"
+        [ctaLoading]="loading()"
+        [ctaDisabled]="!hasItems() || hasMissingVariant()"
+        (quantityChange)="onDetailQuantity($event)"
+        (remove)="onDetailRemove($event)"
+        (closed)="closeDetails()"
+        (cta)="submitFromDetails()"
+      />
     }
     <div class="order-summary__bar">
       <div class="order-summary__info">
@@ -333,10 +343,19 @@
         </span>
         <div class="order-summary__totals">
           <span class="order-summary__label">Subtotal estimado</span>
-          <strong class="order-summary__amount" data-testid="add-items-subtotal">
+          <strong
+            class="order-summary__amount"
+            data-testid="add-items-subtotal"
+            [attr.aria-hidden]="keyboardInset() > 0 ? 'true' : null"
+          >
             {{ totalPreview() | currency }}
           </strong>
           <span class="order-summary__items" data-testid="add-items-items">{{ itemsLabel() }}</span>
+          @if (keyboardInset() > 0) {
+            <!-- QUI-1322: en modo compacto solo se ve el monto; el lector de
+                 pantalla oye el resumen completo en una sola frase. -->
+            <span class="order-summary__spoken" data-testid="add-items-spoken">Subtotal estimado, {{ itemsLabel() }}, {{ totalPreview() | currency }}</span>
+          }
         </div>
         <button
           type="button"
@@ -385,19 +404,36 @@
   <app-pos-option-selector
     [productName]="pending.product.name"
     [groups]="pending.groups"
-    [basePrice]="rowDisplayPrice(pending.product)"
+    [basePrice]="pending.basePrice"
+    [showQuantity]="true"
+    [initialQuantity]="pending.quantity"
     (confirmed)="onOptionsConfirmed($event)"
     (closed)="onOptionSelectorClosed()"
   ></app-pos-option-selector>
 }
 
-@if (variantModalProduct(); as product) {
-  <div class="variant-modal-overlay" data-testid="variant-modal">
-    <div class="variant-modal">
+@if (variantModal(); as modal) {
+  @let product = modal.product;
+  <!-- Selector de variante: se elige la variante Y su cantidad; «Agregar»
+       suma esa línea (con adiciones, abre antes su selector). -->
+  <div
+    class="variant-modal-overlay"
+    data-testid="variant-modal"
+    (click)="closeVariantModal()"
+  >
+    <div
+      #variantDialog
+      class="variant-modal"
+      role="dialog"
+      aria-modal="true"
+      [attr.aria-label]="'Elegir variante de ' + product.name"
+      (click)="$event.stopPropagation()"
+      (keydown)="onVariantDialogKeydown($event)"
+    >
       <header class="variant-modal__head">
         <div>
           <p class="variant-modal__title">{{ product.name }}</p>
-          <p class="variant-modal__hint">Elige una variante</p>
+          <p class="variant-modal__hint">Elige una variante y la cantidad</p>
         </div>
         <button type="button" class="variant-modal__close" aria-label="Cerrar" (click)="closeVariantModal()">✕</button>
       </header>
@@ -406,7 +442,9 @@
           <button
             type="button"
             class="variant-modal__option"
-            [class.is-on]="selectedVariantOf(product.id) === variant.id"
+            [class.is-on]="modal.variantId === variant.id"
+            [attr.aria-pressed]="modal.variantId === variant.id"
+            [disabled]="confirmingVariantFor() === product.id"
             (click)="chooseVariant(variant.id)"
           >
             <span>{{ variantLabel(variant) }}</span>
@@ -422,6 +460,30 @@
           </button>
         }
       </div>
+      <footer class="variant-modal__foot">
+        <div class="variant-modal__qty" data-testid="variant-modal-qty">
+          <span>Cantidad</span>
+          <app-quantity-control
+            size="sm"
+            [min]="1"
+            [value]="modal.quantity"
+            [editable]="true"
+            [disabled]="confirmingVariantFor() === product.id"
+            (valueChange)="setVariantModalQty($event)"
+          ></app-quantity-control>
+        </div>
+        <app-button
+          variant="primary"
+          [fullWidth]="true"
+          [disabled]="modal.variantId == null"
+          [loading]="confirmingVariantFor() === product.id"
+          (clicked)="confirmVariant()"
+          data-testid="variant-modal-confirm"
+        >
+          <app-icon slot="icon" name="plus" [size]="16"></app-icon>
+          {{ modal.variantId == null ? 'Elige una variante' : 'Agregar' }}
+        </app-button>
+      </footer>
     </div>
   </div>
 }

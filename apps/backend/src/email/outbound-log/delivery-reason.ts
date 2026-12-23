@@ -19,6 +19,15 @@ export const DELIVERY_REASON_TEXT = {
   rendering_failure: 'No se pudo armar el correo con la plantilla.',
   provider_error: 'No se pudo enviar: el proveedor de correo rechazó o no aceptó el envío.',
   invalid_address: 'La dirección de correo no es válida.',
+  // QUI-1279: sends of a flow with the store's own account (SMTP, Resend, SendGrid).
+  store_account_error:
+    'No se pudo enviar: revisa el remitente, el usuario y la credencial de la cuenta de correo de la tienda.',
+  store_account_unavailable:
+    'No se pudo enviar: el servicio de correo de la tienda no respondió o tuvo un problema temporal.',
+  send_unconfirmed:
+    'No se pudo confirmar si el correo salió: revisa en la cuenta de correo de la tienda antes de repetirlo.',
+  plan_limit:
+    'No se envió: la tienda llegó al límite de llamadas externas de su plan este mes.',
 } as const;
 
 export type DeliveryReasonCode = keyof typeof DELIVERY_REASON_TEXT;

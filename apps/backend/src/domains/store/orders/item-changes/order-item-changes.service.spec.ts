@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { OrderItemChangesService } from './order-item-changes.service';
 import { OrdersService } from '../orders.service';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
+import { splitLineForPartialCancel } from '../order-flow/utils/partial-cancel.util';
 
 const ORDER_ID = 100;
 const VERSION = '2026-10-25T10:00:00.000Z';
@@ -66,6 +67,8 @@ const build = (lines: any[], orderOver: Record<string, any> = {}, emitter?: any)
   };
   const db: any = {
     orders: { findFirst: jest.fn().mockResolvedValue(order), update: jest.fn() },
+    order_events: { findMany: jest.fn().mockResolvedValue([]) },
+    workflow_definitions: { findFirst: jest.fn().mockResolvedValue(null) },
     order_items: {
       findMany: jest.fn().mockResolvedValue(lines),
       update: jest.fn().mockResolvedValue({}),
@@ -182,6 +185,195 @@ describe('OrderItemChangesService (QUI-650)', () => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 4, user_id: 9 } as any);
   });
   afterEach(() => jest.restoreAllMocks());
+
+  describe('QUI-1311 — orden sin ítems activos', () => {
+    const NEW_ID = 901;
+    const UNPAID = { state: 'shipped', payments: [] };
+    const emptied = (over: Record<string, any> = {}, refunds?: any[], invoice: any = null) => {
+      const ctx = build(
+        [
+          mkLine(1, { cancelled_at: new Date() }),
+          mkLine(2, { refunded_qty: 2, delivered_at: new Date() }),
+        ],
+        {
+          state: 'refunded',
+          tip_amount: 0,
+          discount_amount: 5,
+          payments: [{ id: 70, state: 'refunded', amount: 100, withheld_amount: 0, transaction_id: null }],
+          ...over,
+        },
+      );
+      ctx.db.refunds = {
+        findMany: jest.fn().mockResolvedValue(refunds ?? [{ state: 'completed', amount: 100, payment_id: 70 }]),
+      };
+      ctx.db.lodging_folios = { findFirst: jest.fn().mockResolvedValue(null) };
+      ctx.db.invoices = { findMany: jest.fn().mockResolvedValue(invoice ? [invoice] : []) };
+      ctx.db.dispatch_notes = { findFirst: jest.fn().mockResolvedValue(null) };
+      ctx.db.service_sessions = { findFirst: jest.fn().mockResolvedValue(null) };
+      ctx.db.table_sessions = { findFirst: jest.fn().mockResolvedValue(null) };
+      // Base mínima con dos órdenes: la nueva existe desde que se crea.
+      const links: any[] = [];
+      ctx.db.order_events = { findMany: jest.fn(async () => [...links]) };
+      const fresh = { ...ctx.order, id: NEW_ID, state: 'created', payments: [], discount_amount: 0, order_number: 'POS-9' };
+      ctx.db.orders.findFirst.mockImplementation(async ({ where }: any) => (where.id === NEW_ID ? fresh : ctx.order));
+      const lines = ctx.db.order_items.findMany.getMockImplementation();
+      ctx.db.order_items.findMany.mockImplementation(async (args: any) =>
+        args.where?.order_id === NEW_ID ? [] : lines(args),
+      );
+      ctx.ordersService.findOne.mockImplementation(async (id: number) => ({ id }));
+      (ctx.orderFlow as any).announceTableOrder = jest.fn().mockResolvedValue(undefined);
+      (ctx.orderFlow as any).createContinuationOrderInTx = jest.fn(async () => {
+        links.push({ payload: { to_order_id: NEW_ID, to_order_number: 'POS-9' } });
+        return { id: NEW_ID, order_number: 'POS-9' };
+      });
+      ctx.db.products.findMany.mockResolvedValue([
+        {
+          id: 50, name: 'Limonada', product_type: 'physical', is_sellable: true, state: 'active',
+          base_price: 40, track_inventory: false, product_variants: [], price_unit_quantity: null,
+        },
+      ]);
+      (ctx.orderFlow as any).reopenEmptiedOrderInTx = jest.fn().mockResolvedValue(undefined);
+      // El estado y el pago la rechazarían: así llega una orden ya reembolsada.
+      ctx.orderFlow.assertOrderItemsCancellableInTx.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE, 'x', {
+          reason: 'terminal_state', state: 'refunded',
+        }),
+      );
+      return ctx;
+    };
+    const dto = { add: [{ product_id: 50, quantity: 1 }] };
+
+    it('sin dinero: agrega el producto a la misma orden y la reabre una vez, antes de crear la línea', async () => {
+      const ctx = emptied(UNPAID, []);
+      const preview = await ctx.service.preview(ORDER_ID, dto);
+      expect(preview.can_apply).toBe(true);
+      expect(preview.totals.before).toMatchObject({ subtotal: 0, discount: 0 });
+      expect(preview.totals.after.subtotal).toBe(40);
+
+      const result: any = await applyV(ctx, dto);
+      const reopen = (ctx.orderFlow as any).reopenEmptiedOrderInTx;
+      expect(reopen).toHaveBeenCalledTimes(1);
+      expect(ctx.db.order_items.create).toHaveBeenCalledTimes(1);
+      expect(ctx.db.order_items.create.mock.calls[0][0].data.order_id).toBe(ORDER_ID);
+      expect(reopen.mock.invocationCallOrder[0]).toBeLessThan(
+        ctx.db.order_items.create.mock.invocationCallOrder[0],
+      );
+      expect((ctx.orderFlow as any).createContinuationOrderInTx).not.toHaveBeenCalled();
+      expect(result.new_order).toBeUndefined();
+    });
+
+    it('con dinero: ver el resumen no crea nada; guardar agrega los productos a una orden nueva', async () => {
+      const ctx = emptied({ shipping_cost: 12 });
+      const create = (ctx.orderFlow as any).createContinuationOrderInTx;
+      const preview = await ctx.service.preview(ORDER_ID, dto);
+      expect(create).not.toHaveBeenCalled();
+      expect(preview.totals.after).toMatchObject({ subtotal: 40, discount: 0, shipping: 0, grand_total: 40 });
+      expect(preview.warnings.join(' ')).toContain('orden nueva');
+
+      const result: any = await ctx.service.apply(ORDER_ID, { ...dto, expected_version: preview.version });
+      expect(result).toMatchObject({ order: { id: NEW_ID }, new_order: { id: NEW_ID, order_number: 'POS-9' } });
+      expect(ctx.db.order_items.create.mock.calls[0][0].data.order_id).toBe(NEW_ID);
+      expect((ctx.orderFlow as any).recalcOrderTotalsFromActiveLinesInTx.mock.calls.map((c: any) => c[2])).toEqual([NEW_ID]);
+      expect((ctx.orderFlow as any).reopenEmptiedOrderInTx).not.toHaveBeenCalled();
+      expect(ctx.db.orders.update).not.toHaveBeenCalled();
+    });
+
+    it.each([['pending_payment', 'pending'], ['created', 'cancelled']])(
+      'orden en %s con un cobro en línea %s: sigue en una orden nueva y no toca ese cobro',
+      async (state, paymentState) => {
+        const ctx = emptied({
+          state,
+          payments: [{
+            id: 70, state: paymentState, amount: 100, withheld_amount: 0, transaction_id: null,
+            store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+          }],
+        }, []);
+        const result: any = await applyV(ctx, dto);
+        expect(result.new_order).toMatchObject({ id: NEW_ID });
+        expect((ctx.orderFlow as any).reopenEmptiedOrderInTx).not.toHaveBeenCalled();
+        expect(ctx.db.order_items.create.mock.calls[0][0].data.order_id).toBe(NEW_ID);
+        expect(ctx.db.orders.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('doble clic o reintento: una sola orden nueva, sin repetir productos', async () => {
+      const ctx = emptied();
+      const { version } = await ctx.service.preview(ORDER_ID, dto);
+      const save = () => ctx.service.apply(ORDER_ID, { ...dto, expected_version: version });
+      // El bloqueo de la orden anterior pone los dos guardados en fila.
+      let lock: Promise<unknown> = Promise.resolve();
+      ctx.db.$transaction.mockImplementation((fn: any) => {
+        const turn = lock.then(() => fn(ctx.db));
+        lock = turn.catch(() => undefined);
+        return turn;
+      });
+      const [first, second]: any[] = await Promise.all([save(), save()]);
+      expect((ctx.orderFlow as any).createContinuationOrderInTx).toHaveBeenCalledTimes(1);
+      expect(ctx.db.order_items.create).toHaveBeenCalledTimes(1);
+      expect(first.new_order.id).toBe(NEW_ID);
+      expect(second).toEqual({ order: { id: NEW_ID }, already_continued: true });
+    });
+
+    it('con dinero sin devolver o devolución en curso no agrega nada', async () => {
+      await expect(
+        emptied({}, [{ state: 'completed', amount: 90, payment_id: 70 }]).service.preview(ORDER_ID, dto),
+      ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_MONEY_RETAINED_001' });
+      await expect(
+        emptied({}, [{ state: 'pending_approval', amount: 100, payment_id: 70 }]).service.preview(ORDER_ID, dto),
+      ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_REFUND_PENDING_001' });
+    });
+
+    it.each(['pending_payment', 'created', 'draft'])('una venta a crédito vaciada en «%s» no se reabre: su deuda no seguiría al total nuevo', async (state) => {
+      const ctx = emptied({ state, payment_form: '2', total_paid: 0, payments: [] }, []);
+      const blocked = { errorCode: 'ORD_EMPTIED_CREDIT_001' };
+      await expect(ctx.service.preview(ORDER_ID, dto)).rejects.toMatchObject(blocked);
+      await expect(
+        ctx.service.apply(ORDER_ID, { ...dto, expected_version: VERSION }),
+      ).rejects.toMatchObject(blocked);
+      expect((ctx.orderFlow as any).reopenEmptiedOrderInTx).not.toHaveBeenCalled();
+      expect((ctx.orderFlow as any).createContinuationOrderInTx).not.toHaveBeenCalled();
+    });
+
+    it('una orden facturada conserva su bloqueo', async () => {
+      await expect(
+        emptied(UNPAID, [], { id: 1, status: 'accepted' }).service.preview(ORDER_ID, dto),
+      ).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
+    });
+
+    it('con una factura en borrador el guardado rechaza con ese motivo, no con uno genérico', async () => {
+      await expect(
+        emptied(UNPAID, [], { status: 'draft' }).service.preview(ORDER_ID, dto),
+      ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_DRAFT_INVOICE_001' });
+    });
+
+    it('con una remisión sin entregar no se vuelve a abrir', async () => {
+      const ctx = emptied(UNPAID, []);
+      ctx.db.dispatch_notes.findFirst.mockResolvedValue({ id: 5 });
+      await expect(ctx.service.preview(ORDER_ID, dto)).rejects.toMatchObject({
+        errorCode: 'ORD_EMPTIED_DISPATCH_PENDING_001',
+      });
+    });
+
+    it('con una atención de estación abierta no se crea la orden nueva', async () => {
+      const ctx = emptied();
+      ctx.db.service_sessions.findFirst.mockResolvedValue({ id: 5 });
+      await expect(
+        ctx.service.apply(ORDER_ID, { ...dto, expected_version: VERSION }),
+      ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_SERVICE_SESSION_001' });
+      expect((ctx.orderFlow as any).createContinuationOrderInTx).not.toHaveBeenCalled();
+    });
+
+    it('una orden terminal con ítems vigentes sigue sin poder modificarse', async () => {
+      const ctx = emptied();
+      ctx.db.order_items.findMany.mockResolvedValue([mkLine(1)]);
+      await expect(
+        ctx.service.apply(ORDER_ID, { ...dto, expected_version: VERSION }),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE.code });
+      await expect(ctx.service.preview(ORDER_ID, dto)).rejects.toMatchObject({
+        errorCode: 'ORD_EDIT_NOT_ALLOWED_001',
+      });
+    });
+  });
 
   it('QUI-995) tras aplicar re-sincroniza las órdenes de producción de la venta (post-commit)', async () => {
     const emitter = { emitAsync: jest.fn().mockResolvedValue([]) };
@@ -599,6 +791,45 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(p2.lines[0].stock_effect).toBe('none');
   });
 
+  // QUI-1365 — el combo no maneja inventario propio: lo apartado son sus productos.
+  it('bajar un combo suelta sus productos antes de reescribir la línea; subirlo o un restaurante no', async () => {
+    const combo = (over = {}) =>
+      mkLine(1, {
+        quantity: 5,
+        products: { id: 11, name: 'Combo', product_type: 'physical', track_inventory: false, is_combo: true },
+        ...over,
+      });
+    const run = async (industries: string[], quantity: number) => {
+      const ctx: any = build([combo()], { stores: { id: 4, organization_id: 1, industries } });
+      ctx.orderFlow.releaseComboLineReservationsInTx = jest.fn(async () => {
+        expect(ctx.db.order_items.update).not.toHaveBeenCalled();
+      });
+      const dto = { update: [{ order_item_id: 1, quantity }] };
+      const preview = await ctx.service.preview(ORDER_ID, dto);
+      await applyV(ctx, dto);
+      return { release: ctx.orderFlow.releaseComboLineReservationsInTx, effect: preview.lines[0].stock_effect };
+    };
+
+    const lowered = await run(['retail'], 2);
+    expect(lowered.effect).toBe('release');
+    expect(lowered.release).toHaveBeenCalledTimes(1);
+    expect(lowered.release.mock.calls[0][1]).toEqual({
+      storeId: 4, orderId: ORDER_ID, orderItemId: 1, comboProductId: 11, unitsBefore: 5, unitsAfter: 2,
+    });
+    expect((await run(['retail'], 6)).release).not.toHaveBeenCalled();
+    expect((await run(['restaurant'], 2)).release).not.toHaveBeenCalled();
+
+    // Quitarlo entero también lo avisa en la vista previa.
+    const removed = async (industries: string[]) => {
+      const ctx: any = build([combo(), mkLine(2)], { stores: { id: 4, organization_id: 1, industries } });
+      return (await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 1 }] })).lines[0];
+    };
+    expect(await removed(['retail'])).toMatchObject({
+      stock_effect: 'release', messages: ['Se liberará la reserva de stock'],
+    });
+    expect((await removed(['restaurant'])).stock_effect).toBe('none');
+  });
+
   it('L5) insumos faltantes de un plato nuevo: bloquea con OFF y avisa con ON', async () => {
     const ctx = build([mkLine(1)]);
     ctx.db.products.findMany.mockResolvedValue([
@@ -676,6 +907,40 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(Object.keys(upd[0].data).sort()).toEqual(['discount_amount', 'tax_amount_item', 'updated_at']);
     const taxRow = Number(r.db.order_item_taxes.update.mock.calls[0][0].data.tax_amount);
     expect(Number(upd[0].data.tax_amount_item)).toBeCloseTo(taxRow, 2);
+  });
+
+  it('QUI-1333 paridad) bajar 4→2 con descuento fijo: «Modificar orden» y «Cancelar unidades» dan los mismos números', async () => {
+    const cases = [
+      // con filas de impuesto
+      mkLine(1, {
+        quantity: 4, unit_price: 25000, total_price: 100000, discount_amount: 10000, tax_amount_item: 4275,
+        order_item_taxes: [{ id: 100, tax_rate_id: 1, tax_name: 'IVA', tax_rate: 0.19, tax_amount: 17100, tax_type: 'iva', is_compound: false, is_inclusive: false }],
+      }),
+      // custom del POS sin filas: tax_amount_item × unidades
+      mkLine(1, {
+        quantity: 4, unit_price: 33.33, total_price: 133.32, discount_amount: 10, tax_rate: null,
+        tax_amount_item: 2.36, order_item_taxes: [],
+      }),
+    ];
+    for (const line of cases) {
+      const ctx = build([line], { discount_amount: Number(line.discount_amount) });
+      await applyV(ctx, { update: [{ order_item_id: 1, quantity: 2 }] });
+      const editor = ctx.db.order_items.update.mock.calls[0][0].data;
+      const editorRows = ctx.db.order_item_taxes.update.mock.calls.map((c: any) => ({
+        id: c[0].where.id,
+        tax_amount: Number(c[0].data.tax_amount),
+      }));
+
+      const split = splitLineForPartialCancel(line, 2);
+      expect(split.newTotalPrice).toBe(Number(editor.total_price));
+      expect(split.newDiscount).toBe(Number(editor.discount_amount));
+      expect(split.newTaxAmountItem).toBe(Number(editor.tax_amount_item));
+      expect(split.newTaxRows).toEqual(editorRows);
+    }
+    // el descuento es un monto absoluto (no proporcional): 50.000 − 10.000, IVA 19 %
+    const fixed = splitLineForPartialCancel(cases[0], 2);
+    expect(fixed.newDiscount).toBe(10000);
+    expect(fixed.newTaxRows).toEqual([{ id: 100, tax_amount: 7600 }]);
   });
 
   it('1) línea custom sin order_item_taxes: su impuesto (tax_amount_item × unidades) cuenta en el preview', async () => {
@@ -808,7 +1073,7 @@ describe('OrderItemChangesService (QUI-650)', () => {
         shortages: [{ product_id: 900, product_variant_id: null, product_name: 'Queso', kind: 'ingredient', requested: 200, available: 50, used_by: ['Pizza'] }],
       });
       ctx.db.inventory_transactions.findMany.mockResolvedValue([
-        { product_id: 900, product_variant_id: null, quantity_change: -returnedQty },
+        { order_item_id: 1, product_id: 900, product_variant_id: null, quantity_change: -returnedQty, unit_cost: 10, total_cost: 10 * returnedQty },
       ]);
       return ctx;
     };
@@ -818,6 +1083,53 @@ describe('OrderItemChangesService (QUI-650)', () => {
     const partial = await mkCtx(100).service.preview(ORDER_ID, dto);
     expect(partial.can_apply).toBe(false); // 50 + 100 < 200
     expect(partial.lines.find((l) => l.action === 'add')!.blocked_reason).toContain('Faltan insumos para Pizza');
+  });
+
+  it('QUI-1333 C2) tras una parcial con reuso, el preview acredita solo lo que sigue consumido (no lo devuelve dos veces)', async () => {
+    const fired = mkLine(1, {
+      inventory_consumed_at_fire: true,
+      products: { id: 11, name: 'Pizza', product_type: 'prepared', track_inventory: false },
+      kitchen_ticket_items: [{ id: 5, status: 'in_preparation', kitchen_ticket_id: 7, kitchen_ticket: { id: 7, status: 'in_preparation', daily_number: 3 } }],
+    });
+    const mkCtx = (partialAudits: any[]) => {
+      const ctx: any = build([fired, mkLine(2)]);
+      ctx.orderFlow.classifyOrderItemCancellation.mockResolvedValue({
+        blocked: null, requiresCancellationType: false, wasFired: true, preparedFired: true, resolvedType: 'after_fire_reused',
+      });
+      ctx.db.products.findMany.mockResolvedValue([
+        sellable({ id: 50, name: 'Pizza', base_price: 10000, product_type: 'prepared', track_inventory: false }),
+      ]);
+      ctx.kitchen.previewIngredientShortfall.mockResolvedValue({
+        allowIngredientOveruse: false,
+        shortages: [{ product_id: 900, product_variant_id: null, product_name: 'Queso', kind: 'ingredient', requested: 200, available: 50, used_by: ['Pizza'] }],
+      });
+      // El fire consumió 200 g; una cancelación parcial ya reutilizó 100 g.
+      ctx.db.inventory_transactions.findMany.mockResolvedValue([
+        { order_item_id: 1, product_id: 900, product_variant_id: null, quantity_change: -200, unit_cost: 10, total_cost: 2000 },
+      ]);
+      ctx.db.audit_logs = { findMany: jest.fn().mockResolvedValue(partialAudits) };
+      return ctx;
+    };
+    const dto = { remove: [{ order_item_id: 1, cancellation_type: 'after_fire_reused' as const }], add: [{ product_id: 50, quantity: 1 }] };
+    // Sin parcial previa: 50 + 200 ≥ 200 → se puede.
+    expect((await mkCtx([]).service.preview(ORDER_ID, dto)).can_apply).toBe(true);
+    // Con la parcial (100 g ya devueltos): 50 + 100 < 200 → faltan insumos.
+    const ctx = mkCtx([
+      { metadata: { order_item_id: 1, ticket_id: 7, leaves: [{ product_id: 900, product_variant_id: null, quantity: 100, total_cost: 1000 }] } },
+      // audit de otra línea: no se descuenta de esta
+      { metadata: { order_item_id: 99, ticket_id: 8, leaves: [{ product_id: 900, product_variant_id: null, quantity: 100 }] } },
+    ]);
+    const p = await ctx.service.preview(ORDER_ID, dto);
+    expect(p.can_apply).toBe(false);
+    expect(p.lines.find((l: any) => l.action === 'add')!.blocked_reason).toContain('hay 150');
+    expect(ctx.db.audit_logs.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({
+        // r3 MAJOR-2 — acotado a la orden (índice [resource, resource_id, created_at]).
+        resource: 'orders',
+        resource_id: ORDER_ID,
+        action: 'order_item.prepared_disposition_partial',
+      }) }),
+    );
   });
 
   it('D) la línea nueva persiste el tax_amount_item de su plan fiscal', async () => {

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -256,6 +257,10 @@ export class AccountingEventsListener {
     order_id: number;
     order_number: string;
     amount: number;
+    /** Lo que entró, si solo una parte (`amount`) se asienta. */
+    received_amount?: number;
+    /** QUI-1311 — orden sin ítems activos: un borrador no la hace facturada. */
+    emptied_order?: boolean;
     subtotal_amount?: number;
     tax_amount?: number;
     tax_breakdown?: TaxBreakdownItem[];
@@ -291,6 +296,8 @@ export class AccountingEventsListener {
       if (event.source_type === 'dispatch_route' && event.credit_order_collection) {
         return;
       }
+      // QUI-1311 — entró dinero, pero todo quedó por conciliar: no hay venta.
+      if (Number(event.received_amount) > 0 && Number(event.amount) === 0) return;
       const is_route_collection = event.source_type === 'dispatch_route';
       if (
         !(await this.isFlowEnabled(
@@ -332,6 +339,7 @@ export class AccountingEventsListener {
         user_id: event.user_id,
         customer: event.customer,
         ...(is_route_collection ? { route_collection: true } : {}),
+        ...(event.emptied_order ? { emptied_order: true } : {}),
       });
       this.logger.log(
         `Auto-entry created for payment.received #${event.payment_id}`,
@@ -417,14 +425,13 @@ export class AccountingEventsListener {
     reason: 'payment_cancelled';
   }) {
     try {
-      if (
-        !(await this.isFlowEnabled(
-          event.store_id,
-          'payments',
-          event.organization_id,
-        ))
-      )
-        return;
+      // El abono a crédito se asienta bajo `installments` y la cuota inicial bajo
+      // `credit_sales`: basta que uno esté activo para que exista un asiento.
+      let enabled = false;
+      for (const flow of ['payments', 'installments', 'credit_sales']) {
+        enabled ||= await this.isFlowEnabled(event.store_id, flow, event.organization_id);
+      }
+      if (!enabled) return;
       await this.auto_entry_service.onPaymentVoided({
         payment_id: event.payment_id,
         organization_id: event.organization_id,
@@ -440,6 +447,43 @@ export class AccountingEventsListener {
         `Failed to reverse auto-entry for payment.voided #${event.payment_id}: ${error.message}`,
         error.stack,
       );
+    }
+  }
+
+  /**
+   * QUI-1361 — venta a crédito cancelada: reversa lo que quede de su asiento.
+   * No lanza hacia el emisor: la cancelación ya se completó.
+   */
+  @OnEvent('credit_sale.voided')
+  async handleCreditSaleVoided(event: CreditSaleLifecycleEvent) {
+    await this.runCreditSaleLifecycle('credit_sale.voided', event, () =>
+      this.auto_entry_service.onCreditSaleVoided(event),
+    );
+  }
+
+  /** QUI-1361 — reactivar esa venta la devuelve a la contabilidad. */
+  @OnEvent('credit_sale.reactivated')
+  async handleCreditSaleReactivated(event: CreditSaleLifecycleEvent) {
+    await this.runCreditSaleLifecycle('credit_sale.reactivated', event, () =>
+      this.auto_entry_service.onCreditSaleReactivated(event),
+    );
+  }
+
+  private async runCreditSaleLifecycle(
+    name: string,
+    event: CreditSaleLifecycleEvent,
+    run: () => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'credit_sales', event.organization_id))) return;
+      await run();
+      this.logger.log(`Auto-entry processed for ${name} #${event.order_id}`);
+    } catch (error) {
+      this.logger.error(
+        `Failed to process ${name} #${event.order_id}: ${error.message}`,
+        error.stack,
+      );
+      await this.auto_entry_service.recordCreditSaleLifecycleFailure(event, error);
     }
   }
 
@@ -1059,13 +1103,14 @@ export class AccountingEventsListener {
     /** `return_order` ⇒ `refund_id` es `return_orders.id`. */
     source?: 'return_order';
     /** Manual completion has a transactional delivery row; never post twice. */
-    accounting_delivery?: 'manual_durable';
+    accounting_delivery?: 'manual_durable' | 'not_booked';
     /** QUI-576 (P0-2) — retención sufrida reversada (CR 1355xx). */
     withholding_reversal?: WithholdingLine[];
     /** QUI-1231 — part of `amount` that returns the tip (its liability). */
     tip_amount?: number;
   }) {
-    if (event.accounting_delivery === 'manual_durable') return;
+    // `not_booked` (QUI-1311): el cobro devuelto nunca se asentó, no hay qué reversar.
+    if (event.accounting_delivery) return;
     try {
       if (
         !(await this.isFlowEnabled(
@@ -1905,6 +1950,7 @@ export class AccountingEventsListener {
     amount: number;
     store_id: number;
     store_payment_method_id?: number;
+    bank_account_id?: number | null;
     credit_number: string;
     installment_number: number;
     customer_id: number;
@@ -1938,6 +1984,9 @@ export class AccountingEventsListener {
           store_id: event.store_id,
           organization_id,
           store_payment_method_id: event.store_payment_method_id,
+          ...(event.bank_account_id != null
+            ? { bank_account_id: event.bank_account_id }
+            : {}),
           credit_number: event.credit_number,
           installment_number: event.installment_number,
           customer_id: event.customer_id,
@@ -1965,6 +2014,43 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for installment_payment.received - Credit ${event.credit_number}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1287 — lo que Wompi recibió de más queda como saldo a favor del cliente. */
+  @OnEvent('credit.online_payment_unapplied')
+  async handleCreditOnlinePaymentUnapplied(event: {
+    store_id: number;
+    organization_id?: number | null;
+    order_id: number;
+    order_number: string | null;
+    payment_id: number;
+    unapplied_amount: number;
+    store_payment_method_id?: number | null;
+    customer_id?: number | null;
+  }) {
+    try {
+      if (!(Number(event.unapplied_amount) > 0)) return;
+      const organization_id =
+        event.organization_id || (await this.resolveOrgId(event.store_id));
+      if (!(await this.isFlowEnabled(event.store_id, 'installments', organization_id))) return;
+      await this.auto_entry_service.onInstallmentPaymentUnapplied({
+        payment_id: event.payment_id,
+        amount: Number(event.unapplied_amount),
+        store_id: event.store_id,
+        organization_id,
+        store_payment_method_id: event.store_payment_method_id,
+        order_id: event.order_id,
+        order_number: event.order_number,
+        ...(event.customer_id
+          ? { customer: { id: event.customer_id, type: 'customer' as const } }
+          : {}),
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for credit.online_payment_unapplied #${event.payment_id}: ${error.message}`,
         error.stack,
       );
     }

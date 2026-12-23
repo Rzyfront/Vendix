@@ -42,6 +42,17 @@ describe('ScrollableTabsComponent', () => {
     return { fixture, root, buttons };
   }
 
+  it('sin espacio, los botones no se encogen: la fila se desplaza y el texto cabe completo', async () => {
+    const { root, buttons } = await setup(null);
+    root.style.width = '60px';
+    // Como en pantalla táctil, donde el mínimo de 44 px reemplaza al del texto.
+    buttons().forEach((button) => (button.style.minWidth = '20px'));
+
+    expect(buttons().every((button) => button.scrollWidth <= button.clientWidth)).toBeTrue();
+    const nav = root.querySelector('nav')!;
+    expect(nav.scrollWidth).toBeGreaterThan(nav.clientWidth);
+  });
+
   it('without panelId keeps its previous markup: no tab roles, every tab focusable, clicks select', async () => {
     const { fixture, root, buttons } = await setup(null);
     expect(root.querySelector('[role="tablist"]')).toBeNull();

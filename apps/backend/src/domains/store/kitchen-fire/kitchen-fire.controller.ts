@@ -26,7 +26,9 @@ import {
   ResendOrderItemsDto,
   KitchenTicketQueryDto,
   KdsSnapshotQueryDto,
+  KitchenTicketLookupQueryDto,
   CancelKitchenTicketDto,
+  ClaimKitchenTicketPrintDto,
 } from './dto';
 import { IndustryModuleGuard } from '../../../common/guards/industry-module.guard';
 import { IndustryModule } from '../../../common/decorators/industry-module.decorator';
@@ -40,6 +42,7 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *   GET  /api/store/kitchen-fire/tickets          KDS list (paginated)
  *   GET  /api/store/kitchen-fire/snapshot         active tickets snapshot
  *   GET  /api/store/kitchen-fire/stream           SSE: kitchen:{store_id}
+ *   POST /api/store/kitchen-fire/tickets/print-claim  (QUI-1301, cocina híbrida)
  *   POST /api/store/kitchen-fire/tickets/:id/start
  *   POST /api/store/kitchen-fire/tickets/:id/ready
  *   POST /api/store/kitchen-fire/tickets/:id/delivered
@@ -51,6 +54,7 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *   - POST /           → store:kitchen_fire:create
  *   - POST /resend      → store:kitchen_fire:resend
  *   - POST /tickets/…  → store:kitchen_fire:update
+ *   - POST /tickets/print-mark → también store:pos:access (QUI-1358)
  *   - POST /tickets/:id/cancel → store:kitchen_fire:cancel
  *   - GET  /tickets    → store:kitchen_fire:read
  *   - GET  /snapshot   → store:kitchen_fire:read
@@ -183,6 +187,17 @@ export class KitchenFireController {
     }
   }
 
+  /**
+   * QUI-1329 — tickets completos por id. El tablero solo guarda los entregados
+   * y cancelados recientes; con «Ver más» (o un enlace directo) pide los demás.
+   */
+  @Get('tickets/lookup')
+  @Permissions('store:kitchen_fire:read')
+  async lookupTickets(@Query() query: KitchenTicketLookupQueryDto) {
+    const tickets = await this.kitchenFireService.findTicketsByIds(query.ids);
+    return this.responseService.success(tickets, 'Tickets de cocina obtenidos');
+  }
+
   // ------------------------------------------------------------ snapshot REST
   /**
    * Explicit REST snapshot of active tickets. Used by the KDS page on
@@ -196,12 +211,14 @@ export class KitchenFireController {
     try {
       const snap = await this.kitchenFireService.getActiveTicketsSnapshot(
         query.windowMinutes,
+        query.closedLimit,
       );
       return this.responseService.success(
         {
           tickets: snap.data,
           total: snap.total,
           server_ts: snap.server_ts,
+          ...(snap.closed && { closed: snap.closed }),
           window_minutes: query.windowMinutes ?? 120,
         },
         'Snapshot de tickets activos',
@@ -257,6 +274,11 @@ export class KitchenFireController {
     const windowMinutes = Number.isFinite(rawWindow)
       ? Math.min(Math.max(Math.trunc(rawWindow), 5), 720)
       : 120;
+    // QUI-1329 — crudo por el mismo motivo que `windowMinutes`.
+    const rawClosed = Number(req.query.closedLimit ?? NaN);
+    const closedLimit = Number.isFinite(rawClosed)
+      ? Math.min(Math.max(Math.trunc(rawClosed), 0), 200)
+      : undefined;
 
     req.on('close', () => {
       this.sseService.unsubscribe(store_id);
@@ -268,7 +290,7 @@ export class KitchenFireController {
     const snapshot$ = defer(() =>
       from(
         RequestContextService.run(requestContext, () =>
-          this.kitchenFireService.getActiveTicketsSnapshot(windowMinutes),
+          this.kitchenFireService.getActiveTicketsSnapshot(windowMinutes, closedLimit),
         )
           .then(
             (snap) =>
@@ -278,6 +300,7 @@ export class KitchenFireController {
                   tickets: snap.data,
                   total: snap.total,
                   server_ts: snap.server_ts,
+                  ...(snap.closed && { closed: snap.closed }),
                   window_minutes: windowMinutes,
                 }),
               }) as MessageEvent,
@@ -325,13 +348,54 @@ export class KitchenFireController {
   }
 
   // ------------------------------------------------------------ mutations
+  /**
+   * QUI-1301 — cocina híbrida «Al enviar a cocina»: el equipo que envió pide
+   * qué comandas le toca imprimir. Solo escribe la marca `auto_printed_at`
+   * (idempotencia), por eso basta cualquiera de los permisos con que se envía o
+   * se gestiona un ticket. Fuera de híbrido responde `ticket_ids: []`.
+   */
+  @Post('tickets/print-claim')
+  @Permissions(
+    'store:kitchen_fire:create',
+    'store:kitchen_fire:resend',
+    'store:kitchen_fire:update',
+  )
+  async claimTicketPrint(@Body() dto: ClaimKitchenTicketPrintDto) {
+    const ticket_ids = await this.kitchenFireService.claimFirePrint(dto.ticket_ids);
+    return this.responseService.success({ ticket_ids }, 'Comandas por imprimir');
+  }
+
+  /**
+   * QUI-1333 — el equipo imprimió la comanda a mano («Imprimir comanda»):
+   * marca `manual_printed_at`. En híbrida, una cancelación parcial posterior
+   * sabe así que cocina tiene el papel y genera la hoja de corrección. Mismos
+   * permisos que el reclamo de impresión, más `store:pos:access` (QUI-1358): el
+   * cajero imprime la comanda desde el resumen de la venta (ese permiso ya
+   * autoriza renderizarla) y sin la marca cocina no recibiría la corrección.
+   * Solo escribe una marca idempotente en comandas de su tienda.
+   */
+  @Post('tickets/print-mark')
+  @Permissions(
+    'store:pos:access',
+    'store:kitchen_fire:create',
+    'store:kitchen_fire:resend',
+    'store:kitchen_fire:update',
+  )
+  async markTicketPrinted(@Body() dto: ClaimKitchenTicketPrintDto) {
+    const ticket_ids = await this.kitchenFireService.markManualPrint(dto.ticket_ids);
+    return this.responseService.success({ ticket_ids }, 'Comandas marcadas como impresas');
+  }
+
   @Post('tickets/:id/start')
   @Permissions('store:kitchen_fire:update')
   async startTicket(
     @Param('id', ParseIntPipe) id: number,
   ) {
     try {
-      const ticket = await this.kitchenFireService.startPreparation(id);
+      // QUI-1301 — el KDS que inicia es quien imprime la comanda (híbrida).
+      const ticket = await this.kitchenFireService.startPreparation(id, {
+        claimAutoPrint: true,
+      });
       return this.responseService.success(ticket, 'Ticket en preparación');
     } catch (error) {
       // Returning responseService.error here would turn a typed rejection

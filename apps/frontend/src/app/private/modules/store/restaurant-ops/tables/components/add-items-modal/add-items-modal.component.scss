@@ -87,6 +87,19 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Celular y tablet chica (<768px, el mismo corte `md` de `fullScreenOnMobile`):
+   el modal ocupa toda la pantalla y su cuerpo es el único scroller. El tope
+   de 50vh dejaba la lista en media pantalla con un scroll interno que nadie
+   descubría y el resto en blanco hasta el pie («faltan categorías»). Antes
+   solo `.product-list` lo quitaba, y solo por debajo de 640px. */
+@media (max-width: 767.98px) {
+  .category-list,
+  .product-list {
+    max-height: none;
+    overflow-y: visible;
+  }
+}
+
 /* Scroll infinito (sin paginado numerado). Nodo de 1px invisible al final de
    `.product-list`, observado por IntersectionObserver — mismo patrón que
    `products-scroll.component.scss` (ecommerce). */
@@ -282,19 +295,11 @@
 
 /* QUI-1277 — combinación de adiciones elegida, a todo el ancho de la franja. */
 .option-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
   flex: 1 1 100%;
   min-width: 0;
-  font-size: 0.8125rem;
-  color: var(--color-text-secondary, #6b7280);
-}
-
-.option-line__text {
-  min-width: 0;
-  overflow-wrap: anywhere;
+  border-radius: var(--radius-lg, 0.75rem);
+  background: color-mix(in srgb, var(--color-text-primary) 2%, var(--color-surface));
+  box-shadow: var(--vx-section-shadow, var(--shadow-sm));
 }
 
 .loading {
@@ -406,7 +411,7 @@
   font-size: var(--fs-xl, 1.25rem);
   font-weight: 800;
   line-height: 1.15;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -496,6 +501,16 @@
   }
 }
 
+/* Resumen hablado del modo compacto: transparente y encima del monto, sin
+   ocupar alto, para que también se anuncie al explorar tocando el monto. Por
+   eso debe recibir el toque: no lleva `pointer-events: none`. */
+.order-summary__spoken {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+
 /* Teclado abierto (`keyboardInset() > 0`): el pie se queda con lo esencial
    (contador, monto, «Ver detalle» y el botón principal) para dejarle alto al
    buscador y a la lista en un iPhone chico. La etiqueta y «N productos» repiten
@@ -509,6 +524,10 @@
   .order-summary__items,
   .order-summary__cancel {
     display: none;
+  }
+
+  .order-summary__totals {
+    position: relative;
   }
 
   .order-summary__badge {
@@ -600,7 +619,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.03em;
-    color: var(--color-primary, #3b82f6);
+    color: var(--vx-primary-text, var(--color-primary, #3b82f6));
     margin-bottom: 0.3rem;
   }
 
@@ -608,20 +627,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.4rem;
-  }
-
-  /* QA variantes: parpadeo cuando se intenta agregar sin elegir variante
-     (incluso clickeando el cuerpo de la card). Lo activa el HTML con
-     [class.needs-variant] y lo retira el TS tras ~1.4s. */
-  &.needs-variant {
-    animation: variant-shake 0.45s ease;
-    background: var(--color-warning-100, #fef3c7);
-    border: 1.5px solid var(--color-warning, #fb923c);
-    padding: 0.4rem 0.5rem;
-
-    .variant-picker__label {
-      color: var(--color-warning-700, #b45309);
-    }
   }
 }
 
@@ -643,13 +648,13 @@
 
   &:hover {
     border-color: var(--color-primary, #3b82f6);
-    color: var(--color-primary, #3b82f6);
+    color: var(--vx-primary-text, var(--color-primary, #3b82f6));
   }
 
   &.is-on {
     background-color: var(--color-primary-50, #eff6ff);
     border-color: var(--color-primary, #3b82f6);
-    color: var(--color-primary, #3b82f6);
+    color: var(--vx-primary-text, var(--color-primary, #3b82f6));
   }
 }
 
@@ -668,18 +673,9 @@
    atraviese su encapsulación.
 
    Fase reduce-márgenes (hoja a pantalla completa, `fullScreenOnMobile`):
-   `.product-list` deja de tener su propio scroll interno aquí — el body
-   del modal (`overflow-y-auto flex-1` en `app-modal`) ya es el único
-   scroller, evitando un scroll-dentro-de-scroll que desperdiciaba alto de
-   pantalla con un `max-height` fijo en vh. El footer (`.order-summary`) queda
-   FUERA de este bloque scrolleable — vive en `slot="footer"`, siempre
-   visible. */
+   las listas no tienen scroll propio por debajo de 768px (bloque junto a
+   `.product-list`); el footer queda fuera del scroll, siempre visible. */
 @media (max-width: 640px) {
-  .product-list {
-    max-height: none;
-    overflow-y: visible;
-  }
-
   .product-row {
     padding: 0.5rem;
     column-gap: 0.5rem;
@@ -865,26 +861,6 @@
   }
 }
 
-/* QA variantes: sacudida del picker cuando se intenta agregar sin variante. */
-@keyframes variant-shake {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  20% {
-    transform: translateX(-4px);
-  }
-  40% {
-    transform: translateX(4px);
-  }
-  60% {
-    transform: translateX(-3px);
-  }
-  80% {
-    transform: translateX(3px);
-  }
-}
-
 // Precio de lista tachado cuando hay promo (fila y botones de variante).
 .price-regular {
   font-weight: 400;
@@ -892,34 +868,22 @@
   margin-right: 0.25rem;
 }
 
-/* QUI-1305 — detalle de la selección que abre «Ver detalle» (QUI-1318: con el
-   borde y el radio de los controles del resumen). */
-.details-lines {
-  width: 100%;
-  list-style: none;
-  margin: 0;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg, 0.75rem);
-  background: var(--color-surface-secondary, var(--color-background));
-  font-size: var(--fs-sm, 0.875rem);
-  color: var(--color-text-primary);
-  max-height: 9rem;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+/* «Ver detalle» — cajón compartido con la tienda (`app-order-detail-sheet`).
+   Dentro de `app-modal` su `position: fixed` se ancla al panel del modal (el
+   contenedor tiene `transform`): en celular es la pantalla completa; en tablet
+   y escritorio sube desde el borde inferior del panel y respeta su radio. */
+.add-items-sheet {
+  --order-sheet-max-height: 88%;
 }
 
-.details-lines__row {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.2rem 0;
-
-  span:last-child {
-    flex-shrink: 0;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+/* Tablet y escritorio: el panel mide lo que su contenido (una búsqueda con un
+   solo producto lo deja en ~320 px) y el 88 % no alcanzaba para líneas y total.
+   El cajón toma al menos 30rem, sin pasar de 1rem bajo el borde superior de la
+   pantalla (el panel va centrado: su borde inferior está en 50vh + 50 %). */
+@media (min-width: 768px) {
+  .add-items-sheet {
+    --order-sheet-edge-radius: var(--radius-lg, 0.75rem);
+    --order-sheet-max-height: max(88%, min(30rem, calc(50vh + 50% - 1rem)));
   }
 }
 
@@ -939,6 +903,7 @@
   width: 100%;
   max-width: 28rem;
   max-height: 80vh;
+  max-height: 80dvh;
   display: flex;
   flex-direction: column;
   border-radius: 1rem;
@@ -1001,4 +966,27 @@
 .variant-modal__option.is-on {
   border-color: var(--color-primary);
   background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface, #fff));
+}
+
+/* Mientras «Agregar» consulta las adiciones, la elección queda fija. */
+.variant-modal__option:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.variant-modal__foot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--color-border, #e5e7eb);
+}
+
+.variant-modal__qty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.88rem;
+  color: var(--color-text-secondary, #6b7280);
 }

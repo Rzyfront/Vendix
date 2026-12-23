@@ -3,6 +3,7 @@ export type {
   FireOrderItemsResult,
   KitchenMutationError,
 } from './kitchen-tickets.service';
+export { KdsClockService } from './kds-clock.service';
 export { KdsSseService } from './kds-sse.service';
 export type {
   KdsConnectionState,

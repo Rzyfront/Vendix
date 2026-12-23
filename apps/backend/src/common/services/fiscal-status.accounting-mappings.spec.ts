@@ -152,6 +152,31 @@ describe('FiscalStatusService · paso Mapeos contables (r5 H1)', () => {
       expect(mappingKeysForOrganization(true)).not.toEqual(expect.arrayContaining(reteiva));
     });
 
+    /**
+     * QUI-1236 — Como administrador en el asistente fiscal, quiero que los
+     * mapeos guardados que se cuentan sean solo de los conceptos que se exigen.
+     */
+    it.each([
+      ['organización normal', false],
+      ['organización de plataforma', true],
+    ])('total y mapped_keys cuentan solo las llaves exigidas (%s)', async (_label, is_platform) => {
+      const visible = 'invoice.validated.revenue';
+      const row = (mapping_key: string) => ({
+        mapping_key,
+        store_id: null,
+        origin: 'system',
+        account: { code: DEFAULT_ACCOUNT_MAPPINGS[mapping_key].code },
+      });
+      const result = await read({
+        plan: vendixPlan(),
+        rows: [visible, saas[0], ...reteiva].map(row),
+        is_platform,
+      });
+      const expected = is_platform ? [visible, saas[0]] : [visible];
+      expect(result.mapped_keys).toEqual(expected);
+      expect(result.total).toBe(expected.length);
+    });
+
     it('ningún flujo emite autorretención de IVA: el resolvedor la excluye antes de que el motor arme la llave', () => {
       // The engine only builds `withholding.self.<type>_*` from resolver lines
       // of role `self`, and the resolver never produces reteiva for it.

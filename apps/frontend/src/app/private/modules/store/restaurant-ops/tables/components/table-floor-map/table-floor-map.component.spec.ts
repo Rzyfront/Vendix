@@ -1,7 +1,11 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Subject, of, throwError } from 'rxjs';
 import type { Table } from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
+import { TablesService } from '../../services/tables.service';
+import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { TableFloorMapComponent } from './table-floor-map.component';
 
 const table = (id: number, pos_x: number | null, pos_y: number | null): Table => ({
@@ -25,7 +29,10 @@ describe('TableFloorMapComponent auto-layout', () => {
       imports: [TableFloorMapComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: AdminTablesSseService, useValue: { lastEvent: signal(null) } },
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
+        { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(TableFloorMapComponent);
@@ -149,5 +156,221 @@ describe('TableFloorMapComponent auto-layout', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.querySelectorAll('.meta.account').length).toBe(0);
+  });
+});
+
+// Hotfix «Limpieza → Disponible»: un toque en la píldora libera la mesa.
+describe('TableFloorMapComponent cleaning pill', () => {
+  let fixture: ComponentFixture<TableFloorMapComponent>;
+  let tablesService: jasmine.SpyObj<TablesService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  const permissions = signal<string[]>(['store:tables:update']);
+
+  const cleaningTable = (id: number, extra: Partial<Table> = {}): Table => ({
+    ...table(id, (id - 1) * 200, 0),
+    status: 'cleaning',
+    ...extra,
+  });
+
+  const render = (tables: Table[]): void => {
+    fixture.componentRef.setInput('tables', tables);
+    fixture.detectChanges();
+  };
+
+  const pill = (index = 0): HTMLElement =>
+    (fixture.nativeElement.querySelectorAll('.table-cell .status') as NodeListOf<HTMLElement>)[index];
+
+  /** Toque real: pointerdown + pointerup + click sobre la píldora. */
+  const tap = (el: HTMLElement): void => {
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1 }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 1 }));
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+  };
+
+  beforeEach(async () => {
+    permissions.set(['store:tables:update']);
+    tablesService = jasmine.createSpyObj('TablesService', ['releaseTable']);
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
+    await TestBed.configureTestingModule({
+      imports: [TableFloorMapComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
+        { provide: TablesService, useValue: tablesService },
+        { provide: ToastService, useValue: toast },
+        { provide: AuthFacade, useValue: { userPermissions: permissions } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(TableFloorMapComponent);
+  });
+
+  afterEach(() => fixture.destroy());
+
+  it('marks a cleaning table available in one tap without opening the card', () => {
+    tablesService.releaseTable.and.returnValue(of({ ...cleaningTable(5), status: 'available' }));
+    render([cleaningTable(5)]);
+    const clicked = jasmine.createSpy('tableClicked');
+    const released = jasmine.createSpy('tableReleased');
+    fixture.componentInstance.tableClicked.subscribe(clicked);
+    fixture.componentInstance.tableReleased.subscribe(released);
+
+    const el = pill();
+    expect(el.getAttribute('role')).toBe('button');
+    expect(el.getAttribute('tabindex')).toBe('0');
+    expect(el.getAttribute('title')).toBe('Marcar disponible');
+    expect(el.classList).toContain('is-action');
+
+    tap(el);
+
+    expect(tablesService.releaseTable).toHaveBeenCalledOnceWith(5, null);
+    expect(toast.success).toHaveBeenCalledOnceWith('Mesa 5 disponible');
+    expect(released).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 5 }));
+    expect(clicked).not.toHaveBeenCalled();
+  });
+
+  it('closes the active session through releaseTable when the cleaning table still has one', () => {
+    tablesService.releaseTable.and.returnValue(of(cleaningTable(6)));
+    render([cleaningTable(6, {
+      active_session: {
+        id: 77, order_id: 9, opened_by: 1, waiter: null,
+        opened_at: '2026-12-20T12:00:00Z', closed_at: null, guest_count: 2,
+      },
+    })]);
+
+    tap(pill());
+
+    expect(tablesService.releaseTable).toHaveBeenCalledOnceWith(6, 77);
+  });
+
+  it('supports Enter on the focused pill', () => {
+    tablesService.releaseTable.and.returnValue(of(cleaningTable(5)));
+    render([cleaningTable(5)]);
+
+    pill().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+    expect(tablesService.releaseTable).toHaveBeenCalledOnceWith(5, null);
+  });
+
+  it('ignores repeated taps while saving', () => {
+    const pending = new Subject<Table>();
+    tablesService.releaseTable.and.returnValue(pending);
+    render([cleaningTable(5)]);
+
+    tap(pill());
+    fixture.detectChanges();
+    expect(pill().getAttribute('aria-disabled')).toBe('true');
+    expect(pill().classList).toContain('is-busy');
+    tap(pill());
+
+    expect(tablesService.releaseTable).toHaveBeenCalledTimes(1);
+    pending.next(cleaningTable(5));
+    pending.complete();
+    fixture.detectChanges();
+    expect(pill().getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('warns and keeps the table in cleaning when saving fails', () => {
+    tablesService.releaseTable.and.returnValue(throwError(() => 'Sin permiso'));
+    render([cleaningTable(5)]);
+    const released = jasmine.createSpy('tableReleased');
+    fixture.componentInstance.tableReleased.subscribe(released);
+
+    tap(pill());
+
+    expect(toast.error).toHaveBeenCalledOnceWith('Sin permiso');
+    expect(released).not.toHaveBeenCalled();
+    expect(fixture.componentInstance.releasingTableId()).toBeNull();
+  });
+
+  it('keeps today\'s behavior without permission: the pill is not a button and opens the card', () => {
+    permissions.set([]);
+    render([cleaningTable(5)]);
+    const clicked = jasmine.createSpy('tableClicked');
+    fixture.componentInstance.tableClicked.subscribe(clicked);
+
+    const el = pill();
+    expect(el.getAttribute('role')).toBeNull();
+    tap(el);
+
+    expect(tablesService.releaseTable).not.toHaveBeenCalled();
+    expect(clicked).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 5 }));
+  });
+
+  it('leaves the pill of tables in other states untouched', () => {
+    render([{ ...table(3, 0, 0), status: 'reserved' }]);
+    const clicked = jasmine.createSpy('tableClicked');
+    fixture.componentInstance.tableClicked.subscribe(clicked);
+
+    const el = pill();
+    expect(el.getAttribute('role')).toBeNull();
+    expect(el.classList).not.toContain('is-action');
+    tap(el);
+
+    expect(tablesService.releaseTable).not.toHaveBeenCalled();
+    expect(clicked).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 3 }));
+  });
+});
+
+// QUI-1362 — al anular el cobro la mesa deja de verse «Pagada» sin recargar.
+describe('TableFloorMapComponent mesa pagada', () => {
+  const paidSessionIds = signal<ReadonlySet<number>>(new Set());
+  let fixture: ComponentFixture<TableFloorMapComponent>;
+
+  const occupied = (paid_at: string | null, payment_state?: 'unpaid' | 'paid'): Table => ({
+    ...table(9, 0, 0),
+    status: 'occupied',
+    active_session: {
+      id: 41, order_id: 90, opened_by: 4, waiter: null,
+      opened_at: '2026-12-22T12:00:00Z', closed_at: null, guest_count: 2, paid_at,
+      ...(payment_state
+        ? {
+            account: {
+              item_count: 1, to_fire_count: 0, in_kitchen_count: 0, to_deliver_count: 0,
+              money: { grand_total: 100, balance_due: payment_state === 'paid' ? 0 : 100, payment_state },
+            },
+          }
+        : {}),
+    },
+  });
+  const isPaid = (row: Table): boolean => {
+    fixture.componentRef.setInput('tables', [row]);
+    fixture.detectChanges();
+    return fixture.componentInstance.cells()[0].isPaid;
+  };
+
+  beforeEach(async () => {
+    paidSessionIds.set(new Set());
+    await TestBed.configureTestingModule({
+      imports: [TableFloorMapComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: AdminTablesSseService, useValue: { paidSessionIds } },
+        { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(TableFloorMapComponent);
+  });
+
+  afterEach(() => fixture.destroy());
+
+  it('sigue el aviso en vivo: pagada al cobrar y por cobrar al anular', () => {
+    expect(isPaid(occupied(null))).toBeFalse();
+    paidSessionIds.set(new Set([41]));
+    expect(isPaid(occupied(null))).toBeTrue();
+    paidSessionIds.set(new Set());
+    expect(isPaid(occupied(null))).toBeFalse();
+  });
+
+  it('una marca vieja de un cobro anulado antes de esta versión no la muestra pagada', () => {
+    expect(isPaid(occupied('2026-12-22T14:00:00Z', 'unpaid'))).toBeFalse();
+    expect(isPaid(occupied('2026-12-22T14:00:00Z', 'paid'))).toBeTrue();
+    // Una cuenta de $0 nunca tiene pagos: manda la marca.
+    const free = occupied('2026-12-22T14:00:00Z', 'unpaid');
+    free.active_session!.account!.money!.grand_total = 0;
+    expect(isPaid(free)).toBeTrue();
+    // Cocina no recibe montos: manda la marca.
+    expect(isPaid(occupied('2026-12-22T14:00:00Z'))).toBeTrue();
   });
 });

@@ -2,13 +2,12 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
-  computed,
   inject,
   input,
   model,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   FormControl,
   FormGroup,
@@ -80,29 +79,6 @@ export class PaymentWompiFieldsComponent {
     paymentDescription: new FormControl('', { nonNullable: true }),
   });
 
-  // Reactive validity bridges (never read `.valid`/`.status` inside a computed).
-  private readonly nequiStatus = toSignal(
-    this.nequiPhoneControl.statusChanges,
-    { initialValue: this.nequiPhoneControl.status },
-  );
-  private readonly pseStatus = toSignal(this.pseForm.statusChanges, {
-    initialValue: this.pseForm.status,
-  });
-
-  /** True when the current sub-method has all it needs. */
-  readonly isValid = computed<boolean>(() => {
-    const sub = this.selectedSub();
-    if (!sub) return false;
-    switch (sub) {
-      case WompiSubMethod.NEQUI:
-        return this.nequiStatus() === 'VALID';
-      case WompiSubMethod.PSE:
-        return this.pseStatus() === 'VALID';
-      default:
-        return true; // Card / Bancolombia need no extra input
-    }
-  });
-
   constructor() {
     // Keep the slice model in sync as the user types (event-driven, not backend).
     this.nequiPhoneControl.valueChanges
@@ -130,13 +106,28 @@ export class PaymentWompiFieldsComponent {
     return (sub.icon as IconName) ?? 'smartphone';
   }
 
+  /**
+   * Lee el estado directo del control: `valueChanges` se emite ANTES que
+   * `statusChanges`, así que una señal del estado iría un cambio atrasada.
+   */
+  private isComplete(sub: WompiSubMethod): boolean {
+    switch (sub) {
+      case WompiSubMethod.NEQUI:
+        return this.nequiPhoneControl.valid;
+      case WompiSubMethod.PSE:
+        return this.pseForm.valid;
+      default:
+        return true; // Card / Bancolombia need no extra input
+    }
+  }
+
   /** Recompute the slice model from the current sub-method + form state. */
   private syncSlice(): void {
-    if (!this.isValid()) {
+    const sub = this.selectedSub();
+    if (!sub || !this.isComplete(sub)) {
       this.slice.set(null);
       return;
     }
-    const sub = this.selectedSub()!;
     this.slice.set({ subMethod: sub, payload: this.buildPayload(sub) });
   }
 

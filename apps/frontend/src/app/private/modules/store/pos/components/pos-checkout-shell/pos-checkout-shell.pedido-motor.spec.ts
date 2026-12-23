@@ -115,6 +115,9 @@ class CustomerSelectorStub {
   readonly searchLimit = input(3);
   readonly splitByEstablishment = input(false);
   readonly enterPicksHighlighted = input(false);
+  readonly deliveryAddress = input(false);
+  readonly deliveryLockedLocation = input<unknown>(null);
+  readonly deliveryRequiresLocation = input(true);
   readonly customerSelected = output<unknown>();
   readonly customerCleared = output<void>();
   readonly searchDismissed = output<void>();
@@ -587,7 +590,9 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
     const nueva = { id: 100, first_name: 'Mariana', phone: '3000000000', addresses: [] };
     const andres = {
       id: 101, first_name: 'Andrés', phone: '3009998888',
-      addresses: [{ ...savedAddress, id: 877, address_line1: 'Calle 14F con Carrera 31' }],
+      // Otra ciudad (otra zona): con tarifa fija la misma zona no recotiza
+      // (hotfix pos-cliente), así que «su cotización» exige otro destino.
+      addresses: [{ ...savedAddress, id: 877, address_line1: 'Calle 14F con Carrera 31', city: 'Maicao' }],
     };
 
     /** A con dirección + domicilio: un clic, cotiza y queda en Cobro. */
@@ -633,6 +638,62 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
       expect(component.currentStepKey()).toBe('entrega');
       quotes[quotes.length - 1].next([quote(ownFleet.id, 10000)]);
       fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('cobro');
+      expect(component.shippingCost()).toBe(10000);
+    });
+
+    /**
+     * Hotfix pos-cliente (Rafael, 2026-12-20) — Como cajero, en un domicilio
+     * sin cliente elijo el método, creo el cliente nuevo y vuelvo a «Pedido»
+     * con el método intacto y el cursor en la dirección (no en la lista de
+     * métodos); si el cliente nuevo ya trae su dirección, sigo a Cobro.
+     */
+    const settle = async (): Promise<void> => {
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await Promise.resolve();
+    };
+
+    it('hotfix pos-cliente · cliente nuevo sin dirección: el domicilio sigue y el foco queda en la dirección', async () => {
+      openOnPedido(null);
+      row('m:3').click();
+      fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('cliente');
+
+      component.onSelectCustomerAndAdvance(nueva as never);
+      fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('entrega');
+      fixture.componentRef.setInput('cartState', cart(nueva));
+      fixture.detectChanges();
+
+      // El método del domicilio no se perdió y el formulario de dirección está a la vista.
+      expect(engine()?.selectedShippingMethod()?.id).toBe(ownFleet.id);
+      expect(component.showPedidoDeliveryDetails()).toBeTrue();
+      const host = fixture.nativeElement.querySelector(
+        '[data-testid="pedido-delivery"] app-address-form-fields',
+      ) as HTMLElement | null;
+      expect(host).not.toBeNull();
+      // El formulario real está aislado (plantilla vacía): un campo de calle basta.
+      const street = document.createElement('input');
+      host!.appendChild(street);
+      await settle();
+
+      expect(component.currentStepKey()).toBe('entrega');
+      expect(document.activeElement).toBe(street);
+    });
+
+    it('hotfix pos-cliente · cliente nuevo creado con su dirección: sigue solo a Cobro con la tarifa', async () => {
+      openOnPedido(null);
+      row('m:3').click();
+      fixture.detectChanges();
+      component.onSelectCustomerAndAdvance(andres as never);
+      fixture.detectChanges();
+      fixture.componentRef.setInput('cartState', cart({ ...andres, preferred_address_id: 877 }));
+      fixture.detectChanges();
+      expect(engine()?.addressId()).toBe(877);
+      quotes[quotes.length - 1].next([quote(ownFleet.id, 10000)]);
+      await settle();
+
       expect(component.currentStepKey()).toBe('cobro');
       expect(component.shippingCost()).toBe(10000);
     });

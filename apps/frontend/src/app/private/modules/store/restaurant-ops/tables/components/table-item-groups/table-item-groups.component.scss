@@ -1,0 +1,161 @@
+@use '../table-item-line/columns';
+
+:host {
+  display: block;
+  container-type: inline-size;
+  /* El componente corrige el desplazamiento; dos correcciones se sumarían. */
+  overflow-anchor: none;
+
+  &.no-actions {
+    --item-actions: 0;
+  }
+}
+
+.head {
+  display: none;
+}
+
+.group + .group {
+  border-top: 1px solid var(--color-border);
+}
+
+.group__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 0.5rem;
+  padding: 0.375rem 1rem 0;
+
+  /* Plegado: el mismo aire arriba y abajo. */
+  &:last-child {
+    padding-bottom: 0.375rem;
+  }
+}
+
+.group__heading {
+  margin: 0;
+}
+
+.group__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: max(2.25rem, var(--ui-touch-min, 0px));
+  padding: 0 0.25rem 0 0;
+  border: none;
+  border-radius: var(--radius-md, 0.5rem);
+  background: transparent;
+  color: var(--color-text-primary);
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--color-text-primary);
+    outline-offset: 1px;
+  }
+}
+
+.group__dot {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--group-accent, var(--color-text-muted));
+}
+
+[data-group='to_deliver'] {
+  --group-accent: var(--color-success);
+}
+
+[data-group='to_fire'] {
+  --group-accent: var(--color-warning);
+}
+
+[data-group='delivered'] {
+  --group-accent: var(--color-info);
+}
+
+[data-group='cancelled'] {
+  --group-accent: var(--color-error);
+}
+
+.group__title {
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.group__count {
+  min-width: 1.375rem;
+  padding: 0 0.4375rem;
+  border-radius: var(--radius-pill, 9999px);
+  background: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.375rem;
+  text-align: center;
+}
+
+.group__chevron {
+  display: inline-flex;
+  transition: transform 0.15s ease;
+
+  &.is-closed {
+    transform: rotate(-90deg);
+  }
+}
+
+.group__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  > li + li {
+    border-top: 1px solid var(--color-border);
+  }
+}
+
+@container (min-width: #{columns.$table}) {
+  .head {
+    @include columns.table(minmax(0, 1fr));
+
+    display: grid;
+    align-items: center;
+    padding-block: 0.625rem;
+    background: rgba(var(--color-text-secondary-rgb), 0.05);
+    color: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  /* Aquí el estado va bajo el nombre: no tiene columna. */
+  .head__center {
+    display: none;
+    text-align: center;
+  }
+
+  .head__end {
+    text-align: right;
+  }
+
+  .group__header {
+    padding-inline: 1.5rem;
+  }
+}
+
+@container (min-width: #{columns.$status}) {
+  .head {
+    @include columns.with-status(minmax(0, 1fr));
+  }
+
+  .head__center {
+    display: block;
+  }
+}
+
+@container (min-width: #{columns.$wide}) {
+  .head {
+    @include columns.wide(minmax(0, 1fr));
+  }
+}

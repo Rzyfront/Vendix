@@ -229,6 +229,7 @@ describe('governed domain services (P1.3)', () => {
       type: 'damage',
     };
     const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       stock_levels: {
         findFirst: jest.fn().mockResolvedValue({ quantity_on_hand: 42 }),
       },
@@ -252,6 +253,7 @@ describe('governed domain services (P1.3)', () => {
 
   it('an adjustment without a stock record is left to the service (no request for one that cannot run)', async () => {
     const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       stock_levels: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest
         .fn()
@@ -433,6 +435,7 @@ describe('governed domain services (P1.3)', () => {
 
     it('an adjustment written inside a caller transaction (bulk session, archive) is held: 409, nothing written', async () => {
       const prisma = {
+        $queryRaw: jest.fn().mockResolvedValue([]),
         stock_levels: {
           findFirst: jest.fn().mockResolvedValue({ quantity_on_hand: 500 }),
         },
@@ -489,6 +492,7 @@ describe('governed domain services (P1.3)', () => {
     it('an initial load that falls back to a count difference (stock moved since the preview) is refused when governed (review r2)', async () => {
       const callerTx = {
         $executeRawUnsafe: jest.fn(),
+        $queryRaw: jest.fn().mockResolvedValue([]),
         stock_levels: {
           findFirst: jest.fn().mockResolvedValue({ quantity_on_hand: 20 }),
         },
@@ -515,6 +519,7 @@ describe('governed domain services (P1.3)', () => {
 
     it('archive write-offs: every governed line gets its request before the 409', async () => {
       const prisma = {
+        $queryRaw: jest.fn().mockResolvedValue([]),
         stock_levels: {
           findFirst: jest.fn().mockResolvedValue({ quantity_on_hand: 500 }),
         },

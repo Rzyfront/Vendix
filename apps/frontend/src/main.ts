@@ -38,50 +38,6 @@ if (typeof window !== 'undefined' && !marketingEntry) {
   };
 }
 
-if (typeof window !== 'undefined') {
-  const CHUNK_RELOAD_ATTEMPT_KEY = 'vendix:chunk-reload-attempted';
-
-  function isDynamicImportFailure(error: unknown): boolean {
-    const message =
-      typeof error === 'string'
-        ? error
-        : error instanceof Error
-          ? error.message
-          : '';
-
-    return (
-      message.includes('Failed to fetch dynamically imported module') ||
-      message.includes('Importing a module script failed') ||
-      message.includes('Outdated Optimize Dep')
-    );
-  }
-
-  function reloadOnceForStaleChunk(error: unknown): void {
-    if (!isDynamicImportFailure(error)) return;
-
-    if (sessionStorage.getItem(CHUNK_RELOAD_ATTEMPT_KEY) === '1') {
-      console.error(
-        '[ChunkLoader] Dynamic import still failing after reload.',
-        error,
-      );
-      return;
-    }
-
-    sessionStorage.setItem(CHUNK_RELOAD_ATTEMPT_KEY, '1');
-    window.location.reload();
-  }
-
-  window.addEventListener('vite:preloadError', (event: Event) => {
-    event.preventDefault();
-    const preloadEvent = event as Event & { payload?: unknown };
-    reloadOnceForStaleChunk(preloadEvent.payload);
-  });
-
-  window.addEventListener('unhandledrejection', (event) => {
-    reloadOnceForStaleChunk(event.reason);
-  });
-}
-
 if (marketingEntry) {
   // Import dinámico: el resto de rutas y hosts no descargan este arranque.
   Promise.all([

@@ -248,7 +248,7 @@ const GUEST_FIELD_LABELS: Record<GuestField, string> = {
         height: 36px;
         border-radius: var(--radius-md);
         background: var(--color-muted);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .guest-form__title {
@@ -288,7 +288,7 @@ const GUEST_FIELD_LABELS: Record<GuestField, string> = {
         padding: 0;
         border: 0;
         background: transparent;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font: inherit;
         font-size: var(--fs-sm);
         font-weight: var(--fw-semibold);

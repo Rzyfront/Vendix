@@ -16,6 +16,7 @@ import { OpportunityDetailModalComponent } from './opportunity-detail-modal.comp
 import { OpportunityFormModalComponent } from './opportunity-form-modal.component';
 import { OpportunityQuickActionsComponent } from './opportunity-quick-actions.component';
 import { OpportunityTagsModalComponent } from './opportunity-tags-modal.component';
+import { HOME_PANEL_ID } from '../../../dashboard/home-panels/home-panel-memory.service';
 import { PipelineComponent } from './pipeline.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
@@ -120,7 +121,16 @@ describe('PipelineComponent — header selector, filters and pin', () => {
         { provide: ToastService, useValue: toast },
         { provide: StoreUserLookupService, useValue: staff },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (value: number) => String(value) } },
-        { provide: AuthFacade, useValue: { isOwner: () => owner, hasPermission: () => owner } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isOwner: () => owner,
+            hasPermission: () => owner,
+            userStore: () => ({ id: 5 }),
+            userId: () => 1,
+          },
+        },
+        { provide: HOME_PANEL_ID, useValue: 'crm_pipeline' },
       ],
     })
       .overrideComponent(PipelineComponent, {
@@ -160,7 +170,7 @@ describe('PipelineComponent — header selector, filters and pin', () => {
     const selector = fixture.debugElement.query(By.directive(SelectorComponent)).componentInstance as SelectorComponent;
     expect(selector.options().map((option) => option.label)).toEqual(['Ventas · Predeterminado', 'Pipeline 2']);
     expect(selector.value()).toBe(1);
-    const header: HTMLElement = fixture.nativeElement.querySelector('[slot="header"]');
+    const header: HTMLElement = fixture.nativeElement.querySelector('[data-testid="pipeline-toolbar"]');
     expect(header.textContent).toContain('Predeterminado');
     expect(header.textContent).not.toContain('Plantillas de etapas');
     expect(dropdown.actions()).toEqual([]);
@@ -291,20 +301,49 @@ describe('PipelineComponent — header selector, filters and pin', () => {
 
   it('links «Gestionar pipelines» to the manager only for who can configure', async () => {
     await setup(2);
-    const link = fixture.nativeElement.querySelector('[slot="header"] a') as HTMLAnchorElement;
+    const link = fixture.nativeElement.querySelector('[data-testid="pipeline-toolbar"] a') as HTMLAnchorElement;
     expect(link.textContent).toContain('Gestionar');
     expect(link.getAttribute('href')).toBe('/admin/customers/pipeline/manage');
     fixture.destroy();
     TestBed.resetTestingModule();
     owner = false;
     await setup(2);
-    expect(fixture.nativeElement.querySelector('[slot="header"] a')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-testid="pipeline-toolbar"] a')).toBeNull();
   });
 
-  it('gives the board air under the card header', async () => {
+  it('keeps pipeline, view, filters and search when the Panel Principal is reopened', async () => {
     await setup(2);
-    const row: HTMLElement = fixture.nativeElement.querySelector('[cdkDropListGroup]');
-    expect(row.parentElement!.classList).toContain('pt-6');
+    fixture.componentInstance.onPipelineSelect(2);
+    fixture.componentInstance.onFilterChange({ view: 'list', owner: 'me', stale: 'true' });
+    fixture.componentInstance['search'].set('ana');
+    await fixture.whenStable();
+    fixture.destroy();
+    crm.board.calls.reset();
+
+    fixture = TestBed.createComponent(PipelineComponent);
+    await fixture.whenStable();
+    expect(crm.board.calls.allArgs()).toEqual([
+      [jasmine.objectContaining({ pipeline_id: 2, owner: 'me', stale: 'true', q: 'ana' })],
+    ]);
+    expect(fixture.componentInstance['view']()).toBe('list');
+    expect(fixture.nativeElement.querySelector('app-inputsearch input').value).toBe('ana');
+  });
+
+  it('opens the default pipeline when the remembered one was deleted', async () => {
+    await setup(2);
+    fixture.componentInstance.onPipelineSelect(2);
+    await fixture.whenStable();
+    fixture.destroy();
+    crm.board.and.callFake((query) =>
+      query?.pipeline_id === 2
+        ? throwError(() => ({ status: 404, error: { error_code: 'CRM_PIPELINE_001' } }))
+        : of(board(1)),
+    );
+
+    fixture = TestBed.createComponent(PipelineComponent);
+    await fixture.whenStable();
+    expect(fixture.componentInstance['board']()?.pipeline.id).toBe(1);
+    expect(fixture.componentInstance['error']()).toBeNull();
   });
 });
 
@@ -638,7 +677,81 @@ describe('PipelineComponent — board cards', () => {
     expect(host().querySelector('article')!.textContent).toContain('WhatsApp');
   });
 
-  it('uses the server totals for the stats when present', async () => {
+  const text = (selector: string) =>
+    Array.from(host().querySelectorAll(selector)).map((el) => el.textContent!.replace(/[·\s]+/g, ' ').trim());
+
+  it('has no stats cards: the four figures sit in the header line and follow the board (QUI-1348)', async () => {
+    await setup({
+      board: boardWithCard({}, { totals: { open_count: 12, open_amount: '8400', weighted_amount: '3200' } }),
+    });
+    expect(host().querySelector('app-stats, .stats-container, app-sticky-header')).toBeNull();
+    const figures = '[data-testid="pipeline-figures"] li';
+    expect(text(figures)).toEqual(['12 abiertas', '8400 abierto', '3200 ponderado', '0 ganadas']);
+    crm.board.and.returnValue(of(boardWithCard({ status: 'won' }, { totals: { open_count: 1, open_amount: '5', weighted_amount: '1' } })));
+    await component().load();
+    fixture.detectChanges();
+    expect(text(figures)).toEqual(['1 abierta', '5 abierto', '1 ponderado', '1 ganada']);
+  });
+
+  it('a board that did not load shows «—» in the figures, never a 0', async () => {
+    await setup();
+    (fixture.componentInstance as unknown as { board: WritableSignal<CrmBoard | null> }).board.set(null);
+    fixture.detectChanges();
+    expect(text('[data-testid="pipeline-figures"] li')).toEqual(['— abiertas', '— abierto', '— ponderado', '— ganadas']);
+  });
+
+  it('«Nueva oportunidad» is in the header, only for who can manage', async () => {
+    await setup();
+    const button = () => host().querySelector<HTMLButtonElement>('[data-testid="pipeline-header"] [data-action-id="new"]');
+    expect(button()!.getAttribute('aria-label')).toBe('Nueva oportunidad');
+    button()!.click();
+    fixture.detectChanges();
+    expect(stub<{ isOpen: boolean }>('app-crm-opportunity-form-modal').isOpen).toBeTrue();
+    fixture.destroy();
+    pageScroller.remove();
+    TestBed.resetTestingModule();
+    permissions = [];
+    await setup();
+    expect(button()).toBeNull();
+  });
+
+  it('the pipeline picker is next to «Nueva» on a phone and in the bar on desktop, never twice', async () => {
+    await setup({ mobile: true });
+    const picker = () => Array.from(host().querySelectorAll('[data-testid="pipeline-picker"]'));
+    expect(picker().length).toBe(1);
+    expect(picker()[0].closest('[data-testid="pipeline-header"]')).not.toBeNull();
+    component().isMobile.set(false);
+    fixture.detectChanges();
+    expect(picker().length).toBe(1);
+    expect(picker()[0].closest('[data-testid="pipeline-toolbar"]')).not.toBeNull();
+  });
+
+  it('the board ends at the bottom of the screen and each stage scrolls inside', async () => {
+    const full = boardWithCard();
+    full.stages[0].opportunities = Array.from({ length: 30 }, (_, index) => card({ id: 100 + index }));
+    await setup({ board: full });
+    // Inside the window: what sticks out of it reads as covered by the keyboard.
+    Object.assign(pageScroller.style, { position: 'fixed', top: '0', left: '0', width: '100%', height: '440px' });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const bottom = pageScroller.getBoundingClientRect().bottom;
+    expect(pageScroller.scrollHeight).toBeLessThanOrEqual(pageScroller.clientHeight);
+    const [open, lost] = Array.from(host().querySelectorAll<HTMLElement>('.board-column'));
+    expect(bottom - open.getBoundingClientRect().bottom).toBeLessThan(24);
+    // An empty stage takes a card along its whole height too.
+    expect(lost.offsetHeight).toBe(open.offsetHeight);
+    const list = open.querySelector('[cdkDropList]') as HTMLElement;
+    expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+    list.scrollTop = 200;
+    expect(list.scrollTop).toBe(200);
+
+    component().view.set('list');
+    fixture.detectChanges();
+    const table = host().querySelector('[data-testid="pipeline-list"]') as HTMLElement;
+    expect(table.scrollHeight).toBeGreaterThan(table.clientHeight);
+    expect(pageScroller.scrollHeight).toBeLessThanOrEqual(pageScroller.clientHeight);
+  });
+
+  it('uses the server totals for the figures when present', async () => {
     await setup({
       board: boardWithCard({}, { totals: { open_count: 7, open_amount: '5000', weighted_amount: '900' } }),
     });

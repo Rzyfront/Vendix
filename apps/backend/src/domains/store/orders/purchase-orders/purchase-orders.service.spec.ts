@@ -1604,6 +1604,23 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
       expect(result.items[0].resulting_margin).toBe(25);
     });
 
+    it('QUI-1365: comprar 4 sobre −10 anuncia −10 → −6 y el costo recibido', async () => {
+      const service = await buildPreviewService({
+        taxResponsibilities: ['O-48'],
+        isIngredient: false,
+        purchaseToStockFactor: null,
+        scopedAggregate: { quantity: 0, cost_per_unit: 0 },
+      });
+      (service as any).prisma.stock_levels.findMany.mockResolvedValue([
+        { product_id: PRODUCT_ID, product_variant_id: null, quantity_on_hand: -10, cost_per_unit: 600 },
+      ]);
+      const result: any = await service.getCostPreview({
+        location_id: LOCATION_ID,
+        items: [{ product_id: PRODUCT_ID, quantity: 4, unit_cost: 900 }],
+      } as any);
+      expect(result.items[0]).toMatchObject({ global_stock: -10, new_stock: -6, new_cost_per_unit: 900 });
+    });
+
     it('sin unidad en la línea conserva el comportamiento previo (no consulta unidades)', async () => {
       const service = await buildPreviewService({
         taxResponsibilities: ['O-48'],

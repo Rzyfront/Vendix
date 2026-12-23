@@ -170,6 +170,34 @@ export class WhatsappTemplatesService {
     );
   }
 
+  /**
+   * QUI-1337 · What the inbox can offer: approved and active templates of the
+   * connected channel, with the stored pieces their variables are read from.
+   */
+  async listSendable() {
+    const channel = await this.prisma.social_channels.findFirst({
+      where: { channel_type: 'whatsapp', provider: 'meta_cloud', status: 'connected' },
+      select: { id: true },
+    });
+    if (!channel) return { connected: false, rows: [] };
+    const rows = await this.prisma.crm_message_templates.findMany({
+      where: { social_channel_id: channel.id, status: 'APPROVED', is_active: true },
+      select: TEMPLATE_SELECT,
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+    return {
+      connected: true,
+      rows: await Promise.all(
+        rows.map(async (row) => ({
+          template: await this.present(row),
+          components: row.components,
+          variable_bindings: row.variable_bindings,
+          header_media: row.header_media,
+        })),
+      ),
+    };
+  }
+
   async get(id: number) {
     const row = await this.findOrFail(id);
     const metrics = await this.metricsFor([row]);

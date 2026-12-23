@@ -289,14 +289,13 @@
   --kds-h-bg: #1d4ed8;
   --kds-h-fg: #ffffff;
   --kds-tint: rgba(29, 78, 216, 0.05);
-  /* Still a touch dimmer than the active columns — terminal, but coloured. */
-  opacity: 0.9;
+  /* QUI-1329 — sin `opacity` en la columna: con muchos tickets era una sola
+     capa de miles de píxeles de alto, lo que más pesa en una tablet. */
 }
 [data-column='cancelled'] {
   --kds-h-bg: #b91c1c;
   --kds-h-fg: #ffffff;
   --kds-tint: rgba(239, 68, 68, 0.05);
-  opacity: 0.9;
 }
 
 .kds-column__header {

@@ -63,16 +63,22 @@ export function formatStockWarningLine(item: InsufficientStockItem): string {
 /**
  * Resumen listo para un toast de advertencia. Devuelve cadena vacía si
  * `items` está vacío —el llamador decide si mostrar o no el toast.
+ *
+ * `customLead` reemplaza el encabezado cuando no hubo venta ni consumo (p. ej.
+ * reactivar una orden solo aparta el stock).
  */
-export function formatStockWarningSummary(items: InsufficientStockItem[]): string {
+export function formatStockWarningSummary(
+  items: InsufficientStockItem[],
+  customLead?: string,
+): string {
   if (!items.length) return '';
   const hasIngredient = items.some((item) => item.kind === 'ingredient');
   const hasProduct = items.some((item) => item.kind === 'product');
-  const lead = hasIngredient && !hasProduct
+  const lead = customLead ?? (hasIngredient && !hasProduct
     ? 'Se usaron insumos sin stock'
     : hasProduct && !hasIngredient
       ? 'Se vendieron productos sin stock'
-      : 'Se usó inventario sin stock';
+      : 'Se usó inventario sin stock');
   const lines = items.map(formatStockWarningLine);
   return `${lead}: ${lines.join(', ')}. Quedaron en negativo.`;
 }

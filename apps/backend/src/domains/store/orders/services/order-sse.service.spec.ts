@@ -1,5 +1,6 @@
 import { NotificationsSseService } from '../../notifications/notifications-sse.service';
-import { OrderSseService } from './order-sse.service';
+import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter/dist/constants';
+import { ORDER_PAYMENTS_CHANGED_EVENT, OrderSseService } from './order-sse.service';
 
 describe('OrderSseService', () => {
   let service: OrderSseService;
@@ -37,6 +38,79 @@ describe('OrderSseService', () => {
     service.pushOrderEvent(27, 0, 'order.created');
 
     expect(push).not.toHaveBeenCalled();
+  });
+
+  describe('order.list_updated (QUI-1328, saldo y despacho en el listado)', () => {
+    it('un pago o abono avisa solo a la tienda de la orden, sin montos', () => {
+      service.onOrderBalanceChanged({
+        store_id: 27,
+        order_id: 914,
+        amount: 5000,
+      } as never);
+
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(push).toHaveBeenCalledWith(
+        27,
+        expect.objectContaining({
+          type: 'order.list_updated',
+          data: { order_id: 914, kind: 'order.list_updated', reason: 'payment' },
+        }),
+      );
+    });
+
+    it('QUI-1351: un pago pendiente, confirmado o con comprobante nuevo usa ese aviso', () => {
+      const events = Reflect.getMetadata(
+        EVENT_LISTENER_METADATA,
+        OrderSseService.prototype.onOrderBalanceChanged,
+      ) as Array<{ event: string }>;
+      expect(events.map((entry) => entry.event)).toContain(ORDER_PAYMENTS_CHANGED_EVENT);
+    });
+
+    it('devoluciones y recaudos de despacho están suscritos al mismo aviso', () => {
+      const events = Reflect.getMetadata(
+        'EVENT_LISTENER_METADATA',
+        OrderSseService.prototype.onOrderBalanceChanged,
+      ) as Array<{ event: string }>;
+      expect(events.map((e) => e.event)).toEqual(
+        expect.arrayContaining(['payment.received', 'payment.voided', 'refund.completed', 'order.balance_changed']),
+      );
+    });
+
+    it('un cambio de despacho también avisa', () => {
+      service.onOrderDispatchUpdated({ store_id: 27, order_id: 914 });
+
+      expect(push.mock.calls[0][1].data).toEqual({
+        order_id: 914,
+        kind: 'order.list_updated',
+        reason: 'dispatch',
+      });
+    });
+
+    it('agregar o quitar productos avisa con su motivo, solo a esa tienda', () => {
+      service.onOrderItemsChanged({ store_id: 27, order_id: 914 });
+
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(push).toHaveBeenCalledWith(
+        27,
+        expect.objectContaining({
+          type: 'order.list_updated',
+          data: { order_id: 914, kind: 'order.list_updated', reason: 'items' },
+        }),
+      );
+    });
+
+    it('un pago sin orden o sin tienda no publica, y un fallo del bus no se propaga', () => {
+      service.onOrderBalanceChanged({ store_id: 27, order_id: null });
+      service.onOrderBalanceChanged({ order_id: 914 });
+      expect(push).not.toHaveBeenCalled();
+
+      push.mockImplementation(() => {
+        throw new Error('bus down');
+      });
+      expect(() =>
+        service.onOrderBalanceChanged({ store_id: 27, order_id: 914 }),
+      ).not.toThrow();
+    });
   });
 
   describe('order.production_status_changed (chip del detalle de orden)', () => {

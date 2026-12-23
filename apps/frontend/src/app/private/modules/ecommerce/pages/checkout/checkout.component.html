@@ -103,7 +103,7 @@
               [requireEmail]="guestRequiresEmail()"
               [invoicingEnabled]="invoicingEnabled()"
               (phoneChange)="onGuestPhoneChange($event)"
-              (edited)="error_message.set('')"
+              (edited)="onGuestEdited()"
             />
           </div>
         }
@@ -1135,11 +1135,33 @@
 
             <h2 data-guide="payment">Método de Pago</h2>
 
+            <!-- Canal WhatsApp: Wompi no confirma por WhatsApp (aviso fijo). -->
+            @if (wompiBlockedByWhatsapp()) {
+              <p
+                class="payment-wa-notice"
+                role="note"
+                data-testid="checkout-wompi-wa-notice"
+              >
+                <app-whatsapp-logo [size]="16" />
+                <span>{{ wompiWhatsappNotice }}</span>
+              </p>
+            } @else if (wompiOnlyInWhatsapp()) {
+              <p
+                class="payment-wa-notice"
+                role="note"
+                data-testid="checkout-wompi-only-wa-notice"
+              >
+                <span>{{ wompiOnlyWhatsappNotice }}</span>
+              </p>
+            }
+
             <div class="payment-list">
               @for (method of payment_methods(); track method.id) {
                 <div
                   class="payment-card"
                   [class.selected]="selected_payment_method_id() === method.id"
+                  [class.payment-card--disabled]="isPaymentMethodDisabled(method)"
+                  [attr.aria-disabled]="isPaymentMethodDisabled(method) || null"
                   (click)="selectPaymentMethod(method.id)"
                 >
                   <div class="payment-radio">
@@ -1500,16 +1522,40 @@
               "
             >
               @if (!is_submitting() && !wompiWidgetLoading()) {
-                <app-icon
-                  slot="icon"
-                  [name]="primaryAction().icon"
-                  [size]="16"
-                ></app-icon>
+                @if (primaryAction().whatsappLogo) {
+                  <app-whatsapp-logo slot="icon" [size]="16" />
+                } @else {
+                  <app-icon
+                    slot="icon"
+                    [name]="primaryAction().icon"
+                    [size]="16"
+                  ></app-icon>
+                }
               }
               {{ primaryAction().label }}
             </app-button>
           }
           </div>
+
+          <!-- «Continuar por WhatsApp»: mismo flujo que entrar con
+               ?channel=whatsapp, conservando lo ya llenado. -->
+          @if (canSwitchToWhatsapp()) {
+            <div class="checkout-actions__whatsapp">
+              <app-button
+                variant="success"
+                size="lg"
+                [fullWidth]="true"
+                data-testid="checkout-whatsapp"
+                customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
+                [disabled]="primaryAction().loading || is_submitting()"
+                [loading]="whatsappSubmitting()"
+                (clicked)="continueViaWhatsapp()"
+              >
+                <app-whatsapp-logo slot="icon" [size]="18" />
+                Continuar por WhatsApp
+              </app-button>
+            </div>
+          }
         </div>
       </div>
     </div>
@@ -1552,7 +1598,7 @@
             ></app-icon>
             <span>Cupón {{ cartCouponCode() }}</span>
           </span>
-          <span class="text-primary"
+          <span class="text-[color:var(--vx-primary-text,var(--color-primary))]"
             >-{{ couponDiscount() | currency }}</span
           >
         </div>
@@ -1597,6 +1643,7 @@
       [ctaLabel]="primaryAction().label"
       [ctaShortLabel]="primaryAction().shortLabel"
       [ctaIcon]="primaryAction().icon"
+      [ctaWhatsappLogo]="primaryAction().whatsappLogo"
       [ctaLoading]="primaryAction().loading"
       [ctaDisabled]="primaryAction().disabled"
       [backLabel]="step() > 1 ? 'Anterior' : 'Volver al carrito'"
@@ -1617,6 +1664,16 @@
           <app-icon name="alert-circle" [size]="13"></app-icon>
           {{ blockReason }}
         </p>
+      }
+      @if (canSwitchToWhatsapp()) {
+        <app-whatsapp-bar-button
+          barAction
+          label="Continuar por WhatsApp"
+          testId="checkout-bar-whatsapp"
+          [disabled]="primaryAction().loading || is_submitting()"
+          [loading]="whatsappSubmitting()"
+          (pressed)="continueViaWhatsapp()"
+        />
       }
     </app-store-bottom-bar>
 

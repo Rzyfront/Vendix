@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import {
   Injectable,
+  Logger,
   ConflictException,
   NotFoundException,
   BadRequestException,
@@ -16,6 +17,8 @@ import type { StoreSettings } from '../../../settings/interfaces/store-settings.
 import { resolveStockLevelRowLowStockThreshold } from '../helpers/low-stock-threshold.helper';
 import { sellableLocationsWhere } from '../helpers/pos-stock-scope.helper';
 import { syncDenormalizedProductStock } from '../helpers/sync-product-stock.helper';
+import { lockActiveReservations, lockStockLevel } from '../helpers/stock-lock.helper';
+import { costLayerUnits } from '../helpers/cost-layer-units.helper';
 import { CostingService } from './costing.service';
 import {
   CostingMethodResolverService,
@@ -126,6 +129,9 @@ export interface UpdateStockParams {
    * `quantity_available` go NEGATIVE. Default `false` (undefined) — every
    * existing caller keeps the current clamp-to-zero behavior unchanged.
    *
+   * QUI-1365 (R50): the floor never applies to a balance that is ALREADY
+   * negative; any movement adds to it (−10 + 4 = −6), with or without this flag.
+   *
    * ONLY the two per-store overuse/oversell paths may pass `true`, and only
    * after resolving the store's policy via
    * `StockValidatorService.resolveInventoryPolicy`:
@@ -167,6 +173,8 @@ export interface StockUpdatedEvent {
 
 @Injectable()
 export class StockLevelManager {
+  private readonly logger = new Logger(StockLevelManager.name);
+
   constructor(
     private prisma: StorePrismaService,
     private transactionsService: InventoryTransactionsService,
@@ -187,9 +195,21 @@ export class StockLevelManager {
       return this.executeStockUpdate(tx, params);
     }
 
-    return await this.prisma.$transaction(async (prisma) => {
-      return this.executeStockUpdate(prisma, params);
-    });
+    // QUI-1365 — los avisos salen después de confirmar, nunca con la fila tomada.
+    const afterCommit: Array<() => void> = [];
+    const result = await this.prisma.$transaction(async (prisma) =>
+      this.executeStockUpdate(prisma, {
+        ...params,
+        afterCommit: params.afterCommit ?? afterCommit,
+      }),
+    );
+    for (const publish of afterCommit) {
+      // El inventario ya quedó guardado: un aviso que falla no es un error.
+      try { publish(); } catch (error) {
+        this.logger.warn(`Stock committed; notification failed: ${(error as Error).message}`);
+      }
+    }
+    return result;
   }
 
   private async executeStockUpdate(
@@ -232,12 +252,29 @@ export class StockLevelManager {
     }
 
     // 1. Obtener o crear stock level
-    const stock_level = await this.getOrCreateStockLevel(
+    await this.getOrCreateStockLevel(
       prisma,
       params.product_id,
       params.variant_id,
       params.location_id,
     );
+    // QUI-1365 — el saldo se reescribe completo: se lee con la fila bloqueada,
+    // o dos salidas simultáneas descuentan una sola.
+    await lockStockLevel(prisma, {
+      product_id: params.product_id,
+      product_variant_id: params.variant_id,
+      location_id: params.location_id,
+    });
+    const stock_level = await prisma.stock_levels.findFirst({
+      where: {
+        product_id: params.product_id,
+        product_variant_id: params.variant_id || null,
+        location_id: params.location_id,
+      },
+    });
+    if (!stock_level) {
+      throw new VendixHttpException(ErrorCodes.INV_FIND_001);
+    }
 
     // 2. Validar stock disponible si es necesario
     if (
@@ -265,18 +302,7 @@ export class StockLevelManager {
     }
 
     // 4. Actualizar stock levels usando scoped client
-    const existing_stock_level = await prisma.stock_levels.findFirst({
-      where: {
-        product_id: params.product_id,
-        product_variant_id: params.variant_id || null,
-        location_id: params.location_id,
-      },
-    });
-
-    if (!existing_stock_level) {
-      throw new VendixHttpException(ErrorCodes.INV_FIND_001);
-    }
-
+    //
     // RECORTE A CERO — red residual, NO la política de sobreventa.
     //
     // La sobreventa se bloquea AGUAS ARRIBA, y con mensaje al usuario:
@@ -302,13 +328,37 @@ export class StockLevelManager {
     // comportamiento en los otros sitios de recorte, hay que tocarlos a la vez:
     // movements.service.ts (~371, ~382), inventory-integration.service.ts (~228)
     // y sellable-stock-allocator.service.ts (~108-130).
-    const stockUpdateData: any = {
-      quantity_on_hand: params.allow_negative
+    //
+    // QUI-1365 (R50) — si el físico YA está en negativo, lo que entra se SUMA
+    // (−10 y llegan 4 = −6): subirlo a 0 borraba lo que falta por reponer. Vale
+    // también para una salida, que con el recorte dejaba el saldo en 0. No
+    // depende del ajuste de la tienda: el negativo ya existe.
+    const was_negative = stock_level.quantity_on_hand < 0;
+    const on_hand_to_write =
+      params.allow_negative || was_negative
         ? new_quantity_on_hand
-        : Math.max(0, new_quantity_on_hand),
-      quantity_available: params.allow_negative
-        ? new_quantity_available
-        : Math.max(0, new_quantity_available),
+        : Math.max(0, new_quantity_on_hand);
+    let available_to_write = params.allow_negative
+      ? new_quantity_available
+      : was_negative
+        ? new_quantity_on_hand - new_quantity_reserved
+        : Math.max(0, new_quantity_available);
+    // QUI-1365 — con sobreventa activa, los pedidos pendientes pueden reservar
+    // más de lo que hay. Subir a 0 ese disponible negativo inventaría unidades
+    // cuando uno de ellos se cancele (la cancelación suma sobre este valor). El
+    // físico conserva su recorte; sin sobreventa no cambia nada.
+    if (
+      !params.allow_negative &&
+      !was_negative &&
+      new_quantity_available < 0 &&
+      new_quantity_reserved > 0 &&
+      (await this.productAllowsOversell(prisma, params.product_id))
+    ) {
+      available_to_write = on_hand_to_write - new_quantity_reserved;
+    }
+    const stockUpdateData: any = {
+      quantity_on_hand: on_hand_to_write,
+      quantity_available: available_to_write,
       last_updated: new Date(),
       updated_at: new Date(),
     };
@@ -325,7 +375,7 @@ export class StockLevelManager {
       //       no deben tocar el costo (rama else-if ya excluye ese caso).
       //   (b) NUNCA clobberear un cost_per_unit ya válido (>0) existente.
       //   (c) Solo sembrar si hay un cost_price > 0 disponible.
-      const currentCost = Number(existing_stock_level.cost_per_unit) || 0;
+      const currentCost = Number(stock_level.cost_per_unit) || 0;
       if (currentCost <= 0) {
         let seedCost = 0;
         if (params.variant_id) {
@@ -346,7 +396,7 @@ export class StockLevelManager {
       }
     }
 
-    let updated_stock: typeof existing_stock_level;
+    let updated_stock: typeof stock_level;
     if (params.validate_availability && params.quantity_change < 0) {
       // The earlier availability read is only a helpful fast rejection.
       // Kitchen fire and delivery can race another stock exit, so the write
@@ -356,7 +406,7 @@ export class StockLevelManager {
       const amount = Math.abs(params.quantity_change);
       const claimed = await prisma.stock_levels.updateMany({
         where: {
-          id: existing_stock_level.id,
+          id: stock_level.id,
           quantity_available: { gte: amount },
           quantity_on_hand: { gte: amount },
         },
@@ -371,11 +421,11 @@ export class StockLevelManager {
         throw new ConflictException('Insufficient stock available');
       }
       updated_stock = await prisma.stock_levels.findUnique({
-        where: { id: existing_stock_level.id },
+        where: { id: stock_level.id },
       });
     } else {
       updated_stock = await prisma.stock_levels.update({
-        where: { id: existing_stock_level.id },
+        where: { id: stock_level.id },
         data: stockUpdateData,
       });
     }
@@ -428,6 +478,7 @@ export class StockLevelManager {
         prisma,
         params,
         movementCostSnapshot.unit_cost,
+        updated_stock.quantity_on_hand,
       );
     }
 
@@ -462,7 +513,7 @@ export class StockLevelManager {
     );
     const low_threshold = resolveStockLevelRowLowStockThreshold(
       settings,
-      existing_stock_level,
+      stock_level,
       productForTracking,
     );
     if (
@@ -728,6 +779,7 @@ export class StockLevelManager {
     prisma: any,
     params: UpdateStockParams,
     unitCost: number,
+    onHandAfter: number,
   ): Promise<void> {
     if (!unitCost) return;
 
@@ -748,7 +800,10 @@ export class StockLevelManager {
         product_id: params.product_id,
         product_variant_id: params.variant_id ?? null,
         location_id: params.location_id,
-        quantity_remaining: Math.abs(params.quantity_change),
+        quantity_remaining: costLayerUnits(
+          onHandAfter,
+          Math.abs(params.quantity_change),
+        ),
         unit_cost: new Prisma.Decimal(unitCost),
         received_at: new Date(),
       },
@@ -846,10 +901,11 @@ export class StockLevelManager {
    *   Existe porque `validate_availability = false` se usa hoy con DOS
    *   intenciones distintas que el flag no distingue:
    *
-   *     a) "ya validé arriba" — checkout, payments, `reactivateOrder` y el
-   *        listener de remisiones. Ahí un disponible negativo significa que la
-   *        validación previa era incorrecta o perdió una carrera, y el sistema
-   *        debe fallar fuerte en vez de corromper la fila.
+   *     a) "ya validé arriba" — checkout, payments y `reactivateOrder` (los tres,
+   *        sin «Permitir sobreventa») y el listener de remisiones. Ahí un
+   *        disponible negativo significa que la validación previa era
+   *        incorrecta o perdió una carrera, y el sistema debe fallar fuerte en
+   *        vez de corromper la fila.
    *     b) "vender igual" — POS y el pago de una orden, donde sobrevender es
    *        comportamiento de producto deliberado ("non-restrictive UX").
    *
@@ -1036,7 +1092,9 @@ export class StockLevelManager {
     tx?: any,
   ): Promise<void> {
     const execute = async (prisma: any) => {
-      // 1. Obtener reservas activas
+      // 1. Obtener reservas activas (bloqueadas: otro cierre del mismo
+      // documento no puede volver a contarlas)
+      await lockActiveReservations(prisma, reserved_for_type, reserved_for_id);
       const reservations = await prisma.stock_reservations.findMany({
         where: {
           product_id: product_id,
@@ -1069,6 +1127,11 @@ export class StockLevelManager {
       });
 
       // 3. Actualizar stock level (use findFirst for nullable variant_id in composite key)
+      await lockStockLevel(prisma, {
+        product_id,
+        product_variant_id: variant_id,
+        location_id,
+      });
       const stock_level = await prisma.stock_levels.findFirst({
         where: {
           product_id: product_id,
@@ -1104,6 +1167,53 @@ export class StockLevelManager {
   }
 
   /**
+   * QUI-1365 — «Permitir sobreventa» de la tienda dueña del producto. Misma
+   * regla que `StockValidatorService.resolveInventoryPolicy` (solo un `true`
+   * explícito la activa); ese servicio depende de este, así que no se puede
+   * inyectar aquí. Se consulta solo cuando un saldo quedaría bajo cero.
+   */
+  private async productAllowsOversell(
+    prisma: any,
+    product_id: number,
+  ): Promise<boolean> {
+    const product = await prisma.products.findUnique({
+      where: { id: product_id },
+      select: { store_id: true },
+    });
+    if (!product?.store_id) return false;
+    const row = await prisma.store_settings.findFirst({
+      where: { store_id: product.store_id },
+      select: { settings: true },
+    });
+    return row?.settings?.inventory?.allow_negative_stock === true;
+  }
+
+  /**
+   * QUI-1365 — saldo que deja consumir una reserva. Con sobreventa activa, lo
+   * que siguen reservando los demás pedidos puede superar el físico: ese
+   * disponible negativo es real y se conserva, porque la venta que sigue resta
+   * desde él. Sin sobreventa se recorta a cero, como siempre.
+   */
+  private async consumedReservationBalance(
+    prisma: any,
+    product_id: number,
+    on_hand: number,
+    reserved: number,
+    keep_on_hand: boolean,
+  ): Promise<{ quantity_on_hand: number; quantity_available: number }> {
+    const keep_negative =
+      on_hand - reserved < 0 &&
+      (await this.productAllowsOversell(prisma, product_id));
+    const quantity_on_hand =
+      keep_on_hand || keep_negative ? on_hand : Math.max(0, on_hand);
+    const available = quantity_on_hand - reserved;
+    return {
+      quantity_on_hand,
+      quantity_available: keep_negative ? available : Math.max(0, available),
+    };
+  }
+
+  /**
    * Libera reservas por referencia (order/transfer/adjustment ID).
    * No requiere location_id — busca directamente en stock_reservations.
    *
@@ -1130,7 +1240,9 @@ export class StockLevelManager {
     options: { decrementOnHand?: boolean } = {},
   ): Promise<void> {
     const execute = async (prisma: any) => {
-      // 1. Buscar todas las reservas activas para esta referencia
+      // 1. Buscar todas las reservas activas para esta referencia (bloqueadas:
+      // una entrega y una cancelación a la vez no pueden soltarlas dos veces)
+      await lockActiveReservations(prisma, reserved_for_type, reserved_for_id);
       const reservations = await prisma.stock_reservations.findMany({
         where: {
           reserved_for_type,
@@ -1182,6 +1294,9 @@ export class StockLevelManager {
       const syncedProducts = new Set<string>();
 
       for (const group of groups.values()) {
+        // QUI-1365 — el saldo se reescribe completo: sin bloquear la fila antes
+        // de leerlo, otro pedido que se entrega a la vez quedaba pisado.
+        await lockStockLevel(prisma, group);
         const stock_level = await prisma.stock_levels.findFirst({
           where: {
             product_id: group.product_id,
@@ -1202,15 +1317,18 @@ export class StockLevelManager {
           };
 
           if (status === 'consumed') {
-            const newOnHand =
-              options.decrementOnHand === false
-                ? stock_level.quantity_on_hand
-                : Math.max(
-                    0,
-                    stock_level.quantity_on_hand - group.total_quantity,
-                  );
-            data.quantity_on_hand = newOnHand;
-            data.quantity_available = Math.max(0, newOnHand - newReserved);
+            Object.assign(
+              data,
+              await this.consumedReservationBalance(
+                prisma,
+                group.product_id,
+                options.decrementOnHand === false
+                  ? stock_level.quantity_on_hand
+                  : stock_level.quantity_on_hand - group.total_quantity,
+                newReserved,
+                options.decrementOnHand === false,
+              ),
+            );
           } else {
             data.quantity_available =
               stock_level.quantity_available + group.total_quantity;
@@ -1393,15 +1511,18 @@ export class StockLevelManager {
         };
 
         if (status === 'consumed') {
-          const newOnHand =
-            options.decrementOnHand === false
-              ? lockedStockLevel.quantity_on_hand
-              : Math.max(
-                  0,
-                  lockedStockLevel.quantity_on_hand - released_at_location,
-                );
-          data.quantity_on_hand = newOnHand;
-          data.quantity_available = Math.max(0, newOnHand - newReserved);
+          Object.assign(
+            data,
+            await this.consumedReservationBalance(
+              prisma,
+              product_id,
+              options.decrementOnHand === false
+                ? lockedStockLevel.quantity_on_hand
+                : lockedStockLevel.quantity_on_hand - released_at_location,
+              newReserved,
+              options.decrementOnHand === false,
+            ),
+          );
         } else {
           data.quantity_available =
             lockedStockLevel.quantity_available + released_at_location;
@@ -1496,6 +1617,7 @@ export class StockLevelManager {
       }
 
       for (const group of groups.values()) {
+        await lockStockLevel(prisma, { product_id, ...group });
         const stock_level = await prisma.stock_levels.findFirst({
           where: {
             product_id,
@@ -1679,6 +1801,7 @@ export class StockLevelManager {
       const syncedProducts = new Set<string>();
 
       for (const group of groups.values()) {
+        await lockStockLevel(prisma, group);
         const stock_level = await prisma.stock_levels.findFirst({
           where: {
             product_id: group.product_id,

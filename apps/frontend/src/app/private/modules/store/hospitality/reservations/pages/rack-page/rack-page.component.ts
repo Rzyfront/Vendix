@@ -22,8 +22,7 @@ import {
   FilterValues,
   IconComponent,
   InputComponent,
-  InputsearchComponent,
-  OptionsDropdownComponent,
+  ListSearchBarComponent,
   SelectorOption,
   SpinnerComponent,
   StatsComponent,
@@ -66,6 +65,7 @@ import {
   variantTint,
 } from '../../../shared/hospitality-status';
 import { HospitalityLoadErrorComponent } from '../../../shared/load-error.component';
+import { rememberInHomePanel } from '../../../../dashboard/home-panels/home-panel-memory.service';
 
 /** Window sizes the desk can pick (desktop). */
 const WINDOW_OPTIONS: SelectorOption[] = [
@@ -193,8 +193,7 @@ const toDateString = (date: Date) => format(date, 'yyyy-MM-dd');
     EmptyStateComponent,
     IconComponent,
     InputComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     SpinnerComponent,
     StatsComponent,
     ReservationDetailModalComponent,
@@ -248,59 +247,36 @@ const toDateString = (date: Date) => format(date, 'yyyy-MM-dd');
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Sticky search header -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          label="Rack de ocupación"
+          placeholder="Buscar en el rack..."
+          [searchValue]="searchTerm()"
+          (termChange)="searchTerm.set($event ?? '')"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          triggerIcon="more-horizontal"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="onFilterChange({})"
+          (actionClick)="onActionClick($event)"
         >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
+          @if (canBook()) {
+            <app-button
+              variant="primary"
+              size="md"
+              [iconOnlyMobile]="true"
+              customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
+              class="shrink-0"
+              ariaLabel="Nueva reserva"
+              (clicked)="openForm(null)"
+              data-testid="rack-new-reservation"
             >
-              Rack de ocupación
-              <span class="text-text-secondary font-normal">({{ visibleTypes().length }} tipos)</span>
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar en el rack..."
-                [debounceTime]="300"
-                [ngModel]="searchTerm()"
-                (ngModelChange)="searchTerm.set($event ?? '')"
-              />
-              @if (canBook()) {
-                <app-button
-                  variant="primary"
-                  size="md"
-                  [iconOnlyMobile]="true"
-                  customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
-                  class="shrink-0"
-                  ariaLabel="Nueva reserva"
-                  (clicked)="openForm(null)"
-                  data-testid="rack-new-reservation"
-                >
-                  <app-icon slot="icon" name="plus" [size]="18" />
-                  Nueva reserva
-                </app-button>
-              }
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions"
-                triggerIcon="more-horizontal"
-                [isLoading]="loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="onFilterChange({})"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+              <app-icon slot="icon" name="plus" [size]="18" />
+              Nueva reserva
+            </app-button>
+          }
+        </app-list-search-bar>
 
         <!-- U7 — the arrows move one whole window; the picker jumps to a date -->
         <div class="flex flex-wrap items-end gap-x-3 gap-y-2 px-2 pt-3 md:px-6">
@@ -708,6 +684,8 @@ export class HospitalityRackPageComponent implements OnInit {
   private readonly chosenDays = signal(DEFAULT_DAYS);
 
   readonly from = signal(this.today());
+  /** Fecha elegida para recordarla; `null` = hoy, que cambia con el día. */
+  private readonly pickedFrom = signal<string | null>(null);
   readonly days = computed(() => (this.isDesktop() ? this.chosenDays() : MOBILE_DAYS));
 
   /** R-CHIP-03 — allotment chip in the theme's warning tint. */
@@ -918,6 +896,13 @@ export class HospitalityRackPageComponent implements OnInit {
   );
 
   constructor() {
+    rememberInHomePanel('filters', {
+      searchTerm: this.searchTerm,
+      filterValues: this.filterValues,
+      chosenDays: this.chosenDays,
+      pickedFrom: this.pickedFrom,
+    });
+    this.from.set(this.pickedFrom() ?? this.from());
     this.rackRequests
       .pipe(
         switchMap(() => {
@@ -1072,16 +1057,21 @@ export class HospitalityRackPageComponent implements OnInit {
     });
   }
 
+  private setFrom(date: string): void {
+    this.from.set(date);
+    this.pickedFrom.set(date === this.today() ? null : date);
+  }
+
   /** U7 — the arrows move one whole window, as their label says. */
   move(direction: 1 | -1): void {
-    this.from.set(toDateString(addDays(parseISO(this.from()), direction * this.days())));
+    this.setFrom(toDateString(addDays(parseISO(this.from()), direction * this.days())));
     this.load();
   }
 
   /** U7 — the date picker starts the window on the chosen night (debounced input). */
   goTo(date: string | null): void {
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date === this.from()) return;
-    this.from.set(date);
+    this.setFrom(date);
     this.load();
   }
 
@@ -1098,7 +1088,7 @@ export class HospitalityRackPageComponent implements OnInit {
   }
 
   goToday(): void {
-    this.from.set(this.today());
+    this.setFrom(this.today());
     this.load();
   }
 

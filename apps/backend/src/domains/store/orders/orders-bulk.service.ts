@@ -18,8 +18,10 @@ import {
   computePendingOrderFingerprint,
   describeKitchenHandoffBlocker,
   getUnpaidBalanceForFinish,
+  isEmptiedOnlyCancelable,
   kitchenHandoffBlocker,
 } from './order-flow/order-action-policy.util';
+import { isCancelledCreditSale } from './order-flow/credit-sale-closed.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { OrderLeaseService } from '@common/locks/order-lease.service';
@@ -54,12 +56,13 @@ interface CashPreviewOrderRow {
   shipping_method_id: number | null;
   delivery_type: string | null;
   dispatch_fulfillment: string;
-  payments: Array<{ state: string; amount: unknown }>;
+  payments: Array<{ state: string; amount: unknown; gateway_response: unknown }>;
   order_items: Array<{
     id: number;
     product_id: number | null;
     product_variant_id: number | null;
-    quantity: unknown;
+    quantity: number;
+    refunded_qty: number | null;
     product_name: string | null;
     cancelled_at: Date | null;
     skip_kds: boolean | null;
@@ -101,6 +104,10 @@ interface PreviewOrderRow {
   id: number;
   order_number: string;
   state: order_state_enum;
+}
+
+interface PreviewTransitionOrderRow extends PreviewOrderRow {
+  payment_form: string | null;
 }
 
 interface PreviewDispatchOrderRow extends PreviewOrderRow {
@@ -240,15 +247,18 @@ export class OrdersBulkService {
         shipping_method_id: true,
         delivery_type: true,
         dispatch_fulfillment: true,
-        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        payments: {
+          select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
+        },
         stores: { select: { industries: true } },
+        // Con las canceladas: sin ellas no se reconoce una orden sin ítems (QUI-1311).
         order_items: {
-          where: { cancelled_at: null },
           select: {
             id: true,
             product_id: true,
             product_variant_id: true,
             quantity: true,
+            refunded_qty: true,
             product_name: true,
             cancelled_at: true,
             skip_kds: true,
@@ -313,6 +323,11 @@ export class OrdersBulkService {
       if (['finished', 'delivered', 'cancelled', 'refunded'].includes(from)) {
         reasons.push('La orden está en un estado terminal.');
       }
+      if (isEmptiedOnlyCancelable(row)) {
+        reasons.push(
+          'La orden no tiene ítems activos: cancélala para anular la deuda o devolver el dinero.',
+        );
+      }
 
       const unpaid = Math.max(
         Number(row.remaining_balance ?? 0),
@@ -327,7 +342,8 @@ export class OrdersBulkService {
         reasons.push(`Saldo pendiente de ${unpaid.toFixed(2)}.`);
       }
 
-      const lines = row.order_items.map((line) => ({
+      const liveItems = row.order_items.filter((line) => line.cancelled_at == null);
+      const lines = liveItems.map((line) => ({
         ...line,
         products: line.products
           ? { product_type: line.products.product_type }
@@ -358,7 +374,7 @@ export class OrdersBulkService {
         );
       }
 
-      const inventoryLines = row.order_items
+      const inventoryLines = liveItems
         .filter((line) => !line.inventory_committed)
         .map((line) => ({
           product_id: line.product_id,
@@ -374,7 +390,7 @@ export class OrdersBulkService {
           'No se puede verificar el inventario de una o más líneas.',
         );
       } else {
-        const serializedUncommitted = row.order_items.some(
+        const serializedUncommitted = liveItems.some(
           (line) =>
             !line.inventory_committed &&
             line.products?.requires_serial_numbers === true,
@@ -592,8 +608,8 @@ export class OrdersBulkService {
   ): Promise<BulkOrdersPreviewResultDto> {
     const orders = (await this.prisma.orders.findMany({
       where: { id: { in: dto.ids } },
-      select: { id: true, order_number: true, state: true },
-    })) as PreviewOrderRow[];
+      select: { id: true, order_number: true, state: true, payment_form: true },
+    })) as PreviewTransitionOrderRow[];
     // `as const` para que el callback devuelva una TUPLA y no `(number | T)[]`:
     // sin él, `new Map` infiere `Map<number | T, number | T>` y el valor que
     // sale de `.get()` pierde la forma de la orden.
@@ -629,6 +645,12 @@ export class OrdersBulkService {
           code: 'ORD_BULK_ALREADY_IN_STATE',
           message: `Ya está en ${STATE_LABELS[dto.targetState] ?? dto.targetState}`,
         };
+      }
+
+      // QUI-1361 — `forceOrderState` la rechaza: solo vuelve con «Reactivar».
+      if (isCancelledCreditSale(order)) {
+        const { code, devMessage } = ErrorCodes.ORD_CREDIT_REACTIVATE_REQUIRED_001;
+        return { ...base, status: 'error' as const, code, message: devMessage };
       }
 
       const canonical = (VALID_TRANSITIONS[from] ?? []).includes(

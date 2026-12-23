@@ -23,12 +23,14 @@ import {
   UpdateOrderStatusDto,
   PayOrderDto,
   PayOrderResponse,
+  OnlineAbonoStatus,
   ShipOrderDto,
   DeliverOrderDto,
   CancelOrderDto,
   CancellationPreview,
   CancellationRetentionResult,
   ReactivateOrderDto,
+  ReactivateOrderResult,
   RefundOrderDto,
   CreateRefundRequest,
   RefundCalculationResult,
@@ -651,6 +653,25 @@ export class StoreOrdersService {
     );
   }
 
+  /** QUI-1287 — consulta en Wompi el pago en línea de un abono y aplica su estado. */
+  verifyOnlineAbono(paymentId: number): Observable<OnlineAbonoStatus> {
+    return this.postOnlineAbono('confirm-wompi-payment', paymentId);
+  }
+
+  /** QUI-1287 — descarta el pago en línea pendiente de un abono y libera su monto. */
+  discardOnlineAbono(paymentId: number): Observable<OnlineAbonoStatus> {
+    return this.postOnlineAbono('discard-wompi-payment', paymentId);
+  }
+
+  private postOnlineAbono(action: string, paymentId: number): Observable<OnlineAbonoStatus> {
+    return this.http
+      .post<any>(`${this.apiUrl}/store/payments/credit/${action}/${paymentId}`, {})
+      .pipe(
+        map((response: any) => response.data || response),
+        catchError((error) => throwError(() => this.buildApiError(error))),
+      );
+  }
+
   flowForgiveInstallment(orderId: string, installmentId: number): Observable<any> {
     return this.http.post<any>(
       `${this.apiUrl}/store/orders/${orderId}/flow/installments/${installmentId}/forgive`,
@@ -867,7 +888,7 @@ export class StoreOrdersService {
     );
   }
 
-  flowReactivateOrder(orderId: string, dto: ReactivateOrderDto): Observable<Order> {
+  flowReactivateOrder(orderId: string, dto: ReactivateOrderDto): Observable<ReactivateOrderResult> {
     const url = `${this.apiUrl}/store/orders/${orderId}/flow/reactivate`;
     return this.http.post<any>(url, dto).pipe(
       map((r) => r.data || r),
@@ -998,6 +1019,7 @@ export class StoreOrdersService {
     expires_at: string;
     content_type?: string | null;
     uploaded_at?: string | null;
+    uploaded_by?: string | null;
   }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/payments/${paymentId}/receipt-url`;
     return this.http.get<any>(url).pipe(

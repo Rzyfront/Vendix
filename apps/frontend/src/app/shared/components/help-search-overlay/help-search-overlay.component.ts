@@ -332,7 +332,7 @@ import { HelpArticle } from '../../../private/modules/store/help/models/help-art
       display: inline-flex;
       align-items: center;
       gap: 0.375rem;
-      color: var(--color-primary, #3b82f6);
+      color: var(--vx-primary-text, var(--color-primary, #3b82f6));
       font-weight: 500;
       background: transparent;
       border: none;

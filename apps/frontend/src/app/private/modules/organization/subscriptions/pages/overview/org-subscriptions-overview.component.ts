@@ -3,7 +3,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import {
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
   EmptyStateComponent,
   TableColumn,
@@ -25,7 +25,7 @@ import {
   standalone: true,
   imports: [
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
   ],
@@ -68,24 +68,14 @@ import {
         }
       </div>
 
-      <div
-        class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-               md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-      >
-        <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-          <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-            Tiendas Suscritas ({{ subscriptions().length }})
-          </h2>
-          <div class="flex items-center gap-2 w-full md:w-auto">
-            <app-inputsearch
-              class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              placeholder="Buscar tienda..."
-              [debounceTime]="300"
-              (searchChange)="onSearch($event)"
-            ></app-inputsearch>
-          </div>
-        </div>
-      </div>
+      <app-list-search-bar
+        label="Tiendas suscritas"
+        [total]="subscriptions().length"
+        itemsName="tiendas suscritas"
+        placeholder="Buscar tienda..."
+        (searchChange)="onSearch($event)"
+        [showOptions]="false"
+      />
 
       @if (loading()) {
         <div class="p-8 text-center">

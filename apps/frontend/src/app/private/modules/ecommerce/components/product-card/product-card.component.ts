@@ -55,17 +55,15 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
     ViewFocusDirective,
   ],
   template: `
-    <article class="product-card" appViewFocus [class.product-card--off]="product().is_available_now === false" [class.product-card--add-on-tap]="add_on_tap()" [attr.data-currency]="currencyCode()">
-      <!-- QUI-1309: toda la tarjeta es un botón nativo (teclado con Enter y
-           Espacio). En la tienda en línea (add_on_tap) hace lo mismo que la
-           píldora de agregar; en las demás superficies abre el detalle, como
-           antes. Cubre la tarjeta por debajo de los controles, sin anidarlos. -->
+    <article class="product-card" appViewFocus [class.product-card--off]="product().is_available_now === false" [attr.data-currency]="currencyCode()">
+      <!-- Toda la tarjeta es un botón nativo (teclado con Enter y Espacio) que
+           abre el detalle. Agregar es solo la píldora. Cubre la tarjeta por
+           debajo de los controles, sin anidarlos. -->
       <button
         type="button"
         class="card-hit"
         data-testid="card-hit"
         [attr.aria-label]="cardActionLabel()"
-        [attr.aria-haspopup]="tapAdds() && needsSelector() ? 'dialog' : null"
         (click)="onCardClick($event)"
       ></button>
       <div class="product-image">
@@ -263,20 +261,6 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
             <app-next-available-notice [next]="nextInfo" />
           }
         </div>
-        <!-- QUI-1309: en la tienda en línea tocar la tarjeta agrega, así que
-             ver el detalle es una acción explícita: un enlace (ojo). -->
-        @if (add_on_tap()) {
-          <a
-            class="detail-btn"
-            data-testid="view-detail-btn"
-            [routerLink]="['/products', product().slug]"
-            [attr.aria-label]="'Ver detalle de ' + product().name"
-            title="Ver detalle"
-            (click)="$event.stopPropagation()"
-          >
-            <app-icon name="eye" [size]="16"></app-icon>
-          </a>
-        }
       </div>
     </article>
 
@@ -345,8 +329,8 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       opacity: 0.7;
     }
 
-    /* QUI-1309: botón que cubre la tarjeta. Los controles de la tarjeta
-       (acciones, píldora, contador, ojo, enlaces) quedan por encima. */
+    /* Botón que cubre la tarjeta y abre el detalle. Los controles de la
+       tarjeta (acciones, píldora, contador, enlaces) quedan por encima. */
     .card-hit {
       position: absolute;
       inset: 0;
@@ -442,7 +426,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       }
 
       &:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: var(--color-surface);
         border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
         transform: translateY(-1px) scale(1.02);
@@ -475,7 +459,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
     .product-card:focus-within .quick-cart-btn {
       opacity: 1;
       transform: translateY(0);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
     }
 
@@ -637,7 +621,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
 
       &:hover {
         background: var(--color-surface) !important;
-        color: var(--color-primary) !important;
+        color: var(--vx-primary-text, var(--color-primary)) !important;
       }
 
       &.active {
@@ -654,41 +638,6 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       display: flex;
       flex-direction: column;
       gap: 0.24rem;
-    }
-
-    /* QUI-1309: ojo «Ver detalle», siempre visible (computador y celular),
-       en la esquina inferior derecha. */
-    .detail-btn {
-      position: absolute;
-      right: 0.6rem;
-      bottom: 0.65rem;
-      z-index: 2;
-      width: 32px;
-      height: 32px;
-      padding: 0;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--color-text-secondary);
-      background: var(--color-surface);
-      border: 1px solid rgba(148, 163, 184, 0.28);
-      border-radius: 999px;
-      text-decoration: none;
-      cursor: pointer;
-      transition:
-        color 0.15s ease,
-        border-color 0.15s ease,
-        background-color 0.15s ease;
-
-      &:hover {
-        color: var(--color-primary);
-        border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
-      }
-
-      &:focus-visible {
-        outline: 2px solid rgba(var(--color-primary-rgb, 59, 130, 246), 0.42);
-        outline-offset: 2px;
-      }
     }
 
     .product-brand {
@@ -720,11 +669,6 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       gap: 0.14rem;
     }
 
-    /* QUI-1309: el precio le deja su espacio al ojo (solo donde hay ojo). */
-    .product-card--add-on-tap .product-bottom {
-      padding-right: 2.4rem;
-    }
-
     .price-from-label {
       font-size: 0.7rem;
       font-weight: 600;
@@ -744,7 +688,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
         color: var(--color-text-primary);
 
         &.sale-price {
-          color: var(--color-success);
+          color: var(--vx-success-text, var(--color-success));
         }
       }
 
@@ -762,7 +706,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
         z-index: 2;
         font-size: var(--fs-xs);
         font-weight: var(--fw-semibold);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         text-decoration: none;
         line-height: 1;
 
@@ -800,7 +744,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       padding: 0.18rem 0.46rem;
       border-radius: 999px;
       background: rgba(var(--color-primary-rgb, 59, 130, 246), 0.08);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       font-size: 10.5px;
       font-weight: var(--fw-semibold);
       line-height: 1.1;
@@ -864,17 +808,6 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
         gap: 0.16rem;
       }
 
-      .detail-btn {
-        right: 0.45rem;
-        bottom: 0.5rem;
-        width: 30px;
-        height: 30px;
-      }
-
-      .product-card--add-on-tap .product-bottom {
-        padding-right: 2.1rem;
-      }
-
       .product-brand {
         font-size: 10px;
       }
@@ -901,8 +834,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       .product-image img,
       .quick-cart-btn,
       .quick-cart-label--full,
-      .card-actions,
-      .detail-btn {
+      .card-actions {
         transition: none;
       }
     }
@@ -922,12 +854,6 @@ export class ProductCardComponent {
    */
   readonly show_preparation_time = input<boolean>(false);
   readonly in_wishlist = input<boolean>(false);
-  /**
-   * QUI-1309: en la tienda en línea, tocar la tarjeta agrega a la orden y el
-   * detalle se abre con el ojo. Apagado por defecto: la landing y la página de
-   * producto conservan la tarjeta que abre el detalle.
-   */
-  readonly add_on_tap = input<boolean>(false);
   readonly add_to_cart = output<EcommerceProduct>();
   readonly toggle_wishlist = output<EcommerceProduct>();
   readonly quick_view = output<EcommerceProduct>();
@@ -954,8 +880,16 @@ export class ProductCardComponent {
   /** QUI-1290: selector de variantes/adiciones abierto sobre el catálogo. */
   readonly selectorOpen = signal(false);
 
-  /** QUI-1309: el agregado va en camino; un segundo toque no agrega otra vez. */
+  /** El agregado va en camino; un segundo toque no agrega otra vez. */
   readonly adding = signal(false);
+
+  /**
+   * Momento del último agregado desde el botón. El carrito del invitado es
+   * local y termina en el acto, así que `adding` no alcanza a frenar un doble
+   * toque: un segundo toque dentro de `ADD_DEBOUNCE_MS` se ignora.
+   */
+  private last_add_at = Number.NEGATIVE_INFINITY;
+  private static readonly ADD_DEBOUNCE_MS = 400;
 
   /**
    * Detailed `next_available` (label + delta + target Date) for the off-schedule
@@ -1216,47 +1150,13 @@ export class ProductCardComponent {
     return finalPrice;
   }
 
-  /**
-   * QUI-1309: la tarjeta se puede agregar desde la lista cuando la píldora
-   * existe (mismo criterio que su `@if`).
-   */
-  canQuickAdd(): boolean {
-    return !this.isUnavailable() && !this.tableContext.hideDineInPurchase();
-  }
-
-  /**
-   * QUI-1309: tocar la tarjeta agrega (tienda en línea y producto agregable).
-   * En la cuenta de mesa por QR no: ahí agregar envía el plato a la cuenta (y a
-   * cocina) sin que el comensal pueda quitarlo, así que el toque abre el
-   * detalle y agregar sigue siendo el botón «Agregar a mi cuenta».
-   */
-  tapAdds(): boolean {
-    return (
-      this.add_on_tap() &&
-      this.canQuickAdd() &&
-      !this.tableContext.isOpenTab()
-    );
-  }
-
   /** Nombre accesible del botón que cubre la tarjeta. */
   cardActionLabel(): string {
-    const name = this.product().name;
-    return this.tapAdds()
-      ? `${this.quickActionLabel()}: ${name}`
-      : `Ver detalle de ${name}`;
+    return `Ver detalle de ${this.product().name}`;
   }
 
-  /**
-   * QUI-1309: en la tienda en línea, tocar la tarjeta hace lo mismo que la
-   * píldora (agregar, abrir el selector o agendar). En las demás superficies,
-   * en la cuenta de mesa por QR o si no se puede agregar (agotado, fuera de
-   * horario, mesa sin compra en línea), abre el detalle, como antes.
-   */
+  /** Tocar la tarjeta (imagen o nombre) abre el detalle; agregar es la píldora. */
   onCardClick(event: Event): void {
-    if (this.tapAdds()) {
-      this.onAddToCart(event);
-      return;
-    }
     this.onViewDetail(event);
   }
 
@@ -1327,6 +1227,9 @@ export class ProductCardComponent {
       this.selectorOpen.set(true);
       return;
     }
+    const now = Date.now();
+    if (now - this.last_add_at < ProductCardComponent.ADD_DEBOUNCE_MS) return;
+    this.last_add_at = now;
     // Chokepoint (D3): mesa-vs-cart routing + mesa success/error toast live in
     // `cartService.addProduct`. We keep only the local qty-stepper reset here
     // (the qty signal is component-local, can't live in the service).
@@ -1334,8 +1237,8 @@ export class ProductCardComponent {
       this.product().id,
       this.qtyToAdd(),
     );
-    // QUI-1309: mientras la petición va en camino, la tarjeta y la píldora no
-    // vuelven a agregar (doble toque en el celular).
+    // Mientras la petición va en camino, la píldora no vuelve a agregar
+    // (doble toque en el celular).
     if (added) this.adding.set(true);
     const result = added
       ? added.pipe(finalize(() => this.adding.set(false)))

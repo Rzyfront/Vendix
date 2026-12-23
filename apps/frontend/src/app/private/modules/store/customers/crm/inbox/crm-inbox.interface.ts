@@ -1,4 +1,8 @@
 import type { DateRangeFilter } from '../../../../../../shared/interfaces/date-range-filter.interface';
+import type {
+  WaTemplateCategory,
+  WaTemplateDesign,
+} from '../../../../../../shared/constants/whatsapp-templates';
 /** Shapes of `/store/customers/crm/conversations` (PLAN-CRM §4.3). */
 
 export type CrmChannel = 'whatsapp' | 'sms' | 'email';
@@ -406,7 +410,38 @@ export interface CrmConversationsQuery {
 export interface CrmTemplateInput {
   name: string;
   language: string;
+  /** Body variables, in order. */
   variables: string[];
+  /** Variables outside the body (header, buttons, carousel cards). */
+  parameters?: { key: string; value: string }[];
+}
+
+/** QUI-1337 · A variable to fill before sending a template. */
+export interface CrmInboxTemplateField {
+  /** `header`, `body.0`, `button.1`, `card.0.body.0`, `card.0.button.1`. */
+  key: string;
+  label: string;
+  example: string;
+  /** What the store already knows of the customer; empty when it does not. */
+  value: string;
+}
+
+/** Approved and active template that can be sent in a conversation. */
+export interface CrmInboxTemplate {
+  id: number;
+  name: string;
+  language: string;
+  category: WaTemplateCategory;
+  design: WaTemplateDesign;
+  fields: CrmInboxTemplateField[];
+}
+
+export interface CrmInboxTemplates {
+  /** False when the store has no connected WhatsApp channel. */
+  connected: boolean;
+  /** Approved templates left out because Vendix cannot send them. */
+  hidden_count: number;
+  templates: CrmInboxTemplate[];
 }
 
 export interface SendCrmMessageRequest {

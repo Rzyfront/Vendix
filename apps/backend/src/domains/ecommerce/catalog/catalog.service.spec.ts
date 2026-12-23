@@ -635,6 +635,116 @@ describe('CatalogService active promotions on listing', () => {
     );
   });
 
+  describe('QUI-1363 — «Permitir sobreventa»', () => {
+    const level = (quantity_available: number, product_variant_id: number | null = null) => ({
+      product_variant_id, quantity_available,
+    });
+    const variant = (id: number, quantity: number) => ({
+      id, name: `V${id}`, sku: `V${id}`, attributes: {}, track_inventory_override: true,
+      stock_levels: [{ quantity_available: quantity }],
+    });
+    const withPolicy = (allow_negative_stock: boolean, show_out_of_stock = false) =>
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: {
+          ecommerce: { catalog: { allow_reviews: false, show_out_of_stock } },
+          inventory: { allow_negative_stock },
+        },
+      });
+    const stockOr = () =>
+      prisma.products.findMany.mock.calls[0][0].where.AND.find((f: any) => f.OR).OR;
+
+    beforeEach(() => {
+      promotionEngine.findActiveAutoPromotionsForProducts.mockResolvedValue(new Map());
+      prisma.products.count.mockResolvedValue(1);
+    });
+
+    it.each([[0], [3], [-4], [80]])(
+      'listado, activa: con %s unidades no publica existencias',
+      async (units) => {
+        withPolicy(true);
+        prisma.products.findMany.mockResolvedValueOnce([
+          { ...listedProduct(1), stock_levels: [level(units)], product_variants: [variant(1, units)] },
+        ]);
+        const { data } = await service.getProducts({ include_variants: 'true' } as any);
+        expect(data[0]).toMatchObject({
+          stock_hidden: true, is_available: true, stock_quantity: null, available_stock: null,
+          available_stock_units: null, track_inventory: false, effective_track_inventory: false,
+        });
+        expect((data[0] as any).variants[0]).toMatchObject({
+          is_available: true, stock_quantity: null, available_stock: null, effective_track_inventory: false,
+        });
+      },
+    );
+
+    it('listado, activa: no oculta agotados ni combos, salvo productos con serial', async () => {
+      withPolicy(true);
+      prisma.products.findMany.mockResolvedValueOnce([]);
+      await service.getProducts({} as any);
+      expect(stockOr()).toContainEqual({ requires_serial_numbers: false });
+      expect(prisma.withoutScope).not.toHaveBeenCalled();
+    });
+
+    it('listado, activa: un combo no publica las existencias de sus componentes', async () => {
+      withPolicy(true);
+      prisma.products.findMany.mockResolvedValueOnce([{ ...listedProduct(1), is_combo: true }]);
+      const { data } = await service.getProducts({} as any);
+      expect(data[0]).toMatchObject({ is_available: true, available_stock: null, track_inventory: false });
+      expect(prisma.withoutScope).not.toHaveBeenCalled();
+    });
+
+    it('destacados con relleno, activa: tampoco publica existencias', async () => {
+      withPolicy(true);
+      prisma.products.findMany.mockResolvedValueOnce([listedProduct(1)]);
+      const { data } = await service.getProducts({ is_featured: 'true', fill: 'true', limit: 1 } as any);
+      expect(data[0]).toMatchObject({ is_available: true, stock_quantity: null, available_stock: null });
+    });
+
+    it('listado, apagada: mismos filtros y mismos datos', async () => {
+      withPolicy(false);
+      prisma.products.findMany.mockResolvedValueOnce([{ ...listedProduct(1), stock_levels: [level(3)] }]);
+      const { data } = await service.getProducts({} as any);
+      expect(stockOr()).toEqual([
+        { product_type: 'service' },
+        { track_inventory: false },
+        { stock_quantity: { gt: 0 } },
+        { product_variants: { some: { OR: [{ track_inventory_override: false }, { stock_quantity: { gt: 0 } }] } } },
+      ]);
+      expect(data[0]).toMatchObject({
+        is_available: true, stock_quantity: 3, available_stock: 3, available_stock_units: 3, track_inventory: true,
+      });
+      expect(data[0]).not.toHaveProperty('stock_hidden');
+    });
+
+    const detail = (extra: object) => {
+      (prisma.products as any).findFirst = jest.fn().mockResolvedValue({ ...listedProduct(1), ...extra });
+      return service.getProductBySlug('producto-1') as Promise<any>;
+    };
+
+    it('detalle, activa: producto y variantes sin existencias publicadas', async () => {
+      withPolicy(true);
+      const result = await detail({ product_variants: [variant(1, 0), variant(2, 4)] });
+      expect(result).toMatchObject({ is_available: true, stock_quantity: null, available_stock: null, track_inventory: false });
+      expect(result.variants.map((v: any) => [v.is_available, v.stock_quantity, v.available_stock])).toEqual([
+        [true, null, null], [true, null, null],
+      ]);
+    });
+
+    it('detalle, apagada: agotado y cantidades como siempre', async () => {
+      withPolicy(false);
+      const result = await detail({ product_variants: [variant(1, 0), variant(2, 4)] });
+      expect(result).toMatchObject({ is_available: true, stock_quantity: 4, available_stock: 4, track_inventory: true });
+      expect(result.variants.map((v: any) => [v.is_available, v.stock_quantity])).toEqual([[false, 0], [true, 4]]);
+      expect(await detail({ stock_levels: [level(0)] })).toMatchObject({ is_available: false, available_stock: 0 });
+    });
+
+    it('presentaciones: activa las deja disponibles y sin cantidad', () => {
+      const response = { available_sale_units: [{ price_tier_id: 2, available_packages: 0, is_available: false }] };
+      const mask = (hide: boolean) => (service as any).withoutPublicStock({ __hide_stock: hide }, response);
+      expect(mask(true).available_sale_units).toEqual([{ price_tier_id: 2, available_packages: null, is_available: true }]);
+      expect(mask(false)).toBe(response);
+    });
+  });
+
   it('keeps the legacy is_on_sale branch when no active auto promotion exists', async () => {
     prisma.products.findMany.mockResolvedValueOnce([]);
     prisma.products.count.mockResolvedValueOnce(0);

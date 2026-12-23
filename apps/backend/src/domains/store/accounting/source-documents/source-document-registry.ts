@@ -176,6 +176,12 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // Ventas y órdenes
   'order.completed': doc('Costo de venta', 'order'),
   'credit_sale.created': doc('Venta a crédito', 'order'),
+  // Su source_id es el asiento que reversan; la orden va en source_document.
+  'credit_sale.voided': doc('Venta a crédito cancelada', null),
+  'credit_sale.voided_rest': doc('Venta a crédito cancelada (reembolso fallido)', null),
+  'credit_sale.reinstated': doc('Venta a crédito reactivada', null),
+  // Solo en la bandeja de fallos: el aviso falló antes de tener un asiento.
+  'credit_sale.lifecycle': doc('Cancelación o reactivación de venta a crédito', 'order'),
   'lodging.folio_sale': doc('Venta de hospedaje', 'order'),
   'lodging.folio_sale_settlement': doc('Venta de hospedaje', 'order'),
   'order.zero_total_sale': doc('Venta sin cobro', 'order'),
@@ -184,6 +190,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'payment.voided': doc('Pago anulado', 'payment'),
   'lodging.folio_payment': doc('Pago de hospedaje', 'payment'),
   installment_payment: doc('Abono a cuota', 'payment'),
+  'installment_payment.unapplied': doc('Saldo a favor por pago en línea', 'payment'),
   installment_withholding: doc('Retención en abono', 'payment'),
   commission: doc('Comisión de pago', 'payment'),
   // Devoluciones
@@ -220,6 +227,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'financial_account.payment_revenue': doc('Cuenta financiera', null),
   'financial_account.payment_receivable': doc('Cuenta financiera', null),
   'order_item.prepared_disposition': doc('Disposición de preparado', null),
+  'order_item.prepared_disposition_partial': doc('Disposición parcial de preparado', null),
   'production.completed': doc('Producción', null),
   'production.sale_cogs': doc('Costo de producción vendida', null),
   'production.sale_waste': doc('Merma de producción', null),

@@ -51,6 +51,48 @@ describe('OperationalNoticesListener', () => {
     expect(data).toEqual(expect.objectContaining({ order_id: 12, payment_id: 77, route: '/admin/orders/sales/12' }));
   });
 
+  it('payment.failed de un pago en línea vencido no dice que la pasarela lo rechazó', async () => {
+    const n = make();
+    await n.listener.handlePaymentFailed({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', payment_id: 77, amount: 11900,
+      reason: 'El pago en línea venció sin confirmarse.', customer_id: 5, expired: true,
+    });
+    const [, type, title, body] = call(n);
+    expect([type, title]).toEqual(['payment_failed', 'Pago en línea vencido']);
+    expect(body).toContain('venció sin confirmarse');
+    expect(body).not.toContain('rechazó');
+  });
+
+  it('credit.online_payment_unapplied -> late payment notice with the money left to reconcile', async () => {
+    const n = make();
+    await n.listener.handleCreditOnlinePaymentUnapplied({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', payment_id: 77, amount: 30000, unapplied_amount: 20000,
+    });
+    const [store, type, title, body, data] = call(n);
+    expect([store, type, title]).toEqual([3, 'payment_received', 'Pago en línea por conciliar']);
+    expect(body).toContain('$20.000 no se aplicó');
+    expect(data).toEqual(expect.objectContaining({ flow_variant: 'late_payment', payment_id: 77 }));
+  });
+
+  it.each([
+    ['to_close', 'Wompi ya devolvió un pago', 'completa el reembolso por «Pasarela de pago»'],
+    ['paid_twice', 'Posible devolución doble', 'dos veces'],
+    ['failed', 'Wompi ya devolvió un pago', 'no lo devuelvas otra vez'],
+    ['no_refund', 'Wompi ya devolvió un pago', 'no tiene reembolso en Vendix'],
+  ] as const)('refund.gateway_void_noticed (%s) -> late payment notice linking the order', async (outcome, title, text) => {
+    const n = make();
+    await n.listener.handleGatewayVoidNoticed({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', payment_id: 77, refund_id: 9, amount: 30000, outcome,
+    });
+    const [store, type, noticeTitle, body, data] = call(n);
+    expect([store, type, noticeTitle]).toEqual([3, 'payment_received', title]);
+    expect(body).toContain('Wompi devolvió $30.000 del pedido ORD-12');
+    expect(body).toContain(text);
+    expect(data).toEqual(expect.objectContaining({
+      flow_variant: 'late_payment', refund_id: 9, route: '/admin/orders/sales/12',
+    }));
+  });
+
   it('stock.out -> out_of_stock naming the product and the location of the same store', async () => {
     const n = make();
     await n.listener.handleStockOut({ store_id: 3, location_id: 9, product_id: 40, product_name: 'Cable HDMI' });

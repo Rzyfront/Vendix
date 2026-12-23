@@ -81,15 +81,46 @@ export interface DeliverableFacts {
 }
 
 /**
+ * QUI-1366 — a delivery-only line (a beer) its station has not marked ready on
+ * the KDS yet: nobody else may hand it over until then. A physical kitchen has
+ * no screen that could do it.
+ */
+export function awaitsStation(facts: {
+  isDeliveryOnly: boolean | null | undefined;
+  kitchenStatus: string | null | undefined;
+  physicalKitchen: boolean;
+}): boolean {
+  return (
+    facts.isDeliveryOnly === true && isOnKds(facts.kitchenStatus) && !facts.physicalKitchen
+  );
+}
+
+/** «En Barra»: where the line waits, with the station name when it is known. */
+export function awaitingStationLabel(station: string | null | undefined): string {
+  return `En ${station?.trim() || 'barra'}`;
+}
+
+/** Why it cannot be handed over yet. */
+export function awaitingStationText(station: string | null | undefined): string {
+  return `Podrás entregarlo cuando lo marquen listo en ${station?.trim() || 'barra'}.`;
+}
+
+/** Still on the station screen, not ready. */
+function isOnKds(status: string | null | undefined): boolean {
+  return status === 'pending' || status === 'in_preparation';
+}
+
+/**
  * Mirror of the backend `canDeliverItem`: what is not cooked is delivered
  * straight from the row; a dish waits for `ready` (or `expired`, QUI-761);
  * with a physical kitchen (no KDS marking ready) it is delivered by hand from
- * pending / in preparation / ready.
+ * pending / in preparation / ready. A line waiting on a KDS follows that rule
+ * even when it is not cooked (QUI-1366).
  */
 export function canDeliverLine(facts: DeliverableFacts): boolean {
   if (facts.delivered || facts.cancelled) return false;
-  if (!facts.needsKitchen) return true;
   const status = facts.kitchenStatus;
+  if (!facts.needsKitchen && !isOnKds(status)) return true;
   if (status === 'expired') return true;
   if (facts.physicalKitchen) {
     return status === 'pending' || status === 'in_preparation' || status === 'ready';
@@ -122,7 +153,7 @@ export function deliverHintFor(
 /**
  * One-glance phase of a line (QUI-1192 S1.5):
  *  - `to_fire`: a kitchen dish not sent yet;
- *  - `in_kitchen`: pending or in preparation on the KDS;
+ *  - `in_kitchen`: pending or in preparation on the KDS (cooked or not, QUI-1366);
  *  - `to_deliver`: ready (or expired, or nothing to cook): waiting for «Entregar»;
  *  - `delivered` / `cancelled`.
  */
@@ -138,7 +169,7 @@ export function lineServicePhase(
 ): LineServicePhase {
   if (facts.cancelled) return 'cancelled';
   if (facts.delivered) return 'delivered';
-  if (!facts.needsKitchen) return 'to_deliver';
+  if (!facts.needsKitchen && !isOnKds(facts.kitchenStatus)) return 'to_deliver';
   switch (facts.kitchenStatus) {
     case null:
       return 'to_fire';

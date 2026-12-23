@@ -11,6 +11,10 @@ import {
   type ResolutionThresholdNotice,
 } from '../invoicing/utils/resolution-threshold-notice';
 import {
+  GATEWAY_VOID_NOTICED_EVENT,
+  type GatewayVoidNoticedEvent,
+} from '../payments/utils/gateway-refund-claim.util';
+import {
   formatStoreDate,
   formatStoreTime,
   resolveTimezoneCascade,
@@ -25,6 +29,8 @@ export interface PaymentFailedEvent {
   amount: number | null;
   reason: string | null;
   customer_id: number | null;
+  /** QUI-1287: nadie lo rechazó; venció sin que el cliente lo completara. */
+  expired?: boolean;
 }
 
 /**
@@ -102,14 +108,81 @@ export class OperationalNoticesListener {
       await this.notify(
         event.store_id,
         'payment_failed',
-        'Pago rechazado',
-        `La pasarela rechazó el pago de ${money(event.amount)} de ${order}.${reason}`,
+        event.expired ? 'Pago en línea vencido' : 'Pago rechazado',
+        event.expired
+          ? `El pago en línea de ${money(event.amount)} de ${order} venció sin confirmarse.`
+          : `La pasarela rechazó el pago de ${money(event.amount)} de ${order}.${reason}`,
         {
           order_id: event.order_id,
           order_number: event.order_number,
           payment_id: event.payment_id,
           amount: event.amount,
           reason: event.reason,
+          route: `/admin/orders/sales/${event.order_id}`,
+        },
+      );
+    });
+  }
+
+  /** QUI-1287: Wompi recibió dinero de un abono que ya no cupo en el saldo. */
+  @OnEvent('credit.online_payment_unapplied')
+  async handleCreditOnlinePaymentUnapplied(event: {
+    store_id: number;
+    order_id: number;
+    order_number: string | null;
+    payment_id: number;
+    amount: number;
+    unapplied_amount: number;
+  }): Promise<void> {
+    await this.safely('credit.online_payment_unapplied', async () => {
+      const order = event.order_number ? `el pedido ${event.order_number}` : `el pedido #${event.order_id}`;
+      await this.notify(
+        event.store_id,
+        'payment_received',
+        'Pago en línea por conciliar',
+        `Wompi recibió ${money(event.amount)} de ${order}, pero ${money(event.unapplied_amount)} no se aplicó al saldo: revísalo o devuelve el dinero.`,
+        {
+          order_id: event.order_id,
+          order_number: event.order_number,
+          payment_id: event.payment_id,
+          amount: event.amount,
+          unapplied_amount: event.unapplied_amount,
+          reason: 'credit_online_payment_unapplied',
+          flow_variant: 'late_payment',
+          route: `/admin/orders/sales/${event.order_id}`,
+        },
+      );
+    });
+  }
+
+  /** QUI-1359: la pasarela devolvió un pago que Vendix no había cerrado como devuelto. */
+  @OnEvent(GATEWAY_VOID_NOTICED_EVENT)
+  async handleGatewayVoidNoticed(event: GatewayVoidNoticedEvent): Promise<void> {
+    await this.safely(GATEWAY_VOID_NOTICED_EVENT, async () => {
+      const order = event.order_number ? `del pedido ${event.order_number}` : `del pedido #${event.order_id}`;
+      const next = {
+        to_close:
+          'No lo devuelvas otra vez: abre la orden y completa el reembolso por «Pasarela de pago».',
+        paid_twice:
+          'La venta también tiene un reembolso por otro medio: el cliente pudo recibir el dinero dos veces. Revísalo.',
+        failed:
+          'El reembolso figura «Fallido», pero el dinero sí salió: no lo devuelvas otra vez por otro medio.',
+        no_refund:
+          'Ese pago no tiene reembolso en Vendix: no lo devuelvas otra vez por otro medio. Si devuelves la venta completa, usa «Pago original».',
+      }[event.outcome];
+      await this.notify(
+        event.store_id,
+        'payment_received',
+        event.outcome === 'paid_twice' ? 'Posible devolución doble' : 'Wompi ya devolvió un pago',
+        `Wompi devolvió ${money(event.amount)} ${order}. ${next}`,
+        {
+          order_id: event.order_id,
+          order_number: event.order_number,
+          payment_id: event.payment_id,
+          refund_id: event.refund_id,
+          amount: event.amount,
+          reason: `gateway_void_${event.outcome}`,
+          flow_variant: 'late_payment',
           route: `/admin/orders/sales/${event.order_id}`,
         },
       );

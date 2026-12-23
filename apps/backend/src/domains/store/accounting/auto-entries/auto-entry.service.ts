@@ -1,3 +1,4 @@
+import { unbookedRefundAmount } from './manual-refund-accounting.util';
 import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
@@ -25,6 +26,7 @@ import {
 } from '../account-mappings/account-mapping.service';
 import { structuralMismatch, meaningMismatchText } from '../../../../common/services/data/system-account-meanings.data';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../../../common/services/data/default-account-mappings.data';
+import { isLineClosed } from '../../orders/shared/emptied-order.util';
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
 import { proportionalShippingTaxCents } from '../../shipping/utils/shipping-tax.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
@@ -99,6 +101,26 @@ const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
  * entry of one order (two devices may finish the same order at once).
  */
 const ZERO_TOTAL_SALE_LOCK_KEY = 471210;
+
+/**
+ * QUI-1280: advisory-lock namespace that serializes the credit notes and the
+ * refunds of one order: each one reads what the other already reversed.
+ */
+const ORDER_RETURN_LOCK_KEY = 471211;
+
+/**
+ * QUI-1280: returns this process posts at once under that lock. Each one uses
+ * two connections (lock and writes), so the pool must never fill with locks.
+ */
+const ORDER_RETURN_LOCK_SLOTS = 4;
+
+/**
+ * QUI-1359 — what the per-unit tax rounding can add to a refund over the sum of its
+ * lines: under a cent per returned unit, so the limit grows with the quantity (never
+ * below $1). Anything above it is not rounding.
+ */
+const refundLineRoundingCents = (lines: { quantity?: number | null }[]): bigint =>
+  BigInt(Math.max(100, lines.reduce((units, line) => units + Number(line.quantity ?? 0), 0)));
 
 /**
  * r7 H1 — liabilities that the payroll payment drains. Each one is debited
@@ -243,6 +265,13 @@ const SALE_LINE_ROLE = {
 
 /** Roles of refund lines that do not reverse the sale (QUI-1231). */
 const COVERED_BY_NOTE_LINE = 'Reverso ya contabilizado por nota crédito';
+/** QUI-1311 — money of a sale nobody recorded: it goes back to the receivable. */
+const UNSOLD_COLLECTION_LINE = 'Devuelve recaudo de una venta que no se registró';
+/** Suffix of the line that undoes an earlier reversal of that same sale. */
+const UNSOLD_REVERSAL_SUFFIX = ' · venta que no se registró';
+const RECEIVABLE_COLLECTION_ENTRY = 'Recaudo factura';
+const RECEIVABLE_COLLECTION_LINE = 'Recaudo CxC';
+const INVOICE_RECEIVABLE_LINE = 'Accounts Receivable';
 const REFUND_TIP_LINE = `${SALE_LINE_ROLE.tip} (reversa)`;
 const REFUND_SHIPPING_LINE = 'Ingreso por fletes (reversa)';
 const REFUND_TAX_LINE = 'IVA (reversa devolución)';
@@ -256,6 +285,28 @@ function reversalComponent(description: string): string {
   // `resolveTaxLines`: «label (TYPE)», or just the label without a breakdown.
   const type = /^ \((\w+)\)$/.exec(description.slice(label.length))?.[1];
   return `tax:${(type ?? 'iva').toLowerCase()}`;
+}
+
+/**
+ * Sale value a refund or note line takes back; negative when it undoes an
+ * earlier reversal. `null` = tip, payout or receivable: not the sale.
+ */
+function saleReversalLine(line: {
+  description: string;
+  debit_amount: number;
+  credit_amount: number;
+}): { label: string; cents: bigint } | null {
+  const { description } = line;
+  if (description.endsWith(UNSOLD_REVERSAL_SUFFIX)) {
+    return {
+      label: description.slice(0, -UNSOLD_REVERSAL_SUFFIX.length),
+      cents: -toCents(line.credit_amount),
+    };
+  }
+  if ([COVERED_BY_NOTE_LINE, REFUND_TIP_LINE, UNSOLD_COLLECTION_LINE].includes(description))
+    return null;
+  const cents = toCents(line.debit_amount);
+  return cents > 0n ? { label: description, cents } : null;
 }
 
 interface TaxRow {
@@ -338,7 +389,90 @@ type ReturnReader = Pick<
   | 'invoice_data_requests'
   | 'accounting_entries'
   | 'accounting_entry_failures'
+  | 'accounts_receivable'
 >;
+
+/** `credit_sale.voided` / `credit_sale.reactivated` (QUI-1361). */
+export interface CreditSaleLifecycleEvent {
+  order_id: number;
+  order_number?: string;
+  organization_id: number;
+  store_id?: number;
+  user_id?: number;
+}
+
+/**
+ * Tray row of a cancellation or reactivation that failed before it had an entry
+ * to post. `source_id` is the order; its retry reads the order again.
+ */
+export const CREDIT_SALE_LIFECYCLE_SOURCE = 'credit_sale.lifecycle';
+
+/**
+ * Rest of a cancellation: the part it left to a refund that was closed as failed
+ * afterwards. `source_id` is the cancellation, or the previous rest.
+ */
+const CREDIT_SALE_VOID_REST_SOURCE = 'credit_sale.voided_rest';
+
+interface CreditSaleEntryLine {
+  description: string | null;
+  debit_amount: Prisma.Decimal | number;
+  credit_amount: Prisma.Decimal | number;
+  third_party_id: number | null;
+  third_party_type: string | null;
+  third_party_name: string | null;
+  third_party_tax_id: string | null;
+  account: { code: string };
+}
+
+/** Entry of a credit sale, or of its cancellation or reactivation. */
+interface CreditSaleEntry {
+  id: number;
+  store_id: number | null;
+  accounting_entity_id: number | null;
+  created_at: Date | null;
+  accounting_entry_lines: CreditSaleEntryLine[];
+}
+
+/** The entry that held the sale and since when. */
+interface CreditSaleLive {
+  live: CreditSaleEntry;
+  since: Date | null;
+  since_entry_id: number;
+}
+
+/**
+ * One that no longer does: the entry that cancelled it, if there was something
+ * left to cancel, and the one that brought the sale back.
+ */
+interface CreditSaleCycle extends CreditSaleLive {
+  voided: CreditSaleEntry | null;
+  back: CreditSaleEntry;
+}
+
+/** Description prefixes of the lines `onCreditSaleCreated` posts. */
+const CREDIT_SALE_LINE = {
+  receivable: 'CxC venta a crédito',
+  revenue: 'Ingreso venta a crédito',
+  shipping: 'Ingreso por flete',
+} as const;
+
+type UnsoldCollectionReader = ReturnReader &
+  Pick<Prisma.TransactionClient, 'payments' | 'order_items'>;
+
+/** Entry of a document, posted (`entry_id`) or waiting in the tray. */
+interface DocumentEntry {
+  entry_id: number | null;
+  source_type: string;
+  source_id: number | null;
+  description: string;
+  lines: {
+    account_code: string;
+    description: string;
+    debit_amount: number;
+    credit_amount: number;
+    third_party?: AutoEntryThirdParty;
+  }[];
+}
 
 /** Document being posted; `cents` = sale value a refund takes back. */
 interface CurrentReturn {
@@ -611,6 +745,12 @@ export class AutoEntryService {
 
   /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
   private readonly source_documents = new SourceDocumentResolverService();
+
+  /** Errors `createAutoEntry` already left in the failures tray. */
+  private readonly errors_in_tray = new WeakSet<Error>();
+
+  private order_return_slots = ORDER_RETURN_LOCK_SLOTS;
+  private readonly order_return_queue: (() => void)[] = [];
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -2215,12 +2355,12 @@ export class AutoEntryService {
     ];
   }
 
-  /** Posted (or waiting in the tray) sale reversals of the given documents. */
-  private async saleReversalEntries(
+  /** Entries of the given documents, posted or waiting in the tray. */
+  private async documentEntries(
     organization_id: number,
     sources: { source_type: string; ids: number[] }[],
     db: ReturnReader,
-  ): Promise<SaleReversalEntry[]> {
+  ): Promise<DocumentEntry[]> {
     const OR = sources
       .filter((source) => source.ids.length)
       .map(({ source_type, ids }) => ({ source_type, source_id: { in: ids } }));
@@ -2232,12 +2372,17 @@ export class AutoEntryService {
           id: true,
           source_type: true,
           source_id: true,
+          description: true,
           accounting_entry_lines: {
             select: {
               description: true,
               debit_amount: true,
               credit_amount: true,
               account: { select: { code: true } },
+              third_party_id: true,
+              third_party_type: true,
+              third_party_name: true,
+              third_party_tax_id: true,
             },
           },
         },
@@ -2245,20 +2390,40 @@ export class AutoEntryService {
       }),
       this.pendingEntries(organization_id, { OR }, db),
     ]);
-    const all = [
+    return [
       ...posted.map((entry) => ({
         entry_id: entry.id as number | null,
         source_type: entry.source_type ?? '',
         source_id: entry.source_id,
+        description: entry.description ?? '',
         lines: entry.accounting_entry_lines.map((line) => ({
           account_code: line.account?.code ?? '',
           description: line.description ?? '',
           debit_amount: Number(line.debit_amount ?? 0),
           credit_amount: Number(line.credit_amount ?? 0),
+          ...(line.third_party_id != null
+            ? {
+                third_party: {
+                  id: line.third_party_id,
+                  type: line.third_party_type,
+                  name: line.third_party_name ?? undefined,
+                  tax_id: line.third_party_tax_id ?? undefined,
+                } as AutoEntryThirdParty,
+              }
+            : {}),
         })),
       })),
       ...pending.map((entry) => ({ ...entry, entry_id: null })),
     ];
+  }
+
+  /** Sale value and components each of those entries takes back. */
+  private async saleReversalEntries(
+    organization_id: number,
+    sources: { source_type: string; ids: number[] }[],
+    db: ReturnReader,
+  ): Promise<SaleReversalEntry[]> {
+    const all = await this.documentEntries(organization_id, sources, db);
     return all.map((entry) => {
       const reclassified =
         entry.source_type === AutoEntryService.REFUND_RECLASSIFICATION_SOURCE ||
@@ -2268,10 +2433,9 @@ export class AutoEntryService {
         .sort((a, b) => b.credit_amount - a.credit_amount)[0];
       const components: ValueComponents = new Map();
       for (const line of reclassified ? [] : entry.lines) {
-        if ([COVERED_BY_NOTE_LINE, REFUND_TIP_LINE].includes(line.description)) continue;
-        const cents = toCents(line.debit_amount);
-        if (cents > 0n)
-          addComponents(components, new Map([[reversalComponent(line.description), cents]]));
+        const reversal = saleReversalLine(line);
+        if (reversal)
+          addComponents(components, new Map([[reversalComponent(reversal.label), reversal.cents]]));
       }
       return {
         entry_id: entry.entry_id,
@@ -2286,10 +2450,12 @@ export class AutoEntryService {
 
   /**
    * QUI-1231 — single reversal lane of an invoice that booked its own revenue
-   * (the POS lane, `not_applicable`, keeps its own rules). The credit note and
-   * the refund of one return arrive in any order: each one reverses the value
-   * returned so far minus what the ledger already reversed, up to its own
-   * value. `null` = nothing shared with the other lane: post the whole entry.
+   * (the POS lane, `not_applicable`, keeps its own rules). QUI-1280: also of an
+   * invoice whose revenue `credit_sale.created` booked against the receivable.
+   * The credit note and the refund of one return arrive in any order: each one
+   * reverses the value returned so far minus what the ledger already reversed,
+   * up to its own value. `null` = nothing shared with the other lane: post the
+   * whole entry.
    */
   private async ownSaleReversal(params: {
     organization_id: number;
@@ -2301,6 +2467,7 @@ export class AutoEntryService {
   }): Promise<OwnSaleReversal | null> {
     const { organization_id, order_id, current } = params;
     const db: ReturnReader = params.transaction ?? this.prisma.withoutScope();
+    const credit_sale = await this.isBookedAsCreditSale(order_id, organization_id, db);
     const has_notes = await db.invoices.findFirst({
       where: {
         organization_id,
@@ -2308,7 +2475,7 @@ export class AutoEntryService {
         related_invoice: {
           order_id,
           organization_id,
-          accounting_status: { not: 'not_applicable' },
+          ...(credit_sale ? {} : { accounting_status: { not: 'not_applicable' } }),
         },
       },
       select: { id: true },
@@ -2318,11 +2485,15 @@ export class AutoEntryService {
     const returns =
       params.returns ?? (await this.orderReturns(organization_id, order_id, current, db));
     const invoices = returns.invoices.filter(
-      (invoice) => invoice.accounting_status !== 'not_applicable',
+      (invoice) => credit_sale || invoice.accounting_status !== 'not_applicable',
     );
     const invoice_ids = new Set(invoices.map((invoice) => invoice.id));
+    const undone = credit_sale
+      ? await this.undoneNotesFor(order_id, organization_id, current, db)
+      : [];
     const notes = returns.notes.filter(
-      (note) => note.invoice_id != null && invoice_ids.has(note.invoice_id),
+      (note) =>
+        note.invoice_id != null && invoice_ids.has(note.invoice_id) && !undone.includes(note.id),
     );
     const value_cents =
       current.kind === 'note'
@@ -2466,6 +2637,188 @@ export class AutoEntryService {
       covering_entry_ids: others
         .filter((entry) => entry.sale_cents > 0n && entry.entry_id != null)
         .map((entry) => entry.entry_id as number),
+    };
+  }
+
+  /**
+   * QUI-1361 — a return made after a credit sale was reactivated reverses the
+   * sale by itself: the note of the earlier cancellation does not cover it. One
+   * made before (its event arrived late) is still covered.
+   */
+  private async undoneNotesFor(
+    order_id: number,
+    organization_id: number,
+    current: CurrentReturn,
+    db: ReturnReader,
+  ): Promise<number[]> {
+    const standing = await this.creditSaleStanding(order_id, organization_id);
+    // Also after another cancellation, for a refund completed later.
+    if (!standing?.since) return [];
+    const where = { id: current.id };
+    const select = { created_at: true } as const;
+    const document =
+      current.kind === 'note'
+        ? await db.invoices.findFirst({ where, select })
+        : current.kind === 'refund'
+          ? await db.refunds.findFirst({ where, select })
+          : await db.return_orders.findFirst({ where, select });
+    const last = document?.created_at
+      ? await this.lastReactivation(order_id, document.created_at)
+      : null;
+    if (last) return this.notesUndoneByReactivation(order_id, organization_id, last);
+    const reactivated_at = await this.reactivatedAt(order_id, standing.live.created_at);
+    if (document?.created_at && document.created_at < reactivated_at) return [];
+    return this.notesUndoneByReactivation(order_id, organization_id, reactivated_at);
+  }
+
+  /**
+   * QUI-1311 — an order collected while it had a draft credits the receivable
+   * (1305) and waits for the invoice. Once it has no active items that draft can
+   * no longer be issued, so the sale is never recorded and reversing it here
+   * would leave 1305 and the returns account (4175) open for good.
+   *
+   * Returns the lines that give that money back to the receivable: this refund's
+   * part (`cents`) and, if earlier refunds of the order already reversed the
+   * unrecorded sale, the lines that undo it. `null` = nothing like that: the
+   * order still sells, its sale is in the ledger, or it was a credit sale.
+   */
+  private async unsoldCollection(
+    params: {
+      organization_id: number;
+      order_id: number;
+      refund_id: number;
+      value_cents: bigint;
+      returns?: OrderReturns;
+    },
+    db: UnsoldCollectionReader,
+  ): Promise<{ cents: bigint; lines: AutoEntryLine[] } | null> {
+    const { organization_id, order_id, refund_id } = params;
+    const sum = (values: bigint[]) => values.reduce((total, value) => total + value, 0n);
+    const payments = await db.payments.findMany({ where: { order_id }, select: { id: true } });
+    const collections = await this.documentEntries(
+      organization_id,
+      [{ source_type: 'payment.received', ids: payments.map((row) => row.id) }],
+      db,
+    );
+    const collected = collections
+      .filter((entry) => entry.description.startsWith(RECEIVABLE_COLLECTION_ENTRY))
+      .flatMap((entry) => entry.lines)
+      .filter(
+        (line) =>
+          line.credit_amount > 0 && line.description.startsWith(RECEIVABLE_COLLECTION_LINE),
+      );
+    if (!collected.length) return null;
+    const order_lines = await db.order_items.findMany({
+      where: { order_id },
+      select: { cancelled_at: true, quantity: true, refunded_qty: true },
+    });
+    if (!order_lines.length || !order_lines.every(isLineClosed)) return null;
+    if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return null;
+
+    // Only an accepted invoice books its sale; `not_applicable` = a payment did.
+    const returns =
+      params.returns ??
+      (await this.orderReturns(organization_id, order_id, { kind: 'refund', id: refund_id }, db));
+    const invoices = returns.invoices.filter(
+      (invoice) =>
+        invoice.status === 'accepted' && invoice.accounting_status !== 'not_applicable',
+    );
+    const invoice_entries = await this.documentEntries(
+      organization_id,
+      [{ source_type: 'invoice.validated', ids: invoices.map((invoice) => invoice.id) }],
+      db,
+    );
+    const billed = sum(
+      invoices.map((invoice) => {
+        const entry = invoice_entries.find((row) => row.source_id === invoice.id);
+        if (!entry) return toCents(invoice.total_amount);
+        return sum(
+          entry.lines
+            .filter((line) => line.description === INVOICE_RECEIVABLE_LINE)
+            .map((line) => toCents(line.debit_amount)),
+        );
+      }),
+    );
+    const refunds = await db.refunds.findMany({ where: { order_id }, select: { id: true } });
+    const earlier = (
+      await this.documentEntries(
+        organization_id,
+        [
+          {
+            source_type: 'refund.completed',
+            ids: refunds.map((row) => row.id).filter((id) => id !== refund_id),
+          },
+        ],
+        db,
+      )
+    ).flatMap((entry) => entry.lines);
+    const open =
+      sum(collected.map((line) => toCents(line.credit_amount))) -
+      billed -
+      sum(
+        earlier
+          .filter((line) => line.description === UNSOLD_COLLECTION_LINE)
+          .map((line) => toCents(line.debit_amount)),
+      );
+    const cents = open < params.value_cents ? open : params.value_cents;
+    if (cents <= 0n) return null;
+
+    const sold =
+      billed +
+      sum(
+        collections
+          .filter((entry) => AutoEntryService.recognizesSale(entry))
+          .flatMap((entry) => entry.lines)
+          .map((line) => {
+            if (line.description.startsWith(SALE_LINE_ROLE.tip)) return 0n;
+            return SALE_LINE_ROLE.discounts.some((role) => line.description.startsWith(role))
+              ? -toCents(line.debit_amount)
+              : toCents(line.credit_amount);
+          }),
+      );
+    const reversed = new Map<string, { account_code: string; label: string; cents: bigint }>();
+    for (const line of earlier) {
+      const reversal = saleReversalLine(line);
+      if (!reversal) continue;
+      const key = `${line.account_code}|${reversal.label}`;
+      reversed.set(key, {
+        account_code: line.account_code,
+        label: reversal.label,
+        cents: (reversed.get(key)?.cents ?? 0n) + reversal.cents,
+      });
+    }
+    const undoable = [...reversed.values()].filter((row) => row.cents > 0n);
+    const excess = sum(undoable.map((row) => row.cents)) - sold;
+    const rest = open - cents;
+    const undo = excess < rest ? excess : rest;
+    const undone = undo > 0n ? proportional(undo, undoable.map((row) => row.cents)) : [];
+
+    const receivable = collected[collected.length - 1];
+    return {
+      cents,
+      lines: [
+        {
+          account_code: receivable.account_code,
+          description: UNSOLD_COLLECTION_LINE,
+          debit_amount: Number(formatCents(cents + (undo > 0n ? undo : 0n))),
+          credit_amount: 0,
+          posted_account: true,
+          ...(receivable.third_party ? { third_party: receivable.third_party } : {}),
+        },
+        ...undone.flatMap((value, index) =>
+          value > 0n
+            ? [
+                {
+                  account_code: undoable[index].account_code,
+                  description: `${undoable[index].label}${UNSOLD_REVERSAL_SUFFIX}`,
+                  debit_amount: 0,
+                  credit_amount: Number(formatCents(value)),
+                  posted_account: true as const,
+                },
+              ]
+            : [],
+        ),
+      ],
     };
   }
 
@@ -2661,11 +3014,19 @@ export class AutoEntryService {
    * reenvía siempre `account_code`, y un producto con una cuenta anterior a
    * esta regla (p. ej. fuera de 41/42) debe poder editarse en precio o stock.
    * Solo se exige la regla a quien escribe un código nuevo.
+   *
+   * QUI-1235 — `store_id`: tienda del producto. El código se juzga solo en el
+   * plan de la entidad contable donde se registrarán sus ventas (más las filas
+   * heredadas sin entidad), igual que `postAutoEntry`; nunca en el plan de una
+   * entidad hermana de la misma organización.
    */
   async validateProductAccountCodes(
     organization_id: number,
     codes: ReadonlyArray<string | null | undefined>,
-    opts: { already_stored?: ReadonlyArray<string | null | undefined> } = {},
+    opts: {
+      already_stored?: ReadonlyArray<string | null | undefined>;
+      store_id?: number | null;
+    } = {},
   ): Promise<void> {
     const wanted: string[] = [];
     const seen = new Set<string>(
@@ -2681,8 +3042,21 @@ export class AutoEntryService {
     }
     if (wanted.length === 0) return;
 
+    // Read-only lookup: saving a product never creates the accounting entity.
+    const accounting_entity_id =
+      await this.fiscal_scope_service.findFiscalAccountingEntityId({
+        organization_id,
+        store_id: opts.store_id,
+      });
     const rows = await this.prisma.chart_of_accounts.findMany({
-      where: { organization_id, code: { in: wanted } },
+      where: {
+        organization_id,
+        code: { in: wanted },
+        OR: [
+          ...(accounting_entity_id != null ? [{ accounting_entity_id }] : []),
+          { accounting_entity_id: null },
+        ],
+      },
       select: {
         code: true,
         name: true,
@@ -3470,6 +3844,7 @@ export class AutoEntryService {
         event_data,
         error as Error,
       );
+      if (error instanceof Error) this.errors_in_tray.add(error);
       throw error;
     }
   }
@@ -3904,8 +4279,12 @@ export class AutoEntryService {
       purchase_vat: 'auto_purchase',
       purchase_vat_contribution: 'auto_purchase',
       'inventory.adjusted': 'auto_inventory',
+      'credit_sale.voided': 'auto_return',
+      [CREDIT_SALE_VOID_REST_SOURCE]: 'auto_return',
+      'credit_sale.reinstated': 'auto_invoice',
       'credit_sale.created': 'auto_invoice', // Uses auto_invoice type (revenue recognition without payment)
       installment_payment: 'auto_installment_payment',
+      'installment_payment.unapplied': 'auto_installment_payment',
       'layaway.payment': 'auto_payment',
       'layaway.completed': 'auto_payment',
       'lodging.folio_payment': 'auto_payment',
@@ -4907,7 +5286,7 @@ export class AutoEntryService {
       this.resolveAccountLine(
         data.organization_id,
         'invoice.validated.accounts_receivable',
-        'Accounts Receivable',
+        INVOICE_RECEIVABLE_LINE,
         accounts_receivable,
         0,
         data.store_id,
@@ -5329,6 +5708,24 @@ export class AutoEntryService {
     });
   }
 
+  /** Did `credit_sale.created` book the sale of this order (against 1305)? */
+  private async isBookedAsCreditSale(
+    order_id: number,
+    organization_id: number,
+    db: ReturnReader,
+  ): Promise<boolean> {
+    const entry = await db.accounting_entries.findFirst({
+      where: {
+        organization_id,
+        source_type: 'credit_sale.created',
+        source_id: order_id,
+        status: 'posted',
+      },
+      select: { id: true },
+    });
+    return !!entry;
+  }
+
   /**
    * Para una NC: ¿su factura de origen se omitió porque la venta la reconoció
    * `payment.received` (venta POS pagada)? Devuelve la orden. `null` ⇒ carril
@@ -5360,16 +5757,7 @@ export class AutoEntryService {
       return null;
     const order_id: number = original.order_id;
 
-    const credit_sale = await db.accounting_entries.findFirst({
-      where: {
-        organization_id,
-        source_type: 'credit_sale.created',
-        source_id: order_id,
-        status: 'posted',
-      },
-      select: { id: true },
-    });
-    if (credit_sale) return null;
+    if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return null;
 
     const payments = await db.payments.findMany({
       where: { order_id },
@@ -5520,7 +5908,8 @@ export class AutoEntryService {
   /**
    * NC de venta POS ya posteadas para la orden (carril NC primero): devuelve
    * el total reversado y la cuenta de caja/banco que acreditaron. `null` si
-   * ninguna NC tomó el carril.
+   * ninguna NC tomó el carril, o si la venta fue a crédito (QUI-1280): esa NC
+   * acreditó la 1305 y su carril es `ownSaleReversal`.
    */
   private async findPostedPosCreditNoteReversal(
     order_id: number,
@@ -5543,6 +5932,7 @@ export class AutoEntryService {
       select: { id: true },
     });
     if (!notes.length) return null;
+    if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return null;
     const entries = await db.accounting_entries.findMany({
       where: {
         organization_id,
@@ -5588,17 +5978,78 @@ export class AutoEntryService {
     const note = await this.prisma.withoutScope().invoices.findFirst({
       where: { id: credit_note_id, organization_id },
       select: {
-        related_invoice: { select: { order_id: true, accounting_status: true } },
+        related_invoice: { select: { order_id: true } },
       },
     });
-    const original = note?.related_invoice;
-    if (!original?.order_id || original.accounting_status === 'not_applicable')
-      return null;
+    const order_id = note?.related_invoice?.order_id;
+    if (!order_id) return null;
     return this.ownSaleReversal({
       organization_id,
-      order_id: original.order_id,
+      order_id,
       current: { kind: 'note', id: credit_note_id },
     });
+  }
+
+  /**
+   * QUI-1280: runs one return document of the order at a time, so a credit note
+   * and a refund posted at once do not both reverse the same sale. Without the
+   * caller's `transaction`, a separate one only holds the lock: `run` keeps its
+   * own writes, which are committed before the lock is released. If the lock
+   * cannot be taken the entry is still posted: a missing entry is worse than
+   * the unlikely overlap.
+   */
+  private async withOrderReturnLock<T>(
+    order_id: number,
+    transaction: Prisma.TransactionClient | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const lock = (tx: Prisma.TransactionClient) =>
+      tx.$executeRaw`SELECT pg_advisory_xact_lock(${ORDER_RETURN_LOCK_KEY}::integer, ${order_id}::integer)`;
+    if (transaction) {
+      await lock(transaction);
+      return run();
+    }
+    if (this.order_return_slots > 0) this.order_return_slots--;
+    else await new Promise<void>((resolve) => this.order_return_queue.push(resolve));
+    let running: Promise<T> | undefined;
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          await lock(tx);
+          running = run();
+          return running;
+        },
+        { maxWait: 10000, timeout: 30000 },
+      );
+    } catch (error) {
+      // Already running: its own outcome counts, never a second run.
+      if (running) return await running;
+      this.logger.warn(
+        `No se pudo tomar el candado de devoluciones de la orden #${order_id}: ` +
+          `${error instanceof Error ? error.message : String(error)}; se contabiliza sin él.`,
+      );
+      return await run();
+    } finally {
+      // The slot goes straight to the next one in line.
+      const next = this.order_return_queue.shift();
+      if (next) next();
+      else this.order_return_slots++;
+    }
+  }
+
+  /** {@link postCreditNoteAccepted}, one return of the order at a time. */
+  async onCreditNoteAccepted(
+    data: Parameters<AutoEntryService['postCreditNoteAccepted']>[0],
+  ) {
+    const run = () => this.postCreditNoteAccepted(data);
+    // Platform notes: `invoice_id` is not an `invoices.id`, and have no refunds.
+    if (data.platform_transmission) return run();
+    const note = await this.prisma.withoutScope().invoices.findFirst({
+      where: { id: data.invoice_id, organization_id: data.organization_id },
+      select: { related_invoice: { select: { order_id: true } } },
+    });
+    const order_id = note?.related_invoice?.order_id;
+    return order_id ? this.withOrderReturnLock(order_id, undefined, run) : run();
   }
 
   /**
@@ -5614,7 +6065,7 @@ export class AutoEntryService {
    * Rows without a typed mapping (or breakdown-less events) fall back to the
    * IVA key, matching the `tax_type null → iva` contract of buildTaxBreakdown.
    */
-  async onCreditNoteAccepted(data: {
+  private async postCreditNoteAccepted(data: {
     invoice_id: number;
     organization_id: number;
     store_id?: number;
@@ -5737,7 +6188,27 @@ export class AutoEntryService {
       }
     }
 
-    // QUI-1231: an invoice that booked its own revenue has the same single lane.
+    // QUI-1361: cancelling the credit sale already reversed all that was left.
+    const voided_sale =
+      data.platform_transmission || pos_sale
+        ? null
+        : await this.voidedCreditSaleOfNote(data.invoice_id, data.organization_id);
+    if (voided_sale) {
+      this.logger.log(
+        `credit_note.accepted #${data.invoice_id}: la cancelación de la venta a crédito ya ` +
+          `reversó lo pendiente en [${voided_sale.id ?? 'bandeja'}]; la nota no postea un segundo reverso.`,
+      );
+      await this.markInvoiceRecognizedElsewhere(data.invoice_id, data.organization_id);
+      return {
+        id: null,
+        skipped: true,
+        reason: 'sale_reversal_already_posted_by_cancellation',
+        covering_entry_ids: voided_sale.id == null ? [] : [voided_sale.id],
+      };
+    }
+
+    // QUI-1231: an invoice that booked its own revenue has the same single lane,
+    // and so does a credit sale (QUI-1280).
     const lane =
       data.platform_transmission || pos_sale
         ? null
@@ -6145,6 +6616,12 @@ export class AutoEntryService {
      */
     route_collection?: boolean;
     /**
+     * QUI-1311 — cobro de una orden sin ítems activos: `bookEmptiedOrderPayment`
+     * ya decidió, con la orden bloqueada, que la venta no está facturada (un
+     * borrador no cuenta). Sus montos se asientan como venta directa.
+     */
+    emptied_order?: boolean;
+    /**
      * Snapshot del cliente que paga. El emisor ya tiene `order.customer_id`
      * en scope (ver payments.service.ts) — PROHIBIDO resolverlo aquí.
      */
@@ -6209,7 +6686,7 @@ export class AutoEntryService {
     // compartido con `OrderFlowService` (no retener en un cobro que cae aquí).
     const { has_invoice, has_real_invoice, has_credit_sale } =
       await resolvePaymentInvoiceBranch(this.prisma, {
-        order_id: data.order_id,
+        order_id: data.emptied_order ? null : data.order_id,
         organization_id: data.organization_id,
       });
 
@@ -6269,7 +6746,7 @@ export class AutoEntryService {
         this.resolveAccountLine(
           data.organization_id,
           'payment.received.accounts_receivable',
-          `Recaudo CxC${order_ref}`,
+          `${RECEIVABLE_COLLECTION_LINE}${order_ref}`,
           0,
           Math.round(
             (Number(data.amount) - collection_tip + route_withholding_total) *
@@ -6369,7 +6846,7 @@ export class AutoEntryService {
 
     // The «Venta POS» text is the lane marker read by `recognizesSale`.
     const description = has_invoice
-      ? `Recaudo factura - Pago #${data.payment_id}${order_ref}`
+      ? `${RECEIVABLE_COLLECTION_ENTRY} - Pago #${data.payment_id}${order_ref}`
       : `${AutoEntryService.POS_SALE_ENTRY_DESCRIPTION_PREFIX}${data.payment_id}${order_ref}`;
 
     return this.createAutoEntry({
@@ -6618,6 +7095,9 @@ export class AutoEntryService {
    * pago es no-op silencioso vía su propio guard — igual reforzado aquí con
    * un chequeo explícito para no depender solo de esa red de seguridad.
    *
+   * QUI-1287 — el abono de una venta a crédito (y su cuota inicial) se asienta
+   * como `installment_payment`: si no hay `payment.received`, se revierte ese.
+   *
    * Idempotente y NUNCA lanza hacia el listener: si el pago nunca se asentó
    * (contabilidad inactiva, mapping faltante, etc. — no hay asiento
    * `payment.received` que reversar) o ya fue revertido, solo deja un log
@@ -6632,10 +7112,10 @@ export class AutoEntryService {
     user_id?: number;
   }) {
     const db = this.prisma.withoutScope();
-    const original = await db.accounting_entries.findFirst({
+    const findPosted = (source_type: string) => db.accounting_entries.findFirst({
       where: {
         organization_id: data.organization_id,
-        source_type: 'payment.received',
+        source_type,
         source_id: data.payment_id,
         status: 'posted',
       },
@@ -6655,11 +7135,14 @@ export class AutoEntryService {
         },
       },
     });
+    const original =
+      (await findPosted('payment.received')) ??
+      (await findPosted('installment_payment'));
 
     if (!original) {
       this.logger.debug(
         `Skipping payment.voided reversal for payment #${data.payment_id}: ` +
-          `no hay asiento posteado 'payment.received' para ese pago (contabilidad ` +
+          `no hay asiento posteado de ese pago (contabilidad ` +
           `inactiva al momento del cobro, o el pago nunca se asentó)`,
       );
       return null;
@@ -6722,6 +7205,896 @@ export class AutoEntryService {
       description,
       lines,
       user_id: data.user_id,
+    });
+  }
+
+  /**
+   * Entry that holds the credit sale of an order today: `credit_sale.created`,
+   * or the last link of its cancellations (`voided`, reverses the previous one)
+   * and reactivations (`reinstated`, reverses the cancellation). Each link has
+   * the id of the entry it reverses as `source_id`, so it is posted only once.
+   * A sale a credit note had already reversed leaves nothing for the
+   * cancellation, so its reactivation follows the live entry directly.
+   * `pending`: the next link failed and waits in the tray, where a retry would
+   * post it; `pending_rebook`, the same for that direct reactivation. `live`:
+   * the last entry that held the sale. `since`: when that one was reactivated
+   * (documents before it belong to the previous cancellation). A cancellation
+   * carries the lines of its rests (`voided_rest`); `rest_id` is the last one of
+   * that chain and `past`, the cancellations already undone.
+   */
+  private async creditSaleStanding(order_id: number, organization_id: number) {
+    const db = this.prisma.withoutScope();
+    const find = (source_type: string, source_id: number) =>
+      db.accounting_entries.findFirst({
+        where: { organization_id, source_type, source_id, status: 'posted' },
+        select: {
+          id: true,
+          store_id: true,
+          created_at: true,
+          accounting_entity_id: true,
+          accounting_entry_lines: {
+            select: {
+              description: true,
+              debit_amount: true,
+              credit_amount: true,
+              third_party_id: true,
+              third_party_type: true,
+              third_party_name: true,
+              third_party_tax_id: true,
+              account: { select: { code: true } },
+            },
+          },
+        },
+      });
+    type SaleEntry = NonNullable<Awaited<ReturnType<typeof find>>>;
+    const sale = await find('credit_sale.created', order_id);
+    if (!sale) return null;
+    let entry: SaleEntry = sale;
+    let live: SaleEntry = sale;
+    let voided = false;
+    let since: Date | null = null;
+    let since_entry_id = sale.id;
+    let rest_id = sale.id;
+    const past: CreditSaleCycle[] = [];
+    for (;;) {
+      const next: SaleEntry | null = await find(
+        voided ? 'credit_sale.reinstated' : 'credit_sale.voided',
+        entry.id,
+      );
+      if (next) {
+        if (voided) {
+          past.push({ live, since, since_entry_id, voided: entry, back: next });
+          since = entry.created_at;
+          since_entry_id = entry.id;
+          live = next;
+        }
+        entry = next;
+        voided = !voided;
+        rest_id = entry.id;
+        while (voided) {
+          const rest: SaleEntry | null = await find(CREDIT_SALE_VOID_REST_SOURCE, rest_id);
+          if (!rest) break;
+          rest_id = rest.id;
+          entry = {
+            ...entry,
+            accounting_entry_lines: [
+              ...entry.accounting_entry_lines,
+              ...rest.accounting_entry_lines,
+            ],
+          };
+        }
+        continue;
+      }
+      const rebooked: SaleEntry | null = voided
+        ? null
+        : await find('credit_sale.reinstated', entry.id);
+      if (rebooked) {
+        past.push({ live, since, since_entry_id, voided: null, back: rebooked });
+        since = await this.reactivatedAt(order_id, rebooked.created_at);
+        since_entry_id = rebooked.id;
+        entry = live = rebooked;
+        continue;
+      }
+      const waiting = await this.pendingEntries(organization_id, {
+        source_type: { in: ['credit_sale.voided', 'credit_sale.reinstated'] },
+        source_id: entry.id,
+      });
+      const waits = (source_type: string) => waiting.some((row) => row.source_type === source_type);
+      return {
+        entry,
+        live,
+        voided,
+        since,
+        since_entry_id,
+        rest_id,
+        past,
+        reinstated: !voided && entry.id !== sale.id,
+        pending: waits(voided ? 'credit_sale.reinstated' : 'credit_sale.voided'),
+        pending_rebook: !voided && waits('credit_sale.reinstated'),
+      };
+    }
+  }
+
+  /** Last time the order was reactivated, up to `until`; `until` if unknown. */
+  private async reactivatedAt(order_id: number, until: Date | null): Promise<Date> {
+    const limit = until ?? new Date();
+    return (await this.lastReactivation(order_id, limit)) ?? limit;
+  }
+
+  private async lastReactivation(order_id: number, until: Date): Promise<Date | null> {
+    const event = await this.prisma.withoutScope().order_events.findFirst({
+      where: { order_id, from_state: 'cancelled', created_at: { lte: until } },
+      orderBy: { created_at: 'desc' },
+      select: { created_at: true },
+    });
+    return event?.created_at ?? null;
+  }
+
+  /**
+   * QUI-1361 — credit notes that cancelled the whole invoice of a credit sale
+   * and are older than its reactivation: the sale is owed again, so they no
+   * longer take value from it. A note of a refund is a real return and stays.
+   */
+  private async notesUndoneByReactivation(
+    order_id: number,
+    organization_id: number,
+    reactivated_at: Date,
+  ): Promise<number[]> {
+    const notes = await this.prisma.withoutScope().invoices.findMany({
+      where: {
+        organization_id,
+        invoice_type: 'credit_note',
+        refund_id: null,
+        created_at: { lt: reactivated_at },
+        related_invoice: { order_id, organization_id },
+      },
+      select: {
+        id: true,
+        total_amount: true,
+        related_invoice: { select: { total_amount: true } },
+      },
+    });
+    return notes
+      .filter(
+        (note) =>
+          toCents(note.total_amount) + 1n >= toCents(note.related_invoice?.total_amount),
+      )
+      .map((note) => note.id);
+  }
+
+  /**
+   * Takes out of the tray the next link of a credit sale that no longer applies
+   * (the sale was reactivated, or cancelled again, before it could be posted),
+   * so a later retry does not post it.
+   */
+  private async dropPendingCreditSaleLink(
+    organization_id: number,
+    source_type:
+      | 'credit_sale.voided'
+      | 'credit_sale.reinstated'
+      | typeof CREDIT_SALE_VOID_REST_SOURCE,
+    entry_id: number,
+  ): Promise<void> {
+    await this.prisma.withoutScope().accounting_entry_failures.updateMany({
+      where: { organization_id, source_type, source_id: entry_id, resolved_at: null },
+      data: { resolved_at: new Date() },
+    });
+    this.logger.log(`${source_type} #${entry_id}: retirado de la bandeja, ya no aplica`);
+  }
+
+  /**
+   * Cancellation of the credit sale a credit note belongs to, if any: posted, or
+   * waiting in the tray (`id: null`), which counts as posted. Also when the sale
+   * was reactivated before the note was accepted: it is owed again.
+   */
+  private async voidedCreditSaleOfNote(credit_note_id: number, organization_id: number) {
+    const note = await this.prisma.withoutScope().invoices.findFirst({
+      where: { id: credit_note_id, organization_id },
+      select: { related_invoice: { select: { order_id: true } } },
+    });
+    const order_id = note?.related_invoice?.order_id;
+    if (!order_id) return null;
+    const standing = await this.creditSaleStanding(order_id, organization_id);
+    if (!standing) return null;
+    if (standing.voided !== standing.pending) {
+      return { id: standing.voided ? standing.entry.id : null };
+    }
+    if (!standing.voided && !standing.reinstated) return null;
+    const undone = await this.notesUndoneByReactivation(
+      order_id,
+      organization_id,
+      await this.reactivatedAt(order_id, new Date()),
+    );
+    return undone.includes(credit_note_id) ? { id: standing.entry.id } : null;
+  }
+
+  /**
+   * QUI-1361 — what the returns of a credit sale take back from its entry:
+   * booked (or waiting in the tray) and still to be booked by a refund.
+   * `since`: a reactivated sale only answers for the documents after the
+   * cancellation it undid (its own entry may have been posted late, by a retry).
+   * `undone`: what the sale would have returned `before` its reactivation without
+   * those credit notes; the refunds they covered count by themselves.
+   * `until`: only what the cancellation `entry_id` could take into account.
+   */
+  private async creditSaleReturned(
+    order_id: number,
+    organization_id: number,
+    since: Date | null,
+    since_entry_id: number,
+    undone?: { notes: number[]; before: Date },
+    until?: { at: Date | null; entry_id: number },
+  ) {
+    const db: ReturnReader = this.prisma.withoutScope();
+    const created_at = AutoEntryService.createdBetween(since, undone?.before ?? until?.at);
+    const [notes, refunds, return_orders, receivables] = await Promise.all([
+      db.invoices.findMany({
+        where: {
+          organization_id,
+          invoice_type: 'credit_note',
+          related_invoice: { order_id, organization_id },
+          ...(undone ? { id: { notIn: undone.notes } } : {}),
+          ...created_at,
+        },
+        select: { id: true },
+      }),
+      db.refunds.findMany({
+        where: { order_id, state: { notIn: ['failed', 'cancelled'] }, ...created_at },
+        select: {
+          id: true,
+          amount: true,
+          subtotal_refund: true,
+          tax_refund: true,
+          shipping_refund: true,
+          refund_method: true,
+          withholding_reversed: true,
+          notes: true,
+          gateway_response: true,
+          payments: { select: { amount: true, gateway_response: true } },
+          orders: { select: { shipping_cost: true, shipping_tax_amount: true } },
+        },
+      }),
+      db.return_orders.findMany({
+        where: { related_order_id: order_id, organization_id, ...created_at },
+        select: { id: true },
+      }),
+      db.accounts_receivable.findMany({
+        where: { source_id: order_id, source_type: { in: ['credit_sale', 'order'] } },
+        select: { id: true },
+      }),
+    ]);
+    const refund_ids = refunds.map((row) => row.id);
+    const return_ids = return_orders.map((row) => row.id);
+    const entries = await this.documentEntries(
+      organization_id,
+      [
+        { source_type: 'credit_note.accepted', ids: notes.map((row) => row.id) },
+        { source_type: 'refund.completed', ids: refund_ids },
+        { source_type: AutoEntryService.REFUND_RECLASSIFICATION_SOURCE, ids: refund_ids },
+        { source_type: AutoEntryService.RETURN_ORDER_REFUND_SOURCE, ids: return_ids },
+        { source_type: AutoEntryService.RETURN_ORDER_RECLASSIFICATION_SOURCE, ids: return_ids },
+        { source_type: 'ar_write_off', ids: receivables.map((row) => row.id) },
+      ],
+      db,
+    );
+
+    const debits = new Map<string, bigint>();
+    const credits = new Map<string, bigint>();
+    let booked_cents = 0n;
+    let note_cents = 0n;
+    let covered_cents = 0n;
+    const covered_refunds = new Map<number, bigint>();
+    for (const entry of entries) {
+      const write_off = entry.source_type === 'ar_write_off';
+      if (write_off && since && (entry.entry_id ?? Infinity) < since_entry_id) continue;
+      if (write_off && until && (entry.entry_id ?? 0) > until.entry_id) continue;
+      for (const line of entry.lines) {
+        const debit = toCents(line.debit_amount);
+        const credit = toCents(line.credit_amount);
+        if (line.description === COVERED_BY_NOTE_LINE) {
+          covered_cents += debit;
+          if (undone && entry.source_type.startsWith('refund.') && entry.source_id != null) {
+            covered_refunds.set(entry.source_id, debit);
+          }
+          continue;
+        }
+        booked_cents += debit;
+        if (entry.source_type === 'credit_note.accepted') note_cents += debit;
+        // A write-off credits the receivable against an expense: it takes
+        // value from the sale, not from its taxes or withholdings.
+        if (write_off) continue;
+        addComponents(debits, new Map([[line.account_code, debit]]));
+        addComponents(credits, new Map([[line.account_code, credit]]));
+      }
+    }
+
+    // A refund still to be booked (the gateway has not answered) will reverse
+    // its own part. Change given back on a delivery route returns no sale.
+    const booked = new Set(
+      entries
+        .filter((entry) => entry.source_type.startsWith('refund.'))
+        .map((entry) => entry.source_id),
+    );
+    const waiting = refunds.filter(
+      (row) => !booked.has(row.id) && row.refund_method !== 'cash_on_route',
+    );
+    let waiting_cents = 0n;
+    let waiting_tax = 0n;
+    let waiting_tip = 0n;
+    let waiting_withholding = 0n;
+    for (const row of waiting) {
+      // QUI-1311 — money that never had an entry is given back without one.
+      const unbooked = toCents(unbookedRefundAmount(row));
+      const amount = toCents(row.amount) - unbooked;
+      const parts =
+        toCents(row.subtotal_refund) +
+        toCents(row.tax_refund) +
+        toCents(row.shipping_refund) -
+        unbooked;
+      if (amount <= 0n) continue;
+      waiting_cents += amount;
+      waiting_tax +=
+        toCents(row.tax_refund) +
+        BigInt(
+          proportionalShippingTaxCents(
+            Number(toCents(row.orders?.shipping_cost)),
+            Number(toCents(row.orders?.shipping_tax_amount)),
+            Number(toCents(row.shipping_refund)),
+          ),
+        );
+      if (parts > 0n && amount > parts) waiting_tip += amount - parts;
+      waiting_withholding += toCents(row.withholding_reversed);
+    }
+    // Already paid out against a note that no longer counts: the value they took
+    // back is still theirs. Tip and withholding are in their own entry.
+    for (const row of refunds) {
+      const covered = covered_refunds.get(row.id);
+      if (!covered) continue;
+      const parts =
+        toCents(row.subtotal_refund) + toCents(row.tax_refund) + toCents(row.shipping_refund);
+      waiting_cents += covered;
+      covered_cents -= covered;
+      const tax = toCents(row.tax_refund);
+      waiting_tax += parts > covered ? (tax * covered) / parts : tax;
+    }
+    // The part a credit note already reversed is not reversed by the refund.
+    const by_note = note_cents > covered_cents ? note_cents - covered_cents : 0n;
+    const own_waiting = waiting_cents > by_note ? waiting_cents - by_note : 0n;
+    const share = (cents: bigint) =>
+      waiting_cents > 0n ? (cents * own_waiting) / waiting_cents : 0n;
+    return {
+      cents: booked_cents + own_waiting,
+      debits,
+      credits,
+      waiting: {
+        tax: share(waiting_tax),
+        tip: share(waiting_tip),
+        withholding: share(waiting_withholding),
+      },
+    };
+  }
+
+  private static createdBetween(from?: Date | null, before?: Date | null) {
+    if (!from && !before) return {};
+    return {
+      created_at: { ...(from ? { gte: from } : {}), ...(before ? { lt: before } : {}) },
+    };
+  }
+
+  /** A refund made before that date was closed as failed: it returns nothing. */
+  private async hasFailedRefund(order_id: number, before: Date | null): Promise<boolean> {
+    const failed = await this.prisma.withoutScope().refunds.findFirst({
+      where: {
+        order_id,
+        state: { in: ['failed', 'cancelled'] },
+        ...AutoEntryService.createdBetween(null, before),
+      },
+      select: { id: true },
+    });
+    return failed !== null;
+  }
+
+  /**
+   * QUI-1361 — what a cancellation left for a refund that failed afterwards, so
+   * nobody reversed it: what it should have reversed, minus what it did. `[]`
+   * if nothing is missing. `mirror`: the sale it cancelled. Without `voided` (a
+   * credit note had already reversed everything) it is seen from `back`, the
+   * entry of the reactivation.
+   */
+  private async missingFromVoid(
+    order_id: number,
+    organization_id: number,
+    { since, since_entry_id }: CreditSaleLive,
+    voided: CreditSaleEntry | null,
+    mirror: AutoEntryLine[],
+    back?: CreditSaleEntry,
+  ): Promise<AutoEntryLine[]> {
+    const limit = voided ?? back;
+    if (!limit) return [];
+    const at = voided
+      ? voided.created_at
+      : await this.reactivatedAt(order_id, limit.created_at);
+    if (!(await this.hasFailedRefund(order_id, at))) return [];
+    const returned = await this.creditSaleReturned(
+      order_id,
+      organization_id,
+      since,
+      since_entry_id,
+      undefined,
+      { at, entry_id: limit.id },
+    );
+    return AutoEntryService.netLines([
+      ...AutoEntryService.remainingCreditSaleLines(mirror, returned),
+      // Mirror of the cancellation: takes out what it already reversed.
+      ...(voided ? AutoEntryService.mirrorLines(voided) : []),
+    ]);
+  }
+
+  /**
+   * Mirror of the sale as it is in the books today: its live entry, plus what an
+   * undone cancellation had left for a refund that failed after the sale came
+   * back (the entry that brought it back does not have that part).
+   */
+  private async creditSaleMirror(
+    order_id: number,
+    organization_id: number,
+    standing: { live: CreditSaleEntry; past: CreditSaleCycle[] },
+  ): Promise<AutoEntryLine[]> {
+    let mirror: AutoEntryLine[] | null = null;
+    for (const cycle of standing.past) {
+      const missing = await this.missingFromVoid(
+        order_id,
+        organization_id,
+        cycle,
+        cycle.voided,
+        mirror ?? AutoEntryService.mirrorLines(cycle.live),
+        cycle.back,
+      );
+      mirror = missing.length
+        ? AutoEntryService.netLines([...AutoEntryService.mirrorLines(cycle.back), ...missing])
+        : null;
+    }
+    return mirror ?? AutoEntryService.mirrorLines(standing.live);
+  }
+
+  /** One line per account, text and customer, with the balance of all of them. */
+  private static netLines(lines: AutoEntryLine[]): AutoEntryLine[] {
+    const net = new Map<string, { line: AutoEntryLine; cents: bigint }>();
+    for (const line of lines) {
+      const key = JSON.stringify([
+        line.account_code,
+        line.description ?? '',
+        line.third_party?.type ?? null,
+        line.third_party?.id ?? null,
+      ]);
+      const cents = toCents(line.debit_amount) - toCents(line.credit_amount);
+      const found = net.get(key);
+      if (found) found.cents += cents;
+      else net.set(key, { line, cents });
+    }
+    return [...net.values()]
+      .filter(({ cents }) => cents !== 0n)
+      .map(({ line, cents }) => ({
+        ...line,
+        debit_amount: cents > 0n ? Number(formatCents(cents)) : 0,
+        credit_amount: cents < 0n ? Number(formatCents(-cents)) : 0,
+      }));
+  }
+
+  /**
+   * QUI-1361 — credit_sale.voided: cancelling a credit sale leaves the customer
+   * owing nothing, so whatever its entry still holds is reversed, once: the sale
+   * minus what refunds, credit notes and write-offs already took from it. The
+   * accounts are the ones the sale used. Without a sale entry there is nothing
+   * to reverse (accounting off, or the invoice booked the sale). The same event
+   * arrives when a refund it was waiting for is closed as failed: that part is
+   * reversed then, also once.
+   */
+  async onCreditSaleVoided(data: CreditSaleLifecycleEvent) {
+    const entry = await this.postCreditSaleVoid(data);
+    // Processed after the reactivation, which found nothing to undo then: the
+    // sale is alive, so it goes back to the books. Posts nothing if it is there.
+    const order = await this.prisma.withoutScope().orders.findFirst({
+      where: { id: data.order_id, stores: { organization_id: data.organization_id } },
+      select: { state: true },
+    });
+    if (order && order.state !== 'cancelled') await this.onCreditSaleReactivated(data);
+    return entry;
+  }
+
+  private async postCreditSaleVoid(data: CreditSaleLifecycleEvent) {
+    return this.withOrderReturnLock(data.order_id, undefined, async () => {
+      let standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+      // The reversal waiting in the tray still leaves out a refund that failed.
+      if (
+        standing &&
+        !standing.voided &&
+        standing.pending &&
+        (await this.hasFailedRefund(data.order_id, null))
+      ) {
+        await this.dropPendingCreditSaleLink(
+          data.organization_id,
+          'credit_sale.voided',
+          standing.entry.id,
+        );
+        // Its retry may have posted it meanwhile.
+        standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+      }
+      if (!standing || standing.voided) {
+        this.logger.debug(
+          `credit_sale.voided #${data.order_id}: ` +
+            (standing ? `ya reversada (asiento #${standing.entry.id})` : 'la venta no tiene asiento'),
+        );
+        if (standing?.pending) {
+          await this.dropPendingCreditSaleLink(
+            data.organization_id,
+            'credit_sale.reinstated',
+            standing.entry.id,
+          );
+        }
+        if (!standing) return null;
+        return (await this.postCreditSaleVoidRest(data, standing)) ?? standing.entry;
+      }
+      if (standing.pending_rebook) {
+        await this.dropPendingCreditSaleLink(
+          data.organization_id,
+          'credit_sale.reinstated',
+          standing.entry.id,
+        );
+      }
+      if (standing.pending) {
+        this.logger.debug(`credit_sale.voided #${data.order_id}: la reversa ya espera en la bandeja`);
+        return null;
+      }
+      const { entry } = standing;
+      const returned = await this.creditSaleReturned(
+        data.order_id,
+        data.organization_id,
+        standing.since,
+        standing.since_entry_id,
+      );
+      const lines = AutoEntryService.remainingCreditSaleLines(
+        await this.creditSaleMirror(data.order_id, data.organization_id, standing),
+        returned,
+      );
+      if (!lines.length) {
+        this.logger.log(
+          `credit_sale.voided #${data.order_id}: las devoluciones ya reversaron toda la venta; sin asiento.`,
+        );
+        return null;
+      }
+      return this.createAutoEntry({
+        source_type: 'credit_sale.voided',
+        source_id: entry.id,
+        source_document: { type: 'order', id: data.order_id },
+        organization_id: data.organization_id,
+        store_id: entry.store_id ?? data.store_id,
+        accounting_entity_id: entry.accounting_entity_id ?? undefined,
+        description: `Cancelación de venta a crédito${data.order_number ? ` - Orden ${data.order_number}` : ` #${data.order_id}`}`,
+        lines,
+        user_id: data.user_id,
+      });
+    });
+  }
+
+  /** Completes a posted cancellation with what a failed refund left behind. */
+  private async postCreditSaleVoidRest(
+    data: CreditSaleLifecycleEvent,
+    standing: CreditSaleLive & {
+      entry: CreditSaleEntry;
+      past: CreditSaleCycle[];
+      rest_id: number;
+    },
+  ) {
+    const { entry, rest_id } = standing;
+    const { order_id, organization_id } = data;
+    const lines = await this.missingFromVoid(
+      order_id,
+      organization_id,
+      standing,
+      entry,
+      await this.creditSaleMirror(order_id, organization_id, standing),
+    );
+    if (!lines.length) return null;
+    // An earlier try that waits in the tray is replaced by today's lines.
+    await this.dropPendingCreditSaleLink(
+      data.organization_id,
+      CREDIT_SALE_VOID_REST_SOURCE,
+      rest_id,
+    );
+    return this.createAutoEntry({
+      source_type: CREDIT_SALE_VOID_REST_SOURCE,
+      source_id: rest_id,
+      source_document: { type: 'order', id: data.order_id },
+      organization_id: data.organization_id,
+      store_id: entry.store_id ?? data.store_id,
+      accounting_entity_id: entry.accounting_entity_id ?? undefined,
+      description: `Cancelación de venta a crédito, reembolso fallido${data.order_number ? ` - Orden ${data.order_number}` : ` #${data.order_id}`}`,
+      lines,
+      user_id: data.user_id,
+    });
+  }
+
+  /**
+   * QUI-1361 — the entry of a credit sale had failed and its retry has just
+   * posted it. If the sale was cancelled meanwhile, the cancellation found
+   * nothing to reverse: it is reversed now. The order is read after posting, so
+   * a cancellation that arrives later finds the entry by itself.
+   */
+  async voidRetriedCreditSale(data: { order_id: number; organization_id: number; user_id?: number }) {
+    const order = await this.prisma.withoutScope().orders.findFirst({
+      where: { id: data.order_id, stores: { organization_id: data.organization_id } },
+      select: { state: true, order_number: true, store_id: true },
+    });
+    if (order?.state !== 'cancelled') return null;
+    return this.onCreditSaleVoided({
+      ...data,
+      order_number: order.order_number,
+      store_id: order.store_id,
+    });
+  }
+
+  /**
+   * QUI-1361 — a cancellation or reactivation failed. If its entry is not in the
+   * tray yet (reading the sale or its returns failed), the event itself goes
+   * there, so the sale does not stay in the books unnoticed. Never throws.
+   */
+  async recordCreditSaleLifecycleFailure(event: CreditSaleLifecycleEvent, error: unknown) {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    if (this.errors_in_tray.has(cause)) return;
+    await this.entry_failure_service.recordFailure(
+      {
+        source_type: CREDIT_SALE_LIFECYCLE_SOURCE,
+        source_id: event.order_id,
+        organization_id: event.organization_id,
+        store_id: event.store_id,
+        user_id: event.user_id,
+        description: `Cancelación o reactivación de venta a crédito${event.order_number ? ` - Orden ${event.order_number}` : ` #${event.order_id}`}`,
+        lines: [],
+      },
+      cause,
+    );
+  }
+
+  /**
+   * Retry of that row. The sale may have been reactivated or cancelled again
+   * since: the state of the order today decides, and both paths post only what
+   * is missing.
+   */
+  async retryCreditSaleLifecycle(data: { order_id: number; organization_id: number; user_id?: number }) {
+    const order = await this.prisma.withoutScope().orders.findFirst({
+      where: { id: data.order_id, stores: { organization_id: data.organization_id } },
+      select: { state: true, order_number: true, store_id: true },
+    });
+    if (!order) return;
+    const enabled = await this.fiscal_gate.isSubflowEnabled(
+      data.organization_id,
+      order.store_id,
+      'credit_sales',
+    );
+    if (!enabled) return;
+    const event = { ...data, order_number: order.order_number, store_id: order.store_id };
+    if (order.state === 'cancelled') await this.onCreditSaleVoided(event);
+    else await this.onCreditSaleReactivated(event);
+  }
+
+  /**
+   * QUI-1361 — credit_sale.reactivated: undoes the entry of the cancellation. If
+   * a total credit note had taken the sale out of the books, it comes back for
+   * what the cancellation would have reversed without that note, which is what
+   * the order and its receivable owe again.
+   */
+  async onCreditSaleReactivated(data: CreditSaleLifecycleEvent) {
+    return this.withOrderReturnLock(data.order_id, undefined, async () => {
+      let standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+      if (standing && !standing.voided && standing.pending) {
+        await this.dropPendingCreditSaleLink(
+          data.organization_id,
+          'credit_sale.voided',
+          standing.entry.id,
+        );
+        // Its retry may have posted it meanwhile.
+        standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+      }
+      if (standing?.voided) {
+        await this.dropPendingCreditSaleLink(
+          data.organization_id,
+          CREDIT_SALE_VOID_REST_SOURCE,
+          standing.rest_id,
+        );
+        standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+      }
+      if (!standing) return null;
+      const { entry } = standing;
+      const lines =
+        (await this.linesTakenByUndoneNotes(data, standing)) ??
+        (standing.voided ? AutoEntryService.netLines(AutoEntryService.mirrorLines(entry)) : []);
+      if (!lines.length) return null;
+      return this.createAutoEntry({
+        source_type: 'credit_sale.reinstated',
+        source_id: entry.id,
+        source_document: { type: 'order', id: data.order_id },
+        organization_id: data.organization_id,
+        store_id: entry.store_id ?? data.store_id,
+        accounting_entity_id: entry.accounting_entity_id ?? undefined,
+        description: `Reactivación de venta a crédito${data.order_number ? ` - Orden ${data.order_number}` : ` #${data.order_id}`}`,
+        lines,
+        user_id: data.user_id,
+      });
+    });
+  }
+
+  /**
+   * The sale a reactivation books again when a total credit note had reversed it
+   * (whole or in part). `null`: no such note in the books.
+   */
+  private async linesTakenByUndoneNotes(
+    data: CreditSaleLifecycleEvent,
+    standing: NonNullable<Awaited<ReturnType<AutoEntryService['creditSaleStanding']>>>,
+  ): Promise<AutoEntryLine[] | null> {
+    const { order_id, organization_id } = data;
+    const before = await this.reactivatedAt(order_id, new Date());
+    const candidates = await this.notesUndoneByReactivation(order_id, organization_id, before);
+    if (!candidates.length) return null;
+    const db: ReturnReader = this.prisma.withoutScope();
+    const current = await db.invoices.findMany({
+      where: {
+        id: { in: candidates },
+        ...(standing.since ? { created_at: { gte: standing.since } } : {}),
+      },
+      select: { id: true },
+    });
+    const notes = current.map((row) => row.id);
+    const booked = await this.documentEntries(
+      organization_id,
+      [{ source_type: 'credit_note.accepted', ids: notes }],
+      db,
+    );
+    if (!booked.length) return null;
+    const returned = await this.creditSaleReturned(
+      order_id,
+      organization_id,
+      standing.since,
+      standing.since_entry_id,
+      { notes, before },
+    );
+    return AutoEntryService.remainingCreditSaleLines(
+      await this.creditSaleMirror(order_id, organization_id, standing),
+      returned,
+    ).map((line) => ({
+      ...line,
+      debit_amount: line.credit_amount,
+      credit_amount: line.debit_amount,
+    }));
+  }
+
+  private static mirrorLines(entry: CreditSaleEntry): AutoEntryLine[] {
+    return entry.accounting_entry_lines.map((line) => AutoEntryService.mirrorLine(line));
+  }
+
+  /** Posted line with debit and credit swapped: same account, text and customer. */
+  private static mirrorLine(line: CreditSaleEntryLine): AutoEntryLine {
+    return {
+      account_code: line.account.code,
+      description: line.description ?? '',
+      debit_amount: Number(line.credit_amount),
+      credit_amount: Number(line.debit_amount),
+      posted_account: true,
+      third_party: line.third_party_id
+        ? {
+            id: line.third_party_id,
+            type: (line.third_party_type as AutoEntryThirdParty['type']) || 'customer',
+            name: line.third_party_name ?? undefined,
+            tax_id: line.third_party_tax_id ?? undefined,
+          }
+        : undefined,
+    };
+  }
+
+  /**
+   * Of the mirror of a credit sale, the part its returns have not taken back.
+   * Taxes, tip and withholdings go down to exactly zero in their own accounts;
+   * the income takes the rest, net of the discount, as the refunds do (they
+   * debit the returns account, not the one of the income).
+   */
+  private static remainingCreditSaleLines(
+    mirror: AutoEntryLine[],
+    returned: {
+      cents: bigint;
+      debits: Map<string, bigint>;
+      credits: Map<string, bigint>;
+      waiting: { tax: bigint; tip: bigint; withholding: bigint };
+    },
+  ): AutoEntryLine[] {
+    if (returned.cents <= 0n) return mirror;
+    const sum = (values: bigint[]) => values.reduce((total, value) => total + value, 0n);
+    const least = (a: bigint, b: bigint) => (a < b ? a : b);
+    const starts = (line: AutoEntryLine, prefixes: readonly string[]) =>
+      prefixes.some((prefix) => (line.description ?? '').startsWith(prefix));
+
+    const debit_lines = mirror.filter((line) => line.debit_amount > 0);
+    const credit_lines = mirror.filter(
+      (line) => line.credit_amount > 0 && !starts(line, SALE_LINE_ROLE.discounts),
+    );
+    const total = sum(credit_lines.map((line) => toCents(line.credit_amount)));
+    const left = total - returned.cents;
+    if (left <= 0n) return [];
+
+    /** What each line still holds, after what its account already gave back. */
+    const holds = (lines: AutoEntryLine[], side: 'debit_amount' | 'credit_amount', used: Map<string, bigint>) => {
+      const pool = new Map(used);
+      return lines.map((line) => {
+        const cents = toCents(line[side]);
+        const taken = least(cents, pool.get(line.account_code) ?? 0n);
+        pool.set(line.account_code, (pool.get(line.account_code) ?? 0n) - taken);
+        return cents - taken;
+      });
+    };
+    /** Takes `cents` from the values, in proportion. */
+    const take = (values: bigint[], cents: bigint) => {
+      const amount = least(cents, sum(values));
+      if (amount <= 0n) return values;
+      const parts = proportional(amount, values);
+      return values.map((value, index) => value - parts[index]);
+    };
+    /** `cents` spread over the lines by what they hold. */
+    const spread = (values: bigint[], cents: bigint, fallback: bigint[]) =>
+      proportional(cents, sum(values) > 0n ? values : fallback);
+
+    const isIncome = (line: AutoEntryLine) =>
+      starts(line, [CREDIT_SALE_LINE.revenue, CREDIT_SALE_LINE.shipping]);
+    const income = debit_lines.filter(isIncome);
+    const tips = debit_lines.filter((line) => starts(line, [SALE_LINE_ROLE.tip]));
+    const taxes = debit_lines.filter((line) => !income.includes(line) && !tips.includes(line));
+    const liabilities = [...taxes, ...tips];
+    let owed = [
+      ...take(holds(taxes, 'debit_amount', returned.debits), returned.waiting.tax),
+      ...take(holds(tips, 'debit_amount', returned.debits), returned.waiting.tip),
+    ];
+    if (sum(owed) > left || !income.length) {
+      owed = spread(owed, left, liabilities.map((line) => toCents(line.debit_amount)));
+    }
+    const income_cents = left - sum(owed);
+    const earned = income_cents > 0n
+      ? spread(
+          holds(income, 'debit_amount', returned.debits),
+          income_cents,
+          income.map((line) => toCents(line.debit_amount)),
+        )
+      : income.map(() => 0n);
+
+    const named = credit_lines.filter((line) => starts(line, [CREDIT_SALE_LINE.receivable]));
+    const receivable = named.length
+      ? named
+      : [...credit_lines].sort((a, b) => b.credit_amount - a.credit_amount).slice(0, 1);
+    const withheld = credit_lines.filter((line) => !receivable.includes(line));
+    let suffered = take(
+      holds(withheld, 'credit_amount', returned.credits),
+      returned.waiting.withholding,
+    );
+    if (sum(suffered) > left) suffered = take(suffered, sum(suffered) - left);
+    const receivable_cents = left - sum(suffered);
+    const owing = receivable_cents > 0n
+      ? proportional(receivable_cents, receivable.map((line) => toCents(line.credit_amount)))
+      : receivable.map(() => 0n);
+
+    const debits = new Map<AutoEntryLine, bigint>();
+    liabilities.forEach((line, index) => debits.set(line, owed[index]));
+    income.forEach((line, index) => debits.set(line, earned[index]));
+    const credits = new Map<AutoEntryLine, bigint>();
+    receivable.forEach((line, index) => credits.set(line, owing[index]));
+    withheld.forEach((line, index) => credits.set(line, suffered[index]));
+    return mirror.flatMap((line) => {
+      const debit = debits.get(line) ?? 0n;
+      const credit = credits.get(line) ?? 0n;
+      if (debit <= 0n && credit <= 0n) return [];
+      return [
+        {
+          ...line,
+          debit_amount: Number(formatCents(debit)),
+          credit_amount: Number(formatCents(credit)),
+        },
+      ];
     });
   }
 
@@ -8391,6 +9764,12 @@ export class AutoEntryService {
     disposition: 'reuse' | 'waste';
     total_cost: number;
     user_id?: number;
+    /**
+     * QUI-1333 — cancelación parcial: cada una es su propio origen (el audit
+     * de la disposición), porque el asiento se deduplica por
+     * `(source_type, source_id)` y la línea puede reclasificarse varias veces.
+     */
+    partial_disposition_id?: number;
   }) {
     const amount = Number(data.total_cost || 0);
     if (amount <= 0) return null;
@@ -8411,8 +9790,11 @@ export class AutoEntryService {
       ),
     ]);
     const entryData = {
-      source_type: 'order_item.prepared_disposition',
-      source_id: data.order_item_id,
+      source_type:
+        data.partial_disposition_id != null
+          ? 'order_item.prepared_disposition_partial'
+          : 'order_item.prepared_disposition',
+      source_id: data.partial_disposition_id ?? data.order_item_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `${data.disposition === 'waste' ? 'Merma' : 'Reuso'} plato preparado — orden #${data.order_id}, ítem #${data.order_item_id}`,
@@ -8420,6 +9802,28 @@ export class AutoEntryService {
       user_id: data.user_id,
     };
     return this.createAutoEntry(entryData);
+  }
+
+  /** {@link postRefundCompleted}, one return of the order at a time. */
+  async onRefundCompleted(
+    data: Parameters<AutoEntryService['postRefundCompleted']>[0],
+    transaction?: Prisma.TransactionClient,
+  ) {
+    const run = (invoiced = false) => this.postRefundCompleted(data, transaction, invoiced);
+    if (!data.order_id || data.return_type === 'replacement') return run();
+    // Only a credit note shares the reversal with the refund, and it needs an
+    // invoice. The note itself may still arrive while this refund is posted.
+    const invoiced = await (transaction ?? this.prisma.withoutScope()).invoices.findFirst({
+      where: {
+        organization_id: data.organization_id,
+        order_id: data.order_id,
+        invoice_type: { not: 'credit_note' },
+      },
+      select: { id: true },
+    });
+    return invoiced
+      ? this.withOrderReturnLock(data.order_id, transaction, () => run(true))
+      : run();
   }
 
   /**
@@ -8446,7 +9850,7 @@ export class AutoEntryService {
    * el primero no está presente. Esto garantiza que el asiento refleje de
    * dónde sale realmente el dinero, no la intención del operador.
    */
-  async onRefundCompleted(data: {
+  private async postRefundCompleted(data: {
     refund_id: number;
     organization_id: number;
     store_id?: number;
@@ -8502,7 +9906,7 @@ export class AutoEntryService {
      * Ausente/[] ⇒ asiento histórico intacto.
      */
     withholding_reversal?: WithholdingLine[];
-  }, transaction?: Prisma.TransactionClient) {
+  }, transaction?: Prisma.TransactionClient, invoiced = false) {
     // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
     data = {
       ...data,
@@ -8646,7 +10050,11 @@ export class AutoEntryService {
       const db = transaction ?? this.prisma.withoutScope();
       const completed = await db.refunds.findMany({
         where: { order_id: data.order_id, state: 'completed' },
-        select: { id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true },
+        select: {
+          id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true,
+          refund_method: true, gateway_response: true,
+          refund_items: { select: { refund_amount: true, quantity: true } },
+        },
       });
       const returns = await db.return_orders.findMany({
         where: {
@@ -8684,7 +10092,22 @@ export class AutoEntryService {
             // explicit amount. Unknown residuals must not be silently netted
             // against a credit note's sale reversal.
             if (residual < 0n) throw new Error(`Refund #${row.id} has unexplained fiscal residual`);
-            return sum + getCents(row.amount ?? 0) - residual;
+            const value = getCents(row.amount ?? 0) - residual;
+            // QUI-1359: a gateway refund is worth what the gateway returned, a few
+            // cents of rounding above its lines, which are what the note bills.
+            const lines = (row.refund_items ?? []) as { refund_amount: unknown; quantity?: number | null }[];
+            const billed =
+              getCents(row.shipping_refund ?? 0) +
+              lines.reduce((total, line) => total + getCents((line.refund_amount ?? 0) as any), 0n);
+            const rounding = value - billed;
+            // One closed by hand through another channel keeps the gateway's answer.
+            const by_gateway =
+              row.refund_method === 'original_payment' ||
+              row.refund_method === 'gateway' ||
+              row.gateway_response != null;
+            const within_rounding =
+              by_gateway && lines.length > 0 && rounding > 0n && rounding <= refundLineRoundingCents(lines);
+            return sum + (within_rounding ? billed : value);
           },
           0n,
         ) +
@@ -8870,6 +10293,38 @@ export class AutoEntryService {
         credit_amount: 0,
         posted_account: true,
       });
+    }
+
+    // QUI-1311: collected against the receivable and never sold.
+    const unsold =
+      invoiced && !lane && !from_return_order && data.order_id && sale_value > 0
+        ? await this.unsoldCollection(
+            {
+              organization_id: data.organization_id,
+              order_id: data.order_id,
+              refund_id: data.refund_id,
+              value_cents: toCents(sale_value),
+              returns: order_returns,
+            },
+            transaction ?? this.prisma.withoutScope(),
+          )
+        : null;
+    if (unsold && (unsold.cents === toCents(sale_value) || lines.every(Boolean))) {
+      const sale_lines = lines.filter(
+        (line, index): line is AutoEntryLine => !!line && index !== tip_index,
+      );
+      const own_cents = toCents(sale_value) - unsold.cents;
+      const own =
+        own_cents > 0n
+          ? proportional(own_cents, sale_lines.map((line) => toCents(line.debit_amount)))
+          : sale_lines.map(() => 0n);
+      lines = [
+        ...sale_lines
+          .map((line, index) => ({ ...line, debit_amount: Number(formatCents(own[index])) }))
+          .filter((line) => line.debit_amount > 0),
+        ...lines.filter((_, index) => index === tip_index),
+        ...unsold.lines,
+      ];
     }
 
     // REFUND OVERHAUL — el canal efectivo manda; refund_method solo entra
@@ -9812,6 +11267,64 @@ export class AutoEntryService {
         `Abono cuota #${data.installment_number} - Crédito ${data.credit_number}`,
       lines,
       user_id: data.user_id,
+    });
+  }
+
+  /**
+   * QUI-1287 — sobrante «Por conciliar» de un abono en línea: la pasarela
+   * recibió más de lo que se debía. DR la misma cuenta del medio de pago que usa
+   * el abono → CR Anticipos de Clientes (saldo a favor). No es ingreso ni baja
+   * cartera. `source_id` = el pago, que solo se aprueba una vez.
+   */
+  async onInstallmentPaymentUnapplied(data: {
+    payment_id: number;
+    amount: number;
+    store_id: number;
+    organization_id: number;
+    store_payment_method_id?: number | null;
+    order_id: number;
+    order_number?: string | null;
+    customer?: AutoEntryThirdParty;
+  }) {
+    const spm = data.store_payment_method_id
+      ? await this.prisma.store_payment_methods.findUnique({
+          where: { id: data.store_payment_method_id },
+          include: { system_payment_method: { select: { name: true } } },
+        })
+      : null;
+    const description = `Saldo a favor del cliente - Pago en línea de la orden ${data.order_number ?? `#${data.order_id}`}`;
+    const lines = await Promise.all([
+      this.resolveAccountLine(
+        data.organization_id,
+        this.resolveCashBankKey(spm?.system_payment_method?.name ?? 'wompi', {
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          source_type: 'installment_payment.unapplied',
+          source_id: data.payment_id,
+        }),
+        description,
+        data.amount,
+        0,
+        data.store_id,
+        data.customer,
+      ),
+      this.resolveAccountLine(
+        data.organization_id,
+        'wallet.topup.customer_advance',
+        description,
+        0,
+        data.amount,
+        data.store_id,
+        data.customer,
+      ),
+    ]);
+    return this.createAutoEntry({
+      source_type: 'installment_payment.unapplied',
+      source_id: data.payment_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      description,
+      lines,
     });
   }
 

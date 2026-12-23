@@ -118,6 +118,36 @@ export async function resolveStoreTimezone(
 }
 
 /**
+ * Zona horaria de la tienda para flujos que no deben fallar por no poder leerla
+ * (cobros, avisos). Sin tienda o si la lectura falla, usa
+ * {@link DEFAULT_STORE_TIMEZONE}.
+ */
+export async function resolveStoreTimezoneOrDefault(
+  prisma: Pick<StorePrismaService, 'store_settings'>,
+  storeId: number | null | undefined,
+  onError?: (error: unknown) => void,
+): Promise<string> {
+  if (storeId == null) return DEFAULT_STORE_TIMEZONE;
+  try {
+    return await resolveStoreTimezone(
+      prisma as StorePrismaService,
+      Number(storeId),
+    );
+  } catch (error) {
+    onError?.(error);
+    return DEFAULT_STORE_TIMEZONE;
+  }
+}
+
+/**
+ * Año civil en `tz`. El reloj del servidor está en UTC: el 31 de diciembre desde
+ * las 7 p. m. de Colombia `getFullYear()` ya devuelve el año siguiente.
+ */
+export function localYear(date: Date, tz: string): number {
+  return localCivil(date, tz).year;
+}
+
+/**
  * Minimal structural reader for a `store_settings` delegate, so this helper can
  * accept either the scoped `StorePrismaService` or an unscoped base client
  * (e.g. `organizationPrisma.withoutScope()`), which is what org-level dashboards

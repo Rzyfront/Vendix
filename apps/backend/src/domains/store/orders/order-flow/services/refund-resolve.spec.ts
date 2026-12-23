@@ -176,6 +176,30 @@ describe('RefundFlowService — gate de resolve canónico (paso 5, CP-REFUND-FLO
       expect(changed).toMatchObject({ order_id: 1, old_state: 'finished', new_state: 'refunded' });
     });
 
+    it('QUI-1287: cobertura total no toca el abono en línea que Wompi no ha aprobado', async () => {
+      const online = (id: number, over: any = {}) => ({
+        id, state: 'pending', amount: 3000, paid_at: null, gateway_response: { credit_payment_leg: true }, ...over,
+      });
+      mockPrisma.orders.findFirst.mockResolvedValue(orderRow({
+        payments: [
+          online(98),
+          { id: 100, state: 'succeeded', amount: 10000, gateway_response: null },
+          online(101, {
+            state: 'succeeded', paid_at: new Date(),
+            gateway_response: { credit_payment_leg: true, reconciliation_required: true, applied_amount: 1000 },
+          }),
+        ],
+      }));
+
+      await service.manuallyResolveRefund(1, 55, 'completed', 'verificado', 7, 'MAN-001', RefundPayoutChannel.CASH);
+
+      expect(mockPrisma.payments.update.mock.calls.map(([arg]: any[]) => [arg.where.id, arg.data.state])).toEqual([
+        [100, 'refunded'],
+        // Le queda dinero por conciliar: no está devuelto del todo.
+        [101, 'partially_refunded'],
+      ]);
+    });
+
     it('parcial: marca la pierna vinculada partially_refunded sin tocar la orden', async () => {
       mockPrisma.refunds.findFirst.mockResolvedValue(
         refundRow({ amount: new Prisma.Decimal(3000), subtotal_refund: new Prisma.Decimal(3000) }),
@@ -334,6 +358,35 @@ describe('RefundFlowService — gate de resolve canónico (paso 5, CP-REFUND-FLO
       expect(eventEmitter.emit.mock.calls.some(([n]) => n === 'refund.completed')).toBe(false);
       expect(mockPrisma.payments.update).not.toHaveBeenCalled();
       expect(result.cash_movement).toBeUndefined();
+    });
+  });
+
+  describe('QUI-1361: reembolso fallido de un crédito cancelado', () => {
+    const voided = () => eventEmitter.emit.mock.calls.filter(([n]) => n === 'credit_sale.voided');
+    const resolveFailed = (over: any) => {
+      mockPrisma.orders.findFirst.mockResolvedValue(orderRow(over));
+      return service.manuallyResolveRefund(1, 55, 'failed', 'pasarela rechazó', 7);
+    };
+
+    it('avisa a contabilidad para completar la reversa de la venta', async () => {
+      await resolveFailed({ state: 'cancelled', payment_form: '2' });
+      expect(voided()).toEqual([['credit_sale.voided', {
+        order_id: 1, order_number: 'O-1', organization_id: 1, store_id: 10, user_id: 7,
+      }]]);
+    });
+
+    it.each([
+      ['crédito activo', { state: 'finished', payment_form: '2' }],
+      ['contado cancelado', { state: 'cancelled', payment_form: '1' }],
+    ])('%s: no avisa', async (_name, over) => {
+      await resolveFailed(over);
+      expect(voided()).toHaveLength(0);
+    });
+
+    it('completado: no avisa, el reembolso trae su propio asiento', async () => {
+      mockPrisma.orders.findFirst.mockResolvedValue(orderRow({ state: 'cancelled', payment_form: '2' }));
+      await service.manuallyResolveRefund(1, 55, 'completed', 'verificado', 7, 'MAN-001', RefundPayoutChannel.BANK_TRANSFER);
+      expect(voided()).toHaveLength(0);
     });
   });
 

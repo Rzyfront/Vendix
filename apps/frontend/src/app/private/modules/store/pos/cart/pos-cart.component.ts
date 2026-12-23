@@ -86,6 +86,7 @@ import {
   EMPTY_CART_INLINE_TITLE,
   EMPTY_CART_INLINE_HINT,
 } from '../../../../../core/utils/error-messages';
+import { PosOversellBadgeComponent } from '../components/pos-oversell-badge/pos-oversell-badge.component';
 
 @Component({
   selector: 'app-pos-cart',
@@ -100,6 +101,7 @@ import {
     TooltipComponent,
     QuantityControlComponent,
     PosPlanPaxStepperComponent,
+    PosOversellBadgeComponent,
     PriceTierSelectorComponent,
     PosCustomItemModalComponent,
     BookingSchedulerModalComponent,
@@ -542,7 +544,11 @@ import {
                     <!-- Line 2: Base price, discount & badges (left), Note chip (if has notes) -->
                     <div class="flex items-center justify-between gap-1 mt-1 text-xs">
                       <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-                        <span class="text-[11px] text-[#5C6672] leading-none">
+                        <span
+                          class="text-[11px] text-[#5C6672]"
+                          [class]="getOversellDetail(item) ? 'max-w-full truncate leading-tight' : 'leading-none'"
+                          data-testid="cart-base-price"
+                        >
                           Base: {{ formatCurrency(item.unitPrice)
                           }}{{ unitPriceSuffix(item) }}
                           @if (getItemDiscountAmount(item) > 0) {
@@ -593,6 +599,10 @@ import {
                         }
                       </div>
 
+                      <!-- QUI-1355: same row as the base price; the base text is cut, never the tag -->
+                      @if (getOversellDetail(item); as detail) {
+                        <app-pos-oversell-badge class="ml-auto shrink-0" [detail]="detail"></app-pos-oversell-badge>
+                      }
                       <!-- Si SÍ tiene nota: chip con texto al lado de base / derecha -->
                       @if (item.notes) {
                         <div class="shrink-0">
@@ -770,9 +780,6 @@ import {
                           data-testid="cart-sale-unit-quantity"
                           >{{ saleQuantityLabel(item) }}</span
                         >
-                        @if (getOversellWarning(item); as warning) {
-                          <span class="text-[10px] font-medium text-amber-700" role="status">{{ warning }}</span>
-                        }
                       </div>
                     } @else if (isBookedLine(item)) {
                       @if (isPerPersonPlan(item)) {
@@ -824,9 +831,6 @@ import {
                             data-testid="cart-package-pax"
                             >{{ paxText(item.quantity) }}</span
                           >
-                        }
-                        @if (getOversellWarning(item); as warning) {
-                          <span class="text-[10px] font-medium text-amber-700" role="status">{{ warning }}</span>
                         }
                       </div>
                     }
@@ -1084,7 +1088,7 @@ import {
                     <button
                       type="button"
                       (click)="openCouponModal()"
-                      class="text-[11px] font-medium text-primary hover:underline inline-flex items-center gap-1 cursor-pointer transition-colors leading-tight mt-0.5 text-left"
+                      class="vx-primary-strong text-[11px] font-medium text-primary hover:underline inline-flex items-center gap-1 cursor-pointer transition-colors leading-tight mt-0.5 text-left"
                       title="Ingresar cupón o código de promoción"
                     >
                       <span>¿Tienes código promo? Ingrésalo aquí</span>
@@ -1483,7 +1487,7 @@ import {
             [disabled]="couponLoading"
             (clicked)="removeCoupon()"
           >
-            <app-icon name="trash-2" [size]="14" class="mr-1.5"></app-icon>
+            <app-icon name="trash-2" [size]="14" slot="icon"></app-icon>
             Eliminar Cupón
           </app-button>
         } @else {
@@ -1568,7 +1572,7 @@ import {
        * residual a11y anotado junto al stepper en el template.
        */
       :host ::ng-deep .cart-stepper-sm app-quantity-control .qc-wrapper > div {
-        background-color: #fff;
+        background-color: var(--vx-paper, #fff);
         border-color: var(--color-border);
       }
 
@@ -1647,7 +1651,7 @@ import {
 
       .save-btn,
       .customer-action-btn {
-        background: #ffffff;
+        background: var(--vx-paper, #ffffff);
         border: 1px solid var(--color-border);
         color: var(--color-text-primary);
         font-weight: 700;
@@ -1664,7 +1668,7 @@ import {
       .custom-item-btn {
         background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
         border: 1px solid color-mix(in srgb, var(--color-primary) 25%, var(--color-border));
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .custom-item-btn:hover:not(:disabled) {
@@ -2562,6 +2566,12 @@ private cartService = inject(PosCartService);
 
   getOversellWarning(item: CartItem): string | null {
     return this.cartService.getOversellWarningForItem(item);
+  }
+
+  /** Weighed, measured and booked lines never showed the oversell notice (QUI-1355 keeps that). */
+  getOversellDetail(item: CartItem): string | null {
+    if (item.is_weight_product || this.isMeasurableLine(item) || this.isBookedLine(item)) return null;
+    return this.cartService.getOversellDetailForItem(item);
   }
 
   private getAvailableStockForItem(item: CartItem): number {

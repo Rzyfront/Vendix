@@ -11,14 +11,19 @@ import {
   Query,
   Req,
   Sse,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Request } from 'express';
 import { randomUUID } from 'crypto';
 import { Observable, Subject, defer, from, interval, merge } from 'rxjs';
 import { filter, map } from 'rxjs/operators';
 import { EcommerceTablesService } from './ecommerce-tables.service';
 import { NotificationsSseService } from '../../store/notifications/notifications-sse.service';
+import { ReceiptTooLargeInterceptor } from '../../store/payment-validation/controllers/receipt-too-large.interceptor';
+import { DINER_RECEIPT_MAX_BYTES } from '../../store/payment-validation/services/payment-receipt-upload.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { OptionalAuth } from '@common/decorators/optional-auth.decorator';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -91,6 +96,9 @@ export class EcommerceTablesController {
   async resolve(
     @Query('token') token: string,
     @Query('session_id') sessionId?: string,
+    // Recarga de una visita en curso: devuelve el estado sin repetir los
+    // efectos del escaneo.
+    @Query('resume') resume?: string,
   ) {
     // HIGH-6 — `session_id` es OPCIONAL y su ausencia preserva exactamente el
     // contrato anterior (hay clientes viejos en la calle). Cuando el comensal
@@ -104,7 +112,11 @@ export class EcommerceTablesController {
     const parsed = Number.parseInt(String(sessionId ?? ''), 10);
     const knownSessionId =
       Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-    const data = await this.service.resolveByToken(token, knownSessionId);
+    const data = await this.service.resolveByToken(
+      token,
+      knownSessionId,
+      resume === '1',
+    );
     return { success: true, data };
   }
 
@@ -539,6 +551,25 @@ export class EcommerceTablesController {
   }
 
   /**
+   * QUI-1351 — el comensal adjunta la foto del comprobante de su pago pendiente.
+   * Mismo acceso que `:token/pay` (el token del QR y la cuenta abierta).
+   */
+  @Post(':token/payments/:paymentId/receipt')
+  @OptionalAuth()
+  @UseInterceptors(
+    new ReceiptTooLargeInterceptor(ErrorCodes.PAYVAL_RECEIPT_DINER_TOO_LARGE),
+    FileInterceptor('file', { limits: { fileSize: DINER_RECEIPT_MAX_BYTES, files: 1 } }),
+  )
+  async uploadReceipt(
+    @Param('token') token: string,
+    @Param('paymentId', ParseIntPipe) paymentId: number,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    const data = await this.service.uploadPaymentReceipt(token, paymentId, file);
+    return { success: true, data };
+  }
+
+  /**
    * C2 — Diner re-enters from the Wompi widget callback and wants the
    * canonical terminal state. Mirrors `CheckoutService.confirmWompiPayment`
    * but scoped to the table-pay flow; on `succeeded`/`captured` also
@@ -582,6 +613,9 @@ export class EcommerceTablesController {
       'guest_count_changed',
       'payment.pending',
       'payment.confirmed',
+      // QUI-1351 — la cuenta quedó saldada, también si el personal la cobró de
+      // otra forma: el comensal deja de esperar el pago que había pedido.
+      'session_paid',
       // Mesa cerrada por el staff (POS efectivo/tarjeta), el cierre canónico
       // o la reconciliación de un pago digital (Wompi/wallet). El comensal
       // recibe el evento y muestra la despedida / resumen de compra.
@@ -601,7 +635,7 @@ export class EcommerceTablesController {
    *     bound session.
    *   - Diner-side lifecycle events (`comensal_joined|left`, `item_added`,
    *     `guest_count_changed`, `payment.pending`, `payment.confirmed`,
-   *     `session_closed`) whose `data.table_session_id` (or `data.session_id`)
+   *     `session_paid`, `session_closed`) whose `data.table_session_id` (or `data.session_id`)
    *     equals the bound session.
    *   - `session_opened` events whose `data.table_id` equals the bound
    *     table — accepted even when `binding.session_id` is `null`

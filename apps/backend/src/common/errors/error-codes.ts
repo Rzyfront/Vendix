@@ -856,6 +856,24 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Wallet balance does not cover the wallet legs in this atomic POS payment',
   },
+  // QUI-1287 — abono a crédito (uno o varios métodos)
+  PAY_CREDIT_EXCEEDS_BALANCE: {
+    code: 'PAY_CREDIT_EXCEEDS_BALANCE',
+    httpStatus: 400,
+    devMessage:
+      'Credit payment exceeds the pending balance, counting online payments awaiting confirmation',
+  },
+  PAY_CREDIT_IDEMPOTENCY_CONFLICT: {
+    code: 'PAY_CREDIT_IDEMPOTENCY_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'The idempotency key was already used for a different credit payment',
+  },
+  PAY_CREDIT_DISCARD_UNVERIFIED: {
+    code: 'PAY_CREDIT_DISCARD_UNVERIFIED',
+    httpStatus: 409,
+    devMessage:
+      'Wompi could not be asked about this online payment, so it was not discarded',
+  },
   // Fase 2 paso 5 (pos-draft-without-cash-session-plan) — carril "registrar
   // pago": el parcial (`dto.amount` < saldo) sólo se admite sobre una orden en
   // `pending_payment`. Sobre cualquier otro estado el operador debe cobrar el
@@ -1453,6 +1471,11 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Customer does not belong to this store',
   },
+  ADDR_STORE_MANAGED_001: {
+    code: 'ADDR_STORE_MANAGED_001',
+    httpStatus: 403,
+    devMessage: 'Changing an address of the store itself requires store:settings:update',
+  },
 
   // Marketing
   MKT_AD_STORAGE_001: {
@@ -1823,6 +1846,19 @@ export const ErrorCodes = {
     devMessage:
       'Esta orden pertenece a una reserva de hotel: se gestiona desde la reserva, no se reactiva aquí',
   },
+  // QUI-1361 — solo «Reactivar» devuelve la deuda a Cartera, cuotas y libros.
+  ORD_CREDIT_REACTIVATE_REQUIRED_001: {
+    code: 'ORD_CREDIT_REACTIVATE_REQUIRED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito está cancelada. Para volver a usarla, abre la orden y elige «Reactivar»: así su deuda vuelve también a Cartera y a la contabilidad.',
+  },
+  ORD_CREDIT_CLOSED_001: {
+    code: 'ORD_CREDIT_CLOSED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito está cancelada o reembolsada: no se le pueden registrar abonos.',
+  },
   ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001: {
     code: 'ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001',
     httpStatus: 400,
@@ -1864,6 +1900,65 @@ export const ErrorCodes = {
     code: 'ORD_CANCEL_OPEN_TABLE_001',
     httpStatus: 409,
     devMessage: 'La orden pertenece a una mesa abierta; cierra la cuenta desde Mesas antes de cancelarla.',
+  },
+  ORD_EMPTIED_REFUND_PENDING_001: {
+    code: 'ORD_EMPTIED_REFUND_PENDING_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una devolución en curso. Termínala antes de cancelar o modificar la orden.',
+  },
+  ORD_EMPTIED_MONEY_RETAINED_001: {
+    code: 'ORD_EMPTIED_MONEY_RETAINED_001',
+    httpStatus: 409,
+    devMessage:
+      'Queda dinero cobrado sin devolver en esta orden. Devuélvelo antes de agregarle ítems, o cancela la orden para devolverlo.',
+  },
+  ORD_EMPTIED_DRAFT_INVOICE_001: {
+    code: 'ORD_EMPTIED_DRAFT_INVOICE_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una factura en borrador con los ítems anteriores. Elimina el borrador en Facturación antes de modificar la orden.',
+  },
+  ORD_EMPTIED_DISPATCH_PENDING_001: {
+    code: 'ORD_EMPTIED_DISPATCH_PENDING_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una remisión sin entregar. Anúlala antes de cancelar o modificar la orden; si está en una planilla de despacho, también sale de ella.',
+  },
+  ORD_EMPTIED_NO_ITEMS_001: {
+    code: 'ORD_EMPTIED_NO_ITEMS_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden no tiene ítems activos: no recibe abonos ni condonaciones, ni se puede finalizar. Cancélala para anular la deuda o devolver el dinero.',
+  },
+  ORD_EMPTIED_CONTINUED_001: {
+    code: 'ORD_EMPTIED_CONTINUED_001',
+    httpStatus: 409,
+    devMessage: 'La orden ya continúa en otra orden. Agrega los ítems allí.',
+  },
+  ORD_EMPTIED_NEW_ORDER_001: {
+    code: 'ORD_EMPTIED_NEW_ORDER_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden no tiene ítems activos y ya tuvo un cobro: los ítems nuevos van en otra orden. Usa «Modificar» en el detalle de la orden.',
+  },
+  TABLE_SESSION_MONEY_RETAINED_001: {
+    code: 'TABLE_SESSION_MONEY_RETAINED_001',
+    httpStatus: 409,
+    devMessage:
+      'La cuenta de la mesa se quedó sin ítems y conserva un pago sin devolver. Cierra la mesa, abre una cuenta nueva y cancela la orden anterior para devolver el dinero.',
+  },
+  ORD_EMPTIED_SERVICE_SESSION_001: {
+    code: 'ORD_EMPTIED_SERVICE_SESSION_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una atención de estación abierta. Ciérrala en Estaciones de Servicio antes de agregarle ítems, o cancela la orden.',
+  },
+  ORD_EMPTIED_CREDIT_001: {
+    code: 'ORD_EMPTIED_CREDIT_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los ítems nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
   },
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001: {
     code: 'ORD_CANCEL_CREDIT_NOTE_REQUIRED_001',
@@ -2838,6 +2933,116 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Refund amount cannot be fully allocated across the order payments (remaining capacity is lower than the refund)',
+  },
+  // QUI-1287 — venta con un abono a crédito en línea, o con un pago en línea y otros métodos.
+  REFUND_ORIGINAL_MIXED_ONLINE_001: {
+    code: 'REFUND_ORIGINAL_MIXED_ONLINE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
+  },
+  // QUI-1359 — devolución por «Pago original» a través de la pasarela.
+  REFUND_GATEWAY_FULL_ONLY_001: {
+    code: 'REFUND_GATEWAY_FULL_ONLY_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_CARD_ONLY_001: {
+    code: 'REFUND_GATEWAY_CARD_ONLY_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_NOT_FOUND_001: {
+    code: 'REFUND_GATEWAY_NOT_FOUND_001',
+    httpStatus: 409,
+    devMessage:
+      'No encontramos este pago en la pasarela, así que no se le puede pedir la devolución. Elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_REJECTED_001: {
+    code: 'REFUND_GATEWAY_REJECTED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_IN_PROGRESS_001: {
+    code: 'REFUND_GATEWAY_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
+  },
+  ORD_CANCEL_GATEWAY_REFUND_001: {
+    code: 'ORD_CANCEL_GATEWAY_REFUND_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta orden tiene una devolución por la pasarela «En proceso» y no se puede cancelar todavía. Revísala en el historial de reembolsos de la orden: cuando quede «Completado» o «Fallido», podrás continuar.',
+  },
+  REFUND_GATEWAY_ANSWERING_001: {
+    code: 'REFUND_GATEWAY_ANSWERING_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela todavía está respondiendo esta devolución. Espera unos minutos, actualiza la orden y revisa cómo quedó.',
+  },
+  REFUND_GATEWAY_NOT_CLOSED_001: {
+    code: 'REFUND_GATEWAY_NOT_CLOSED_001',
+    httpStatus: 409,
+    devMessage:
+      'La devolución ya se pidió a la pasarela, pero no se pudo terminar de registrar en Vendix. No la pidas otra vez: revísala en el historial de reembolsos de la orden y usa «Resolver manualmente».',
+  },
+  REFUND_GATEWAY_PAYMENT_STATE_001: {
+    code: 'REFUND_GATEWAY_PAYMENT_STATE_001',
+    httpStatus: 409,
+    devMessage:
+      '«Pago original» no puede devolver este pago: ya tuvo una devolución o no está confirmado. Elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_SERIAL_001: {
+    code: 'REFUND_GATEWAY_SERIAL_001',
+    httpStatus: 409,
+    devMessage:
+      'Todavía no se devolvió dinero: un serial de esta venta ya no figura como vendido y no puede volver al inventario. Elige «No devolver» en ese producto o corrige el estado del serial.',
+  },
+  REFUND_GATEWAY_REVERSED_001: {
+    code: 'REFUND_GATEWAY_REVERSED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela ya devolvió este dinero: no se puede marcar como «Fallido». Márcalo como «Completado».',
+  },
+  REFUND_GATEWAY_UNCHECKED_001: {
+    code: 'REFUND_GATEWAY_UNCHECKED_001',
+    httpStatus: 409,
+    devMessage:
+      'No pudimos consultar en la pasarela si este dinero ya salió, así que todavía no se puede marcar como «Fallido». Inténtalo de nuevo en unos minutos. Si ya lo devolviste por otro medio, márcalo como «Completado» con ese canal.',
+  },
+  REFUND_GATEWAY_STILL_APPROVED_001: {
+    code: 'REFUND_GATEWAY_STILL_APPROVED_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi responde que este pago sigue aprobado: todavía no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Si ya lo devolviste por otro medio, elige ese canal. Si no, márcalo como «Fallido» y vuelve a intentarlo.',
+  },
+  REFUND_GATEWAY_STILL_APPROVED_002: {
+    code: 'REFUND_GATEWAY_STILL_APPROVED_002',
+    httpStatus: 409,
+    devMessage:
+      'Wompi responde que este pago sigue aprobado: no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Devuélveselo al cliente por otro medio y elige ese canal, o anúlalo en Wompi y vuelve a completarlo.',
+  },
+  REFUND_GATEWAY_WAIT_001: {
+    code: 'REFUND_GATEWAY_WAIT_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi todavía puede confirmar esta devolución. Espera antes de marcarla como «Fallido» o de completarla por otro medio: si Wompi la confirma después, el cliente recibiría el dinero dos veces.',
+  },
+  REFUND_PAYMENT_VOIDED_001: {
+    code: 'REFUND_PAYMENT_VOIDED_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi avisó que ya le devolvió al cliente un pago de esta venta. Si lo reembolsas por otro medio, puede recibir el dinero dos veces. Revísalo en Wompi y confirma en el resumen del reembolso que quieres continuar.',
+  },
+  REFUND_GATEWAY_CHANNEL_001: {
+    code: 'REFUND_GATEWAY_CHANNEL_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela ya devolvió este dinero: complétalo con el canal «Pasarela de pago».',
   },
   REF_TAX_BREAKDOWN_MISSING_001: {
     code: 'REF_TAX_BREAKDOWN_MISSING_001',
@@ -4612,6 +4817,12 @@ export const ErrorCodes = {
     devMessage:
       'Invoice note source item is missing, ambiguous, or does not belong to the corrected invoice',
   },
+  INVOICING_REFUND_UNCONFIRMED_001: {
+    code: 'INVOICING_REFUND_UNCONFIRMED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
+  },
   INVOICING_NOTE_LIMIT_001: {
     code: 'INVOICING_NOTE_LIMIT_001',
     httpStatus: 422,
@@ -6029,6 +6240,22 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage:
       'Aún no está disponible el valor de la UVT en Vendix. Tus retenciones de este periodo quedan pendientes y se calculan solas cuando se publique.',
+  },
+  // QUI-1207: UVT oficial por año (súper admin).
+  OFFICIAL_UVT_EXISTS: {
+    code: 'OFFICIAL_UVT_EXISTS',
+    httpStatus: 409,
+    devMessage: 'La UVT de ese año ya está registrada.',
+  },
+  OFFICIAL_UVT_NOT_FOUND: {
+    code: 'OFFICIAL_UVT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'La UVT de ese año no está registrada.',
+  },
+  OFFICIAL_UVT_YEAR_INVALID: {
+    code: 'OFFICIAL_UVT_YEAR_INVALID',
+    httpStatus: 422,
+    devMessage: 'Solo se puede registrar la UVT hasta el año siguiente.',
   },
   // FQ5 (RQ5.5, RQ5.6): exógena del generador actual.
   EXOGENOUS_FORMAT_UNAVAILABLE: {
@@ -8067,6 +8294,10 @@ export const ErrorCodes = {
   PAYVAL_RECEIPT_TOO_LARGE: { code: 'PAYVAL_RECEIPT_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 10 MB. Comprime la imagen o el PDF e inténtalo de nuevo.' },
   PAYVAL_RECEIPT_PAYMENT_VOID: { code: 'PAYVAL_RECEIPT_PAYMENT_VOID', httpStatus: 409, devMessage: 'Este pago está anulado y no recibe comprobante.' },
   PAYVAL_RECEIPT_CONFLICT: { code: 'PAYVAL_RECEIPT_CONFLICT', httpStatus: 409, devMessage: 'El comprobante cambió mientras subías el tuyo. Recarga e inténtalo de nuevo.' },
+  // QUI-1351 — comprobante que sube el comensal desde su mesa.
+  PAYVAL_RECEIPT_DINER_TOO_LARGE: { code: 'PAYVAL_RECEIPT_DINER_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.' },
+  PAYVAL_RECEIPT_DINER_NOT_PENDING: { code: 'PAYVAL_RECEIPT_DINER_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente: no necesitas subir el comprobante.' },
+  PAYVAL_RECEIPT_DINER_LIMIT: { code: 'PAYVAL_RECEIPT_DINER_LIMIT', httpStatus: 429, devMessage: 'Llegaste al máximo de intentos para subir el comprobante. Muéstraselo al personal o intenta más tarde.' },
   PAYVAL_RECEIPT_REQUEST_SOURCE: { code: 'PAYVAL_RECEIPT_REQUEST_SOURCE', httpStatus: 400, devMessage: 'Este cobro recibe el comprobante desde su enlace de pago.' },
   PAYVAL_PAYMENT_NOT_PENDING: { code: 'PAYVAL_PAYMENT_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente de validación.' },
   PAYVAL_ORDER_NOT_PENDING_PAYMENT: { code: 'PAYVAL_ORDER_NOT_PENDING_PAYMENT', httpStatus: 409, devMessage: 'La orden de este pago no está pendiente de pago.' },
@@ -8081,6 +8312,7 @@ export const ErrorCodes = {
   PAYVAL_SETTINGS_INVALID: { code: 'PAYVAL_SETTINGS_INVALID', httpStatus: 400, devMessage: 'La configuración del asistente tiene un valor fuera de rango.' },
   PAYVAL_BANK_ACCOUNT_INVALID: { code: 'PAYVAL_BANK_ACCOUNT_INVALID', httpStatus: 400, devMessage: 'Elige cuentas bancarias activas de la tienda.' },
   PAYVAL_PARTIAL_PAYMENT: { code: 'PAYVAL_PARTIAL_PAYMENT', httpStatus: 409, devMessage: 'Esta transferencia no cubre el saldo de la orden o la orden tiene otro pago por confirmar. Usa «Registrar pago» en la orden.' },
+  PAYVAL_EXCEEDS_CREDIT_BALANCE: { code: 'PAYVAL_EXCEEDS_CREDIT_BALANCE', httpStatus: 409, devMessage: 'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.' },
   PAYVAL_NOTICE_MISMATCH: { code: 'PAYVAL_NOTICE_MISMATCH', httpStatus: 409, devMessage: 'El aviso no corresponde a este pago: el valor o la cuenta de destino no coinciden.' },
   PAYVAL_MAILBOX_UNAVAILABLE: { code: 'PAYVAL_MAILBOX_UNAVAILABLE', httpStatus: 409, devMessage: 'La recepción de correos no está habilitada en este entorno.' },
   PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso está fuera de la ventana del pago o llegó a una cuenta no configurada: confirma que verificaste el pago en tu banco para usarlo.' },
@@ -9657,6 +9889,20 @@ export const ErrorCodes = {
     devMessage:
       'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso. Si no, y algún abono se recibió en Cuentas por Cobrar, cancela la orden; si todos se cobraron en la orden, cobra el saldo y reembolsa el ítem.',
   },
+  // QUI-1333 — cancelación parcial (N de Q unidades) que la línea no admite.
+  ORD_ITEM_PARTIAL_CANCEL_001: {
+    code: 'ORD_ITEM_PARTIAL_CANCEL_001',
+    httpStatus: 409,
+    devMessage:
+      'Este ítem no admite cancelar solo una parte de sus unidades: cancélalo completo y vuelve a agregar las que sí van.',
+  },
+  // QUI-1333 — la cantidad a cancelar de una parcial no es válida para la línea.
+  ORD_ITEM_PARTIAL_CANCEL_QTY_001: {
+    code: 'ORD_ITEM_PARTIAL_CANCEL_QTY_001',
+    httpStatus: 400,
+    devMessage:
+      'La cantidad a cancelar no es válida para este ítem. Actualiza la orden y vuelve a elegir cuántas unidades cancelar.',
+  },
   // QUI-1259 — misma regla al editar los productos de una orden creada o en borrador.
   ORD_EDIT_CREDIT_PAID_001: {
     code: 'ORD_EDIT_CREDIT_PAID_001',
@@ -9721,6 +9967,25 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'La sesión de mesa ya fue cobrada; no se puede cobrar dos veces',
+  },
+  // QUI-1343 — what the staff saw is no longer what the check owes.
+  POS_TABLE_BALANCE_CHANGED_001: {
+    code: 'POS_TABLE_BALANCE_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar',
+  },
+  POS_TABLE_CHARGE_IN_PROGRESS_001: {
+    code: 'POS_TABLE_CHARGE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar',
+  },
+  // QUI-1351 — confirmar un pago pendiente de mesa es de quien maneja caja.
+  POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001: {
+    code: 'POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001',
+    httpStatus: 403,
+    devMessage:
+      'Solo quien maneja la caja puede confirmar este pago. Pídele a caja que lo confirme.',
   },
   POS_TABLE_SESSION_PROJECTION_FAILED_001: {
     code: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',
@@ -10370,6 +10635,18 @@ export const ErrorCodes = {
     code: 'CRM_INBOX_009',
     httpStatus: 409,
     devMessage: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  },
+  // QUI-1337: se valida antes de llamar a WhatsApp.
+  CRM_INBOX_010: {
+    code: 'CRM_INBOX_010',
+    httpStatus: 422,
+    devMessage:
+      'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
+  },
+  CRM_INBOX_011: {
+    code: 'CRM_INBOX_011',
+    httpStatus: 422,
+    devMessage: 'Completa todos los datos de la plantilla antes de enviarla.',
   },
   // QUI-1215: el estado de la IA de los flujos no está conectado en este proceso.
   CRM_AGENT_UNAVAILABLE: {

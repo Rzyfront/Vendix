@@ -11,6 +11,8 @@ describe('AutoEntryService.onInstallmentPaymentReceived — abono inicial con cu
     'payment.received.cash': '110505',
     'payment.received.bank': '111005',
     'installment_payment.received.accounts_receivable': '130505',
+    'payment.received.wompi': '111005',
+    'wallet.topup.customer_advance': '280505',
   };
 
   const build = (opts: {
@@ -115,6 +117,21 @@ describe('AutoEntryService.onInstallmentPaymentReceived — abono inicial con cu
     expect(linesOf(create)).toEqual([
       expect.objectContaining({ account_code: '110505', debit_amount: 500000 }),
       expect.objectContaining({ account_code: '130505', credit_amount: 500000 }),
+    ]);
+  });
+
+  it('QUI-1287: el sobrante de un pago en línea va a Bancos contra anticipos de clientes, sin tocar CxC', async () => {
+    const { service, create } = build({ methodName: 'wompi' });
+    await service.onInstallmentPaymentUnapplied({
+      payment_id: 901, amount: 20000, store_id: 1, organization_id: 7,
+      store_payment_method_id: 3, order_id: 42, order_number: 'ORD-42',
+      customer: { id: 9, type: 'customer' },
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0]).toMatchObject({ source_type: 'installment_payment.unapplied', source_id: 901 });
+    expect(linesOf(create)).toEqual([
+      expect.objectContaining({ account_code: '111005', debit_amount: 20000, credit_amount: 0 }),
+      expect.objectContaining({ account_code: '280505', debit_amount: 0, credit_amount: 20000, third_party: { id: 9, type: 'customer' } }),
     ]);
   });
 });

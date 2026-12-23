@@ -47,6 +47,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       prisma, { push: jest.fn() } as any, { getStoreCurrency: jest.fn().mockResolvedValue('COP') } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
       {} as any, {} as any, {} as any, {} as any, {} as any, orderFlow as any, emitter as any, {} as any,
       { send: jest.fn().mockResolvedValue(null) } as any,
+      {} as any,
     );
     jest.spyOn(service as any, 'emit').mockImplementation(() => undefined);
     jest.spyOn(service, 'findOne').mockResolvedValue({ id: 30, order: { id: 200 } } as any);
@@ -595,6 +596,13 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       expect((service as any).emit).toHaveBeenCalledWith(1, 30, 'item_cancelled', { order_id: 200, item_id: 501 });
       // Only a notice: the order already cancelled the line with the table rules.
       expect(tx.service_sessions.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1333 N1: una cancelación parcial dice cuántas unidades se cancelaron', async () => {
+      const { tx } = cancelledFromOrder();
+      prisma.order_items.findFirst.mockResolvedValue({ product_name: 'Hamburguesa' });
+      await expect(service.announceItemCancelledFromOrder(200, 501, 2)).resolves.toBe(30);
+      expect((service as any).writeProgress).toHaveBeenCalledWith(tx, 1, 30, 'item_cancelled', 9, 'Se cancelaron 2 de Hamburguesa desde la orden');
     });
 
     it('sin atención activa para la orden, el ítem cancelado no deja rastro en estaciones', async () => {

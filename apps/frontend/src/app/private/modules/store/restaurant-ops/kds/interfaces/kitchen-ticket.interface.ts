@@ -130,6 +130,11 @@ export interface KitchenTicketItem {
   variant_label?: string | null;
   quantity: number;
   /**
+   * QUI-1333 — unidades canceladas desde la orden mientras la comanda sigue
+   * viva: `quantity` ya es lo que queda; el tablero muestra «−N canceladas».
+   */
+  cancelled_quantity?: number;
+  /**
    * QUI-1278 — producto que no se prepara: nace `ready` («Por entregar») y se
    * cierra con «Entregar» (`delivered`). Sin receta ni preparación.
    */
@@ -236,6 +241,8 @@ export interface KitchenTicket {
      * aplanada por el backend desde la última sesión de la orden.
      */
     table_note?: string | null;
+    /** QUI-1366 — mesa o atención abierta: al cliente le entrega el mesero, no el KDS. */
+    served_in_place?: boolean;
     users?: { first_name: string; last_name: string } | null;
     /** HOTFIX 18-dic: mesero que abrió la orden (usuario creador). */
     users_orders_created_by?: { first_name: string | null; last_name: string | null } | null;
@@ -263,9 +270,35 @@ export interface KitchenTicket {
    */
   business_date?: string | Date | null;
   ready_at?: string | Date | null;
+  /** QUI-1329 — hora de entrega y de cancelación; null en tickets anteriores. */
+  delivered_at?: string | Date | null;
+  cancelled_at?: string | Date | null;
+  /** QUI-1301 — cuándo se imprimió SOLA la comanda (cocina híbrida). */
+  auto_printed_at?: string | Date | null;
+  /**
+   * QUI-1301 — solo en la respuesta de la acción que inició el ticket (cocina
+   * híbrida «Al pasar a preparación»): este equipo debe imprimir la comanda.
+   * El backend lo entrega una sola vez por ticket; nunca llega por SSE.
+   */
+  print_comanda?: boolean;
   created_at?: string | Date | null;
   updated_at?: string | Date | null;
   items: KitchenTicketItem[];
+}
+
+/**
+ * QUI-1329 — un ticket entregado o cancelado del día, sin su contenido. El
+ * tablero guarda todos estos índices (pesan casi nada) y solo unos pocos
+ * tickets completos: de aquí salen los totales y qué falta traer.
+ */
+export interface KdsClosedTicketRef {
+  id: number;
+  kds_id?: number;
+  status: 'delivered' | 'cancelled';
+  business_date?: string | Date | null;
+  updated_at?: string | Date | null;
+  has_dishes: boolean;
+  has_deliveries: boolean;
 }
 
 /**
@@ -280,6 +313,7 @@ export type KdsEvent =
       total: number;
       server_ts: number;
       window_minutes: number;
+      closed?: KdsClosedTicketRef[];
       error?: string;
     }
   | {
@@ -323,6 +357,8 @@ export interface KdsSnapshotResponse {
   total: number;
   server_ts: number;
   window_minutes: number;
+  /** Índice de los cerrados del día; solo si se pidió `closedLimit`. */
+  closed?: KdsClosedTicketRef[];
 }
 
 /**

@@ -39,6 +39,9 @@ import {
   TransferTableSessionDto,
   ReassignTableSessionDto,
   TableOrderReassignmentEvidence,
+  OrderTableAssignmentPreview,
+  AssignOrderToTableDto,
+  AssignOrderToTableResult,
 } from '../interfaces';
 import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
 
@@ -325,10 +328,17 @@ export class TablesService {
   cancelOrderItem(
     sessionId: number,
     orderItemId: number,
-    body: { reason: string; cancellation_type?: 'before_fire' | 'after_fire_reused' | 'after_fire_waste' },
-  ): Observable<TableSession> {
+    body: {
+      reason: string;
+      cancellation_type?: 'before_fire' | 'after_fire_reused' | 'after_fire_waste';
+      /** QUI-1333 — unidades a cancelar (ausente = la línea entera). */
+      quantity?: number;
+      /** QUI-1333 — cantidad de la línea que se vio (idempotencia). */
+      expected_quantity?: number;
+    },
+  ): Observable<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }> {
     return this.http
-      .post<ApiResponse<TableSession>>(
+      .post<ApiResponse<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/items/${orderItemId}/cancel`,
         body,
       )
@@ -551,6 +561,56 @@ export class TablesService {
       );
   }
 
+  /**
+   * Hotfix «asignar mesa desde el detalle de la orden» — resumen de la
+   * confirmación (qué pasa con el envío y el total, o por qué no se puede).
+   */
+  previewOrderTableAssignment(orderId: number): Observable<OrderTableAssignmentPreview> {
+    return this.http
+      .get<ApiResponse<OrderTableAssignmentPreview>>(
+        `${this.apiUrl}/store/table-sessions/assign-order/${orderId}/preview`,
+      )
+      .pipe(map((res) => res.data), catchError(this.handleError));
+  }
+
+  /**
+   * Pasa la orden a consumo en el local sobre la mesa elegida. El backend
+   * re-evalúa el dinero bajo lock; `expected.shipping_cost` y
+   * `expected.grand_total` son el envío y el total que se mostraron en la
+   * confirmación (si alguno cambió, responde 409).
+   */
+  assignOrderToTable(
+    orderId: number,
+    targetTableId: number,
+    expected?: { shipping_cost: number; grand_total: number },
+  ): Observable<AssignOrderToTableResult> {
+    const dto: AssignOrderToTableDto = {
+      order_id: orderId,
+      target_table_id: targetTableId,
+      ...(expected
+        ? {
+            expected_shipping_cost: expected.shipping_cost,
+            expected_grand_total: expected.grand_total,
+          }
+        : {}),
+    };
+    return this.http
+      .post<ApiResponse<AssignOrderToTableResult>>(
+        `${this.apiUrl}/store/table-sessions/assign-order`,
+        dto,
+      )
+      .pipe(
+        map((res) => res.data),
+        switchMap((result) => this.getFloorMap().pipe(
+          map(() => result),
+          // La asignación ya quedó guardada: un fallo al refrescar el plano
+          // no es un fallo de escritura (el SSE actualiza a los demás).
+          catchError(() => of(result)),
+        )),
+        catchError(this.handleError),
+      );
+  }
+
   private handleReassignmentError = (error: unknown): Observable<never> => {
     const parsed = parseApiError(error);
     let message: string;
@@ -624,6 +684,21 @@ export class TablesService {
   }
 
   /**
+   * QUI-1351 — pagos pendientes y ya recibidos de la cuenta, con su comprobante
+   * (`GET /store/table-sessions/:id/payments`).
+   */
+  listPayments(sessionId: number): Observable<PaymentPendingView[]> {
+    return this.http
+      .get<ApiResponse<PaymentPendingView[]>>(
+        `${this.apiUrl}/store/table-sessions/${sessionId}/payments`,
+      )
+      .pipe(
+        map((res) => res.data ?? []),
+        catchError(this.handleError),
+      );
+  }
+
+  /**
    * Staff-side confirmation of a pending table-session payment
    * (`POST /store/table-sessions/:id/payments/:paymentId/confirm`).
    *
@@ -683,6 +758,9 @@ export class TablesService {
       ...(payload.seller_code ? { seller_code: payload.seller_code } : {}),
       subtotal: payload.subtotal,
       total_amount: payload.total_amount,
+      ...(payload.expected_amount_due != null
+        ? { expected_amount_due: payload.expected_amount_due }
+        : {}),
       ...(hasMultiPayments
         ? { payments: payload.payments }
         : {
@@ -701,7 +779,7 @@ export class TablesService {
               ? { bank_account_id: payload.bank_account_id }
               : {}),
           }),
-      ...(payload.tip_amount != null && payload.tip_amount > 0
+      ...(payload.tip_amount != null
         ? {
             tip_amount: payload.tip_amount,
             ...(payload.tip_type != null ? { tip_type: payload.tip_type } : {}),

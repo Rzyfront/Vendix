@@ -6,7 +6,7 @@ import {
   CardComponent,
   DialogService,
   EmptyStateComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   PaginationComponent,
   ResponsiveDataViewComponent,
@@ -36,7 +36,7 @@ type RecordView = RecordRow & Record<string, unknown>;
     AlertBannerComponent,
     CardComponent,
     EmptyStateComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
@@ -71,22 +71,12 @@ type RecordView = RecordRow & Record<string, unknown>;
         </div>
 
         <app-card [responsive]="true" [padding]="false" overflow="visible">
-          <div
-            class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-          >
-            <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-              <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-                {{ c.name }} ({{ totalItems() }})
-              </h2>
-              <app-inputsearch
-                class="w-full md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar por título o referencia..."
-                [debounceTime]="300"
-                (searchChange)="onSearch($event)"
-              />
-            </div>
-          </div>
+          <app-list-search-bar
+            [label]="c.name"
+            placeholder="Buscar por título o referencia..."
+            (searchChange)="onSearch($event)"
+            [showOptions]="false"
+          />
 
           @if (listError()) {
             <app-alert-banner variant="danger" icon="alert-circle">{{ listError() }}</app-alert-banner>

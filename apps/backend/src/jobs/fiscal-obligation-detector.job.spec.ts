@@ -40,9 +40,21 @@ describe('FiscalObligationDetectorJob · revenue_over_uvt (QUI-1286)', () => {
           .mockResolvedValue({ created_at: new Date('2020-01-01T00:00:00.000Z') }),
       },
       uvt_values: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValue(opts.uvt ? { value_cop: opts.uvt } : null),
+        findMany: jest.fn(({ where }: any) =>
+          Promise.resolve(
+            opts.uvt
+              ? [{ accounting_entity_id: null, year: where.year.lte, value_cop: opts.uvt }]
+              : [],
+          ),
+        ),
+      },
+      official_uvt_values: {
+        findFirst: jest.fn(({ where }: any) =>
+          Promise.resolve({
+            year: where.year.lte,
+            value_cop: where.year.lte === 2026 ? 52374 : 49799,
+          }),
+        ),
       },
       orders: { aggregate, count: jest.fn().mockResolvedValue(0) },
       invoices: {

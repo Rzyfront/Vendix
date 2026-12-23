@@ -31,7 +31,8 @@ import { Order } from '../../interfaces/order.interface';
 import { ServiceStationsService, type SessionCharge } from '../../../reservations/components/service-stations/service-stations.service';
 import { heldDepositApplicable, sessionPaidLines } from '../../../reservations/components/service-stations/session-page/utils/session-pre-bill.util';
 import { OrderCouponSectionComponent } from '../order-coupon-section/order-coupon-section.component';
-import { sumSettledPayments } from '../../utils/order-settlement.util';
+import { sumPendingOnlineAbonos, sumSettledPayments } from '../../utils/order-settlement.util';
+import { PosWalletService } from '../../../pos/services/pos-wallet.service';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
@@ -74,8 +75,11 @@ export interface OrderPaymentPaidLine {
  * NOTE on credit: the collector's `credito` mode (installment-plan creation via
  * `CreditTerms`) is intentionally NOT enabled here — the order-flow backend has
  * no plan-creation endpoint (`flow/credit-payment` accepts the abono `PayOrderDto`,
- * not plan terms). Enabling it would ship an unmappable tab. Wompi/wallet are also
- * disabled to match the previous modal's capabilities (direct + reference methods).
+ * not plan terms). Enabling it would ship an unmappable tab.
+ *
+ * QUI-1287: a credit abono can combine every method, including Wallet and Wompi
+ * (`flow/credit-payment` settles them). `flow/pay` cannot, so they stay off for
+ * a regular order.
  */
 @Component({
   selector: 'app-order-payment-modal',
@@ -172,6 +176,18 @@ export class OrderPaymentModalComponent {
     const order = this.order();
     return Number(order?.subtotal_amount ?? 0) + Number(order?.tax_amount ?? 0);
   });
+  /**
+   * QUI-1362 — propina que el total ya trae (p. ej. de un cobro anulado): el
+   * servidor la reemplaza por la nueva, así que el total en pantalla también.
+   * Con abonos vigentes la propina puede estar pagada y no se toca, salvo en una
+   * cuenta `draft`: ahí ningún cobro con propina quedó vigente.
+   */
+  protected readonly replaceableTip = computed<number>(() =>
+    this.isCreditOrder() ||
+    (this.manualPaymentPending() && this.order()?.state !== 'draft')
+      ? 0
+      : Number(this.order()?.tip_amount ?? 0) || 0,
+  );
 
   constructor() {
     // QUI-1169 r2: Orders/POS do not know the session anticipo; read it from the session once per opening.
@@ -270,11 +286,35 @@ export class OrderPaymentModalComponent {
 
   /** QUI-1169 r4: credit balance the abono can cover, net of the held anticipo (equals `remainingBalance` without one). */
   readonly creditBalance = computed<number>(() => {
-    const held = this.isCreditOrder() ? this.effectiveHeldDeposit() : 0;
-    return held > 0
-      ? Math.max(0, Math.round((this.remainingBalance() - held) * 100) / 100)
+    const reserved = this.isCreditOrder()
+      ? this.effectiveHeldDeposit() + this.pendingOnlineAbono()
+      : 0;
+    return reserved > 0
+      ? Math.max(0, Math.round((this.remainingBalance() - reserved) * 100) / 100)
       : this.remainingBalance();
   });
+
+  /** QUI-1287: online abonos awaiting confirmation; their amount cannot be charged again. */
+  readonly pendingOnlineAbono = computed<number>(() =>
+    this.isCreditOrder() ? sumPendingOnlineAbonos(this.order()?.payments) : 0,
+  );
+
+  /** QUI-1287: Wallet needs the customer of the credit sale. */
+  readonly abonoCustomer = computed<{ id: number } | null>(() => {
+    const id = Number(this.order()?.customer_id);
+    return this.isCreditOrder() && Number.isFinite(id) && id > 0 ? { id } : null;
+  });
+  readonly walletInfo = signal<{ balance: number } | null>(null);
+
+  onWalletLookup(event: { id: number | string }): void {
+    this.walletInfo.set(null);
+    this.injector
+      .get(PosWalletService)
+      .getCustomerWallet(Number(event.id))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      // Sin Wallet el saldo es 0: el cobrador explica que no alcanza.
+      .subscribe((wallet) => this.walletInfo.set({ balance: wallet?.available ?? 0 }));
+  }
 
   /** What was already paid: the host lines, or the session lines (with the anticipo) read here. */
   readonly effectivePaidLines = computed<OrderPaymentPaidLine[]>(() => {

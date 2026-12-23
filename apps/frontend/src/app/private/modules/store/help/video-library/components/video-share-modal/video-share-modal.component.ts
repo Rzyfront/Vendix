@@ -227,7 +227,7 @@ import { Video } from '../../models/video.model';
 
       .video-category {
         font-weight: 500;
-        color: var(--color-primary, #2563eb);
+        color: var(--vx-primary-text, var(--color-primary, #2563eb));
       }
 
       .meta-dot {

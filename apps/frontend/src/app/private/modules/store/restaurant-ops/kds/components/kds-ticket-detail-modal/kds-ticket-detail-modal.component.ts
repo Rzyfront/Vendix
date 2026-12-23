@@ -34,7 +34,18 @@ import {
   formatAddonQuantity,
   scaleRecipeComponentQty,
 } from '../../utils/kds-addon.util';
-import { canToggleDish, dishProgress, isDishDone } from '../../utils/kds-item-progress.util';
+import {
+  byDeliveryTurn,
+  canStationDeliver,
+  canToggleDish,
+  DELIVERY_BUTTON_CLASSES,
+  deliveryTurn,
+  dishProgress,
+  isDeliveryOnlyTicket,
+  isDishDone,
+} from '../../utils/kds-item-progress.util';
+import { closedTimes, formatDuration } from '../../utils/kds-ticket-times.util';
+import { KdsElapsedComponent } from '../kds-elapsed/kds-elapsed.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   ProductProfileModalComponent,
@@ -79,6 +90,7 @@ interface RecipeLoadState {
     BadgeComponent,
     ProductProfileModalComponent,
     TableNotePillComponent,
+    KdsElapsedComponent,
   ],
   templateUrl: './kds-ticket-detail-modal.component.html',
   styleUrl: './kds-ticket-detail-modal.component.scss',
@@ -157,6 +169,12 @@ export class KdsTicketDetailModalComponent {
    * `KitchenTicketsService.revert`.
    */
   readonly revertClicked = output<KitchenTicket>();
+  /**
+   * QUI-1301 — «Reimprimir comanda» (cocina híbrida o física). Manual: siempre
+   * imprime en este equipo, sin tocar la marca de impresión automática.
+   */
+  readonly canReprint = input<boolean>(false);
+  readonly reprintClicked = output<KitchenTicket>();
   /**
    * "Crear receta" para un plato sin receta — re-emitido al board, que
    * deep-linkea a `recipes/new?product_id=…`. Mismo CTA que la card.
@@ -323,21 +341,22 @@ export class KdsTicketDetailModalComponent {
     ),
   );
 
-  /** QUI-1278 — ticket de puras líneas «Por entregar»: sin Iniciar ni Listo. */
-  readonly isDeliveryOnlyTicket = computed(() => {
-    const items = this.ticketDisplay()?.items ?? [];
-    return items.length > 0 && items.every((it) => it.is_delivery_only === true);
-  });
+  /** QUI-1278 — ticket de puras líneas «Por entregar»: sin Iniciar. */
+  readonly isDeliveryOnlyTicket = computed(() => isDeliveryOnlyTicket(this.ticketDisplay()));
 
   canDeliverItem(item: KitchenTicketItem): boolean {
-    const status = this.ticketDisplay()?.status;
-    return (
-      item.is_delivery_only === true &&
-      item.status === 'ready' &&
-      status !== 'cancelled' &&
-      status !== 'expired' &&
-      status !== 'delivered'
-    );
+    return canStationDeliver(this.ticketDisplay(), item);
+  }
+
+  /** R48 — mismo orden y énfasis que la tarjeta. */
+  readonly orderedItems = computed(() => {
+    const ticket = this.ticketDisplay();
+    return ticket ? byDeliveryTurn(ticket) : [];
+  });
+  readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
+
+  deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
+    return deliveryTurn(this.ticketDisplay(), item);
   }
 
   /** QUI-1327 — «N de M listos». */
@@ -376,15 +395,12 @@ export class KdsTicketDetailModalComponent {
     return itemInactiveRecipeId(item);
   }
 
-  readonly elapsedLabel = computed(() => {
+  /** QUI-1329 — tiempos guardados (preparación, entrega) cuando ya no cuenta. */
+  readonly closedTimes = computed(() => {
     const t = this.ticketDisplay();
-    if (!t?.fired_at) return '—';
-    const fired = t.fired_at instanceof Date ? t.fired_at : new Date(t.fired_at);
-    if (Number.isNaN(fired.getTime())) return '—';
-    const sec = Math.max(0, Math.floor((Date.now() - fired.getTime()) / 1000));
-    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
-    const ss = String(sec % 60).padStart(2, '0');
-    return `${mm}:${ss}`;
+    return t
+      ? closedTimes(t).map((time) => ({ ...time, value: formatDuration(time.seconds) }))
+      : [];
   });
 
   /**
@@ -401,7 +417,7 @@ export class KdsTicketDetailModalComponent {
   /**
    * Etiqueta legible del estado DESTINO al revertir (paso anterior).
    *  - in_preparation → 'Pendiente'
-   *  - ready          → 'En preparación'
+   *  - ready          → 'En preparación' ('Pendiente' si no hay nada que preparar)
    *  - delivered      → 'Listo'
    *  - cancelled      → 'Listo'
    */
@@ -411,7 +427,7 @@ export class KdsTicketDetailModalComponent {
       case 'in_preparation':
         return 'Pendiente';
       case 'ready':
-        return 'En preparación';
+        return this.isDeliveryOnlyTicket() ? 'Pendiente' : 'En preparación';
       case 'delivered':
         return 'Listo';
       case 'cancelled':
@@ -719,6 +735,15 @@ export class KdsTicketDetailModalComponent {
       roles.includes('SUPER_ADMIN')
     );
   }
+  onReprint(): void {
+    const t = this.ticketDisplay();
+    if (t && this.canReprint()) this.reprintClicked.emit(t);
+  }
+  /** La comanda de un ticket cancelado o vencido no se reimprime. */
+  readonly showReprint = computed(() => {
+    const t = this.ticketDisplay();
+    return this.canReprint() && !!t && t.status !== 'cancelled' && t.status !== 'expired';
+  });
   onRevert(): void {
     const t = this.ticketDisplay();
     if (t) this.revertClicked.emit(t);

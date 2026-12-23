@@ -12,7 +12,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
+import { DOCUMENT } from '@angular/common';
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import {
@@ -20,12 +20,15 @@ import {
   CurrencyFormatService,
 } from '../../../../../shared/pipes/currency';
 import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
+import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component';
+import { OrderDetailSheetComponent } from '../order-detail-sheet/order-detail-sheet.component';
 
 /**
  * Chasis de la barra fija inferior de la tienda en línea (`<1024px`): cantidad,
  * total, «Ver detalle» con su cajón y el botón principal. Lo usan la barra del
  * carrito (`app-cart-bar`) y la del checkout; cada una aporta sus cifras, sus
  * acciones y el contenido del cajón por plantillas (se crean solo al abrirlo).
+ * El cajón «Tu pedido» es `app-order-detail-sheet`, compartido con la mesa.
  *
  * El `CurrencyPipe` de Vendix es impuro y lee la moneda del tenant: por eso
  * `[attr.data-currency]` en los nodos raíz (re-render bajo OnPush).
@@ -36,11 +39,15 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
   imports: [
     IconComponent,
     CurrencyPipe,
-    NgTemplateOutlet,
     BottomBarClearanceDirective,
+    WhatsappLogoComponent,
+    OrderDetailSheetComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '(document:keydown.escape)': 'closeDetail()' },
+  host: {
+    '(document:keydown.escape)': 'closeDetail()',
+    '[class.store-bottom-bar--desktop]': 'showOnDesktop()',
+  },
   template: `
     <div
       class="cart-bar"
@@ -84,6 +91,10 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
         </span>
       </button>
 
+      <!-- Acción secundaria opcional junto al botón principal (p. ej.
+           «Finalizar por WhatsApp» en la barra del carrito). -->
+      <ng-content select="[barAction]" />
+
       <button
         type="button"
         class="cart-bar__cta"
@@ -102,66 +113,29 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
           } @else {
             {{ ctaLabel() }}
           }
-          <app-icon [name]="ctaIcon()" [size]="16" />
+          @if (ctaWhatsappLogo()) {
+            <app-whatsapp-logo [size]="16" />
+          } @else {
+            <app-icon [name]="ctaIcon()" [size]="16" />
+          }
         }
       </button>
     </div>
 
     @if (detailOpen()) {
-      <div class="sheet-overlay" (click)="closeDetail()" aria-hidden="true"></div>
-      <div
-        class="sheet-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Detalle de tu pedido"
-        [attr.data-currency]="currencyCode()"
-      >
-        <button
-          type="button"
-          class="sheet-handle"
-          (click)="closeDetail()"
-          aria-label="Cerrar detalle"
-        ></button>
-
-        <div class="sheet-header">
-          <h3 class="sheet-title">
-            Tu pedido
-            <span class="sheet-count">({{ itemsLabel() }})</span>
-          </h3>
-          <button
-            type="button"
-            class="sheet-close"
-            (click)="closeDetail()"
-            aria-label="Cerrar"
-          >
-            <app-icon name="x" [size]="20" />
-          </button>
-        </div>
-
-        <div class="sheet-body">
-          <div class="sheet-lines">
-            <ng-container [ngTemplateOutlet]="linesTemplate()" />
-          </div>
-
-          <div class="sheet-breakdown">
-            <ng-container [ngTemplateOutlet]="breakdownTemplate()" />
-          </div>
-        </div>
-
-        <div class="sheet-footer">
-          <button
-            type="button"
-            class="cart-bar__cta cart-bar__cta--full"
-            (click)="closeDetail(); cta.emit()"
-            [disabled]="ctaDisabled() || ctaLoading()"
-          >
-            {{ ctaLabel() }}
-            <app-icon [name]="ctaIcon()" [size]="16" />
-          </button>
-
-          <ng-container [ngTemplateOutlet]="footerTemplate()" />
-        </div>
-      </div>
+      <app-order-detail-sheet
+        [itemCount]="itemCount()"
+        [linesTemplate]="linesTemplate()"
+        [breakdownTemplate]="breakdownTemplate()"
+        [footerTemplate]="footerTemplate()"
+        [ctaLabel]="ctaLabel()"
+        [ctaIcon]="ctaIcon()"
+        [ctaWhatsappLogo]="ctaWhatsappLogo()"
+        [ctaDisabled]="ctaDisabled()"
+        [ctaLoading]="ctaLoading()"
+        (closed)="closeDetail()"
+        (cta)="closeDetail(); cta.emit()"
+      />
     }
   `,
   styles: [
@@ -268,7 +242,7 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
         gap: 2px;
         font-size: var(--fs-xs, 12px);
         font-weight: 600;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .cart-bar__cta {
@@ -308,10 +282,6 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
         box-shadow: none;
       }
 
-      .cart-bar__cta--full {
-        width: 100%;
-      }
-
       /* ---------- Variante con «volver» (checkout) ---------- */
       /* Si un total enorme no cabe, el botón baja de línea: el total nunca se
          corta ni se encima. */
@@ -341,7 +311,7 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
         border: 1px solid var(--color-border);
         border-radius: var(--radius-lg, 12px);
         background: transparent;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         cursor: pointer;
       }
 
@@ -374,6 +344,21 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
       }
 
       @media (max-width: 379.98px) {
+        /* Barra del carrito (con WhatsApp y «Entrar» al lado del total): más
+           compacta para que el total y el botón no se corten a 360 px. La
+           variante --nav (checkout) sobrescribe abajo con sus propios valores. */
+        .cart-bar {
+          gap: 8px;
+        }
+
+        .cart-bar__summary {
+          gap: 8px;
+        }
+
+        .cart-bar__cta {
+          padding: 0 14px;
+        }
+
         .cart-bar--nav {
           gap: 6px;
         }
@@ -396,121 +381,10 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
           font-size: 14px;
         }
 
-        .cart-bar--nav .cart-bar__cta app-icon {
+        .cart-bar--nav .cart-bar__cta app-icon,
+        .cart-bar--nav .cart-bar__cta app-whatsapp-logo {
           display: none;
         }
-      }
-
-      /* ---------- Cajón del detalle ---------- */
-      .sheet-overlay {
-        position: fixed;
-        inset: 0;
-        z-index: 50;
-        background: rgba(15, 23, 42, 0.5);
-        animation: sheet-fade 0.2s ease;
-      }
-
-      .sheet-drawer {
-        position: fixed;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 51;
-        display: flex;
-        flex-direction: column;
-        max-height: 88vh;
-        background: var(--color-surface);
-        border-radius: 20px 20px 0 0;
-        box-shadow: 0 -12px 40px -12px rgba(15, 23, 42, 0.35);
-        padding: 6px 16px calc(16px + env(safe-area-inset-bottom, 0px));
-        animation: sheet-slide-up 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-      }
-
-      .sheet-handle {
-        width: 44px;
-        height: 5px;
-        padding: 0;
-        border: none;
-        border-radius: 999px;
-        background: var(--color-border);
-        margin: 6px auto 10px;
-        cursor: pointer;
-        flex-shrink: 0;
-      }
-
-      .sheet-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding-bottom: 12px;
-        margin-bottom: 12px;
-        border-bottom: 1px solid var(--color-border);
-        flex-shrink: 0;
-      }
-
-      .sheet-title {
-        margin: 0;
-        font-size: 16px;
-        font-weight: 700;
-        color: var(--color-text-primary);
-      }
-
-      .sheet-count {
-        font-size: 13px;
-        font-weight: 500;
-        color: var(--color-text-secondary);
-      }
-
-      .sheet-close {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 36px;
-        height: 36px;
-        border: none;
-        border-radius: 50%;
-        background: transparent;
-        color: var(--color-text-secondary);
-        cursor: pointer;
-        flex-shrink: 0;
-      }
-
-      .sheet-close:hover {
-        background: var(--color-muted);
-        color: var(--color-text-primary);
-      }
-
-      .sheet-body {
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-        overflow-y: auto;
-        flex: 1;
-        min-height: 0;
-      }
-
-      .sheet-lines {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-
-      .sheet-breakdown {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        padding: 12px;
-        border-radius: var(--radius-lg, 12px);
-        background: var(--color-muted, var(--color-background));
-      }
-
-      .sheet-footer {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        padding-top: 12px;
-        flex-shrink: 0;
       }
 
       @keyframes cart-bar-slide-up {
@@ -540,35 +414,31 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
         }
       }
 
-      @keyframes sheet-fade {
-        from {
-          opacity: 0;
-        }
-        to {
-          opacity: 1;
-        }
-      }
-
-      @keyframes sheet-slide-up {
-        from {
-          transform: translateY(100%);
-        }
-        to {
-          transform: translateY(0);
-        }
-      }
-
       @media (min-width: 1024px) {
-        :host {
+        :host(:not(.store-bottom-bar--desktop)) {
           display: none;
+        }
+
+        /* Escritorio (solo con showOnDesktop): el contenido se alinea con el
+           ancho de la tienda y el cajón queda centrado. */
+        :host(.store-bottom-bar--desktop) .cart-bar {
+          padding-inline: max(24px, calc((100% - 1200px) / 2));
+        }
+
+        :host(.store-bottom-bar--desktop) .cart-bar__summary {
+          flex: 0 1 auto;
+          margin-right: auto;
+        }
+
+        :host(.store-bottom-bar--desktop) .sheet-drawer {
+          width: min(560px, calc(100% - 48px));
+          margin-inline: auto;
         }
       }
 
       @media (prefers-reduced-motion: reduce) {
         .cart-bar,
-        .cart-bar__badge--pulse,
-        .sheet-overlay,
-        .sheet-drawer {
+        .cart-bar__badge--pulse {
           animation: none;
         }
       }
@@ -588,8 +458,13 @@ export class StoreBottomBarComponent {
   /** Rótulo para celular angosto; sin él se usa siempre `ctaLabel`. */
   readonly ctaShortLabel = input<string | null>(null);
   readonly ctaIcon = input<string>('arrow-right');
+  /** Logo oficial de WhatsApp en lugar de `ctaIcon` (p. ej. «Confirmar por WhatsApp»). */
+  readonly ctaWhatsappLogo = input<boolean>(false);
   readonly ctaDisabled = input<boolean>(false);
   readonly ctaLoading = input<boolean>(false);
+
+  /** Visible también en escritorio (≥1024 px); por defecto solo celular/tablet. */
+  readonly showOnDesktop = input<boolean>(false);
 
   /** Con rótulo, la barra muestra la flecha de volver. */
   readonly backLabel = input<string | null>(null);

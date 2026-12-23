@@ -1,0 +1,332 @@
+// QUI-1301 — Configuración › Mesas › Cocina. Mismo lenguaje que las tarjetas
+// de «Modo de escaneo QR» de la sección vecina (tokens, radios, bordes).
+:host {
+  display: block;
+}
+
+.kitchen-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ks-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary, #111827);
+
+  app-icon {
+    color: var(--vx-primary-text, var(--color-primary, #2563eb));
+  }
+}
+
+.ks-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-text-secondary, #6b7280);
+}
+
+.ks-count {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(var(--color-primary-rgb, 37 99 235), 0.1);
+  color: var(--vx-primary-text, var(--color-primary, #2563eb));
+  font-size: 11px;
+  font-weight: 700;
+}
+
+// ── Modo de cocina ───────────────────────────────────────────────────
+.ks-mode-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.ks-mode-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  background: var(--color-surface, #ffffff);
+  color: var(--color-text-primary, #111827);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+
+  &:hover {
+    border-color: var(--color-primary, #2563eb);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-primary, #2563eb);
+    outline-offset: 2px;
+  }
+
+  &.selected {
+    border-color: var(--color-primary, #2563eb);
+    background: rgba(var(--color-primary-rgb, 37 99 235), 0.06);
+    box-shadow: 0 0 0 1px var(--color-primary, #2563eb);
+  }
+}
+
+.ks-mode-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: rgba(var(--color-primary-rgb, 37 99 235), 0.1);
+  color: var(--vx-primary-text, var(--color-primary, #2563eb));
+}
+
+.ks-mode-title {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.ks-mode-desc {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--color-text-secondary, #6b7280);
+}
+
+.ks-mode-check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--color-primary, #2563eb);
+  color: var(--color-text-on-primary, #fff);
+}
+
+.ks-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-text-secondary, #6b7280);
+
+  app-icon {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: var(--color-info, #3b82f6);
+  }
+}
+
+// ── Panel del híbrido ────────────────────────────────────────────────
+.ks-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  background: var(--color-neutral-100, #f1f5f9);
+}
+
+.ks-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ks-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  background: var(--color-surface, #ffffff);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+
+  &:hover {
+    border-color: var(--color-primary, #2563eb);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-primary, #2563eb);
+    outline-offset: 2px;
+  }
+
+  &.selected {
+    border-color: var(--color-primary, #2563eb);
+    background: rgba(var(--color-primary-rgb, 37 99 235), 0.06);
+
+    .ks-radio {
+      border-color: var(--color-primary, #2563eb);
+
+      &::after {
+        transform: scale(1);
+      }
+    }
+  }
+}
+
+.ks-radio {
+  position: relative;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: 999px;
+  border: 2px solid var(--color-border, #cbd5e1);
+  background: var(--color-surface, #ffffff);
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 2px;
+    border-radius: 999px;
+    background: var(--color-primary, #2563eb);
+    transform: scale(0);
+    transition: transform 0.15s ease;
+  }
+}
+
+.ks-choice-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(var(--color-primary-rgb, 37 99 235), 0.1);
+  color: var(--vx-primary-text, var(--color-primary, #2563eb));
+}
+
+.ks-choice-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ks-choice-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary, #111827);
+}
+
+.ks-choice-desc {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-text-secondary, #6b7280);
+}
+
+.ks-divider {
+  height: 1px;
+  background: var(--color-border, #e5e7eb);
+}
+
+.ks-loading {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0;
+}
+
+.ks-link {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ks-station-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ks-station {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  background: var(--color-surface, #ffffff);
+}
+
+.ks-station-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ks-station-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary, #111827);
+}
+
+.ks-station-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--color-text-secondary, #6b7280);
+}
+
+.ks-footnote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--color-text-secondary, #6b7280);
+
+  app-icon {
+    flex-shrink: 0;
+    margin-top: 1px;
+    color: var(--color-text-muted, #94a3b8);
+  }
+}
+
+// Overrides responsive — SIEMPRE al final.
+@media (min-width: 768px) {
+  .ks-mode-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

@@ -170,7 +170,7 @@ type StatusFilter = ScheduledOrderDisplayStatus | 'all';
         text-transform: capitalize;
       }
       .head.today {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-weight: 700;
       }
       .head small {

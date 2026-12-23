@@ -436,7 +436,7 @@ import { FiscalValidationStepComponent } from './steps/fiscal-validation-step.co
       .primary-btn {
         border: 1px solid var(--color-primary);
         background: var(--color-primary);
-        color: #ffffff;
+        color: var(--color-text-on-primary);
       }
 
       .primary-btn:disabled,

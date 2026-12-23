@@ -85,15 +85,19 @@ describe('KDS — plato por plato', () => {
         dish(3, { status: 'cancelled' }),
         dish(4, { status: 'delivered' }),
         dish(5, { status: 'ready', is_delivery_only: true }),
+        dish(6, { status: 'pending', is_delivery_only: true }),
       ]),
     );
     const opened = jasmine.createSpy('cardClicked');
     fixture.componentInstance.cardClicked.subscribe(opened);
     const el = fixture.nativeElement as HTMLElement;
 
-    expect(all(el, 'kds-card-progress')[0].textContent).toContain('2 de 3 listos');
-    const toggles = all(el, 'kds-item-toggle');
-    expect(toggles.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+    expect(all(el, 'kds-card-progress')[0].textContent).toContain('3 de 5 listos');
+    // R48: las dos entregas de la estación van primero; después, los platos.
+    const pressed = all(el, 'kds-item-toggle').map((b) => b.getAttribute('aria-pressed'));
+    expect(pressed).toEqual(['true', 'false', 'true', 'false']);
+    const dishToggles = () => all(el, 'kds-item-toggle').slice(2);
+    const toggles = dishToggles();
     expect(toggles[1].textContent).toContain('Plato 2');
     expect(toggles[1].getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     expect(
@@ -108,14 +112,14 @@ describe('KDS — plato por plato', () => {
     // Una marca en vuelo bloquea solo su plato.
     fixture.componentRef.setInput('mutatingItemIds', new Set([2]));
     fixture.detectChanges();
-    all(el, 'kds-item-toggle')[1].click();
+    dishToggles()[1].click();
     expect(toggled).toEqual([1, 2]);
-    all(el, 'kds-item-toggle')[0].click();
+    dishToggles()[0].click();
     expect(toggled).toEqual([1, 2, 1]);
 
     fixture.componentRef.setInput('isMutating', true);
     fixture.detectChanges();
-    all(el, 'kds-item-toggle')[0].click();
+    dishToggles()[0].click();
     expect(toggled).toEqual([1, 2, 1]);
   });
 
@@ -156,6 +160,93 @@ describe('KDS — plato por plato', () => {
     ]);
     toggles[1].click();
     expect(toggled).toEqual([2]);
+    fixture.destroy();
+  });
+
+  describe('QUI-1366: lo que se entrega por KDS (cerveza en Barra)', () => {
+    const beer = (status: KitchenTicketItem['status'], order_item?: KitchenTicketItem['order_item']) =>
+      dish(1, { status, is_delivery_only: true, order_item });
+    const bar = (item: KitchenTicketItem, servedInPlace: boolean) => ({
+      ...ticket([item], item.status as KitchenTicket['status']),
+      order: { served_in_place: servedInPlace } as KitchenTicket['order'],
+    });
+    const deliverable = (t: KitchenTicket) =>
+      render(KdsTicketCardComponent, t).fixture.componentInstance.canDeliverItem(t.items![0]);
+
+    it('pendiente ofrece «Listo» en la tarjeta y en el detalle, sin «Entregar»', () => {
+      const t = bar(beer('pending'), true);
+      for (const [type, id] of [
+        [KdsTicketCardComponent, 'kds-delivery-ready'],
+        [KdsTicketDetailModalComponent, 'kds-detail-delivery-ready'],
+      ] as const) {
+        const { fixture } = render<KdsTicketCardComponent | KdsTicketDetailModalComponent>(type, t);
+        const ready: unknown[] = [];
+        fixture.componentInstance.readyClicked.subscribe((e: unknown) => ready.push(e));
+        const button = all(document, id)[0] ?? all(fixture.nativeElement, id)[0];
+        expect(button.textContent).withContext(id).toContain('Listo');
+        // Un solo «Listo» por acción: el del pie ya cubre la comanda de puras entregas.
+        expect(all(fixture.nativeElement, 'kds-item-delivery-ready').length).withContext(id).toBe(0);
+        const target = button.querySelector('button')!;
+        // R48: la acción principal nunca queda aplastada por el texto de ayuda.
+        expect(target.scrollWidth).withContext(id).toBeLessThanOrEqual(target.clientWidth + 1);
+        expect(target.getBoundingClientRect().height).withContext(id).toBeGreaterThanOrEqual(44);
+        target.click();
+        expect(ready.length).withContext(id).toBe(1);
+        expect(fixture.componentInstance.canDeliverItem(t.items![0])).withContext(id).toBeFalse();
+        fixture.destroy();
+      }
+    });
+
+    it('lista y con mesa abierta la entrega el mesero; sin mesa o para llevar, la barra', () => {
+      const table = bar(beer('ready'), true);
+      const el = render(KdsTicketCardComponent, table).fixture.nativeElement as HTMLElement;
+      expect(all(el, 'kds-delivery-ready').length).toBe(0);
+      expect(all(el, 'kds-delivery-cancel-hint')[0].textContent).toContain(
+        'El mesero lo entrega a la mesa.',
+      );
+      expect(all(el, 'kds-item-deliver').length).toBe(0);
+      // R48: atenuado, sin tachar ni resaltar.
+      expect(el.querySelector('.kds-card--waiting')).not.toBeNull();
+      expect(el.querySelector('.kds-card--dispatch, .kds-card__item--done')).toBeNull();
+      expect(deliverable(table)).toBeFalse();
+      expect(deliverable(bar(beer('ready'), false))).toBeTrue();
+      expect(deliverable(bar(beer('ready', { is_takeaway: true } as any), true))).toBeTrue();
+      expect(deliverable(bar(beer('pending'), false))).toBeFalse();
+    });
+  });
+
+  it('R48: lo que la Barra puede entregar va primero y con botón grande; lo que espera al mesero, al final', () => {
+    const t: KitchenTicket = {
+      ...ticket([
+        dish(1, { status: 'ready', is_delivery_only: true }),
+        dish(2),
+        dish(3, { status: 'ready', is_delivery_only: true, order_item: { is_takeaway: true } as any }),
+        dish(4, { status: 'pending', is_delivery_only: true }),
+      ]),
+      order: { served_in_place: true } as KitchenTicket['order'],
+    };
+    const card = render(KdsTicketCardComponent, t);
+    const opened = jasmine.createSpy('cardClicked');
+    card.fixture.componentInstance.cardClicked.subscribe(opened);
+    const el = card.fixture.nativeElement as HTMLElement;
+    const names = Array.from(el.querySelectorAll('.kds-card__name')).map((n) => n.textContent!.trim());
+    expect(names).toEqual(['Plato 3', 'Plato 4', 'Plato 2', 'Plato 1']);
+    expect(el.querySelector('.kds-card--dispatch')).not.toBeNull();
+    const deliver = all(el, 'kds-item-deliver')[0].querySelector('button')!;
+    expect(deliver.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+
+    // En una comanda con platos, solo la bebida sin despachar lleva «Listo» grande.
+    const readyButtons = all(el, 'kds-item-delivery-ready');
+    expect(readyButtons.length).toBe(1);
+    const ready = readyButtons[0].querySelector('button')!;
+    expect(ready.textContent).toContain('Listo');
+    expect(ready.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    ready.click();
+    expect(card.toggled).toEqual([4]);
+    expect(opened).not.toHaveBeenCalled();
+
+    const { fixture } = render(KdsTicketDetailModalComponent, t);
+    expect(fixture.componentInstance.orderedItems().map((it) => it.id)).toEqual([3, 4, 2, 1]);
     fixture.destroy();
   });
 

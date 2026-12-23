@@ -5,4 +5,6 @@ export interface OrderItemCancelledEvent {
   store_id: number;
   order_id: number;
   order_item_id: number;
+  /** QUI-1333 — cancelación parcial: unidades canceladas (ausente = línea entera). */
+  units_cancelled?: number;
 }

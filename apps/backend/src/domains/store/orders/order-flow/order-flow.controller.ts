@@ -397,7 +397,12 @@ export class OrderFlowController {
       orderItemId,
       dto.reason,
       dto.cancellation_type,
-      { allowPartialPayment: true },
+      {
+        allowPartialPayment: true,
+        // QUI-1333 — N de las unidades (ausente = la línea entera).
+        quantity: dto.quantity,
+        expectedQuantity: dto.expected_quantity,
+      },
     );
     return this.responseService.success(
       order,

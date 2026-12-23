@@ -4,16 +4,25 @@
 
 - Subject `kitchen:{store_id}` (mismo patrón que `notifications:{store_id}`). `KdsSseService` frontend envuelve `EventSource` con backoff 1 s → 30 s, recibe `snapshot` al conectar (últimos `windowMinutes`) y mezcla eventos en un signal.
 - Estados ticket/ítem: `pending → in_preparation → ready → delivered` (+ `cancelled`). Eventos `ticket.created|started|ready|delivered|cancelled`, emitidos por el servidor tras commit.
-- Plato por plato (QUI-1327): `POST ticket-items/:id/ready` y `/undo-ready`. En un ticket `pending` lo inicia con `startPreparation`; con el último plato vivo llama a `markReady`; desmarcar en un ticket `ready` lo devuelve a `in_preparation` (`ticket.reverted`). Las líneas `is_delivery_only` no cuentan. En un ticket `ready` solo se desmarca desde el detalle, con confirmación. Cancelar el ticket no dispone los insumos de platos ya `delivered`; cancelar desde la orden el último plato sin terminar deja el ticket listo (`emitTicketUpdatedEvent`). Orden de locks: ticket → ítem. Regla de UI: `kds/utils/kds-item-progress.util.ts`.
+- Plato por plato (QUI-1327): `POST ticket-items/:id/ready` y `/undo-ready`. En un ticket `pending` lo inicia con `startPreparation`; con el último plato vivo llama a `markReady`; desmarcar en un ticket `ready` lo devuelve a `in_preparation` (`ticket.reverted`). Las líneas `is_delivery_only` también cuentan, pero no inician el ticket (`pending → ready`). En un ticket `ready` solo se desmarca desde el detalle, con confirmación. Cancelar el ticket no dispone los insumos de platos ya `delivered`; cancelar desde la orden el último plato sin terminar deja el ticket listo (`emitTicketUpdatedEvent`). Orden de locks: ticket → ítem. Regla de UI: `kds/utils/kds-item-progress.util.ts`.
+- Entrega por KDS (QUI-1366): la línea `is_delivery_only` nace `pending`; la estación la marca `ready` (evento `item_ready` del historial) y solo entonces se puede entregar. Con mesa o atención abierta (`order.served_in_place`) la entrega el mesero; sin mesa, o `is_takeaway`, puede cerrarla la estación. `served_in_place` viaja en el ticket: toda vía que cierre la mesa o la atención llama tras el commit a `emitOpenDeliveryTicketsOfOrder`. No toca inventario: se descuenta al cobrar o entregar. Regla de UI: `awaitsStation` y `canStationDeliver`.
 - Estaciones: módulo `apps/backend/src/domains/store/kds/`; cascada `skip_kds` → `products.kds_id` → KDS por defecto de la tienda.
 - Board: `apps/frontend/src/app/private/modules/store/restaurant-ops/kds/` (4 columnas; reusar `app-sticky-header`, `app-stats`, `app-card`, `app-button`, `app-badge`, `app-icon`, `app-toast`, `app-spinner`).
 
 ## Urgencia de tarjeta
 
 `preparation_time_minutes` (producto o variante, vía `KITCHEN_TICKET_INCLUDE`). Se usa el MENOR del ticket; faltante/0/negativo = 10 min.
-- Warning: `elapsed >= prep * 60 s`. Danger: `elapsed >= (prep + 5) * 60 s`. Ambos suprimidos en `delivered`/`cancelled`.
+- Warning: `elapsed >= prep * 60 s`. Danger: `elapsed >= (prep + 5) * 60 s`. Solo en `pending`/`in_preparation`: el conteo se detiene en `ready`.
 - Clase legacy `--urgent` = alias de `--warning`; no borrar sin auditar.
-- Un solo ticker `now` para todo el board.
+- Un solo reloj para todo el board: `KdsClockService` (hora del servidor). Lo lee `app-kds-elapsed`; la tarjeta solo minutos y solo mientras se cocina. No volver a pasar `now` como input: rehace todas las tarjetas cada segundo.
+
+## Tiempos y memoria del tablero (QUI-1329)
+
+- Preparación = `fired_at → ready_at`; entrega = `ready_at → delivered_at`; cancelado = `fired_at → cancelled_at`. Los escribe SOLO el servidor: todo cambio de `kitchen_tickets.status` pasa por `kitchenTicketStatusTimes` / `kitchenTicketRevertTimes` (`kitchen-ticket-times.util.ts`). Sin dato → «—»; nunca derivar de `updated_at`.
+- `closedLimit` (stream y snapshot, opcional): el servidor manda todos los activos, los N cerrados más recientes por estación y estado, y `closed` = índice liviano de todos los cerrados del día. Sin el parámetro (móvil, versiones viejas) sigue llegando el día completo.
+- `KdsSseService.tickets` nunca suelta `pending`/`in_preparation`/`ready` (`pruneClosed`). Contadores y «Ver más» salen de `closed`; el contenido, de `GET kitchen-fire/tickets/lookup?ids=` (máx. 50).
+- `app-kds-ticket-list` monta solo las tarjetas a la vista y conserva la posición. La voz y la impresión leen `tickets()`, no el DOM.
+- Pintura: sin `opacity` en columnas, sin `backdrop-blur` ni transiciones en tarjetas (capas enormes en tablets con poca memoria).
 
 ## Modal de detalle (`kds/components/kds-ticket-detail-modal/`)
 

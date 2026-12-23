@@ -5,12 +5,19 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
+import {
+  HttpClient,
+  HttpErrorResponse,
+  HttpHeaders,
+  HttpParams,
+} from '@angular/common/http';
 import { isPlatformBrowser } from '@angular/common';
 import {
   EMPTY,
   Observable,
+  catchError,
   defer,
+  filter,
   finalize,
   firstValueFrom,
   map,
@@ -19,10 +26,14 @@ import {
 } from 'rxjs';
 import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { environment } from '../../../../../environments/environment';
+import { MesaUrlStrategy } from '../../../../core/routing/mesa-url.strategy';
 import { QrScanBehavior } from '../../../../core/models/store-settings.interface';
 
 /**
- * Shape persisted to localStorage `vendix_table_context`.
+ * Shape persisted to localStorage `vendix_table_context` (memory of the last
+ * table, only read when the SAME table's link is opened again) and, per tab, to
+ * sessionStorage `vendix_table_visit` (to reload the visit in progress). Neither
+ * activates mesa mode by itself: only `?mesa=` in the address does.
  *
  * `deviceUuid` is intentionally NOT persisted to localStorage — it lives in
  * `sessionStorage` only. Two tabs on the same device must have distinct
@@ -44,6 +55,12 @@ interface PersistedTableContext {
    */
   identityChosen: boolean;
   chosenCustomer: TableIdentityCustomer | null;
+}
+
+/** Visitas de mesa abiertas en esta pestaña; `context` es la que sigue viva. */
+interface TabVisits {
+  ids: string[];
+  context: PersistedTableContext | null;
 }
 
 /**
@@ -111,6 +128,8 @@ interface ResolveTableResponse {
      * cuando el cliente mandó `session_id` en el query de `resolve`.
      */
     session_moved?: boolean;
+    /** Recarga (`resume`): la cuenta de esta visita ya no está abierta. */
+    session_closed?: boolean;
   };
 }
 
@@ -277,6 +296,13 @@ export interface TableBill {
    * `tax_amount` sea positivo (regla anti-huérfana §5.3).
    */
   prints_vat_breakdown?: boolean;
+  /** QUI-1351 — pagos manuales que caja aún no confirma. */
+  pending_payments?: Array<{
+    payment_id: number;
+    amount: number;
+    method_type: string;
+    has_receipt: boolean;
+  }>;
   /** Propina sugerida informativa (no se paga por QR). null si no aplica. */
   suggested_tip?: {
     label: string;
@@ -317,8 +343,9 @@ export type TableSplitMode = 'equal' | 'custom' | 'by_items';
 
 /**
  * Root singleton that captures the QR-table context when a customer
- * arrives via `?mesa=<public_token>`. The context is persisted to
- * localStorage so it survives navigation within the storefront.
+ * arrives via `?mesa=<public_token>`. The address keeps the table while
+ * the visit lasts (`MesaUrlStrategy`); without it the storefront is the normal
+ * store, whatever the browser remembers.
  *
  * Signals are zoneless-friendly: consumers read them in templates
  * with `@if` / `()()` and Angular's change detection picks them up
@@ -328,9 +355,11 @@ export type TableSplitMode = 'equal' | 'custom' | 'by_items';
 export class TableContextService {
   private readonly api_url = `${environment.apiUrl}/ecommerce/tables`;
   private readonly storage_key = 'vendix_table_context';
+  private readonly visit_storage_key = 'vendix_table_visit';
 
   private readonly http = inject(HttpClient);
   private readonly tenant_facade = inject(TenantFacade);
+  private readonly mesa_url = inject(MesaUrlStrategy);
   private readonly platform_id = inject(PLATFORM_ID);
   private readonly is_browser = isPlatformBrowser(this.platform_id);
 
@@ -406,6 +435,18 @@ export class TableContextService {
 
   /** Mirrored from the `payment.pending` SSE event. */
   readonly paymentPending = signal<PaymentTablePendingView | null>(null);
+  /**
+   * QUI-1351 — el pago en espera lo confirma una persona (no la pasarela).
+   * `method` trae el tipo o, justo después de pagar, el id del método elegido.
+   */
+  readonly manualPaymentPending = computed(() => {
+    const method = this.paymentPending()?.method;
+    if (!method) return false;
+    const chosen = this._paymentMethods().find((option) => String(option.id) === method);
+    return ['cash', 'bank_transfer', 'card'].includes(chosen?.type ?? method);
+  });
+  /** QUI-1351 — pagos a los que este comensal (o su mesa) ya envió comprobante. */
+  readonly receiptSentFor = signal<ReadonlySet<number>>(new Set());
   /** Mirrored from the `payment.confirmed` SSE event. */
   readonly paymentConfirmed = signal<PaymentTableConfirmedView | null>(null);
   readonly paying_table = signal(false);
@@ -427,8 +468,8 @@ export class TableContextService {
    *
    * Se activa por dos caminos:
    *  - En caliente: evento SSE `session_moved` (`TableSessionSseService`).
-   *  - En frío: `resolve()` detecta que la sesión persistida ya no es la
-   *    activa de esta mesa (recarga dura / pestaña reabierta sin SSE).
+   *  - En frío: al recargar, el servidor confirma que la sesión de esta visita
+   *    sigue abierta en otra mesa.
    *
    * Mientras esté en `true` el vínculo está MUERTO: `sessionId` es `null`,
    * `bill` está vacío, `hideDineInPurchase()` es `true` y toda mutación del
@@ -440,6 +481,13 @@ export class TableContextService {
   /** Copia única del aviso de cambio de mesa — reutilizada por toast y modal. */
   static readonly SESSION_MOVED_MESSAGE =
     'Tu cuenta se movió a otra mesa. Escanea el QR de tu mesa actual para continuar.';
+
+  /**
+   * Reload in progress: the table is already active with what was saved, but the
+   * server has not confirmed the account is still this diner's. Meanwhile
+   * nothing is read or listened to on its own (it could be another group's).
+   */
+  readonly resuming = signal(false);
 
   // ── Live counters (D1 — diner presence SSE) ─────────────────────
   /** Number of active devices on the current table (from `comensal_joined` / `comensal_left`). */
@@ -552,62 +600,154 @@ export class TableContextService {
   // ── Public API ───────────────────────────────────────────────────
 
   /**
-   * Resolves the table context from the backend using the public token
-   * encoded in the QR URL (`?mesa=<token>`). Sets the signals and
-   * persists to localStorage on success.
+   * Single entry to mesa mode, called when the storefront starts. Only the
+   * address decides:
+   *  - without `?mesa=` → normal store, even if the browser remembers a table;
+   *  - `?mesa=` → new visit (the QR was scanned): the server applies the scan;
+   *  - `?mesa=` + `mesa_visita=` → an address of a visit already registered, never
+   *    a scan. It resumes when it is this tab's visit in progress, or when it was
+   *    opened in another tab and this device still remembers that table. Anything
+   *    else (ended visit, link shared to another device) is the normal store.
+   *
+   * Emits only when a NEW visit starts; every other path just completes.
    */
-  resolve(token: string): Observable<ResolveTableResponse> {
-    // HIGH-6 — defensa en frío del cambio de mesa. Se fotografía el vínculo
-    // que este dispositivo traía ANTES de que la respuesta lo pise. Sólo
-    // interesa cuando el token es el MISMO: si el comensal escaneó el QR de
-    // otra mesa, un `sessionId` distinto es lo normal, no un traslado.
-    const previousToken = this.tableToken();
-    const previousSessionId = this.sessionId();
-    const sameToken = previousToken === token;
+  enterFromUrl(): Observable<void> {
+    // Already decided: the layout was re-created (e.g. after signing in).
+    if (!this.is_browser || this.mesa_url.current() !== undefined) return EMPTY;
 
-    let params = new HttpParams().set('token', token);
-    if (sameToken && previousSessionId != null) {
-      // Parámetro OPCIONAL: le dice al servidor qué sesión creíamos tener para
-      // que confirme si sigue viva en otra mesa (`session_moved`).
-      params = params.set('session_id', String(previousSessionId));
+    const { token, visitId } = this.mesa_url.read();
+    if (token && !visitId) return this.startVisit(token);
+
+    const { ids, context } = this.readTabVisits();
+    let saved: PersistedTableContext | null = null;
+    if (visitId && !ids.includes(visitId)) {
+      saved = this.readRememberedTable();
+    } else if (visitId && ids[ids.length - 1] === visitId) {
+      saved = context;
     }
+    if (token && visitId && saved?.token === token) {
+      this.resumeVisit(saved, visitId);
+    } else {
+      this.mesa_url.set(null);
+    }
+    return EMPTY;
+  }
 
+  private startVisit(token: string): Observable<void> {
+    const saved = this.readRememberedTable();
+    const memory = saved?.token === token ? saved : null;
+    return this.resolve(token, memory?.sessionId ?? null, false).pipe(
+      filter((data) => {
+        if (!data.session_moved) return true;
+        // Old table's link while the diner's account is open at another table:
+        // same notice as a live move, instead of joining whoever sits here now.
+        this.setResolveResponse(data, token);
+        this.applySessionMoved();
+        return false;
+      }),
+      map((data) => {
+        // The remembered identity belongs to an account: a different one asks
+        // again. Modes without an account (`null` on both sides) keep it.
+        const same_account =
+          (memory?.sessionId ?? null) === (data.session_id ?? null);
+        this.identityChosen.set(same_account && !!memory?.identityChosen);
+        this.chosenCustomer.set(
+          same_account ? (memory?.chosenCustomer ?? null) : null,
+        );
+        this.setResolveResponse(data, token);
+
+        const id = Math.random().toString(36).slice(2, 10);
+        this.writeTabVisits({
+          ids: [...this.readTabVisits().ids, id],
+          context: null,
+        });
+        this.mesa_url.set({ token, id });
+        this.persist();
+      }),
+      catchError((error: unknown) => {
+        // Unknown table → normal store. Any other failure keeps the link in the
+        // address so a reload can try again.
+        if (this.isTableNotFound(error)) this.leaveTable();
+        return EMPTY;
+      }),
+    );
+  }
+
+  /**
+   * Reload of a visit in progress. The table is back at once with what was saved
+   * (a dish added while waiting goes to the bill, not to the store cart); the
+   * server then refreshes it or says the visit ended.
+   */
+  private resumeVisit(context: PersistedTableContext, id: string): void {
+    const { token } = context;
+    const { ids } = this.readTabVisits();
+    this.writeTabVisits({ ids: ids.includes(id) ? ids : [...ids, id], context });
+    this.restore(context);
+    this.mesa_url.set({ token, id });
+    this.resuming.set(true);
+    // Subscribed here, not in the layout: the check must finish even if the
+    // layout is re-created meanwhile (e.g. after signing in).
+    this.resolve(token, context.sessionId, true)
+      .pipe(finalize(() => this.resuming.set(false)))
+      .subscribe({
+        next: (data) => {
+          // The diner left the table while waiting.
+          if (this.mesa_url.current()?.id !== id) return;
+          this.applyTableData(data);
+          // An order sent while waiting may have brought a newer account.
+          const same_session = this.sessionId() === context.sessionId;
+          if (data.session_moved) {
+            this.applySessionMoved();
+          } else if (data.session_closed && same_session) {
+            // Whatever is loaded by now may be the next group's account.
+            this.bill.set(null);
+            this.applySessionClosed();
+          } else {
+            if (same_session) this.sessionId.set(data.session_id ?? null);
+            this.persist();
+          }
+        },
+        error: (error: unknown) => {
+          // Without network the diner stays at the table with what was saved.
+          if (
+            this.isTableNotFound(error) &&
+            this.mesa_url.current()?.id === id
+          ) {
+            this.leaveTable();
+          }
+        },
+      });
+  }
+
+  /**
+   * `resume` asks the server for the current state WITHOUT the effects of a scan
+   * (opening an account, marking the table, notifying the waiter).
+   */
+  private resolve(
+    token: string,
+    session_id: number | null,
+    resume: boolean,
+  ): Observable<ResolveTableResponse['data']> {
+    let params = new HttpParams().set('token', token);
+    if (session_id != null) params = params.set('session_id', String(session_id));
+    if (resume) params = params.set('resume', '1');
     return this.http
       .get<ResolveTableResponse>(`${this.api_url}/resolve`, {
         params,
         headers: this.getHeaders(),
       })
       .pipe(
-        tap((response) => {
-          if (!response.success || !response.data) return;
-          this.setResolveResponse(response.data, token);
-          this.persist();
-
-          // Dos señales concurrentes, misma conclusión: el vínculo murió.
-          //  1. El servidor lo afirma (`session_moved`), con el dato duro de
-          //     que la sesión vieja sigue abierta en otra mesa.
-          //  2. Discordancia local: traíamos una sesión persistida para ESTE
-          //     token y el servidor responde otra distinta y no nula. Cubre a
-          //     los clientes que aún no mandan `session_id` y a los modos que
-          //     no eco-devuelven la sesión activa.
-          const serverSessionId = response.data.session_id ?? null;
-          const mismatch =
-            sameToken &&
-            previousSessionId != null &&
-            serverSessionId != null &&
-            serverSessionId !== previousSessionId;
-
-          if (response.data.session_moved === true || mismatch) {
-            this.applySessionMoved();
-          }
-        }),
+        filter((response) => response.success && !!response.data),
+        map((response) => response.data),
       );
   }
 
+  private isTableNotFound(error: unknown): boolean {
+    return error instanceof HttpErrorResponse && error.status === 404;
+  }
+
   /**
-   * Applies a `resolve` payload to the live signals. Split out from
-   * `resolve()` so it can be reused by tests and by `hydrate()` callers
-   * that already have a parsed response (e.g. pre-fetched SSR snapshot).
+   * Applies the `resolve` payload of a new visit to the live signals.
    *
    * Also resets the payment lifecycle signals — a new resolve means a new
    * table, so any stale `payment.pending` / `payment.confirmed` from the
@@ -620,10 +760,30 @@ export class TableContextService {
     if (fallbackToken) {
       this.tableToken.set(fallbackToken);
     }
+    this.applyTableData(data);
+    this.sessionId.set(data.session_id ?? null);
+
+    // Reset diner-payment + presence state for the new table.
+    this.paymentPending.set(null);
+    this.paymentConfirmed.set(null);
+    this._paymentMethods.set([]);
+    this.activeDevicesCount.set(1);
+    this.lastJoinEvent.set(null);
+    this.sessionClosed.set(false);
+    // HIGH-6 — un resolve sano rehabilita el vínculo. Si la respuesta trae el
+    // marcador de traslado, `startVisit()` vuelve a levantar la bandera justo
+    // después de esta línea.
+    this.sessionMoved.set(false);
+  }
+
+  /**
+   * Table, store settings and identity from `resolve`. A reload applies only
+   * this: the account and any payment started while waiting are kept.
+   */
+  private applyTableData(data: ResolveTableResponse['data']): void {
     this.tableName.set(data.table?.name ?? null);
     this.behavior.set(data.behavior);
     this.autoFire.set(!!data.auto_fire);
-    this.sessionId.set(data.session_id ?? null);
     this.storeId.set(data.store_id ?? null);
     this.enableTableCheckout.set(!!data.enable_table_checkout);
 
@@ -641,18 +801,6 @@ export class TableContextService {
       this.identityChosen.set(true);
       this.chosenCustomer.set(data.customer);
     }
-
-    // Reset diner-payment + presence state for the new table.
-    this.paymentPending.set(null);
-    this.paymentConfirmed.set(null);
-    this._paymentMethods.set([]);
-    this.activeDevicesCount.set(1);
-    this.lastJoinEvent.set(null);
-    this.sessionClosed.set(false);
-    // HIGH-6 — un resolve sano rehabilita el vínculo. Si la respuesta trae el
-    // marcador de traslado, `resolve()` vuelve a levantar la bandera justo
-    // después de esta línea.
-    this.sessionMoved.set(false);
   }
 
   /**
@@ -757,15 +905,79 @@ export class TableContextService {
     if (moved) return moved;
     const token = this.requireToken();
     this.loading_bill.set(true);
+    // Lo que se esperaba al pedir la cuenta: un pago nacido después no se descarta.
+    const awaited = this.paymentPending()?.payment_id ?? null;
     return this.http
       .get<TableBillResponse>(`${this.api_url}/${token}/bill`, {
         headers: this.getHeaders(),
       })
       .pipe(
         map((response) => response.data),
-        tap((bill) => this.bill.set(bill)),
+        tap((bill) => {
+          this.applyBill(bill, awaited);
+        }),
         finalize(() => this.loading_bill.set(false)),
       );
+  }
+
+  /**
+   * QUI-1351 — la cuenta del servidor manda sobre la espera del pago: la retoma
+   * tras recargar la página y la termina si ese pago ya no está pendiente (caja
+   * cobró de otra forma mientras el celular no estaba escuchando).
+   */
+  applyBill(bill: TableBill, awaited = this.paymentPending()?.payment_id ?? null): void {
+    this.bill.set(bill);
+    const pending = bill.pending_payments ?? [];
+    const waiting = this.paymentPending();
+    if (
+      bill.pending_payments &&
+      waiting?.payment_id === awaited &&
+      this.manualPaymentPending() &&
+      !pending.some((payment) => payment.payment_id === awaited)
+    ) {
+      this.paymentPending.set(null);
+    }
+    const sent = pending.filter((payment) => payment.has_receipt).map((payment) => payment.payment_id);
+    if (sent.length) this.receiptSentFor.update((ids) => new Set([...ids, ...sent]));
+    const last = pending[pending.length - 1];
+    if (!last || this.paymentPending() || this.paymentConfirmed()) return;
+    this.paymentPending.set({
+      payment_id: last.payment_id,
+      amount: last.amount,
+      method: last.method_type,
+      state: 'pending',
+    });
+  }
+
+  /**
+   * QUI-1351 — la cuenta quedó pagada, también si el personal la cobró de otra
+   * forma: se deja de esperar el pago pedido desde este celular. El pago en
+   * línea lo cierra la respuesta de la pasarela.
+   */
+  applySessionPaid(): void {
+    if (this.manualPaymentPending()) this.paymentPending.set(null);
+    this.bill.update((bill) => (bill ? { ...bill, balance_due: 0, pending_payments: [] } : bill));
+  }
+
+  /** QUI-1351 — la cuenta ya no debe nada (vuelve a deber si se pide algo más). */
+  readonly billSettled = computed(() => {
+    const bill = this.bill();
+    return !!bill && bill.grand_total > 0 && bill.balance_due != null && bill.balance_due <= 0;
+  });
+
+  /** QUI-1351 — foto o PDF del comprobante de un pago pendiente de esta mesa. */
+  uploadPaymentReceipt(paymentId: number, file: File): Observable<void> {
+    const moved = this.movedGuard<void>();
+    if (moved) return moved;
+    const form = new FormData();
+    form.append('file', file, file.name || 'comprobante');
+    return this.http
+      .post<{ success: boolean }>(
+        `${this.api_url}/${this.requireToken()}/payments/${paymentId}/receipt`,
+        form,
+        { headers: this.getHeaders() },
+      )
+      .pipe(map(() => this.receiptSentFor.update((ids) => new Set([...ids, paymentId]))));
   }
 
   /**
@@ -864,30 +1076,16 @@ export class TableContextService {
     );
   }
 
-  /**
-   * Reads the persisted context from localStorage and populates the
-   * signals. Call at storefront bootstrap (guarded by `is_browser`).
-   */
-  hydrate(): void {
-    if (!this.is_browser) return;
-    try {
-      const raw = localStorage.getItem(this.storage_key);
-      if (!raw) return;
-      const ctx = JSON.parse(raw) as PersistedTableContext;
-      if (!ctx?.token) return;
-      this.tableToken.set(ctx.token);
-      this.tableName.set(ctx.name ?? null);
-      this.behavior.set(ctx.behavior ?? null);
-      this.autoFire.set(!!ctx.autoFire);
-      this.sessionId.set(ctx.sessionId ?? null);
-      this.storeId.set(ctx.storeId ?? null);
-      // Identity decision remembered per-device (Step 5).
-      this.identityChosen.set(!!ctx.identityChosen);
-      this.chosenCustomer.set(ctx.chosenCustomer ?? null);
-    } catch {
-      // Corrupted entry — remove it silently.
-      localStorage.removeItem(this.storage_key);
-    }
+  /** Puts a saved context back into the signals (reload). */
+  private restore(ctx: PersistedTableContext): void {
+    this.tableToken.set(ctx.token);
+    this.tableName.set(ctx.name ?? null);
+    this.behavior.set(ctx.behavior ?? null);
+    this.autoFire.set(!!ctx.autoFire);
+    this.sessionId.set(ctx.sessionId ?? null);
+    this.storeId.set(ctx.storeId ?? null);
+    this.identityChosen.set(!!ctx.identityChosen);
+    this.chosenCustomer.set(ctx.chosenCustomer ?? null);
   }
 
   /**
@@ -922,9 +1120,29 @@ export class TableContextService {
     this.lastJoinEvent.set(null);
     this.sessionClosed.set(false);
     this.sessionMoved.set(false);
-    if (this.is_browser) {
+    this.endVisit();
+  }
+
+  /**
+   * The visit is over: the address loses `?mesa=` and the browser forgets it, so
+   * a later reload opens the normal store. Signals are left alone so the
+   * farewell notices can still name the table.
+   */
+  private endVisit(): void {
+    this.mesa_url.set(null);
+    if (!this.is_browser) return;
+    try {
       localStorage.removeItem(this.storage_key);
+    } catch {
+      // Storage blocked: there was nothing saved.
     }
+    this.writeTabVisits({ ids: this.readTabVisits().ids, context: null });
+  }
+
+  /** The account was closed: farewell on screen, normal store afterwards. */
+  applySessionClosed(): void {
+    this.sessionClosed.set(true);
+    this.endVisit();
   }
 
   /**
@@ -960,9 +1178,9 @@ export class TableContextService {
     this.lastJoinEvent.set(null);
     // No se cerró la cuenta, se movió — el mensaje de despedida no aplica.
     this.sessionClosed.set(false);
-    // Purga el `sessionId` de localStorage: sin esto una recarga resucitaría
-    // el vínculo muerto y volvería a mostrar la cuenta ajena.
-    this.persist();
+    // Sin esto una recarga resucitaría el vínculo muerto y volvería a mostrar
+    // la cuenta ajena.
+    this.endVisit();
   }
 
   /**
@@ -1203,7 +1421,8 @@ export class TableContextService {
   // ── Internal ─────────────────────────────────────────────────────
 
   private persist(): void {
-    if (!this.is_browser) return;
+    // Nothing is remembered once the visit ended (or before it starts).
+    if (!this.is_browser || !this.mesa_url.current()) return;
     const payload: PersistedTableContext = {
       token: this.tableToken() ?? '',
       name: this.tableName() ?? '',
@@ -1214,6 +1433,41 @@ export class TableContextService {
       identityChosen: this.identityChosen(),
       chosenCustomer: this.chosenCustomer(),
     };
-    localStorage.setItem(this.storage_key, JSON.stringify(payload));
+    this.writeTabVisits({ ids: this.readTabVisits().ids, context: payload });
+    try {
+      localStorage.setItem(this.storage_key, JSON.stringify(payload));
+    } catch {
+      // Storage blocked: only the memory between scans is lost.
+    }
+  }
+
+  private readTabVisits(): TabVisits {
+    try {
+      const saved = JSON.parse(
+        sessionStorage.getItem(this.visit_storage_key) ?? 'null',
+      ) as TabVisits | null;
+      if (Array.isArray(saved?.ids)) return saved;
+    } catch {
+      // Blocked or corrupted storage — same as having no visits.
+    }
+    return { ids: [], context: null };
+  }
+
+  private writeTabVisits(visits: TabVisits): void {
+    try {
+      sessionStorage.setItem(this.visit_storage_key, JSON.stringify(visits));
+    } catch {
+      // Best-effort: without it a reload relies on the remembered table.
+    }
+  }
+
+  private readRememberedTable(): PersistedTableContext | null {
+    try {
+      return JSON.parse(
+        localStorage.getItem(this.storage_key) ?? 'null',
+      ) as PersistedTableContext | null;
+    } catch {
+      return null;
+    }
   }
 }

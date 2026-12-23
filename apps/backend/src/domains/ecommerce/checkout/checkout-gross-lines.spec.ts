@@ -194,6 +194,7 @@ describe('CheckoutService — precio con impuesto por línea (gross)', () => {
         {
           provide: StockValidatorService,
           useValue: {
+            resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowOversell: false }),
             resolveEffectiveTracking: jest.fn().mockReturnValue(false),
             validateAvailability: jest
               .fn()
@@ -387,7 +388,8 @@ describe('CheckoutService — precio con impuesto por línea (gross)', () => {
         grand_total: data.grand_total, currency: data.currency,
         state: data.state,
         order_items: data.order_items.create.map((c: any) => ({
-          product_name: c.product_name, variant_sku: null,
+          product_name: c.product_name, variant_sku: 'CAM-S',
+          variant_attributes: '{"talla":"S"}',
           quantity: c.quantity, unit_price: c.unit_price,
           total_price: c.total_price, tax_amount_item: c.tax_amount_item,
           cancelled_at: null, cancellation_reason: null,
@@ -400,6 +402,10 @@ describe('CheckoutService — precio con impuesto por línea (gross)', () => {
     } as any);
 
     const [line] = result.items;
+    // E2E (variantes): los atributos persistidos viajan para nombrar la
+    // variante en el mensaje en vez del SKU.
+    expect(line.variant_attributes).toBe('{"talla":"S"}');
+    expect(line.variant_sku).toBe('CAM-S');
     expect(line.unit_price_gross).toBe(59000);
     expect(line.total_price_gross).toBe(118000);
     expect(result.subtotal_gross).toBe(118000);
@@ -438,6 +444,19 @@ describe('CheckoutService — precio con impuesto por línea (gross)', () => {
       expect(Number(result.total)).toBe(55000);
       const [line] = createdLines();
       expect(line.order_item_options.create.map((o: any) => o.option_name)).toEqual(['Tocineta', 'Maíz']);
+    });
+
+    it('E2E D4 · la respuesta nombra las adiciones de la línea para el mensaje de WhatsApp', async () => {
+      await boot(pizza, [], [INGREDIENTES]);
+      mockOrderCreate();
+      const result: any = await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: 100, quantity: 1, option_ids: [11] }],
+      } as any);
+      const [line] = result.items;
+      expect(line.addons).toEqual(['Tocineta']);
+      expect(line.total_price_gross).toBe(50000);
+      expect(line.variant_attributes).toBeNull();
     });
 
     it('un tercer ingrediente se rechaza si el máximo es 2', async () => {

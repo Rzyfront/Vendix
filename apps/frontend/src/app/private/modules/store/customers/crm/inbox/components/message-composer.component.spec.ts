@@ -240,6 +240,24 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
     expect(sent).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 801 }));
   });
 
+  it('QUI-1337 · retrying the same template reuses its request id; other data is another send', async () => {
+    const { fixture, inbox } = setup({ conversation: conversation({ window_open: false }) });
+    inbox.send.and.returnValue(throwError(() => new Error('offline')));
+    await settle(fixture);
+    const composer = fixture.componentInstance as unknown as {
+      sendTemplate(template: { name: string; language: string; variables: string[] }): Promise<void>;
+    };
+    const template = { name: 'promo', language: 'es_CO', variables: ['Ana'] };
+    await composer.sendTemplate(template);
+    await composer.sendTemplate({ ...template });
+    await composer.sendTemplate({ ...template, variables: ['Luis'] });
+
+    const requests = inbox.send.calls.allArgs().map(([, request]) => request);
+    expect(requests[0].template).toEqual(template);
+    expect(requests[1].client_request_id).toBe(requests[0].client_request_id);
+    expect(requests[2].client_request_id).not.toBe(requests[0].client_request_id);
+  });
+
   it('r1 H2 · retrying a note after a network error reuses its request id; the next note gets a new one', async () => {
     const { fixture, inbox, host, toast } = setup();
     inbox.addNote.and.returnValues(

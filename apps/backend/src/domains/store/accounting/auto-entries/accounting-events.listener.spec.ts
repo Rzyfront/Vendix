@@ -528,6 +528,13 @@ describe('AccountingEventsListener refund.completed', () => {
         tip_amount: 500,
       }),
     );
+
+    // QUI-1311 — dinero que nunca se asentó al entrar: su devolución tampoco.
+    auto_entry_service.onRefundCompleted.mockClear();
+    await listener.handleRefundCompleted({
+      refund_id: 32, organization_id: 1, store_id: 2, amount: 0, accounting_delivery: 'not_booked',
+    });
+    expect(auto_entry_service.onRefundCompleted).not.toHaveBeenCalled();
   });
 });
 
@@ -585,6 +592,28 @@ describe('AccountingEventsListener payment.voided', () => {
       order_id: 70,
       user_id: 9,
     });
+  });
+
+  it('con pagos apagado pero abonos activo, el abono anulado sí se reversa', async () => {
+    const { listener, auto_entry_service } = build({
+      fiscal_gate: { isSubflowEnabled: jest.fn(async (_o: number, _s: number, flow: string) => flow === 'installments') },
+    });
+    await listener.handlePaymentVoided(voidedEvent);
+    expect(auto_entry_service.onPaymentVoided).toHaveBeenCalledTimes(1);
+  });
+
+  it('el sobrante de un pago en línea se asienta por lo no aplicado, no por el total', async () => {
+    const onInstallmentPaymentUnapplied = jest.fn().mockResolvedValue({ id: 1 });
+    const { listener } = build({ auto_entry_service: { onInstallmentPaymentUnapplied } });
+    const event = {
+      store_id: 2, organization_id: 1, order_id: 70, order_number: 'ORD-70', payment_id: 321,
+      amount: 30000, unapplied_amount: 20000, store_payment_method_id: 3, customer_id: 9,
+    };
+    await listener.handleCreditOnlinePaymentUnapplied(event);
+    expect(onInstallmentPaymentUnapplied).toHaveBeenCalledTimes(1);
+    expect(onInstallmentPaymentUnapplied).toHaveBeenCalledWith(
+      expect.objectContaining({ payment_id: 321, amount: 20000, customer: { id: 9, type: 'customer' } }),
+    );
   });
 
   it('no reversa nada si el subflujo de pagos está apagado para la organización', async () => {
@@ -759,6 +788,15 @@ describe('AccountingEventsListener payment.received — route collection on a cr
     expect(arg.route_collection).toBeUndefined();
   });
 
+  it('QUI-1311: un pago que quedó todo por conciliar no asienta; si una parte se asienta, solo esa', async () => {
+    const { listener, auto_entry_service } = build();
+    const event = { ...routeEvent, source_type: undefined, order_id: 9, payment_id: 3, received_amount: 8500 };
+    await listener.handlePaymentReceived({ ...event, amount: 0 } as any);
+    expect(auto_entry_service.onPaymentReceived).not.toHaveBeenCalled();
+    await listener.handlePaymentReceived({ ...event, amount: 500 } as any);
+    expect(auto_entry_service.onPaymentReceived).toHaveBeenCalledWith(expect.objectContaining({ amount: 500 }));
+  });
+
   it('COD route collection: still books as before', async () => {
     const { listener, auto_entry_service } = build();
     await listener.handlePaymentReceived({ ...routeEvent } as any);
@@ -808,6 +846,14 @@ describe('AccountingEventsListener installment_payment.received — withholding 
     } as any);
     expect(auto_entry_service.onInstallmentPaymentReceived).not.toHaveBeenCalled();
     expect(auto_entry_service.onInstallmentWithholdingApplied).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1287: the leg paid into a bank account books against that account', async () => {
+    const { listener, auto_entry_service } = build();
+    await listener.handleInstallmentPaymentReceived({ ...ev, bank_account_id: 8 } as any);
+    expect(auto_entry_service.onInstallmentPaymentReceived).toHaveBeenCalledWith(
+      expect.objectContaining({ payment_id: 77, bank_account_id: 8 }),
+    );
   });
 
   it('W = 0: only the cash entry (unchanged)', async () => {

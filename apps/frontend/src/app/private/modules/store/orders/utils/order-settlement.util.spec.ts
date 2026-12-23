@@ -1,8 +1,11 @@
 import {
   buildWithholdingDisplayLines,
+  onlineAbonoNextStep,
+  onlineAbonoUnapplied,
   paymentSettledAmount,
   paymentWithheldAmount,
   summarizeOrderSettlement,
+  sumPendingOnlineAbonos,
   sumSettledPayments,
 } from './order-settlement.util';
 
@@ -96,5 +99,95 @@ describe('order-settlement.util — retención practicada por el cliente (M1)', 
         ]),
       ).toEqual(generic);
     });
+  });
+});
+
+describe('order-settlement.util — abono en línea por confirmar (QUI-1287)', () => {
+  const leg = (state: string, amount: number, credit = true) => ({
+    state,
+    amount,
+    gateway_response: credit ? { credit_payment_leg: true } : {},
+  });
+
+  it('aparta solo los abonos en línea que siguen sin confirmar', () => {
+    const payments = [
+      leg('pending', 50000),
+      leg('succeeded', 20000),
+      leg('failed', 10000),
+      leg('pending', 7000, false),
+    ];
+    expect(sumPendingOnlineAbonos(payments)).toBe(50000);
+    expect(sumSettledPayments(payments)).toBe(20000);
+  });
+
+  it('expone la página del banco y el QR para terminar el pago', () => {
+    const extra = { async_payment_url: 'https://banco.example/pse', qr_image: 'PHN2Zz4=' };
+    const step = onlineAbonoNextStep({
+      state: 'pending',
+      gateway_response: {
+        credit_payment_leg: true,
+        provider_response: { payment_method: { extra } },
+      },
+    } as never);
+    expect(step).toEqual({
+      url: 'https://banco.example/pse',
+      qrImage: 'data:image/svg+xml;base64,PHN2Zz4=',
+      preparing: false,
+    });
+    expect(onlineAbonoNextStep(null)).toEqual({ url: null, qrImage: null, preparing: false });
+  });
+
+  it('PSE recién creado: no ofrece la dirección de retorno como página del banco', () => {
+    const step = onlineAbonoNextStep({
+      state: 'pending',
+      gateway_response: {
+        credit_payment_leg: true,
+        nextAction: { type: 'redirect', url: 'https://tienda.example/orden/5' },
+        provider_response: {
+          payment_method_type: 'PSE',
+          redirect_url: 'https://tienda.example/orden/5',
+          payment_method: { type: 'PSE', extra: {} },
+        },
+      },
+    } as never);
+    expect(step).toEqual({ url: null, qrImage: null, preparing: true });
+  });
+
+  it('muestra cuánto de un pago aprobado quedó por conciliar', () => {
+    const paid = (extra: Record<string, unknown>) => ({
+      state: 'succeeded',
+      amount: 30000,
+      gateway_response: { credit_payment_leg: true, ...extra },
+    });
+    expect(onlineAbonoUnapplied(paid({ applied_amount: 30000 }))).toBe(0);
+    expect(
+      onlineAbonoUnapplied(paid({ reconciliation_required: true, applied_amount: 10000 })),
+    ).toBe(20000);
+  });
+
+  it('un pago devuelto no queda por conciliar; al cancelar la venta el sobrante sigue visible', () => {
+    const payment = (state: string) => ({
+      state,
+      amount: 60000,
+      gateway_response: {
+        credit_payment_leg: true,
+        reconciliation_required: true,
+        applied_amount: 50000,
+      },
+    });
+    expect(onlineAbonoUnapplied(payment('captured'))).toBe(10000);
+    expect(onlineAbonoUnapplied(payment('partially_refunded'))).toBe(10000);
+    expect(onlineAbonoUnapplied(payment('cancelled'))).toBe(10000);
+    expect(onlineAbonoUnapplied(payment('refunded'))).toBe(0);
+  });
+
+  it('mesa a crédito pagada de más en línea: el sobrante es saldo a favor; en contado no', () => {
+    const payment = (response: object) => ({
+      state: 'succeeded',
+      amount: 60000,
+      gateway_response: { reconciliation_required: true, overpaid_amount: 10000, ...response },
+    });
+    expect(onlineAbonoUnapplied(payment({ applied_amount: 50000 }))).toBe(10000);
+    expect(onlineAbonoUnapplied(payment({}))).toBe(0);
   });
 });

@@ -8,6 +8,9 @@ Tablero de cocina en tiempo real (SSE) y gestión de estaciones/turnos de QUI-65
   historial de turnos, detalle de movimientos y resumen de consumo.
 - **Servicios:** `services/` — `KdsSseService`, `KitchenTicketsService`,
   `KdsStationsService` (estaciones + turnos + consumo).
+- **Rendimiento (QUI-1329):** `components/kds-ticket-list/` monta solo lo que se
+  ve; `KdsClockService` es el único reloj; `KdsSseService` guarda completos los
+  activos y los cerrados recientes, y el resto del día como índice (`closed`).
 - **Tipos:** `interfaces/kds-station.interface.ts`, `kitchen-ticket.interface.ts`,
   `fire-preview.interface.ts`.
 

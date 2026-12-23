@@ -194,6 +194,11 @@ describe('AccountsReceivableService — saldos de crédito (QUI-979)', () => {
           .mockImplementation(({ data }: any) => ({ ...ar, ...data })),
       },
       ar_payments: { create: jest.fn().mockResolvedValue({ id: 80 }) },
+      order_items: { findMany: jest.fn().mockResolvedValue([]) },
+      payments: {
+        findMany: jest.fn().mockResolvedValue([] as any[]),
+        findFirst: jest.fn().mockResolvedValue({ state: 'succeeded' }),
+      },
       orders: {
         findFirst: jest
           .fn()
@@ -252,6 +257,22 @@ describe('AccountsReceivableService — saldos de crédito (QUI-979)', () => {
       where: { id: 42 },
       data: { total_paid: 50000, remaining_balance: 50000 },
     });
+  });
+
+  it('QUI-1287: un pago en línea por confirmar aparta su monto del saldo', async () => {
+    const { service, tx } = setupPayment(creditAr);
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'created' });
+    tx.payments.findMany.mockResolvedValue([
+      { state: 'pending', amount: 60000, gateway_response: { credit_payment_leg: true } },
+    ]);
+
+    await expect(
+      service.registerPayment(55, { amount: 20001 } as any, 9),
+    ).rejects.toThrow('pago en línea por confirmar de $60.000:');
+    expect(tx.ar_payments.create).not.toHaveBeenCalled();
+    await expect(
+      service.registerPayment(55, { amount: 20000 } as any, 9),
+    ).resolves.toBeDefined();
   });
 
   it('abono ligado a pago POS no duplica la escritura en la orden', async () => {

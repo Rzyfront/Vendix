@@ -43,6 +43,7 @@ describe('RefundMethodsService — refund overhaul availability', () => {
     mockPrisma = {
       orders: { findFirst: jest.fn() },
       bank_accounts: { findMany: jest.fn() },
+      ar_payments: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     mockPrisma.bank_accounts.findMany.mockResolvedValue([]);
 
@@ -74,6 +75,61 @@ describe('RefundMethodsService — refund overhaul availability', () => {
       const cash = findMethod(result.methods, 'cash');
       expect(cash.available).toBe(true);
       expect(cash.reason_unavailable).toBeUndefined();
+    });
+  });
+
+  it.each([
+    ['sin aprobar', null, false],
+    ['aprobado', new Date(), true],
+  ])('QUI-1287: «Pago original» con solo un abono en línea %s', async (_name, paid_at, available) => {
+    mockPrisma.orders.findFirst.mockResolvedValue({
+      id: 1, store_id: 10, customer_id: 5,
+      payments: [{ amount: 30000, paid_at, gateway_response: { credit_payment_leg: true } }],
+    });
+    const result = await service.getAvailableMethods(1);
+    expect(findMethod(result.methods, 'original_payment').available).toBe(available);
+  });
+
+  describe('QUI-1287: «Pago original» con un pago en línea y otros métodos', () => {
+    const pay = (id: number, type: string, state = 'succeeded', gateway_response: unknown = null) => ({
+      id, state, amount: 50000, paid_at: new Date(), transaction_id: null, gateway_response,
+      store_payment_method: { system_payment_method: { type } },
+    });
+
+    const abono = { credit_payment_leg: true, metadata: { is_credit_payment: true } };
+
+    it.each([
+      ['un abono Wompi a crédito', [pay(1, 'wompi', 'succeeded', abono)], false],
+      ['dos abonos Wompi a crédito', [pay(1, 'wompi', 'succeeded', abono), pay(2, 'wompi', 'succeeded', abono)], false],
+      ['un abono Wompi a crédito ya devuelto en parte', [pay(1, 'wompi', 'partially_refunded', abono)], false],
+      ['un abono Wompi anterior a este cambio', [pay(1, 'wompi', 'succeeded', { metadata: { is_credit_payment: true } })], false],
+      ['cuota inicial por Wompi', [pay(1, 'wompi', 'succeeded', { metadata: { is_initial_credit_payment: true } })], false],
+      ['abono a crédito en efectivo', [pay(1, 'cash', 'succeeded', { metadata: { is_credit_payment: true } })], true],
+      ['efectivo → Wompi', [pay(1, 'cash'), pay(2, 'wompi')], false],
+      ['Wompi → efectivo', [pay(1, 'wompi'), pay(2, 'cash')], false],
+      ['Wompi ya devuelto en parte y efectivo', [pay(1, 'wompi', 'partially_refunded'), pay(2, 'cash')], false],
+      ['contado: solo Wompi', [pay(1, 'wompi')], true],
+      ['contado: Wompi dos veces', [pay(1, 'wompi'), pay(2, 'wompi')], true],
+      ['solo efectivo', [pay(1, 'cash')], true],
+      ['efectivo y transferencia', [pay(1, 'cash'), pay(2, 'bank_transfer')], true],
+      ['efectivo y Wompi sin aprobar', [pay(1, 'cash'), pay(2, 'wompi', 'pending')], true],
+    ])('%s', async (_name, payments, available) => {
+      mockPrisma.orders.findFirst.mockResolvedValue({ store_id: 10, customer_id: 5, payments });
+      const { methods } = await service.getAvailableMethods(1);
+      const original = findMethod(methods, 'original_payment');
+      expect(original.available).toBe(available);
+      if (!available) expect(original.reason_unavailable).toMatch(/Elige efectivo, transferencia o billetera/);
+      expect(findMethod(methods, 'cash').available).toBe(true);
+    });
+
+    it('Wompi y un abono de Cuentas por cobrar', async () => {
+      mockPrisma.orders.findFirst.mockResolvedValue({ store_id: 10, customer_id: 5, payments: [pay(1, 'wompi')] });
+      mockPrisma.ar_payments.findFirst.mockResolvedValue({ id: 1 });
+      const { methods } = await service.getAvailableMethods(1);
+      expect(findMethod(methods, 'original_payment').available).toBe(false);
+      expect(mockPrisma.ar_payments.findFirst.mock.calls[0][0].where).toMatchObject({
+        payment_id: null, accounts_receivable: { store_id: 10, source_id: 1 },
+      });
     });
   });
 
@@ -230,6 +286,45 @@ describe('RefundMethodsService — refund overhaul availability', () => {
       // bank_accounts se devuelve [] — sin orden no hay store_id para
       // filtrar cuentas.
       expect(result.bank_accounts).toEqual([]);
+    });
+  });
+
+  describe('QUI-1359 — pago por Wompi según el medio', () => {
+    const wompi = (gateway_response: unknown) => ({
+      id: 1, store_id: 10, customer_id: 5,
+      payments: [{
+        id: 100, state: 'succeeded', amount: 50000, paid_at: new Date(), transaction_id: 'tx-1', gateway_response,
+        store_payment_method: { system_payment_method: { type: 'wompi' } },
+      }],
+    });
+
+    it.each([
+      ['aviso de Wompi con PSE', { event: 'transaction.updated', data: { transaction: { payment_method_type: 'PSE' } } }, false],
+      ['consulta con Nequi', { transaction: { payment_method_type: 'NEQUI' } }, false],
+      ['tarjeta', { transaction: { payment_method_type: 'CARD' } }, true],
+      ['sin medio guardado: lo decide Wompi al pedirla', {}, true],
+      ['sin respuesta guardada', null, true],
+    ])('%s', async (_name, response, available) => {
+      mockPrisma.orders.findFirst.mockResolvedValue(wompi(response));
+      const { methods } = await service.getAvailableMethods(1);
+      const original = findMethod(methods, 'original_payment');
+      expect(original.available).toBe(available);
+      if (!available) expect(original.reason_unavailable).toContain('hechos con tarjeta');
+    });
+
+    it.each([
+      ['nada entregado', 'processing', [null, null], false],
+      ['una parte entregada: lo decide la selección', 'processing', [new Date(), null], true],
+      ['entregada', 'finished', [new Date()], true],
+      ['mesa cerrada sin marca de entrega', 'finished', [null], true],
+    ])('%s', async (_name, state, delivered, available) => {
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        ...wompi(null), state, order_items: delivered.map((delivered_at) => ({ delivered_at })),
+      });
+      const { methods } = await service.getAvailableMethods(1);
+      const original = findMethod(methods, 'original_payment');
+      expect(original.available).toBe(available);
+      if (!available) expect(original.reason_unavailable).toContain('no se haya entregado');
     });
   });
 

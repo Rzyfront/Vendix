@@ -1,3 +1,4 @@
+import { resolveUvt } from '../common/services/uvt-resolver';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import type Redis from 'ioredis';
@@ -11,7 +12,6 @@ import {
   bogotaYear,
   bogotaYearStart,
   evaluateRevenueOverUvt,
-  resolveUvtValue,
 } from './fiscal-revenue-threshold.util';
 
 const TRANSACTION_COUNT_THRESHOLD = 120;
@@ -130,8 +130,8 @@ export class FiscalObligationDetectorJob {
     const [
       organization,
       store,
-      currentUvtRow,
-      previousUvtRow,
+      currentUvt,
+      previousUvt,
       currentRevenue,
       previousRevenue,
       transactionCount,
@@ -201,8 +201,8 @@ export class FiscalObligationDetectorJob {
       currentYearRevenue: currentRevenue,
       previousYearRevenue: previousRevenue,
       observedFrom,
-      currentUvt: resolveUvtValue(currentYear, currentUvtRow),
-      previousUvt: resolveUvtValue(previousYear, previousUvtRow),
+      currentUvt,
+      previousUvt,
     });
 
     return {
@@ -216,24 +216,13 @@ export class FiscalObligationDetectorJob {
     };
   }
 
-  /**
-   * UVT del año registrada por la organización (la general, sin entidad
-   * contable, primero), o null para usar la oficial.
-   */
+  /** UVT que usa la organización en el año (misma regla que los cálculos). */
   private async findUvt(
     organization_id: number,
     year: number,
   ): Promise<number | null> {
-    const row =
-      (await this.prisma.uvt_values.findFirst({
-        where: { organization_id, year, accounting_entity_id: null },
-        select: { value_cop: true },
-      })) ??
-      (await this.prisma.uvt_values.findFirst({
-        where: { organization_id, year },
-        select: { value_cop: true },
-      }));
-    return row ? Number(row.value_cop) : null;
+    const uvt = await resolveUvt(this.prisma, { organization_id, year });
+    return uvt?.value ?? null;
   }
 
   /**

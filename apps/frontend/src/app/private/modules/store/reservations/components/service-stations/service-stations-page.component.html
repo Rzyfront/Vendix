@@ -887,7 +887,7 @@
             </div>
             <div class="col-span-2 sm:col-span-1 flex justify-end">
               <app-button variant="ghost" size="sm" (clicked)="removeCheckinLine(line.key)" ariaLabel="Quitar producto">
-                <app-icon name="trash-2" [size]="14" class="text-red-500" />
+                <app-icon name="trash-2" [size]="14" class="text-red-500" slot="icon"></app-icon>
               </app-button>
             </div>
           </div>
@@ -1322,7 +1322,7 @@
           <p class="text-xs text-[var(--color-text-secondary)]">Generando código QR de alta resolución...</p>
         </div>
       } @else if (qrDataUrl()) {
-        <div class="p-3.5 rounded-2xl bg-white border border-[var(--color-border)] shadow-sm">
+        <div class="p-3.5 rounded-2xl vx-keep-white bg-white border border-[var(--color-border)] shadow-sm">
           <img
             [src]="qrDataUrl()"
             [alt]="'QR de ' + (qrStation()?.name || '')"

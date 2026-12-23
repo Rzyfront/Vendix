@@ -11,6 +11,7 @@ import {
   CrmConversationsPage,
   CrmConversationsQuery,
   CrmCustomerDetection,
+  CrmInboxTemplates,
   CrmMessage,
   CrmMessagesPage,
   CrmPayableOrder,
@@ -100,6 +101,13 @@ export class CrmInboxService {
   send(id: number, data: SendCrmMessageRequest): Observable<CrmMessage> {
     return this.http
       .post<ApiResponse<CrmMessage>>(`${this.baseUrl}/${id}/messages`, data)
+      .pipe(map((response) => response.data));
+  }
+
+  /** QUI-1337 · Approved templates, with the customer's data already filled. */
+  templates(id: number): Observable<CrmInboxTemplates> {
+    return this.http
+      .get<ApiResponse<CrmInboxTemplates>>(`${this.baseUrl}/${id}/templates`)
       .pipe(map((response) => response.data));
   }
 
