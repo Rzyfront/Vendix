@@ -17,10 +17,13 @@ import {
   CurrencyPipe,
   CurrencyFormatService,
 } from '../../../../../shared/pipes/currency';
+import { ThumbnailImageDirective } from '../../../../../shared/directives/thumbnail-image.directive';
 
 /** Modelo neutro de una línea de pedido/carrito para presentación. */
 export interface OrderLineItemView {
   image?: string | null;
+  /** Miniatura de `image`; si falta o no carga, se ve la completa. */
+  thumbnail?: string | null;
   title: string;
   variantLabel?: string | null;
   sku?: string | null;
@@ -117,6 +120,7 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
 
   return {
     image: item.product.image_url,
+    thumbnail: item.product.thumbnail_url ?? null,
     title: item.product.name,
     variantLabel,
     sku: item.variant?.sku || item.product.sku || null,
@@ -149,7 +153,7 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
 @Component({
   selector: 'app-order-line-item',
   standalone: true,
-  imports: [IconComponent, CurrencyPipe],
+  imports: [ThumbnailImageDirective, IconComponent, CurrencyPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block min-w-0' },
   template: `
@@ -174,7 +178,8 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
       >
         @if (item().image) {
           <img
-            [src]="item().image"
+            [appThumbnail]="item().thumbnail"
+            [full]="item().image"
             [alt]="item().title"
             loading="lazy"
             class="absolute inset-0 h-full w-full object-cover"

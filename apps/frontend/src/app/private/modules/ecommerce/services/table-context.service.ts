@@ -264,6 +264,7 @@ export interface TableBillItem {
    * same contract as the catalog). Null/undefined → placeholder icon.
    */
   image_url?: string | null;
+  thumbnail_url?: string | null;
   /**
    * C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — impuesto de la línea
    * completa (no por unidad), aditivo junto a `total` (BASE). Optional:

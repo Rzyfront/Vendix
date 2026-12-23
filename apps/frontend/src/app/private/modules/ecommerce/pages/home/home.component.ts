@@ -258,8 +258,10 @@ export class HomeComponent implements OnInit {
   ) {}
 
   ngOnInit(): void {
-    this.loadFeaturedProducts();
     this.loadPublicConfig();
+    // Normalmente la configuración ya llegó y pidió los destacados con su
+    // límite; pedirlos también aquí duplicaba la consulta.
+    if (this.featured_request_key === null) this.loadFeaturedProducts();
     this.loadShippingAvailability();
 
     // Subscribe to authentication state
@@ -286,7 +288,17 @@ export class HomeComponent implements OnInit {
       });
   }
 
+  /** Con qué ajustes se pidieron los destacados (`null` = aún no se piden). */
+  private featured_request_key: string | null = null;
+
+  private featuredRequestKey(): string {
+    const { enabled, limit } = this.featured_section();
+    const isFallback = this.ordered_home_sections().length === 0;
+    return `${enabled !== false || isFallback}|${limit || 16}`;
+  }
+
   loadFeaturedProducts(limit = this.featured_section().limit || 16): void {
+    this.featured_request_key = this.featuredRequestKey();
     // Fallback: even if featured_products section is disabled, load products
     // when there are NO other sections to render — prevents blank homepage.
     const isFallback = this.ordered_home_sections().length === 0;
@@ -382,7 +394,9 @@ export class HomeComponent implements OnInit {
               ...(configuredSections.menus || {}),
             },
           });
-          this.loadFeaturedProducts();
+          if (this.featured_request_key !== this.featuredRequestKey()) {
+            this.loadFeaturedProducts();
+          }
 
           // Verificar si hay fotos configuradas
           const sliderEnabled =

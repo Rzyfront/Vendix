@@ -39,6 +39,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ADD_TO_ORDER_LABEL } from '../../services/store-ui.service';
 import { ProductQuickViewModalComponent } from '../product-quick-view-modal/product-quick-view-modal.component';
 import { ViewFocusDirective } from '../../directives/view-focus.directive';
+import { ThumbnailImageDirective } from '../../../../../shared/directives/thumbnail-image.directive';
 
 /**
  * Compact "Cartas" summary rendered on the storefront home. Fully self-gating:
@@ -104,6 +105,7 @@ export const LOADING_SKELETON_CARDS = 8;
   selector: 'app-menus-showcase',
   standalone: true,
   imports: [
+    ThumbnailImageDirective,
     RouterModule,
     NgTemplateOutlet,
     CurrencyPipe,
@@ -166,7 +168,9 @@ export const LOADING_SKELETON_CARDS = 8;
             <div class="dish-image">
               @if (dish.product?.image_url) {
                 <img
-                  [src]="dish.product?.image_url"
+                  [appThumbnail]="dish.product?.thumbnail_url"
+                  [full]="dish.product?.image_url"
+                  sizes="(min-width: 1320px) 250px, (min-width: 1100px) 25vw, (min-width: 768px) 33vw, 20vw"
                   [alt]="dish.product?.name"
                   loading="lazy"
                 />

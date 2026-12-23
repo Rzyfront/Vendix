@@ -71,6 +71,7 @@ export interface CartItem {
     slug: string;
     sku: string;
     image_url: string | null;
+    thumbnail_url?: string | null;
     final_price: number;
     weight?: number;
     product_type?: 'physical' | 'service';
@@ -644,6 +645,7 @@ export class CartService {
                       slug: product.slug,
                       sku: product.sku || '',
                       image_url: product.image_url,
+                      thumbnail_url: product.thumbnail_url ?? null,
                       weight: product.weight || 0,
                       product_type: product.product_type,
                       requires_booking: product.requires_booking,

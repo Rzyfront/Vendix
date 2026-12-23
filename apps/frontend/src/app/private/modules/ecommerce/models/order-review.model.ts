@@ -21,6 +21,7 @@ export interface OrderReviewStatusItem {
   product_id: number;
   product_name: string;
   image_url: string | null;
+  thumbnail_url?: string | null;
   can_review: boolean;
   reason: ProductReviewBlockReason | null;
   review: { id: number; rating: number; state: string } | null;

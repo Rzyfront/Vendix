@@ -5,9 +5,20 @@
   </header>
 
   @if (isLoading()) {
-    <div class="state state--loading">
-      <div class="spinner"></div>
-      <p>Cargando carta…</p>
+    <!-- Misma geometría que la carta: al llegar los platos nada se corre. -->
+    <div class="menu-skeleton" role="status">
+      <span class="sr-only">Cargando carta…</span>
+      <div class="menu-skeleton__title"></div>
+      <div class="menu-skeleton__section"></div>
+      <div class="dishes-grid" aria-hidden="true">
+        @for (card of skeletonCards; track card) {
+          <div class="menu-skeleton__card">
+            <div class="menu-skeleton__image"></div>
+            <div class="menu-skeleton__line"></div>
+            <div class="menu-skeleton__line menu-skeleton__line--short"></div>
+          </div>
+        }
+      </div>
     </div>
   } @else if (!hasMenus()) {
     <div class="state state--empty">
@@ -70,7 +81,9 @@
                   <div class="dish-image">
                     @if (item.product?.image_url) {
                       <img
-                        [src]="item.product?.image_url"
+                        [appThumbnail]="item.product?.thumbnail_url"
+                        [full]="item.product?.image_url"
+                        sizes="(min-width: 1320px) 250px, (min-width: 1100px) 25vw, (min-width: 768px) 33vw, 20vw"
                         [alt]="item.product?.name"
                         loading="lazy"
                       />

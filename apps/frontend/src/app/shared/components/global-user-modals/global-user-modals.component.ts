@@ -19,7 +19,10 @@ export function isMyProfilePath(path: string): boolean {
   imports: [MyProfileModalComponent],
   template: `
     @if (isProfileOpen()) {
-      <app-my-profile-modal></app-my-profile-modal>
+      <!-- Va en la raíz de todas las apps: su código baja solo al abrirla. -->
+      @defer (on immediate) {
+        <app-my-profile-modal></app-my-profile-modal>
+      }
     }
   `,
 })

@@ -25,6 +25,7 @@ import {
   CreateOrderProductReviewDto,
   OrderReviewStatusItem,
 } from '../../models/order-review.model';
+import { ThumbnailImageDirective } from '../../../../../shared/directives/thumbnail-image.directive';
 
 const minTrimmedLength = (c: AbstractControl): ValidationErrors | null =>
   ((c.value ?? '') as string).trim().length >= 10 ? null : { minTrimmed: true };
@@ -39,6 +40,7 @@ interface ProductReviewFormControls {
   selector: 'app-order-product-review-modal',
   standalone: true,
   imports: [
+    ThumbnailImageDirective,
     ReactiveFormsModule,
     ModalComponent,
     ButtonComponent,
@@ -58,7 +60,7 @@ interface ProductReviewFormControls {
         <div class="prv-body">
           <div class="prv-product">
             @if (it.image_url) {
-              <img class="prv-thumb" [src]="it.image_url" [alt]="it.product_name" />
+              <img class="prv-thumb" [appThumbnail]="it.thumbnail_url" [full]="it.image_url" [alt]="it.product_name" />
             } @else {
               <span class="prv-thumb prv-thumb--empty"><app-icon name="image" [size]="20" /></span>
             }

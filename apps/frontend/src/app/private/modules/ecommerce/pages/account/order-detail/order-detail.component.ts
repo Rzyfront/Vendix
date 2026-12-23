@@ -129,6 +129,7 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
           cancellation_reason: i.cancellation_reason ?? null,
           image_url: i.image_url ?? null,
           variant_image_url: i.variant_image_url ?? null,
+          thumbnail_url: i.thumbnail_url ?? null,
         })),
         applied_promotions: (o.applied_promotions ?? []).map((p) => ({
           name: p.name ?? null,

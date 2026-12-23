@@ -64,6 +64,7 @@ import {
   sellsOnlineProductOptions,
 } from '../../modules/ecommerce/utils/online-product-options.util';
 import { EcommerceProductOptionsService } from '../../modules/ecommerce/services/ecommerce-product-options.service';
+import { ThumbnailImageDirective } from '../../../shared/directives/thumbnail-image.directive';
 
 // Footer types (matching backend interfaces)
 interface FooterStoreInfo {
@@ -114,6 +115,7 @@ interface FooterSettings {
   selector: 'app-store-ecommerce-layout',
   standalone: true,
   imports: [
+    ThumbnailImageDirective,
     RouterModule,
     SearchAutocompleteComponent,
     TableWelcomeWizardComponent,
@@ -449,6 +451,9 @@ export class StoreEcommerceLayoutComponent {
 
         const customConfig = domainConfig.customConfig || {};
         const ecommerceConfig = customConfig.ecommerce || {};
+        // La barra de filtros ocupa su lugar desde el primer pintado; la
+        // configuración pública la confirma o la apaga al llegar.
+        if (quickFiltersEnabled(customConfig)) this.quick_filters_enabled.set(true);
         const tenantConfig =
           this.domain_service.getCurrentTenantConfig() || ({} as any);
 

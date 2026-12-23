@@ -145,6 +145,7 @@ export interface OrderDetail extends Order {
     line_total_gross?: number | null;
     image_url: string | null;
     variant_image_url?: string | null;
+    thumbnail_url?: string | null;
     /** Mirrors `product_type_enum`; null when the product row was removed. */
     product_type?: 'physical' | 'service' | 'prepared' | null;
     /** QUI-1162: the service asks for a booking («Requiere reserva previa»). */

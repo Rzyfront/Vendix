@@ -54,6 +54,7 @@ import {
 } from '../../models/order-review.model';
 import { OrderExperienceReviewModalComponent } from '../../components/order-experience-review-modal/order-experience-review-modal.component';
 import { OrderProductReviewModalComponent } from '../../components/order-product-review-modal/order-product-review-modal.component';
+import { ThumbnailImageDirective } from '../../../../../shared/directives/thumbnail-image.directive';
 
 // ============================================================================
 // PAYLOAD CONTRACT — enriched guest order summary endpoint
@@ -78,6 +79,7 @@ export interface GuestOrderItem {
   tax_amount_item?: number | null;
   image_url?: string | null;
   variant_image_url?: string | null;
+  thumbnail_url?: string | null;
   // Paso 3/8 (roku-shop-checkout): `kitchen_status` ya viene resuelto por el
   // backend con la regla in-flight (`kitchenStatusFor`); null = nunca disparado.
   // `preparation_time_minutes` = variante ?? producto (null si ninguno).
@@ -219,6 +221,7 @@ export interface GuestOrderSummary {
   selector: 'app-guest-order-summary',
   standalone: true,
   imports: [
+    ThumbnailImageDirective,
     CommonModule,
     RouterModule,
     CurrencyPipe,
@@ -521,7 +524,8 @@ export interface GuestOrderSummary {
                   <div class="item-thumb">
                     @if (item.variant_image_url || item.image_url) {
                       <img
-                        [src]="item.variant_image_url || item.image_url"
+                        [appThumbnail]="item.thumbnail_url"
+                        [full]="item.variant_image_url || item.image_url"
                         [alt]="item.product_name"
                       />
                     } @else {
@@ -800,7 +804,7 @@ export interface GuestOrderSummary {
                   @for (ri of reviewableItems(); track ri.product_id) {
                     <li class="review-item">
                       @if (ri.image_url) {
-                        <img class="review-thumb" [src]="ri.image_url" [alt]="ri.product_name" />
+                        <img class="review-thumb" [appThumbnail]="ri.thumbnail_url" [full]="ri.image_url" [alt]="ri.product_name" />
                       } @else {
                         <span class="review-thumb review-thumb--empty"><app-icon name="image" [size]="16" /></span>
                       }

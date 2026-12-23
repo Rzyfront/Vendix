@@ -10,7 +10,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-import { IconComponent } from '../../index';
+import { IconComponent } from '../../icon/icon.component';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { OnboardingWizardService } from '../../../../core/services/onboarding-wizard.service';
 import { ConfigFacade } from '../../../../core/store/config/config.facade';

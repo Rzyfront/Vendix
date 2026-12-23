@@ -7,7 +7,8 @@ import {
 } from '@angular/core';
 
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
-import { ButtonComponent, IconComponent } from '../../index';
+import { ButtonComponent } from '../../button/button.component';
+import { IconComponent } from '../../icon/icon.component';
 
 @Component({
   selector: 'app-app-config-step',

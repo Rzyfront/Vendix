@@ -3,7 +3,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { CommonModule, DOCUMENT } from '@angular/common';
 import { PublicPlansService, PublicPlan } from './services/public-plans.service';
-import { PricingCardComponent } from '../../shared/components';
+import { PricingCardComponent } from '../../shared/components/pricing-card/pricing-card.component';
 import {
   PricingCardPlan,
   PricingCardSelectEvent,
