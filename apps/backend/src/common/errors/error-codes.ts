@@ -1846,6 +1846,19 @@ export const ErrorCodes = {
     devMessage:
       'Esta orden pertenece a una reserva de hotel: se gestiona desde la reserva, no se reactiva aquí',
   },
+  // QUI-1361 — solo «Reactivar» devuelve la deuda a Cartera, cuotas y libros.
+  ORD_CREDIT_REACTIVATE_REQUIRED_001: {
+    code: 'ORD_CREDIT_REACTIVATE_REQUIRED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito está cancelada. Para volver a usarla, abre la orden y elige «Reactivar»: así su deuda vuelve también a Cartera y a la contabilidad.',
+  },
+  ORD_CREDIT_CLOSED_001: {
+    code: 'ORD_CREDIT_CLOSED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito está cancelada o reembolsada: no se le pueden registrar abonos.',
+  },
   ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001: {
     code: 'ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001',
     httpStatus: 400,

@@ -77,6 +77,7 @@ import { buildOrderLineBreakdown } from '../orders/utils/order-breakdown.util';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
 import { canReassignOrderToTable } from '../orders/shared/order-table-reassignment-policy.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { assertCreditSaleTakesPayments } from '../orders/order-flow/credit-sale-closed.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../orders/utils/service-budget-cap.util';
 import {
   FullTaxRow,
@@ -4413,6 +4414,10 @@ export class TableSessionsService {
                 Number(payment.orders.grand_total || 0)),
         };
       }
+
+      // QUI-1361 — bajo el bloqueo: una venta a crédito cancelada o reembolsada
+      // conserva su saldo en la orden, pero ya no se le cobra.
+      assertCreditSaleTakesPayments(payment.orders);
 
       // QUI-1343 — the check may have been charged after the diner asked to pay.
       const settledPayments = await tx.payments.findMany({

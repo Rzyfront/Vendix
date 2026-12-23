@@ -20,7 +20,7 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
 
   const build = (
     refundState: refunds_state_enum,
-    opts: { refundAmount?: number; orderState?: string } = {},
+    opts: { refundAmount?: number; orderState?: string; paymentForm?: string } = {},
   ) => {
     const refundAmount = opts.refundAmount ?? 15000;
     const prisma: any = {
@@ -43,6 +43,7 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
           id: ORDER_ID,
           store_id: STORE_ID,
           state: opts.orderState ?? 'delivered',
+          payment_form: opts.paymentForm ?? '1',
           grand_total: 30000,
           payments: [{ id: PAYMENT_ID, state: 'succeeded', amount: 30000 }],
           refunds: [{ id: REFUND_ID, state: refundState, amount: refundAmount }],
@@ -179,6 +180,14 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
       'refund_created',
       'refund_resolved',
     ]);
+  });
+
+  it('QUI-1361: devolver todo lo abonado a un crédito cancelado lo deja cancelado', async () => {
+    const { prisma, service } = build(refunds_state_enum.completed, {
+      refundAmount: 30000, orderState: 'cancelled', paymentForm: '2',
+    });
+    await service.refundPayment('tx-1', 30000, 'cliente');
+    expect(prisma.orders.update).not.toHaveBeenCalled();
   });
 
   it('orden ya refunded: no re-escribe ni duplica state_changed', async () => {

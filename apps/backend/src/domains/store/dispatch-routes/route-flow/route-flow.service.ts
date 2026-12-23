@@ -24,6 +24,8 @@ import {
 } from './cash-settlement.service';
 import { PdfExportService } from './pdf-export.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { assertCreditSaleTakesPayments } from '../../orders/order-flow/credit-sale-closed.util';
+import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   CloseDispatchRouteDto,
   ReleaseStopDto,
@@ -66,6 +68,15 @@ import {
 } from '../utils/card-terminal-due';
 import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
 import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
+
+/** Campos de la orden de una parada que deciden si todavía se le cobra. */
+type LinkedOrderRef =
+  | { state?: string | null; payment_form?: string | null; credit_type?: string | null }
+  | null
+  | undefined;
+
+const CLOSED_CREDIT_STOP_MESSAGE =
+  'Esta venta a crédito está cancelada o reembolsada: no se puede recaudar. Marca la parada como rechazada.';
 
 /**
  * Stop read used by the settle validation: the dispatch note with its live
@@ -1079,6 +1090,18 @@ export class RouteFlowService {
       );
     }
 
+    // QUI-1361 — una venta a crédito cancelada o reembolsada conserva su saldo en
+    // la orden, pero ya no se cobra: nada de recaudo en la ruta.
+    const linkedOrder = stop.dispatch_note.order as LinkedOrderRef;
+    if (
+      !stopOwesNothing &&
+      (toCents(total_paid + withholding) > 0 ||
+        ((dto.result === 'delivered' || dto.result === 'partial') &&
+          linkedOrder?.credit_type !== 'installments'))
+    ) {
+      assertCreditSaleTakesPayments(linkedOrder, CLOSED_CREDIT_STOP_MESSAGE);
+    }
+
     if (dto.result === 'delivered' || dto.result === 'partial') {
       // QUI-1127: what must be collected. 'delivered' (and a partial that
       // collects the whole order, mode 'full') owes the live pending amount; a
@@ -1351,6 +1374,21 @@ export class RouteFlowService {
     plan: PreparedStopSettle,
   ): Promise<AppliedSettle> {
     const { dto, stop } = plan;
+
+    // QUI-1361 — con la orden bloqueada: si alguien canceló la venta a crédito
+    // mientras se liquidaba la parada, no se registra el recaudo.
+    const creditOrder = stop.dispatch_note as {
+      order_id?: number | null;
+      order?: LinkedOrderRef;
+    };
+    if (
+      plan.paymentInput &&
+      creditOrder.order_id != null &&
+      creditOrder.order?.payment_form === '2'
+    ) {
+      const { state } = await lockOrderLifecycle(tx, creditOrder.order_id, plan.store_id);
+      assertCreditSaleTakesPayments({ state, payment_form: '2' }, CLOSED_CREDIT_STOP_MESSAGE);
+    }
 
     // QUI-1127: a partial delivery creates its customer-return remisión in the
     // SAME transaction (and links it to the stop below), so a failure rolls the

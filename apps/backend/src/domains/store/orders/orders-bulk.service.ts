@@ -20,6 +20,7 @@ import {
   getUnpaidBalanceForFinish,
   kitchenHandoffBlocker,
 } from './order-flow/order-action-policy.util';
+import { isCancelledCreditSale } from './order-flow/credit-sale-closed.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { OrderLeaseService } from '@common/locks/order-lease.service';
@@ -101,6 +102,10 @@ interface PreviewOrderRow {
   id: number;
   order_number: string;
   state: order_state_enum;
+}
+
+interface PreviewTransitionOrderRow extends PreviewOrderRow {
+  payment_form: string | null;
 }
 
 interface PreviewDispatchOrderRow extends PreviewOrderRow {
@@ -592,8 +597,8 @@ export class OrdersBulkService {
   ): Promise<BulkOrdersPreviewResultDto> {
     const orders = (await this.prisma.orders.findMany({
       where: { id: { in: dto.ids } },
-      select: { id: true, order_number: true, state: true },
-    })) as PreviewOrderRow[];
+      select: { id: true, order_number: true, state: true, payment_form: true },
+    })) as PreviewTransitionOrderRow[];
     // `as const` para que el callback devuelva una TUPLA y no `(number | T)[]`:
     // sin él, `new Map` infiere `Map<number | T, number | T>` y el valor que
     // sale de `.get()` pierde la forma de la orden.
@@ -629,6 +634,12 @@ export class OrdersBulkService {
           code: 'ORD_BULK_ALREADY_IN_STATE',
           message: `Ya está en ${STATE_LABELS[dto.targetState] ?? dto.targetState}`,
         };
+      }
+
+      // QUI-1361 — `forceOrderState` la rechaza: solo vuelve con «Reactivar».
+      if (isCancelledCreditSale(order)) {
+        const { code, devMessage } = ErrorCodes.ORD_CREDIT_REACTIVATE_REQUIRED_001;
+        return { ...base, status: 'error' as const, code, message: devMessage };
       }
 
       const canonical = (VALID_TRANSITIONS[from] ?? []).includes(

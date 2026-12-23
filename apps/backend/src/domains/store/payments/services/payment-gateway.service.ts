@@ -24,6 +24,7 @@ import { ErrorCodes, VendixHttpException, findErrorCodeEntry } from 'src/common/
 import { isBankAccountAvailableInStore } from '@common/helpers/bank-account-availability.helper';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
+import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-closed.util';
 import { readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
@@ -1199,7 +1200,9 @@ export class PaymentGatewayService {
 
     const netAmount = totalPaid - totalRefunded;
 
-    if (netAmount <= 0 && totalRefunded > 0 && order.state !== 'refunded') {
+    // QUI-1361 — devolver lo abonado no saca de «Cancelada» a un crédito.
+    if (netAmount <= 0 && totalRefunded > 0 && order.state !== 'refunded' &&
+        !isCancelledCreditSale(order)) {
       const previousState = order.state;
       await this.prisma.orders.update({
         where: { id: orderId },

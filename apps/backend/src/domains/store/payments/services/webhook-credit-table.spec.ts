@@ -1,5 +1,4 @@
 import { WebhookHandlerService } from './webhook-handler.service';
-import { creditMoneyCents } from '../utils/credit-payment-legs.util';
 import { GATEWAY_TABLE_PAYMENT_EVENT } from '../../tables/gateway-table-payment.event';
 
 /**
@@ -154,20 +153,36 @@ describe('Pago en línea en una mesa a crédito con abono en Cartera (QUI-1360)'
     );
   });
 
-  it('un pago con sobrante, devuelto al cancelar, no se vuelve a aplicar si Wompi repite la aprobación', async () => {
-    const h = build({
-      amount: 100000, order: { state: 'cancelled' },
-      payment: {
-        state: 'cancelled', paid_at: new Date(),
+  describe('QUI-1361: Wompi repite la aprobación de un pago que ya se había recibido', () => {
+    const paid_at = new Date('2026-12-20T10:00:00Z');
+    const returned = [
+      ['anulado al cancelar la venta', { state: 'cancelled', gateway_response: {} }, 'cancelled'],
+      ['anulado con la venta abierta', { state: 'cancelled', gateway_response: {} }, 'delivered'],
+      ['con sobrante, devuelto al cancelar', {
+        state: 'cancelled',
         gateway_response: { reconciliation_required: true, reconciliation_reason: 'table_overpaid', applied_amount: 60000 },
+      }, 'cancelled'],
+      ['reembolsado', { state: 'refunded', gateway_response: {} }, 'refunded'],
+      ['reembolsado en parte', { state: 'partially_refunded', gateway_response: {} }, 'delivered'],
+    ] as const;
+
+    it.each(returned.flatMap(([name, row, state]) => ['1', '2'].map((form) => [name, form, row, state] as const)))(
+      '%s (forma de pago %s): no vuelve a quedar recibido ni avisa a nadie',
+      async (_name, payment_form, row, state) => {
+        const h = build({
+          amount: 100000, order: { state, payment_form },
+          payment: { ...row, gateway_response: { ...row.gateway_response }, paid_at },
+        });
+        const before = structuredClone({ order: h.order, payment: h.payment });
+        await h.approve();
+        await h.approve();
+        expect({ order: h.order, payment: h.payment }).toEqual(before);
+        expect(h.confirm).not.toHaveBeenCalled();
+        for (const name of ['payment.received', 'credit.online_payment_unapplied', GATEWAY_TABLE_PAYMENT_EVENT]) {
+          expect(h.events(name)).toEqual([]);
+        }
       },
-    });
-    await h.approve();
-    expect(h.payment.gateway_response).toMatchObject({ reconciliation_reason: 'approved_after_local_cancellation' });
-    expect(h.payment.gateway_response).not.toHaveProperty('applied_amount');
-    expect(creditMoneyCents(h.payment)).toBe(0);
-    expect(h.order).toMatchObject({ total_paid: 40000, remaining_balance: 60000 });
-    expect(h.events('payment.received')).toEqual([]);
+    );
   });
 
   it('una mesa de contado con un pago de más sigue igual', async () => {

@@ -3525,6 +3525,18 @@ describe('OrdersService', () => {
       },
     );
 
+    it.each([false, true])(
+      'QUI-1361: PATCH con state sobre un crédito cancelado se rechaza sin guardar nada (con nota=%s)',
+      async (withNote) => {
+        mockPrismaService.orders.findFirst.mockResolvedValue({ ...processingOrder, state: 'cancelled', payment_form: '2' });
+        await expect(service.update(590, {
+          state: 'processing', ...(withNote ? { internal_notes: 'nota' } : {}),
+        } as any)).rejects.toMatchObject({ errorCode: 'ORD_CREDIT_REACTIVATE_REQUIRED_001' });
+        expect(mockPrismaService.orders.update).not.toHaveBeenCalled();
+        expect(mockOrderFlowService.forceOrderState).not.toHaveBeenCalled();
+      },
+    );
+
     it('QUI-1151: cancelar desde el listado guarda el motivo que envía el listado y devuelve los avisos de la cancelación', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
       const warning = 'La reserva BKG-7 tiene anticipo; cancélala desde Reservas.';

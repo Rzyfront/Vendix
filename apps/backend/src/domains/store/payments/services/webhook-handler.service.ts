@@ -1,7 +1,7 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
-import { CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE, LATE_APPROVAL_REASON, readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
+import { CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE, LATE_APPROVAL_REASON, readCreditOnlineLeg, wasCreditOnlineApproved } from '../utils/credit-payment-legs.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   Injectable,
@@ -348,6 +348,12 @@ export class WebhookHandlerService {
         const posReservedPayment =
           (prior as Record<string, unknown> | null)?.pos_reserved_payment === true &&
           (reservedWompi || reservedWallet);
+        // QUI-1361 — ese dinero ya se había recibido y después se anuló o se
+        // devolvió: que la pasarela repita su aprobación no lo trae otra vez.
+        if (approved && (['refunded', 'partially_refunded'].includes(payment.state) ||
+            (payment.state === 'cancelled' && wasCreditOnlineApproved(payment)))) {
+          return base;
+        }
         const lateApproval = approved && (payment.state === 'cancelled' ||
           ['cancelled', 'refunded'].includes(locked.state) ||
           (posReservedPayment && payment.state === 'failed'));
@@ -386,11 +392,8 @@ export class WebhookHandlerService {
         const reopenClaimed = lateApproval && locked.state === 'cancelled' && !posReservedPayment &&
           !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state) &&
           await this.isReopenableBookingOrder(tx, order.store_id, order.id, payment.id);
-        // QUI-1361 — un pago ya anulado devolvió lo que había abonado: que la
-        // pasarela repita su aprobación no lo vuelve a aplicar.
-        const { applied_amount: _returned, ...unappliedMarker } = priorMarker;
         const response = lateApproval ? {
-          ...(payment.state === 'cancelled' ? unappliedMarker : priorMarker),
+          ...priorMarker,
           gateway_event: gatewayResponse,
           reconciliation_required: true,
           reconciliation_reason: LATE_APPROVAL_REASON,

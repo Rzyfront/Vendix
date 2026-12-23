@@ -155,6 +155,53 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
       ]);
     });
 
+    describe('QUI-1361: una venta a crédito cancelada solo vuelve con «Reactivar»', () => {
+      const ALL = ['draft', 'created', 'pending_payment', 'processing', 'shipped', 'delivered', 'finished', 'refunded'] as const;
+
+      it.each(ALL)('cancelada -> %s se rechaza sin escribir nada y nombra «Reactivar»', async (target) => {
+        withOrder('cancelled', { payment_form: '2' });
+        const error: any = await service.forceOrderState(ORDER_ID, target, { reason: 'manual' }).catch((e) => e);
+        expect(error).toMatchObject({ errorCode: 'ORD_CREDIT_REACTIVATE_REQUIRED_001' });
+        expect(error.message).toContain('«Reactivar»');
+        expect(prismaMock.$transaction).not.toHaveBeenCalled();
+        expect(prismaMock.orders.update).not.toHaveBeenCalled();
+        expect(eventEmitterMock.emit).not.toHaveBeenCalled();
+      });
+
+      it('una venta de contado cancelada se sigue pudiendo forzar', async () => {
+        withOrder('cancelled', { payment_form: '1' });
+        const updateState = jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({ id: ORDER_ID });
+        await service.forceOrderState(ORDER_ID, 'processing', { reason: 'manual' });
+        expect(updateState).toHaveBeenCalled();
+      });
+
+      it.each(['processing', 'finished'])(
+        'si otra persona la cancela mientras se pasa a %s, el cambio no se escribe',
+        async (target) => {
+          prismaMock.orders.findUnique.mockResolvedValue({
+            state: 'created', store_id: STORE_ID, order_number: 'ORD607', payment_form: '2', payments: [],
+          });
+          prismaMock.$queryRaw.mockResolvedValue([{ id: ORDER_ID, state: 'cancelled' }]);
+          jest.spyOn(service as any, 'findLineAwaitingKitchenDelivery').mockResolvedValue(null);
+          await expect((service as any).updateOrderState(ORDER_ID, target))
+            .rejects.toMatchObject({ errorCode: 'ORD_CREDIT_REACTIVATE_REQUIRED_001' });
+          expect(prismaMock.orders.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it('ningún otro flujo que use el escritor interno la saca de «Cancelada»; «Reactivar» sí', async () => {
+        prismaMock.orders.findUnique.mockResolvedValue({
+          state: 'cancelled', store_id: STORE_ID, order_number: 'ORD607', payment_form: '2', payments: [],
+        });
+        await expect((service as any).updateOrderState(ORDER_ID, 'processing'))
+          .rejects.toMatchObject({ errorCode: 'ORD_CREDIT_REACTIVATE_REQUIRED_001' });
+        prismaMock.outbox_events = { create: jest.fn().mockResolvedValue({}) };
+        (service as any).orderHistoryService = { record: jest.fn().mockResolvedValue(null) };
+        await (service as any).updateOrderState(ORDER_ID, 'processing', {}, { creditReactivation: true });
+        expect(prismaMock.orders.update).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('bloquea el escritor interno sin dueño KDS ni forzado', async () => {
       prismaMock.orders.findUnique.mockResolvedValueOnce({
         state: 'delivered', store_id: STORE_ID, order_number: 'ORD607',

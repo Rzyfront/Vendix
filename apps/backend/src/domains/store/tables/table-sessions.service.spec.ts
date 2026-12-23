@@ -684,6 +684,17 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         expect(prismaMock.table_sessions.updateMany).toHaveBeenCalled();
       });
 
+      it.each(['cancelled', 'refunded'])('QUI-1361: con la venta a crédito en %s no se confirma el pago', async (state) => {
+        credit(30);
+        const row = await prismaMock.payments.findFirst();
+        row.orders.state = state;
+        prismaMock.payments.findFirst.mockResolvedValue(row);
+        const error: any = await service.confirmPayment(sessionId, paymentId).catch((failure) => failure);
+        expect(error.errorCode).toBe('ORD_CREDIT_CLOSED_001');
+        expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+        expect(prismaMock.orders.update).not.toHaveBeenCalled();
+      });
+
       it('un pago pedido por el total, antes del abono, no se confirma: solo faltan 60', async () => {
         credit(100);
         const error: any = await service.confirmPayment(sessionId, paymentId).catch((failure) => failure);

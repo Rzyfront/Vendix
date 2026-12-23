@@ -864,6 +864,7 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts
           src/domains/store/orders/order-flow/order-flow.payment-validation.spec.ts
           src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
+          src/domains/store/orders/order-flow/order-flow-forced-state.spec.ts
           src/domains/store/payments/utils/order-balance-sync.util.spec.ts
           src/domains/store/orders/order-flow/services/refund-calculation.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
@@ -876,6 +877,8 @@ jobs:
           src/domains/store/orders/order-history/item-price-override.util.spec.ts
           src/domains/store/orders/orders.editor-discount.spec.ts
           src/domains/store/orders/orders.service.spec.ts
+          src/domains/store/orders/orders-bulk.service.spec.ts
+          src/ai-engine/tools/domains/writes.tools.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
           src/domains/store/payments/guards/payment-confirm.guard.spec.ts
@@ -899,6 +902,8 @@ jobs:
           src/domains/store/expenses/expense-scan.processor.spec.ts
           src/domains/store/inventory/adjustments/inventory-count-scanner.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-sheet-scanner.service.spec.ts
+          src/domains/store/dispatch-routes/route-flow/route-flow.service.spec.ts
+          src/domains/store/dispatch-routes/route-flow/route-flow.partial-delivery.spec.ts
           src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
           src/domains/store/dispatch-notes/receipt-scan.processor.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.multi-tax.spec.ts
@@ -908,6 +913,9 @@ jobs:
           src/domains/store/payments/payments.service.table-promo.spec.ts
           src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
           src/domains/store/payments/services/webhook-credit-table.spec.ts
+          src/domains/store/payments/webhook-handler.service.spec.ts
+          src/domains/store/payments/services/payment-gateway.history.spec.ts
+          src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/jobs/payment-timeout-cleanup.job.spec.ts
           src/domains/store/payroll/employees/employees.service.email.spec.ts
           src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts

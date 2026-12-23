@@ -17,6 +17,10 @@ import {
   isFinancialSplitSettled,
 } from '../shared/financial-split-policy';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
+import {
+  assertCreditSaleTakesPayments,
+  assertNotCancelledCreditSale,
+} from './credit-sale-closed.util';
 import { tableLineSentOrDelivered } from '../../tables/utils/table-line-remove-block.util';
 import { serviceBudgetBlocks } from '../utils/service-budget-cap.util';
 import { lineConsumesOwnStock } from '../utils/resolve-line-destination.util';
@@ -990,6 +994,7 @@ export class OrderFlowService {
         state: true,
         remaining_balance: true,
         dispatch_fulfillment: true,
+        payment_form: true,
       },
     });
   }
@@ -1487,6 +1492,9 @@ export class OrderFlowService {
     opts?: {
       source?: string;
       deliveredReversalOwner?: 'forced';
+      /** `reactivateOrder`: the only writer that takes a credit sale out of
+       * `cancelled`, because it also restores its debt (QUI-1361). */
+      creditReactivation?: boolean;
       /** `payOrder` pre-claims the row into `processing` before this write;
        * the history must show the state the user actually saw (the
        * pre-claim one), not the transient claim. */
@@ -1590,6 +1598,19 @@ export class OrderFlowService {
     const previousOrganizationId = previous_order?.stores?.organization_id ?? null;
     const historySource = this.mapUpdateStateSource(opts?.source);
 
+    // QUI-1361 — un crédito cancelado solo vuelve por `reactivateOrder`. Se mira
+    // otra vez con la orden bloqueada: alguien pudo cancelarla mientras tanto.
+    const guardsCreditCancellation =
+      previous_order?.payment_form === '2' &&
+      newState !== 'cancelled' &&
+      !opts?.creditReactivation;
+    if (guardsCreditCancellation) assertNotCancelledCreditSale(previous_order);
+    const assertStillNotCancelled = async (tx: Prisma.TransactionClient) => {
+      if (!guardsCreditCancellation || !previous_order) return;
+      const { state } = await lockOrderLifecycle(tx, orderId, previous_order.store_id);
+      assertNotCancelledCreditSale({ state, payment_form: '2' });
+    };
+
     // R4 — una orden NUNCA pasa a `finished` con una línea viva (no cancelada)
     // cuya última fila de cocina no esté `delivered`/`cancelled`. Cubre todos
     // los caminos (finish explícito, forceOrderState, fast-track, cobro,
@@ -1661,6 +1682,7 @@ export class OrderFlowService {
       try {
         const { updated_order, commit } = await this.prisma.$transaction(
           async (tx) => {
+            await assertStillNotCancelled(tx);
             const inventoryPolicy = await this.stockValidator?.resolveInventoryPolicy(
               previous_order?.store_id as number,
               tx,
@@ -1784,6 +1806,7 @@ export class OrderFlowService {
     // All other states: no inventory mutation. Flujos P1.1: the state write,
     // its history row and the workflow event commit together.
     const writeState = async (tx: Prisma.TransactionClient) => {
+      await assertStillNotCancelled(tx);
       const written = await tx.orders.update({
         where: { id: orderId },
         data: schemaFields,
@@ -9572,6 +9595,7 @@ export class OrderFlowService {
       where: { id: note.order_id, store_id: input.storeId },
       select: {
         id: true,
+        state: true,
         remaining_balance: true,
         payment_form: true,
         active_financial_split_id: true,
@@ -9579,6 +9603,12 @@ export class OrderFlowService {
     });
     if (!order || !(Number(order.remaining_balance) > 0)) return false;
     if (!(await this.isStandaloneCodCollectable(order))) return false;
+    // QUI-1361 — cancelar el crédito no anula su remisión: facturarla después
+    // registraría un abono sobre una deuda que ya no existe.
+    assertCreditSaleTakesPayments(
+      order,
+      'No se puede cobrar y cerrar la remisión: la venta a crédito está cancelada o reembolsada y ya no recibe pagos.',
+    );
     // A split order is collected per account: `applyDispatchCodPayment` would
     // reject it AFTER the remisión closed (listener swallows it) and the user
     // would read «Saldo cobrado» with nothing collected. Block before any
@@ -11483,7 +11513,7 @@ export class OrderFlowService {
           reactivated_at: new Date(),
           reactivation_reason: dto.reason,
         },
-        { inTx: { tx, afterCommit } },
+        { inTx: { tx, afterCommit }, creditReactivation: true },
       );
 
       this.logger.log(
@@ -11754,6 +11784,7 @@ export class OrderFlowService {
       );
       if (previous) return this.replayCreditPayment(orderId, previous, attempt);
     }
+    assertCreditSaleTakesPayments(order);
 
     let remainingBalance = Number(order.remaining_balance);
     if (remainingBalance <= 0) {
@@ -11914,11 +11945,18 @@ export class OrderFlowService {
         }
         const locked = await tx.orders.findFirst({
           where: { id: orderId, store_id: order.store_id },
-          select: { total_paid: true, remaining_balance: true },
+          select: {
+            state: true,
+            payment_form: true,
+            total_paid: true,
+            remaining_balance: true,
+          },
         });
         if (!locked) {
           throw new NotFoundException('Order not found');
         }
+        // Otra persona pudo cancelarla o reembolsarla mientras se cobraba.
+        assertCreditSaleTakesPayments(locked);
         const lockedRemaining = Number(locked.remaining_balance);
         if (lockedRemaining <= 0) {
           throw new BadRequestException('This order has no remaining balance');
@@ -13048,6 +13086,10 @@ export class OrderFlowService {
     if (from === target) {
       return order;
     }
+
+    // QUI-1361 — sacar un crédito de «Cancelada» por aquí dejaría la orden
+    // cobrando una deuda que Cartera, las cuotas y los libros ya no tienen.
+    assertNotCancelledCreditSale(order);
 
     const kitchenReversal = from === 'delivered' && target === 'processing';
     const reason = opts.reason?.trim();

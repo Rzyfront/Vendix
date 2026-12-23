@@ -959,6 +959,42 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
     expect(h.db().order.total_paid).toBe(100000);
   });
 
+  describe('QUI-1361: abono sobre una venta cerrada', () => {
+    it.each(['cancelled', 'refunded'])('en %s se rechaza sin aplicar el anticipo ni mover la caja', async (state) => {
+      const h = build({ state, service_session_id: null });
+      const before = structuredClone(h.db());
+      expect(codeOf(await h.pay({ store_payment_method_id: CASH, amount: 40000 }).catch((e: any) => e)))
+        .toBe('ORD_CREDIT_CLOSED_001');
+      expect(h.db()).toEqual(before);
+      expect(h.prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each(['cancelled', 'refunded'])('si pasa a %s mientras se cobra, deshace el abono y su movimiento de caja', async (state) => {
+      const h = build();
+      // La otra persona termina justo antes de que este cobro tome el bloqueo.
+      h.prisma.$queryRaw.mockImplementation(async () => {
+        h.db().order.state = state;
+        return [{ id: 1, state }];
+      });
+      expect(codeOf(await h.pay(combined([leg(CASH, 20000), leg(TRANSFER, 10000)])).catch((e: any) => e)))
+        .toBe('ORD_CREDIT_CLOSED_001');
+      expect(h.movements.recordSaleMovement).toHaveBeenCalled();
+      expect(h.db().payments).toEqual([]);
+      expect(h.db().movements).toEqual([]);
+      expect(h.db().order.remaining_balance).toBe(100000);
+      expect(h.events('payment.received')).toEqual([]);
+    });
+
+    it('reintentar un abono que ya quedó, con la venta cancelada después, no cobra otra vez', async () => {
+      const h = build();
+      const dto = { store_payment_method_id: TRANSFER, amount: 40000, idempotency_key: 'a-1' };
+      await h.pay(dto);
+      h.db().order.state = 'cancelled';
+      expect(await h.pay(dto)).toMatchObject({ idempotent_replay: true });
+      expect(h.db().payments).toHaveLength(1);
+    });
+  });
+
   describe('condonar una cuota', () => {
     it('un pago en línea que entra mientras espera el bloqueo conserva su rebaja', async () => {
       const h = build({ state: 'delivered' });
