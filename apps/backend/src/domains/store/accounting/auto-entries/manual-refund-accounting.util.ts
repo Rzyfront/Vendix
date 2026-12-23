@@ -28,6 +28,8 @@ export interface ManualRefundFiscalRow {
   tax_refund: Money | null;
   shipping_refund: Money | null;
   notes: string | null;
+  /** Lleva `REFUND_TIP_KEY`, y `UNBOOKED_REFUND_KEY` si parte del dinero nunca se asentó. */
+  gateway_response?: unknown;
   refund_items: {
     tax_amount: Money | null;
     order_items: { order_item_taxes: { tax_type: string | null; tax_amount: Money }[] };
@@ -42,6 +44,27 @@ export class UnexplainedRefundAmountError extends Error {
 
 const cents = (value: Money | number | null | undefined) =>
   new Prisma.Decimal(value ?? 0).times(100).toDecimalPlaces(0).toNumber();
+
+/** QUI-1311 — clave de `refunds.gateway_response`: dinero devuelto que entró sin
+ * asiento (quedó por conciliar), así que su salida tampoco se asienta. */
+export const UNBOOKED_REFUND_KEY = 'unbooked_amount';
+
+/** QUI-1311 — clave de `refunds.gateway_response`: propina que lleva la
+ * devolución de una cancelación, también cuando es 0. Sin ella (filas
+ * anteriores) la propina se deduce. */
+export const REFUND_TIP_KEY = 'refund_tip_amount';
+
+const declaredTipCents = (row: ManualRefundFiscalRow): number | null => {
+  const value = (row.gateway_response as Record<string, unknown> | null | undefined)?.[REFUND_TIP_KEY];
+  return typeof value === 'number' ? cents(value) : null;
+};
+
+const unbookedCents = (row: ManualRefundFiscalRow): number =>
+  cents(Number((row.gateway_response as Record<string, unknown> | null)?.[UNBOOKED_REFUND_KEY] ?? 0));
+
+/** ADR-13 legs always store the tip outside `subtotal_refund`: residual = tip. */
+const isAdr13Leg = (notes: string | null | undefined): boolean =>
+  !!notes && notes.startsWith('Cancelación ADR-13;');
 
 /** Cancellation-evidence markers: legacy (`Cancelación;…`) + ADR-12 legs (`Cancelación ADR-12;…`). */
 const hasCancellationMarker = (notes: string | null | undefined): boolean =>
@@ -67,9 +90,17 @@ export function buildManualRefundFiscalPayload(
     const tax = cents(row.tax_refund);
     const grossShipping = cents(row.shipping_refund);
     const residual = paid - base - tax - grossShipping;
+    const declared = declaredTipCents(row);
+    if (declared != null) {
+      if (declared !== residual) {
+        throw new UnexplainedRefundAmountError(`refund #${row.id} declared tip does not match its amount`);
+      }
+      return declared;
+    }
     if (residual < 0 || (residual > 0 && row.refund_items.length > 0 && tipCeiling === 0)) {
       throw new UnexplainedRefundAmountError(`refund #${row.id} has unexplained amount`);
     }
+    if (isAdr13Leg(row.notes)) return residual;
     // QUI-1293 — un reembolso por ítems que devolvió propina la guarda en
     // `amount` y fuera de `subtotal_refund`: el residuo ES la propina (el tope
     // acumulado contra `order.tip_amount` se valida abajo).
@@ -87,6 +118,8 @@ export function buildManualRefundFiscalPayload(
     if (!hasCancellationMarker(row.notes)) {
       throw new UnexplainedRefundAmountError(`refund #${row.id} tip allocation lacks cancellation evidence`);
     }
+    // QUI-1311 — sin subtotal no hay propina embebida: devolvió solo el envío.
+    if (base === 0) return 0;
     const ratio = paid / cents(order.grand_total);
     const expectedTax = Math.round(cents(order.tax_amount) * ratio);
     const expectedShipping = Math.round(cents(order.shipping_cost) * ratio);
@@ -95,17 +128,26 @@ export function buildManualRefundFiscalPayload(
     }
     return Math.round(tipCeiling * ratio);
   };
+  const tip = tipAllocation(refund);
+  // Con la propina guardada no hay nada que deducir de las anteriores, ni sirve
+  // de tope la de la orden: baja al cancelar productos y la cobrada no.
+  const tipIsDeclared = declaredTipCents(refund) != null;
   let priorTip = 0;
-  for (const row of prior) {
+  for (const row of tipIsDeclared ? [] : prior) {
     priorTip += tipAllocation(row);
   }
-  const tip = tipAllocation(refund);
   // Sólo la fila legada (propina embebida en el subtotal) la resta del subtotal.
   const embeddedTip = amount - subtotal - productTax - shipping === 0;
-  if (tip < 0 || priorTip + tip > tipCeiling || (embeddedTip && subtotal < tip)) {
+  if (tip < 0 || (!tipIsDeclared && priorTip + tip > tipCeiling) || (embeddedTip && subtotal < tip)) {
     throw new UnexplainedRefundAmountError('amount differs from product, tax, shipping and available tip');
   }
   if (embeddedTip) subtotal -= tip;
+  // El dinero sin asiento entró completo en el subtotal de la pierna.
+  const unbooked = unbookedCents(refund);
+  if (unbooked < 0 || unbooked > subtotal) {
+    throw new UnexplainedRefundAmountError('unbooked money exceeds the refund subtotal');
+  }
+  subtotal -= unbooked;
 
   const productRows = refund.refund_items.length > 0
     ? refund.refund_items.flatMap((item) =>
@@ -150,7 +192,7 @@ export function buildManualRefundFiscalPayload(
   }
   const refundedTotal = prior.reduce((sum, row) => sum + cents(row.amount), 0) + amount;
   return {
-    amount: amount / 100,
+    amount: (amount - unbooked) / 100,
     subtotal: subtotal / 100,
     tax_amount: (productTax + shippingTax) / 100,
     tax_breakdown: taxBreakdown,

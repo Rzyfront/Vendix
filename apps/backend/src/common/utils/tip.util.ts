@@ -106,6 +106,22 @@ export function resolveTip(
   return { amount, type, value };
 }
 
+/**
+ * Propina porcentual guardada en la orden, sobre `grossProductsBase` (subtotal +
+ * impuesto de productos). `null` si es fija o no tiene porcentaje: ahí manda el
+ * monto persistido.
+ */
+export function percentageTipAmount(
+  order: { tip_type?: string | null; tip_value?: unknown },
+  grossProductsBase: number,
+): number | null {
+  if (order.tip_type !== 'percentage') return null;
+  const pct = Number(order.tip_value ?? 0);
+  if (!(pct > 0)) return null;
+  const raw = Number(grossProductsBase || 0) * (pct / 100);
+  return Math.round((raw + Number.EPSILON) * 100) / 100;
+}
+
 /** Estructura mínima de `settings.pos.tips` (sin depender de `domains/`). */
 export interface TipsSettingsLike {
   enabled?: boolean | null;

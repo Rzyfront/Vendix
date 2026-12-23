@@ -854,6 +854,14 @@ jobs:
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
+          src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
+          src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
+          src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
+          src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
+          src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
+          src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
+          src/domains/store/analytics/services/financial-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
@@ -870,6 +878,7 @@ jobs:
           src/domains/ecommerce/account/account.service.spec.ts
           src/domains/store/orders/order-history/item-price-override.util.spec.ts
           src/domains/store/orders/orders.editor-discount.spec.ts
+          src/domains/store/orders/orders-bulk.service.spec.ts
           src/domains/store/orders/orders.service.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
@@ -899,8 +908,11 @@ jobs:
           src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
           src/domains/store/payments/payments.service.spec.ts
+          src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
           src/domains/store/payments/payments.service.table-promo.spec.ts
           src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
+          src/domains/store/payments/services/webhook-handler.service.spec.ts
+          src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
           src/jobs/payment-timeout-cleanup.job.spec.ts
           src/domains/store/payroll/employees/employees.service.email.spec.ts
           src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
@@ -949,6 +961,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
+      # QUI-1311: doble clic sobre una orden sin productos activos; solo con el
+      # bloqueo real se ve que nace una sola orden y sale un solo reembolso.
+      - name: Jest — orden sin ítems activos contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
       # QUI-1269: los límites del cambio de modo operativo los aplica la base;
       # solo con esperas reales se ve que cortan y que no queda nada a medias.
       - name: Jest — límites del cambio de modo operativo contra Postgres
@@ -1086,6 +1105,9 @@ jobs:
           --include='**/analytics/config/analytics-registry.spec.ts'
           --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
           --include='**/orders/pages/order-details/can-resend.spec.ts'
+          --include='**/orders/utils/emptied-order.util.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.emptied-invoiced.spec.ts'
+          --include='**/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts'
           --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'
           --include='**/accounting/components/accounting-flows/accounting-flows.component.spec.ts'
           --include='**/shared/utils/account-mapping-defaults.util.spec.ts'

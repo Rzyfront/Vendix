@@ -71,6 +71,7 @@ import { PromotionEngineService } from '../promotions/promotion-engine/promotion
 import { loadLinePromotionLabels } from '../promotions/utils/line-promotion-label.util';
 import { buildOrderLineBreakdown } from '../orders/utils/order-breakdown.util';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
+import { RETAINED_TOLERANCE, isEmptiedOrder, retainedMoney } from '../orders/shared/emptied-order.util';
 import { canReassignOrderToTable } from '../orders/shared/order-table-reassignment-policy.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../orders/utils/service-budget-cap.util';
@@ -883,6 +884,34 @@ export class TableSessionsService {
 
   // ----------------------------------------------------------------- add
   /**
+   * QUI-1311 — el dinero que entró con la cuenta ya sin ítems no paga lo nuevo:
+   * entró sin asiento y se devuelve al cancelar esa orden. Con el candado de la
+   * orden tomado, un pago que llega a la vez no se cuela.
+   */
+  private async assertNoRetainedMoneyOnEmptiedCheck(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ): Promise<void> {
+    const order = await tx.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: {
+        state: true,
+        payment_form: true,
+        total_paid: true,
+        order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
+        payments: {
+          select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+        },
+        refunds: { select: { state: true, amount: true, payment_id: true, notes: true } },
+      },
+    });
+    if (order && isEmptiedOrder(order) && retainedMoney(order).gt(RETAINED_TOLERANCE)) {
+      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_MONEY_RETAINED_001);
+    }
+  }
+
+  /**
    * Append a batch of items to the draft order backing a table session.
    *
    * Validates the order is still in 'draft' state (cannot mutate a
@@ -1048,6 +1077,8 @@ export class TableSessionsService {
       if (lockedOrders[0].state !== 'draft') {
         throw new VendixHttpException(ErrorCodes.TABLE_SESSION_ORDER_NOT_DRAFT);
       }
+
+      await this.assertNoRetainedMoneyOnEmptiedCheck(tx, session.order_id, storeId);
 
       // CP-POLLO-ARABE-727 C.4 — validación ERR-15 ANTES del bucle, en UN solo
       // `findMany` (no un findFirst por ítem — presión de pool, ver A.7). Una

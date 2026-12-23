@@ -104,6 +104,20 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
     expect(prisma.orders.findUnique).not.toHaveBeenCalled();
   });
 
+  it('QUI-1311) una línea ya cancelada no vuelve a apartar stock', async () => {
+    const { service, tx, stock } = build();
+    const order = await tx.orders.findFirst();
+    tx.orders.findFirst.mockResolvedValue({
+      ...order,
+      order_items: order.order_items.map((item: any) => ({ ...item, cancelled_at: new Date() })),
+    });
+
+    await service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any);
+
+    expect(stock.reserveStock).not.toHaveBeenCalled();
+    expect(tx.orders.update).toHaveBeenCalled();
+  });
+
   it('order.status_changed se emite después del commit, nunca dentro de la tx', async () => {
     const { service, events } = build();
 

@@ -736,6 +736,16 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.events('credit.online_payment_unapplied')).toEqual([]);
     });
 
+    it('QUI-1311: aprobado cuando la orden ya no tiene ítems: guarda el dinero y no la cierra', async () => {
+      const h = build();
+      await h.pay(combined([leg(CASH, 50000), leg(WOMPI, 50000)], { wompi_payment_method: NEQUI }));
+      h.db().order.order_items = [{ cancelled_at: new Date(), quantity: 1, refunded_qty: 0 }];
+      await h.settle('succeeded', 502);
+      expect(h.db().order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+      expect(h.finish).not.toHaveBeenCalled();
+      expect(h.project).not.toHaveBeenCalled();
+    });
+
     it('venta cancelada mientras tanto: registra el dinero sin reabrir el crédito', async () => {
       const h = build();
       await h.pay(dto);
@@ -879,6 +889,22 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       });
       expect(codeOf(await h.forgive(11).catch((e) => e))).toBe('ORD_STATUS_001');
       expect(h.prisma.orders.update).not.toHaveBeenCalled();
+      expect(h.prisma.order_installments.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['condonar', (h: ReturnType<typeof build>) => h.forgive(12)],
+      ['abonar', (h: ReturnType<typeof build>) => h.pay({ store_payment_method_id: CASH, amount: 1000 })],
+    ])('QUI-1311: %s mientras se cancela el último ítem: se rechaza con la orden bloqueada', async (_name, act) => {
+      const h = build({ state: 'delivered' });
+      h.openReceivable();
+      h.prisma.$queryRaw.mockImplementation(async () => {
+        h.db().order.order_items = [{ cancelled_at: new Date(), quantity: 1, refunded_qty: 0 }];
+        return [{ id: 1, state: 'delivered' }];
+      });
+      expect(codeOf(await act(h).catch((e) => e))).toBe('ORD_EMPTIED_NO_ITEMS_001');
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 100000 });
+      expect(h.db().payments).toEqual([]);
       expect(h.prisma.order_installments.update).not.toHaveBeenCalled();
     });
 

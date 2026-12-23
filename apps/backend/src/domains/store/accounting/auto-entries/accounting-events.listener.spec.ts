@@ -528,6 +528,13 @@ describe('AccountingEventsListener refund.completed', () => {
         tip_amount: 500,
       }),
     );
+
+    // QUI-1311 — dinero que nunca se asentó al entrar: su devolución tampoco.
+    auto_entry_service.onRefundCompleted.mockClear();
+    await listener.handleRefundCompleted({
+      refund_id: 32, organization_id: 1, store_id: 2, amount: 0, accounting_delivery: 'not_booked',
+    });
+    expect(auto_entry_service.onRefundCompleted).not.toHaveBeenCalled();
   });
 });
 
@@ -779,6 +786,15 @@ describe('AccountingEventsListener payment.received — route collection on a cr
     const arg = auto_entry_service.onPaymentReceived.mock.calls[0][0];
     expect(arg.order_id).toBe(9);
     expect(arg.route_collection).toBeUndefined();
+  });
+
+  it('QUI-1311: un pago que quedó todo por conciliar no asienta; si una parte se asienta, solo esa', async () => {
+    const { listener, auto_entry_service } = build();
+    const event = { ...routeEvent, source_type: undefined, order_id: 9, payment_id: 3, received_amount: 8500 };
+    await listener.handlePaymentReceived({ ...event, amount: 0 } as any);
+    expect(auto_entry_service.onPaymentReceived).not.toHaveBeenCalled();
+    await listener.handlePaymentReceived({ ...event, amount: 500 } as any);
+    expect(auto_entry_service.onPaymentReceived).toHaveBeenCalledWith(expect.objectContaining({ amount: 500 }));
   });
 
   it('COD route collection: still books as before', async () => {
