@@ -2,8 +2,9 @@
 
 use qrcode::{Color, QrCode};
 
-/// Más claro que esto queda en blanco (0 negro, 255 blanco).
-const BLACK_BELOW: u32 = 160;
+/// Más claro que esto queda en blanco (0 negro, 255 blanco). Con un valor más
+/// alto, los puntos de la «i» y las tildes se pegan a la letra.
+const BLACK_BELOW: u32 = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mono {

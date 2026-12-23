@@ -18,57 +18,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows:
-    name: Compilar y probar en Windows
+  # Los dos trabajos no dependen entre sí y corren a la vez.
+  nucleo:
+    name: Núcleo y formato
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     defaults:
       run:
         shell: pwsh
         working-directory: apps/print
     steps:
       - uses: actions/checkout@v4
-      # Solo dependencias: se guarda una vez por cada Cargo.lock.
-      - uses: actions/cache/restore@v4
-        id: cache
-        with:
-          path: |
-            ~/.cargo/registry
-            apps/print/target
-          key: print-${{ hashFiles('apps/print/Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: print-
+      - name: Pruebas del núcleo
+        run: cargo test --locked -p vendix-print-core
       # En la Mac del equipo no hay Rust: si el formato no cuadra, el arreglo queda
       # listo para aplicar en el artefacto «formato».
-      - name: TEMPORAL crear Cargo.lock
-        run: if (-not (Test-Path Cargo.lock)) { cargo generate-lockfile }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lock
-          path: apps/print/Cargo.lock
       - name: Formato
         id: formato
+        if: always()
         run: |
           cargo fmt --all
           git diff --output=formato.patch -- .
           if ((Get-Item formato.patch).Length -gt 0) { 'cambios=true' >> $env:GITHUB_OUTPUT }
       - uses: actions/upload-artifact@v4
-        if: steps.formato.outputs.cambios == 'true'
+        if: always() && steps.formato.outputs.cambios == 'true'
         with:
           name: formato
           path: apps/print/formato.patch
-      - name: Pruebas del núcleo
-        run: cargo test --locked -p vendix-print-core
-      - name: Clippy
-        run: cargo clippy --locked --release --workspace -- -D warnings
-      - name: Compilar
-        run: cargo build --locked --release -p vendix-print
-      - uses: actions/cache/save@v4
-        if: always()
+      - name: El formato debe estar aplicado
+        if: always() && steps.formato.outputs.cambios == 'true'
+        run: |
+          throw 'Falta aplicar cargo fmt: descarga el artefacto «formato» y usa git apply.'
+
+  windows:
+    name: Compilar y probar en Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/print
+    steps:
+      - uses: actions/checkout@v4
+      # Dependencias ya compiladas: se guardan una vez por cada Cargo.lock.
+      - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             apps/print/target
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          key: print-${{ hashFiles('apps/print/Cargo.lock') }}
+          restore-keys: print-
+      - name: Clippy
+        run: cargo clippy --locked --release --workspace -- -D warnings
+      - name: Compilar
+        run: cargo build --locked --release -p vendix-print
       - name: Probar el .exe con impresoras de mentira
         run: ./ci/probar.ps1
       - name: Paquete MSIX sin firmar
@@ -91,7 +94,3 @@ jobs:
           name: evidencia
           path: apps/print/salida/evidencia
           if-no-files-found: ignore
-      - name: El formato debe estar aplicado
-        if: steps.formato.outputs.cambios == 'true'
-        run: |
-          throw 'Falta aplicar cargo fmt: descarga el artefacto «formato» y usa git apply.'

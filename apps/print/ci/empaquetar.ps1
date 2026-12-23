@@ -18,9 +18,12 @@ Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue
 Add-AppxPackage -Register "$capa\AppxManifest.xml"
 $paquete = Get-AppxPackage Vendix.Print.Pruebas
 Start-Process "shell:AppsFolder\$($paquete.PackageFamilyName)!App"
-Start-Sleep 8
-$app = Get-Process vendix-print -ErrorAction SilentlyContinue
-if (-not $app) { throw 'La app instalada como paquete no abrió' }
+$fin = (Get-Date).AddSeconds(20)
+do {
+  Start-Sleep -Milliseconds 500
+  $app = Get-Process vendix-print -ErrorAction SilentlyContinue
+} until ($app.MainWindowTitle -or (Get-Date) -gt $fin)
+if (-not $app.MainWindowTitle) { throw 'La app instalada como paquete no abrió su ventana' }
 "Paquete $($paquete.PackageFullName): abre con ventana «$($app.MainWindowTitle)»" | Tee-Object "$raiz\salida\evidencia\paquete.txt"
 Stop-Process $app -Force
 Remove-AppxPackage $paquete.PackageFullName

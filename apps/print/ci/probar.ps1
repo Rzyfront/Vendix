@@ -12,6 +12,15 @@ function Correr($argumentos) {
   $p.ExitCode
 }
 
+# Sigue apenas se cumple la condición, en vez de esperar siempre lo mismo.
+function Esperar($segundos, $falla, [scriptblock]$condicion) {
+  $fin = (Get-Date).AddSeconds($segundos)
+  while (-not (& $condicion)) {
+    if ((Get-Date) -gt $fin) { throw $falla }
+    Start-Sleep -Milliseconds 250
+  }
+}
+
 # Una de red y dos instaladas en Windows que escriben a un archivo en vez de a papel.
 $red = Start-Process python -ArgumentList "`"$PSScriptRoot\impresora_falsa.py`" escuchar 9100 `"$dir\red`"" -PassThru -WindowStyle Hidden
 Add-PrinterDriver -Name 'Generic / Text Only'
@@ -44,17 +53,18 @@ function Memoria {
   'app {0:N1} MB, WebView2 {1:N1} MB' -f ($app.PrivateMemorySize64 / 1MB), ($total / 1MB)
 }
 $app = Start-Process $exe -ArgumentList '--segundo-plano' -PassThru
-Start-Sleep 6
+$clave = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+Esperar 15 'No quedó en el inicio de Windows' { (Get-ItemProperty $clave -ErrorAction SilentlyContinue).VendixPrint }
+Start-Sleep 2 # que la memoria se estabilice antes de medirla
 if ($app.HasExited) { throw 'La app se cerró sola' }
-$medidas = @("Tamaño del .exe: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB), "Memoria junto al reloj: $(Memoria)")
-$inicio = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').VendixPrint
+$medidas = @(("Tamaño del .exe: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB)), "Memoria junto al reloj: $(Memoria)")
+$inicio = (Get-ItemProperty $clave).VendixPrint
 if ($inicio -notlike '*vendix-print.exe*--segundo-plano') { throw "No quedó en el inicio de Windows: $inicio" }
 
 $segunda = Start-Process $exe -PassThru
 if (-not $segunda.WaitForExit(10000)) { throw 'La segunda copia no se cerró' }
-Start-Sleep 10
-$app.Refresh()
-if ($app.MainWindowTitle -ne 'Vendix Print') { throw 'La ventana no abrió' }
+Esperar 20 'La ventana no abrió' { $app.Refresh(); $app.MainWindowTitle -eq 'Vendix Print' }
+Start-Sleep 4 # que termine de dibujarse y de listar impresoras
 $medidas += "Memoria con la ventana abierta: $(Memoria)"
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -64,7 +74,7 @@ $imagen = New-Object System.Drawing.Bitmap $b.Width, $b.Height
 $imagen.Save("$dir\ventana.png")
 
 $app.CloseMainWindow() | Out-Null
-Start-Sleep 5
+Start-Sleep 3
 if ($app.HasExited) { throw 'Al cerrar la ventana se cerró la app' }
 $medidas += "Memoria tras cerrar la ventana: $(Memoria)"
 Stop-Process $app -Force

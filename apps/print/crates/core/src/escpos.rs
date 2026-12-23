@@ -319,10 +319,16 @@ mod tests {
 
     #[test]
     fn samples_have_no_letter_the_printer_cannot_write() {
-        for doc in [sample_ticket("·".into(), "d".into()), sample_kitchen("·".into(), "d".into())] {
+        for doc in [
+            sample_ticket("·".into(), "d".into()),
+            sample_kitchen("·".into(), "d".into()),
+        ] {
             let text = format!("{doc:?}");
             for charset in [Charset::Pc850, Charset::Wpc1252, Charset::Pc858] {
-                let lost: String = text.chars().filter(|c| *c != '?' && charset.encode_char(*c) == b'?').collect();
+                let lost: String = text
+                    .chars()
+                    .filter(|c| *c != '?' && charset.encode_char(*c) == b'?')
+                    .collect();
                 assert!(lost.is_empty(), "{charset:?} no puede escribir: {lost}");
             }
         }
