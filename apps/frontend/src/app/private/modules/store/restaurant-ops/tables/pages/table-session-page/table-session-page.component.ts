@@ -76,6 +76,9 @@ import type {
 } from '../../../kds/interfaces';
 import { KitchenConfirmModalComponent } from '../../../kds/components/kitchen-confirm-modal/kitchen-confirm-modal.component';
 import {
+  awaitingStationLabel,
+  awaitingStationText,
+  awaitsStation,
   canDeliverLine,
   deliverHintFor,
   kitchenLineLabel,
@@ -533,7 +536,34 @@ export class TableSessionPageComponent implements OnInit {
 
   /** QUI-1278 — producto que no se prepara con fila «Por entregar» en el KDS. */
   isKdsDelivery(item: TableSessionOrderItem): boolean {
-    return item.kitchen_ticket_items?.[0]?.is_delivery_only === true;
+    const row = item.kitchen_ticket_items?.[0];
+    // El aviso de cocina puede llegar antes que la cuenta con la fila nueva.
+    return row ? row.is_delivery_only === true : this.liveKdsDeliveryIds().has(item.id);
+  }
+
+  private readonly liveKdsDeliveryIds = computed<ReadonlySet<number>>(() => {
+    const orderId = this.session()?.order?.id;
+    return new Set(
+      this.kdsSse
+        .tickets()
+        .filter((ticket) => ticket.order_id === orderId)
+        .flatMap((ticket) => ticket.items ?? [])
+        .filter((row) => row.is_delivery_only === true)
+        .map((row) => row.order_item_id),
+    );
+  });
+
+  /** QUI-1366 — la barra (u otra estación) aún no lo marca listo en su pantalla. */
+  awaitsStation(item: TableSessionOrderItem): boolean {
+    return awaitsStation({
+      isDeliveryOnly: this.isKdsDelivery(item),
+      kitchenStatus: this.kitchenStatusFor(item),
+      physicalKitchen: this.kitchenTicketPrint.isPhysicalKitchen(),
+    });
+  }
+
+  private stationNameOf(item: TableSessionOrderItem): string | null {
+    return item.kitchen_ticket_items?.[0]?.kitchen_ticket?.station_name ?? null;
   }
 
   /** Pending items that are also `prepared` and still alive (visible kitchen targets). */
@@ -593,7 +623,7 @@ export class TableSessionPageComponent implements OnInit {
   });
 
   /**
-   * «Pagada» en pantalla. `paid_at` sobrevive a un pago anulado: si ya no hay
+   * «Pagada» en pantalla. `paid_at` puede ser de un pago ya anulado: si no hay
    * pagos y se debe la cuenta, no se muestra pagada junto a «Cobrar» activo.
    * Un pago en línea completo no deja `paid_at`: manda el saldo.
    */
@@ -608,6 +638,15 @@ export class TableSessionPageComponent implements OnInit {
 
   /** Monto del cobro: el total, o solo lo que falta si ya hubo pagos. */
   readonly amountToCharge = computed(() => this.pendingBalance() || this.orderTotal());
+
+  /**
+   * QUI-1362 — propina que quedó en el total después de anular el cobro. Sin
+   * pagos vigentes, una propina nueva la reemplaza en vez de sumarse.
+   */
+  readonly voidedTip = computed(() => {
+    const order = this.session()?.order;
+    return order?.has_settled_payment === false ? Number(order.tip_amount ?? 0) || 0 : 0;
+  });
 
   /**
    * QUI-1343 — el servidor solo agrega productos a una cuenta sin cobrar. Se
@@ -1166,16 +1205,17 @@ export class TableSessionPageComponent implements OnInit {
 
   /**
    * QUI-1278: a product that is not prepared, still «Por entregar» in the KDS (every live row is a
-   * delivery-only `ready` and nothing was consumed at fire), can still be removed from the table; the
+   * delivery-only one, waiting for its station or ready, and nothing was consumed at fire), can still be removed from the table; the
    * backend cancels its KDS row and releases its reservation.
    */
   private isRemovableKdsDelivery(item: TableSessionOrderItem): boolean {
     if (item.inventory_consumed_at_fire) return false;
     const live = (item.kitchen_ticket_items ?? []).filter((row) => row.status !== 'cancelled');
+    const waits = (status: string | null) => status === 'pending' || status === 'ready';
     return (
       live.length > 0 &&
-      live.every((row) => row.is_delivery_only === true && row.status === 'ready') &&
-      this.kitchenStatusFor(item) === 'ready'
+      live.every((row) => row.is_delivery_only === true && waits(row.status)) &&
+      waits(this.kitchenStatusFor(item))
     );
   }
 
@@ -1333,15 +1373,18 @@ export class TableSessionPageComponent implements OnInit {
         ? { label: 'Enviado', variant: this.kitchenBadgeVariant('pending'), icon: 'chef-hat' }
         : { label: 'Sin enviar', variant: 'warning', icon: 'clock', hint: this.deliverHint(item) };
     }
+    const waiting = this.awaitsStation(item);
     const closed = status === 'cancelled' || status === 'expired';
     const firedAt = item.kitchen_ticket_items?.[0]?.kitchen_ticket?.fired_at;
     return {
       label:
         status === 'cancelled'
           ? 'Cancelado en cocina'
-          : this.kitchenStatusLabel(status, item),
+          : waiting
+            ? awaitingStationLabel(this.stationNameOf(item))
+            : this.kitchenStatusLabel(status, item),
       variant: this.kitchenBadgeVariant(status),
-      icon: status === 'ready' ? 'check' : 'chef-hat',
+      icon: waiting ? 'clock' : status === 'ready' ? 'check' : 'chef-hat',
       hint: this.deliverHint(item),
       ticketNumber: closed ? null : this.ticketNumberFor(item),
       elapsed:
@@ -1514,6 +1557,7 @@ export class TableSessionPageComponent implements OnInit {
 
   /** Operator-friendly hint explaining why `canDeliver` is/isn't true. */
   deliverHint(item: TableSessionOrderItem): string {
+    if (this.awaitsStation(item)) return awaitingStationText(this.stationNameOf(item));
     return deliverHintFor(this.kitchenStatusFor(item));
   }
 
@@ -1658,7 +1702,9 @@ export class TableSessionPageComponent implements OnInit {
       return;
     }
     const firedPending =
-      this.isItemFired(item) && this.kitchenStatusFor(item) === 'pending';
+      this.isItemFired(item) &&
+      !this.isKdsDelivery(item) &&
+      this.kitchenStatusFor(item) === 'pending';
     this.dialogService
       .confirm({
         title: 'Cancelar plato',
@@ -2455,7 +2501,8 @@ export class TableSessionPageComponent implements OnInit {
         expected_amount_due: this.amountToCharge(),
         amount_received: payload.amount_received,
         payment_reference: payload.payment_reference,
-        ...(payload.tip_amount != null && payload.tip_amount > 0
+        // `0` explícito: el cajero quitó la propina del cobro anulado.
+        ...(payload.tip_amount != null
           ? {
               tip_amount: payload.tip_amount,
               tip_type: payload.tip_type,
@@ -2722,7 +2769,8 @@ export class TableSessionPageComponent implements OnInit {
         confirmText: 'Sí cerrar mesa',
         cancelText: 'No cerrar mesa',
         confirmVariant: 'primary',
-      })
+        // En `sm` los dos botones no caben y se recortan (QUI-1362).
+      }, { size: 'md' })
       .then((confirmed) => {
         if (!confirmed) {
           this.toastService.success(

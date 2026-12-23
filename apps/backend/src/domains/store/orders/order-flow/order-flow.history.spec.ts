@@ -689,6 +689,47 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
       }),
     );
   });
+
+  describe('QUI-1362: la mesa abierta deja de estar pagada', () => {
+    const run = async (abono?: string) => {
+      const { service } = buildHarness();
+      const calls: string[] = [];
+      const tables = {
+        clearSessionPaidMark: jest.fn(async () => { calls.push('clear'); return 41; }),
+        emitSessionPaymentVoided: jest.fn(() => { calls.push('mesa'); }),
+      };
+      (service as any).resolveTableSessions = () => tables;
+      (service as any).eventEmitter.emit.mockImplementation((name: string) => { calls.push(name); });
+      if (abono) {
+        jest.spyOn(service as any, 'sumReceivableAbonosInTx').mockResolvedValue(new Prisma.Decimal(abono));
+      }
+      prismaMock.$queryRaw = jest.fn()
+        .mockResolvedValueOnce([{ id: ORDER_ID, state: 'processing' }])
+        .mockResolvedValue([]);
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue(buildOrder({
+        id: ORDER_ID,
+        state: 'processing',
+        grand_total: new Prisma.Decimal('59.50'),
+        stores: { organization_id: 1 },
+        payments: [directCashPayment()],
+      }));
+      await service.cancelPayment(ORDER_ID, { reason: 'QA' } as any, 'admin');
+      return { tables, calls };
+    };
+
+    it('quita la marca en la misma transacción y avisa al plano antes que a las demás pantallas', async () => {
+      const { tables, calls } = await run();
+      expect(tables.clearSessionPaidMark).toHaveBeenCalledWith(ORDER_ID, 100, prismaMock);
+      expect(tables.emitSessionPaymentVoided).toHaveBeenCalledWith(100, 41, ORDER_ID);
+      expect(calls).toEqual(['clear', 'mesa', 'payment.voided']);
+    });
+
+    it('si un abono vigente cubre toda la orden, la mesa sigue pagada', async () => {
+      const { tables } = await run('59.50');
+      expect(tables.clearSessionPaidMark).not.toHaveBeenCalled();
+      expect(tables.emitSessionPaymentVoided).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('OrderFlowService.cancelPayment — D: el stock comprometido no bloquea cancelar el PAGO (regla del dueño)', () => {
@@ -972,6 +1013,55 @@ describe('OrderFlowService.deliverOrderItem — item_delivered', () => {
         actorUserId: null,
       }),
     );
+  });
+});
+
+describe('OrderFlowService.deliverOrderItem — la barra aún no lo marca listo (QUI-1366)', () => {
+  it('la mesa y la orden no pueden entregarlo: 409 con la estación, sin sello ni descuento', async () => {
+    const prismaMock: any = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      order_items: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 701,
+          order_id: 2001,
+          product_name: 'Cerveza',
+          item_type: 'physical',
+          skip_kds: true,
+          products: { product_type: 'physical' },
+          delivered_at: null,
+          kitchen_ticket_items: [
+            {
+              id: 900,
+              status: 'pending',
+              is_delivery_only: true,
+              kitchen_ticket: { kds: { name: 'Barra' } },
+            },
+          ],
+        }),
+        updateMany: jest.fn(),
+      },
+      $transaction: jest.fn(),
+    };
+    const commitOrderLines = jest.fn();
+    const service = new OrderFlowService(
+      prismaMock as unknown as StorePrismaService,
+      { emit: jest.fn() } as any,
+      {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      { commitOrderLines } as any,
+    );
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      id: 2001,
+      store_id: 4,
+      state: 'processing',
+      stores: { organization_id: 9, industries: ['restaurant'] },
+    });
+
+    const err = await service.deliverOrderItem(2001, 701).catch((e: any) => e);
+
+    expect(err.errorCode).toBe('ORDER_ITEM_NOT_DELIVERABLE');
+    expect(JSON.stringify(err.getResponse())).toContain('todavía no está listo en Barra');
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    expect(commitOrderLines).not.toHaveBeenCalled();
   });
 });
 

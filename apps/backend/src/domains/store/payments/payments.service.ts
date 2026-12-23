@@ -6688,9 +6688,15 @@ export class PaymentsService {
     );
     // QUI-1343 — the amount on the table screen already includes the tip stored
     // on the order (also after voiding its payment): charging it keeps that tip.
-    const priorTip = hasPriorPayments || dto.expected_amount_due != null
-      ? this.roundMoney(Number(session.order.tip_amount ?? 0))
-      : 0;
+    // QUI-1362 — with no live payment, that tip belongs to a voided charge: a new
+    // tip replaces it, and an explicit 0 removes it (the cashier took it off).
+    // Tips only add up when the earlier one was really paid.
+    const replacesVoidedTip =
+      !hasPriorPayments && (resolvedTip.amount > 0 || dto.tip_amount === 0);
+    const priorTip =
+      !replacesVoidedTip && (hasPriorPayments || dto.expected_amount_due != null)
+        ? this.roundMoney(Number(session.order.tip_amount ?? 0))
+        : 0;
     const tip = this.roundMoney(priorTip + resolvedTip.amount);
     const keepsPriorTip = priorTip > 0 && !(resolvedTip.amount > 0);
     // Two tips added up are a fixed amount: neither entry describes the sum.

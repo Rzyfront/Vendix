@@ -261,6 +261,38 @@ describe('TableSessionPageComponent waiter delivery', () => {
     expect(component.canDeliver({ ...direct, cancelled_at: '2026-09-23T12:05:00Z' })).toBeFalse();
   });
 
+  it('QUI-1366: una cerveza espera a la Barra y ofrece «Entregar» en cuanto la marcan lista, sin recargar', () => {
+    const beer = {
+      ...item(103, false),
+      item_type: 'physical',
+      inventory_consumed_at_fire: false,
+      kitchen_ticket_items: [{
+        id: 9, status: 'pending' as const, kitchen_ticket_id: 60, is_delivery_only: true,
+        kitchen_ticket: { id: 60, status: 'pending', daily_number: 3, fired_at: new Date().toISOString(), station_name: 'Barra' },
+      }],
+    } as TableSessionOrderItem;
+    Object.assign(kdsSse, { connect: () => {} });
+    Object.assign(api, { listPayments: () => of([]) });
+    api.getSession.and.returnValue(new Subject<TableSession>());
+    component.session.set(session([beer]));
+    expect(component.canDeliver(beer)).toBeFalse();
+    expect(component.deliverHint(beer)).toBe('Podrás entregarlo cuando lo marquen listo en Barra.');
+    let [line] = component.groupedItems();
+    expect(line.phase).toBe('in_kitchen');
+    expect(line.item.view.status?.label).toBe('En Barra');
+    expect(line.item.action).toBeNull();
+
+    kdsSse.tickets.set([{
+      id: 60, order_id: 30, status: 'ready',
+      items: [{ id: 9, order_item_id: 103, status: 'ready', is_delivery_only: true }],
+    }]);
+    TestBed.tick();
+    expect(component.canDeliver(beer)).toBeTrue();
+    [line] = component.groupedItems();
+    expect(line.phase).toBe('to_deliver');
+    expect(line.item.action).not.toBeNull();
+  });
+
   it('does not count a reversed delivery as still delivered while retaining its historical fact', () => {
     const reversed = {
       ...item(104, false),
@@ -951,13 +983,15 @@ describe('TableSessionPageComponent waiter delivery', () => {
     });
 
     it('QUI-1278: un producto «Por entregar» aún sin entregar sí se puede quitar', () => {
-      const pendingDelivery = {
-        ...unfired,
-        kitchen_ticket_items: [{ id: 6, status: 'ready', kitchen_ticket_id: 60, is_delivery_only: true }],
-      } as TableSessionOrderItem;
-      component.session.set(session([pendingDelivery]));
-      expect(component.canRemoveItem(pendingDelivery)).toBeTrue();
-      expect(component.removeDisabledReason(pendingDelivery)).toBeNull();
+      for (const status of ['pending', 'ready']) {
+        const pendingDelivery = {
+          ...unfired,
+          kitchen_ticket_items: [{ id: 6, status, kitchen_ticket_id: 60, is_delivery_only: true }],
+        } as TableSessionOrderItem;
+        component.session.set(session([pendingDelivery]));
+        expect(component.canRemoveItem(pendingDelivery)).withContext(status).toBeTrue();
+        expect(component.removeDisabledReason(pendingDelivery)).withContext(status).toBeNull();
+      }
     });
 
     it('QUI-1278: un producto «Por entregar» ya entregado o consumido al envío no se quita', () => {
@@ -1404,6 +1438,20 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.isPayOpen()).toBeTrue();
     });
 
+    it('QUI-1362: solo la propina de un cobro anulado se puede reemplazar', () => {
+      const withTip = (paid: boolean, balance: number): TableSession => {
+        const base = account(paid, balance);
+        return { ...base, order: { ...base.order!, tip_amount: '10000.00' } };
+      };
+      component.session.set(withTip(false, 110000));
+      expect(component.voidedTip()).toBe(10000);
+      // Con un pago vigente, la propina ya se recibió: la nueva se suma.
+      component.session.set(withTip(true, 8000));
+      expect(component.voidedTip()).toBe(0);
+      component.session.set(account(false, 100000));
+      expect(component.voidedTip()).toBe(0);
+    });
+
     it('con el pago anulado no se muestra «Pagada» aunque siga `paid_at`', () => {
       component.session.set(account(true, 0));
       expect(component.showsAsPaid()).toBeTrue();
@@ -1576,6 +1624,13 @@ describe('TableSessionPageComponent waiter delivery', () => {
       );
     });
 
+    it('QUI-1362: si se quitó la propina del cobro anulado, el 0 llega al servidor', () => {
+      component.session.set(account(false, 20000));
+      api.payTableSession.and.returnValue(new Subject<any>());
+      component.onPay({ store_payment_method_id: 3, tip_amount: 0 } as TablePaymentSubmit);
+      expect(api.payTableSession).toHaveBeenCalledOnceWith(jasmine.objectContaining({ tip_amount: 0 }));
+    });
+
     it('si el aviso llega con un cobro en curso, la ventana se cierra al terminar rechazado', () => {
       live();
       component.session.set(account(false, 20000));
@@ -1667,7 +1722,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
         title: '¿Desea cerrar mesa?',
         confirmText: 'Sí cerrar mesa',
         cancelText: 'No cerrar mesa',
-      }));
+      }), { size: 'md' });
       expect(api.closeSession).toHaveBeenCalledOnceWith(7);
       expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
       expect(toast.success).toHaveBeenCalledWith('Cobro realizado y mesa cerrada');

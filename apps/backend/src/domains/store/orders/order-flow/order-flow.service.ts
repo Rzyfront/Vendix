@@ -208,6 +208,7 @@ import {
   type CreditPaymentLeg,
 } from '../../payments/utils/credit-payment-legs.util';
 import type { PaymentResult } from '../../payments/interfaces';
+import type { TableSessionsService } from '../../tables/table-sessions.service';
 import { WalletBalanceService } from '../../wallet/services/wallet-balance.service';
 import { PaymentGatewayService } from '../../payments/services/payment-gateway.service';
 import { OrderHistoryService } from '../order-history/order-history.service';
@@ -3952,16 +3953,22 @@ export class OrderFlowService {
     return applied;
   }
 
+  /** Resolved lazily (provider cycle); null in service-only specs without Nest. */
+  private resolveTableSessions(): TableSessionsService | null {
+    if (!this.moduleRef) return null;
+    const { TableSessionsService: TableSessionsToken } = require('../../tables/table-sessions.service') as typeof import('../../tables/table-sessions.service');
+    return this.moduleRef.get(TableSessionsToken, { strict: false });
+  }
+
   /** A projection error is reported after the payment has committed; it must
    * never enter the charge/finish compensation path. */
   private async projectPaidOrderToTable(orderId: number, paymentId: number): Promise<void> {
     // Resolve lazily: TableSessionsService itself injects OrderFlowService, so
     // constructor injection here would create a provider (and CJS) cycle.
     // Legacy service-only specs construct this class without Nest's ModuleRef.
-    if (!this.moduleRef) return;
     try {
-      const { TableSessionsService: TableSessionsToken } = require('../../tables/table-sessions.service') as typeof import('../../tables/table-sessions.service');
-      const tableSessionsService = this.moduleRef.get(TableSessionsToken, { strict: false });
+      const tableSessionsService = this.resolveTableSessions();
+      if (!tableSessionsService) return;
       const projection = await tableSessionsService.projectOrderPaymentToTableSession(orderId, paymentId);
       // QUI-1343 — charged again after voiding a payment: `paid_at` was already
       // set, so the projection stays silent, but the other devices must see it.
@@ -5043,6 +5050,8 @@ export class OrderFlowService {
       this.paymentCancelTouchesCashDrawer(orderId, order.payments),
     );
 
+    const tableSessions = this.resolveTableSessions();
+    let unpaidTableSessionId: number | null = null;
     let cancelledPaymentIds: number[] = [];
     // Captured inside the transaction (fresh `payments` + their resolved
     // `store_payment_method.system_payment_method.type`) and emitted AFTER
@@ -5202,7 +5211,26 @@ export class OrderFlowService {
           toState: 'created',
         });
       }
+
+      // QUI-1362 — the open table is no longer paid. An abono that still covers
+      // the whole order keeps it settled.
+      if (tableSessions && unpaidTotals.remaining_balance.gt(0)) {
+        unpaidTableSessionId = await tableSessions.clearSessionPaidMark(
+          orderId,
+          freshOrder.store_id,
+          tx,
+        );
+      }
     });
+
+    // Before `payment.voided`: that one makes the open screens re-read the order.
+    if (unpaidTableSessionId != null) {
+      tableSessions?.emitSessionPaymentVoided(
+        order.store_id,
+        unpaidTableSessionId,
+        orderId,
+      );
+    }
 
     // Accounting reversal — one `payment.voided` per payment that was
     // `succeeded` (never for a voided `pending` marker; see docblock
@@ -6286,7 +6314,12 @@ export class OrderFlowService {
         kitchen_ticket_items: {
           orderBy: { id: 'desc' },
           take: 1,
-          select: { id: true, status: true },
+          select: {
+            id: true,
+            status: true,
+            is_delivery_only: true,
+            kitchen_ticket: { select: { kds: { select: { name: true } } } },
+          },
         },
       },
     });
@@ -6350,6 +6383,15 @@ export class OrderFlowService {
         isRestaurant: storeIsRestaurant((order as any).stores?.industries),
       });
       if (!kitchenGate.enabled) {
+        // QUI-1366 — una bebida no «sale de cocina»: la despacha su estación.
+        const row = item.kitchen_ticket_items[0];
+        if (row?.is_delivery_only && (row.status === 'pending' || row.status === 'in_preparation')) {
+          const station = row.kitchen_ticket?.kds?.name?.trim() || 'su estación';
+          throw new VendixHttpException(
+            ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
+            `"${item.product_name}" todavía no está listo en ${station}. Podrás entregarlo cuando lo marquen «Listo» en esa pantalla.`,
+          );
+        }
         throw new VendixHttpException(
           ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
           `El plato "${item.product_name}" todavía no está listo (estado: ${kitchenStatus ?? 'sin enviar'}). Espera a que cocina lo marque como listo en el KDS antes de entregarlo.`,
@@ -7084,7 +7126,7 @@ export class OrderFlowService {
             kitchen_ticket_items: { select: { status: true, is_delivery_only: true } },
           },
         });
-        // QUI-1278: a «Por entregar» row still `ready` is not a preparation; the table may remove it.
+        // QUI-1278: a «Por entregar» row (pending or ready) is not a preparation; the table may remove it.
         if (line && tableLineSentOrDelivered(line)) {
           throw new VendixHttpException(
             ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,

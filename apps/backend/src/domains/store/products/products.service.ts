@@ -2032,7 +2032,7 @@ export class ProductsService {
       barcode,
       scale_code,
       category_id,
-      without_category,
+      category_ids,
       without_brand,
       track_inventory,
       product_type,
@@ -2044,6 +2044,10 @@ export class ProductsService {
       exclude_plans,
     } = query;
     const isLodging = this.resolveIsLodging(query);
+    // QUI-1364 — con `category_ids`, «Sin categoría» se une a ellas (abajo) en
+    // vez de exigirse a la vez, que dejaría el conjunto vacío.
+    const hasCategoryIds = !!category_ids?.length;
+    const without_category = query.without_category && !hasCategoryIds;
 
     // Estado: el query param `state` (vía UI o API) tiene prioridad sobre
     // el default. Si el usuario filtra explícitamente por "Archivado",
@@ -2145,14 +2149,26 @@ export class ProductsService {
       // not collide with the OR/NOT keys above.
       ...(exclude_plans === true && { AND: [PRODUCT_NOT_PLAN_WHERE] }),
     } as Prisma.productsWhereInput;
-    // Pestañas Venta · Insumos · Uso interno (naturaleza efectiva). Va en AND
-    // para no chocar con las claves OR/NOT de los filtros de arriba.
-    if (!pos_optimized && query.usage_nature) {
-      return {
-        AND: [where, usageNatureListWhere(query.usage_nature)],
-      } as Prisma.productsWhereInput;
+    // Van en AND para no chocar con las claves AND/OR/NOT de los filtros de
+    // arriba: varias categorías (QUI-1364) y pestañas Venta · Insumos · Uso
+    // interno (naturaleza efectiva).
+    const extra: Prisma.productsWhereInput[] = [];
+    if (hasCategoryIds) {
+      const inCategories: Prisma.productsWhereInput = {
+        product_categories: { some: { category_id: { in: category_ids } } },
+      };
+      extra.push(
+        query.without_category
+          ? { OR: [inCategories, { product_categories: { none: {} } }] }
+          : inCategories,
+      );
     }
-    return where;
+    if (!pos_optimized && query.usage_nature) {
+      extra.push(
+        usageNatureListWhere(query.usage_nature) as Prisma.productsWhereInput,
+      );
+    }
+    return extra.length ? { AND: [where, ...extra] } : where;
   }
 
   /**
@@ -2575,6 +2591,9 @@ export class ProductsService {
     // Solo se anexa si están activos: sin estos filtros la clave queda idéntica.
     const unassigned =
       (query.without_category === true ? '|wc' : '') +
+      (query.category_ids?.length
+        ? `|cs:${[...query.category_ids].sort((a, b) => a - b).join(',')}`
+        : '') +
       (query.without_brand === true ? '|wb' : '') +
       (query.usage_nature ? `|un:${query.usage_nature}` : '') +
       (query.exclude_plans === true ? '|np' : '') +
@@ -2791,6 +2810,7 @@ export class ProductsService {
       posOptimized: query.pos_optimized ?? null,
       brandId: query.brand_id ?? null,
       categoryId: query.category_id ?? null,
+      categoryIds: query.category_ids?.length ? query.category_ids : null,
       withoutBrand: query.without_brand === true ? true : null,
       withoutCategory: query.without_category === true ? true : null,
       trackInventory: query.track_inventory ?? null,

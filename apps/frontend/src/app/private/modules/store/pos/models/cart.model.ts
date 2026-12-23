@@ -543,17 +543,16 @@ export function posLineOptionIds(
 }
 
 /**
- * QUI-1277 — `option_ids` para la cuenta de una mesa (enviar a mesa, borrador
- * de mesa y adiciones sobre la cuenta abierta): viaja solo cuando hay
- * adiciones. Sin adiciones el campo no se manda, así un backend que aún no lo
- * conoce (ventana de despliegue, `forbidNonWhitelisted`) acepta la línea; para
- * el servidor, la ausencia es «sin adiciones». El selector de la caja ya exige
- * los grupos obligatorios antes de llegar aquí.
+ * QUI-1362 — `option_ids` para la cuenta de una mesa (enviar a mesa, borrador
+ * de mesa y adiciones sobre la cuenta abierta). Misma regla que el cobro
+ * directo: viaja vacío si no se eligió nada, así el servidor exige los grupos
+ * obligatorios aunque esta caja no haya mostrado el selector.
  */
 export function tableLineOptionIds(
-  ids: readonly number[] | null | undefined,
+  item: Pick<CartItem, 'option_ids' | 'product'>,
 ): { option_ids?: number[] } {
-  return ids?.length ? { option_ids: [...ids] } : {};
+  const ids = posLineOptionIds(item);
+  return ids ? { option_ids: [...ids] } : {};
 }
 
 /**

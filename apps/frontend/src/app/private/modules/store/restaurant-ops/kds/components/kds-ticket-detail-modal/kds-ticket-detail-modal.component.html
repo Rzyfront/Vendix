@@ -83,8 +83,8 @@
 
       <!-- Items + recipes -->
       <div class="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
-        @for (item of t.items; track item.id) {
-          <div class="rounded-lg border border-[var(--color-border)] p-3">
+        @for (item of orderedItems(); track item.id) {
+          <div class="rounded-lg border border-[var(--color-border)] p-3" [class.kds-detail-item--dispatch]="deliveryTurn(item) === 'act'">
             <div class="flex items-start gap-2">
               <!-- Foto del plato: la cocina reconoce antes por imagen que por
                    nombre. Placeholder neutro si el producto no tiene foto. -->
@@ -105,7 +105,7 @@
               }
               <div class="flex-1 min-w-0">
                 <p class="text-sm font-semibold text-[var(--color-text-primary)] flex items-center gap-1.5 flex-wrap">
-                  <span [class.line-through]="isDishDone(item) || item.status === 'cancelled'" [class.opacity-60]="isDishDone(item)">×{{ item.quantity }} {{ item.product?.name || ('Producto #' + item.product_id) }}</span>
+                  <span [class.line-through]="(isDishDone(item) && !deliveryTurn(item)) || item.status === 'cancelled'" [class.opacity-60]="isDishDone(item) && !deliveryTurn(item)">×{{ item.quantity }} {{ item.product?.name || ('Producto #' + item.product_id) }}</span>
                   @if (item.status !== 'cancelled' && (item.cancelled_quantity ?? 0) > 0) {
                     <app-badge variant="error" size="xs" data-testid="kds-detail-cancelled-units">
                       −{{ item.cancelled_quantity }} {{ item.cancelled_quantity === 1 ? 'cancelada' : 'canceladas' }}
@@ -135,6 +135,8 @@
               @if (item.is_delivery_only) {
                 @if (item.status === 'delivered') {
                   <app-badge variant="success" size="xs"><app-icon name="check-circle" [size]="10" /> Entregado</app-badge>
+                } @else if (deliveryTurn(item) === 'wait') {
+                  <app-badge variant="neutral" size="xs">Espera al mesero</app-badge>
                 } @else {
                   <app-badge variant="info" size="xs"><app-icon name="package-check" [size]="10" /> Por entregar</app-badge>
                 }
@@ -164,9 +166,9 @@
               </button>
             }
             @if (canDeliverItem(item)) {
-              <div class="mt-1.5 flex justify-end">
-                <app-button variant="primary" size="xsm" (clicked)="onDeliverItem(item)" [disabled]="isMutating()" data-testid="kds-detail-item-deliver">
-                  <app-icon slot="icon" name="package-check" [size]="12" />
+              <div class="mt-2">
+                <app-button class="w-full" variant="success" size="md" [fullWidth]="true" [customClasses]="deliveryButtonClasses" (clicked)="onDeliverItem(item)" [disabled]="isMutating()" data-testid="kds-detail-item-deliver">
+                  <app-icon slot="icon" name="package-check" [size]="18" />
                   Entregar
                 </app-button>
               </div>
@@ -414,9 +416,14 @@
         </app-button>
       }
       @if (isDeliveryOnlyTicket() && (t.status === 'pending' || t.status === 'in_preparation' || t.status === 'ready')) {
-        <!-- QUI-1278 — solo entregas: se cierran línea por línea y se cancelan
-             desde la orden o la mesa, que devuelven su inventario. -->
+        <!-- QUI-1278 — solo entregas: la estación las marca listas (QUI-1366) y se
+             cancelan desde la orden o la mesa, que devuelven su inventario. -->
         <p class="text-xs text-[var(--color-text-secondary)]">Para cancelar, hazlo desde la orden o la mesa.</p>
+        @if (t.status !== 'ready') {
+          <app-button variant="success" [customClasses]="deliveryButtonClasses" (clicked)="onReady()" [disabled]="isMutating()" [loading]="isMutating()" data-testid="kds-detail-delivery-ready">
+            <app-icon slot="icon" name="check" [size]="18" /> Listo
+          </app-button>
+        }
       } @else if (t.status === 'pending') {
         <app-button variant="outline-danger" (clicked)="onCancel()" [disabled]="isMutating() || !canCancelTicket()" [attr.title]="canCancelTicket() ? null : cancelDisabledReason">
           <app-icon slot="icon" name="x" [size]="14" /> Cancelar

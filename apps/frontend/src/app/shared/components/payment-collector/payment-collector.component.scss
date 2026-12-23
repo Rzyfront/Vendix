@@ -1176,6 +1176,37 @@
   color: var(--color-text-secondary, #6b7280);
 }
 
+.pc-prior-tip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 0.75rem;
+  margin-bottom: 0.5rem;
+
+  .pc-tip-summary {
+    flex: 1 1 12rem;
+    margin: 0;
+  }
+}
+
+.pc-prior-tip-btn {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 0 0.25rem;
+  border: 0;
+  background: none;
+  color: var(--color-primary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // POS FLAT (variant="pos-flat") — single-section cobro. Scoped under `.pf` so
 // no other context is affected. Tenant branding: tokens only (never hex).

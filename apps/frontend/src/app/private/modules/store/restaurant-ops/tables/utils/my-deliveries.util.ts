@@ -12,8 +12,9 @@ import {
  *    Pendiente, en preparación, sin enviar o vencido no aparece.
  *  - Con cocina física no hay KDS que marque «listo»: el plato aparece en
  *    cuanto se envió a cocina, igual que en la pantalla de la mesa.
- *  - Lo que no se prepara (bebidas, productos directos) aparece desde que
- *    está «Por entregar», tenga o no fila en el KDS.
+ *  - Lo que no se prepara (bebidas, productos directos) aparece de una vez,
+ *    salvo que se entregue por KDS: espera a que su estación lo marque
+ *    «listo», como un plato (QUI-1366).
  * Ya entregado o cancelado nunca aparece. La entrega se hace por la línea de
  * la cuenta (`PATCH table-sessions/:id/items/:orderItemId/deliver`), el mismo
  * camino de la pantalla de la mesa, que sirve a meseros sin dueño de estación.
