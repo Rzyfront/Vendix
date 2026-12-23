@@ -71,6 +71,12 @@
   color: #78716c;
 }
 
+// R48 — la estación puede entregar esta línea ya.
+.kds-detail-item--dispatch {
+  border-color: var(--color-success-700);
+  box-shadow: inset 4px 0 0 var(--color-success-700);
+}
+
 // QUI-1327 — marcar un plato como listo: mínimo 48px, a todo el ancho.
 .kds-detail-toggle {
   display: flex;

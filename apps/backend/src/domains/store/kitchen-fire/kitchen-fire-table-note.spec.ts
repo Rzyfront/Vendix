@@ -43,7 +43,7 @@ describe('KitchenFireService — nota informal de la mesa en el KDS (QUI-898)', 
         order: {
           order_number: 'ORD-10',
           notes: 'Alergia a nueces',
-          table_sessions: [{ informal_notes: '  Cumpleaños: vela en el postre ' }],
+          table_sessions: [{ informal_notes: '  Cumpleaños: vela en el postre ', closed_at: null }],
         },
       },
       { id: 11, items: [], order: { order_number: 'ORD-11', notes: null, table_sessions: [] } },
@@ -54,7 +54,7 @@ describe('KitchenFireService — nota informal de la mesa en el KDS (QUI-898)', 
     const include = prisma.kitchen_tickets.findMany.mock.calls[0][0].include;
     expect(include.order.select.notes).toBe(true);
     expect(include.order.select.table_sessions).toEqual({
-      select: { informal_notes: true },
+      select: { informal_notes: true, closed_at: true },
       orderBy: { opened_at: 'desc' },
       take: 1,
     });
@@ -62,7 +62,8 @@ describe('KitchenFireService — nota informal de la mesa en el KDS (QUI-898)', 
       order_number: 'ORD-10',
       notes: 'Alergia a nueces',
       table_note: 'Cumpleaños: vela en el postre',
+      served_in_place: true,
     });
-    expect((data[1] as any).order).toEqual({ order_number: 'ORD-11', notes: null, table_note: null });
+    expect((data[1] as any).order).toEqual({ order_number: 'ORD-11', notes: null, table_note: null, served_in_place: false });
   });
 });

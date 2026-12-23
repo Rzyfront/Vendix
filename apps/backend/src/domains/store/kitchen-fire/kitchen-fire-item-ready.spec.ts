@@ -45,11 +45,34 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
         ),
         update: jest.fn(async ({ data }: any) => Object.assign(state, data)),
       },
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       kitchen_ticket_items: {
+        findMany: jest.fn(async ({ where }: any) =>
+          state.items
+            .filter(
+              (it) =>
+                (where.id == null || where.id.in.includes(it.id)) &&
+                matches(it.status, where.status) &&
+                it.is_delivery_only === where.is_delivery_only,
+            )
+            .map((it) => ({
+              id: it.id,
+              order_item_id: it.order_item_id,
+              order_item: { product_name: 'Cerveza' },
+              kitchen_ticket: { order_id: 7, store_id: storeId, kds_id: 2, kds: { name: 'Barra' } },
+            })),
+        ),
         findFirst: jest.fn(async ({ where }: any) => {
           const item = state.items.find((it) => it.id === where.id);
           return item && where.kitchen_ticket.store_id === state.store_id
-            ? { ...item, kitchen_ticket_id: 40, kitchen_ticket: { kds_id: 2, status: state.status } }
+            ? {
+                ...item,
+                order_item: { is_takeaway: false },
+                kitchen_ticket_id: 40,
+                kitchen_ticket: { id: 40, order_id: 7, kds_id: 2, status: state.status },
+              }
             : null;
         }),
         updateMany: jest.fn(async ({ where, data }: any) => {
@@ -79,8 +102,22 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       sse as any,
       sessions as any,
     );
+    const history = { record: jest.fn().mockResolvedValue(null) };
+    (service as any).orderHistoryService = history;
+    // Entrega real de la orden, reducida a lo que mueve en cocina.
+    const deliverOrderItem = jest.fn(async (_orderId: number, orderItemId: number) => {
+      const item = state.items.find((it) => it.order_item_id === orderItemId)!;
+      if (item.status !== 'ready') throw new Error('ORDER_ITEM_NOT_DELIVERABLE');
+      item.status = 'delivered';
+      if (state.items.every((it) => ['delivered', 'cancelled'].includes(it.status))) {
+        state.status = 'delivered';
+      }
+    });
+    jest.spyOn(service as any, 'resolveOrderSync').mockReturnValue({ deliverOrderItem });
     return {
       service,
+      history,
+      deliverOrderItem,
       prisma,
       state,
       sessions,
@@ -111,7 +148,7 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
     expect(t.sessions.assertCanMutateStationTicket).toHaveBeenCalledWith(2);
   });
 
-  it('el último plato vivo deja listo el ticket por el camino de «Listo»; cancelados, entregados y «Por entregar» no cuentan', async () => {
+  it('el último plato vivo deja listo el ticket por el camino de «Listo»; cancelados, entregados y lo ya listo no cuentan', async () => {
     const t = build('in_preparation', [
       { id: 1, status: 'ready' },
       { id: 2, status: 'in_preparation' },
@@ -164,18 +201,13 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
     expect(t.events()).toEqual([]);
   });
 
-  it('rechaza otra tienda, líneas «Por entregar», platos cerrados y tickets cerrados', async () => {
+  it('rechaza otra tienda, platos cerrados y tickets cerrados', async () => {
     const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.errorCode);
     const ready: Item = { id: 1, status: 'in_preparation' };
 
     expect(await code(build('in_preparation', [ready], 2).service.markTicketItemReady(1))).toBe(
       'KITCHEN_TICKET_NOT_FOUND',
     );
-    const delivery = build('ready', [{ id: 1, status: 'ready', is_delivery_only: true }]);
-    expect(await code(delivery.service.unmarkTicketItemReady(1))).toBe(
-      'KITCHEN_TICKET_INVALID_STATE',
-    );
-    expect(delivery.statuses()).toEqual(['ready']);
     for (const [status, expected] of [
       ['cancelled', 'KITCHEN_TICKET_ALREADY_CANCELLED'],
       ['delivered', 'KITCHEN_TICKET_ALREADY_DELIVERED'],
@@ -251,5 +283,123 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
     ]);
     await t.service.revertTicket(40);
     expect(t.statuses()).toEqual(['delivered', 'pending']);
+  });
+
+  // QUI-1366 — lo que se entrega por KDS espera a que su estación lo despache.
+  describe('«Por entregar»: Pendiente → Listo → Entregado', () => {
+    const beer = (id: number, status = 'pending'): Item => ({ id, status, is_delivery_only: true });
+
+    it('«Listo» en el ticket: queda listo, avisa al mesero y guarda quién lo despachó', async () => {
+      const t = build('pending', [beer(1), beer(2)]);
+      await t.service.markReady(40);
+      expect(t.state.status).toBe('ready');
+      expect(t.statuses()).toEqual(['ready', 'ready']);
+      expect(t.events()).toEqual(['ticket.ready']);
+      expect(t.emitter.emit).toHaveBeenCalledWith(
+        'kitchen.ticket_ready',
+        expect.objectContaining({ ticket_id: 40 }),
+      );
+      expect(t.history.record).toHaveBeenCalledTimes(2);
+      expect(t.history.record).toHaveBeenCalledWith(
+        t.prisma,
+        expect.objectContaining({
+          type: 'item_ready',
+          orderId: 7,
+          storeId: 1,
+          orderItemId: 101,
+          payload: expect.objectContaining({ station_name: 'Barra', product_name: 'Cerveza' }),
+        }),
+      );
+      expect(t.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('una por una: el ticket queda listo con la última, sin pasar por preparación', async () => {
+      const t = build('pending', [beer(1), beer(2)]);
+      await t.service.markTicketItemReady(1);
+      expect(t.state.status).toBe('pending');
+      expect(t.statuses()).toEqual(['ready', 'pending']);
+      await t.service.markTicketItemReady(2);
+      expect(t.state.status).toBe('ready');
+      expect(t.events()).toEqual(['ticket.updated', 'ticket.ready']);
+      expect(t.history.record).toHaveBeenCalledTimes(2);
+    });
+
+    it('junto a un plato: marcar la bebida no inicia el plato, e iniciarlo no la toca', async () => {
+      const t = build('pending', [{ id: 1, status: 'pending' }, beer(2)]);
+      await t.service.startPreparation(40);
+      expect(t.statuses()).toEqual(['in_preparation', 'pending']);
+
+      const other = build('pending', [{ id: 1, status: 'pending' }, beer(2)]);
+      await other.service.markTicketItemReady(2);
+      expect(other.state.status).toBe('pending');
+      expect(other.statuses()).toEqual(['pending', 'ready']);
+    });
+
+    it('el último plato no da por lista la bebida que la estación no ha marcado', async () => {
+      const t = build('in_preparation', [{ id: 1, status: 'in_preparation' }, beer(2)]);
+      await t.service.markTicketItemReady(1);
+      expect(t.state.status).toBe('in_preparation');
+      expect(t.statuses()).toEqual(['ready', 'pending']);
+      await t.service.emitTicketUpdatedEvent(40);
+      expect(t.statuses()).toEqual(['ready', 'pending']);
+    });
+
+    it('si se cancela el plato que faltaba, el ticket queda listo con la bebida ya marcada', async () => {
+      const t = build('pending', [{ id: 1, status: 'cancelled' }, beer(2, 'ready')]);
+      await t.service.emitTicketUpdatedEvent(40);
+      expect(t.state.status).toBe('ready');
+    });
+
+    it('deshacer «Listo» la devuelve a Pendientes (renglón o ticket)', async () => {
+      const byLine = build('ready', [beer(1, 'ready'), beer(2, 'ready')]);
+      await byLine.service.unmarkTicketItemReady(1);
+      expect(byLine.state.status).toBe('pending');
+      expect(byLine.statuses()).toEqual(['pending', 'ready']);
+
+      const byTicket = build('ready', [beer(1, 'ready')]);
+      await byTicket.service.revertTicket(40);
+      expect(byTicket.state.status).toBe('pending');
+      expect(byTicket.statuses()).toEqual(['pending']);
+    });
+
+    it('sin mesa, la estación la cierra ella misma y quedan los dos pasos', async () => {
+      const t = build('pending', [beer(1)]);
+      await t.service.deliverTicketItem(1);
+      expect(t.state.status).toBe('delivered');
+      expect(t.deliverOrderItem).toHaveBeenCalledTimes(1);
+      expect(t.history.record).toHaveBeenCalledWith(
+        t.prisma,
+        expect.objectContaining({ type: 'item_ready' }),
+      );
+
+      const whole = build('pending', [beer(1), beer(2)]);
+      await whole.service.markDelivered(40);
+      expect(whole.statuses()).toEqual(['delivered', 'delivered']);
+      expect(whole.deliverOrderItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('con mesa abierta, el KDS no cierra el ticket completo', async () => {
+      const t = build('ready', [beer(1, 'ready')]);
+      t.prisma.table_sessions.findFirst.mockResolvedValue({ id: 5 });
+      await expect(t.service.markDelivered(40)).rejects.toMatchObject({
+        errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY',
+      });
+      expect(t.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('cancelarla desde el KDS sigue bloqueado: su inventario lo devuelve la orden', async () => {
+      const t = build('pending', [beer(1)]);
+      t.state.order_id = null as any;
+      await expect(t.service.cancelTicket(40, 'reuse')).rejects.toMatchObject({
+        errorCode: 'KITCHEN_TICKET_INVALID_STATE',
+      });
+      expect(t.statuses()).toEqual(['pending']);
+    });
+
+    it('una comanda abierta antes del cambio (nació lista) se sigue entregando', async () => {
+      const t = build('ready', [beer(1, 'ready')]);
+      await t.service.deliverTicketItem(1);
+      expect(t.state.status).toBe('delivered');
+    });
   });
 });

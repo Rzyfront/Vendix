@@ -128,7 +128,7 @@
             } @else if (serviceActive() && phase(item) === 'in_kitchen') {
               <app-tooltip class="shrink-0" [content]="deliverHint(item)" size="sm" position="top" color="default">
                 <span tabindex="0" class="min-h-10 sm:min-h-0 flex items-center gap-1 text-xs text-text-secondary">
-                  <app-icon name="hourglass" [size]="12" class="shrink-0" /> Esperando cocina
+                  <app-icon name="hourglass" [size]="12" class="shrink-0" /> Esperando {{ awaitsStation(item) ? stationNameOf(item) || 'barra' : 'cocina' }}
                 </span>
               </app-tooltip>
             }
