@@ -128,7 +128,11 @@ import {
   actorFallbackNote,
   type SaleActor,
 } from '../../cash-registers/movements/movements.service';
-import { CASH_PAYMENT_TYPES } from './services/refund-channel.util';
+import {
+  API_REVERSIBLE_REFUND_PROCESSORS,
+  CASH_PAYMENT_TYPES,
+} from './services/refund-channel.util';
+import { OPEN_GATEWAY_REFUND_STATES } from '../../payments/utils/gateway-refund-claim.util';
 import { shouldRecordCashMovement } from '../../cash-registers/movements/cash-movement-policy.util';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
@@ -10255,6 +10259,39 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1359 — a gateway refund that is still open keeps its payment `succeeded`:
+   * cancelling now would register a second refund of the same money.
+   */
+  private async assertNoOpenGatewayRefund(
+    payments: {
+      id: number;
+      store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
+    }[],
+    client: Prisma.TransactionClient | StorePrismaService,
+  ): Promise<void> {
+    const gatewayPaymentIds = payments
+      .filter((payment) =>
+        (API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(
+          payment.store_payment_method?.system_payment_method?.type ?? '',
+        ),
+      )
+      .map((payment) => payment.id);
+    if (gatewayPaymentIds.length === 0) return;
+    const open = await (client as Prisma.TransactionClient).refunds.findFirst({
+      where: {
+        payment_id: { in: gatewayPaymentIds },
+        state: { in: OPEN_GATEWAY_REFUND_STATES },
+      },
+      select: { id: true },
+    });
+    if (open) {
+      throw new VendixHttpException(ErrorCodes.ORD_CANCEL_GATEWAY_REFUND_001, undefined, {
+        refund_id: open.id,
+      });
+    }
+  }
+
+  /**
    * Payment preconditions of {@link cancelOrder}, read-only. Runs twice: before
    * the cancellation credit note (release review #989, finding 2 — never issue
    * a DIAN-accepted note for an order a payment check will refuse to cancel)
@@ -10265,10 +10302,17 @@ export class OrderFlowService {
       id: number;
       store_id: number;
       grand_total?: Prisma.Decimal | number | null;
-      payments: { id: number; state: string; amount?: unknown; gateway_response?: unknown }[];
+      payments: {
+        id: number;
+        state: string;
+        amount?: unknown;
+        gateway_response?: unknown;
+        store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
+      }[];
     },
     client: Prisma.TransactionClient | StorePrismaService,
   ) {
+    await this.assertNoOpenGatewayRefund(order.payments, client);
     // ADR-12: el único liquidado que cancelOrder NO deriva solo es
     // `partially_refunded` — una reversa parcial ya movió parte del dinero
     // por el carril de reembolso y aquí no se sabe cuánto resta: crear una

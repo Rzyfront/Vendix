@@ -1,3 +1,5 @@
+import { Prisma } from '@prisma/client';
+import { buildManualRefundFiscalPayload } from '../../../accounting/auto-entries/manual-refund-accounting.util';
 import { PaymentGatewayService } from '../../../payments/services/payment-gateway.service';
 import { WompiProcessor } from '../../../payments/processors/wompi/wompi.processor';
 import { WompiClientFactory } from '../../../payments/processors/wompi/wompi.factory';
@@ -26,7 +28,41 @@ type Remote = {
   hang?: boolean;
 };
 
-function build() {
+type Line = { price: number; qty: number; rate: number; type?: string };
+
+/** Venta POS con impuesto incluido: base y cuota redondeadas por unidad, como las guarda la caja. */
+function sale(lines: Line[], extra: { shipping?: number; tip?: number; discount?: number; withheld?: number } = {}) {
+  const { shipping = 0, tip = 0, discount = 0, withheld = 0 } = extra;
+  const round = (value: number) => Math.round(value * 100) / 100;
+  const items = lines.map(({ price, qty, rate, type = 'iva' }, index) => {
+    const lineDiscount = index === 0 ? discount : 0;
+    // El descuento de la línea ya baja la base; la cuota es la de la base neta.
+    const unit = round(price / (1 + rate));
+    const base = round(unit * qty);
+    const tax = lineDiscount > 0 ? round((base - lineDiscount) * rate) : round(round(price - unit) * qty);
+    return {
+      id: 11 + index, order_id: 1, product_name: `Producto ${index + 1}`, quantity: qty,
+      unit_price: unit, total_price: base, discount_amount: lineDiscount,
+      tax_rate: rate, tax_amount_item: round(price - unit), cancelled_at: null, delivered_at: new Date(),
+      inventory_committed: true, product_variants: null,
+      order_item_taxes: [{ tax_type: type, tax_rate: rate, tax_amount: tax, is_inclusive: true, is_compound: false }],
+      products: { id: 7 + index, track_inventory: true, product_type: 'physical', is_combo: false },
+    };
+  });
+  const sum = (pick: (item: any) => number) => round(items.reduce((total, item) => total + pick(item), 0));
+  const tax = sum((item) => item.order_item_taxes[0].tax_amount);
+  const subtotal = sum((item) => item.total_price);
+  const total = round(subtotal - discount + tax + shipping + tip);
+  return {
+    items, paid: round(total - withheld), withheld,
+    order: {
+      subtotal_amount: subtotal, discount_amount: discount, tax_amount: tax,
+      shipping_cost: shipping, tip_amount: tip, grand_total: total,
+    },
+  };
+}
+
+function build(sold?: ReturnType<typeof sale>) {
   let db: any = {
     order: {
       id: 1, store_id: 10, state: 'finished', order_number: 'V-1', customer_id: null, payment_form: '1',
@@ -50,6 +86,11 @@ function build() {
     /** Vacío: el producto no lleva seriales. */
     serials: [] as Array<{ id: number; serial_number: string; status: string }>,
   };
+  if (sold) {
+    Object.assign(db.order, sold.order);
+    db.items = sold.items;
+    Object.assign(db.payments[0], { amount: sold.paid, withheld_amount: sold.withheld });
+  }
   const remote: Remote = {
     status: 'APPROVED',
     type: 'CARD',
@@ -66,8 +107,10 @@ function build() {
   const refundView = (row: any) => ({
     ...row, refund_items: db.refundItems.filter((item: any) => item.refund_id === row.id),
   });
+  const matches = (value: any, filter: any) =>
+    filter === undefined || (filter?.in ? filter.in.includes(value) : value === filter);
   const prisma: any = {
-    $queryRaw: jest.fn(async () => []),
+    $queryRaw: jest.fn(async () => [{ id: 1, state: db.order.state }]),
     orders: {
       findFirst: jest.fn(async (args: any) => ({
         ...db.order,
@@ -78,16 +121,21 @@ function build() {
             ? row.state === args.select.refunds.where.state : row.state !== 'failed'))
           .map(refundView),
       })),
+      findUnique: jest.fn(async () => ({ ...db.order, payments: db.payments, refunds: db.refunds })),
       update: jest.fn(async ({ data }: any) => Object.assign(db.order, data)),
     },
     order_items: { findMany: jest.fn(async () => db.items), findFirst: jest.fn(async () => null) },
     payments: {
-      findFirst: jest.fn(async ({ where }: any) =>
-        db.payments.find((row: any) => row.transaction_id === where.transaction_id) ?? null),
+      findFirst: jest.fn(async ({ where }: any) => {
+        const row = db.payments.find((payment: any) => payment.transaction_id === where.transaction_id);
+        return row ? { ...row, orders: { store_id: db.order.store_id } } : null;
+      }),
+      findMany: jest.fn(async ({ where }: any) =>
+        db.payments.filter((row: any) => matches(row.state, where.state)).map((row: any) => ({ ...row }))),
       update: jest.fn(async ({ where, data }: any) =>
         Object.assign(db.payments.find((row: any) => row.id === where.id), data)),
     },
-    ar_payments: { findFirst: jest.fn(async () => null) },
+    ar_payments: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
     accounts_receivable: { findMany: jest.fn(async () => []) },
     service_deposits: { findMany: jest.fn(async () => []) },
     stores: { findUnique: jest.fn(async () => ({ default_location_id: 5, organization_id: 1 })) },
@@ -108,12 +156,12 @@ function build() {
           db.refunds.find((row: any) => row.id === where.id && (!where.state || row.state === where.state)), data,
         ))),
       updateMany: jest.fn(async ({ where, data }: any) => {
-        const rows = db.refunds.filter((row: any) => row.id === where.id && where.state.in.includes(row.state));
+        const rows = db.refunds.filter((row: any) => row.id === where.id && matches(row.state, where.state));
         rows.forEach((row: any) => Object.assign(row, data));
         return { count: rows.length };
       }),
       findMany: jest.fn(async ({ where }: any) =>
-        db.refunds.filter((row: any) => row.state === where.state).map(refundView)),
+        db.refunds.filter((row: any) => matches(row.state, where.state)).map(refundView)),
     },
     sales_document_serials: {
       findMany: jest.fn(async () => db.serials.map((serial: any) => ({ serial_number_id: serial.id, serial }))),
@@ -179,7 +227,7 @@ function build() {
     }
     return reply(200, { data: {
       id: TX, status: remote.status, payment_method_type: remote.type,
-      amount_in_cents: db.payments.find((row: any) => row.transaction_id === TX).amount * 100,
+      amount_in_cents: Math.round(db.payments.find((row: any) => row.transaction_id === TX).amount * 100),
     } });
   }) as any;
 
@@ -208,6 +256,17 @@ function build() {
     items: [{ order_item_id: 11, quantity, inventory_action }],
     include_shipping: false, refund_method: method, reason: 'No le quedó',
   } as any);
+  const everything = (over: Record<string, unknown> = {}) => ({
+    items: db.items.map((item: any) => ({
+      order_item_id: item.id, quantity: item.quantity, inventory_action: 'restock',
+    })),
+    include_shipping: true, tip_mode: 'full', refund_method: 'original_payment', reason: 'No le quedó', ...over,
+  }) as any;
+  /** Toda la venta: productos, envío y propina. */
+  const refundAll = (over: Record<string, unknown> = {}): Promise<any> => service.createRefund(1, everything(over));
+  const preview = (over: Record<string, unknown> = {}) => service.previewRefund(1, everything(over));
+  /** La otra ruta: `POST /store/payments/:id/refund`, la que usa Vexi. */
+  const direct = (amount?: number) => gateway.refundPayment(TX, amount, 'Vexi');
   /** «Resolver manualmente» desde el historial de la orden. */
   const resolve = (
     state: 'completed' | 'failed', id = 900, channel = RefundPayoutChannel.GATEWAY,
@@ -216,7 +275,7 @@ function build() {
     ...(state === 'completed' ? ['COMP-1', channel] as const : []),
   );
   return {
-    resolve, delivery, coverage,
+    resolve, delivery, coverage, refundAll, preview, direct,
     db: () => db, remote, voids, refund, prisma, stock, history,
     events: (name: string) => emitter.emit.mock.calls.filter((call) => call[0] === name),
   };
@@ -676,5 +735,243 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
     expect(h.db().stockReturned).toBe(0);
     expect(h.events('refund.completed')).toHaveLength(0);
+  });
+
+  describe('devolución total con impuesto incluido: el redondeo no la vuelve parcial', () => {
+    const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
+    const CASES: Array<[string, ReturnType<typeof sale>, number]> = [
+      ['2 × 9.000 al 19 %', sale([{ price: 9000, qty: 2, rate: 0.19 }]), 1],
+      ['3 × 12.000 al 19 %', sale([{ price: 12000, qty: 3, rate: 0.19 }]), 2],
+      ['2 × 11.000 al 8 %', sale([{ price: 11000, qty: 2, rate: 0.08, type: 'inc' }]), 1],
+      ['2 × 38.000 al 8 %', sale([{ price: 38000, qty: 2, rate: 0.08, type: 'inc' }]), 1],
+      ['2 × 2.000 al 5 %', sale([{ price: 2000, qty: 2, rate: 0.05 }]), 1],
+      ['100 × 2.000 al 19 % (varios centavos)', sale([{ price: 2000, qty: 100, rate: 0.19 }]), 27],
+      ['varias líneas al 19, 8, 5 y 0 %', sale([
+        { price: 9000, qty: 2, rate: 0.19 }, { price: 11000, qty: 2, rate: 0.08, type: 'inc' },
+        { price: 12000, qty: 3, rate: 0.19 }, { price: 7000, qty: 3, rate: 0.05 }, { price: 4810, qty: 1, rate: 0 },
+      ]), 4],
+      ['con envío y propina', sale([{ price: 9000, qty: 2, rate: 0.19 }], { shipping: 8000, tip: 1800 }), 1],
+      ['con descuento', sale([{ price: 9000, qty: 2, rate: 0.19 }], { discount: 1512.61 }), 1],
+      ['con retención del cliente', sale([{ price: 9000, qty: 2, rate: 0.19 }], { withheld: 378.15 }), 1],
+    ];
+
+    it.each(CASES)('%s: Wompi recibe el pago completo y todo queda por lo que devolvió', async (_name, sold, gap) => {
+      const h = build(sold);
+      // Lo que calculan las líneas: es lo que hacía rechazar la devolución.
+      const byLines = await h.preview({ refund_method: 'bank_transfer' });
+      expect(cents(sold.order.grand_total) - cents(byLines.total_refund)).toBe(gap);
+
+      const result = await h.refundAll();
+      expect(result.state).toBe('completed');
+      expect(h.voids).toHaveLength(1);
+      expect(h.db().payments[0].state).toBe('refunded');
+      expect(h.db().order.state).toBe('refunded');
+
+      // Lo registrado = lo que devolvió Wompi, más la retención que se reversa.
+      const row = h.db().refunds[0];
+      expect(cents(row.amount) - cents(row.withholding_reversed)).toBe(cents(sold.paid));
+      expect(cents(row.withholding_reversed)).toBe(cents(sold.withheld));
+      // Base + impuesto + envío + propina cuadran al centavo: el redondeo va a la base.
+      expect(cents(row.subtotal_refund) + cents(row.tax_refund) + cents(row.shipping_refund))
+        .toBe(cents(row.amount) - cents(sold.order.tip_amount));
+      expect(cents(row.tax_refund)).toBe(cents(byLines.tax_refund));
+      // Las líneas no cambian: son las que recalcula la nota crédito.
+      expect(h.db().refundItems.map((item: any) => cents(item.refund_amount)))
+        .toEqual(byLines.items.map((item) => cents(item.refund_amount)));
+
+      const [event] = h.events('refund.completed').map((call) => call[1]);
+      const reversed = (event.withholding_reversal ?? [])
+        .reduce((total: number, line: any) => total + cents(line.amount), 0);
+      expect(cents(event.amount)).toBe(cents(sold.paid));
+      expect(cents(event.subtotal) + cents(event.tax_amount) + cents(event.shipping) + cents(event.tip_amount))
+        .toBe(cents(event.amount) + reversed);
+
+      // No queda saldo que devolver por otro medio.
+      h.db().order.state = 'finished';
+      await expect(h.refundAll({ refund_method: 'cash' })).rejects.toThrow();
+    });
+
+    it('si se cierra a mano, el asiento también cuadra por lo que devolvió Wompi', async () => {
+      const sold = sale([{ price: 9000, qty: 2, rate: 0.19 }], { shipping: 8000, tip: 1800 });
+      const h = build(sold);
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.refundAll();
+      const d = (value: unknown) => new Prisma.Decimal(value as any);
+      const row = h.db().refunds[0];
+      const fiscal = buildManualRefundFiscalPayload(
+        {
+          grand_total: d(sold.order.grand_total), tip_amount: d(1800), tax_amount: d(sold.order.tax_amount),
+          shipping_cost: d(8000), shipping_tax_amount: d(0), shipping_tax_type: null, order_items: sold.items as any,
+        },
+        {
+          id: row.id, amount: d(row.amount), subtotal_refund: d(row.subtotal_refund), tax_refund: d(row.tax_refund),
+          shipping_refund: d(row.shipping_refund), notes: null,
+          refund_items: h.db().refundItems.map((item: any) => ({
+            tax_amount: d(item.tax_amount), order_items: sold.items.find((line) => line.id === item.order_item_id) as any,
+          })),
+        },
+        [],
+      );
+      expect(fiscal).toMatchObject({ amount: sold.paid, tip_amount: 1800, shipping: 8000, is_full_refund: true });
+      expect(cents(fiscal.subtotal) + cents(fiscal.tax_amount) + 800000 + 180000).toBe(cents(sold.paid));
+    });
+
+    it('una parte real de 1 centavo menos no pasa por total', async () => {
+      const withCent = sale([{ price: 9000, qty: 2, rate: 0.19 }, { price: 0.01, qty: 1, rate: 0 }]);
+      const h = build(withCent);
+      const onlyFirst = [{ order_item_id: 11, quantity: 2, inventory_action: 'restock' }];
+      await expect(h.refundAll({ items: onlyFirst })).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_FULL_ONLY_001' });
+
+      const tip = build(sale([{ price: 9000, qty: 2, rate: 0.19 }], { tip: 0.01 }));
+      await expect(tip.refundAll({ tip_mode: 'none' })).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_FULL_ONLY_001' });
+
+      const shipping = build(sale([{ price: 9000, qty: 2, rate: 0.19 }], { shipping: 0.01 }));
+      await expect(shipping.refundAll({ include_shipping: false })).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_FULL_ONLY_001' });
+      for (const each of [h, tip, shipping]) {
+        expect(each.voids).toHaveLength(0);
+        expect(each.db().refunds).toHaveLength(0);
+      }
+    });
+
+    it('si el pago es mayor que la venta vigente (línea cancelada sin devolver), no se da por total', async () => {
+      const h = build(sale([{ price: 9000, qty: 2, rate: 0.19 }]));
+      h.db().payments[0].amount = 18500;
+      await expect(h.refundAll()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_FULL_ONLY_001' });
+      expect(h.voids).toHaveLength(0);
+    });
+
+    it('tras devolver una unidad por transferencia, el resto no va a Wompi', async () => {
+      const h = build(sale([{ price: 9000, qty: 2, rate: 0.19 }]));
+      const one = [{ order_item_id: 11, quantity: 1, inventory_action: 'restock' }];
+      await h.refundAll({ items: one, refund_method: 'bank_transfer' });
+      await expect(h.refundAll({ items: one })).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_FULL_ONLY_001' });
+      expect(h.voids).toHaveLength(0);
+    });
+
+    it('tras un rechazo, reintentar la total vuelve a pedir el pago completo', async () => {
+      const h = build(sale([{ price: 9000, qty: 2, rate: 0.19 }]));
+      const accept = h.remote.onVoid;
+      h.remote.onVoid = () => ({ status: 422, body: { error: { reason: 'No se puede anular' } } });
+      await expect(h.refundAll()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REJECTED_001' });
+      h.remote.onVoid = accept;
+      expect((await h.refundAll()).state).toBe('completed');
+      expect(h.db().refunds.map((row: any) => [row.state, row.amount])).toEqual([['failed', 18000], ['completed', 18000]]);
+    });
+
+    it('por otro medio, la total sigue saliendo por lo que calculan las líneas', async () => {
+      const h = build(sale([{ price: 9000, qty: 2, rate: 0.19 }]));
+      await h.refundAll({ refund_method: 'bank_transfer' });
+      expect(h.db().refunds[0].amount).toBe(17999.99);
+    });
+
+    it('el resumen avisa antes de enviar que «Pago original» no sirve para una parte', async () => {
+      const h = build(sale([{ price: 9000, qty: 2, rate: 0.19 }], { shipping: 8000 }));
+      const whole = await h.preview();
+      expect(whole.total_refund).toBe(26000);
+      expect(whole.original_payment_block).toBeUndefined();
+      const code = async (over: Record<string, unknown>) => (await h.preview(over)).original_payment_block?.code;
+      expect(await code({ include_shipping: false })).toBe('REFUND_GATEWAY_FULL_ONLY_001');
+      // También si el resumen se pidió con otro método elegido.
+      expect(await code({ include_shipping: false, refund_method: 'cash' })).toBe('REFUND_GATEWAY_FULL_ONLY_001');
+      expect(await code({ refund_method: 'cash' })).toBeUndefined();
+      h.db().payments[0].store_payment_method = { system_payment_method: { type: 'cash' } };
+      expect(await code({ include_shipping: false })).toBeUndefined();
+    });
+  });
+
+  describe('la ruta de Vexi y la de la orden comparten la reserva', () => {
+    it('Vexi reserva antes de llamar a Wompi, sin transacción abierta', async () => {
+      const h = build();
+      expect(await h.direct()).toMatchObject({ success: true, status: 'succeeded' });
+      expect(h.voids).toEqual([
+        { inTransaction: false, refund: 'processing', payment: 'succeeded', order: 'finished' },
+      ]);
+      expect(h.db().refunds).toEqual([expect.objectContaining({
+        state: 'completed', amount: TOTAL, payment_id: 100,
+        refund_method: 'original_payment', refund_transaction_id: `void_${TX}`,
+      })]);
+      expect(h.db().order.state).toBe('refunded');
+    });
+
+    it.each([
+      ['Vexi primero', (h: any) => [h.direct(), h.refund()]],
+      ['la orden primero', (h: any) => [h.refund(), h.direct()]],
+      ['Vexi dos veces', (h: any) => [h.direct(), h.direct()]],
+    ])('a la vez (%s): una sola llega a Wompi y queda un solo reembolso', async (_name, run) => {
+      const h = build();
+      const results = await Promise.allSettled<any>(run(h));
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(h.voids).toHaveLength(1);
+      expect(h.db().refunds.map((row: any) => row.state)).toEqual(['completed']);
+    });
+
+    it.each(['refund', 'direct'] as const)('mientras Wompi responde a una, la otra (%s) avisa que ya hay una en proceso', async (second) => {
+      const h = build();
+      const accept = h.remote.onVoid;
+      let other: Promise<any> | undefined;
+      h.remote.onVoid = () => {
+        other ??= h[second]().catch((error: unknown) => error);
+        return accept();
+      };
+      await (second === 'refund' ? h.direct() : h.refund());
+      expect((await other).errorCode).toBe('REFUND_GATEWAY_IN_PROGRESS_001');
+      expect(h.voids).toHaveLength(1);
+      expect(h.db().refunds).toHaveLength(1);
+    });
+
+    it('sin confirmar queda «En proceso» y ninguna de las dos la pide otra vez', async () => {
+      const h = build();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      expect(await h.direct()).toMatchObject({ success: false, status: 'pending' });
+      expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { awaiting_gateway: true } });
+      expect(h.db().refunds[0].gateway_response).not.toHaveProperty('answer_due_at');
+      await expect(h.direct()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_IN_PROGRESS_001' });
+      await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_IN_PROGRESS_001' });
+      // Tampoco por otro medio: el saldo está reservado.
+      await expect(h.refund(2, 'cash')).rejects.toThrow();
+      intact(h);
+    });
+
+    it('si Wompi rechaza la de Vexi, queda «Fallido» y la orden puede reintentarla', async () => {
+      const h = build();
+      const accept = h.remote.onVoid;
+      h.remote.onVoid = () => ({ status: 422, body: { error: { reason: 'No se puede anular' } } });
+      expect(await h.direct()).toMatchObject({ success: false, status: 'failed' });
+      intact(h);
+      h.remote.onVoid = accept;
+      expect((await h.refund()).state).toBe('completed');
+      expect(h.db().refunds.map((row: any) => row.state)).toEqual(['failed', 'completed']);
+    });
+
+    it('si Wompi devolvió pero no se pudo guardar, queda constancia y no se pide otra vez', async () => {
+      const h = build();
+      h.prisma.refunds.updateMany.mockRejectedValueOnce(new Error('base caída'));
+      await expect(h.direct()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
+      expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
+      await expect(h.direct()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_IN_PROGRESS_001' });
+      expect(h.voids).toHaveLength(1);
+    });
+
+    it('una parte, un pago ya devuelto o una venta ya devuelta por otro medio no llegan a Wompi', async () => {
+      const part = build();
+      await expect(part.direct(TOTAL - 0.01)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_FULL_ONLY_001' });
+
+      const other = build();
+      await other.refund(2, 'bank_transfer');
+      await expect(other.direct()).rejects.toBeDefined();
+
+      // Dos pagos: lo devuelto quedó enlazado al otro, pero ya cubrió la venta.
+      const two = build();
+      two.db().payments.push({ ...two.db().payments[0], id: 101, transaction_id: 'efectivo-1', amount: 1000 });
+      two.db().refunds.push({ id: 900, order_id: 1, payment_id: 101, state: 'completed', amount: 50000, refund_method: 'cash' });
+      await expect(two.direct()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_PAYMENT_STATE_001' });
+      for (const h of [part, other, two]) expect(h.voids).toHaveLength(0);
+    });
+
+    it('con retención, el reembolso guarda el valor documental y reserva todo el saldo', async () => {
+      const h = build(sale([{ price: 9000, qty: 2, rate: 0.19 }], { withheld: 378.15 }));
+      await h.direct();
+      expect(h.db().refunds[0]).toMatchObject({ amount: 18000, withholding_reversed: 378.15 });
+    });
   });
 });

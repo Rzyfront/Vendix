@@ -411,6 +411,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_IN_PROGRESS_001:
     'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
+  ORD_CANCEL_GATEWAY_REFUND_001:
+    'Esta orden tiene una devolución por la pasarela «En proceso» y no se puede cancelar todavía. Revísala en el historial de reembolsos de la orden: cuando quede «Completado» o «Fallido», podrás continuar.',
   REFUND_GATEWAY_ANSWERING_001:
     'La pasarela todavía está respondiendo esta devolución. Espera unos minutos, actualiza la orden y revisa cómo quedó.',
   REFUND_GATEWAY_NOT_CLOSED_001:

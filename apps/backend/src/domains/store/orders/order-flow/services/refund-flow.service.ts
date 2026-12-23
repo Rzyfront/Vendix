@@ -33,6 +33,7 @@ import {
   RefundCalculationService,
   RefundCalculationResult,
   REFUND_LEDGER_STATES,
+  type CalculateRefundParams,
 } from './refund-calculation.service';
 import { RefundCoverageService } from './refund-coverage.service';
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
@@ -66,6 +67,10 @@ import { AuditResource } from '@common/audit/audit.service';
 import { WalletService } from '../../../wallet/wallet.service';
 import { WalletBalanceService } from '../../../wallet/services/wallet-balance.service';
 import { PaymentGatewayService } from '../../../payments/services/payment-gateway.service';
+import {
+  OPEN_GATEWAY_REFUND_STATES,
+  gatewayRefundClaim,
+} from '../../../payments/utils/gateway-refund-claim.util';
 import {
   ManualRefundDeliveryService,
   MANUAL_REFUND_DELIVERY_KEY,
@@ -177,9 +182,6 @@ interface OpenGatewayRefund {
   /** Until then the request that asked the gateway owns the refund. */
   answer_due_at?: string;
 }
-
-/** Longer than the worst case of a gateway call (bounded by its own timeouts). */
-const GATEWAY_ANSWER_WINDOW_MS = 3 * 60_000;
 
 function readOpenGatewayRefund(response: unknown): OpenGatewayRefund {
   return response && typeof response === 'object' && !Array.isArray(response)
@@ -344,6 +346,30 @@ export function paidWithoutCardOnWompi(payment: { gateway_response?: unknown }):
     response;
   const type = txn?.payment_method_type ?? txn?.payment_method?.type;
   return typeof type === 'string' && type !== '' && type !== 'CARD';
+}
+
+/**
+ * Tipo del método con el que se cobró el pago. QUI-1194: a recognized deposit
+ * advance reads as method-less (non-cash channel), as before it carried a method.
+ */
+function refundPaymentType(
+  payment:
+    | {
+        transaction_id?: string | null;
+        store_payment_method?: { system_payment_method?: { type: string } | null } | null;
+      }
+    | null
+    | undefined,
+): string | null {
+  return payment && isDepositAdvancePayment(payment.transaction_id)
+    ? null
+    : (payment?.store_payment_method?.system_payment_method?.type ?? null);
+}
+
+/** Resumen previo de un reembolso. */
+export interface RefundPreviewResult extends RefundCalculationResult {
+  /** QUI-1359 — por qué «Pago original» no puede devolver esta selección. */
+  original_payment_block?: { code: string; message: string };
 }
 
 export interface RefundAllocationLeg {
@@ -1164,7 +1190,7 @@ export class RefundFlowService {
   async previewRefund(
     orderId: number,
     dto: CreateRefundDto,
-  ): Promise<RefundCalculationResult> {
+  ): Promise<RefundPreviewResult> {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
       select: {
@@ -1172,7 +1198,11 @@ export class RefundFlowService {
         state: true,
         grand_total: true,
         payments: {
-          select: { id: true, state: true, transaction_id: true, amount: true, withheld_amount: true },
+          select: {
+            id: true, state: true, transaction_id: true, amount: true, withheld_amount: true,
+            gateway_response: true, paid_at: true,
+            store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
+          },
         },
         refunds: { select: { state: true, amount: true } },
       },
@@ -1197,7 +1227,9 @@ export class RefundFlowService {
     // Release-853 (paso 7): el preview usa el MISMO techo que la creación
     // (`include_pending_states: true`) — un `max_refundable` calculado con
     // otro techo que el que valida la creación es una promesa rota.
-    return this.calculationService.calculate({
+    const channelPayments = selectRefundChannelPayments(order.payments);
+    const paymentType = refundPaymentType(channelPayments[0]);
+    const calculation = await this.calculationService.calculate({
       order_id: orderId,
       items: dto.items,
       include_shipping: dto.include_shipping,
@@ -1205,7 +1237,16 @@ export class RefundFlowService {
       include_tip: dto.include_tip === true,
       ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
       ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
+      ...(paymentType === 'wompi'
+        ? { whole_payment: dto.refund_method === 'original_payment' ? 'settle' as const : 'check' as const }
+        : {}),
     });
+    if (paymentType !== 'wompi') return calculation;
+    // QUI-1359 — se avisa en el resumen, no después de enviar.
+    const block = this.gatewayReturnBlock(channelPayments, paymentType, calculation);
+    return block
+      ? { ...calculation, original_payment_block: { code: block.code, message: block.devMessage } }
+      : calculation;
   }
 
   async createRefund(orderId: number, dto: CreateRefundDto) {
@@ -1269,9 +1310,15 @@ export class RefundFlowService {
 
     this.assertNoGatewayRefundInProgress(dto.refund_method, order.payments, order.refunds);
 
+    // Selección determinista: solo pagos que retuvieron dinero, `id asc`
+    // (antes `payments[0]` sin orderBy: aleatorio y podía ser un pago
+    // cancelado).
+    const channelPayments = selectRefundChannelPayments(order.payments);
+    const paymentType = refundPaymentType(channelPayments[0]);
+
     // Calculate the refund breakdown. Step 1: pending-aware ceiling, so an
     // in-flight partial already reserves its share before this one is sized.
-    let calculation = await this.calculationService.calculate({
+    const calculationParams: CalculateRefundParams = {
       order_id: orderId,
       items: dto.items,
       include_shipping: dto.include_shipping,
@@ -1279,7 +1326,12 @@ export class RefundFlowService {
       include_tip: dto.include_tip === true,
       ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
       ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
-    });
+      // QUI-1359 — Wompi anula el pago completo: el reembolso vale lo que devuelve.
+      ...(dto.refund_method === 'original_payment' && paymentType === 'wompi'
+        ? { whole_payment: 'settle' as const }
+        : {}),
+    };
+    let calculation = await this.calculationService.calculate(calculationParams);
     // QUI-1300 — sin productos, el reembolso solo existe para devolver la
     // propina que quedó pendiente: sin propina no hay nada que devolver y
     // nunca se registra un reembolso de $0.
@@ -1409,16 +1461,6 @@ export class RefundFlowService {
     // (cash → caja, bank_transfer → cartera, wompi/paypal/stripe → gateway).
     // El resolver vive en `refund-channel.util.ts` para que la lógica sea
     // compartible entre backend, tests y futuros consumidores.
-    // Selección determinista: solo pagos que retuvieron dinero, `id asc`
-    // (antes `payments[0]` sin orderBy: aleatorio y podía ser un pago
-    // cancelado).
-    const channelPayments = selectRefundChannelPayments(order.payments);
-    // QUI-1194: a recognized deposit advance reads as method-less (non-cash channel), as before it carried a method.
-    const paymentTypeOf = (p: (typeof order.payments)[number] | undefined) =>
-      p && isDepositAdvancePayment(p.transaction_id)
-        ? null
-        : (p?.store_payment_method?.system_payment_method?.type ?? null);
-    const paymentType: string | null = paymentTypeOf(channelPayments[0]);
     const effectiveChannel: EffectiveRefundChannel = resolveEffectiveRefundChannel(
       dto.refund_method,
       paymentType,
@@ -1436,7 +1478,7 @@ export class RefundFlowService {
       throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001);
     }
     if (awaitsReversal) {
-      this.assertGatewayCanReturn(channelPayments, paymentType, cashRefund);
+      this.assertGatewayCanReturn(channelPayments, paymentType, calculation);
       await this.assertSerialsCanReturn(calculation.items, order.order_items);
     }
 
@@ -1451,7 +1493,7 @@ export class RefundFlowService {
       refundTouchesCashDrawer(
         dto.refund_method,
         effectiveChannel,
-        channelPayments.map(paymentTypeOf),
+        channelPayments.map(refundPaymentType),
         await this.remainingRefundCapacity(
           dto.refund_method,
           channelPayments.map((p) => ({ id: p.id, amount: fromCents(saleMoneyCents(p)) })),
@@ -1507,7 +1549,7 @@ export class RefundFlowService {
             state: true,
             grand_total: true,
             active_financial_split_id: true,
-            payments: { select: { state: true, amount: true, withheld_amount: true } },
+            payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
             refunds: { select: { state: true, amount: true, refund_method: true } },
           },
         });
@@ -1548,15 +1590,7 @@ export class RefundFlowService {
         // devolver de más o entregar un monto distinto al confirmado.
         // QUI-1359: al cerrar, el propio reembolso ya reservó ese techo.
         const txCalculation = gatewayClaim ? null : await this.calculationService.calculate(
-          {
-            order_id: orderId,
-            items: dto.items,
-            include_shipping: dto.include_shipping,
-            include_pending_states: true,
-            include_tip: dto.include_tip === true,
-            ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
-            ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
-          },
+          calculationParams,
           tx,
         );
         if (txCalculation) {
@@ -1575,6 +1609,18 @@ export class RefundFlowService {
             items: calculation.items,
           };
           cashRefund = Number(calculation.cash_refund ?? calculation.total_refund);
+          // QUI-1359 — re-checked under the lock: the other route may have returned
+          // this payment since the first read.
+          if (awaitsReversal) {
+            this.assertGatewayCanReturn(
+              channelPayments.map((p) => ({
+                ...p,
+                state: (fresh.payments ?? []).find((row) => row.id === p.id)?.state ?? p.state,
+              })),
+              paymentType,
+              calculation,
+            );
+          }
         }
 
         // Step 2 (CP-REFUND-FLOW-REDESIGN) — settled legs under the claim.
@@ -1612,11 +1658,7 @@ export class RefundFlowService {
             // Visible on the order even if the process dies before the answer.
             ...(awaitsReversal
               ? {
-                  gateway_response: {
-                    awaiting_gateway: true,
-                    stock_pending: true,
-                    answer_due_at: new Date(Date.now() + GATEWAY_ANSWER_WINDOW_MS).toISOString(),
-                  },
+                  gateway_response: { ...gatewayRefundClaim(), stock_pending: true },
                 }
               : {}),
             processed_by_user_id: userId,
@@ -1823,12 +1865,12 @@ export class RefundFlowService {
             effectiveChannel,
             channelPayments: channelPayments.map((p) => ({
               id: p.id,
-              type: paymentTypeOf(p),
+              type: refundPaymentType(p),
               amount: fromCents(saleMoneyCents(p)),
             })),
             linkedPaymentId: completedRefund.payment_id ?? null,
             typeByPaymentId: new Map(
-              (order.payments ?? []).map((p) => [p.id, paymentTypeOf(p)]),
+              (order.payments ?? []).map((p) => [p.id, refundPaymentType(p)]),
             ),
             // QUI-576 (P0-2) — sale el dinero NETO: la retención sufrida
             // reversada no se le devuelve al cliente (vuelve a 1355xx en el
@@ -2489,19 +2531,37 @@ export class RefundFlowService {
     const inProgress = (refunds ?? []).some(
       (r) =>
         r.refund_method === 'original_payment' &&
-        (r.state === 'processing' || r.state === 'pending_approval'),
+        (OPEN_GATEWAY_REFUND_STATES as string[]).includes(r.state),
     );
     if (throughGateway && inProgress) {
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_IN_PROGRESS_001);
     }
   }
 
-  /**
-   * QUI-1359 — rejects, before writing anything, what the gateway cannot return.
-   * Wompi voids the whole payment and takes no amount: asking it for part of the
-   * sale would give the customer all of it.
-   */
+  /** QUI-1359 — rejects, before writing anything, what the gateway cannot return. */
   private assertGatewayCanReturn(
+    ...args: Parameters<RefundFlowService['gatewayReturnBlock']>
+  ): void {
+    const [payments, paymentType, calculation] = args;
+    const block = this.gatewayReturnBlock(...args);
+    if (block) throw new VendixHttpException(block);
+    // What Wompi gives back is what the refund must record.
+    const cash = Number(calculation.cash_refund ?? calculation.total_refund);
+    if (
+      paymentType === 'wompi' &&
+      Math.round(Number(payments[0].amount ?? 0) * 100) !== Math.round(cash * 100)
+    ) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001);
+    }
+  }
+
+  /**
+   * QUI-1359 — why the gateway cannot return this refund, or `null` if it can.
+   * Wompi voids the whole payment and takes no amount: asking it for part of the
+   * sale would give the customer all of it. What is being returned decides that
+   * (`returns_whole_payment`), never how close the amount gets.
+   */
+  private gatewayReturnBlock(
     payments: ReadonlyArray<{
       state: string;
       transaction_id?: string | null;
@@ -2509,25 +2569,18 @@ export class RefundFlowService {
       gateway_response?: unknown;
     }>,
     paymentType: string | null,
-    cashRefund: number,
-  ): void {
-    if (!payments[0]?.transaction_id) {
-      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_REJECTED_001);
-    }
-    if (paymentType === 'wompi' && payments.some(paidWithoutCardOnWompi)) {
-      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_CARD_ONLY_001);
-    }
-    if (
-      paymentType === 'wompi' &&
-      (payments.length > 1 ||
-        Math.round(Number(payments[0].amount ?? 0) * 100) !== Math.round(cashRefund * 100))
-    ) {
-      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001);
+    calculation: RefundCalculationResult,
+  ) {
+    if (!payments[0]?.transaction_id) return ErrorCodes.REFUND_GATEWAY_REJECTED_001;
+    if (paymentType === 'wompi') {
+      if (payments.some(paidWithoutCardOnWompi)) return ErrorCodes.REFUND_GATEWAY_CARD_ONLY_001;
+      if (payments.length > 1 || !calculation.returns_whole_payment) {
+        return ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001;
+      }
     }
     // `reversePaymentWithProcessor` only takes a payment that is still whole.
-    if (payments[0].state !== 'succeeded') {
-      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001);
-    }
+    if (payments[0].state !== 'succeeded') return ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
+    return null;
   }
 
   /**
@@ -3167,7 +3220,7 @@ export class RefundFlowService {
 
     // REFUND_STATE: RefundResult.status (proveniente del processor) →
     // refunds_state_enum (columna Prisma). Mismo mapa que el
-    // `createRefundRecord` interno del gateway usa (convención de
+    // `closeRefundClaim` del gateway usa (convención de
     // dominio: succeeded→completed, failed→failed, pending→processing).
     const REFUND_STATE: Record<typeof result.status, refunds_state_enum> = {
       succeeded: refunds_state_enum.completed,

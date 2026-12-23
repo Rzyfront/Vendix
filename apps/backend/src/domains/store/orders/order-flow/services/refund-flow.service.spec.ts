@@ -1339,6 +1339,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       shipping_refund: 0,
       total_refund: 3800,
       is_full_refund: true,
+      returns_whole_payment: true,
       already_refunded: 0,
       max_refundable: 5000,
     });

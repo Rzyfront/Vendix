@@ -660,22 +660,28 @@ export class PaymentsService {
         }
       }
 
-      // QUI-1359 — a refund still waiting for the gateway keeps the payment
-      // `succeeded`: returning it here too would record the same money twice.
-      const inProgress = await this.prisma.refunds.findFirst({
-        where: { payment_id: payment.id, state: 'processing' },
-        select: { id: true },
-      });
-      if (inProgress) {
-        throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_IN_PROGRESS_001);
-      }
-
       const result = await this.paymentGateway.refundPayment(
         paymentId,
         refundPaymentDto.amount,
         refundPaymentDto.reason,
       );
 
+      // QUI-1359 — only a confirmed refund is reported as done.
+      if (result.status === 'pending') {
+        return {
+          success: false,
+          data: result,
+          message:
+            'La pasarela todavía no confirma la devolución: quedó «En proceso». No la pidas otra vez; revísala en el historial de reembolsos de la orden.',
+        };
+      }
+      if (!result.success) {
+        const base = ErrorCodes.REFUND_GATEWAY_REJECTED_001.devMessage;
+        throw new VendixHttpException(
+          ErrorCodes.REFUND_GATEWAY_REJECTED_001,
+          result.message ? `${base} Motivo: ${result.message}` : base,
+        );
+      }
       return {
         success: true,
         data: result,

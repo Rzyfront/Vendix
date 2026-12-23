@@ -5254,6 +5254,7 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
       ar_payments: ['findMany'],
       order_installments: ['updateMany'],
       cash_register_movements: ['findFirst', 'findMany'],
+      refunds: ['findFirst'],
     });
     // QUI-893 r2: por defecto cada pago en efectivo dejó su `sale` en caja.
     prismaMock.cash_register_movements.findMany.mockImplementation(
@@ -5786,6 +5787,52 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
       response: expect.objectContaining({ error_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001' }),
     });
     expect(prismaMock.payments.update).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1359: devolución por la pasarela sin respuesta final', () => {
+    // Pago en línea que, sin devolución abierta, sí deja cancelar la orden.
+    const cancel = () => {
+      const online = {
+        ...buildPayment({ id: 7801, state: 'succeeded', amount: new Prisma.Decimal('70.00') }),
+        gateway_response: { reconciliation_required: true, applied_amount: 20 },
+        store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+      };
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+        ...cancelableOrder([online]), grand_total: new Prisma.Decimal('100.00'),
+      });
+      prismaMock.payments.findMany.mockImplementation(async ({ where }: any) => (where.OR ? [online] : []));
+      prismaMock.ar_payments.findMany.mockResolvedValue([]);
+      return {
+        creditNotes: jest.spyOn(service as any, 'issueCancellationCreditNotes').mockResolvedValue(undefined),
+        attempt: service.cancelOrder(ORDER_ID, { ...DTO, issueCreditNote: true } as any),
+      };
+    };
+
+    it('en proceso: no cancela, no emite la nota crédito y dice por qué', async () => {
+      prismaMock.refunds.findFirst.mockResolvedValue({ id: 900 });
+      const { creditNotes, attempt } = cancel();
+
+      await expect(attempt).rejects.toMatchObject({ errorCode: 'ORD_CANCEL_GATEWAY_REFUND_001' });
+      expect(prismaMock.refunds.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { payment_id: { in: [7801] }, state: { in: ['processing', 'pending_approval'] } },
+      }));
+      expect(creditNotes).not.toHaveBeenCalled();
+      expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+      expect(prismaMock.payments.update).not.toHaveBeenCalled();
+    });
+
+    it('pedida justo mientras se cancela: la segunda revisión, ya con el bloqueo, la detiene', async () => {
+      prismaMock.refunds.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 900 });
+
+      await expect(cancel().attempt).rejects.toMatchObject({ errorCode: 'ORD_CANCEL_GATEWAY_REFUND_001' });
+      expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('si Wompi la rechazó (ya no está abierta), la orden se cancela como siempre', async () => {
+      prismaMock.refunds.findFirst.mockResolvedValue(null);
+
+      await expect(cancel().attempt).resolves.toMatchObject({ state: 'cancelled' });
+    });
   });
 
   it('cancelPayment tampoco puede anular un ONLINE succeeded', async () => {

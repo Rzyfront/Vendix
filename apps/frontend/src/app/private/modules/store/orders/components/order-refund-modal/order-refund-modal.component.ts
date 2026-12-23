@@ -718,6 +718,13 @@ interface RefundItemState {
               </div>
             </div>
 
+            @if (originalPaymentWarning(); as warning) {
+              <div class="flex items-start gap-2 p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary" role="status">
+                <app-icon name="alert-circle" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
+                <span class="min-w-0 break-words">{{ warning }}</span>
+              </div>
+            }
+
             @if (refundMethod() === 'bank_transfer' && bankAccounts().length > 0) {
               <app-selector
                 label="Cuenta destino de la transferencia"
@@ -1026,9 +1033,22 @@ export class OrderRefundModalComponent {
       Math.round(this.effectiveTipRefund() * 100)
     );
   });
+  /**
+   * QUI-1359 — Wompi solo devuelve el pago completo. Se avisa al elegir «Pago
+   * original» con una parte de la venta, no después de enviar; la cotización
+   * vigente trae el motivo.
+   */
+  readonly originalPaymentWarning = computed(() => {
+    const block = this.preview()?.original_payment_block;
+    if (!block || this.refundMethod() !== 'original_payment') return null;
+    return block.code === 'REFUND_GATEWAY_FULL_ONLY_001'
+      ? '«Pago original» solo sirve para devolver el pago completo: todos los productos, el envío y la propina, en una venta con un solo pago y sin devoluciones previas. Para devolver una parte, elige otro método.'
+      : block.message;
+  });
   readonly canSubmit = computed(
     () =>
       !this.isProcessing() &&
+      this.originalPaymentWarning() === null &&
       !!this.preview() &&
       !this.isLoadingPreview() &&
       !this.isTipInputInvalid() &&

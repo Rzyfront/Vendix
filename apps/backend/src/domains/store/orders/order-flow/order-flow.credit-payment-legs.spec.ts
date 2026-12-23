@@ -236,7 +236,7 @@ function build(overrides: Record<string, unknown> = {}) {
       });
       const calculation = {
         items: [], subtotal_refund: amount, tax_refund: 0, shipping_refund: 0, tip_refund: amount,
-        total_refund: amount, is_full_refund: full,
+        total_refund: amount, is_full_refund: full, returns_whole_payment: full,
       };
       const refundFlow = new RefundFlowService(
         prisma, emitter, { calculate: jest.fn(async () => ({ ...calculation })) } as any,
@@ -257,7 +257,7 @@ function build(overrides: Record<string, unknown> = {}) {
         return { ...order, grand_total: new Prisma.Decimal(order.grand_total), payments: order.payments.map(withMethod), order_items: [] };
       });
       const empty = () => ({ findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), updateMany: jest.fn(async () => ({ count: 0 })) });
-      for (const model of ['order_items', 'kitchen_ticket_items', 'kitchen_tickets', 'accounts_receivable', 'ar_payments', 'invoices', 'table_sessions', 'order_promotions']) {
+      for (const model of ['order_items', 'kitchen_ticket_items', 'kitchen_tickets', 'accounts_receivable', 'ar_payments', 'invoices', 'table_sessions', 'order_promotions', 'refunds']) {
         prisma[model] ??= empty();
       }
       prisma.order_installments.updateMany = jest.fn(async () => ({ count: 0 }));
@@ -1074,7 +1074,7 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
         // Un pago de contado no lleva las marcas de abono a crédito.
         h.db().payments[0].gateway_response = { id: 'w-1', status: 'APPROVED' };
         h.gateway.reversePaymentWithProcessor = jest.fn(async () => ({ success: true, status: 'succeeded', refundId: 'r-1' }));
-        await h.refundSale(50000, false, 'original_payment');
+        await h.refundSale(50000, true, 'original_payment');
         expect(h.prisma.refunds.create).toHaveBeenCalledTimes(1);
         expect(h.gateway.reversePaymentWithProcessor).toHaveBeenCalledTimes(1);
       });

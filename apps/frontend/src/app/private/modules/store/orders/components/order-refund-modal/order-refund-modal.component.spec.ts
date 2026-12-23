@@ -375,6 +375,23 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
         expect(component.canSubmit()).toBeTrue();
       });
 
+      it('avisa antes de enviar que «Pago original» solo devuelve el pago completo', () => {
+        const { component } = submit(throwError(() => new Error('x')));
+        component.preview.update((preview) => ({
+          ...preview!,
+          original_payment_block: { code: 'REFUND_GATEWAY_FULL_ONLY_001', message: 'Solo completa' },
+        }));
+
+        component.refundMethod.set('original_payment');
+        expect(component.originalPaymentWarning()).toContain('solo sirve para devolver el pago completo');
+        expect(component.canSubmit()).toBeFalse();
+
+        // Con otro método no estorba.
+        component.refundMethod.set('cash');
+        expect(component.originalPaymentWarning()).toBeNull();
+        expect(component.canSubmit()).toBeTrue();
+      });
+
       it('tras un error, al cerrar pide recargar la orden una sola vez', () => {
         const { component, stale } = submit(
           throwError(() => new Error('No se pudo terminar de registrar en Vendix.')),
@@ -687,5 +704,26 @@ describe('OrderRefundModalComponent — plantilla real (QUI-1300)', () => {
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(component.customTipError()).toContain('pesos enteros');
+  });
+
+  it('QUI-1359: el resumen muestra el aviso al elegir «Pago original» con una parte de la venta', async () => {
+    const component = await openTipped();
+    previewRefund.and.returnValue(of({
+      items: [], subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+      tip_total: 11300, tip_already_refunded: 5000, tip_pending: 6300,
+      tip_refund: 6300, tip_refundable: 6300, total_refund: 6300,
+      is_full_refund: true, already_refunded: 118000, max_refundable: 6300,
+      original_payment_block: { code: 'REFUND_GATEWAY_FULL_ONLY_001', message: 'Solo completa' },
+    } as RefundCalculationResult));
+    component.reason.set('Propina pendiente');
+    component.nextStep();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(text()).not.toContain('solo sirve para devolver el pago completo');
+
+    component.refundMethod.set('original_payment');
+    fixture.detectChanges();
+    expect(text()).toContain('solo sirve para devolver el pago completo');
   });
 });

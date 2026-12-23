@@ -89,6 +89,12 @@ import {
  * (`saas_subscription_expense`) does follow it.
  */
 /**
+ * QUI-1359 — what the per-unit tax rounding can add to a refund over the sum of its
+ * lines (well under a cent per unit). Anything above it is not rounding.
+ */
+const REFUND_LINE_ROUNDING_CENTS = 100n;
+
+/**
  * FQ3 r1 · P1-1: advisory-lock namespace that serializes a payroll run's
  * accrual (approval and payment can request it at the same time).
  */
@@ -8794,7 +8800,10 @@ export class AutoEntryService {
       const db = transaction ?? this.prisma.withoutScope();
       const completed = await db.refunds.findMany({
         where: { order_id: data.order_id, state: 'completed' },
-        select: { id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true },
+        select: {
+          id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true,
+          refund_items: { select: { refund_amount: true } },
+        },
       });
       const returns = await db.return_orders.findMany({
         where: {
@@ -8832,7 +8841,17 @@ export class AutoEntryService {
             // explicit amount. Unknown residuals must not be silently netted
             // against a credit note's sale reversal.
             if (residual < 0n) throw new Error(`Refund #${row.id} has unexplained fiscal residual`);
-            return sum + getCents(row.amount ?? 0) - residual;
+            const value = getCents(row.amount ?? 0) - residual;
+            // QUI-1359: a gateway refund is worth what the gateway returned, a few
+            // cents of rounding above its lines, which are what the note bills.
+            const lines = (row.refund_items ?? []) as { refund_amount: unknown }[];
+            const billed =
+              getCents(row.shipping_refund ?? 0) +
+              lines.reduce((total, line) => total + getCents((line.refund_amount ?? 0) as any), 0n);
+            const rounding = value - billed;
+            const within_rounding =
+              lines.length > 0 && rounding > 0n && rounding <= REFUND_LINE_ROUNDING_CENTS;
+            return sum + (within_rounding ? billed : value);
           },
           0n,
         ) +

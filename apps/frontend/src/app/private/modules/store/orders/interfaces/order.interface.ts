@@ -1633,6 +1633,8 @@ export interface RefundCalculationResult {
   cash_refund?: number;
   /** QUI-576 — `withholding_reversal` por concepto (`[]` sin retención). */
   withholding_reversal_lines?: WithholdingLine[];
+  /** QUI-1359 — por qué «Pago original» no puede devolver esta selección. */
+  original_payment_block?: { code: string; message: string };
 }
 
 export interface RefundTicketResponse {

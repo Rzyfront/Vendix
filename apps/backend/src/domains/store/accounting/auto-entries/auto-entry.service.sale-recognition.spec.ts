@@ -1248,6 +1248,32 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       expect(result.reason).toBe('sale_reversal_already_posted_by_credit_note');
     });
 
+    // QUI-1359 — Wompi devuelve el pago completo: el reembolso vale unos centavos
+    // más que sus líneas, que son las que factura la nota crédito.
+    it.each([
+      ['un centavo de redondeo: la NC ya reversó la venta', 0.01, false],
+      ['dos pesos de más no son redondeo: se registra la devolución', 2, true],
+    ])('%s', async (_name, extra, posts) => {
+      const { service, createAutoEntry } = build({
+        ...ncLane,
+        refunds: [{
+          id: 31, amount: 5950 + extra, subtotal_refund: 5000 + extra, tax_refund: 950,
+          shipping_refund: 0, refund_items: [{ refund_amount: 5950 }],
+        }],
+      });
+
+      const result: any = await service.onRefundCompleted({
+        ...refundAfterNc, amount: 5950 + extra, effective_channel: 'cash',
+      });
+
+      if (posts) {
+        expect(createAutoEntry).toHaveBeenCalled();
+      } else {
+        expect(createAutoEntry).not.toHaveBeenCalled();
+        expect(result.reason).toBe('sale_reversal_already_posted_by_credit_note');
+      }
+    });
+
     it('refund posterior por banco: sólo reclasifica caja → banco, sin tocar ingreso ni impuestos', async () => {
       const { service, createAutoEntry } = build(ncLane);
 

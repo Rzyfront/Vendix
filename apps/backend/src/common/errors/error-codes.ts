@@ -2894,6 +2894,12 @@ export const ErrorCodes = {
     devMessage:
       'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
   },
+  ORD_CANCEL_GATEWAY_REFUND_001: {
+    code: 'ORD_CANCEL_GATEWAY_REFUND_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta orden tiene una devolución por la pasarela «En proceso» y no se puede cancelar todavía. Revísala en el historial de reembolsos de la orden: cuando quede «Completado» o «Fallido», podrás continuar.',
+  },
   REFUND_GATEWAY_ANSWERING_001: {
     code: 'REFUND_GATEWAY_ANSWERING_001',
     httpStatus: 409,
