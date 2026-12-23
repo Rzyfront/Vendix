@@ -256,7 +256,8 @@ import {
                 </app-badge>
               } @else if (isOnDemand()) {
                 <span class="on-demand">
-                  <app-icon name="package" [size]="14" /> Disponible bajo pedido
+                  <app-icon name="package" [size]="14" />
+                  {{ product()?.stock_hidden ? 'Disponible' : 'Disponible bajo pedido' }}
                 </span>
               } @else if (displayStock() === 0) {
                 <span class="out-of-stock">

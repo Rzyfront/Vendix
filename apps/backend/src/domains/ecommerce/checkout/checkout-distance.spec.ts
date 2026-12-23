@@ -255,6 +255,7 @@ describe('CheckoutService - recálculo por distancia al confirmar', () => {
         {
           provide: StockValidatorService,
           useValue: {
+            resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowOversell: false }),
             resolveEffectiveTracking: jest.fn().mockReturnValue(false),
             validateAvailability: jest
               .fn()

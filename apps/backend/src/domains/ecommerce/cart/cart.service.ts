@@ -343,7 +343,13 @@ export class CartService {
     );
     const packSize = this.storefrontPrice.resolvePackSizeForSaleUnit(saleUnit);
 
-    await this.validateStock(product, variant, dto.quantity * packSize);
+    const allowOversell = await this.allowsOversell();
+    await this.validateStock(
+      product,
+      variant,
+      dto.quantity * packSize,
+      allowOversell,
+    );
 
     // Fetch product with taxes for price calculation
     const productWithTaxes = await this.prisma.products.findUnique({
@@ -416,7 +422,12 @@ export class CartService {
     if (existing_item) {
       const new_quantity = existing_item.quantity + dto.quantity;
       await this.validateMaxQuantity(new_quantity);
-      await this.validateStock(product, variant, new_quantity * packSize);
+      await this.validateStock(
+        product,
+        variant,
+        new_quantity * packSize,
+        allowOversell,
+      );
 
       await this.prisma.cart_items.update({
         where: { id: existing_item.id },
@@ -507,6 +518,7 @@ export class CartService {
       item.product,
       item.product_variant,
       quantity * packSize,
+      await this.allowsOversell(),
     );
 
     await this.prisma.cart_items.update({
@@ -1172,6 +1184,15 @@ export class CartService {
     return Number(storeId);
   }
 
+  /** «Permitir sobreventa» de la tienda del pedido, leído en el servidor. */
+  private async allowsOversell(): Promise<boolean> {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) return false;
+    const policy =
+      await this.stockValidatorService.resolveInventoryPolicy(store_id);
+    return policy.allowOversell;
+  }
+
   /**
    * Valida disponibilidad en UNIDADES DE STOCK.
    *
@@ -1180,12 +1201,18 @@ export class CartService {
    * dejaba pasar carritos que el checkout rechazaba después
    * (`assertPackagedStockAvailability`), es decir, el cliente descubría el
    * faltante recién al pagar.
+   *
+   * QUI-1363: con «Permitir sobreventa» no hay tope por existencias, salvo en
+   * productos con número de serie; su rechazo no menciona el inventario.
    */
   private async validateStock(
     product: any,
     variant: any,
     stockUnits: number,
+    allowOversell = false,
   ) {
+    if (allowOversell && product?.requires_serial_numbers !== true) return;
+
     // QUI-432: outside restaurants a combo sells the stock of the products it
     // includes, so it is limited by the whole combos those components allow.
     if (product?.is_combo === true) {
@@ -1222,6 +1249,12 @@ export class CartService {
     );
 
     if (!availability.isAvailable) {
+      if (allowOversell) {
+        throw new VendixHttpException(
+          ErrorCodes.ECOM_PRODUCT_002,
+          `${product.name} no está disponible en este momento.`,
+        );
+      }
       throw new VendixHttpException(ErrorCodes.ECOM_CART_003);
     }
   }

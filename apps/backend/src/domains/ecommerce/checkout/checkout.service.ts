@@ -53,6 +53,7 @@ import {
 } from '../../../common/utils/store-timezone.util';
 import { StockLevelManager } from '../../store/inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../../store/inventory/shared/services/stock-validator.service';
+import { SellableStockAllocator } from '../../store/inventory/shared/services/sellable-stock-allocator.service';
 import {
   PriceResolverService,
   servicePricingFieldsOf,
@@ -271,6 +272,10 @@ export class CheckoutService {
     // Modo Plan: grupo, salida y precio del paquete de una línea del carrito. `@Optional()` por el mismo motivo.
     @Optional()
     private readonly servicePlans?: ServicePlansService,
+    // QUI-1363: reparte la reserva con sobreventa igual que la caja. `@Optional()`
+    // por el mismo motivo; sin él reserva todo en la bodega por defecto.
+    @Optional()
+    private readonly sellableStockAllocator?: SellableStockAllocator,
   ) {}
 
   /**
@@ -2472,6 +2477,9 @@ export class CheckoutService {
     const earlyLineDestinations =
       await this.resolveCartLineDestinations(cart_items);
 
+    // QUI-1363: «Permitir sobreventa», una sola lectura para todo el pedido.
+    const allowOversell = await this.allowsOversell();
+
     for (const [earlyIndex, item] of cart_items.entries()) {
       const productVariantCount = await this.prisma.product_variants.count({
         where: { product_id: item.product_id },
@@ -2500,6 +2508,7 @@ export class CheckoutService {
 
       // Production lines never touch their own stock (QUI-999).
       const shouldTrack =
+        this.requiresExistence(item.product, allowOversell) &&
         lineConsumesOwnStock({
           fulfillment_destination:
             earlyLineDestinations[earlyIndex]?.destination ?? null,
@@ -2522,9 +2531,11 @@ export class CheckoutService {
           const variantInfo = item.product_variant?.name
             ? ` (${item.product_variant.name})`
             : '';
-          throw new VendixHttpException(
-            ErrorCodes.ECOM_CART_003,
-            `Insufficient stock for ${productName}${variantInfo}: requested ${item.quantity}, available ${availability.available}`,
+          throw this.stockRejection(
+            `${productName}${variantInfo}`,
+            item.quantity,
+            availability.available,
+            allowOversell,
           );
         }
       }
@@ -3013,6 +3024,7 @@ export class CheckoutService {
       deferredPreparedProductIds,
       cartLineDestinations,
       comboDemand,
+      allowOversell,
     );
 
     // The guest customer is created only now: every cart/booking validation
@@ -3535,6 +3547,10 @@ export class CheckoutService {
           },
         ];
         for (const target of targets) {
+          if (allowOversell && !this.requiresExistence(item.product, true)) {
+            await this.reserveWithOversell(order, target);
+            continue;
+          }
           // P3.4: Resolves to central warehouse when org scope = ORGANIZATION,
           // otherwise falls back to the legacy per-product default location.
           const location_id = await this.resolveReservationLocationId({
@@ -3569,7 +3585,7 @@ export class CheckoutService {
           // #1512 r1 P2-2: the bookings were created and linked before this loop;
           // a rejected checkout must not leave an orphan order holding their slots.
           await this.compensateStockFailure(order, createdBookingIds, created_payment?.id ?? null, dto.schedule != null);
-          throw error;
+          throw this.publicReserveError(error, item.product?.name, allowOversell);
         }
 
         this.logger.warn(
@@ -3991,6 +4007,9 @@ export class CheckoutService {
     const earlyLineDestinations =
       await this.resolveCartLineDestinations(cart_items);
 
+    // QUI-1363: «Permitir sobreventa», una sola lectura para todo el pedido.
+    const allowOversell = await this.allowsOversell();
+
     for (const [earlyIndex, item] of cart_items.entries()) {
       const productVariantCount = await this.prisma.product_variants.count({
         where: { product_id: item.product_id },
@@ -4018,6 +4037,7 @@ export class CheckoutService {
 
       // Production lines never touch their own stock (QUI-999).
       const shouldTrack =
+        this.requiresExistence(item.product, allowOversell) &&
         lineConsumesOwnStock({
           fulfillment_destination:
             earlyLineDestinations[earlyIndex]?.destination ?? null,
@@ -4040,9 +4060,11 @@ export class CheckoutService {
           const variantInfo = item.product_variant?.name
             ? ` (${item.product_variant.name})`
             : '';
-          throw new VendixHttpException(
-            ErrorCodes.ECOM_CART_003,
-            `Insufficient stock for ${productName}${variantInfo}: requested ${item.quantity}, available ${availability.available}`,
+          throw this.stockRejection(
+            `${productName}${variantInfo}`,
+            item.quantity,
+            availability.available,
+            allowOversell,
           );
         }
       }
@@ -4220,6 +4242,7 @@ export class CheckoutService {
       deferredPreparedProductIds,
       cartLineDestinations,
       comboDemand,
+      allowOversell,
     );
 
     // Resolve promotional + coupon discounts on the backend (same source of
@@ -4528,6 +4551,10 @@ export class CheckoutService {
           },
         ];
         for (const target of targets) {
+          if (allowOversell && !this.requiresExistence(item.product, true)) {
+            await this.reserveWithOversell(order, target);
+            continue;
+          }
           // P3.4: Resolves to central warehouse when org scope = ORGANIZATION,
           // otherwise falls back to the legacy per-product default location.
           const location_id = await this.resolveReservationLocationId({
@@ -4552,7 +4579,7 @@ export class CheckoutService {
       } catch (error) {
         // Mismo criterio que el checkout principal: el error de stock sube.
         if (error instanceof VendixHttpException) {
-          throw error;
+          throw this.publicReserveError(error, item.product?.name, allowOversell);
         }
 
         this.logger.warn(
@@ -5254,6 +5281,7 @@ export class CheckoutService {
     deferredPreparedProductIds: Set<number>,
     lineDestinations: Array<ResolvedLineDestination | null> = [],
     comboDemand: Array<ComboReservationTarget[] | null> = [],
+    allowOversell = false,
   ): Promise<void> {
     if (cart_items.length === 0) return;
 
@@ -5272,6 +5300,7 @@ export class CheckoutService {
 
     for (let index = 0; index < cart_items.length; index++) {
       const item = cart_items[index];
+      if (!this.requiresExistence(item.product, allowOversell)) continue;
       if (
         !this.shouldReserveStock(
           item,
@@ -5307,7 +5336,8 @@ export class CheckoutService {
 
     // QUI-432: each combo adds the demand of the products it includes, summed
     // with any line that sells the same product on its own.
-    for (const parts of comboDemand) {
+    // A combo never includes serialized products, so oversell covers it whole.
+    for (const parts of allowOversell ? [] : comboDemand) {
       for (const part of parts ?? []) {
         const key = `${part.product_id}:null`;
         const existing = demandByStock.get(key);
@@ -5343,9 +5373,11 @@ export class CheckoutService {
         const variantInfo = demand.product_variant?.name
           ? ` (${demand.product_variant.name})`
           : '';
-        throw new VendixHttpException(
-          ErrorCodes.ECOM_CART_003,
-          `Insufficient stock for ${productName}${variantInfo}: requested ${demand.units}, available ${availability.available}`,
+        throw this.stockRejection(
+          `${productName}${variantInfo}`,
+          demand.units,
+          availability.available,
+          allowOversell,
         );
       }
     }
@@ -5569,30 +5601,152 @@ export class CheckoutService {
   private async resolveReservationLocationId(
     item: { product_id: number; product_variant_id: number | null },
   ): Promise<number> {
-    const organization_id = RequestContextService.getOrganizationId();
-
-    if (organization_id) {
-      const scope =
-        await this.operatingScopeService.getOperatingScope(organization_id);
-
-      if (scope === 'ORGANIZATION') {
-        const central =
-          await this.operatingScopeService.findCentralWarehouse(organization_id);
-        if (!central) {
-          throw new BadRequestException({
-            code: 'CENTRAL_WAREHOUSE_NOT_CONFIGURED',
-            message:
-              'Organization operating in ORGANIZATION scope requires a central warehouse to reserve ecommerce stock',
-          });
-        }
-        return central.id;
-      }
-    }
+    const centralWarehouseId = await this.resolveCentralWarehouseId();
+    if (centralWarehouseId != null) return centralWarehouseId;
 
     // STORE scope (or no org context): keep legacy per-product default.
     return this.stockLevelManager.getDefaultLocationForProduct(
       item.product_id,
       item.product_variant_id ?? undefined,
     );
+  }
+
+  /** Central warehouse id under ORGANIZATION scope; `null` under STORE scope. */
+  private async resolveCentralWarehouseId(): Promise<number | null> {
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!organization_id) return null;
+
+    const scope =
+      await this.operatingScopeService.getOperatingScope(organization_id);
+    if (scope !== 'ORGANIZATION') return null;
+
+    const central =
+      await this.operatingScopeService.findCentralWarehouse(organization_id);
+    if (!central) {
+      throw new BadRequestException({
+        code: 'CENTRAL_WAREHOUSE_NOT_CONFIGURED',
+        message:
+          'Organization operating in ORGANIZATION scope requires a central warehouse to reserve ecommerce stock',
+      });
+    }
+    return central.id;
+  }
+
+  // ------------------------------------ QUI-1363 «Permitir sobreventa»
+
+  /** Store policy, always resolved server-side from the order's store. */
+  private async allowsOversell(): Promise<boolean> {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) return false;
+    const policy =
+      await this.stockValidatorService.resolveInventoryPolicy(store_id);
+    return policy.allowOversell;
+  }
+
+  /** With oversell on, only serialized products still need units in stock. */
+  private requiresExistence(product: any, allowOversell: boolean): boolean {
+    return !allowOversell || product?.requires_serial_numbers === true;
+  }
+
+  /** With oversell on the buyer never learns about stock, not even in errors. */
+  private stockRejection(
+    name: string,
+    requested: number,
+    available: number,
+    allowOversell: boolean,
+  ): VendixHttpException {
+    return allowOversell
+      ? new VendixHttpException(
+          ErrorCodes.ECOM_PRODUCT_002,
+          `${name} no está disponible en este momento.`,
+        )
+      : new VendixHttpException(
+          ErrorCodes.ECOM_CART_003,
+          `Insufficient stock for ${name}: requested ${requested}, available ${available}`,
+        );
+  }
+
+  /** `reserveStock` names the resulting quantity; hide it under oversell. */
+  private publicReserveError(
+    error: VendixHttpException,
+    name: string | undefined,
+    allowOversell: boolean,
+  ): VendixHttpException {
+    return allowOversell && error.errorCode === ErrorCodes.INV_STOCK_001.code
+      ? this.stockRejection(name ?? 'El producto', 0, 0, true)
+      : error;
+  }
+
+  /**
+   * Same reservation route as the POS with oversell on: take what the sellable
+   * locations hold and leave the remainder, negative, on a single one. The
+   * whole demand is reserved exactly once under `('order', order.id)`.
+   */
+  private async reserveWithOversell(
+    order: { id: number; store_id: number },
+    target: {
+      product_id: number;
+      product_variant_id: number | null;
+      units: number;
+    },
+  ): Promise<void> {
+    const variantId = target.product_variant_id ?? undefined;
+    const centralWarehouseId = await this.resolveCentralWarehouseId();
+    let slices: Array<{ location_id: number; quantity: number }>;
+
+    if (centralWarehouseId != null || !this.sellableStockAllocator) {
+      const location_id =
+        centralWarehouseId ??
+        (await this.stockLevelManager.getDefaultLocationForProduct(
+          target.product_id,
+          variantId,
+        ));
+      slices = [{ location_id, quantity: target.units }];
+    } else {
+      const allocation = await this.sellableStockAllocator.allocateForLine(
+        order.store_id,
+        target.product_id,
+        variantId,
+        target.units,
+        [],
+        undefined,
+        { orderId: order.id },
+      );
+      slices = allocation.slices;
+      if (allocation.shortfall > 0) {
+        const fallbackLocationId =
+          allocation.slices[0]?.location_id ??
+          allocation.restricted_location_ids?.[0] ??
+          (await this.stockLevelManager.getDefaultLocationForProduct(
+            target.product_id,
+            variantId,
+          ));
+        slices = this.sellableStockAllocator.absorbShortfall(
+          allocation,
+          fallbackLocationId,
+        );
+        this.logger.warn(
+          `Sobreventa permitida en tienda en línea — orden ${order.id}, producto ${target.product_id}: requiere ${target.units}, disponible ${allocation.available}.`,
+        );
+      }
+    }
+
+    for (const slice of slices) {
+      await this.stockLevelManager.reserveStock(
+        target.product_id,
+        variantId,
+        slice.location_id,
+        slice.quantity,
+        'order',
+        order.id,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        false,
+        slice.quantity,
+        true, // allow_negative_available
+      );
+    }
   }
 }
