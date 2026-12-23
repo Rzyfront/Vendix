@@ -442,6 +442,9 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         select: { table_id: true },
       });
       expect(result.session_moved).toBe(true);
+      // Reabrir el link de la mesa anterior no abre allí otra cuenta.
+      expect(tableSessionsService.openTableSessionPublic).not.toHaveBeenCalled();
+      expect(result.session_id).toBeUndefined();
     });
 
     it('NO marca session_moved cuando la sesión conocida es la activa de esta mesa', async () => {
@@ -481,6 +484,70 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(prismaMock.table_sessions.findFirst).not.toHaveBeenCalled();
       expect(result.session_moved).toBeUndefined();
       expect(Object.keys(result)).not.toContain('session_moved');
+    });
+  });
+
+  // R54 — recargar la página de la mesa no es volver a escanear el QR.
+  describe('resume (recarga de una visita en curso)', () => {
+    const expectNoEffects = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(tablesService.update).not.toHaveBeenCalled();
+      expect(tableSessionsService.openTableSessionPublic).not.toHaveBeenCalled();
+      expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+      expect(notificationsService.sendToUsers).not.toHaveBeenCalled();
+    };
+
+    it.each(['menu_only', 'mark_occupied', 'open_tab', 'require_staff'])(
+      'no repite los efectos del escaneo en %s',
+      async (behavior) => {
+        mockTableFound();
+        setBehavior(behavior);
+        tablesService.getActiveSession.mockResolvedValue(null);
+        await service.resolveByToken(TOKEN, undefined, true);
+        await expectNoEffects();
+      },
+    );
+
+    it('devuelve la cuenta que sigue abierta en esta mesa', async () => {
+      mockTableFound();
+      setBehavior('require_staff');
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      const result = await service.resolveByToken(TOKEN, SESSION_ID, true);
+      expect(result.session_id).toBe(SESSION_ID);
+      expect(result.session_closed).toBeUndefined();
+      await expectNoEffects();
+    });
+
+    it('cuenta cerrada: lo dice, no la reabre ni entrega la de otro grupo', async () => {
+      mockTableFound();
+      setBehavior('open_tab');
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      const result = await service.resolveByToken(TOKEN, 4242, true);
+      expect(result.session_closed).toBe(true);
+      expect(result.session_id).toBeUndefined();
+      expect(result.customer).toBeNull();
+      expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
+      await expectNoEffects();
+    });
+
+    it('cuenta movida a otra mesa: session_moved, no session_closed', async () => {
+      mockTableFound();
+      setBehavior('open_tab');
+      tablesService.getActiveSession.mockResolvedValue(null);
+      prismaMock.table_sessions.findFirst.mockResolvedValue({ table_id: TABLE_ID + 1 });
+      const result = await service.resolveByToken(TOKEN, 4242, true);
+      expect(result.session_moved).toBe(true);
+      expect(result.session_closed).toBeUndefined();
+      await expectNoEffects();
+    });
+
+    it('reescanear con la cuenta aún abierta vuelve a ella sin avisar otra vez', async () => {
+      mockTableFound();
+      setBehavior('require_staff');
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      const result = await service.resolveByToken(TOKEN, SESSION_ID);
+      expect(result.session_id).toBe(SESSION_ID);
+      await expectNoEffects();
     });
   });
 

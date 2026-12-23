@@ -7,7 +7,8 @@ import {
   ErrorHandler,
   isDevMode,
 } from '@angular/core';
-import { provideRouter } from '@angular/router';
+import { UrlHandlingStrategy, provideRouter } from '@angular/router';
+import { MesaUrlStrategy } from './core/routing/mesa-url.strategy';
 import { provideClientHydration } from '@angular/platform-browser';
 import {
   provideHttpClient,
@@ -186,6 +187,8 @@ export const baseAppProviders: Array<Provider | EnvironmentProviders> = [
 export const appConfig: ApplicationConfig = {
   providers: [
     provideRouter(routes),
+    // La mesa del QR vive en la dirección (`?mesa=`) mientras dura la visita.
+    { provide: UrlHandlingStrategy, useExisting: MesaUrlStrategy },
     provideClientHydration(),
     { provide: ErrorHandler, useClass: AppUpdateErrorHandler },
     ...baseAppProviders,

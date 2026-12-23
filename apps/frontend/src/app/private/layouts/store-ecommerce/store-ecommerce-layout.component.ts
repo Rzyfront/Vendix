@@ -7,6 +7,7 @@ import {
   PLATFORM_ID,
   effect,
   computed,
+  untracked,
 } from '@angular/core';
 import { CatalogService } from '../../modules/ecommerce/services/catalog.service';
 import { WhatsappDirectCheckoutComponent } from '../../modules/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component';
@@ -524,37 +525,31 @@ export class StoreEcommerceLayoutComponent {
         }
       });
 
-    // QR-por-mesa: hydrate persisted table context, then check ?mesa= token.
-    // Router is NOT configured with withComponentInputBinding (see
-    // reference_route_input_binding memory), so we read query params via
-    // URLSearchParams on window.location.search with is_browser guard.
-    if (this.is_browser) {
-      this.table_context_service.hydrate();
-      const params = new URLSearchParams(window.location.search);
-      const mesaToken = params.get('mesa');
-      // A fresh `?mesa=` token must OVERRIDE a stale hydrated context (a diner
-      // scanning a NEW table's QR). Guarding on `!isActive()` would keep the
-      // old table because hydrate() already made it active. Re-resolve only
-      // when the scanned token differs from the current one (idempotent).
-      if (mesaToken && mesaToken !== this.table_context_service.tableToken()) {
-        this.table_context_service
-          .resolve(mesaToken)
-          .pipe(takeUntilDestroyed(this.destroy_ref))
-          .subscribe({
-            next: () => {
-              // Resolve succeeded. If the diner already had items in their
-              // ecommerce cart before scanning the QR, prompt them to fold
-              // those items into the shared bill (plan D6: no silent data
-              // loss). Guarded by token so a fresh scan doesn't re-trigger.
-              this.maybePromptMoveCart(mesaToken);
-            },
-            error: () => {
-              // Invalid/expired token — clear any stale context.
-              this.table_context_service.clear();
-            },
-          });
+    // QR-por-mesa: el modo mesa lo decide solo la dirección (`?mesa=`). Emite
+    // únicamente cuando empieza una visita nueva (no al recargar).
+    this.table_context_service
+      .enterFromUrl()
+      .pipe(takeUntilDestroyed(this.destroy_ref))
+      .subscribe(() => {
+        // If the diner already had items in their ecommerce cart before
+        // scanning the QR, prompt them to fold those items into the shared
+        // bill (plan D6: no silent data loss).
+        const token = this.table_context_service.tableToken();
+        if (token) this.maybePromptMoveCart(token);
+      });
+
+    // El link (o una recarga) puede abrirse sobre una página que en la mesa no
+    // existe: `mesaCartGuard` corre antes de que la mesa esté activa.
+    effect(() => {
+      if (
+        this.table_context_service.isActive() &&
+        ['/cart', '/checkout'].includes(this.current_path())
+      ) {
+        void untracked(() =>
+          this.router.navigate(['/cartas'], { replaceUrl: true }),
+        );
       }
-    }
+    });
 
     // D6 — "Otro comensal se unió a la mesa" toast, debounced 3s.
     // The signal updates on every `comensal_joined` or `comensal_left` event
@@ -588,6 +583,8 @@ export class StoreEcommerceLayoutComponent {
     effect(() => {
       if (!this.is_browser) return;
       if (!this.table_context_service.isOpenTab()) return;
+      if (this.table_context_service.sessionClosed()) return;
+      if (this.table_context_service.resuming()) return;
       const token = this.table_context_service.tableToken();
       if (!token) return;
       const tick = this.table_sse_service.billLastUpdated() ?? 0;

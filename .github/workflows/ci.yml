@@ -1313,6 +1313,7 @@ jobs:
           --include='**/ecommerce/services/whatsapp-order-message.service.spec.ts'
           --include='**/ecommerce/services/cart.service.options.spec.ts'
           --include='**/layouts/store-ecommerce/store-ecommerce-layout.bottom-bar.spec.ts'
+          --include='**/layouts/store-ecommerce/store-ecommerce-layout.mesa-link.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.delivery-scroll.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.fixed-rate-shipping.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.fixed-rate-typing.spec.ts'

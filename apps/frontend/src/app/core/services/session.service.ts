@@ -3,6 +3,7 @@ import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import * as AuthActions from '../store/auth/auth.actions';
+import { MesaUrlStrategy } from '../routing/mesa-url.strategy';
 
 export type LogoutReason =
   | 'explicit'
@@ -54,6 +55,7 @@ export class SessionService {
   private router = inject(Router);
   private store = inject(Store);
   private toast = inject(ToastService);
+  private mesa_url = inject(MesaUrlStrategy);
 
   // Signal para rastrear si la sesión se está terminando
   private _isTerminating = signal(false);
@@ -105,7 +107,8 @@ export class SessionService {
       this.logoutInProgress = false;
 
       // Hard redirect para reiniciar la app con el environment del dominio
-      window.location.href = '/';
+      // (quien entró por el link de una mesa sigue en ella).
+      window.location.href = this.mesa_url.withVisit('/');
     }, 1500);
   }
 

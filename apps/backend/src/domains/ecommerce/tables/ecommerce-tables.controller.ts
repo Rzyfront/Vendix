@@ -96,6 +96,9 @@ export class EcommerceTablesController {
   async resolve(
     @Query('token') token: string,
     @Query('session_id') sessionId?: string,
+    // Recarga de una visita en curso: devuelve el estado sin repetir los
+    // efectos del escaneo.
+    @Query('resume') resume?: string,
   ) {
     // HIGH-6 — `session_id` es OPCIONAL y su ausencia preserva exactamente el
     // contrato anterior (hay clientes viejos en la calle). Cuando el comensal
@@ -109,7 +112,11 @@ export class EcommerceTablesController {
     const parsed = Number.parseInt(String(sessionId ?? ''), 10);
     const knownSessionId =
       Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-    const data = await this.service.resolveByToken(token, knownSessionId);
+    const data = await this.service.resolveByToken(
+      token,
+      knownSessionId,
+      resume === '1',
+    );
     return { success: true, data };
   }
 
