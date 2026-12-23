@@ -28,6 +28,8 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
         getCostSummary: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+        planDraftEdit: jest.fn(),
+        applyDraftEdit: jest.fn(),
         approve: jest.fn(),
         cancel: jest.fn(),
         receive: jest.fn(),
@@ -389,6 +391,200 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       expect(deps.purchaseOrdersService.create).toHaveBeenCalledWith(
         expect.objectContaining({ supplier_id: 21, location_id: 4 }),
       );
+    });
+
+    describe('D1 · editar los productos de un borrador', () => {
+      const DRAFT = { ...PO_ROW, status: 'draft' };
+      const PLAN = {
+        order_number: 'OC-2026-0501',
+        status: 'draft',
+        supplier: 'Distribuidora Andina',
+        header: [],
+        lines: [
+          {
+            kind: 'update',
+            line_id: 9001,
+            product_id: 9,
+            name: 'Arroz 500g',
+            before: { quantity: 20, unit_cost: 3000 },
+            after: { quantity: 50, unit_cost: 3000 },
+          },
+          {
+            kind: 'add',
+            line_id: null,
+            product_id: 12,
+            name: 'Aceite 1L',
+            before: null,
+            after: { quantity: 10, unit_cost: 9000 },
+          },
+        ],
+        skipped: [],
+        total_before: 60000,
+        total_after: 240000,
+        warnings: [],
+        problem: null,
+      };
+      const ARGS = {
+        action: 'update',
+        purchase_order_id: 501,
+        items: [
+          { product_id: 9, quantity: 50 },
+          { product_id: 12, quantity: 10, unit_price: 9000 },
+        ],
+      };
+
+      it('la tarjeta muestra cada producto con su antes y después, y el total', async () => {
+        const { tools, deps } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest.fn().mockResolvedValue(PLAN),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(
+          ARGS,
+          CONTEXT,
+        );
+
+        expect(preview.status).toBe('ok');
+        expect(
+          preview.changes.map(({ label, from, to }) => [label, from, to]),
+        ).toEqual([
+          ['Arroz 500g', '20 × $3.000', '50 × $3.000'],
+          ['Aceite 1L', null, '10 × $9.000'],
+          ['Total de la orden', '$60.000', '$240.000'],
+        ]);
+        expect(deps.purchaseOrdersService.planDraftEdit).toHaveBeenCalledWith(
+          501,
+          expect.objectContaining({
+            items: [
+              expect.objectContaining({ product_id: 9, quantity: 50 }),
+              expect.objectContaining({ product_id: 12, unit_price: 9000 }),
+            ],
+          }),
+        );
+      });
+
+      it('lo dudoso se dice en la tarjeta y no impide aprobar el resto', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest.fn().mockResolvedValue({
+              ...PLAN,
+              skipped: [{ item: 'Queso', reason: 'tiene variantes: di cuál' }],
+            }),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(
+          ARGS,
+          CONTEXT,
+        );
+        expect(preview.status).toBe('warning');
+        expect(preview.message).toContain('Queso (tiene variantes: di cuál)');
+        expect(preview.changes).toHaveLength(3);
+      });
+
+      it('sin nada que cambiar no pide aprobación', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest
+              .fn()
+              .mockResolvedValue({ ...PLAN, problem: 'No hay nada que cambiar.' }),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(
+          ARGS,
+          CONTEXT,
+        );
+        expect(preview.status).toBe('error');
+      });
+
+      it('al aplicar envía los productos y responde con la orden leída de nuevo', async () => {
+        const saved = {
+          ...DRAFT,
+          total_amount: '240000',
+          purchase_order_items: [
+            { ...DRAFT.purchase_order_items[0], quantity_ordered: 50, quantity_received: 0 },
+          ],
+        };
+        const { tools, deps } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest
+              .fn()
+              .mockResolvedValueOnce(DRAFT)
+              .mockResolvedValueOnce(saved),
+            applyDraftEdit: jest.fn().mockResolvedValue(PLAN),
+          },
+        });
+        const answer = JSON.parse(
+          await getTool(tools, 'manage_purchase_orders').handler!(ARGS, CONTEXT),
+        );
+
+        expect(deps.purchaseOrdersService.applyDraftEdit).toHaveBeenCalledWith(
+          501,
+          expect.objectContaining({
+            items: expect.arrayContaining([
+              expect.objectContaining({ product_id: 9, quantity: 50 }),
+            ]),
+          }),
+        );
+        expect(deps.purchaseOrdersService.update).not.toHaveBeenCalled();
+        expect(answer.verificado).toBe(true);
+        expect(answer.quedo.total).toBe(240000);
+        expect(answer.quedo.lineas[0].ordered).toBe(50);
+      });
+
+      it('si la relectura falla lo dice, sin invitar a repetir el cambio', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest
+              .fn()
+              .mockResolvedValueOnce(DRAFT)
+              .mockRejectedValueOnce(new Error('timeout')),
+            applyDraftEdit: jest.fn().mockResolvedValue(PLAN),
+          },
+        });
+        const answer = JSON.parse(
+          await getTool(tools, 'manage_purchase_orders').handler!(ARGS, CONTEXT),
+        );
+        expect(answer.error).toBeUndefined();
+        expect(answer.verificado).toBe(false);
+        expect(answer.nota).toMatch(/No lo repitas/);
+      });
+    });
+
+    it('preview create rechaza antes de aprobar: sin costo o proveedor inexistente', async () => {
+      const { tools } = buildTools({
+        suppliersService: { findOne: jest.fn().mockRejectedValue(new Error('404')) },
+      });
+      const tool = getTool(tools, 'manage_purchase_orders');
+      const base = { action: 'create', supplier_id: 21, location_id: 4 };
+      const noPrice = await tool.preview!(
+        { ...base, items: [{ product_id: 9, quantity: 1 }] },
+        CONTEXT,
+      );
+      expect(noPrice.status).toBe('error');
+      expect(noPrice.message).toMatch(/unit_price/);
+      const noSupplier = await tool.preview!(
+        { ...base, items: [{ product_id: 9, quantity: 1, unit_price: 10 }] },
+        CONTEXT,
+      );
+      expect(noSupplier.status).toBe('error');
+      expect(noSupplier.message).toMatch(/find_supplier/);
+    });
+
+    it('preview cancel con mercancía recibida en parte no pide aprobación', async () => {
+      const { tools } = buildTools({
+        purchaseOrdersService: {
+          findOne: jest.fn().mockResolvedValue({ ...PO_ROW, status: 'partial' }),
+        },
+      });
+      const preview = await getTool(tools, 'manage_purchase_orders').preview!(
+        { action: 'cancel', purchase_order_id: 501 },
+        CONTEXT,
+      );
+      expect(preview.status).toBe('error');
+      expect(preview.message).toMatch(/devolución a proveedor/);
     });
 
     it('handler cancel re-verifica: si ya se recibió, no cancela', async () => {

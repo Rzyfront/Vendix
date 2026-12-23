@@ -7,10 +7,16 @@ import { VendixHttpException } from '../../../common/errors';
 import { PurchaseOrdersService } from '../../../domains/store/orders/purchase-orders/purchase-orders.service';
 import { SuppliersService } from '../../../domains/store/inventory/suppliers/suppliers.service';
 import { CreatePurchaseOrderDto } from '../../../domains/store/orders/purchase-orders/dto/create-purchase-order.dto';
-import { UpdatePurchaseOrderDto } from '../../../domains/store/orders/purchase-orders/dto/update-purchase-order.dto';
 import { ReceivePurchaseOrderDto } from '../../../domains/store/orders/purchase-orders/dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from '../../../domains/store/orders/purchase-orders/dto/register-payment.dto';
 import { PurchaseOrderQueryDto } from '../../../domains/store/orders/purchase-orders/dto/purchase-order-query.dto';
+import type {
+  DraftEditInput,
+  DraftEditPlan,
+  DraftLineSnapshot,
+} from '../../../domains/store/orders/purchase-orders/purchase-order-draft-edit.util';
+import { DRAFT_EDIT_MAX_LINES } from '../../../domains/store/orders/purchase-orders/purchase-order-draft-edit.util';
+import { readBack } from './read-back';
 
 export interface PurchasingToolDeps {
   purchaseOrdersService: PurchaseOrdersService;
@@ -133,6 +139,79 @@ function compactPurchaseOrderLine(item: any) {
       item.unit_cost !== undefined && item.unit_cost !== null
         ? Number(item.unit_cost)
         : null,
+  };
+}
+
+const amountFormat = new Intl.NumberFormat('es-CO', {
+  maximumFractionDigits: 2,
+});
+const pesos = (value: number): string => `$${amountFormat.format(value)}`;
+
+/** Solo lo que la persona pidió cambiar; lo ausente se queda como está. */
+function toDraftEditInput(args: Record<string, any>): DraftEditInput {
+  const num = (value: unknown) =>
+    value === undefined || value === null || value === ''
+      ? undefined
+      : Number(value);
+  const text = (value: unknown) =>
+    value === undefined || value === null || value === ''
+      ? undefined
+      : String(value);
+  return {
+    supplier_id: num(args.supplier_id),
+    location_id: num(args.location_id),
+    expected_date: text(args.expected_date),
+    payment_terms: text(args.payment_terms),
+    notes: text(args.notes),
+    items: (Array.isArray(args.items) ? args.items : []).map((line: any) => ({
+      line_id: num(line?.line_id),
+      product_id: num(line?.product_id),
+      product_variant_id: num(line?.product_variant_id),
+      quantity: num(line?.quantity),
+      unit_price: num(line?.unit_price),
+      discount_percentage: num(line?.discount_percentage),
+      tax_rate: num(line?.tax_rate),
+      notes: text(line?.notes),
+    })),
+  };
+}
+
+function describeDraftLine(line: DraftLineSnapshot | null): string | null {
+  return line ? `${line.quantity} × ${pesos(line.unit_cost)}` : null;
+}
+
+function describeSkipped(plan: DraftEditPlan): string | null {
+  return plan.skipped.length
+    ? `Se apartan ${plan.skipped.length} y no se cambian: ${plan.skipped
+        .map((s) => `${s.item} (${s.reason})`)
+        .join('; ')}.`
+    : null;
+}
+
+/** Lo que falta para crear la orden, dicho antes de pedir aprobación. */
+function createLinesProblem(items: any[]): string | null {
+  if (items.length > DRAFT_EDIT_MAX_LINES) {
+    return `Son ${items.length} productos y el máximo por aprobación es ${DRAFT_EDIT_MAX_LINES}: crea la orden con los primeros y agrega el resto editándola.`;
+  }
+  for (const [index, line] of items.entries()) {
+    const at = `Línea ${index + 1}`;
+    if (!toPositiveInt(line?.product_id)) return `${at}: falta el product_id.`;
+    if (!toPositiveInt(line?.quantity)) {
+      return `${at}: quantity debe ser un entero mayor que cero.`;
+    }
+    const price = Number(line?.unit_price ?? NaN);
+    if (!Number.isFinite(price) || price < 0) {
+      return `${at}: falta unit_price (costo unitario, 0 si es bonificación).`;
+    }
+  }
+  return null;
+}
+
+/** La orden como quedó guardada, para responder con hechos. */
+function savedPurchaseOrder(order: any) {
+  return {
+    ...compactPurchaseOrder(order),
+    lineas: (order.purchase_order_items ?? []).map(compactPurchaseOrderLine),
   };
 }
 
@@ -358,7 +437,7 @@ export function createPurchasingTools(
       version: '1',
       domain: 'purchasing',
       description:
-        'Crea, edita o cancela órdenes de compra. Toda orden nace en borrador (draft): la aprobación y la recepción van por approve_receive_purchase_order. Lee primero la orden con get_purchase_order. Acciones: create (supplier_id + location_id + items), update (solo borrador), cancel.',
+        'Crea, edita o cancela órdenes de compra. Toda orden nace en borrador (draft): la aprobación y la recepción van por approve_receive_purchase_order. Lee primero la orden con get_purchase_order. Acciones: create (supplier_id + location_id + items), update (solo borrador), cancel. En update, items lleva SOLO las líneas que cambian o se agregan (hasta 100): las que no nombras quedan intactas, y quantity 0 quita una línea. Lo dudoso se aparta con su razón y lo demás se aplica.',
       parameters: {
         type: 'object',
         properties: {
@@ -384,10 +463,15 @@ export function createPurchasingTools(
           items: {
             type: 'array',
             description:
-              'Líneas de la orden (requerido para create): product_id, quantity (entero ≥1) y unit_price (costo unitario, 0 para bonificación).',
+              'create: todas las líneas, con product_id, quantity (entero ≥1) y unit_price (costo unitario sin impuestos, 0 para bonificación). update: solo las que cambian; basta line_id o product_id y lo nuevo (quantity es la cantidad final, no la diferencia; 0 quita la línea). Para agregar un producto en update también hace falta unit_price.',
             items: {
               type: 'object',
               properties: {
+                line_id: {
+                  type: 'number',
+                  description:
+                    'Solo update: línea existente (get_purchase_order). Necesario si el producto está en varias líneas.',
+                },
                 product_id: { type: 'number' },
                 product_variant_id: { type: 'number' },
                 quantity: { type: 'number' },
@@ -396,7 +480,6 @@ export function createPurchasingTools(
                 tax_rate: { type: 'number' },
                 notes: { type: 'string' },
               },
-              required: ['product_id', 'quantity', 'unit_price'],
             },
           },
           expected_date: {
@@ -453,9 +536,21 @@ export function createPurchasingTools(
                 'create exige al menos una línea en items.',
               );
             }
+            const linesProblem = createLinesProblem(items);
+            if (linesProblem) {
+              return previewError('Nueva orden de compra', linesProblem);
+            }
             const supplier = await suppliersService
               .findOne(supplierId)
               .catch(() => null);
+            if (!supplier || (supplier.state && supplier.state !== 'active')) {
+              return previewError(
+                'Nueva orden de compra',
+                supplier
+                  ? `El proveedor ${supplier.name} no está activo: reactívalo o elige otro con find_supplier.`
+                  : `El proveedor #${supplierId} no existe en esta tienda: búscalo con find_supplier.`,
+              );
+            }
             const estimated = items.reduce(
               (sum: number, line: any) =>
                 sum +
@@ -510,6 +605,12 @@ export function createPurchasingTools(
                 `La orden está en estado «${order.status}» y ya no puede cancelarse.`,
               );
             }
+            if (order.status === 'partial') {
+              return previewError(
+                label,
+                'La orden ya tiene mercancía recibida y no puede cancelarse: para revertirla se registra una devolución a proveedor.',
+              );
+            }
             return {
               status: 'warning',
               target: label,
@@ -522,7 +623,7 @@ export function createPurchasingTools(
                 },
               ],
               message:
-                'Cancelar cierra la orden: lo ya recibido queda en stock y no se puede reabrir.',
+                'Cancelar cierra la orden y no se puede reabrir.',
               domain: 'purchasing',
             };
           }
@@ -534,17 +635,37 @@ export function createPurchasingTools(
               `La orden está en estado «${order.status}»: solo un borrador (draft) acepta ediciones.`,
             );
           }
+          const plan = await purchaseOrdersService.planDraftEdit(
+            purchaseOrderId,
+            toDraftEditInput(args),
+          );
+          if (plan.problem) return previewError(label, plan.problem);
+          const notes = [describeSkipped(plan), ...plan.warnings].filter(
+            Boolean,
+          );
           return {
-            status: 'ok',
+            status: notes.length ? 'warning' : 'ok',
             target: label,
             changes: [
-              {
-                field: 'order',
-                label: 'Edición',
-                from: 'draft actual',
-                to: 'draft actualizado',
-              },
+              ...plan.header,
+              ...plan.lines.map((line) => ({
+                field: line.line_id ? `line_${line.line_id}` : `new_${line.product_id}`,
+                label: line.name,
+                from: describeDraftLine(line.before),
+                to: describeDraftLine(line.after) ?? 'Se quita de la orden',
+              })),
+              ...(plan.lines.length
+                ? [
+                    {
+                      field: 'total',
+                      label: 'Total de la orden',
+                      from: pesos(plan.total_before),
+                      to: pesos(plan.total_after),
+                    },
+                  ]
+                : []),
             ],
+            ...(notes.length ? { message: notes.join(' ') } : {}),
             domain: 'purchasing',
           };
         } catch (error) {
@@ -566,6 +687,8 @@ export function createPurchasingTools(
                 'create exige supplier_id, location_id y al menos una línea en items.',
               );
             }
+            const linesProblem = createLinesProblem(items);
+            if (linesProblem) return toolError(linesProblem);
             const supplier = await suppliersService
               .findOne(supplierId)
               .catch(() => null);
@@ -609,6 +732,11 @@ export function createPurchasingTools(
               purchase_order_id: created.id,
               order_number: created.order_number ?? null,
               status: created.status ?? 'draft',
+              ...(await readBack(
+                () => purchaseOrdersService.findOne(created.id),
+                savedPurchaseOrder,
+                'get_purchase_order',
+              )),
               siguiente_paso:
                 'La orden nació en draft: apruébala con approve_receive_purchase_order (approve) cuando esté lista.',
             });
@@ -634,6 +762,11 @@ export function createPurchasingTools(
               resumen: `OC ${cancelled.order_number ?? purchaseOrderId} cancelada`,
               purchase_order_id: purchaseOrderId,
               status: cancelled.status ?? 'cancelled',
+              ...(await readBack(
+                () => purchaseOrdersService.findOne(purchaseOrderId),
+                savedPurchaseOrder,
+                'get_purchase_order',
+              )),
             });
           }
 
@@ -646,30 +779,21 @@ export function createPurchasingTools(
                 `La OC ${fresh.order_number ?? purchaseOrderId} pasó a «${fresh.status}»: solo un borrador acepta ediciones.`,
               );
             }
-            const checked = toValidatedDto(UpdatePurchaseOrderDto, {
-              ...(args.supplier_id
-                ? { supplier_id: Number(args.supplier_id) }
-                : {}),
-              ...(args.location_id
-                ? { location_id: Number(args.location_id) }
-                : {}),
-              ...(args.expected_date
-                ? { expected_date: String(args.expected_date) }
-                : {}),
-              ...(args.payment_terms
-                ? { payment_terms: String(args.payment_terms) }
-                : {}),
-              ...(args.notes ? { notes: String(args.notes) } : {}),
-            });
-            if (!checked.ok) return toolError(checked.message);
-            const updated = await purchaseOrdersService.update(
+            const plan = await purchaseOrdersService.applyDraftEdit(
               purchaseOrderId,
-              checked.dto,
+              toDraftEditInput(args),
             );
             return JSON.stringify({
-              resumen: `OC ${updated.order_number ?? purchaseOrderId} actualizada (sigue en draft)`,
+              resumen: `OC ${plan.order_number} actualizada (sigue en borrador): ${plan.lines.length} línea(s) y ${plan.header.length} dato(s) de la orden cambiados`,
               purchase_order_id: purchaseOrderId,
-              status: updated.status ?? 'draft',
+              status: plan.status,
+              ...(plan.skipped.length ? { apartados: plan.skipped } : {}),
+              ...(plan.warnings.length ? { avisos: plan.warnings } : {}),
+              ...(await readBack(
+                () => purchaseOrdersService.findOne(purchaseOrderId),
+                savedPurchaseOrder,
+                'get_purchase_order',
+              )),
             });
           }
 

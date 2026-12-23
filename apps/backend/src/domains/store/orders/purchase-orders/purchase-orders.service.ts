@@ -27,6 +27,14 @@ import { PurchaseOrderQueryDto } from './dto/purchase-order-query.dto';
 import { ReceivePurchaseOrderDto } from './dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from './dto/register-payment.dto';
 import { lockPurchaseOrderRow } from './purchase-order-row-lock';
+import {
+  DRAFT_EDIT_MAX_LINES,
+  DraftEditInput,
+  DraftEditPlan,
+  DraftHeaderChange,
+  DraftLineChange,
+  matchDraftLines,
+} from './purchase-order-draft-edit.util';
 import { RequestedAllocation } from './purchase-order-schedule-allocation';
 import {
   applyPaymentToPoSchedulesInTx,
@@ -3997,6 +4005,467 @@ export class PurchaseOrdersService {
         },
       });
     }, PO_TX_OPTIONS);
+  }
+
+  /**
+   * Lo que haría {@link applyDraftEdit}, sin escribir nada: antes y después de
+   * cada línea, total, lo que se aparta y por qué.
+   */
+  async planDraftEdit(id: number, input: DraftEditInput): Promise<DraftEditPlan> {
+    return (await this.resolveDraftEdit(id, input)).plan;
+  }
+
+  /**
+   * Edita un borrador tocando SOLO lo nombrado. A diferencia de `update()`, que
+   * reemplaza todas las líneas, las que no se nombran conservan su costo,
+   * impuestos, lote y unidades. Vuelve a resolver todo bajo el candado de la
+   * orden: la vista previa es una proyección, no una reserva.
+   */
+  async applyDraftEdit(id: number, input: DraftEditInput): Promise<DraftEditPlan> {
+    return this.prisma.$transaction(async (tx) => {
+      await lockPurchaseOrderRow(tx as unknown as Prisma.TransactionClient, id);
+      // Se lee con el cliente de la tienda, no con `tx`: el de la transacción no
+      // filtra por tenant y dejaría colar una orden o un producto ajenos. El
+      // candado ya tomado impide que la orden cambie entre leer y escribir.
+      const { plan, data, writes, freightShares } = await this.resolveDraftEdit(
+        id,
+        input,
+      );
+      if (plan.problem) {
+        throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, plan.problem);
+      }
+
+      const removedIds = writes.flatMap((w) => (w.kind === 'remove' ? [w.line_id] : []));
+      const retaxedIds = writes.flatMap((w) => (w.kind === 'update' ? [w.line_id] : []));
+      if (removedIds.length + retaxedIds.length > 0) {
+        // Las filas de impuestos referencian la línea con ON DELETE RESTRICT.
+        await tx.purchase_order_item_taxes.deleteMany({
+          where: { purchase_order_item_id: { in: [...removedIds, ...retaxedIds] } },
+        });
+      }
+      if (removedIds.length > 0) {
+        await tx.purchase_order_items.deleteMany({
+          where: { id: { in: removedIds }, purchase_order_id: id },
+        });
+      }
+      for (const [lineId, amount] of freightShares) {
+        await tx.purchase_order_items.update({
+          where: { id: lineId },
+          data: { allocated_shipping_amount: amount },
+        });
+      }
+      for (const write of writes) {
+        if (write.kind === 'remove') continue;
+        const taxes = write.taxes.length ? { create: write.taxes } : undefined;
+        if (write.kind === 'update') {
+          await tx.purchase_order_items.update({
+            where: { id: write.line_id },
+            data: {
+              ...write.data,
+              ...(taxes ? { purchase_order_item_taxes: taxes } : {}),
+            },
+          });
+        } else {
+          await tx.purchase_order_items.create({
+            data: {
+              ...write.data,
+              purchase_order_id: id,
+              ...(taxes ? { purchase_order_item_taxes: taxes } : {}),
+            } as Prisma.purchase_order_itemsUncheckedCreateInput,
+          });
+        }
+      }
+      await tx.purchase_orders.update({ where: { id }, data });
+      return plan;
+    }, PO_TX_OPTIONS);
+  }
+
+  /** Resuelve la edición. Solo lee, siempre dentro de la tienda actual. */
+  private async resolveDraftEdit(id: number, input: DraftEditInput) {
+    const db = this.prisma as any;
+    type DraftWrite =
+      | { kind: 'remove'; line_id: number }
+      | { kind: 'update'; line_id: number; data: Record<string, unknown>; taxes: any[] }
+      | { kind: 'add'; data: Record<string, unknown>; taxes: any[] };
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const order = await db.purchase_orders.findUnique({
+      where: { id },
+      include: {
+        suppliers: { select: { id: true, name: true } },
+        location: { select: { id: true, name: true } },
+        purchase_order_items: {
+          orderBy: { id: 'asc' },
+          include: {
+            products: { select: { name: true } },
+            product_variants: { select: { name: true } },
+            purchase_order_item_taxes: { orderBy: { sequence: 'asc' } },
+          },
+        },
+        payment_schedules: { select: { id: true } },
+      },
+    });
+    if (!order) {
+      throw new VendixHttpException(
+        ErrorCodes.PO_FIND_001,
+        `La orden de compra ${id} no existe.`,
+        { purchase_order_id: id },
+      );
+    }
+    this.assertMutable(order, 'editar');
+
+    const existing: any[] = order.purchase_order_items ?? [];
+    const plan: DraftEditPlan = {
+      order_number: order.order_number,
+      status: order.status,
+      supplier: order.suppliers?.name ?? null,
+      header: [],
+      lines: [],
+      skipped: [],
+      total_before: Number(order.total_amount ?? 0),
+      total_after: Number(order.total_amount ?? 0),
+      warnings: [],
+      problem: null,
+    };
+    const data: Record<string, unknown> = {};
+    const writes: DraftWrite[] = [];
+    const freightShares = new Map<number, number>();
+    const stop = (problem: string) => {
+      plan.problem = problem;
+      return { plan, data, writes, freightShares };
+    };
+
+    // ── Cabecera ────────────────────────────────────────────────────────
+    const setHeader = (change: DraftHeaderChange, value: unknown) => {
+      if ((change.from ?? '') === change.to) return;
+      plan.header.push(change);
+      data[change.field] = value;
+    };
+    if (input.supplier_id !== undefined && input.supplier_id !== order.supplier_id) {
+      const supplier = await db.suppliers.findFirst({
+        where: { id: input.supplier_id, state: 'active' },
+        select: { id: true, name: true },
+      });
+      if (!supplier) return stop(`El proveedor #${input.supplier_id} no existe o no está activo.`);
+      setHeader(
+        { field: 'supplier_id', label: 'Proveedor', from: plan.supplier, to: supplier.name },
+        supplier.id,
+      );
+    }
+    if (input.location_id !== undefined && input.location_id !== order.location_id) {
+      const location = await db.inventory_locations.findFirst({
+        where: { id: input.location_id },
+        select: { id: true, name: true },
+      });
+      if (!location) return stop(`La bodega #${input.location_id} no existe en esta tienda.`);
+      setHeader(
+        {
+          field: 'location_id',
+          label: 'Bodega',
+          from: order.location?.name ?? null,
+          to: location.name,
+        },
+        location.id,
+      );
+    }
+    if (input.expected_date !== undefined) {
+      const date = PurchaseOrdersService.toDateOrUndefined(input.expected_date);
+      if (!date) return stop(`La fecha de entrega «${input.expected_date}» no es válida (AAAA-MM-DD).`);
+      setHeader(
+        {
+          field: 'expected_date',
+          label: 'Entrega esperada',
+          from: order.expected_date
+            ? new Date(order.expected_date).toISOString().slice(0, 10)
+            : null,
+          to: date.toISOString().slice(0, 10),
+        },
+        date,
+      );
+    }
+    for (const [field, label] of [
+      ['payment_terms', 'Condiciones de pago'],
+      ['notes', 'Notas'],
+    ] as const) {
+      const value = input[field];
+      if (value !== undefined) {
+        setHeader({ field, label, from: order[field] ?? null, to: value }, value);
+      }
+    }
+
+    // ── Líneas ──────────────────────────────────────────────────────────
+    const items = input.items ?? [];
+    if (items.length > DRAFT_EDIT_MAX_LINES) {
+      return stop(
+        `Son ${items.length} productos y el máximo por aprobación es ${DRAFT_EDIT_MAX_LINES}: pásalos por partes.`,
+      );
+    }
+    const { matched, skipped } = matchDraftLines(items, existing);
+    plan.skipped.push(...skipped);
+
+    const newInputs = matched.flatMap((m) => (m.kind === 'new' ? [m.input] : []));
+    const products: any[] = newInputs.length
+      ? await db.products.findMany({
+          where: { id: { in: [...new Set(newInputs.map((n) => n.product_id))] } },
+          select: {
+            id: true,
+            name: true,
+            state: true,
+            purchase_uom_id: true,
+            stock_uom_id: true,
+            product_variants: { select: { id: true, name: true } },
+          },
+        })
+      : [];
+    const productById = new Map<number, any>(products.map((p) => [p.id, p]));
+
+    /** Neto e impuesto de las líneas como quedarán, para rehacer los totales. */
+    const resulting = new Map<
+      number | string,
+      { net_unit: number; quantity: number; tax: number }
+    >(
+      existing.map((l) => [
+        l.id as number,
+        {
+          net_unit: Number(l.unit_price_net ?? l.unit_cost ?? 0),
+          quantity: Number(l.quantity_ordered ?? 0),
+          tax: Number(l.tax_amount ?? 0),
+        },
+      ]),
+    );
+    const lineName = (product?: string | null, variant?: string | null, ref?: number) =>
+      [product ?? `producto #${ref ?? '?'}`, variant].filter(Boolean).join(' — ');
+
+    for (const m of matched) {
+      if (m.kind === 'existing') {
+        const line = m.line;
+        const oldQty = Number(line.quantity_ordered ?? 0);
+        const oldNet = Number(line.unit_price_net ?? line.unit_cost ?? 0);
+        const change: DraftLineChange = {
+          kind: 'update',
+          line_id: line.id,
+          product_id: line.product_id,
+          name: lineName(line.products?.name, line.product_variants?.name, line.product_id),
+          before: { quantity: oldQty, unit_cost: oldNet },
+          after: null,
+        };
+        if (m.input.quantity === 0) {
+          plan.lines.push({ ...change, kind: 'remove' });
+          writes.push({ kind: 'remove', line_id: line.id });
+          resulting.delete(line.id);
+          continue;
+        }
+        const quantity = m.input.quantity ?? oldQty;
+        const repriced = m.input.unit_price !== undefined;
+        const retaxed = m.input.tax_rate !== undefined;
+        const changesNotes = m.input.notes !== undefined && m.input.notes !== (line.notes ?? '');
+        if (
+          quantity === oldQty &&
+          !retaxed &&
+          !changesNotes &&
+          (!repriced ||
+            (m.input.unit_price === oldNet && m.input.discount_percentage === undefined))
+        ) {
+          plan.skipped.push({ item: change.name, reason: 'ya está así en la orden' });
+          continue;
+        }
+        // Los impuestos de la línea se conservan. Los porcentuales se vuelven a
+        // calcular sobre el nuevo neto; los fijos por unidad que solo guardan el
+        // valor impreso de la línea escalan con la cantidad.
+        const taxRows: any[] = retaxed ? [] : (line.purchase_order_item_taxes ?? []);
+        const derived = this.resolveLineTaxes(
+          {
+            unit_price: repriced ? m.input.unit_price : oldNet,
+            quantity,
+            prices_include_tax: false,
+            discount_percentage: m.input.discount_percentage,
+            tax_rate: retaxed ? m.input.tax_rate : Number(line.tax_rate ?? 0),
+            tax_type: retaxed ? 'iva' : line.tax_type,
+            taxes: taxRows.map((t) => ({
+              tax_rate_id: t.tax_rate_id,
+              tax_name: t.tax_name,
+              tax_type: t.tax_type,
+              tax_rate: t.tax_rate == null ? null : Number(t.tax_rate),
+              calc_mode: t.calc_mode,
+              fixed_amount_per_unit:
+                t.fixed_amount_per_unit == null ? null : Number(t.fixed_amount_per_unit),
+              base_mode: t.base_mode,
+              sequence: t.sequence,
+              is_inclusive: false,
+              add_to_cost: t.add_to_cost,
+              amount_override:
+                t.calc_mode === 'fixed_per_unit' && t.amount_override != null && oldQty > 0
+                  ? round2((Number(t.amount_override) * quantity) / oldQty)
+                  : null,
+            })),
+          },
+          { prices_include_tax: false },
+        );
+        const wasInclusive = new Map(taxRows.map((t) => [t.tax_type, t.is_inclusive === true]));
+        writes.push({
+          kind: 'update',
+          line_id: line.id,
+          data: {
+            quantity_ordered: quantity,
+            unit_cost: derived.unit_price_net,
+            unit_price_net: derived.unit_price_net,
+            tax_amount: derived.tax_amount,
+            tax_rate: derived.legacy_tax_rate,
+            tax_type: derived.legacy_tax_type,
+            ...(repriced
+              ? {
+                  discount_amount: derived.discount_total,
+                  discount_percentage: m.input.discount_percentage ?? 0,
+                  prices_include_tax: false,
+                }
+              : {
+                  discount_amount:
+                    oldQty > 0
+                      ? round2((Number(line.discount_amount ?? 0) * quantity) / oldQty)
+                      : 0,
+                }),
+            ...(changesNotes ? { notes: m.input.notes } : {}),
+          },
+          taxes: (this.buildItemTaxRows(derived)?.create ?? []).map((t) => ({
+            ...t,
+            is_inclusive: !repriced && (wasInclusive.get(t.tax_type) ?? false),
+          })),
+        });
+        plan.lines.push({
+          ...change,
+          after: { quantity, unit_cost: derived.unit_price_net },
+        });
+        resulting.set(line.id, {
+          net_unit: derived.unit_price_net,
+          quantity,
+          tax: derived.tax_amount,
+        });
+        continue;
+      }
+
+      const { input: wanted } = m;
+      const product = productById.get(wanted.product_id);
+      if (!product || product.state === 'archived') {
+        plan.skipped.push({
+          item: product?.name ?? `producto #${wanted.product_id}`,
+          reason: product ? 'está archivado' : 'no existe en esta tienda',
+        });
+        continue;
+      }
+      const variants: any[] = product.product_variants ?? [];
+      const variant = variants.find((v) => v.id === wanted.product_variant_id);
+      if (wanted.product_variant_id !== undefined && !variant) {
+        plan.skipped.push({
+          item: product.name,
+          reason: `la variante #${wanted.product_variant_id} no es de este producto`,
+        });
+        continue;
+      }
+      if (variants.length > 0 && !variant) {
+        plan.skipped.push({
+          item: product.name,
+          reason: `tiene variantes: di cuál (${variants
+            .slice(0, 10)
+            .map((v) => `${v.name ?? 'sin nombre'} #${v.id}`)
+            .join(', ')})`,
+        });
+        continue;
+      }
+      const derived = this.resolveLineTaxes(
+        {
+          unit_price: wanted.unit_price,
+          quantity: wanted.quantity,
+          prices_include_tax: false,
+          discount_percentage: wanted.discount_percentage,
+          tax_rate: wanted.tax_rate,
+        },
+        { prices_include_tax: false },
+      );
+      const isIngredient = order.order_type === 'ingredient';
+      writes.push({
+        kind: 'add',
+        data: {
+          product_id: product.id,
+          product_variant_id: variant?.id ?? null,
+          quantity_ordered: wanted.quantity,
+          unit_cost: derived.unit_price_net,
+          unit_price_net: derived.unit_price_net,
+          discount_amount: derived.discount_total,
+          discount_percentage: wanted.discount_percentage ?? 0,
+          tax_rate: derived.legacy_tax_rate,
+          tax_type: derived.legacy_tax_type,
+          tax_amount: derived.tax_amount,
+          prices_include_tax: false,
+          notes: wanted.notes ?? null,
+          purchase_uom_id: isIngredient ? (product.purchase_uom_id ?? null) : null,
+          stock_uom_id: isIngredient ? (product.stock_uom_id ?? null) : null,
+        },
+        taxes: this.buildItemTaxRows(derived)?.create ?? [],
+      });
+      plan.lines.push({
+        kind: 'add',
+        line_id: null,
+        product_id: product.id,
+        name: lineName(product.name, variant?.name),
+        before: null,
+        after: { quantity: wanted.quantity, unit_cost: derived.unit_price_net },
+      });
+      resulting.set(`new:${writes.length - 1}`, {
+        net_unit: derived.unit_price_net,
+        quantity: wanted.quantity,
+        tax: derived.tax_amount,
+      });
+    }
+
+    if (plan.lines.length === 0 && plan.header.length === 0) {
+      return stop(
+        plan.skipped.length
+          ? `No hay nada que cambiar: ${plan.skipped.map((s) => `${s.item}: ${s.reason}`).join('; ')}.`
+          : 'No hay nada que cambiar: la orden ya está así.',
+      );
+    }
+    if (resulting.size === 0) {
+      return stop('La orden quedaría sin productos. Si ya no la necesitas, cancélala.');
+    }
+
+    if (plan.lines.length > 0) {
+      const keys = [...resulting.keys()];
+      const lines = [...resulting.values()];
+      const netPerLine = lines.map((l) => l.net_unit * l.quantity);
+      const shippingCost = Number(order.shipping_cost ?? 0);
+      // Las porciones de flete anteriores pertenecían a otro lote de líneas.
+      const freight = this.resolveFreightAllocation({
+        shippingCost,
+        requested: order.shipping_cost_allocation,
+        netPerLine,
+        quantities: lines.map((l) => l.quantity),
+        context: `edición puntual de la orden ${id}`,
+      });
+      data.shipping_cost_allocation = freight.applied;
+      keys.forEach((key, index) => {
+        const share = freight.shares[index] ?? 0;
+        if (typeof key === 'number') freightShares.set(key, share);
+        else {
+          const write = writes[Number(key.slice('new:'.length))];
+          if (write.kind === 'add') write.data.allocated_shipping_amount = share;
+        }
+      });
+      const subtotal = round2(netPerLine.reduce((s, v) => s + v, 0));
+      const tax = round2(lines.reduce((s, l) => s + l.tax, 0));
+      data.subtotal_amount = subtotal;
+      data.tax_amount = tax;
+      data.total_amount = round2(subtotal + tax + shippingCost);
+      plan.total_after = data.total_amount as number;
+      if (
+        (order.payment_schedules ?? []).length > 0 &&
+        plan.total_after !== plan.total_before
+      ) {
+        plan.warnings.push(
+          'El calendario de pagos de la orden no se recalcula con el nuevo total: revísalo en la orden.',
+        );
+      }
+    }
+    return { plan, data, writes, freightShares };
   }
 
   async approve(id: number) {

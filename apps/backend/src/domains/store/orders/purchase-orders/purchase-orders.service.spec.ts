@@ -684,6 +684,140 @@ describe('PurchaseOrdersService.receive()', () => {
       return tx;
     };
 
+    describe('applyDraftEdit(): solo toca lo nombrado (Vex · D1)', () => {
+      const line = (id: number, product_id: number, name: string, qty: number, cost: number) => ({
+        id,
+        product_id,
+        product_variant_id: null,
+        quantity_ordered: qty,
+        unit_cost: cost,
+        unit_price_net: cost,
+        tax_amount: 0,
+        tax_rate: 0,
+        tax_type: null,
+        discount_amount: 0,
+        notes: null,
+        products: { name },
+        product_variants: null,
+        purchase_order_item_taxes: [],
+      });
+      const setup = (over: Record<string, unknown> = {}) => {
+        const order = {
+          id: PO_ID,
+          status: 'draft',
+          order_number: 'OC-1',
+          supplier_id: 3,
+          location_id: LOCATION_ID,
+          total_amount: 80000,
+          shipping_cost: 0,
+          shipping_cost_allocation: null,
+          suppliers: { id: 3, name: 'Andina' },
+          location: { id: LOCATION_ID, name: 'Principal' },
+          payment_schedules: [],
+          purchase_order_items: [
+            line(1, 9, 'Arroz', 20, 3000),
+            line(2, 10, 'Sal', 10, 2000),
+          ],
+          ...over,
+        };
+        const tx = {
+          $queryRaw: jest.fn().mockResolvedValue([]),
+          purchase_orders: { update: jest.fn() },
+          purchase_order_items: {
+            update: jest.fn(),
+            create: jest.fn(),
+            deleteMany: jest.fn(),
+          },
+          purchase_order_item_taxes: { deleteMany: jest.fn() },
+        };
+        const prisma = prismaService as any;
+        prisma.purchase_orders = {
+          ...prisma.purchase_orders,
+          findUnique: jest.fn().mockResolvedValue(order),
+        };
+        prisma.products = {
+          ...prisma.products,
+          findMany: jest.fn().mockResolvedValue([
+            { id: 12, name: 'Aceite', state: 'active', product_variants: [] },
+          ]),
+        };
+        prisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+        return { tx, prisma };
+      };
+
+      it('sube una línea, agrega otra y deja intacta la que no se nombró', async () => {
+        const { tx } = setup();
+        const plan = await service.applyDraftEdit(PO_ID, {
+          items: [
+            { product_id: 9, quantity: 50 },
+            { product_id: 12, quantity: 10, unit_price: 9000 },
+            { product_id: 77, quantity: 1, unit_price: 1 },
+          ],
+        });
+
+        expect(plan.problem).toBeNull();
+        expect(plan.total_after).toBe(50 * 3000 + 10 * 2000 + 10 * 9000);
+        expect(plan.skipped).toEqual([
+          { item: 'producto #77', reason: 'no existe en esta tienda' },
+        ]);
+        expect(tx.purchase_order_items.deleteMany).not.toHaveBeenCalled();
+        const onSalt = tx.purchase_order_items.update.mock.calls
+          .map(([call]: any[]) => call)
+          .filter((call: any) => call.where.id === 2);
+        // A lo sumo se reparte el flete: nunca cantidad ni costo.
+        for (const call of onSalt) {
+          expect(Object.keys(call.data)).toEqual(['allocated_shipping_amount']);
+        }
+        expect(tx.purchase_order_items.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            purchase_order_id: PO_ID,
+            product_id: 12,
+            quantity_ordered: 10,
+          }),
+        });
+        expect(tx.purchase_orders.update).toHaveBeenCalledWith({
+          where: { id: PO_ID },
+          data: expect.objectContaining({ total_amount: 260000 }),
+        });
+      });
+
+      it('cantidad 0 quita solo esa línea', async () => {
+        const { tx } = setup();
+        await service.applyDraftEdit(PO_ID, { items: [{ product_id: 10, quantity: 0 }] });
+        expect(tx.purchase_order_items.deleteMany).toHaveBeenCalledWith({
+          where: { id: { in: [2] }, purchase_order_id: PO_ID },
+        });
+      });
+
+      it('planDraftEdit no escribe', async () => {
+        const { prisma } = setup();
+        prisma.$transaction.mockClear();
+        await service.planDraftEdit(PO_ID, { items: [{ product_id: 9, quantity: 5 }] });
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      });
+
+      it('dejar la orden sin productos se rechaza sin escribir', async () => {
+        const { tx } = setup();
+        await expect(
+          service.applyDraftEdit(PO_ID, {
+            items: [
+              { product_id: 9, quantity: 0 },
+              { product_id: 10, quantity: 0 },
+            ],
+          }),
+        ).rejects.toMatchObject({ errorCode: 'SYS_VALIDATION_001' });
+        expect(tx.purchase_order_items.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('una orden aprobada no se edita', async () => {
+        const { tx } = setup({ status: 'approved' });
+        await expect(
+          service.applyDraftEdit(PO_ID, { items: [{ product_id: 9, quantity: 5 }] }),
+        ).rejects.toBeDefined();
+        expect(tx.purchase_orders.update).not.toHaveBeenCalled();
+      });
+    });
+
     it('cancel() sobre una orden RECIBIDA responde PO_CANCEL_RECEIVED_001 y no la toca', async () => {
       const tx = mockOrderInStatus('received');
 
