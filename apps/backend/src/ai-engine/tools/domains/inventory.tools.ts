@@ -16,6 +16,15 @@ import { CompleteTransferDto } from '../../../domains/store/orders/stock-transfe
 import { CreateLocationDto } from '../../../domains/store/inventory/locations/dto/create-location.dto';
 import { UpdateLocationDto } from '../../../domains/store/inventory/locations/dto/update-location.dto';
 import { SourcingSuggestionQueryDto } from '../../../domains/store/inventory/stock-levels/dto/sourcing-suggestion-query.dto';
+import { managesInventory } from '../../../domains/store/inventory/adjustments/stock-control.policy';
+import {
+  applyStockControl,
+  describeOff,
+  planStockControl,
+  stockControlChanges,
+  stockControlMessage,
+  stockControlResult,
+} from './stock-control.helper';
 import { createInventoryTransferTools } from './inventory-transfers.tools';
 
 export interface InventoryToolServices {
@@ -173,22 +182,27 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Get current stock levels for products, optionally filtered by product, location, or low-stock status. Returns on_hand, reserved, and available quantities per location.',
+        'Existencias actuales por producto, variante y bodega: físicas, apartadas y disponibles, y si el producto maneja inventario (manages_inventory). Con manages_inventory en false esas cantidades están guardadas pero no se descuentan al vender. Sirve también para «qué productos tienen cantidad pero no se controlan» (untracked_with_stock). Para una lista de nombres usa find_products.',
       parameters: {
         type: 'object',
         properties: {
           product_id: {
             type: 'number',
-            description: 'Filter by specific product ID',
+            description: 'ID del producto.',
           },
           location_id: {
             type: 'number',
-            description: 'Filter by specific inventory location ID',
+            description: 'ID de la bodega. Si se omite puede mostrar solo la bodega principal; la respuesta lo dice.',
           },
           low_stock_only: {
             type: 'boolean',
             description:
-              'Only show products below their reorder point (default: false)',
+              'Solo los que están en su mínimo o por debajo (por defecto false).',
+          },
+          untracked_with_stock: {
+            type: 'boolean',
+            description:
+              'Solo productos con existencias guardadas y el control de inventario apagado (por defecto false).',
           },
         },
       },
@@ -205,10 +219,31 @@ export function createInventoryTools(
           results = await services.stockLevelsService.findAll(query);
         }
 
+        const tracked = (r: any) =>
+          managesInventory(r.products ?? {}, r.product_variants);
+        if (args.untracked_with_stock) {
+          results = results.filter(
+            (r: any) =>
+              r.products?.state !== 'archived' &&
+              Number(r.quantity_on_hand) > 0 &&
+              !tracked(r),
+          );
+        }
+        const onlyLocation = args.location_id
+          ? null
+          : await services.stockLevelsService.getImplicitLocationForAgent(
+              args.low_stock_only ? 'low_stock_alerts' : 'pos',
+            );
+
         const formatted = results.map((r: any) => ({
           product_id: r.product_id,
           product: r.products?.name,
           sku: r.products?.sku,
+          ...(r.product_variant_id && {
+            product_variant_id: r.product_variant_id,
+            variant: r.product_variants?.name ?? r.product_variants?.sku,
+          }),
+          manages_inventory: tracked(r),
           location: r.inventory_locations?.name,
           location_type: r.inventory_locations?.type,
           on_hand: r.quantity_on_hand,
@@ -218,7 +253,14 @@ export function createInventoryTools(
         }));
 
         return JSON.stringify({
-          summary: `Found ${formatted.length} stock level record(s)`,
+          summary: `${formatted.length} registro(s) de existencias${onlyLocation ? `, solo de la bodega ${onlyLocation.name}` : ''}`,
+          ...(onlyLocation && {
+            alcance: `Solo la bodega principal (${onlyLocation.name}). Para otra bodega, envía location_id.`,
+          }),
+          ...(formatted.some((row: any) => !row.manages_inventory) && {
+            aviso:
+              'Hay productos que no manejan inventario: sus cantidades no se descuentan al vender. adjust_stock les enciende el control en la misma aprobación en que se carga la cantidad real.',
+          }),
           data: formatted,
         });
       },
@@ -231,17 +273,17 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Get products that are below their minimum stock threshold and need reordering, with current stock vs reorder point per location.',
+        'Productos en su mínimo de existencias o por debajo, que hay que reponer: existencia actual contra punto de reorden, por bodega.',
       parameters: {
         type: 'object',
         properties: {
           location_id: {
             type: 'number',
-            description: 'Filter alerts by specific location ID',
+            description: 'ID de la bodega.',
           },
           limit: {
             type: 'number',
-            description: 'Maximum alerts to return (default: 20, max: 100)',
+            description: 'Máximo de alertas (por defecto 20, máximo 100).',
           },
         },
       },
@@ -250,7 +292,7 @@ export function createInventoryTools(
         const orgId = context.organization_id;
         if (!orgId) {
           return JSON.stringify({
-            error: 'Organization context is required',
+            error: 'No hay una organización activa en la sesión.',
           });
         }
 
@@ -276,7 +318,7 @@ export function createInventoryTools(
         }));
 
         return JSON.stringify({
-          summary: `${formatted.length} product(s) below reorder point`,
+          summary: `${formatted.length} producto(s) en su mínimo o por debajo`,
           data: formatted,
         });
       },
@@ -289,21 +331,21 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Check if sufficient stock is available for a product across all locations. Returns availability status, total available quantity, per-location breakdown, and suggested allocation.',
+        'Dice si alcanza una cantidad de un producto sumando todas las bodegas: disponible total, detalle por bodega y de dónde tomarla. Si el producto no maneja inventario lo dice (manages_inventory): en ese caso la venta no depende de existencias.',
       parameters: {
         type: 'object',
         properties: {
           product_id: {
             type: 'number',
-            description: 'Product ID to check availability for',
+            description: 'ID del producto.',
           },
           quantity: {
             type: 'number',
-            description: 'Required quantity',
+            description: 'Cantidad que se necesita.',
           },
           product_variant_id: {
             type: 'number',
-            description: 'Product variant ID (if checking a specific variant)',
+            description: 'ID de la variante, si se pregunta por una.',
           },
         },
         required: ['product_id', 'quantity'],
@@ -313,7 +355,7 @@ export function createInventoryTools(
         const orgId = context.organization_id;
         if (!orgId) {
           return JSON.stringify({
-            error: 'Organization context is required',
+            error: 'No hay una organización activa en la sesión.',
           });
         }
 
@@ -327,10 +369,24 @@ export function createInventoryTools(
               : undefined,
           );
 
+        const [control] =
+          await services.adjustmentsService.loadStockControlForAgent([
+            {
+              product_id: Number(args.product_id),
+              product_variant_id: args.product_variant_id
+                ? Number(args.product_variant_id)
+                : null,
+            },
+          ]);
+
         return JSON.stringify({
-          summary: result.isAvailable
-            ? `Stock available: ${result.totalAvailable} units across ${result.locations.length} location(s)`
-            : `Insufficient stock: ${result.totalAvailable} available, ${args.quantity} needed`,
+          summary:
+            control?.manages_inventory === false
+              ? `${control.name} no maneja inventario: se vende sin depender de existencias. Lo guardado (${result.totalAvailable}) no es confiable.`
+              : result.isAvailable
+                ? `Alcanza: ${result.totalAvailable} unidades disponibles en ${result.locations.length} bodega(s)`
+                : `No alcanza: hay ${result.totalAvailable} disponibles y se necesitan ${args.quantity}`,
+          ...(control && { manages_inventory: control.manages_inventory }),
           is_available: result.isAvailable,
           total_available: result.totalAvailable,
           required: Number(args.quantity),
@@ -347,38 +403,38 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Query inventory movement history with filters for product, location, movement type, and date range.',
+        'Historial de movimientos de inventario (entradas, salidas, ventas, traslados, ajustes), por producto, bodega, tipo y fechas.',
       parameters: {
         type: 'object',
         properties: {
           product_id: {
             type: 'number',
-            description: 'Filter by product ID',
+            description: 'ID del producto.',
           },
           from_location_id: {
             type: 'number',
-            description: 'Filter by source location',
+            description: 'ID de la bodega de origen.',
           },
           to_location_id: {
             type: 'number',
-            description: 'Filter by destination location',
+            description: 'ID de la bodega de destino.',
           },
           movement_type: {
             type: 'string',
             enum: MOVEMENT_TYPES,
-            description: 'Filter by movement type',
+            description: 'Tipo de movimiento.',
           },
           start_date: {
             type: 'string',
-            description: 'Start date (YYYY-MM-DD)',
+            description: 'Fecha inicial (AAAA-MM-DD).',
           },
           end_date: {
             type: 'string',
-            description: 'End date (YYYY-MM-DD)',
+            description: 'Fecha final (AAAA-MM-DD).',
           },
           limit: {
             type: 'number',
-            description: 'Maximum results (default: 20, max: 50)',
+            description: 'Máximo de resultados (por defecto 20, máximo 50).',
           },
         },
       },
@@ -414,7 +470,7 @@ export function createInventoryTools(
         }));
 
         return JSON.stringify({
-          summary: `${formatted.length} movement(s) found`,
+          summary: `${formatted.length} movimiento(s)`,
           data: formatted,
         });
       },
@@ -427,18 +483,18 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'List active inventory locations (warehouses, stores, etc.) with their type and code. Useful for finding location IDs needed by other tools.',
+        'Bodegas y ubicaciones activas, con su tipo y código. Da los location_id que piden las demás herramientas.',
       parameters: {
         type: 'object',
         properties: {
           type: {
             type: 'string',
             enum: LOCATION_TYPES,
-            description: 'Filter by location type',
+            description: 'Tipo de ubicación.',
           },
           search: {
             type: 'string',
-            description: 'Search by location name or code',
+            description: 'Nombre o código de la bodega.',
           },
         },
       },
@@ -459,7 +515,7 @@ export function createInventoryTools(
         }));
 
         return JSON.stringify({
-          summary: `${formatted.length} location(s) found`,
+          summary: `${formatted.length} bodega(s)`,
           data: formatted,
         });
       },
@@ -472,38 +528,38 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Query inventory adjustment history (damage, loss, theft, expiration, count corrections) with filters for product, location, type, and date range.',
+        'Historial de ajustes de existencias ya registrados (carga inicial, conteo, avería, pérdida, robo, vencimiento), por producto, bodega, tipo y fechas. Solo consulta: para cambiar cantidades usa adjust_stock.',
       parameters: {
         type: 'object',
         properties: {
           product_id: {
             type: 'number',
-            description: 'Filter by product ID',
+            description: 'ID del producto.',
           },
           location_id: {
             type: 'number',
-            description: 'Filter by location ID',
+            description: 'ID de la bodega.',
           },
           adjustment_type: {
             type: 'string',
             enum: ADJUSTMENT_TYPES,
-            description: 'Filter by adjustment type',
+            description: 'Tipo de ajuste.',
           },
           start_date: {
             type: 'string',
-            description: 'Start date (YYYY-MM-DD)',
+            description: 'Fecha inicial (AAAA-MM-DD).',
           },
           end_date: {
             type: 'string',
-            description: 'End date (YYYY-MM-DD)',
+            description: 'Fecha final (AAAA-MM-DD).',
           },
           limit: {
             type: 'number',
-            description: 'Maximum results (default: 20, max: 50)',
+            description: 'Máximo de resultados (por defecto 20, máximo 50).',
           },
           offset: {
             type: 'number',
-            description: 'Offset for pagination (default: 0)',
+            description: 'Desde qué registro seguir (por defecto 0).',
           },
         },
       },
@@ -512,7 +568,7 @@ export function createInventoryTools(
         const orgId = context.organization_id;
         if (!orgId) {
           return JSON.stringify({
-            error: 'Organization context is required',
+            error: 'No hay una organización activa en la sesión.',
           });
         }
 
@@ -545,99 +601,10 @@ export function createInventoryTools(
         }));
 
         return JSON.stringify({
-          summary: `${formatted.length} adjustment(s) found (${result.total} total)`,
+          summary: `${formatted.length} ajuste(s) de ${result.total}`,
           data: formatted,
           total: result.total,
           has_more: result.hasMore,
-        });
-      },
-    },
-
-    // ─── Tool 7: create_stock_adjustment (WRITE) ─────────────────────
-    {
-      name: 'create_stock_adjustment',
-      version: '1',
-      domain: 'inventory',
-      description:
-        'Create an inventory stock adjustment for damage, loss, theft, expiration, count variance, or manual correction. This changes the stock quantity at a specific location. When a physical count does not match the system (count variance or manual correction), prefer adjust_stock: it guides the person through reviewing the difference before proposing the change.',
-      parameters: {
-        type: 'object',
-        properties: {
-          product_id: {
-            type: 'number',
-            description: 'Product ID to adjust',
-          },
-          location_id: {
-            type: 'number',
-            description:
-              'Location ID where stock resides. Use get_inventory_locations to find IDs.',
-          },
-          quantity_after: {
-            type: 'number',
-            description:
-              'The new total quantity on hand after the adjustment (not the delta)',
-          },
-          adjustment_type: {
-            type: 'string',
-            enum: ADJUSTMENT_TYPES,
-            description: 'Type of adjustment',
-          },
-          reason: {
-            type: 'string',
-            description:
-              'Description/reason for the adjustment (recommended for audit trail)',
-          },
-          product_variant_id: {
-            type: 'number',
-            description: 'Product variant ID (if adjusting a specific variant)',
-          },
-        },
-        required: [
-          'product_id',
-          'location_id',
-          'quantity_after',
-          'adjustment_type',
-        ],
-      },
-      requiredPermissions: ['store:inventory:adjustments:create'],
-      requiresConfirmation: true,
-      handler: async (args, context) => {
-        const orgId = context.organization_id;
-        const userId = context.user_id;
-
-        if (!orgId || !userId) {
-          return JSON.stringify({
-            error:
-              'Organization and user context are required for stock adjustments',
-          });
-        }
-
-        // `organization_id` y `created_by_user_id` los resuelve el servicio del
-        // contexto de la petición; ya no se aceptan en el DTO.
-        const adjustment = await services.adjustmentsService.createAdjustment({
-          product_id: Number(args.product_id),
-          product_variant_id: args.product_variant_id
-            ? Number(args.product_variant_id)
-            : undefined,
-          location_id: Number(args.location_id),
-          type: args.adjustment_type,
-          quantity_after: Number(args.quantity_after),
-          description: args.reason || undefined,
-        });
-
-        return JSON.stringify({
-          summary: `Stock adjustment created: ${adjustment.adjustment_type}, quantity ${adjustment.quantity_before} → ${adjustment.quantity_after}`,
-          data: {
-            id: adjustment.id,
-            product_id: adjustment.product_id,
-            location_id: adjustment.location_id,
-            type: adjustment.adjustment_type,
-            quantity_before: adjustment.quantity_before,
-            quantity_after: adjustment.quantity_after,
-            quantity_change: adjustment.quantity_change,
-            status: adjustment.approved_by_user_id ? 'approved' : 'pending',
-            created_at: adjustment.created_at,
-          },
         });
       },
     },
@@ -772,8 +739,20 @@ export function createInventoryTools(
                   `producto #${line?.product_id}${line?.product_variant_id ? ` (variante #${line.product_variant_id})` : ''} x${line?.quantity ?? '?'}`,
               )
               .join('; ');
+            const control = await planStockControl(
+              services.adjustmentsService,
+              items,
+            );
+            if (control.off.length) {
+              return previewError(
+                `Nueva transferencia — ${from} → ${to}`,
+                describeOff(control.off),
+              );
+            }
+            const controlMessage = stockControlMessage(control);
             return {
-              status: 'ok',
+              status: controlMessage ? 'warning' : 'ok',
+              ...(controlMessage && { message: controlMessage }),
               target: `Nueva transferencia — ${from} → ${to}`,
               changes: [
                 {
@@ -794,6 +773,7 @@ export function createInventoryTools(
                   from: null,
                   to: 'pending (aprobar reserva en origen)',
                 },
+                ...stockControlChanges(control),
               ],
               domain: 'inventory',
             };
@@ -909,6 +889,13 @@ export function createInventoryTools(
                 return `${line?.product ?? `línea #${raw.id}`}: ${raw.quantity_received}u`;
               })
               .join('; ');
+            // La mercancía ya salió: lo que no maneja inventario no bloquea el
+            // cierre, pero se dice que sus existencias no se mueven.
+            const control = await planStockControl(
+              services.adjustmentsService,
+              lines,
+              false,
+            );
             return {
               status: 'warning',
               target: label,
@@ -926,8 +913,12 @@ export function createInventoryTools(
                   to: received,
                 },
               ],
-              message:
+              message: [
+                stockControlMessage(control),
                 'Completar descuenta en origen y acredita en destino con costeo: es el movimiento real de stock.',
+              ]
+                .filter(Boolean)
+                .join(' '),
               domain: 'inventory',
             };
           }
@@ -999,6 +990,12 @@ export function createInventoryTools(
                 : {}),
             });
             if (!checked.ok) return toolError(checked.message);
+            const control = await planStockControl(
+              services.adjustmentsService,
+              items,
+            );
+            if (control.off.length) return toolError(describeOff(control.off));
+            await applyStockControl(services.adjustmentsService, control);
             const created =
               await services.transfersService.create(checked.dto);
             return JSON.stringify({
@@ -1006,6 +1003,7 @@ export function createInventoryTools(
               transfer_id: created.id,
               transfer_number: created.transfer_number ?? null,
               status: created.status ?? 'pending',
+              ...stockControlResult(control),
               siguiente_paso:
                 'Apruébala con manage_stock_transfers (approve) para reservar en origen.',
             });
@@ -1092,13 +1090,19 @@ export function createInventoryTools(
               })),
             });
             if (!checked.ok) return toolError(checked.message);
+            const control = await planStockControl(
+              services.adjustmentsService,
+              fresh.stock_transfer_items ?? [],
+              false,
+            );
             const completed = await services.transfersService.complete(
               transferId,
               checked.dto.items,
             );
             return JSON.stringify({
-              resumen: `Transferencia ${(completed as any)?.transfer_number ?? `#${transferId}`} completada: stock movido a destino`,
+              resumen: `Transferencia ${(completed as any)?.transfer_number ?? `#${transferId}`} completada: ${control.off.length ? 'solo se movió a destino lo que maneja inventario' : 'stock movido a destino'}`,
               transfer_id: transferId,
+              ...stockControlResult(control),
               status: (completed as any)?.status ?? 'received',
             });
           }

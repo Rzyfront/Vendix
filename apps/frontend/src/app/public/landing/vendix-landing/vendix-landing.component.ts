@@ -192,7 +192,7 @@ const VEXI_EXAMPLES: VexiDemoExample[] = [
 
 /** Traza que aparece cuando se aprueba el registro de la factura. */
 const VEXI_OCR_APPLIED_STEPS: ToolStep[] = [
-  { id: '3c', name: 'create_stock_adjustment', status: 'done', summary: '+120 unidades · Bodega principal' },
+  { id: '3c', name: 'adjust_stock', status: 'done', summary: '+120 unidades · Bodega principal' },
 ];
 
 // Mínimo comercial publicado: sólo se usa si la API de planes no respondió.

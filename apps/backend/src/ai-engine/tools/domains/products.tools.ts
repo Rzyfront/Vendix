@@ -1675,7 +1675,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               ? 'Hay más de un producto posible. Muéstraselos al usuario (nombre + SKU + precio + existencias) y pídele que confirme cuál antes de seguir.'
               : needsVariantPick
                 ? 'El producto maneja variantes: pide al usuario cuál (presentación, talla, color…) y usa su product_variant_id en las siguientes herramientas.'
-                : 'Ya tienes el product_id para encadenar get_product, get_product_pricing, check_stock_availability o create_stock_adjustment.',
+                : 'Ya tienes el product_id para encadenar get_product, get_product_pricing, check_stock_availability o adjust_stock.',
           notes: [
             'available_stock en null significa que ese producto o variante NO lleva control de inventario; no es lo mismo que cero unidades y no impide venderlo.',
           ],

@@ -485,7 +485,7 @@ describe('products.tools · contrato canónico T4', () => {
         currency: 'COP',
         products: [EXPECTED_CARD],
         next_step:
-          'Ya tienes el product_id para encadenar get_product, get_product_pricing, check_stock_availability o create_stock_adjustment.',
+          'Ya tienes el product_id para encadenar get_product, get_product_pricing, check_stock_availability o adjust_stock.',
         notes: [
           'available_stock en null significa que ese producto o variante NO lleva control de inventario; no es lo mismo que cero unidades y no impide venderlo.',
         ],

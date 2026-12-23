@@ -11,9 +11,19 @@ import { UpdatePurchaseOrderDto } from '../../../domains/store/orders/purchase-o
 import { ReceivePurchaseOrderDto } from '../../../domains/store/orders/purchase-orders/dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from '../../../domains/store/orders/purchase-orders/dto/register-payment.dto';
 import { PurchaseOrderQueryDto } from '../../../domains/store/orders/purchase-orders/dto/purchase-order-query.dto';
+import {
+  StockControlReader,
+  applyStockControl,
+  planStockControl,
+  stockControlChanges,
+  stockControlMessage,
+  stockControlResult,
+} from './stock-control.helper';
 
 export interface PurchasingToolDeps {
   purchaseOrdersService: PurchaseOrdersService;
+  /** Dice qué productos no manejan inventario y les enciende el control. */
+  adjustmentsService?: StockControlReader;
   suppliersService: SuppliersService;
 }
 
@@ -152,7 +162,23 @@ function compactPurchaseOrderLine(item: any) {
 export function createPurchasingTools(
   deps: PurchasingToolDeps,
 ): RegisteredTool[] {
-  const { purchaseOrdersService, suppliersService } = deps;
+  const { purchaseOrdersService, suppliersService, adjustmentsService } = deps;
+
+  /** Líneas que se reciben de verdad, con su control de inventario. */
+  function receptionControl(order: any, args: Record<string, any>) {
+    const received = new Set(
+      (Array.isArray(args.items) ? args.items : [])
+        .filter((raw: any) => Number(raw?.quantity_received) > 0)
+        .map((raw: any) => Number(raw.id)),
+    );
+    return planStockControl(
+      adjustmentsService,
+      (order?.purchase_order_items ?? []).filter((line: any) =>
+        received.has(Number(line.id)),
+      ),
+      args.enable_inventory_control !== false,
+    );
+  }
 
   async function resolveOrderOrPreviewError(
     purchaseOrderId: number,
@@ -694,7 +720,7 @@ export function createPurchasingTools(
       domain: 'purchasing',
       irreversible: true,
       description:
-        'Aprueba una OC en borrador y/o recibe mercancía contra ella. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda PO_VARIANT_001: una línea base sobre un producto con variantes se rechaza (cancela la OC y recrérala con variante). Lee primero con get_purchase_order.',
+        'Entrada por compra: aprueba una OC en borrador y/o recibe mercancía contra ella. Es la vía para cargar lo que llegó de un proveedor; adjust_stock no lleva factura ni proveedor. Si un producto recibido no maneja inventario, la misma aprobación le enciende el control. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda PO_VARIANT_001: una línea base sobre un producto con variantes se rechaza (cancela la OC y recrérala con variante). Lee primero con get_purchase_order.',
       parameters: {
         type: 'object',
         properties: {
@@ -726,6 +752,11 @@ export function createPurchasingTools(
               },
               required: ['id', 'quantity_received'],
             },
+          },
+          enable_inventory_control: {
+            type: 'boolean',
+            description:
+              'Por defecto true: enciende el control de inventario a los productos recibidos que lo tienen apagado. false solo si la persona no quiere llevar existencias de esos productos: sus unidades no entran.',
           },
           notes: {
             type: 'string',
@@ -813,8 +844,11 @@ export function createPurchasingTools(
                 return `${name}: ${raw.quantity_received}u${pending}`;
               })
               .join('; ');
+            const control = await receptionControl(order, args);
+            const controlMessage = stockControlMessage(control);
             return {
-              status: action === 'receive' ? 'warning' : 'ok',
+              status:
+                action === 'receive' || controlMessage ? 'warning' : 'ok',
               target: label,
               changes: [
                 ...(action === 'approve_and_receive'
@@ -833,9 +867,14 @@ export function createPurchasingTools(
                   from: null,
                   to: detail,
                 },
+                ...stockControlChanges(control),
               ],
-              message:
+              message: [
+                controlMessage,
                 'La recepción mueve stock real a la bodega y recalcula costos. Guarda PO_VARIANT_001: una línea sin variante sobre un producto con variantes rechaza la recepción.',
+              ]
+                .filter(Boolean)
+                .join(' '),
               domain: 'purchasing',
             };
           }
@@ -922,10 +961,9 @@ export function createPurchasingTools(
             const checked = buildReceiveDto();
             if (!checked.ok) return toolError(checked.message);
 
+            const fresh = await purchaseOrdersService.findOne(purchaseOrderId);
             if (action === 'approve_and_receive') {
               // Re-verificación: la orden sigue en borrador antes de aprobar.
-              const fresh =
-                await purchaseOrdersService.findOne(purchaseOrderId);
               if (fresh.status !== 'draft') {
                 return toolError(
                   `La OC ${fresh.order_number ?? purchaseOrderId} ya está en «${fresh.status}»: usa receive directamente.`,
@@ -934,8 +972,6 @@ export function createPurchasingTools(
               await purchaseOrdersService.approve(purchaseOrderId);
             } else {
               // Re-verificación: la orden sigue siendo receivable.
-              const fresh =
-                await purchaseOrdersService.findOne(purchaseOrderId);
               if (!['approved', 'partial'].includes(fresh.status)) {
                 return toolError(
                   `La OC ${fresh.order_number ?? purchaseOrderId} está en «${fresh.status}»: solo una orden aprobada o parcial recibe mercancía.`,
@@ -944,6 +980,8 @@ export function createPurchasingTools(
             }
 
             try {
+              const control = await receptionControl(fresh, args);
+              await applyStockControl(adjustmentsService, control);
               const received = await purchaseOrdersService.receive(
                 purchaseOrderId,
                 checked.dto,
@@ -952,6 +990,7 @@ export function createPurchasingTools(
                 resumen: `Recepción registrada en OC ${received.order_number ?? purchaseOrderId}: ${items.length} línea(s)`,
                 purchase_order_id: purchaseOrderId,
                 status: received.status ?? null,
+                ...stockControlResult(control),
               });
             } catch (error) {
               const info = describeError(error);
