@@ -710,6 +710,57 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
     });
   });
 
+  describe('el aviso de cancelación se procesa después del de reactivación', () => {
+    const live = (h: ReturnType<typeof build>) =>
+      h.t.orders.push({ id: ORDER, state: 'processing', stores: { organization_id: ORG } });
+
+    it('la venta activa sigue en los libros, también si el aviso se repite', async () => {
+      const h = build();
+      await h.sale();
+      live(h);
+      await h.reactivate();
+      await h.cancel();
+      expect(h.balance('130505')).toBe(119000);
+      expect(h.balance(...INCOME)).toBe(-100000);
+      await h.cancel();
+      expect(h.balance('130505')).toBe(119000);
+    });
+
+    it('con 40.000 devueltos al cancelar: quedan los 79.000 que la orden debe', async () => {
+      const h = build();
+      await h.sale();
+      await h.abono(1, 40000);
+      h.refundRow(801, 40000, 6386.55);
+      await h.bookRefund(801);
+      live(h);
+      await h.reactivate();
+      await h.cancel();
+      expect(h.balance('130505')).toBe(79000);
+      expect(h.balance('240802')).toBeCloseTo(-12613.45, 2);
+    });
+
+    it('con nota crédito total: la venta vuelve entera una sola vez', async () => {
+      const h = build();
+      await h.sale();
+      await h.note(20, 100000, 19000);
+      live(h);
+      await h.reactivate();
+      await h.cancel();
+      expect(h.balance('130505')).toBe(119000);
+      expect(h.balance('240802')).toBe(-19000);
+    });
+
+    it('en el orden normal, pero con la venta ya reactivada: el segundo aviso no agrega nada', async () => {
+      const h = build();
+      await h.sale();
+      live(h);
+      await h.cancel();
+      await h.reactivate();
+      expect(h.entries('credit_sale.reinstated')).toHaveLength(1);
+      expect(h.balance('130505')).toBe(119000);
+    });
+  });
+
   it('reactivar una venta que no se había reversado no crea nada', async () => {
     const h = build();
     await h.sale();

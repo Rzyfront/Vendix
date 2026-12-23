@@ -186,6 +186,60 @@ function wasNeverRecognized(order: {
   }
 }
 
+const isRecognizedState = (state: string | null): boolean =>
+  state != null && (RECOGNIZED_ORDER_STATES as readonly string[]).includes(state);
+
+/**
+ * QUI-1361 — when the uncollected part of a credit sale left the VAT (each
+ * cancellation, −1) and came back to it (+1: reactivated and again in a
+ * recognized state), oldest first. Both sides of a pair share `until`, the date
+ * it came back: the refunds after it subtract by themselves. `out`: the last
+ * cancellation still stands.
+ *
+ * `writtenOffAt`: what was written off is not reversed in the books either.
+ * `null` = written off on an unknown date.
+ */
+function creditVatSteps(
+  order: {
+    state: string;
+    internal_notes: string | null;
+    order_events: Array<{ from_state: string | null; to_state: string | null; created_at: Date }>;
+  },
+  soldAt: Date,
+  writtenOffAt?: Date | null,
+): { steps: Array<{ at: Date; sign: 1 | -1; until?: Date }>; out: boolean } {
+  const steps: Array<{ at: Date; sign: 1 | -1; until?: Date }> = [];
+  const last = order.order_events.map((event) => event.to_state).lastIndexOf('cancelled');
+  let recognized = false;
+  let out = false;
+  order.order_events.forEach((event, index) => {
+    recognized ||= isRecognizedState(event.from_state) || isRecognizedState(event.to_state);
+    if (out && isRecognizedState(event.to_state)) {
+      steps[steps.length - 1].until = event.created_at;
+      steps.push({ at: event.created_at, sign: 1, until: event.created_at });
+      out = false;
+      return;
+    }
+    if (out || event.to_state !== 'cancelled' || event.created_at < soldAt) return;
+    const standing = index === last && order.state === 'cancelled';
+    const neverCounted =
+      !recognized &&
+      (standing
+        ? wasNeverRecognized({ ...order, order_events: [] })
+        : ['draft', 'created', 'pending_payment'].includes(event.from_state ?? ''));
+    if (neverCounted) return;
+    if (
+      writtenOffAt !== undefined &&
+      (standing || writtenOffAt === null || writtenOffAt <= event.created_at)
+    ) {
+      return;
+    }
+    steps.push({ at: event.created_at, sign: -1 });
+    out = true;
+  });
+  return { steps, out };
+}
+
 @Injectable()
 export class TaxDeclarationDraftService {
   constructor(
@@ -1573,18 +1627,23 @@ export class TaxDeclarationDraftService {
 
     // QUI-1361 — a credit sale cancelled in a later period also takes back the
     // part the customer never paid, which has no refund: it is subtracted where
-    // the sale was cancelled and, for that reason, still counts where it was made.
+    // the sale was cancelled and, for that reason, still counts where it was
+    // made. If it is reactivated, it is added back where it counts again.
     const cancelledCredits = await this.prisma.orders.findMany({
       where: {
         ...orderWhere,
-        state: 'cancelled',
         payment_form: '2',
+        AND: [{ order_events: { some: { to_state: 'cancelled' } } }],
         OR: [
-          { order_events: { some: { to_state: 'cancelled', created_at: periodRange } } },
           {
-            OR: saleDateInPeriod,
-            order_events: { some: { to_state: 'cancelled', created_at: { gte: periodRange.lt } } },
+            order_events: {
+              some: {
+                to_state: { in: ['cancelled', ...RECOGNIZED_ORDER_STATES] },
+                created_at: periodRange,
+              },
+            },
           },
+          { state: { notIn: [...RECOGNIZED_ORDER_STATES] }, OR: saleDateInPeriod },
         ],
       },
       select: {
@@ -1607,6 +1666,7 @@ export class TaxDeclarationDraftService {
         refunds: {
           where: { state: { notIn: ['failed', 'cancelled'] } },
           select: {
+            created_at: true,
             subtotal_refund: true,
             tax_refund: true,
             refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
@@ -1615,63 +1675,64 @@ export class TaxDeclarationDraftService {
       },
       orderBy: { id: 'asc' },
     });
-    // What was written off is not reversed in the books either.
-    const writtenOff = new Set(
-      cancelledCredits.length
-        ? (
-            await this.prisma.accounts_receivable.findMany({
-              where: {
-                source_type: { in: ['credit_sale', 'order'] },
-                source_id: { in: cancelledCredits.map((order) => order.id) },
-                status: 'written_off',
-              },
-              select: { source_id: true },
-            })
-          ).map((row) => row.source_id)
-        : [],
-    );
-    const isRecognized = (state: string | null) =>
-      state != null && (RECOGNIZED_ORDER_STATES as readonly string[]).includes(state);
+    const writtenOff = await this.creditWriteOffDates(cancelledCredits.map((order) => order.id));
     for (const order of cancelledCredits) {
-      if (order.state !== 'cancelled' || writtenOff.has(order.id)) continue;
-      const cancelledAt = order.order_events
-        .filter((event) => event.to_state === 'cancelled')
-        .at(-1)?.created_at;
       const soldAt = resolveSaleDocumentDate(order);
-      const recognized = order.order_events.filter(
-        (event) => isRecognized(event.from_state) || isRecognized(event.to_state),
-      );
-      if (!cancelledAt || !soldAt || wasNeverRecognized({ ...order, order_events: recognized })) continue;
-      const inPeriod = (date: Date) => date >= periodRange.gte && date < periodRange.lt;
-      const soldHere = inPeriod(soldAt) && cancelledAt >= periodRange.lt;
-      const cancelledHere = inPeriod(cancelledAt) && soldAt < periodRange.gte;
-      if (!soldHere && !cancelledHere) continue;
+      if (!soldAt) continue;
       const sale = this.saleVat(order);
-      let uncollectedTax = sale.tax;
-      let uncollectedBase = sale.base;
-      for (const refund of order.refunds) {
-        const returned = this.refundVat({ ...refund, orders: order });
-        uncollectedTax = uncollectedTax.minus(returned.tax);
-        uncollectedBase = uncollectedBase.minus(returned.base);
+      /** What was not returned to the customer until `until` (always, without it). */
+      const uncollected = (until?: Date) => {
+        let { tax, base } = sale;
+        for (const refund of order.refunds) {
+          if (until && refund.created_at && refund.created_at >= until) continue;
+          const returned = this.refundVat({ ...refund, orders: order });
+          tax = tax.minus(returned.tax);
+          base = base.minus(returned.base);
+        }
+        return tax.gt(0)
+          ? { tax, base: Prisma.Decimal.max(base, 0) }
+          : { tax: new Prisma.Decimal(0), base: new Prisma.Decimal(0) };
+      };
+      const { steps, out } = creditVatSteps(order, soldAt, writtenOff.get(order.id));
+      const sold = `sin documento electrónico ${order.order_number}`;
+      const movements = steps.map((step) => ({
+        at: step.at,
+        sign: step.sign,
+        ...uncollected(step.until),
+        description:
+          step.sign < 0
+            ? `Cancelación de venta a crédito ${sold}`
+            : `Reactivación de venta a crédito ${sold}`,
+      }));
+      if (out) {
+        // The recognized sales above already count theirs.
+        if (isRecognizedState(order.state)) continue;
+        movements.unshift({
+          at: soldAt,
+          sign: 1,
+          ...uncollected(),
+          description: `Venta a crédito ${sold}, cancelada en un período posterior`,
+        });
       }
-      if (uncollectedTax.lte(0)) continue;
-      uncollectedBase = Prisma.Decimal.max(uncollectedBase, 0);
-      const sign = soldHere ? 1 : -1;
-      generated = generated.plus(uncollectedTax.mul(sign));
-      taxableBase = taxableBase.plus(uncollectedBase.mul(sign));
-      lines.push({
-        declaration_id: 0,
-        line_type: 'vat_generated',
-        source_type: 'order',
-        source_id: order.id,
-        third_party_name: order.customer_alias ?? undefined,
-        description: soldHere
-          ? `Venta a crédito sin documento electrónico ${order.order_number}, cancelada en un período posterior`
-          : `Cancelación de venta a crédito sin documento electrónico ${order.order_number}`,
-        base_amount: this.moneyNumber(uncollectedBase.mul(sign)),
-        tax_amount: this.moneyNumber(uncollectedTax.mul(sign)),
-        metadata: { without_electronic_document: true, uncollected_credit: true },
-      });
+      const here = movements.filter(({ at }) => at >= periodRange.gte && at < periodRange.lt);
+      const net = here.reduce((sum, row) => sum.plus(row.tax.mul(row.sign)), new Prisma.Decimal(0));
+      if (net.isZero()) continue;
+      for (const row of here) {
+        if (row.tax.isZero()) continue;
+        generated = generated.plus(row.tax.mul(row.sign));
+        taxableBase = taxableBase.plus(row.base.mul(row.sign));
+        lines.push({
+          declaration_id: 0,
+          line_type: 'vat_generated',
+          source_type: 'order',
+          source_id: order.id,
+          third_party_name: order.customer_alias ?? undefined,
+          description: row.description,
+          base_amount: this.moneyNumber(row.base.mul(row.sign)),
+          tax_amount: this.moneyNumber(row.tax.mul(row.sign)),
+          metadata: { without_electronic_document: true, uncollected_credit: true },
+        });
+      }
     }
 
     // ReteIVA suffered (practiced on our sales) is a credit against the VAT payable.
@@ -1816,6 +1877,34 @@ export class TaxDeclarationDraftService {
     } catch {
       return null;
     }
+  }
+
+  /** Credit sales written off, with the date of that entry (`null` if unknown). */
+  private async creditWriteOffDates(order_ids: number[]): Promise<Map<number, Date | null>> {
+    const dates = new Map<number, Date | null>();
+    if (!order_ids.length) return dates;
+    const receivables = await this.prisma.accounts_receivable.findMany({
+      where: {
+        source_type: { in: ['credit_sale', 'order'] },
+        source_id: { in: order_ids },
+        status: 'written_off',
+      },
+      select: { id: true, source_id: true, organization_id: true },
+    });
+    for (const row of receivables) {
+      if (row.source_id == null) continue;
+      const entry = await this.prisma.accounting_entries.findFirst({
+        where: {
+          organization_id: row.organization_id,
+          source_type: 'ar_write_off',
+          source_id: row.id,
+          status: 'posted',
+        },
+        select: { created_at: true },
+      });
+      dates.set(row.source_id, entry?.created_at ?? null);
+    }
+    return dates;
   }
 
   /** IVA of a sale without electronic document: its lines and its shipping. */

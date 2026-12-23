@@ -62,6 +62,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
       },
       orders: { findMany: jest.fn().mockResolvedValue([]) },
       accounts_receivable: { findMany: jest.fn().mockResolvedValue([]) },
+      accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
       refunds: { findMany: jest.fn().mockResolvedValue([]) },
       withholding_calculations: { findMany: jest.fn().mockResolvedValue([]) },
       stores: { findMany: jest.fn().mockResolvedValue([{ id: 2 }]) },
@@ -860,7 +861,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
   it('puts a sale without an electronic document into the bimester of its own date, not the entry date (art. 429 ET)', async () => {
     const { service, prisma } = createService();
     prisma.invoices.findMany.mockResolvedValue([]);
-    prisma.orders.findMany.mockResolvedValue([
+    prisma.orders.findMany.mockImplementation(async ({ where }: any) => where.payment_form === '2' ? [] : [
       {
         id: 4001, order_number: 'POS-0001', state: 'finished',
         completed_at: new Date('2026-02-28T15:00:00.000Z'), placed_at: null, created_at: new Date('2026-03-01T01:00:00.000Z'),
@@ -868,7 +869,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         order_items: [{ id: 1, total_price: 1190, order_item_taxes: [{ id: 5, tax_type: 'iva', tax_rate: 0.19, tax_amount: 190, is_inclusive: true }] }],
         refunds: [],
       },
-    ] as any);
+    ]);
     const preview = await service.preview(context, {
       declaration_type: 'vat', period_year: 2026, period_month: 2, periodicity: 'bimonthly',
     });
@@ -894,7 +895,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
       prisma.invoices.findMany.mockResolvedValue([]);
       const counts = ['processing', 'shipped', 'delivered', 'finished', 'pending_delivery'].includes(order.state);
       const saleDate = order.completed_at ?? order.placed_at ?? order.created_at;
-      prisma.orders.findMany.mockResolvedValue(counts && inRange(saleDate, range) ? [{
+      prisma.orders.findMany.mockImplementation(async ({ where }: any) => where.payment_form !== '2' && counts && inRange(saleDate, range) ? [{
         id: 71, order_number: 'POS-71', ...order, customer_alias: null,
         order_items: [{ id: 1, order_item_taxes: [{ id: 5, tax_type: 'iva', tax_rate: 0.19, tax_amount: 19000 }] }],
       }] : []);
@@ -984,7 +985,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
           order_events: input.cancelled ? [{ from_state: from, to_state: 'cancelled', created_at: new Date(input.cancelled) }] : [],
         };
         prisma.orders.findMany.mockImplementation(async ({ where }: any) =>
-          where.state === 'cancelled' && where.payment_form === '2' ? [order] : []);
+          where.payment_form === '2' ? [order] : []);
         prisma.refunds.findMany.mockImplementation(async ({ where }: any) =>
           where.orders.state && !inRange(new Date(input.sold), where.orders.OR[0].completed_at)
             ? []
@@ -1030,6 +1031,101 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         ['sin fecha de cancelación', { sold: '2025-12-20', cancelled: null }],
       ])('%s: no suma ni resta', async (_case, input) => {
         expect((await credit(input)).generated_tax_amount).toBe(0);
+      });
+    });
+
+    describe('venta a crédito cancelada y reactivada: su IVA vuelve en el período en que vuelve a contar', () => {
+      const line = { cancelled_at: null, order_item_taxes: [{ tax_type: 'iva', tax_rate: 0.19, tax_amount: 19000 }] };
+      type Step = [from: string, to: string, date: string];
+      const SOLD: Step = ['pending_payment', 'processing', '2026-02-10'];
+      const CANCELLED: Step = ['processing', 'cancelled', '2026-03-10'];
+      const REACTIVATED: Step = ['cancelled', 'processing', '2026-05-10'];
+      const AGAIN: Step = ['processing', 'cancelled', '2026-07-10'];
+
+      /** IVA generado en ene-feb, mar-abr, may-jun y jul-ago, según el historial de la orden. */
+      const byPeriod = async (steps: Step[], input: {
+        refunds?: Array<{ date: string; tax: number }>; writtenOff?: string; completed?: string;
+      } = {}) => {
+        const state = steps.at(-1)![1];
+        const order = {
+          id: 71, order_number: 'POS-71', customer_alias: null, state, order_items: [line],
+          completed_at: input.completed ? new Date(input.completed) : null, placed_at: new Date('2026-02-10'), created_at: new Date('2026-02-10'),
+          internal_notes: JSON.stringify({ _flow_metadata: { previous_state: steps.filter(([, to]) => to === 'cancelled').at(-1)?.[0] } }),
+          order_events: steps.map(([from_state, to_state, date]) => ({ from_state, to_state, created_at: new Date(date) })),
+          refunds: (input.refunds ?? []).map((row, i) => ({
+            id: 900 + i, order_id: 71, created_at: new Date(row.date), tax_refund: row.tax, subtotal_refund: row.tax / 0.19, refund_items: [],
+          })),
+        };
+        const soldAt = order.completed_at ?? order.placed_at;
+        const live = ['processing', 'finished'].includes(state);
+        const taxes: number[] = [];
+        for (const period_month of [2, 4, 6, 8]) {
+          const { service, prisma } = createService();
+          prisma.invoices.findMany.mockResolvedValue([]);
+          prisma.orders.findMany.mockImplementation(async ({ where }: any) =>
+            where.payment_form === '2' || (live && inRange(soldAt, where.OR[0].completed_at)) ? [order] : []);
+          prisma.refunds.findMany.mockImplementation(async ({ where }: any) =>
+            where.orders.state && (live || !inRange(soldAt, where.orders.OR[0].completed_at))
+              ? []
+              : order.refunds.filter((row) => inRange(row.created_at, where.processed_at)).map((row) => ({ ...row, orders: order })));
+          if (input.writtenOff) {
+            prisma.accounts_receivable.findMany.mockResolvedValue([{ id: 90, source_id: 71, organization_id: 1 }]);
+            prisma.accounting_entries.findFirst.mockResolvedValue({ created_at: new Date(input.writtenOff) });
+          }
+          const preview = await service.preview(context, {
+            declaration_type: 'vat', period_year: 2026, period_month, periodicity: 'bimonthly',
+          });
+          taxes.push(Number(preview.totals.generated_tax_amount));
+        }
+        return taxes;
+      };
+
+      it.each<[string, Step[], number[]]>([
+        ['vendida', [SOLD], [19000, 0, 0, 0]],
+        ['cancelada', [SOLD, CANCELLED], [19000, -19000, 0, 0]],
+        ['reactivada', [SOLD, CANCELLED, REACTIVATED], [19000, -19000, 19000, 0]],
+        ['cancelada otra vez', [SOLD, CANCELLED, REACTIVATED, AGAIN], [19000, -19000, 19000, -19000]],
+      ])('en cuatro períodos, %s', async (_case, steps, expected) => {
+        expect(await byPeriod(steps)).toEqual(expected);
+      });
+
+      it('cancelada en el período de la venta: suma solo donde se reactiva', async () => {
+        const steps: Step[] = [SOLD, ['processing', 'cancelled', '2026-02-20'], REACTIVATED];
+        expect(await byPeriod(steps)).toEqual([0, 0, 19000, 0]);
+        expect(await byPeriod([...steps, AGAIN])).toEqual([0, 0, 19000, -19000]);
+      });
+
+      it('cancelada y reactivada en el mismo período: no cambia nada', async () => {
+        expect(await byPeriod([SOLD, CANCELLED, ['cancelled', 'processing', '2026-03-12']])).toEqual([19000, 0, 0, 0]);
+      });
+
+      it('lo devuelto al cancelar no vuelve, y cada devolución resta una sola vez', async () => {
+        const first = { date: '2026-03-10', tax: 6386.55 };
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED], { refunds: [first] })).toEqual([19000, -19000, 12613.45, 0]);
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED, AGAIN], { refunds: [first, { date: '2026-07-10', tax: 1596.64 }] }))
+          .toEqual([19000, -19000, 12613.45, -12613.45]);
+      });
+
+      it('reactivada en «pendiente de pago»: vuelve cuando pasa a «procesando»', async () => {
+        const pending: Step[] = [SOLD, CANCELLED, ['cancelled', 'pending_payment', '2026-05-10']];
+        expect(await byPeriod(pending)).toEqual([19000, -19000, 0, 0]);
+        expect(await byPeriod([...pending, ['pending_payment', 'processing', '2026-07-10']])).toEqual([19000, -19000, 0, 19000]);
+        // Cancelada otra vez sin haber vuelto a contar: no resta dos veces.
+        expect(await byPeriod([...pending, ['pending_payment', 'cancelled', '2026-07-10']])).toEqual([19000, -19000, 0, 0]);
+      });
+
+      it('cancelada antes de contar: la reactivación no suma nada aparte de la venta', async () => {
+        expect(await byPeriod([['pending_payment', 'cancelled', '2026-03-10'], REACTIVATED])).toEqual([19000, 0, 0, 0]);
+      });
+
+      it('completada después de reactivarla: cuenta una vez, en la fecha nueva de la venta', async () => {
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED, ['processing', 'finished', '2026-05-12']], { completed: '2026-05-12' }))
+          .toEqual([0, 0, 19000, 0]);
+      });
+
+      it('castigada: solo cuentan la cancelación y la reactivación anteriores al castigo', async () => {
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED], { writtenOff: '2026-06-01' })).toEqual([19000, -19000, 19000, 0]);
+        expect(await byPeriod([SOLD, CANCELLED, REACTIVATED], { writtenOff: '2026-03-01' })).toEqual([19000, 0, 0, 0]);
       });
     });
 

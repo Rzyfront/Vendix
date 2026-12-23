@@ -7274,6 +7274,18 @@ export class AutoEntryService {
    * to reverse (accounting off, or the invoice booked the sale).
    */
   async onCreditSaleVoided(data: CreditSaleLifecycleEvent) {
+    const entry = await this.postCreditSaleVoid(data);
+    // Processed after the reactivation, which found nothing to undo then: the
+    // sale is alive, so it goes back to the books. Posts nothing if it is there.
+    const order = await this.prisma.withoutScope().orders.findFirst({
+      where: { id: data.order_id, stores: { organization_id: data.organization_id } },
+      select: { state: true },
+    });
+    if (order && order.state !== 'cancelled') await this.onCreditSaleReactivated(data);
+    return entry;
+  }
+
+  private async postCreditSaleVoid(data: CreditSaleLifecycleEvent) {
     return this.withOrderReturnLock(data.order_id, undefined, async () => {
       const standing = await this.creditSaleStanding(data.order_id, data.organization_id);
       if (!standing || standing.voided) {
