@@ -45,6 +45,7 @@ import {
   type GatewayTablePaymentEvent,
 } from '../../tables/gateway-table-payment.event';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
+import { isEmptiedOrder } from '../../orders/shared/emptied-order.util';
 import { getSettledOrderAmount } from './payment-validator.service';
 import {
   creditOrderBalanceDue,
@@ -52,6 +53,7 @@ import {
   tracksCreditDebt,
   withCreditReceivable,
 } from '../utils/order-balance-sync.util';
+import { bookEmptiedOrderPayment } from '../utils/emptied-order-payment.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
 interface WebhookPaymentTransition {
@@ -73,6 +75,8 @@ interface WebhookPaymentTransition {
   tablePayment?: GatewayTablePaymentEvent;
   /** QUI-1360 — part of an online payment above what a credit check owed. */
   creditSurplus?: number;
+  /** QUI-1311 — the paid order had no active items: its invoice branch is already decided. */
+  emptiedOrder?: boolean;
 }
 
 /** A reopen claim older than this, with the order still cancelled, is considered abandoned. */
@@ -453,6 +457,7 @@ export class WebhookHandlerService {
           ? Math.round((receivedAmount - exceededBalance) * 100) / 100 : 0;
         // A late approval is never booked: finance reconciles it by hand.
         let bookedAmount = lateTableMoney ? 0 : receivedAmount;
+        let emptiedOrder = false;
         if (lateTableMoney) {
           // Cuentas por cobrar is not told about this money either, so a credit
           // order keeps the same debt there and here until it is reconciled. A
@@ -471,6 +476,13 @@ export class WebhookHandlerService {
           ? !posReservedPayment
           : (TABLE_CHECK_UNPAID_STATES as readonly string[]).includes(locked.state))) {
           await this.settleOpenTableCheck(tx, { ...payment, amount: receivedAmount }, response);
+        } else if (approved && !tableSession && !lateApproval && !payment.financial_account_id) {
+          // QUI-1311 — the charge was still open when the last item was cancelled.
+          const emptied = await bookEmptiedOrderPayment(tx, this.prisma, {
+            id: payment.id, order_id: order.id, amount: receivedAmount, gateway_response: finalResponse,
+          });
+          emptiedOrder = emptied != null;
+          if (emptied) await syncOrderBalanceFromPayments(tx, order.id);
         }
         if (posReservedPayment && ['failed', 'cancelled'].includes(status)) {
           // An adopted table/order was promoted before this attempt. A declined
@@ -481,7 +493,7 @@ export class WebhookHandlerService {
           });
         }
         return { ...base, transitioned: true, reconciliationRequired: lateApproval,
-          posReservedPayment, reopenClaimed, creditSurplus,
+          posReservedPayment, reopenClaimed, creditSurplus, emptiedOrder,
           ...(tableSession && (!lateApproval || lateTableMoney) ? { tablePayment: {
             store_id: order.store_id, order_id: order.id, order_number: order.order_number ?? null,
             table_session_id: tableSession.id, payment_id: payment.id,
@@ -525,7 +537,7 @@ export class WebhookHandlerService {
       });
     }
     if (moneyEntersSale && result.paymentId && !nothingToBook) {
-      await this.emitPaymentReceivedAccounting(result.paymentId);
+      await this.emitPaymentReceivedAccounting(result.paymentId, result.emptiedOrder);
     }
     // A reopened order follows the normal paid flow: nothing to reconcile.
     if (result.tablePayment && !reopened) {
@@ -925,8 +937,16 @@ export class WebhookHandlerService {
   ): Promise<void> {
     try {
       const client = this.prisma.withoutScope();
-      const order = await client.orders.findUnique({ where: { id: orderId } });
+      const order = await client.orders.findUnique({
+        where: { id: orderId },
+        include: {
+          order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
+        },
+      });
       if (!order || order.active_financial_split_id) return;
+      // QUI-1311 — una orden sin ítems activos no se cierra sola: la persona
+      // elige entre cancelarla y seguir vendiendo.
+      if (isEmptiedOrder(order)) return;
       if (!(ORDER_OPEN_STATES as readonly string[]).includes(order.state)) {
         return;
       }
@@ -988,7 +1008,7 @@ export class WebhookHandlerService {
    * accounting service's race-susceptible duplicate guard could
    * theoretically let a second entry slip through.
    */
-  private async emitPaymentReceivedAccounting(paymentId: number): Promise<void> {
+  private async emitPaymentReceivedAccounting(paymentId: number, emptiedOrder = false): Promise<void> {
     let financial = false;
     let reservedPos = false;
     try {
@@ -1120,6 +1140,7 @@ export class WebhookHandlerService {
         order_number: order.order_number,
         amount: booked,
         ...(booked !== Number(payment.amount) ? { received_amount: Number(payment.amount) } : {}),
+        ...(emptiedOrder ? { emptied_order: true } : {}),
         subtotal_amount: saleShare?.subtotal_amount ?? Number(order.subtotal_amount || 0),
         tax_amount: saleShare?.tax_amount ?? sale_tax.tax_amount,
         shipping_amount: saleShare?.shipping_amount ?? sale_tax.shipping_amount,

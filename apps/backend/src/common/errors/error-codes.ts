@@ -1901,6 +1901,65 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'La orden pertenece a una mesa abierta; cierra la cuenta desde Mesas antes de cancelarla.',
   },
+  ORD_EMPTIED_REFUND_PENDING_001: {
+    code: 'ORD_EMPTIED_REFUND_PENDING_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una devolución en curso. Termínala antes de cancelar o modificar la orden.',
+  },
+  ORD_EMPTIED_MONEY_RETAINED_001: {
+    code: 'ORD_EMPTIED_MONEY_RETAINED_001',
+    httpStatus: 409,
+    devMessage:
+      'Queda dinero cobrado sin devolver en esta orden. Devuélvelo antes de agregarle ítems, o cancela la orden para devolverlo.',
+  },
+  ORD_EMPTIED_DRAFT_INVOICE_001: {
+    code: 'ORD_EMPTIED_DRAFT_INVOICE_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una factura en borrador con los ítems anteriores. Elimina el borrador en Facturación antes de modificar la orden.',
+  },
+  ORD_EMPTIED_DISPATCH_PENDING_001: {
+    code: 'ORD_EMPTIED_DISPATCH_PENDING_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una remisión sin entregar. Anúlala antes de cancelar o modificar la orden; si está en una planilla de despacho, también sale de ella.',
+  },
+  ORD_EMPTIED_NO_ITEMS_001: {
+    code: 'ORD_EMPTIED_NO_ITEMS_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden no tiene ítems activos: no recibe abonos ni condonaciones, ni se puede finalizar. Cancélala para anular la deuda o devolver el dinero.',
+  },
+  ORD_EMPTIED_CONTINUED_001: {
+    code: 'ORD_EMPTIED_CONTINUED_001',
+    httpStatus: 409,
+    devMessage: 'La orden ya continúa en otra orden. Agrega los ítems allí.',
+  },
+  ORD_EMPTIED_NEW_ORDER_001: {
+    code: 'ORD_EMPTIED_NEW_ORDER_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden no tiene ítems activos y ya tuvo un cobro: los ítems nuevos van en otra orden. Usa «Modificar» en el detalle de la orden.',
+  },
+  TABLE_SESSION_MONEY_RETAINED_001: {
+    code: 'TABLE_SESSION_MONEY_RETAINED_001',
+    httpStatus: 409,
+    devMessage:
+      'La cuenta de la mesa se quedó sin ítems y conserva un pago sin devolver. Cierra la mesa, abre una cuenta nueva y cancela la orden anterior para devolver el dinero.',
+  },
+  ORD_EMPTIED_SERVICE_SESSION_001: {
+    code: 'ORD_EMPTIED_SERVICE_SESSION_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una atención de estación abierta. Ciérrala en Estaciones de Servicio antes de agregarle ítems, o cancela la orden.',
+  },
+  ORD_EMPTIED_CREDIT_001: {
+    code: 'ORD_EMPTIED_CREDIT_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los ítems nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
+  },
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001: {
     code: 'ORD_CANCEL_CREDIT_NOTE_REQUIRED_001',
     httpStatus: 409,

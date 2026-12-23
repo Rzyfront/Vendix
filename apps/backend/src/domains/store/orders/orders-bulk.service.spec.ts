@@ -293,6 +293,40 @@ describe('OrdersBulkService', () => {
       expect(orderFlowService.forceOrderState).not.toHaveBeenCalled();
     });
 
+    describe('QUI-1311 — orden sin ítems activos', () => {
+      const cancelled = {
+        id: 1, product_id: null, product_variant_id: null, quantity: 1, refunded_qty: null,
+        cancelled_at: new Date(), inventory_committed: false, products: null, kitchen_ticket_items: [],
+      };
+      const preview = async (over: Record<string, unknown>) => {
+        const row = makeOrder({ grand_total: 0, order_items: [cancelled], ...over });
+        prisma.orders.findMany.mockResolvedValue([row]);
+        const result = await service.previewCashSessionFinish({
+          session_id: 8,
+          orders: [{ id: row.id, version: row.updated_at!.toISOString(), fingerprint: fingerprintFor(row) }],
+        } as any);
+        return result.items[0];
+      };
+      const reason = 'La orden no tiene ítems activos: cancélala para anular la deuda o devolver el dinero.';
+
+      it.each([
+        ['con dinero por devolver', {
+          payments: [{ state: 'succeeded', amount: 8000, gateway_response: { overpaid_amount: 8000 } }],
+        }],
+        ['a crédito', { payment_form: '2', payments: [] }],
+      ])('%s: no es elegible y dice por qué', async (_name, over) => {
+        expect(await preview(over)).toMatchObject({ eligible: false, reasons: [reason] });
+        const { select } = prisma.orders.findMany.mock.calls.at(-1)![0];
+        expect(select.order_items.where).toBeUndefined();
+        expect(select.order_items.select.refunded_qty).toBe(true);
+        expect(select.payments.select.gateway_response).toBe(true);
+      });
+
+      it('sin dinero ni deuda sigue elegible, y la línea cancelada no pide inventario', async () => {
+        expect(await preview({ payments: [] })).toMatchObject({ eligible: true, reasons: [] });
+      });
+    });
+
     it('does not require a delivery confirmation for a dine-in table order', async () => {
       const row = makeOrder({
         delivery_type: 'dine_in',

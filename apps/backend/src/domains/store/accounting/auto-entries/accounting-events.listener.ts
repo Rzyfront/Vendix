@@ -257,6 +257,10 @@ export class AccountingEventsListener {
     order_id: number;
     order_number: string;
     amount: number;
+    /** Lo que entró, si solo una parte (`amount`) se asienta. */
+    received_amount?: number;
+    /** QUI-1311 — orden sin ítems activos: un borrador no la hace facturada. */
+    emptied_order?: boolean;
     subtotal_amount?: number;
     tax_amount?: number;
     tax_breakdown?: TaxBreakdownItem[];
@@ -292,6 +296,8 @@ export class AccountingEventsListener {
       if (event.source_type === 'dispatch_route' && event.credit_order_collection) {
         return;
       }
+      // QUI-1311 — entró dinero, pero todo quedó por conciliar: no hay venta.
+      if (Number(event.received_amount) > 0 && Number(event.amount) === 0) return;
       const is_route_collection = event.source_type === 'dispatch_route';
       if (
         !(await this.isFlowEnabled(
@@ -333,6 +339,7 @@ export class AccountingEventsListener {
         user_id: event.user_id,
         customer: event.customer,
         ...(is_route_collection ? { route_collection: true } : {}),
+        ...(event.emptied_order ? { emptied_order: true } : {}),
       });
       this.logger.log(
         `Auto-entry created for payment.received #${event.payment_id}`,
@@ -1096,13 +1103,14 @@ export class AccountingEventsListener {
     /** `return_order` ⇒ `refund_id` es `return_orders.id`. */
     source?: 'return_order';
     /** Manual completion has a transactional delivery row; never post twice. */
-    accounting_delivery?: 'manual_durable';
+    accounting_delivery?: 'manual_durable' | 'not_booked';
     /** QUI-576 (P0-2) — retención sufrida reversada (CR 1355xx). */
     withholding_reversal?: WithholdingLine[];
     /** QUI-1231 — part of `amount` that returns the tip (its liability). */
     tip_amount?: number;
   }) {
-    if (event.accounting_delivery === 'manual_durable') return;
+    // `not_booked` (QUI-1311): el cobro devuelto nunca se asentó, no hay qué reversar.
+    if (event.accounting_delivery) return;
     try {
       if (
         !(await this.isFlowEnabled(

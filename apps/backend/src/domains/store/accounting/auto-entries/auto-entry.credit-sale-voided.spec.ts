@@ -654,6 +654,21 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
     h.expectNoSale();
   });
 
+  it.each([
+    ['en proceso', { gateway_response: { unbooked_amount: 30000, refund_tip_amount: 0 } }],
+    ['ya confirmado por la pasarela', {
+      state: 'completed',
+      gateway_response: { status: 'VOIDED' },
+      payments: { amount: 30000, gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' } },
+    }],
+  ])('QUI-1311: dinero que entró sin asiento y se devuelve sin él (%s) no se espera', async (_name, extra) => {
+    const h = build();
+    await h.sale();
+    h.refundRow(801, 30000, 0, { state: 'processing', notes: 'Cancelación ADR-13; pierna pago #1', ...extra });
+    expect((await h.cancel()).total_credit).toBe(119000);
+    h.expectNoSale();
+  });
+
   describe('un reembolso que la cancelación esperaba se cierra como fallido', () => {
     /** Venta con abonos; al cancelar, cada uno se devuelve y sigue en proceso. */
     const cancelledWaiting = async (amounts: Array<[number, number]> = [[40000, 6386.55]]) => {

@@ -236,7 +236,9 @@ export function onlineAbonoUnapplied(
     applied_amount?: unknown;
   } | null | undefined;
   if (payment?.state === 'refunded') return 0;
-  if (response?.credit_payment_leg !== true || response.reconciliation_required !== true) {
+  // `applied_amount` sin tramo: mesa a crédito pagada en línea por el comensal.
+  const isCredit = response?.credit_payment_leg === true || response?.applied_amount != null;
+  if (!isCredit || response?.reconciliation_required !== true) {
     return 0;
   }
   const applied = toFiniteNumber(response.applied_amount) ?? 0;

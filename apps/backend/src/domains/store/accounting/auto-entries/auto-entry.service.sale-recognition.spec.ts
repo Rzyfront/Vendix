@@ -146,6 +146,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
             opts.firstBySource?.[args?.where?.source_type] ?? null,
         ),
       },
+      accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
       invoice_items: { findMany: jest.fn().mockResolvedValue([]) },
       chart_of_accounts: {
         findFirst: jest

@@ -49,6 +49,10 @@ const CODES: Record<string, string> = {
   'invoice.validated.iva_payable': '240802',
   'invoice.validated.inc_payable': '243605',
   'invoice.validated.shipping_income': '414505',
+  'payment.received.cash': '110505',
+  'payment.received.accounts_receivable': '130505',
+  'payment.received.iva_payable': '240802',
+  'payment.received.shipping_income': '414505',
   'payment.received.revenue': '413505',
   'payment.received.tip_payable': '238005',
   'credit_note.accepted.sales_returns': '417505',
@@ -107,6 +111,7 @@ const build = () => {
     refunds: [],
     return_orders: [],
     payments: [],
+    order_items: [],
     invoice_data_requests: [],
     accounting_entries: [],
     accounting_entry_failures: [],
@@ -1961,5 +1966,231 @@ describe('Entrega del reembolso manual con un fallo dentro de su transacción (Q
     expect(ctx.balance('240802')).toBe(-114);
     expect(ctx.balance('236570')).toBe(-15);
     expect(t.accounting_entry_failures[0].resolved_at).not.toBeNull();
+  });
+});
+
+/**
+ * QUI-1311 — como contador, quiero que el dinero que entró a cartera con una
+ * factura en borrador vuelva a cartera cuando la orden queda sin productos, para
+ * que no aparezca la devolución de una venta que nunca se registró.
+ */
+describe('Orden sin ítems activos: factura en cualquier estado, entrada y salida (QUI-1311)', () => {
+  const GOODS: Part[] = [{ product: A, base: 1000, tax: 190, type: 'iva' }];
+  const OTHER: Part[] = [{ product: B, base: 500, tax: 95, type: 'iva' }];
+  const SHIPPING: Part[] = [{ product: null, base: 100, tax: 19, type: 'iva' }];
+  const NOT_BOOKED = ['draft', 'validated', 'sent', 'rejected'];
+
+  const order = () => {
+    const ctx = build();
+    ctx.t.order_items.push({ id: 1, order_id: ORDER, cancelled_at: null, quantity: 1, refunded_qty: 0 });
+    jest
+      .spyOn(ctx.service as any, 'resolveSaleRevenueLines')
+      .mockImplementation(async (p: any) => [
+        { account_code: '413505', description: p.label, debit_amount: 0, credit_amount: p.revenue_total },
+      ]);
+    const amounts = (parts: Part[], tip: number) => ({
+      organization_id: ORG,
+      store_id: STORE,
+      order_id: ORDER,
+      amount: Math.round((grossOf(parts) + tip) * 100) / 100,
+      tax_amount: taxOf(parts),
+      tax_breakdown: breakdownOf(parts),
+      tip_amount: tip,
+    });
+    const base = (parts: Part[], shipping: boolean) =>
+      sumOf(parts, (part) => (isShipping(part) === shipping ? part.base : 0));
+    return {
+      ...ctx,
+      empty: () => ctx.t.order_items.forEach((line) => (line.cancelled_at = new Date())),
+      /** `emptied` = entra con la orden ya vacía: `bookEmptiedOrderPayment` decidió los montos. */
+      pay: (id: number, parts: Part[], opts: { tip?: number; emptied?: boolean } = {}) => {
+        ctx.t.payments.push({ id, order_id: ORDER });
+        return ctx.service.onPaymentReceived({
+          ...amounts(parts, opts.tip ?? 0),
+          payment_id: id,
+          payment_method: 'cash',
+          subtotal_amount: base(parts, false),
+          shipping_amount: base(parts, true),
+          ...(opts.emptied ? { emptied_order: true } : {}),
+        });
+      },
+      giveBack: (id: number, parts: Part[], tip = 0) => {
+        ctx.refundRow(id, parts, true);
+        return ctx.service.onRefundCompleted({
+          ...amounts(parts, tip),
+          refund_id: id,
+          subtotal: base(parts, false),
+          shipping: sumOf(parts, (part) => (isShipping(part) ? part.base + part.tax : 0)),
+          effective_channel: 'cash',
+        });
+      },
+      invoiceAs: (status: string, parts: Part[]) => ctx.invoiceOf(10, parts, { status: 'draft' }).then(() => {
+        ctx.t.invoices[0].status = status;
+      }),
+      /** La DIAN la acepta: recién ahí la factura registra la venta. */
+      accept: (parts: Part[]) => {
+        ctx.t.invoices[0].status = 'accepted';
+        return ctx.service.onInvoiceValidated({
+          invoice_id: 10,
+          organization_id: ORG,
+          store_id: STORE,
+          subtotal: sumOf(parts, (part) => part.base),
+          shipping_amount: base(parts, true),
+          tax_amount: taxOf(parts),
+          tax_breakdown: breakdownOf(parts),
+          total: grossOf(parts),
+        });
+      },
+    };
+  };
+  type Order = ReturnType<typeof order>;
+
+  /** Nada colgado: cartera, caja, impuesto y propina en cero, y lo devuelto igual a lo vendido. */
+  const expectClosed = (ctx: Order) => {
+    for (const code of ['130505', '110505', '240802', '238005', '414505']) {
+      expect([code, ctx.balance(code) || 0]).toEqual([code, 0]);
+    }
+    expect(ctx.balance('417505') + ctx.balance('413505')).toBeCloseTo(0, 2);
+  };
+
+  describe('pago antes de vaciar la orden, con la factura en un estado y la devolución en otro', () => {
+    const cases = NOT_BOOKED.flatMap((at_payment) =>
+      [...NOT_BOOKED, 'cancelled', 'voided'].map((at_refund) => [at_payment, at_refund]),
+    );
+
+    it.each(cases)('%s → %s: el dinero vuelve a cartera y no hay devolución en ventas', async (at_payment, at_refund) => {
+      const ctx = order();
+      const parts = [...GOODS, ...SHIPPING];
+      await ctx.invoiceAs(at_payment, parts);
+      await ctx.pay(900, parts, { tip: 50 });
+      expect(ctx.balance('130505')).toBe(-1309);
+      ctx.t.invoices[0].status = at_refund;
+      ctx.empty();
+      await ctx.giveBack(31, parts, 50);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(0);
+    });
+
+    it.each(NOT_BOOKED)('%s → aceptada antes de devolver: se reversa la venta que registró la factura', async (status) => {
+      const ctx = order();
+      await ctx.invoiceAs(status, GOODS);
+      await ctx.pay(900, GOODS);
+      await ctx.accept(GOODS);
+      ctx.empty();
+      await ctx.giveBack(31, GOODS);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(1000);
+    });
+
+    it.each(['validated', 'sent'])('%s, devuelto, y la DIAN la acepta después: la nota crédito la cierra', async (status) => {
+      const ctx = order();
+      await ctx.invoiceAs(status, GOODS);
+      await ctx.pay(900, GOODS);
+      ctx.empty();
+      await ctx.giveBack(31, GOODS);
+      await ctx.accept(GOODS);
+      await ctx.noteOf(20, GOODS);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(1000);
+    });
+
+    it('borrador creado después del pago: la venta quedó registrada y se reversa como siempre', async () => {
+      const ctx = order();
+      await ctx.pay(900, GOODS);
+      await ctx.invoiceAs('draft', GOODS);
+      ctx.empty();
+      await ctx.giveBack(31, GOODS);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(1000);
+    });
+  });
+
+  describe('pago que entra con la orden ya vacía', () => {
+    it.each(NOT_BOOKED)('%s: el envío se asienta como venta y sale por lo mismo, con su IVA', async (status) => {
+      const ctx = order();
+      await ctx.invoiceAs(status, [...GOODS, ...SHIPPING]);
+      ctx.empty();
+      await ctx.pay(900, SHIPPING, { tip: 50, emptied: true });
+      expect(ctx.balance('130505')).toBe(0);
+      expect([ctx.balance('414505'), ctx.balance('240802'), ctx.balance('238005')]).toEqual([-100, -19, -50]);
+      await ctx.giveBack(31, SHIPPING, 50);
+      expectClosed(ctx);
+    });
+
+    it('la venta aceptada y ya devuelta: un segundo pago va a cartera y vuelve de ahí', async () => {
+      const ctx = order();
+      await ctx.invoiceAs('draft', GOODS);
+      await ctx.accept(GOODS);
+      await ctx.pay(900, GOODS);
+      ctx.empty();
+      await ctx.giveBack(31, GOODS);
+      await ctx.pay(901, GOODS);
+      expect(ctx.balance('130505')).toBe(-1190);
+      await ctx.giveBack(32, GOODS);
+      expectClosed(ctx);
+      expect(ctx.balance('417505')).toBe(1000);
+    });
+
+    it('un pago antes (cartera) y otro después (venta), devueltos en cualquier orden', async () => {
+      for (const refunds of [[GOODS, SHIPPING], [SHIPPING, GOODS]]) {
+        const ctx = order();
+        await ctx.invoiceAs('draft', [...GOODS, ...SHIPPING]);
+        await ctx.pay(900, GOODS);
+        ctx.empty();
+        await ctx.pay(901, SHIPPING, { emptied: true });
+        await ctx.giveBack(31, refunds[0]);
+        await ctx.giveBack(32, refunds[1]);
+        expect(ctx.balance('130505') || 0).toBe(0);
+        expect(ctx.balance('110505') || 0).toBe(0);
+      }
+    });
+  });
+
+  it('un pago antes del borrador y otro después: solo se reversa lo que se registró', async () => {
+    const ctx = order();
+    await ctx.pay(900, OTHER);
+    await ctx.invoiceAs('draft', [...GOODS, ...OTHER]);
+    await ctx.pay(901, GOODS);
+    ctx.empty();
+    await ctx.giveBack(31, [...GOODS, ...OTHER]);
+    expectClosed(ctx);
+    expect(ctx.balance('417505')).toBe(500);
+  });
+
+  it('dos reembolsos: el que vacía la orden también corrige el anterior', async () => {
+    const ctx = order();
+    const all = [...GOODS, ...OTHER, ...SHIPPING];
+    await ctx.invoiceAs('draft', all);
+    await ctx.pay(900, all);
+    await ctx.giveBack(31, OTHER);
+    // Con productos activos nada cambia: el borrador todavía se puede emitir.
+    expect([ctx.balance('417505'), ctx.balance('240802')]).toEqual([500, 95]);
+    ctx.empty();
+    await ctx.giveBack(32, GOODS);
+    expect([ctx.balance('417505'), ctx.balance('130505')]).toEqual([0, -119]);
+    await ctx.giveBack(33, SHIPPING);
+    expectClosed(ctx);
+  });
+
+  it('evento de devolución repetido: un solo asiento', async () => {
+    const ctx = order();
+    await ctx.invoiceAs('draft', GOODS);
+    await ctx.pay(900, GOODS);
+    ctx.empty();
+    await ctx.giveBack(31, GOODS);
+    await ctx.giveBack(31, GOODS);
+    expect(ctx.t.accounting_entries).toHaveLength(2);
+    expectClosed(ctx);
+  });
+
+  it('una venta a crédito no usa esta regla: su cartera la abrió la venta', async () => {
+    const ctx = order();
+    ctx.creditSale();
+    await ctx.pay(900, GOODS);
+    ctx.empty();
+    await ctx.invoiceAs('draft', GOODS);
+    await ctx.giveBack(31, GOODS);
+    expectClosed(ctx);
+    expect(ctx.balance('417505')).toBe(1000);
   });
 });

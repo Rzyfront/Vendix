@@ -5,6 +5,7 @@ import {
   fromCents,
   saleMoneyCents,
   hasApprovedOnlineCreditPayment,
+  toCents,
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
@@ -36,6 +37,7 @@ import {
   REFUND_LEDGER_STATES,
 } from './refund-calculation.service';
 import { RefundCoverageService } from './refund-coverage.service';
+import { cashCancellationNotes } from '../../shared/emptied-order.util';
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
 import { resolveRefundStockUnits } from '../../../products/services/packaging.util';
 import { CreateRefundDto } from '../dto/create-refund.dto';
@@ -74,6 +76,10 @@ import {
   type ManualRefundDeliveryPayload,
 } from '../../../accounting/auto-entries/manual-refund-delivery.service';
 import {
+  REFUND_TIP_KEY,
+  UNBOOKED_REFUND_KEY,
+} from '../../../accounting/auto-entries/manual-refund-accounting.util';
+import {
   resolveEffectiveRefundChannel,
   awaitsExternalReversal,
   API_REVERSIBLE_REFUND_PROCESSORS,
@@ -96,6 +102,7 @@ import {
   refundedOnCancelledLines,
 } from '../../shared/refund-cancelled-lines.util';
 import { refundTipCents } from '../utils/refund-tip.util';
+import { totalsAfterRefund } from '../../shared/cancellation-refund-split.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
 // `['delivered', 'finished']`; now reuses the single source of truth in
@@ -169,6 +176,9 @@ export interface CancellationPendingLeg {
    * `ar_payments.payment_method` for a CxC abono); drives the effective
    * channel when the refund is completed right after the cancel commit. */
   method_type?: string | null;
+  /** QUI-1311 — parte de `amount` que entró sin asiento de venta: se devuelve,
+   * pero el asiento de la devolución no la incluye. */
+  unbooked_amount?: Prisma.Decimal;
 }
 
 /** One refund created by `recordCancellationPendingRefunds`, with its leg. */
@@ -184,23 +194,45 @@ type RefundLeg = {
   amount?: unknown;
   paid_at?: unknown;
   gateway_response?: unknown;
+  store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
 };
 
 /**
  * Pagos de la venta que un reembolso puede enlazar, marcar o reversar, `id asc`.
  * QUI-1287: un abono en línea sin aprobar no es dinero recibido, y uno que quedó
  * entero por conciliar no es de la venta; el reembolso no los toca.
+ * QUI-1311: tampoco un cobro en línea que sigue pendiente cuando la venta se pagó
+ * por otro medio: marcarlo devuelto haría pasar por recibido un dinero que nunca
+ * entró, y cancelar la orden lo devolvería.
  */
 export function selectRefundableLegs<T extends RefundLeg>(
   payments: T[] | null | undefined,
 ): T[] {
+  const received = (payments ?? []).some((p) => CHANNEL_PAYMENT_STATES.includes(p.state));
+  const isOpenOnlineCharge = (p: T) =>
+    p.state === 'pending' && p.store_payment_method?.system_payment_method?.type === 'wompi';
   return (payments ?? [])
     .filter(
       (p) =>
         ['succeeded', 'pending', 'partially_refunded'].includes(p.state) &&
-        belongsToSale(p),
+        belongsToSale(p) &&
+        !(received && isOpenOnlineCharge(p)),
     )
     .sort((a, b) => a.id - b.id);
+}
+
+/** QUI-1311 — lo que el cierre manual (`ManualRefundDeliveryService`) no puede
+ * deducir de la fila: la propina que lleva (también 0) y el dinero que nunca se
+ * asentó. */
+function cancellationSnapshot(
+  breakdown: { tip?: Prisma.Decimal.Value | null },
+  leg?: CancellationPendingLeg,
+): Record<string, number> {
+  const unbooked = Number(leg?.unbooked_amount ?? 0);
+  return {
+    [REFUND_TIP_KEY]: Number(breakdown.tip ?? 0),
+    ...(unbooked > 0 ? { [UNBOOKED_REFUND_KEY]: unbooked } : {}),
+  };
 }
 
 /**
@@ -523,6 +555,7 @@ export class RefundFlowService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      retained_remainder?: Prisma.Decimal;
       currency: string | null;
       payments: { id: number; state: string }[];
     },
@@ -547,7 +580,8 @@ export class RefundFlowService {
         shipping_refund: breakdown.shipping,
         currency: order.currency,
         reason,
-        notes: `Cancelación; pagos en efectivo: ${paymentIds.join(', ')}`,
+        notes: cashCancellationNotes(paymentIds),
+        gateway_response: cancellationSnapshot(breakdown),
         refund_method: 'cash',
         state: 'processing',
         processed_by_user_id: RequestContextService.getUserId(),
@@ -599,6 +633,7 @@ export class RefundFlowService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      retained_remainder?: Prisma.Decimal;
       currency: string | null;
       payments: { id: number; state: string }[];
     },
@@ -611,9 +646,11 @@ export class RefundFlowService {
     }
     // B19: el tramo de cancelación sale del propio pago (que puede estar ya
     // anulado en esta tx): el tope por pagos no aplica a este carril.
-    const ceiling = await this.calculationService.calculate(
-      { order_id: order.id, items: [], include_shipping: false, skip_paid_cap: true }, tx,
-    );
+    const ceiling = order.retained_remainder
+      ? { max_refundable: order.retained_remainder.toNumber() }
+      : await this.calculationService.calculate(
+          { order_id: order.id, items: [], include_shipping: false, skip_paid_cap: true }, tx,
+        );
     // QUI-576 — el techo se mide contra lo documental (lo saldado).
     const plannedTotal = legs.reduce(
       (acc, leg) =>
@@ -629,6 +666,7 @@ export class RefundFlowService {
       );
     }
     const created: CancellationLegRefundResult[] = [];
+    let totals = order;
     for (const leg of legs) {
       const hasPayment = leg.payment_id != null;
       const hasArPayment = leg.ar_payment_id != null;
@@ -660,8 +698,9 @@ export class RefundFlowService {
         continue;
       }
       const breakdown = await this.calculationService.calculateCancellationRefund(
-        order.id, amount, tx, order, undefined, leg.withheld_amount ?? 0,
+        order.id, amount, tx, totals, undefined, leg.withheld_amount ?? 0, leg.unbooked_amount ?? 0,
       );
+      totals = totalsAfterRefund(totals, breakdown, leg.unbooked_amount ?? 0);
       const refund = await tx.refunds.create({
         data: {
           order_id: order.id,
@@ -678,6 +717,7 @@ export class RefundFlowService {
           notes: `Cancelación ADR-13; pierna ${leg.method_label}`,
           refund_method: 'original_payment',
           refund_transaction_id: refundTransactionId,
+          gateway_response: cancellationSnapshot(breakdown, leg),
           state: 'processing',
           processed_by_user_id: RequestContextService.getUserId(),
           requested_at: new Date(),
@@ -719,7 +759,11 @@ export class RefundFlowService {
     result: Awaited<ReturnType<RefundFlowService['recordCancellationCashRefund']>>,
     refundMethod: string,
     effectiveChannel: EffectiveRefundChannel,
+    /** QUI-1311 — dinero devuelto que nunca se asentó: sale del asiento. */
+    unbookedAmount = 0,
   ) {
+    const money = new Prisma.Decimal(result.breakdown.cash ?? result.breakdown.amount);
+    const bookedMoney = money.minus(unbookedAmount);
     const store = await this.prisma.stores.findUnique({
       where: { id: order.store_id }, select: { organization_id: true },
     });
@@ -750,15 +794,13 @@ export class RefundFlowService {
     // y acredita la 1355xx. Sin retención el payload es el histórico.
     const withholdingReversalLines = result.breakdown.withholdingReversalLines ?? [];
     const tip = Number(result.breakdown.tip ?? 0);
-    const returnsTip =
-      tip > 0 && (await this.tipWasKeptOutOfInvoice(order.id, store.organization_id));
     this.eventEmitter.emit('refund.completed', {
       refund_id: result.refund.id,
       order_id: order.id,
       organization_id: store.organization_id,
       store_id: order.store_id,
-      amount: Number(result.breakdown.cash ?? result.breakdown.amount),
-      subtotal: Number(result.breakdown.subtotal),
+      amount: bookedMoney.toNumber(),
+      subtotal: new Prisma.Decimal(result.breakdown.subtotal).minus(unbookedAmount).toNumber(),
       tax: Number(totalTax),
       tax_amount: Number(totalTax),
       tax_breakdown,
@@ -770,30 +812,14 @@ export class RefundFlowService {
       ...(withholdingReversalLines.length > 0
         ? { withholding_reversal: withholdingReversalLines }
         : {}),
-      ...(returnsTip ? { tip_amount: tip } : {}),
+      // Every collection credits the tip to its own liability, invoiced or not:
+      // the refund always takes it from there, same as `createRefund`.
+      ...(tip > 0 ? { tip_amount: tip } : {}),
+      // Nada de lo devuelto se asentó: pantallas y caché se enteran, el libro no.
+      ...(unbookedAmount > 0 && bookedMoney.lte(0)
+        ? { accounting_delivery: 'not_booked' as const }
+        : {}),
     });
-  }
-
-  /**
-   * QUI-1231 — an invoice that booked its own revenue never carries the tip:
-   * the collection credited it to its own liability, so the refund has to take
-   * it from there. The POS lane (`not_applicable`) keeps its entry unchanged.
-   */
-  private async tipWasKeptOutOfInvoice(
-    orderId: number,
-    organizationId: number,
-  ): Promise<boolean> {
-    const invoice = await this.prisma.invoices.findFirst({
-      where: {
-        order_id: orderId,
-        organization_id: organizationId,
-        invoice_type: { in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'] },
-        status: { notIn: ['cancelled', 'voided', 'rejected'] },
-        accounting_status: 'posted',
-      },
-      select: { id: true },
-    });
-    return !!invoice;
   }
 
   /**
@@ -802,8 +828,9 @@ export class RefundFlowService {
    * "en todo caso que se complete"). Per leg: API-reversible gateway →
    * attempt `dispatchRefundProcessor` first; whatever the outcome the refund
    * ends `completed` (a gateway failure is audited + warned so the merchant
-   * returns the money on its own). QUI-1287 exception: on a CREDIT sale a
-   * reversal the gateway did not complete stays `processing` until somebody
+   * returns the money on its own). Exception: on a CREDIT sale (QUI-1287) or an
+   * order without active items (QUI-1311, `keepUnreturnedPending`) a reversal
+   * the gateway did not complete stays `processing` until somebody
    * returns the money and closes it (`manuallyResolveRefund`, which owns the
    * history, cash and accounting effects). Then `refund_resolved` history, the
    * non-cash cash-ledger counter-movement, wallet credit (store_credit) and a
@@ -813,7 +840,7 @@ export class RefundFlowService {
   async completeCancellationNonCashRefunds(
     order: { id: number; store_id: number; grand_total: Prisma.Decimal; payment_form?: string | null },
     results: CancellationLegRefundResult[],
-    options: { keepGatewayFunds?: boolean } = {},
+    options: { keepGatewayFunds?: boolean; keepUnreturnedPending?: boolean } = {},
   ): Promise<{ manual_payout_total: number }> {
     let manual = new Prisma.Decimal(0);
     for (const result of results) {
@@ -839,7 +866,7 @@ export class RefundFlowService {
   private async completeCancellationNonCashLeg(
     order: { id: number; store_id: number; grand_total: Prisma.Decimal; payment_form?: string | null },
     result: CancellationLegRefundResult,
-    options: { keepGatewayFunds?: boolean } = {},
+    options: { keepGatewayFunds?: boolean; keepUnreturnedPending?: boolean } = {},
   ): Promise<'manual_payout' | void> {
     const { refund, breakdown, leg } = result;
     const userId = RequestContextService.getUserId();
@@ -870,6 +897,11 @@ export class RefundFlowService {
     // Con `keepGatewayFunds` no hay reversa: el dinero se queda en la tienda
     // (el llamador lo registra como anticipo de la reserva).
     let gatewayClosedRefund = false;
+    // Wompi solo sabe anular el cobro completo: si se devuelve una parte, también
+    // saldría el resto (p. ej. un sobrante que ya es saldo a favor del cliente).
+    const isPartial =
+      payment != null &&
+      toCents(breakdown.cash ?? breakdown.amount) + 1 < toCents(payment.amount);
     if (
       !options.keepGatewayFunds &&
       payment &&
@@ -880,6 +912,7 @@ export class RefundFlowService {
       let gatewayWorking = false;
       let gatewayMessage: string | undefined;
       try {
+        if (isPartial) throw new Error('La pasarela solo anula el cobro completo');
         const outcome = await this.dispatchRefundProcessor(
           { id: order.id, payments: [{ ...payment, state: 'succeeded' }] },
           refund,
@@ -894,7 +927,7 @@ export class RefundFlowService {
         gatewayMessage = error instanceof Error ? error.message : String(error);
       }
       if (!gatewayOk) {
-        const staysPending = order.payment_form === '2';
+        const staysPending = order.payment_form === '2' || options.keepUnreturnedPending === true;
         this.logger.warn(
           `Order #${order.id}: gateway reversal of refund #${refund.id} (payment #${payment.id}, ${methodType}) did not complete` +
             `${gatewayMessage ? ` (${gatewayMessage})` : ''}; refund ${staysPending ? 'left pending' : 'closed anyway'} — the merchant must return the money manually`,
@@ -917,6 +950,7 @@ export class RefundFlowService {
               gateway_response: {
                 manual_payout_required: true,
                 message: gatewayMessage ?? null,
+                ...cancellationSnapshot(breakdown, leg),
               },
               updated_at: new Date(),
             },
@@ -994,7 +1028,9 @@ export class RefundFlowService {
       }
     }
 
-    await this.emitCancellationRefundCompleted(order, result, 'original_payment', channel);
+    await this.emitCancellationRefundCompleted(
+      order, result, 'original_payment', channel, Number(leg.unbooked_amount ?? 0),
+    );
   }
 
   /** Non-cash counter-movement (`refund` / `order_cancelled`) with the real

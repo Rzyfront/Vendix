@@ -35,6 +35,7 @@ function setup() {
       update: jest.fn().mockResolvedValue({ id: 55 }),
     },
     orders: { findFirst: jest.fn().mockResolvedValue(order) },
+    order_items: { findMany: jest.fn().mockResolvedValue([]) },
     order_installments: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
     agreement_installments: { findFirst: jest.fn().mockResolvedValue(null) },
     ar_payments: { create: jest.fn().mockResolvedValue({ id: 80 }) },
@@ -112,6 +113,30 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     await expect(service.registerPayment(55, { amount: 20 }, 1)).rejects.toBeInstanceOf(BadRequestException);
     expect(tx.ar_payments.create).not.toHaveBeenCalled();
     expect(tx.$executeRawUnsafe).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1311: no recibe un abono de una orden cuyos ítems están todos cancelados', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'processing' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    tx.order_items.findMany.mockResolvedValue([{ quantity: 1, refunded_qty: 0, cancelled_at: new Date() }]);
+    await expect(service.registerPayment(55, { amount: 20 }, 1)).rejects.toMatchObject({
+      errorCode: 'ORD_EMPTIED_NO_ITEMS_001',
+    });
+    expect(tx.ar_payments.create).not.toHaveBeenCalled();
+    expect(tx.$executeRawUnsafe).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1311: un pago en línea que ya entró a esa orden sí baja la deuda en Cartera', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'processing' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    tx.order_items.findMany.mockResolvedValue([{ quantity: 1, refunded_qty: 0, cancelled_at: new Date() }]);
+    await service.registerPayment(55, { amount: 20, payment_id: 9 }, 1);
+    expect(tx.ar_payments.create).toHaveBeenCalledTimes(1);
+    expect(tx.accounts_receivable.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ paid_amount: 20, balance: 80 }),
+    }));
   });
 
   it('rechecks AR after the locks instead of using a stale pre-transaction balance', async () => {

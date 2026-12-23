@@ -153,6 +153,33 @@ export function creditUnappliedAmount(
   );
 }
 
+/**
+ * REGLA ÚNICA del dinero en línea que no es de la venta (QUI-1311). Todo el que
+ * cancele, avise o devuelva sale de aquí o de `unbookedPaymentAmount`:
+ *   · Sobrante de un ABONO A CRÉDITO: al entrar quedó en libros como saldo a
+ *     favor del cliente (2805, `installment_payment.unapplied`). Es del cliente,
+ *     no de la venta: cancelar no lo devuelve ni lo cuenta como retenido. Igual
+ *     el de una MESA A CRÉDITO (QUI-1360), que se reconoce por `applied_amount`.
+ *   · Cualquier otro dinero «por conciliar» (contado, mesa de contado u orden vacía) no
+ *     tiene asiento: cancelar lo devuelve y tampoco asienta la salida.
+ * Un pago está en un grupo o en el otro, nunca en los dos.
+ */
+export function customerCreditAmount(
+  payment: { amount?: unknown; gateway_response?: unknown } | null | undefined,
+): number {
+  return isCreditOnlineMoney(payment) ? creditUnappliedAmount(payment) : 0;
+}
+
+/** Pago en línea a crédito cuyo sobrante, si lo hay, ya está en libros. */
+export function isCreditOnlineMoney(
+  payment: { gateway_response?: unknown } | null | undefined,
+): boolean {
+  return (
+    readCreditOnlineLeg(payment) !== null ||
+    asRecord(payment?.gateway_response).applied_amount != null
+  );
+}
+
 /** El pago en línea ya se aprobó alguna vez, aunque después se haya devuelto. */
 export function wasCreditOnlineApproved(
   payment: { paid_at?: unknown; gateway_response?: unknown } | null | undefined,

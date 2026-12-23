@@ -83,7 +83,9 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
       // antes del claim. Vacíos = orden sin factura ni fiado, el escenario
       // que estos tests miden (claim atómico + precondiciones forzadas).
       invoices: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: { findFirst: jest.fn().mockResolvedValue(null) },
       accounts_receivable: { findMany: jest.fn().mockResolvedValue([]) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       order_installments: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       $transaction: jest.fn((cb: any) => cb(prismaMock)),
     };
