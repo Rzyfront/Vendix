@@ -231,7 +231,12 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
   const snapshot = (id: number) =>
     db.orders.findUniqueOrThrow({
       where: { id },
-      include: { order_items: true, payments: true, refunds: true },
+      // Sin orden explícito Postgres devuelve las filas en cualquiera.
+      include: {
+        order_items: { orderBy: { id: 'asc' } },
+        payments: { orderBy: { id: 'asc' } },
+        refunds: { orderBy: { id: 'asc' } },
+      },
     });
   const continuations = (orderId: number) =>
     db.order_events.findMany({
