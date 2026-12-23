@@ -689,7 +689,8 @@ model order_events {
   /// | customer_changed | seller_changed | item_delivered | item_cancelled |
   /// item_delivery_reverted | shipping_assigned | invoice_issued |
   /// kitchen_fired | order_created | state_forced | order_updated |
-  /// item_added | item_removed | item_updated | order_scheduled.
+  /// item_added | item_removed | item_updated | order_scheduled |
+  /// order_continued.
   event_type      String             @db.VarChar(50)
   from_state      order_state_enum?
   to_state        order_state_enum?

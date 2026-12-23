@@ -20,6 +20,7 @@ import {
   allocateRefundAcrossPayments,
   resolveNonCashMovementMethod,
   selectRefundChannelPayments,
+  selectRefundableLegs,
 } from './refund-flow.service';
 
 /**
@@ -272,7 +273,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(mockPrisma.invoices.findFirst).not.toHaveBeenCalled();
     });
 
-    it('QUI-1231: la propina anulada viaja aparte solo si la factura registró su propio ingreso', async () => {
+    it('QUI-1311: la propina de una cancelación viaja aparte con o sin factura contabilizada', async () => {
       const breakdown = {
         amount: new Prisma.Decimal('110.00'),
         cash: new Prisma.Decimal('110.00'),
@@ -296,16 +297,10 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         );
         const payload = eventEmitter.emit.mock.calls[0][1];
         expect(payload.amount).toBe(110);
-        expect(payload.tip_amount).toBe(invoice ? 10 : undefined);
+        // El cobro la acreditó a su pasivo: la devolución sale de ahí, no de 4175.
+        expect(payload.tip_amount).toBe(10);
+        expect(payload.subtotal).toBe(100);
       }
-      // POS invoices (`not_applicable`) and other organizations do not count.
-      expect(mockPrisma.invoices.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            order_id: 9001, organization_id: 1, accounting_status: 'posted',
-          }),
-        }),
-      );
     });
   });
 
@@ -2336,6 +2331,18 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         { id: 6, state: 'pending' },
       ]);
       expect(out.map((p) => p.id)).toEqual([6]);
+    });
+
+    it('QUI-1311: un cobro en línea pendiente no se da por devuelto si la venta se pagó por otro medio', () => {
+      const of = (id: number, state: string, type: string) => ({
+        id, state, store_payment_method: { system_payment_method: { type } },
+      });
+      const ids = (payments: ReturnType<typeof of>[]) => selectRefundableLegs(payments).map((p) => p.id);
+      expect(ids([of(10, 'pending', 'wompi'), of(11, 'succeeded', 'cash')])).toEqual([11]);
+      expect(ids([of(10, 'pending', 'wompi'), of(11, 'partially_refunded', 'cash')])).toEqual([11]);
+      // Sin dinero recibido, o contra entrega: igual que antes.
+      expect(ids([of(10, 'pending', 'wompi')])).toEqual([10]);
+      expect(ids([of(10, 'pending', 'cash_on_delivery'), of(11, 'succeeded', 'cash')])).toEqual([10, 11]);
     });
 
     it('allocateRefundAcrossPayments: efectivo primero hasta su monto, luego el resto en orden', () => {
