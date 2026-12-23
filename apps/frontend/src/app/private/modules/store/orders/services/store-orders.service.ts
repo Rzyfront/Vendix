@@ -30,6 +30,7 @@ import {
   CancellationPreview,
   CancellationRetentionResult,
   ReactivateOrderDto,
+  ReactivateOrderResult,
   RefundOrderDto,
   CreateRefundRequest,
   RefundCalculationResult,
@@ -887,7 +888,7 @@ export class StoreOrdersService {
     );
   }
 
-  flowReactivateOrder(orderId: string, dto: ReactivateOrderDto): Observable<Order> {
+  flowReactivateOrder(orderId: string, dto: ReactivateOrderDto): Observable<ReactivateOrderResult> {
     const url = `${this.apiUrl}/store/orders/${orderId}/flow/reactivate`;
     return this.http.post<any>(url, dto).pipe(
       map((r) => r.data || r),

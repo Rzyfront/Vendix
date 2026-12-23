@@ -27,6 +27,7 @@ describe('PaymentTimeoutCleanupJob', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       stock_reservations: {
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),

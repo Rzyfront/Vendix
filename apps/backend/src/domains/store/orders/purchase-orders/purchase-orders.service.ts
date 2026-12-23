@@ -8016,9 +8016,12 @@ export class PurchaseOrdersService {
         current_cost_per_unit: isReactivation
           ? 0
           : Math.round(currentCost * 100) / 100,
-        global_stock: globalStock,
+        // QUI-1365 (R50): lo que entra sobre un negativo se suma. El costo no lo
+        // pondera (`globalStock` lo excluye), pero las unidades que ve el
+        // comprador sí: −10 y llegan 4 = −6.
+        global_stock: globalStock + Math.min(0, currentStock),
         global_cost_per_unit: Math.round(globalCostPerUnit * 100) / 100,
-        new_stock: newStock,
+        new_stock: newStock + Math.min(0, currentStock),
         new_cost_per_unit: newCostPerUnit,
         incoming_quantity: quantity,
         // incoming_cost is the NET cost basis that actually enters inventory

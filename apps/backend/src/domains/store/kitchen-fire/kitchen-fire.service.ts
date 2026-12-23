@@ -57,6 +57,7 @@ import {
 } from './kitchen-table-note.util';
 import { stripTicketItemBookingMarkers } from './kitchen-ticket-item-notes.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
+import { costLayerUnits } from '../inventory/shared/helpers/cost-layer-units.helper';
 import { ACTIVE_SERVICE_SESSION_STATUSES } from '../service-sessions/utils/session-status.util';
 import {
   ConsumptionLine,
@@ -5339,7 +5340,7 @@ export class KitchenFireService {
             const locationId = await this.stockLevelManager.getDefaultLocationForProduct(
               ct.product_id, ct.product_variant_id ?? undefined, tx,
             );
-            await this.stockLevelManager.updateStock({
+            const returned = await this.stockLevelManager.updateStock({
               product_id: ct.product_id,
               variant_id: ct.product_variant_id ?? undefined,
               location_id: locationId,
@@ -5362,7 +5363,7 @@ export class KitchenFireService {
                 product_id: ct.product_id,
                 product_variant_id: ct.product_variant_id,
                 location_id: locationId,
-                quantity_remaining: quantity,
+                quantity_remaining: costLayerUnits(returned?.stock_level?.quantity_on_hand, quantity),
                 unit_cost: new Prisma.Decimal(unitCost),
                 received_at: new Date(),
               },

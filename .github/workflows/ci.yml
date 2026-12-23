@@ -823,8 +823,10 @@ jobs:
           src/domains/store/cash-registers/sessions/sessions.service.spec.ts
           src/domains/store/inventory/adjustments/inventory-adjustments.service.spec.ts
           src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
+          src/domains/store/inventory/shared/helpers/stock-lock.helper.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-negative-available.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
+          src/domains/store/inventory/shared/services/costing.service.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
           src/domains/store/inventory/shared/services/order-stock-commit.service.spec.ts
@@ -867,6 +869,7 @@ jobs:
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
+          src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
@@ -979,6 +982,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
+      # QUI-1365: con sobreventa, el disponible nace de sumar reserva, entrega y
+      # cancelación sobre la misma fila; solo la base real muestra si cuadra.
+      - name: Jest — disponible con sobreventa contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/inventory/shared/services/oversell-available.postgres.integration.spec.ts
       # QUI-1311: doble clic sobre una orden sin productos activos; solo con el
       # bloqueo real se ve que nace una sola orden y sale un solo reembolso.
       - name: Jest — orden sin ítems activos contra Postgres

@@ -239,6 +239,31 @@ describe('CostingService', () => {
     });
   });
 
+  // QUI-1365 (R50): un saldo negativo no tiene unidades que promediar.
+  describe('calculateCostOnReceipt — físico negativo', () => {
+    it.each([
+      { onHand: -10, received: 4, layer: 0 },
+      { onHand: -4, received: 4, layer: 0 }, // dividía por cero
+      { onHand: -3, received: 4, layer: 1 }, // daba −100
+      { onHand: -10, received: 15, layer: 5 },
+    ])('en $onHand entran $received a 50: costo 50 y capa de $layer', async ({ onHand, received, layer }) => {
+      (prismaService as any).stock_levels.findFirst.mockResolvedValue({
+        id: 7, product_id: 1, product_variant_id: null, location_id: 100,
+        quantity_on_hand: onHand, cost_per_unit: 100,
+      });
+      rawQuery.mockResolvedValue([]);
+      const result = await service.calculateCostOnReceipt({
+        product_id: 1, location_id: 100, quantity_received: received,
+        unit_cost: 50, costing_method: 'weighted_average',
+      });
+      expect(result.new_cost_per_unit).toBe(50);
+      expect(result.new_scoped_cost_per_unit).toBe(50);
+      expect(prismaService.inventory_cost_layers.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ quantity_remaining: layer }) }),
+      );
+    });
+  });
+
   describe('calculateCostOnReceipt — FIFO', () => {
     it('case 3: FIFO returns new_cost_per_unit = unit_cost (no average) and still creates layer', async () => {
       const existingStockLevel = {

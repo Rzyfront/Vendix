@@ -2095,6 +2095,10 @@ export class OrderDetailsPageComponent {
   showResolveRefundModal = signal(false);
   resolveRefundContext = signal<RefundRecord | null>(null);
   showReactivateModal = signal(false);
+  /** QUI-1365: con «Permitir sobreventa», la falta de stock no frena reactivar. */
+  readonly reactivateAllowsOversell = computed(
+    () => this.settingsFacade.settings()?.inventory?.allow_negative_stock === true,
+  );
   showRefundModal = signal(false);
   /** QUI-1300 — id del reembolso cuyo tiquete se está imprimiendo. */
   printingRefundId = signal<number | null>(null);
@@ -5980,10 +5984,18 @@ export class OrderDetailsPageComponent {
       .flowReactivateOrder(this.orderId, dto)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (order) => {
           this.showReactivateModal.set(false);
           this.isProcessingAction.set(false);
           this.toastService.success('Orden reactivada');
+          if (order?.stock_warnings?.length) {
+            this.toastService.warning(
+              formatStockWarningSummary(
+                order.stock_warnings,
+                'Se apartaron productos sin stock suficiente',
+              ),
+            );
+          }
           this.loadData();
         },
         error: (err) => {

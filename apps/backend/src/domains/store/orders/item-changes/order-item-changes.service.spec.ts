@@ -791,6 +791,45 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(p2.lines[0].stock_effect).toBe('none');
   });
 
+  // QUI-1365 — el combo no maneja inventario propio: lo apartado son sus productos.
+  it('bajar un combo suelta sus productos antes de reescribir la línea; subirlo o un restaurante no', async () => {
+    const combo = (over = {}) =>
+      mkLine(1, {
+        quantity: 5,
+        products: { id: 11, name: 'Combo', product_type: 'physical', track_inventory: false, is_combo: true },
+        ...over,
+      });
+    const run = async (industries: string[], quantity: number) => {
+      const ctx: any = build([combo()], { stores: { id: 4, organization_id: 1, industries } });
+      ctx.orderFlow.releaseComboLineReservationsInTx = jest.fn(async () => {
+        expect(ctx.db.order_items.update).not.toHaveBeenCalled();
+      });
+      const dto = { update: [{ order_item_id: 1, quantity }] };
+      const preview = await ctx.service.preview(ORDER_ID, dto);
+      await applyV(ctx, dto);
+      return { release: ctx.orderFlow.releaseComboLineReservationsInTx, effect: preview.lines[0].stock_effect };
+    };
+
+    const lowered = await run(['retail'], 2);
+    expect(lowered.effect).toBe('release');
+    expect(lowered.release).toHaveBeenCalledTimes(1);
+    expect(lowered.release.mock.calls[0][1]).toEqual({
+      storeId: 4, orderId: ORDER_ID, orderItemId: 1, comboProductId: 11, unitsBefore: 5, unitsAfter: 2,
+    });
+    expect((await run(['retail'], 6)).release).not.toHaveBeenCalled();
+    expect((await run(['restaurant'], 2)).release).not.toHaveBeenCalled();
+
+    // Quitarlo entero también lo avisa en la vista previa.
+    const removed = async (industries: string[]) => {
+      const ctx: any = build([combo(), mkLine(2)], { stores: { id: 4, organization_id: 1, industries } });
+      return (await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 1 }] })).lines[0];
+    };
+    expect(await removed(['retail'])).toMatchObject({
+      stock_effect: 'release', messages: ['Se liberará la reserva de stock'],
+    });
+    expect((await removed(['restaurant'])).stock_effect).toBe('none');
+  });
+
   it('L5) insumos faltantes de un plato nuevo: bloquea con OFF y avisa con ON', async () => {
     const ctx = build([mkLine(1)]);
     ctx.db.products.findMany.mockResolvedValue([
