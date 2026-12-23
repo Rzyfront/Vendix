@@ -353,6 +353,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // QUI-1063 — la orden nace de una reserva de hotel: su ciclo lo manda la reserva.
   ORD_RESERVATION_LOCKED_001:
     'Esta orden pertenece a una reserva de hotel. Gestiónala desde la reserva en Hotelería; no se reactiva desde Órdenes.',
+  // QUI-1361 — solo «Reactivar» devuelve la deuda a Cartera, cuotas y libros.
+  ORD_CREDIT_REACTIVATE_REQUIRED_001:
+    'Esta venta a crédito está cancelada. Para volver a usarla, abre la orden y elige «Reactivar»: así su deuda vuelve también a Cartera y a la contabilidad.',
+  ORD_CREDIT_CLOSED_001:
+    'Esta venta a crédito está cancelada o reembolsada: no se le pueden registrar abonos.',
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:
@@ -1509,6 +1514,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // QUI-1351 — pagos de mesa: confirma quien maneja caja; comprobante del comensal.
   POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001:
     'Solo quien maneja la caja puede confirmar este pago. Pídele a caja que lo confirme.',
+  // El backend manda el texto con el monto que falta; este es el respaldo.
+  PAYVAL_EXCEEDS_CREDIT_BALANCE:
+    'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:

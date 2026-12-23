@@ -44,6 +44,7 @@ import { OrderHistoryService } from '../orders/order-history/order-history.servi
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { BookingRequestValidator, SLOT_UNAVAILABLE_MESSAGE } from './booking-request-validator';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { isCancelledCreditSale } from '../orders/order-flow/credit-sale-closed.util';
 import { storeSupportsBookingArrival } from '../../../common/helpers/industry-capabilities.helper';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { ReservationDepositsService, type BookingCancelActor } from './reservation-deposits.service';
@@ -2735,6 +2736,20 @@ export class ReservationsService {
     booking: Awaited<ReturnType<ReservationsService['findOne']>>,
     dto: RescheduleBookingDto,
   ) {
+    // QUI-1361 — reabrir el pedido desde aquí no devolvería la deuda de un
+    // crédito cancelado: se rechaza antes de mover la cita.
+    if (dto.reopen_order === true && booking.order_id) {
+      const linked = await this.prisma.orders.findUnique({
+        where: { id: booking.order_id },
+        select: { state: true, payment_form: true },
+      });
+      if (isCancelledCreditSale(linked)) {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_CREDIT_REACTIVATE_REQUIRED_001,
+          'El pedido de esta reserva es a crédito y está cancelado. La tienda debe reactivarlo antes de cambiar la fecha.',
+        );
+      }
+    }
     // QUI-972: the reschedule may move the booking to another
     // professional (e.g. the current one has no schedule). Same
     // assignment validation as creation.

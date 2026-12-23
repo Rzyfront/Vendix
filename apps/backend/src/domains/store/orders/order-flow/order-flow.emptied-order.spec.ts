@@ -758,6 +758,19 @@ describe('OrderFlowService — orden sin ítems activos', () => {
         expect(r.debt).toMatchObject({ balance: 0, status: 'cancelled' });
       });
 
+      it('mesa a crédito pagada de más en línea: el sobrante ya está a favor y no se devuelve', async () => {
+        const payment = online(10, 'succeeded', 100, {
+          paid_at: new Date(),
+          gateway_response: {
+            reconciliation_required: true, reconciliation_reason: 'table_overpaid',
+            overpaid_amount: 40.5, applied_amount: 59.5,
+          },
+        });
+        const r = await run({ total_paid: D(59.5), payments: [payment] });
+        expect(r.legs).toEqual([[10, 59.5, undefined]]);
+        expect(r.warnings).toEqual(keeps('40,5'));
+      });
+
       it('si nada bajó la deuda: cancela sin devolver y el pago sigue recibido', async () => {
         const r = await run({ total_paid: D(0), payments: [creditLeg(10, 'succeeded', 100, 0)] });
         expect(r.legs).toEqual([]);

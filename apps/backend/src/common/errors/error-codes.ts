@@ -1846,6 +1846,19 @@ export const ErrorCodes = {
     devMessage:
       'Esta orden pertenece a una reserva de hotel: se gestiona desde la reserva, no se reactiva aquí',
   },
+  // QUI-1361 — solo «Reactivar» devuelve la deuda a Cartera, cuotas y libros.
+  ORD_CREDIT_REACTIVATE_REQUIRED_001: {
+    code: 'ORD_CREDIT_REACTIVATE_REQUIRED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito está cancelada. Para volver a usarla, abre la orden y elige «Reactivar»: así su deuda vuelve también a Cartera y a la contabilidad.',
+  },
+  ORD_CREDIT_CLOSED_001: {
+    code: 'ORD_CREDIT_CLOSED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito está cancelada o reembolsada: no se le pueden registrar abonos.',
+  },
   ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001: {
     code: 'ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001',
     httpStatus: 400,
@@ -8190,6 +8203,7 @@ export const ErrorCodes = {
   PAYVAL_SETTINGS_INVALID: { code: 'PAYVAL_SETTINGS_INVALID', httpStatus: 400, devMessage: 'La configuración del asistente tiene un valor fuera de rango.' },
   PAYVAL_BANK_ACCOUNT_INVALID: { code: 'PAYVAL_BANK_ACCOUNT_INVALID', httpStatus: 400, devMessage: 'Elige cuentas bancarias activas de la tienda.' },
   PAYVAL_PARTIAL_PAYMENT: { code: 'PAYVAL_PARTIAL_PAYMENT', httpStatus: 409, devMessage: 'Esta transferencia no cubre el saldo de la orden o la orden tiene otro pago por confirmar. Usa «Registrar pago» en la orden.' },
+  PAYVAL_EXCEEDS_CREDIT_BALANCE: { code: 'PAYVAL_EXCEEDS_CREDIT_BALANCE', httpStatus: 409, devMessage: 'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.' },
   PAYVAL_NOTICE_MISMATCH: { code: 'PAYVAL_NOTICE_MISMATCH', httpStatus: 409, devMessage: 'El aviso no corresponde a este pago: el valor o la cuenta de destino no coinciden.' },
   PAYVAL_MAILBOX_UNAVAILABLE: { code: 'PAYVAL_MAILBOX_UNAVAILABLE', httpStatus: 409, devMessage: 'La recepción de correos no está habilitada en este entorno.' },
   PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso está fuera de la ventana del pago o llegó a una cuenta no configurada: confirma que verificaste el pago en tu banco para usarlo.' },

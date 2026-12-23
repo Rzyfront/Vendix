@@ -1,3 +1,4 @@
+import { isCancelledCreditSale } from '../credit-sale-closed.util';
 import {
   belongsToSale,
   creditUnappliedAmount,
@@ -3410,6 +3411,7 @@ export class RefundFlowService {
       } : {}),
     };
     let deliveryId: number | null = null;
+    let voidsCreditSale = false;
     try {
       await this.prisma.$transaction(async (tx) => {
         // Serialize two manual completions for the same order, so the prior
@@ -3527,6 +3529,11 @@ export class RefundFlowService {
           // bajo el lock de la orden: si el re-agregado falla, el resolve
           // entero revierte en vez de dejar caché y ledger descuadrados.
           await this.coverageService?.recomputeLineCache(tx, orderId);
+          const current = await tx.orders.findFirst({
+            where: { id: orderId },
+            select: { state: true, payment_form: true },
+          });
+          voidsCreditSale = isCancelledCreditSale(current);
         }
       });
     } catch (error) {
@@ -3534,6 +3541,17 @@ export class RefundFlowService {
         throw new VendixHttpException(ErrorCodes.REF_RESOLUTION_CONFLICT_001);
       }
       throw error;
+    }
+    // QUI-1361 — al cancelar el crédito, la reversa dejó esta parte para el
+    // asiento del reembolso, que ya no llegará: contabilidad la completa.
+    if (voidsCreditSale) {
+      this.eventEmitter.emit('credit_sale.voided', {
+        order_id: orderId,
+        order_number: order.order_number,
+        organization_id: order.stores.organization_id,
+        store_id: order.store_id,
+        user_id: userId,
+      });
     }
     const updatedRefund = { ...refund, ...updateData };
     // Paso 5 — `payoutChannel` es un canal directo (cash/bank_transfer/

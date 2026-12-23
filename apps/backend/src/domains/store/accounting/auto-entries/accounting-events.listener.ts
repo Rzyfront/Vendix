@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -446,6 +447,43 @@ export class AccountingEventsListener {
         `Failed to reverse auto-entry for payment.voided #${event.payment_id}: ${error.message}`,
         error.stack,
       );
+    }
+  }
+
+  /**
+   * QUI-1361 — venta a crédito cancelada: reversa lo que quede de su asiento.
+   * No lanza hacia el emisor: la cancelación ya se completó.
+   */
+  @OnEvent('credit_sale.voided')
+  async handleCreditSaleVoided(event: CreditSaleLifecycleEvent) {
+    await this.runCreditSaleLifecycle('credit_sale.voided', event, () =>
+      this.auto_entry_service.onCreditSaleVoided(event),
+    );
+  }
+
+  /** QUI-1361 — reactivar esa venta la devuelve a la contabilidad. */
+  @OnEvent('credit_sale.reactivated')
+  async handleCreditSaleReactivated(event: CreditSaleLifecycleEvent) {
+    await this.runCreditSaleLifecycle('credit_sale.reactivated', event, () =>
+      this.auto_entry_service.onCreditSaleReactivated(event),
+    );
+  }
+
+  private async runCreditSaleLifecycle(
+    name: string,
+    event: CreditSaleLifecycleEvent,
+    run: () => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'credit_sales', event.organization_id))) return;
+      await run();
+      this.logger.log(`Auto-entry processed for ${name} #${event.order_id}`);
+    } catch (error) {
+      this.logger.error(
+        `Failed to process ${name} #${event.order_id}: ${error.message}`,
+        error.stack,
+      );
+      await this.auto_entry_service.recordCreditSaleLifecycleFailure(event, error);
     }
   }
 

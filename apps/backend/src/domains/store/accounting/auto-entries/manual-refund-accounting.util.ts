@@ -4,6 +4,7 @@ import {
   scaleBreakdownToTotal,
   type TaxBreakdownItem,
 } from '../../../../common/interfaces/tax-breakdown.interface';
+import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import {
   proportionalShippingTaxCents,
   prorateShippingTaxRefundCents,
@@ -61,6 +62,22 @@ const declaredTipCents = (row: ManualRefundFiscalRow): number | null => {
 
 const unbookedCents = (row: ManualRefundFiscalRow): number =>
   cents(Number((row.gateway_response as Record<string, unknown> | null)?.[UNBOOKED_REFUND_KEY] ?? 0));
+
+/**
+ * Part of a refund that is given back without an entry. A reversal confirmed by
+ * the gateway replaces the snapshot of the row: the payment it returned says it.
+ */
+export function unbookedRefundAmount(row: {
+  amount?: unknown;
+  notes?: string | null;
+  gateway_response?: unknown;
+  payments?: { amount?: unknown; gateway_response?: unknown } | null;
+}): number {
+  const snapshot = row.gateway_response as Record<string, unknown> | null | undefined;
+  if (snapshot?.[UNBOOKED_REFUND_KEY] != null) return Number(snapshot[UNBOOKED_REFUND_KEY]);
+  if (snapshot?.[REFUND_TIP_KEY] != null || !row.payments || !isAdr13Leg(row.notes)) return 0;
+  return Math.min(unbookedPaymentAmount(row.payments), Number(row.amount ?? 0));
+}
 
 /** ADR-13 legs always store the tip outside `subtotal_refund`: residual = tip. */
 const isAdr13Leg = (notes: string | null | undefined): boolean =>
