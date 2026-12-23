@@ -206,6 +206,7 @@ describe('CheckoutService — línea inclusiva por bruto de línea (A.2)', () =>
         {
           provide: StockValidatorService,
           useValue: {
+            resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowOversell: false }),
             resolveEffectiveTracking: jest.fn().mockReturnValue(false),
             validateAvailability: jest
               .fn()

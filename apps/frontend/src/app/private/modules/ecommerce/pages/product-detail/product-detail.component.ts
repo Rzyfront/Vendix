@@ -186,7 +186,9 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                     <span class="s-text">Servicio disponible</span>
                   } @else if (isOnDemand()) {
                     <span class="s-dot on-demand"></span>
-                    <span class="s-text">Disponible bajo pedido</span>
+                    <span class="s-text">{{
+                      product()?.stock_hidden ? 'Disponible' : 'Disponible bajo pedido'
+                    }}</span>
                   } @else if (displayStock() === 0) {
                     <span class="s-dot err"></span>
                     <span class="s-text">Agotado</span>

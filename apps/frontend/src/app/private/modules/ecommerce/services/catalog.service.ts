@@ -142,6 +142,8 @@ export interface EcommerceProduct {
   stock_quantity: number | null;
   track_inventory?: boolean;
   available_stock: number | null;
+  /** QUI-1363: la tienda permite sobreventa; no se muestra nada de existencias. */
+  stock_hidden?: boolean;
   is_available: boolean;
   final_price: number;
   /** Tax-inclusive regular price from the same server resolver as final_price. */

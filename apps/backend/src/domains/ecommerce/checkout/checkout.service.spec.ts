@@ -10,6 +10,7 @@ import { TaxesService } from '../../store/taxes/taxes.service';
 import { SettingsService } from '../../store/settings/settings.service';
 import { StockLevelManager } from '../../store/inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../../store/inventory/shared/services/stock-validator.service';
+import { SellableStockAllocator } from '../../store/inventory/shared/services/sellable-stock-allocator.service';
 import { PriceResolverService } from '../../store/products/services/price-resolver.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiProcessor } from '../../store/payments/processors/wompi/wompi.processor';
@@ -312,6 +313,7 @@ describe('CheckoutService - promotions and coupons', () => {
         {
           provide: StockValidatorService,
           useValue: {
+            resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowOversell: false }),
             resolveEffectiveTracking: jest.fn().mockReturnValue(false),
             validateAvailability: jest
               .fn()
@@ -3216,6 +3218,105 @@ describe('CheckoutService - promotions and coupons', () => {
     });
   });
 
+  describe('QUI-1363 — «Permitir sobreventa» en línea', () => {
+    const run = {
+      'checkout()': (quantity = 5) =>
+        service.checkout({ payment_method_id: 7, items: [{ product_id: PRODUCT_BASE.id, quantity }] } as any),
+      'whatsappCheckout()': (quantity = 5) =>
+        service.whatsappCheckout({ items: [{ product_id: PRODUCT_BASE.id, quantity }] } as any),
+    };
+    let stock: any;
+    let validator: any;
+
+    function setup(allowOversell: boolean, over: object = {}, stockByLocation: Record<number, number> = {}) {
+      const product = buildProduct({ track_inventory: true, ...over } as any);
+      prisma.products.findUnique.mockResolvedValue(product);
+      stock = (service as any).stockLevelManager;
+      stock.releaseReservationsByReference = jest.fn().mockResolvedValue(undefined);
+      validator = (service as any).stockValidatorService;
+      validator.resolveInventoryPolicy.mockResolvedValue({ allowOversell });
+      validator.resolveEffectiveTracking.mockReturnValue(true);
+      validator.validateAvailability.mockResolvedValue({ isAvailable: false, available: 2 });
+      // El repartidor real sobre existencias de prueba: la misma ruta de la caja.
+      const allocator = new SellableStockAllocator({} as any);
+      jest.spyOn(allocator, 'resolveOrderSaleLocationIds').mockResolvedValue(null);
+      jest.spyOn(allocator, 'getSellableLevels').mockResolvedValue(
+        Object.entries(stockByLocation).map(([id, quantity_available]) => ({ location_id: Number(id), quantity_available })),
+      );
+      (service as any).sellableStockAllocator = allocator;
+      prisma.orders.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      prisma.payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      mockOrderCreate(10000);
+    }
+    /** [bodega, unidades, permite negativo] de cada reserva. */
+    const reserved = () => stock.reserveStock.mock.calls.map((c: any[]) => [c[2], c[3], c[12]]);
+
+    describe.each(Object.keys(run) as Array<keyof typeof run>)('%s', (name) => {
+      it('activa sin existencias: crea la orden y reserva el total una sola vez, en negativo', async () => {
+        setup(true);
+        await run[name]();
+        expect(prisma.orders.create).toHaveBeenCalledTimes(1);
+        expect(reserved()).toEqual([[1, 5, true]]);
+        expect(validator.validateAvailability).not.toHaveBeenCalled();
+        expect(validator.resolveInventoryPolicy).toHaveBeenCalledTimes(1);
+        expect(validator.resolveInventoryPolicy).toHaveBeenCalledWith(STORE_ID);
+      });
+
+      it('activa con existencias repartidas: usa lo que hay y el faltante cae en una bodega', async () => {
+        setup(true, {}, { 3: 2, 4: 1 });
+        await run[name]();
+        expect(reserved()).toEqual([[3, 4, true], [4, 1, true]]);
+      });
+
+      it('activa con número de serie: rechaza antes de crear la orden y sin cantidades', async () => {
+        setup(true, { requires_serial_numbers: true });
+        const error: any = await run[name]().catch((e: unknown) => e);
+        expect(error.errorCode).toBe(ErrorCodes.ECOM_PRODUCT_002.code);
+        expect(error.message).toBe('Producto Base no está disponible en este momento.');
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('activa con número de serie: perder la última unidad al reservar tampoco dice cuánto queda', async () => {
+        setup(true, { requires_serial_numbers: true });
+        validator.validateAvailability.mockResolvedValue({ isAvailable: true, available: 9 });
+        stock.reserveStock.mockRejectedValueOnce(
+          new VendixHttpException(ErrorCodes.INV_STOCK_001, 'dejaría el disponible en -1'),
+        );
+        const error: any = await run[name]().catch((e: unknown) => e);
+        expect(error.message).toBe('Producto Base no está disponible en este momento.');
+      });
+
+      it('apagada: mismo rechazo de siempre, sin orden ni reserva', async () => {
+        setup(false);
+        await expect(run[name]()).rejects.toMatchObject({
+          errorCode: ErrorCodes.ECOM_CART_003.code,
+          message: 'Insufficient stock for Producto Base: requested 5, available 2',
+        });
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+        expect(stock.reserveStock).not.toHaveBeenCalled();
+      });
+
+      it('apagada con existencias: la reserva conserva sus argumentos', async () => {
+        setup(false);
+        validator.validateAvailability.mockResolvedValue({ isAvailable: true, available: 9 });
+        await run[name]();
+        expect(stock.reserveStock.mock.calls).toEqual([
+          [PRODUCT_BASE.id, undefined, 1, 5, 'order', 1, undefined, false],
+        ]);
+      });
+    });
+
+    it('activa en organización con bodega central: reserva todo en la central', async () => {
+      setup(true, {}, { 3: 2 });
+      jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(6);
+      const scope = (service as any).operatingScopeService;
+      scope.getOperatingScope.mockResolvedValue('ORGANIZATION');
+      scope.findCentralWarehouse.mockResolvedValue({ id: 77 });
+      await run['checkout()']();
+      expect(reserved()).toEqual([[77, 5, true]]);
+    });
+  });
+
   describe('QUI-999 — destino de la línea en el checkout', () => {
     const DISH_ID = 300;
 
@@ -3430,6 +3531,17 @@ describe('CheckoutService - promotions and coupons', () => {
         items: [{ product_id: COMBO_ID, quantity }],
       } as any);
     }
+
+    it('QUI-1363: con sobreventa el combo se vende y sus productos quedan en negativo', async () => {
+      setupCombo({ industries: [], vasoStock: 0 });
+      (service as any).stockValidatorService.resolveInventoryPolicy.mockResolvedValue({ allowOversell: true });
+      await checkoutCombo(2);
+      const reserve = (service as any).stockLevelManager.reserveStock;
+      expect(reserve.mock.calls.map((c: any[]) => [c[0], c[3], c[12]])).toEqual([
+        [VASO_ID, 4, true],
+        [LICUADORA_ID, 2, true],
+      ]);
+    });
 
     it('reserva los productos incluidos (cantidad × combos), no el combo', async () => {
       setupCombo({ industries: [], vasoStock: 10 });
