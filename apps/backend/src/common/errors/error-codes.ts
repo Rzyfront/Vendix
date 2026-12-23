@@ -2936,6 +2936,12 @@ export const ErrorCodes = {
     devMessage:
       'No pudimos consultar en la pasarela si este dinero ya salió, así que todavía no se puede marcar como «Fallido». Inténtalo de nuevo en unos minutos. Si ya lo devolviste por otro medio, márcalo como «Completado» con ese canal.',
   },
+  REFUND_GATEWAY_STILL_APPROVED_001: {
+    code: 'REFUND_GATEWAY_STILL_APPROVED_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi responde que este pago sigue aprobado: todavía no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Si ya lo devolviste por otro medio, elige ese canal. Si no, márcalo como «Fallido» y vuelve a intentarlo.',
+  },
   REFUND_GATEWAY_CHANNEL_001: {
     code: 'REFUND_GATEWAY_CHANNEL_001',
     httpStatus: 409,

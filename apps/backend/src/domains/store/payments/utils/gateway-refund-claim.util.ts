@@ -1,4 +1,4 @@
-import { refunds_state_enum } from '@prisma/client';
+import { Prisma, refunds_state_enum } from '@prisma/client';
 
 /**
  * QUI-1359 — reserva de una devolución por pasarela.
@@ -23,3 +23,37 @@ export const gatewayRefundClaim = (now = Date.now()) => ({
   awaiting_gateway: true,
   answer_due_at: new Date(now + GATEWAY_ANSWER_WINDOW_MS).toISOString(),
 });
+
+/**
+ * Bloquea la fila del reembolso antes de guardar una respuesta SIN confirmar. `true`:
+ * mientras tanto llegó el aviso de que la pasarela sí devolvió, y no se puede pisar.
+ */
+export async function lockRefundAndReadVoidNotice(
+  tx: Prisma.TransactionClient,
+  refundId: number,
+): Promise<boolean> {
+  await tx.$queryRaw`SELECT id FROM refunds WHERE id = ${refundId} FOR UPDATE`;
+  const row = await tx.refunds.findFirst({
+    where: { id: refundId },
+    select: { gateway_response: true },
+  });
+  const saved = row?.gateway_response as { gateway_reversed?: unknown } | null | undefined;
+  return saved?.gateway_reversed === true;
+}
+
+/** La pasarela avisó que devolvió un pago cuyo reembolso no estaba cerrado por ella. */
+export const GATEWAY_VOID_NOTICED_EVENT = 'refund.gateway_void_noticed';
+
+export interface GatewayVoidNoticedEvent {
+  store_id: number;
+  order_id: number;
+  order_number: string | null;
+  payment_id: number;
+  refund_id: number;
+  amount: number;
+  /**
+   * `to_close`: falta completar el reembolso. `paid_twice`: la venta también tiene un
+   * reembolso por otro medio. `failed`: figura «Fallido» y no se pudo reabrir.
+   */
+  outcome: 'to_close' | 'paid_twice' | 'failed';
+}

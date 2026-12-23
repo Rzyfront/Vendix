@@ -1665,6 +1665,8 @@ export class WebhookHandlerService {
       return;
     }
 
+    if (txn.status === 'VOIDED' && (await this.noteWompiVoid(payment, txn))) return;
+
     // Wompi-specific patches that don't apply to other processors:
     const extraUpdate: Record<string, any> = {};
 
@@ -1700,6 +1702,35 @@ export class WebhookHandlerService {
       chargedAmount:
         txn?.amount_in_cents != null ? Number(txn.amount_in_cents) / 100 : undefined,
     });
+  }
+
+  /**
+   * QUI-1359 — Wompi anuló un pago que Vendix ya recibió. El aviso no cambia el pago,
+   * la orden, el inventario ni los asientos: queda como constancia en el reembolso de
+   * ese pago y se le avisa a la tienda. `false`: el pago no se había recibido y sigue
+   * el camino normal.
+   */
+  private async noteWompiVoid(
+    payment: { id: number; order_id: number; state: string; transaction_id?: string | null },
+    txn: { id?: unknown },
+  ): Promise<boolean> {
+    if (!(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state)) return false;
+    // Una misma referencia puede tener varios intentos: solo cuenta el que se cobró.
+    if (payment.transaction_id !== String(txn.id)) {
+      this.logger.warn(`Payment ${payment.id}: VOIDED notice of another transaction (${txn.id}), ignored`);
+      return true;
+    }
+    const order = await this.prisma.withoutScope().orders.findUnique({
+      where: { id: payment.order_id },
+      select: { store_id: true },
+    });
+    if (order) {
+      await this.storeContextRunner.runInStoreContext(order.store_id, () =>
+        this.orderFlowService.recordGatewayVoid({
+          paymentId: payment.id, orderId: payment.order_id, storeId: order.store_id,
+        }));
+    }
+    return true;
   }
 
   private async handleDispute(

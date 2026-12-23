@@ -12410,6 +12410,16 @@ export class OrderFlowService {
     };
   }
 
+  /** QUI-1359 — aviso de la pasarela de que devolvió un pago (`RefundFlowService`). */
+  async recordGatewayVoid(
+    input: Parameters<RefundFlowService['recordGatewayVoid']>[0],
+  ): Promise<void> {
+    if (!this.refundFlowService) {
+      throw new InternalServerErrorException('RefundFlowService no disponible para registrar la devolución de la pasarela');
+    }
+    await this.refundFlowService.recordGatewayVoid(input);
+  }
+
   /**
    * QUI-1287 — cierre del tramo en línea de un abono, cuando Wompi avisa, la
    * conciliación lo consulta o vence. Corre en el contexto de la tienda.

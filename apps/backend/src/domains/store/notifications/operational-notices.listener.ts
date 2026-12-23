@@ -11,6 +11,10 @@ import {
   type ResolutionThresholdNotice,
 } from '../invoicing/utils/resolution-threshold-notice';
 import {
+  GATEWAY_VOID_NOTICED_EVENT,
+  type GatewayVoidNoticedEvent,
+} from '../payments/utils/gateway-refund-claim.util';
+import {
   formatStoreDate,
   formatStoreTime,
   resolveTimezoneCascade,
@@ -144,6 +148,38 @@ export class OperationalNoticesListener {
           amount: event.amount,
           unapplied_amount: event.unapplied_amount,
           reason: 'credit_online_payment_unapplied',
+          flow_variant: 'late_payment',
+          route: `/admin/orders/sales/${event.order_id}`,
+        },
+      );
+    });
+  }
+
+  /** QUI-1359: la pasarela devolvió un pago que Vendix no había cerrado como devuelto. */
+  @OnEvent(GATEWAY_VOID_NOTICED_EVENT)
+  async handleGatewayVoidNoticed(event: GatewayVoidNoticedEvent): Promise<void> {
+    await this.safely(GATEWAY_VOID_NOTICED_EVENT, async () => {
+      const order = event.order_number ? `del pedido ${event.order_number}` : `del pedido #${event.order_id}`;
+      const next = {
+        to_close:
+          'No lo devuelvas otra vez: abre la orden y completa el reembolso por «Pasarela de pago».',
+        paid_twice:
+          'La venta también tiene un reembolso por otro medio: el cliente pudo recibir el dinero dos veces. Revísalo.',
+        failed:
+          'El reembolso figura «Fallido», pero el dinero sí salió: no lo devuelvas otra vez por otro medio.',
+      }[event.outcome];
+      await this.notify(
+        event.store_id,
+        'payment_received',
+        event.outcome === 'paid_twice' ? 'Posible devolución doble' : 'Wompi ya devolvió un pago',
+        `Wompi devolvió ${money(event.amount)} ${order}. ${next}`,
+        {
+          order_id: event.order_id,
+          order_number: event.order_number,
+          payment_id: event.payment_id,
+          refund_id: event.refund_id,
+          amount: event.amount,
+          reason: `gateway_void_${event.outcome}`,
           flow_variant: 'late_payment',
           route: `/admin/orders/sales/${event.order_id}`,
         },

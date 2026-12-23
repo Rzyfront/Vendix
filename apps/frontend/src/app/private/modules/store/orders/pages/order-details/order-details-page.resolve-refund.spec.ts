@@ -37,8 +37,7 @@ describe('OrderDetailsPageComponent — resolver un reembolso a mano', () => {
     expect(channel(self)).toBe('');
   });
 
-  it('si al consultarla la pasarela ya devolvió, cierra el formulario y recarga el historial', () => {
-    const self = page();
+  const submitWithError = (self: any, code: string, form: Record<string, string>) => {
     Object.assign(self, {
       orderId: '1', ERROR_COPY: {}, destroyRef: { onDestroy: () => () => undefined },
       isProcessingAction: signal(false),
@@ -46,16 +45,30 @@ describe('OrderDetailsPageComponent — resolver un reembolso a mano', () => {
       loadRefunds: jasmine.createSpy('loadRefunds'),
       ordersFlowService: {
         resolveRefund: () => throwError(() => new HttpErrorResponse({
-          status: 409, error: { error_code: 'REFUND_GATEWAY_REVERSED_001', message: 'ya devolvió' },
+          status: 409, error: { error_code: code, message: 'aviso' },
         })),
       },
     });
     self.openResolveRefundModal({ id: 900, gateway_response: { awaiting_gateway: true } });
-    self.resolveRefundForm.patchValue({ target_state: 'failed', resolution_notes: 'No aparece' });
-    self.syncResolvePayoutValidators('failed');
+    self.resolveRefundForm.patchValue({ resolution_notes: 'Revisado', ...form });
+    self.syncResolvePayoutValidators(form['target_state']);
     self.submitResolveRefund();
+  };
+
+  it('si al consultarla la pasarela ya devolvió, cierra el formulario y recarga el historial', () => {
+    const self = page();
+    submitWithError(self, 'REFUND_GATEWAY_REVERSED_001', { target_state: 'failed' });
     expect(self.toastService.error).toHaveBeenCalled();
     expect(self.showResolveRefundModal()).toBeFalse();
     expect(self.loadRefunds).toHaveBeenCalledTimes(1);
+  });
+
+  it('si la pasarela dice que el pago sigue aprobado, avisa y deja el formulario abierto para cambiar', () => {
+    const self = page();
+    submitWithError(self, 'REFUND_GATEWAY_STILL_APPROVED_001', {
+      target_state: 'completed', payout_channel: 'gateway', payout_reference: 'COMP-1',
+    });
+    expect(self.toastService.error).toHaveBeenCalledOnceWith(jasmine.stringContaining('sigue aprobado'));
+    expect(self.showResolveRefundModal()).toBeTrue();
   });
 });

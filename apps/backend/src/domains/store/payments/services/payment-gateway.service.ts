@@ -25,7 +25,11 @@ import { isBankAccountAvailableInStore } from '@common/helpers/bank-account-avai
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import { fromCents, readCreditOnlineLeg, toCents } from '../utils/credit-payment-legs.util';
-import { OPEN_GATEWAY_REFUND_STATES, gatewayRefundClaim } from '../utils/gateway-refund-claim.util';
+import {
+  OPEN_GATEWAY_REFUND_STATES,
+  gatewayRefundClaim,
+  lockRefundAndReadVoidNotice,
+} from '../utils/gateway-refund-claim.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
 
@@ -1278,6 +1282,7 @@ export class PaymentGatewayService {
         db,
       );
     };
+    let returned = false;
     try {
       if (completed) {
         // El reembolso y la orden se cierran juntos: si la orden no se puede marcar,
@@ -1290,7 +1295,26 @@ export class PaymentGatewayService {
           { timeout: 20_000, maxWait: 5_000 },
         );
       } else {
-        await save(this.prisma);
+        returned = await this.prisma.$transaction(async (tx) => {
+          await lockOrderLifecycle(tx, claim.order_id, claim.store_id);
+          if (!(await lockRefundAndReadVoidNotice(tx, claim.id))) {
+            await save(tx);
+            return false;
+          }
+          // El aviso de la pasarela llegó antes que esta respuesta: sí devolvió.
+          await tx.refunds.updateMany({
+            where,
+            data: {
+              gateway_response: {
+                gateway_reversed: true,
+                message: result.message ?? null,
+                gateway: result.gatewayResponse ?? null,
+              },
+              updated_at: new Date(),
+            },
+          });
+          return true;
+        });
       }
     } catch (error) {
       this.logger.error(
@@ -1315,6 +1339,11 @@ export class PaymentGatewayService {
           })
           .catch(() => undefined);
       }
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001, undefined, {
+        refund_id: claim.id,
+      });
+    }
+    if (returned) {
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001, undefined, {
         refund_id: claim.id,
       });

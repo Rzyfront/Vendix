@@ -2903,6 +2903,29 @@
                         La pasarela ya devolvió este dinero, pero falta cerrarlo en Vendix. Pulsa «Resolver manualmente» y márcala como completada: ahí vuelven los productos al inventario.
                       </p>
                     }
+                    @if (refund.gateway_response?.gateway_reversed && refund.state === "failed") {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="refund-failed-gateway-reversed"
+                      >
+                        Wompi avisó que sí devolvió este dinero. No lo devuelvas otra vez por otro medio.
+                      </p>
+                    }
+                    @if (
+                      refund.gateway_response?.gateway_reversed &&
+                      refund.state === "completed" &&
+                      refund.refund_method !== "gateway" &&
+                      refund.refund_method !== "original_payment"
+                    ) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="refund-paid-twice"
+                      >
+                        Wompi también devolvió este pago: el cliente pudo recibir el dinero dos veces. Revísalo con el cliente.
+                      </p>
+                    }
                     @if (refund.state === "completed" && refund.gateway_response?.stock_pending) {
                       <p
                         class="mt-2 mb-1 text-xs font-semibold text-warning"
