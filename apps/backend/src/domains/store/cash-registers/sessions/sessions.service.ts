@@ -1361,12 +1361,21 @@ export class SessionsService {
     ];
     let order_ids: number[] = [];
     const sale_all_by_order = new Map<number, number>();
+    // Cobros anulados de esas órdenes, en cualquier sesión.
+    const voided_by_order = new Map<number, number>();
     if (candidate_ids.length) {
       const all_sales = await this.prisma.cash_register_movements.findMany({
-        where: { type: 'sale', order_id: { in: candidate_ids } },
+        where: {
+          order_id: { in: candidate_ids },
+          OR: [
+            { type: 'sale' },
+            { type: 'refund', reference: { startsWith: 'payment_cancelled' } },
+          ],
+        },
         select: {
           id: true,
           type: true,
+          reference: true,
           order_id: true,
           session_id: true,
           amount: true,
@@ -1376,6 +1385,12 @@ export class SessionsService {
       });
       const first_session = new Map<number, number>();
       for (const m of all_sales) {
+        if (m.type === 'refund' && m.reference?.startsWith('payment_cancelled')) {
+          voided_by_order.set(
+            m.order_id!,
+            (voided_by_order.get(m.order_id!) ?? 0) + toCents(m.amount),
+          );
+        }
         if (m.type !== undefined && m.type !== 'sale') continue;
         sale_all_by_order.set(
           m.order_id!,
@@ -1660,15 +1675,17 @@ export class SessionsService {
           `Orden ${label}: pagada en parte en otra sesión (esta sesión ${fromCents(session_c)} de ${fromCents(all_c)} cobrado).`,
         );
       }
-      if (all_c < total_c) {
+      // Un cobro anulado ya no paga la orden (ni su propina).
+      const paid_c = all_c - (voided_by_order.get(o.id) ?? 0);
+      if (paid_c < total_c) {
         sales_match = false;
         integrity_notes.push(
-          `Orden ${label}: cobrado ${fromCents(all_c)} de ${fromCents(total_c)} (pago parcial o saldo pendiente).`,
+          `Orden ${label}: cobrado ${fromCents(paid_c)} de ${fromCents(total_c)} (pago parcial o saldo pendiente).`,
         );
-      } else if (all_c > total_c) {
+      } else if (paid_c > total_c) {
         sales_match = false;
         integrity_notes.push(
-          `Orden ${label}: cobrado ${fromCents(all_c)} excede el total ${fromCents(total_c)}.`,
+          `Orden ${label}: cobrado ${fromCents(paid_c)} excede el total ${fromCents(total_c)}.`,
         );
       }
     }

@@ -1,3 +1,4 @@
+import { computePaymentSaleShare } from './payment-sale-share.util';
 import { chargedTipField, resolveChargedTips, tipRemovedByVoid } from './payment-charged-tip.util';
 
 const pay = (amount: number, charged_tip?: number, state = 'succeeded') => ({
@@ -6,8 +7,8 @@ const pay = (amount: number, charged_tip?: number, state = 'succeeded') => ({
   withheld_amount: 0,
   gateway_response: { change: 0, ...chargedTipField(charged_tip) },
 });
-const txWith = (tip_amount: number | null, payments: unknown[]) =>
-  ({ orders: { findFirst: jest.fn().mockResolvedValue({ tip_amount, payments }) } }) as any;
+const txWith = (tip_amount: number | null, payments: unknown[], grand_total = 0) =>
+  ({ orders: { findFirst: jest.fn().mockResolvedValue({ tip_amount, grand_total, payments }) } }) as any;
 
 describe('resolveChargedTips: qué propina trae cada cobro', () => {
   it('un solo pago trae toda la propina de la orden', async () => {
@@ -25,6 +26,29 @@ describe('resolveChargedTips: qué propina trae cada cobro', () => {
   it('varios métodos: se reparte por monto y cierra al centavo', async () => {
     const tips = await resolveChargedTips(txWith(100, []), 1, [10, 10, 10]);
     expect(tips).toEqual([33.33, 33.33, 33.34]);
+  });
+
+  it('dos cobros parciales: cada uno anota la misma propina que su asiento', async () => {
+    const booked = (amount: number, prior_amounts: number[]) =>
+      computePaymentSaleShare({
+        subtotal_amount: 100000, tax_amount: 0, tip_amount: 10000, grand_total: 110000, amount, prior_amounts,
+      })?.tip_amount;
+
+    const first = await resolveChargedTips(txWith(10000, [], 110000), 1, [5000]);
+    expect(first).toEqual([454.55]);
+    expect(first[0]).toBe(booked(5000, []));
+
+    const second = await resolveChargedTips(txWith(10000, [pay(5000, first[0])], 110000), 1, [105000]);
+    expect(second).toEqual([9545.45]);
+    expect(second[0]).toBe(booked(105000, [5000]));
+  });
+
+  it('un abono con varios métodos reparte solo la parte del abono', async () => {
+    expect(await resolveChargedTips(txWith(10000, [], 110000), 1, [22000, 33000])).toEqual([2000, 3000]);
+  });
+
+  it('la propina agregada con el último cobro sigue siendo toda de él', async () => {
+    expect(await resolveChargedTips(txWith(4000, [pay(60000, 0)], 114000), 1, [54000])).toEqual([4000]);
   });
 
   it('un pago anulado o pendiente no cuenta; uno devuelto en parte sí', async () => {

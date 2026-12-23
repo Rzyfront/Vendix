@@ -38,30 +38,38 @@ function knownTipCents(payments: SettledPaymentRow[]): number | null {
 /**
  * Propina que trae el cobro que se está registrando, repartida entre sus tramos
  * por monto (residuo en el último): la de la orden menos la de los pagos que ya
- * tenía. Se llama ANTES de crear las filas, con la propina ya en la orden.
+ * tenía. Un abono que no salda la orden trae solo su parte proporcional, como en
+ * su asiento. Se llama ANTES de crear las filas, con la propina ya en la orden.
+ * `settledAmounts` es lo que salda cada tramo (cobrado + retención).
  * `[]` cuando no se sabe la de un pago anterior.
  */
 export async function resolveChargedTips(
   tx: Prisma.TransactionClient,
   orderId: number,
-  legAmounts: number[],
+  settledAmounts: number[],
 ): Promise<number[]> {
   const order = await tx.orders.findFirst({
     where: { id: orderId },
     select: {
       tip_amount: true,
+      grand_total: true,
       payments: {
         select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
       },
     },
   });
-  const prior = knownTipCents(
-    (order?.payments ?? []).filter((payment) => SETTLED_PAYMENT_STATES.has(payment.state)),
+  const priorPayments = (order?.payments ?? []).filter((payment) =>
+    SETTLED_PAYMENT_STATES.has(payment.state),
   );
+  const prior = knownTipCents(priorPayments);
   if (!order || prior == null) return [];
-  const brought = Math.max(0, toCents(order.tip_amount) - prior);
-  const weights = legAmounts.map(toCents);
+  const pendingTip = Math.max(0, toCents(order.tip_amount) - prior);
+  const weights = settledAmounts.map(toCents);
   const total = sum(weights);
+  const outstanding =
+    toCents(order.grand_total) - sum(priorPayments.map((p) => toCents(settledPaymentAmount(p))));
+  const brought =
+    total < outstanding ? Math.round((pendingTip * total) / outstanding) : pendingTip;
   const tips = weights.map((weight) => (total > 0 ? Math.floor((brought * weight) / total) : 0));
   if (tips.length > 0) tips[tips.length - 1] += brought - sum(tips);
   return tips.map((tip) => tip / 100);

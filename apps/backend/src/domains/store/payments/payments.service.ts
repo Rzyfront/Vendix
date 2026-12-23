@@ -8893,7 +8893,16 @@ export class PaymentsService {
       methodsById[leg.store_payment_method_id]?.type === 'wallet',
     );
     let walletKeyClaimed = false;
-    const chargedTips = await resolveChargedTips(tx, order.id, legs.map((leg) => Number(leg.amount)));
+    const chargedTips = await resolveChargedTips(
+      tx,
+      order.id,
+      legs.map((leg, i) =>
+        (withholdingByLeg[i] ?? []).reduce(
+          (sum, line) => sum + Number(line.amount || 0),
+          Number(leg.amount),
+        ),
+      ),
+    );
     for (const [legIndex, leg] of legs.entries()) {
       const isWallet = methodsById[leg.store_payment_method_id]?.type === 'wallet';
       const legWithholdingLines = withholdingByLeg[legIndex] ?? [];
@@ -9339,7 +9348,9 @@ export class PaymentsService {
       resolvedBankAccountId = account.id;
     }
 
-    const [chargedTip] = await resolveChargedTips(tx, order.id, [netPayable]);
+    const [chargedTip] = await resolveChargedTips(tx, order.id, [
+      netPayable + direct.withholding,
+    ]);
     // Create payment record
     const payment = await tx.payments.create({
       data: {

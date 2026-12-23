@@ -1837,6 +1837,23 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(r.integrity.notes.join(' ')).toContain('ORD-1');
     });
 
+    it('un cobro anulado no cuenta como pagado: sin aviso de exceso, ni al volver a cobrar', async () => {
+      const paid = { id: 40, type: 'sale', amount: 110000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) };
+      const voided = { id: 41, type: 'refund', amount: 110000, payment_method: 'cash', reference: 'payment_cancelled', order_id: 1, session_id: SESSION_ID, created_at: T(15) };
+      const again = { ...paid, id: 42, amount: 100000, created_at: T(16) };
+      wire(base, [ord(1, 100000)]);
+
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([paid, voided]);
+      const pending = await service.getCloseReport(SESSION_ID);
+      expect(pending.integrity.notes).toEqual([
+        'Orden #ORD-1: cobrado 0 de 100000 (pago parcial o saldo pendiente).',
+      ]);
+
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([paid, voided, again]);
+      const recharged = await service.getCloseReport(SESSION_ID);
+      expect(recharged.integrity).toEqual({ sales_match: true, notes: [] });
+    });
+
     it('sesión cerrada con snapshot: usa el snapshot, no recalcula', async () => {
       const snapshot = {
         consolidated: { rows: [], totals: { entered: 1, exited: 2, expected: 3 } },

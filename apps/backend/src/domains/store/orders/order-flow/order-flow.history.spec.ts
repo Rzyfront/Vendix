@@ -811,6 +811,15 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
       expect(Number(order.tip_value)).toBe(6000);
     });
 
+    it('abono de 5.000 con devolución parcial y saldo de 105.000: sale la propina del saldo', async () => {
+      const { order, voidPayment } = setup([
+        cash(5001, 5000, 454.55, 'partially_refunded'),
+        cash(5002, 105000, 9545.45),
+      ]);
+      await voidPayment();
+      expect(money(order)).toMatchObject({ total: 100454.55, tip: 454.55 });
+    });
+
     it('con otro cobro vigente y sin saber de cuál era, la conserva', async () => {
       const { order, voidPayment } = setup([
         cash(5001, 56000, undefined, 'partially_refunded'),
