@@ -214,6 +214,19 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(customers.updateCustomerAddress).not.toHaveBeenCalled();
   });
 
+  it('QUI-1312: an address typed in a chat enters as a new one, never over a saved one', () => {
+    const state = cart();
+    mount({ ...state, linkedOrderId: null, shippingContext: null } as unknown as CartState);
+    component.prefillTypedAddress({
+      address_line1: 'calle 10 #5-20', city: 'Cali', state_province: 'Valle del Cauca', country_code: 'CO',
+    } as never);
+    fixture.detectChanges();
+    expect(component.addressId()).toBeNull();
+    expect(component.address()?.address_line1).toBe('calle 10 #5-20');
+    expect(component.address()?.city).toBe('Cali');
+    expect(customers.createCustomerAddress).not.toHaveBeenCalled();
+  });
+
   it('navigation and the real form initial country/municipality callbacks are not edits', () => {
     mount();
     component.goToShipSubStep(1);

@@ -763,6 +763,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
   CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
   CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
+  CRM_CHAT_ORDER_001: 'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',
+  CRM_CHAT_ORDER_002: 'Estos mensajes ya generaron una orden.',
+  CRM_CHAT_ORDER_003: 'La forma de pago elegida ya no está disponible en la tienda. Elige otra.',
+  CRM_CHAT_ORDER_004: 'No se pudo crear la orden. Intenta de nuevo.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.

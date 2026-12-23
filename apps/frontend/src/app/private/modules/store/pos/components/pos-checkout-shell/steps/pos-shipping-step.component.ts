@@ -1109,6 +1109,17 @@ export class PosShippingStepComponent {
     this.shippingEdited.set(true);
   }
 
+  /**
+   * QUI-1312 — dirección que el cliente escribió en un chat: entra al
+   * formulario como si se hubiera digitado, se ubica si el método cobra por
+   * distancia y la persona la completa o la corrige.
+   */
+  prefillTypedAddress(address: AddressPayload): void {
+    this.beginNewAddress();
+    this.adoptTypedAddress(address);
+    this.locateTypedAddress();
+  }
+
   private setAddress(address: AddressPayload | null, id: number | null): void {
     // Whatever address was in view, its pending location no longer applies.
     this.cancelSavedAddressGeocode();

@@ -257,6 +257,8 @@ export interface SearchFilters {
    * order (SERVICE_PLAN_030). Only sent when true.
    */
   exclude_plans?: boolean;
+  /** QUI-1312 — solo estos productos (máx. 1000), con los demás filtros encima. */
+  ids?: number[];
   /**
    * Orden por defecto de la grilla del POS: antepone los productos marcados
    * como destacados (`is_featured`). Sólo se envía en la carga sin búsqueda ni
@@ -521,6 +523,10 @@ export class PosProductService {
 
     if (filters.exclude_plans) {
       query.exclude_plans = 'true';
+    }
+
+    if (filters.ids?.length) {
+      query.ids = filters.ids.join(',');
     }
 
     // Orden por defecto de la grilla (destacados → más vendidos). Se serializa

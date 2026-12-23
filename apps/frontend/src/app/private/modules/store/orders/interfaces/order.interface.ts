@@ -1496,6 +1496,9 @@ export type OrderEventType =
   | 'order_scheduled'
   // QUI-1311 — la orden siguió en otra: payload {to_order_*} o {from_order_*}.
   | 'order_continued'
+  // QUI-1312 — armada desde un chat: payload {conversation_id, message_ids,
+  // agreed_payments} (lo acordado NO es un pago).
+  | 'order_created_from_chat'
   // Orden anterior al historial inmutable: fila previa de `audit_logs`
   // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.
   | 'legacy_audit'

@@ -1,0 +1,295 @@
+import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import {
+  IconComponent,
+  InputComponent,
+  InputsearchComponent,
+  QuantityControlComponent,
+} from '../../../../../../../shared/components';
+import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import type { Product } from '../../../../pos/services/pos-product.service';
+import { ChatOrderCartService, ChatOrderPricedLine } from './chat-order-cart.service';
+import { ChatOrderLine, lineNote, touch, unmatchedRequests } from './chat-order-lines.utils';
+
+/** One product of the order of the chat: what was read, its options and price. */
+@Component({
+  selector: 'app-crm-chat-order-line',
+  standalone: true,
+  imports: [
+    FormsModule,
+    IconComponent,
+    InputComponent,
+    InputsearchComponent,
+    QuantityControlComponent,
+    CurrencyPipe,
+  ],
+  template: `
+    @let l = line();
+    <article
+      class="rounded-xl border bg-surface p-3"
+      [class]="issue() ? 'border-warning/50' : 'border-[var(--color-border)]'"
+      data-testid="chat-order-line"
+    >
+      <div class="flex items-start gap-2">
+        <div class="min-w-0 flex-1">
+          <p class="break-words text-sm font-semibold text-[var(--color-text-primary)]">
+            {{ product()?.name || l.product_text || 'Producto' }}
+          </p>
+          @if (l.phrase) {
+            <p class="break-words text-xs text-[var(--color-text-secondary)]" data-testid="line-phrase">
+              «{{ l.phrase }}»
+            </p>
+          }
+        </div>
+        @if (badge(); as b) {
+          <span
+            class="shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold"
+            [class]="b.sure ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning'"
+            data-testid="line-match"
+            >{{ b.text }}</span
+          >
+        }
+        <button
+          type="button"
+          class="-mr-1 -mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] hover:bg-error/10 hover:text-error"
+          [attr.aria-label]="'Quitar ' + (product()?.name || l.product_text || 'línea')"
+          (click)="removed.emit()"
+        >
+          <app-icon name="trash-2" [size]="16"></app-icon>
+        </button>
+      </div>
+
+      @if (issue(); as i) {
+        <p class="mt-1 flex items-start gap-1 text-xs font-semibold text-warning" role="alert" data-testid="line-issue">
+          <app-icon name="triangle-alert" [size]="14" class="shrink-0"></app-icon>
+          <span class="min-w-0 break-words">{{ i.text }}</span>
+        </p>
+      } @else if (priced()?.warning; as warning) {
+        <p class="mt-1 break-words text-xs text-warning">{{ warning }}</p>
+      }
+      @if (product() && missing().length) {
+        <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="line-unmatched">
+          Sin opción en el catálogo, va en la nota: {{ missing().join(', ') }}
+        </p>
+      }
+
+      @if (product()) {
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          @if (measured()) {
+            <button type="button" [class]="chip" data-testid="line-measure" (click)="measureRequested.emit()">
+              <app-icon name="scale" [size]="14"></app-icon>
+              {{ l.measure?.label || 'Indicar cantidad' }}
+            </button>
+          } @else {
+            <app-quantity-control
+              [value]="l.quantity"
+              [min]="1"
+              [editable]="true"
+              size="sm"
+              (valueChange)="setQuantity($event)"
+            ></app-quantity-control>
+          }
+          @if (variants().length) {
+            <button type="button" [class]="chip" data-testid="line-variant" (click)="variantRequested.emit()">
+              {{ variantLabel() || 'Elegir variante' }}
+              <app-icon name="chevron-down" [size]="14"></app-icon>
+            </button>
+          }
+          @if (hasOptions()) {
+            <button type="button" [class]="chip" data-testid="line-options" (click)="optionsRequested.emit()">
+              <app-icon name="plus" [size]="14"></app-icon>
+              <span class="min-w-0 break-words text-left">{{ optionLabels() || 'Adiciones' }}</span>
+            </button>
+          }
+          <span class="ml-auto text-sm font-bold text-[var(--color-text-primary)]" data-testid="line-total">
+            {{ priced()?.total === null || priced()?.total === undefined ? '—' : (priced()!.total | currency) }}
+          </span>
+        </div>
+      }
+
+      @if (choosing()) {
+        <div class="mt-3 flex flex-col gap-2">
+          @if (l.candidates.length) {
+            <div class="flex flex-col gap-1" role="radiogroup" [attr.aria-label]="'Opciones para ' + l.product_text">
+              @for (candidate of l.candidates; track candidate.product_id) {
+                <button
+                  type="button"
+                  role="radio"
+                  class="flex min-h-11 items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm"
+                  [class]="
+                    candidate.product_id === l.product_id
+                      ? 'border-primary/40 bg-primary/10 font-semibold text-primary-on-tint'
+                      : 'border-[var(--color-border)] text-[var(--color-text-primary)] hover:bg-primary/5'
+                  "
+                  [attr.aria-checked]="candidate.product_id === l.product_id"
+                  data-testid="line-candidate"
+                  (click)="choose(candidate.product_id)"
+                >
+                  <span class="min-w-0 flex-1 break-words">{{ candidate.name }}</span>
+                  <span class="shrink-0 text-xs text-[var(--color-text-secondary)]">{{ candidate.score }} %</span>
+                </button>
+              }
+            </div>
+          }
+          <app-inputsearch
+            size="sm"
+            placeholder="Buscar otro producto"
+            ariaLabel="Buscar otro producto"
+            (searchChange)="search($event)"
+          ></app-inputsearch>
+          @if (searching()) {
+            <p class="text-xs text-[var(--color-text-secondary)]" role="status">Buscando…</p>
+          } @else if (searchError()) {
+            <p class="text-xs text-error" role="alert">No se pudo buscar. Intenta de nuevo.</p>
+          } @else if (query() && !results().length) {
+            <p class="text-xs text-[var(--color-text-secondary)]">Ningún producto coincide.</p>
+          }
+          @for (found of results(); track found.id) {
+            <button
+              type="button"
+              class="flex min-h-11 items-center gap-2 rounded-lg border border-[var(--color-border)] px-3 py-2 text-left text-sm hover:bg-primary/5"
+              data-testid="line-found"
+              (click)="choose(+found.id)"
+            >
+              <span class="min-w-0 flex-1 break-words">{{ found.name }}</span>
+              <span class="shrink-0 text-xs text-[var(--color-text-secondary)]">{{
+                found.final_price ?? found.price | currency
+              }}</span>
+            </button>
+          }
+        </div>
+      } @else {
+        <button
+          type="button"
+          class="mt-2 inline-flex min-h-10 items-center gap-1 text-xs font-semibold text-primary hover:underline sm:min-h-8"
+          data-testid="line-change"
+          (click)="open.set(true)"
+        >
+          <app-icon name="search" [size]="12"></app-icon>
+          {{ product() ? 'Cambiar producto' : 'Elegir producto' }}
+        </button>
+      }
+
+      @if (product()) {
+        <app-input
+          class="mt-2 block"
+          size="sm"
+          placeholder="Nota para esta línea (opcional)"
+          [maxlength]="255"
+          [ngModel]="note()"
+          (ngModelChange)="setNote($event)"
+        ></app-input>
+      }
+    </article>
+  `,
+})
+export class ChatOrderLineComponent {
+  private readonly cart = inject(ChatOrderCartService);
+
+  readonly line = input.required<ChatOrderLine>();
+  readonly priced = input<ChatOrderPricedLine | null>(null);
+
+  readonly changed = output<ChatOrderLine>();
+  readonly productChosen = output<number>();
+  readonly removed = output<void>();
+  readonly variantRequested = output<void>();
+  readonly optionsRequested = output<void>();
+  readonly measureRequested = output<void>();
+
+  protected readonly chip =
+    'inline-flex min-h-10 max-w-full items-center gap-1 rounded-full border border-[var(--color-border)] px-3 py-1 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 sm:min-h-8';
+  protected readonly open = signal(false);
+  protected readonly query = signal('');
+  protected readonly results = signal<Product[]>([]);
+  protected readonly searching = signal(false);
+  protected readonly searchError = signal(false);
+  private seq = 0;
+
+  protected readonly product = computed(() => this.cart.product(this.line().product_id));
+  protected readonly variants = computed(() => this.cart.variants(this.line().product_id));
+  protected readonly measured = computed(() => this.cart.isMeasured(this.line().product_id));
+  protected readonly issue = computed(() => this.priced()?.issue ?? null);
+  protected readonly missing = computed(() => unmatchedRequests(this.line()));
+  protected readonly note = computed(() => {
+    const line = this.line();
+    // As it is being typed: trimming here would eat the space between words.
+    return line.touched.includes('note') ? line.note : lineNote(line);
+  });
+  protected readonly hasOptions = computed(
+    () => this.cart.optionGroups(this.line().product_id).length > 0 || this.issue()?.kind === 'options',
+  );
+  protected readonly variantLabel = computed(() => {
+    const variant = this.variants().find((v) => Number(v.id) === this.line().variant_id);
+    if (!variant) return '';
+    return variant.attributes?.map((a) => a.attribute_value).join(' / ') || variant.sku || 'Variante';
+  });
+  protected readonly optionLabels = computed(() =>
+    this.cart
+      .chosenOptions(this.line())
+      .map(({ option }) => option.name)
+      .join(', '),
+  );
+
+  /** Match shown only while the product is the one that was read. */
+  protected readonly badge = computed(() => {
+    const line = this.line();
+    if (line.manual) return null;
+    const candidate = line.candidates.find((c) => c.product_id === line.product_id);
+    if (!candidate) return line.product_id === null ? { sure: false, text: 'No encontrado' } : null;
+    const sure = line.status === 'sure' || line.touched.includes('product');
+    return { sure, text: sure ? `${candidate.score} %` : `Revisa · ${candidate.score} %` };
+  });
+
+  /** Doubtful or missing products open their options without asking. */
+  protected readonly choosing = computed(() => {
+    const line = this.line();
+    return (
+      this.open() ||
+      !this.product() ||
+      (line.status === 'doubtful' && !line.touched.includes('product'))
+    );
+  });
+
+  protected setQuantity(quantity: number): void {
+    const line = this.line();
+    if (quantity === line.quantity) return;
+    this.changed.emit({ ...line, quantity, touched: touch(line, 'quantity') });
+  }
+
+  protected setNote(note: string | null): void {
+    const line = this.line();
+    if ((note ?? '') === this.note()) return;
+    this.changed.emit({ ...line, note: note ?? '', touched: touch(line, 'note') });
+  }
+
+  protected choose(productId: number): void {
+    this.open.set(false);
+    this.query.set('');
+    this.results.set([]);
+    this.productChosen.emit(productId);
+  }
+
+  protected async search(text: string): Promise<void> {
+    const query = text.trim();
+    const seq = ++this.seq;
+    this.query.set(query);
+    this.searchError.set(false);
+    if (query.length < 2) {
+      this.query.set('');
+      this.results.set([]);
+      this.searching.set(false);
+      return;
+    }
+    this.searching.set(true);
+    try {
+      const results = await this.cart.search(query);
+      if (seq === this.seq) this.results.set(results);
+    } catch {
+      if (seq !== this.seq) return;
+      this.results.set([]);
+      this.searchError.set(true);
+    } finally {
+      if (seq === this.seq) this.searching.set(false);
+    }
+  }
+}
