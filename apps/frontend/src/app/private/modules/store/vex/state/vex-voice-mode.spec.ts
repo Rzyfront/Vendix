@@ -1,6 +1,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of, Subject } from 'rxjs';
+import { VexTurnActivityService } from '../../../../../core/services/vex-turn-activity.service';
 import { VexChatStore } from './vex-chat.store';
 import { VexApiService, VexStreamChunk } from '../services/vex-api.service';
 import { VexiApiService } from '../../../../../core/services/vexi-api.service';
@@ -129,6 +130,16 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
       providers: [
         VexChatStore,
         { provide: VexApiService, useValue: api },
+        {
+          provide: VexTurnActivityService,
+          useValue: {
+            setOpen: () => undefined,
+            watch: () => undefined,
+            markSeen: () => undefined,
+            statusOf: () => null,
+            stopTurn: () => Promise.resolve(),
+          },
+        },
         { provide: VexiApiService, useValue: {} },
         { provide: VexiVoicePipelineService, useValue: voice },
         {

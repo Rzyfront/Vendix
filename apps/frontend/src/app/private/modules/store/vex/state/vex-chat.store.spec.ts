@@ -15,6 +15,7 @@ import {
   VexConversationsPage,
   VexStreamChunk,
 } from '../services/vex-api.service';
+import { VexTurnActivityService } from '../../../../../core/services/vex-turn-activity.service';
 import { VexChatStore } from './vex-chat.store';
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -41,6 +42,7 @@ class FakeVexApi {
   listCalls: Array<{ page?: number; search?: string }> = [];
   intents: IntentCall[] = [];
   streams: Subject<VexStreamChunk>[] = [];
+  attaches: Array<{ stream_id: string; after: number }> = [];
   /** `false` reproduces a stream that never reached the server. */
   storeUserRowOnStream = true;
   failDetail = false;
@@ -96,7 +98,9 @@ class FakeVexApi {
   streamConversation(
     conversation_id: number,
     stream_id: string,
+    after?: number,
   ): Observable<VexStreamChunk> {
+    if (after !== undefined) this.attaches.push({ stream_id, after });
     const call = this.pending.get(stream_id);
     const row = this.rows.find((r) => r.id === conversation_id);
     if (
@@ -163,13 +167,42 @@ function conversation(
   };
 }
 
+/** The server side of «Vex keeps working»: stops, marks seen, lists turns. */
+class FakeTurnActivity {
+  calls: string[] = [];
+  statuses = new Map<number, string>();
+  finishStop: (() => void) | null = null;
+  holdStop = false;
+  setOpen(id: number | null): void {
+    this.calls.push(`open:${id}`);
+  }
+  watch(id: number): void {
+    this.calls.push(`watch:${id}`);
+  }
+  markSeen(id: number, stream_id?: string | null): void {
+    this.calls.push(`seen:${id}:${stream_id}`);
+  }
+  statusOf(id: number): string | null {
+    return this.statuses.get(id) ?? null;
+  }
+  stopTurn(id: number, stream_id?: string): Promise<void> {
+    this.calls.push(`stop:${id}:${stream_id}`);
+    if (!this.holdStop) return Promise.resolve();
+    return new Promise((resolve) => (this.finishStop = resolve));
+  }
+  only(kind: string): string[] {
+    return this.calls.filter((call) => call.startsWith(kind));
+  }
+}
+
 /** Lets every promise chain queued by the store settle. */
 async function settle(): Promise<void> {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
+  for (let i = 0; i < 24; i++) await Promise.resolve();
 }
 
 describe('VexChatStore', () => {
   let api: FakeVexApi;
+  let activity: FakeTurnActivity;
   let store: VexChatStore;
   let panelVoice: PanelVoicePreferencesService;
   let spoken_streams: string[];
@@ -187,6 +220,7 @@ describe('VexChatStore', () => {
     toast_info = [];
     jasmine.clock().install();
     api = new FakeVexApi();
+    activity = new FakeTurnActivity();
     api.rows = [
       conversation(1, 'Ventas de la semana', [
         message(11, 'user', '¿Cuánto vendí esta semana?'),
@@ -202,6 +236,7 @@ describe('VexChatStore', () => {
         provideZonelessChangeDetection(),
         VexChatStore,
         { provide: VexApiService, useValue: api },
+        { provide: VexTurnActivityService, useValue: activity },
         {
           provide: VexiVoicePipelineService,
           useValue: {
@@ -494,6 +529,152 @@ describe('VexChatStore', () => {
       await settle();
       expect(store.is_agent_typing()).toBe(false);
       expect(streamingIn('1')).toBe(0);
+    });
+  });
+
+  describe('Vex keeps working when the person leaves', () => {
+    const RUNNING = { stream_id: 'stream-1', status: 'running' as const };
+    const messages = () => store.active_conversation()?.messages ?? [];
+    async function ask(): Promise<void> {
+      await open('1');
+      store.sendMessage('Revisa el inventario');
+      await settle();
+      api.streams.at(-1)!.next({ type: 'text', content: 'Miro' });
+    }
+
+    it('leaving never stops the turn; coming back attaches to it and shows the text once', async () => {
+      await ask();
+      api.rows[0].turn = RUNNING;
+      await open('2');
+      expect(activity.only('stop')).toEqual([]);
+      expect(activity.only('watch')).toEqual(['watch:1']);
+
+      await open('1');
+      expect(api.attaches).toEqual([{ stream_id: 'stream-1', after: 0 }]);
+      expect(api.intents.length).toBe(1);
+      expect(store.is_agent_typing()).toBeTrue();
+      const live = api.streams.at(-1)!;
+      live.next({ type: 'text', content: 'Miro el inventario.' });
+      expect(messages().map((m) => m.content)).toEqual([
+        '¿Cuánto vendí esta semana?',
+        'Vendiste 42 pedidos.',
+        'Revisa el inventario',
+        'Miro el inventario.',
+      ]);
+      live.next({ type: 'done' });
+      live.complete();
+      await settle();
+      expect(store.is_agent_typing()).toBeFalse();
+      expect(activity.only('seen')).toEqual(['seen:1:stream-1']);
+    });
+
+    it('closing the Vex window follows the turn from outside, without stopping it', async () => {
+      await ask();
+      TestBed.resetTestingModule();
+      expect(activity.only('stop')).toEqual([]);
+      expect(activity.calls).toContain('watch:1');
+    });
+
+    it('«Detener» does stop it, and the next message waits for that', async () => {
+      await ask();
+      activity.holdStop = true;
+      store.stopStream();
+      expect(activity.only('stop')).toEqual(['stop:1:stream-1']);
+      expect(store.is_agent_typing()).toBeFalse();
+
+      store.sendMessage('Otra cosa');
+      await settle();
+      expect(api.intents.length).toBe(1);
+      activity.finishStop!();
+      await settle();
+      expect(api.intents.length).toBe(2);
+    });
+
+    it('«Detener» before the server answered stops the turn as soon as it has an id', async () => {
+      await open('1');
+      const intent = new Subject<string>();
+      spyOn(api, 'createStreamIntent').and.returnValue(intent);
+      store.sendMessage('Hola');
+      await settle();
+      store.stopStream();
+      intent.next('stream-late');
+      intent.complete();
+      await settle();
+      expect(activity.only('stop')).toEqual([
+        'stop:1:undefined',
+        'stop:1:stream-late',
+      ]);
+      expect(api.streams.length).toBe(0);
+    });
+
+    it('a dropped connection shows the answer the server finished meanwhile', async () => {
+      await ask();
+      api.rows[0].turn = { stream_id: 'stream-1', status: 'done' };
+      api.rows[0].messages = [
+        ...api.rows[0].messages!,
+        {
+          ...message(99, 'assistant', 'Miro el inventario: todo bien.'),
+          metadata: { stream_id: 'stream-1' },
+        },
+      ];
+      api.streams.at(-1)!.error(new Error('cut'));
+      await settle();
+      expect(messages().at(-1)?.content).toBe('Miro el inventario: todo bien.');
+      expect(messages().some((m) => m.error || m.can_retry)).toBeFalse();
+      expect(store.is_agent_typing()).toBeFalse();
+    });
+
+    it('without signal it keeps trying and picks the turn up when the signal is back', async () => {
+      await ask();
+      api.failDetail = true;
+      api.streams.at(-1)!.error(new Error('cut'));
+      await settle();
+      expect(store.is_agent_typing()).toBeTrue();
+      expect(store.stream_progress()).toBe('Reconectando con Vex…');
+
+      api.failDetail = false;
+      api.rows[0].turn = RUNNING;
+      window.dispatchEvent(new Event('online'));
+      await settle();
+      expect(api.attaches.length).toBe(1);
+      expect(messages().filter((m) => m.streaming).length).toBe(1);
+      expect(messages().some((m) => m.can_retry)).toBeFalse();
+    });
+
+    it('a server restart shows it was interrupted, with a retry that does not repeat the question', async () => {
+      api.rows[0].messages!.push(message(13, 'user', 'Revisa el inventario'));
+      api.rows[0].turn = {
+        stream_id: 'dead',
+        status: 'interrupted',
+        error_code: 'AI_CHAT_009',
+      };
+      await open('1');
+      expect(messages().at(-1)?.error).toContain('se interrumpió');
+      expect(api.intents.length).toBe(0);
+      await store.retryAnswer();
+      await settle();
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].options?.skipUserMessage).toBeTrue();
+    });
+
+    it('a second tab keeps its unsent text and shows the turn that is running', async () => {
+      await open('1');
+      api.rows[0].turn = RUNNING;
+      spyOn(api, 'createStreamIntent').and.returnValue(
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 409,
+              error: { error_code: 'AI_CHAT_008' },
+            }),
+        ),
+      );
+      store.sendMessage('Y otra cosa');
+      await settle();
+      expect(api.attaches.length).toBe(1);
+      const unsent = messages().filter((m) => m.send_failed);
+      expect(unsent.map((m) => m.content)).toEqual(['Y otra cosa']);
+      expect(messages().filter((m) => m.streaming).length).toBe(1);
     });
   });
 

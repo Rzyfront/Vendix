@@ -1,4 +1,12 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  untracked,
+} from '@angular/core';
 import { Router, RouterModule } from '@angular/router';
 import { Observable } from 'rxjs';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -14,6 +22,7 @@ import { BreadcrumbItem } from '../../../core/services/breadcrumb.service';
 import { GlobalFacade } from '../../../core/store/global.facade';
 import { ConfigFacade } from '../../../core/store/config';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { VexTurnActivityService } from '../../../core/services/vex-turn-activity.service';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 
 @Component({
@@ -286,15 +295,24 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
           @if (show_vex_button()) {
             <a
               routerLink="/admin/vex"
-              class="inline-flex items-center justify-center h-11 w-11 rounded-lg transition-all duration-200 hover:bg-black/5 dark:hover:bg-white/10"
-              aria-label="Abrir agente Vex"
-              title="Vex"
+              class="relative inline-flex items-center justify-center h-11 w-11 rounded-lg transition-all duration-200 hover:bg-black/5 dark:hover:bg-white/10"
+              [attr.aria-label]="vex_activity.label() ? 'Abrir agente Vex. ' + vex_activity.label() : 'Abrir agente Vex'"
+              [attr.title]="vex_activity.label() ?? 'Vex'"
             >
               <img
                 src="assets/vex/vexicon-96.webp"
                 alt=""
                 class="w-[31px] h-[31px] object-contain"
               />
+              @if (vex_activity.label()) {
+                <span
+                  class="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full border-2 border-surface"
+                  [class.bg-primary]="!vex_activity.attention()"
+                  [class.bg-warning]="vex_activity.attention()"
+                  [class.animate-pulse]="!vex_activity.attention()"
+                  aria-hidden="true"
+                ></span>
+              }
             </a>
           }
           @if (show_help_search()) {
@@ -512,6 +530,14 @@ export class HeaderComponent {
       (this.authFacade.isOwner() || this.authFacade.isAdmin()) &&
       this.storeSettingsFacade.vexEnabled(),
   );
+
+  /** Vex sigue trabajando fuera de su ventana: marca discreta sobre su botón. */
+  readonly vex_activity = inject(VexTurnActivityService);
+  private readonly followVexTurns = effect((onCleanup) => {
+    if (!this.show_vex_button()) return;
+    untracked(() => this.vex_activity.start());
+    onCleanup(() => this.vex_activity.stop());
+  });
 
   onDropdownClose(): void {
     // Lógica adicional cuando se cierra el dropdown si es necesario

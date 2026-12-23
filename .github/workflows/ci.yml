@@ -1381,6 +1381,8 @@ jobs:
           --include='**/store/vex/state/vex-reminders.util.spec.ts'
           --include='**/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts'
           --include='**/store/vex/state/vex-chat.store.spec.ts'
+          --include='**/core/services/vex-turn-activity.service.spec.ts'
+          --include='**/core/services/vexi-stream-transport.spec.ts'
           --include='**/store/vex/components/vex-batch-card/vex-batch-card.component.spec.ts'
           --include='**/store/vex/components/vex-composer/vex-composer.component.spec.ts'
           --include='**/store/apps/page-builder/vex-design-chat-panel.component.spec.ts'

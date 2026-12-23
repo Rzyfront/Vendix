@@ -654,6 +654,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AI_CHAT_002: 'This conversation has been archived.',
   AI_CHAT_003: 'You do not have access to this conversation.',
   AI_CHAT_004: 'Please enter a message.',
+  AI_CHAT_008:
+    'Vex todavía está trabajando en esta conversación. Espera a que termine o toca «Detener».',
+  AI_CHAT_009:
+    'Vex se interrumpió antes de terminar. No se aplicó ningún cambio sin tu aprobación.',
 
   // AI Agent
   AI_AGENT_001:
