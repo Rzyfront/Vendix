@@ -365,6 +365,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
             mode: signal('sse'),
             waiterCall: signal(null),
             lastEvent: tablesLastEvent,
+            paidSessionIds: signal(new Set()),
             snapshotCount: signal(0),
             connect: () => undefined,
             disconnect: () => undefined,

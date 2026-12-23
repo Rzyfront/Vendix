@@ -18,10 +18,10 @@
         Es una simulación: todavía no se ha escrito nada.
       </p>
 
-      @if (previewResult()!.price_tier_changes !== undefined) {
+      @if (previewResult()?.price_tier_changes !== undefined) {
         <p class="text-[11px] text-text-secondary" role="status">
-          <b class="text-text-primary">{{ previewResult()!.price_tier_changes }}</b>
-          {{ previewResult()!.price_tier_changes === 1 ? 'producto cambiará' : 'productos cambiarán' }}
+          <b class="text-text-primary">{{ previewResult()?.price_tier_changes }}</b>
+          {{ previewResult()?.price_tier_changes === 1 ? 'producto cambiará' : 'productos cambiarán' }}
           de tarifas.
         </p>
       }

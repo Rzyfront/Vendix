@@ -4642,6 +4642,8 @@ export class OrderDetailsPageComponent {
       if (submit.tipType != null) dto.tip_type = submit.tipType;
       if (submit.tipValue != null) dto.tip_value = submit.tipValue;
       if (submit.tipWaiterId != null) dto.tip_waiter_id = submit.tipWaiterId;
+    } else if (!isCredit && submit.removesPriorTip) {
+      dto.tip_amount = 0; // QUI-1362 — quita la propina del cobro anulado.
     }
 
     this.isProcessingAction.set(true);
@@ -4718,7 +4720,8 @@ export class OrderDetailsPageComponent {
         confirmText: 'Sí cerrar mesa',
         cancelText: 'No cerrar mesa',
         confirmVariant: 'primary',
-      })
+        // En `sm` los dos botones no caben y se recortan (QUI-1362).
+      }, { size: 'md' })
       .then((confirmed) => {
         if (!confirmed) return;
         this.tablesService.closeSession(open.id).subscribe({

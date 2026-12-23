@@ -2432,7 +2432,7 @@ export class PosProductSelectionComponent {
       );
     } catch {
       // QUI-1277: sin los grupos no se sabe si hay uno obligatorio; no se
-      // agrega el producto (la mesa ya no manda `option_ids` vacío).
+      // agrega el producto.
       this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
       return true;
     }
@@ -2537,7 +2537,7 @@ export class PosProductSelectionComponent {
           ...(scannedPriceTierIdOf(product) != null
             ? { price_tier_id: scannedPriceTierIdOf(product)! }
             : {}),
-          ...tableLineOptionIds(selection.option_ids),
+          ...tableLineOptionIds({ option_ids: selection.option_ids, product }),
           ...(selection.option_notes?.length ? { option_notes: selection.option_notes } : {}),
         },
       ])

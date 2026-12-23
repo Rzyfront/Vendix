@@ -623,7 +623,7 @@ export class TableSessionPageComponent implements OnInit {
   });
 
   /**
-   * «Pagada» en pantalla. `paid_at` sobrevive a un pago anulado: si ya no hay
+   * «Pagada» en pantalla. `paid_at` puede ser de un pago ya anulado: si no hay
    * pagos y se debe la cuenta, no se muestra pagada junto a «Cobrar» activo.
    * Un pago en línea completo no deja `paid_at`: manda el saldo.
    */
@@ -638,6 +638,15 @@ export class TableSessionPageComponent implements OnInit {
 
   /** Monto del cobro: el total, o solo lo que falta si ya hubo pagos. */
   readonly amountToCharge = computed(() => this.pendingBalance() || this.orderTotal());
+
+  /**
+   * QUI-1362 — propina que quedó en el total después de anular el cobro. Sin
+   * pagos vigentes, una propina nueva la reemplaza en vez de sumarse.
+   */
+  readonly voidedTip = computed(() => {
+    const order = this.session()?.order;
+    return order?.has_settled_payment === false ? Number(order.tip_amount ?? 0) || 0 : 0;
+  });
 
   /**
    * QUI-1343 — el servidor solo agrega productos a una cuenta sin cobrar. Se
@@ -2492,7 +2501,8 @@ export class TableSessionPageComponent implements OnInit {
         expected_amount_due: this.amountToCharge(),
         amount_received: payload.amount_received,
         payment_reference: payload.payment_reference,
-        ...(payload.tip_amount != null && payload.tip_amount > 0
+        // `0` explícito: el cajero quitó la propina del cobro anulado.
+        ...(payload.tip_amount != null
           ? {
               tip_amount: payload.tip_amount,
               tip_type: payload.tip_type,
@@ -2759,7 +2769,8 @@ export class TableSessionPageComponent implements OnInit {
         confirmText: 'Sí cerrar mesa',
         cancelText: 'No cerrar mesa',
         confirmVariant: 'primary',
-      })
+        // En `sm` los dos botones no caben y se recortan (QUI-1362).
+      }, { size: 'md' })
       .then((confirmed) => {
         if (!confirmed) {
           this.toastService.success(

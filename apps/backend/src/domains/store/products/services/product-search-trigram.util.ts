@@ -81,6 +81,8 @@ export interface TrigramFilterSet {
   readonly posOptimized?: boolean | null;
   readonly brandId?: number | null;
   readonly categoryId?: number | null;
+  /** QUI-1364: en CUALQUIERA de estas; con `withoutCategory`, o en ninguna. */
+  readonly categoryIds?: readonly number[] | null;
   /** true: solo productos sin marca (`brand_id IS NULL`). */
   readonly withoutBrand?: boolean | null;
   /** true: solo productos sin ninguna categoría (`product_categories` vacío). */
@@ -206,13 +208,29 @@ export function buildTrigramFilterClauses(
       `EXISTS (SELECT 1 FROM public.product_categories pc WHERE pc.product_id = p.id AND pc.category_id = ${acc.push(f.categoryId)}::int)`,
     );
   }
+  const hasCategoryIds = f.categoryIds !== undefined && f.categoryIds !== null;
+  if (hasCategoryIds) {
+    if (!Array.isArray(f.categoryIds) || f.categoryIds.length === 0) {
+      throw new TrigramFilterError('categoryIds vacío: [] no filtra nada válido');
+    }
+    const cleanCategoryIds = f.categoryIds.map((id) => {
+      assertPositiveInt(id, 'categoryIds[]');
+      return id;
+    });
+    const inCategories = `EXISTS (SELECT 1 FROM public.product_categories pc WHERE pc.product_id = p.id AND pc.category_id = ANY(${acc.push(cleanCategoryIds)}::int[]))`;
+    clauses.push(
+      f.withoutCategory === true
+        ? `(${inCategories} OR NOT EXISTS (SELECT 1 FROM public.product_categories pc WHERE pc.product_id = p.id))`
+        : inCategories,
+    );
+  }
   if (f.withoutBrand !== undefined && f.withoutBrand !== null) {
     assertBoolean(f.withoutBrand, 'withoutBrand');
     if (f.withoutBrand) clauses.push(`p.brand_id IS NULL`);
   }
   if (f.withoutCategory !== undefined && f.withoutCategory !== null) {
     assertBoolean(f.withoutCategory, 'withoutCategory');
-    if (f.withoutCategory) {
+    if (f.withoutCategory && !hasCategoryIds) {
       clauses.push(
         `NOT EXISTS (SELECT 1 FROM public.product_categories pc WHERE pc.product_id = p.id)`,
       );

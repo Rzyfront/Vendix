@@ -13,6 +13,7 @@ import {
 import { StockLevelManager } from '../shared/services/stock-level-manager.service';
 import { CostingService } from '../shared/services/costing.service';
 import { CostingMethodResolverService } from '../shared/services/costing-method-resolver.service';
+import { MovementOriginService } from './movement-origin.service';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
 
 @Injectable()
@@ -22,6 +23,7 @@ export class MovementsService {
     private stockLevelManager: StockLevelManager,
     private costingService: CostingService,
     private costingMethodResolver: CostingMethodResolverService,
+    private movementOrigin: MovementOriginService,
   ) {}
 
   /**
@@ -202,8 +204,14 @@ export class MovementsService {
       this.prisma.inventory_movements.count({ where }),
     ]);
 
+    // QUI-1367 — orden y motivo en palabras claras, resueltos por lote.
+    const origins = await this.movementOrigin.describeList(data);
+
     return {
-      data,
+      data: data.map((movement) => ({
+        ...movement,
+        origin: origins.get(movement.id) ?? null,
+      })),
       meta: {
         total,
         page,
@@ -326,7 +334,10 @@ export class MovementsService {
       throw new VendixHttpException(ErrorCodes.INV_FIND_001);
     }
 
-    return movement;
+    return {
+      ...movement,
+      origin: await this.movementOrigin.describeDetail(movement),
+    };
   }
 
   /**

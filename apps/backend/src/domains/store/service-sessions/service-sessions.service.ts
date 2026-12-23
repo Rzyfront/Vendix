@@ -3098,7 +3098,7 @@ export class ServiceSessionsService {
   /**
    * Totales de la cuenta SVC con el mismo criterio que la cuenta de mesa:
    * subtotal = suma de bases, IVA = suma de `order_item_taxes` (o `tax_amount_item`
-   * por unidad si la línea no tiene desglose), total = subtotal + IVA.
+   * por unidad si la línea no tiene desglose), total = subtotal + IVA - descuento + propina.
    */
   private async recalcOrderTotals(tx: Prisma.TransactionClient, orderId: number, now: Date) {
     const totals = await writeSessionOrderTotals(tx, orderId, now);
@@ -3608,7 +3608,8 @@ export class ServiceSessionsService {
           storeId,
           sessionId,
           orderId,
-          amountCents: toCents(final.grandTotal),
+          // The cap is compared without the tip (`ensureChargeBudget`, `payOrder`).
+          amountCents: toCents(final.grandTotal) - toCents(final.tip),
           currency: prep.currency,
           raiseOnly: true,
           onlyIfCapped: true,
@@ -3936,8 +3937,8 @@ export class ServiceSessionsService {
     const currency = order?.currency ?? (await this.settings.getStoreCurrency());
     const before = await computeSessionOrderTotals(tx, orderId);
     const consumptionCents = toCents(before.grandTotal) - (await reservationFeeGrossCents(tx, orderId, session.id));
-    // Question 6: the rental and extension lines are billed but never count towards the minimum spend.
-    const minimumBasisCents = Math.max(0, consumptionCents - (await nonConsumptionGrossCents(tx, orderId)));
+    // Question 6: the rental and extension lines are billed but never count towards the minimum spend; nor does the tip.
+    const minimumBasisCents = Math.max(0, consumptionCents - toCents(before.tip) - (await nonConsumptionGrossCents(tx, orderId)));
     // A paid or closed account cannot grow lines: its leftover is only refunded or credited.
     const leftoverPolicy = draft ? (session.leftover_policy as SessionLeftoverPolicy | null) : null;
     // Same `planSettlement` the summary and the recharge guard run (`settlementPlanNow`), here with the live lines and the fee policy.

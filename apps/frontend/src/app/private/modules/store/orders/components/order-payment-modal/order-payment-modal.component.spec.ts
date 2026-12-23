@@ -54,6 +54,22 @@ describe('OrderPaymentModalComponent credit abonos', () => {
     fixture.destroy();
   });
 
+  it('QUI-1362: al volver a cobrar, la propina que trae la orden se reemplaza (no en crédito)', () => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    fixture.componentRef.setInput('order', { id: 5, grand_total: 110000, tip_amount: '10000.00', payments: [] });
+    fixture.detectChanges();
+    const replaceable = () => (fixture.componentInstance as unknown as { replaceableTip: () => number }).replaceableTip();
+    expect(replaceable()).toBe(10000);
+    // Con abonos vigentes puede estar pagada; en una cuenta `draft` (estaciones), no.
+    fixture.componentRef.setInput('manualPaymentPending', true);
+    expect(replaceable()).toBe(0);
+    fixture.componentRef.setInput('order', { id: 5, state: 'draft', grand_total: 110000, tip_amount: '10000.00', payments: [] });
+    expect(replaceable()).toBe(10000);
+    fixture.componentRef.setInput('isCreditOrder', true);
+    expect(replaceable()).toBe(0);
+    fixture.destroy();
+  });
+
   it('does not fall back to the grand total once a credit is fully paid', () => {
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
     fixture.componentRef.setInput('isCreditOrder', true);

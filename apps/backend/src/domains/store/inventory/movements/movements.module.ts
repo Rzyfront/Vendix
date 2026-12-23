@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MovementsController } from './movements.controller';
+import { MovementOriginService } from './movement-origin.service';
 import { MovementsService } from './movements.service';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../../prisma/prisma.module';
@@ -17,7 +18,7 @@ import { InventoryTransactionsModule } from '../transactions/inventory-transacti
 @Module({
   imports: [ResponseModule, PrismaModule, InventoryTransactionsModule],
   controllers: [MovementsController],
-  providers: [MovementsService, StockLevelManager],
+  providers: [MovementsService, MovementOriginService, StockLevelManager],
   exports: [MovementsService],
 })
 export class MovementsModule {}
