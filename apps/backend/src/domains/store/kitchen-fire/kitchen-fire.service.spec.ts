@@ -2687,6 +2687,8 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
             update: jest.fn().mockResolvedValue({}),
           },
           kitchen_ticket_items: {
+            // QUI-1366: `markReady` also looks for «Por entregar» lines.
+            findMany: jest.fn().mockResolvedValue([]),
             updateMany: jest.fn().mockResolvedValue({}),
           },
         }),
