@@ -24,7 +24,10 @@ pub fn height_mm(css_px: f64) -> f64 {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -70,7 +73,10 @@ pub fn render(doc: &Document, roll: Roll, layout: PageLayout, logo_png: &[u8]) -
     );
     let (css, body) = match doc {
         Document::Ticket(t) => {
-            let mut s = format!(r#"<div class="print-section section-header">{logo}<h1 class="store-name">{}</h1>"#, esc(t.store));
+            let mut s = format!(
+                r#"<div class="print-section section-header">{logo}<h1 class="store-name">{}</h1>"#,
+                esc(t.store)
+            );
             for l in &t.header {
                 write!(s, "<div>{}</div>", esc(l)).expect("escribir en memoria");
             }
@@ -96,7 +102,9 @@ pub fn render(doc: &Document, roll: Roll, layout: PageLayout, logo_png: &[u8]) -
                 )
                 .expect("escribir en memoria");
             }
-            s.push_str(r#"</tbody></table></div><div class="print-section section-totals"><table class="totals-table">"#);
+            s.push_str(
+                r#"</tbody></table></div><div class="print-section section-totals"><table class="totals-table">"#,
+            );
             for (label, value, strong) in &t.totals {
                 let extra = if *strong { " grand-total" } else { "" };
                 write!(

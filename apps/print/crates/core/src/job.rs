@@ -102,7 +102,12 @@ pub struct Job {
 
 impl Job {
     pub fn title(&self) -> String {
-        format!("Prueba {} · {} · {} mm", self.number, self.via.label(), self.roll.paper_mm())
+        format!(
+            "Prueba {} · {} · {} mm",
+            self.number,
+            self.via.label(),
+            self.roll.paper_mm()
+        )
     }
 
     pub fn document(&self) -> Document {

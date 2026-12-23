@@ -44,13 +44,33 @@ enum Signal {
 enum Request {
     Listo,
     Actualizar,
-    Imprimir { id: String, doc: DocKind, via: Via },
-    Agregar { ip: String, puerto: String },
-    Quitar { id: String },
-    Ajustar { id: String, ajuste: Choice },
-    Revisar { id: String },
-    Inicio { activo: bool },
-    Opinar { numero: u32, opinion: Opinion, comentario: String },
+    Imprimir {
+        id: String,
+        doc: DocKind,
+        via: Via,
+    },
+    Agregar {
+        ip: String,
+        puerto: String,
+    },
+    Quitar {
+        id: String,
+    },
+    Ajustar {
+        id: String,
+        ajuste: Choice,
+    },
+    Revisar {
+        id: String,
+    },
+    Inicio {
+        activo: bool,
+    },
+    Opinar {
+        numero: u32,
+        opinion: Opinion,
+        comentario: String,
+    },
     Reporte,
 }
 
@@ -259,7 +279,10 @@ impl App {
         self.pending += 1;
         if self.orders.send(order).is_err() {
             self.pending = 0;
-            self.say(true, "La parte que imprime se detuvo. Cierra Vendix Print desde el reloj y ábrelo de nuevo.");
+            self.say(
+                true,
+                "La parte que imprime se detuvo. Cierra Vendix Print desde el reloj y ábrelo de nuevo.",
+            );
         }
     }
 

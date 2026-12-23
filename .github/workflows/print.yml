@@ -28,16 +28,15 @@ jobs:
         working-directory: apps/print
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      # Solo dependencias: se guarda una vez por cada Cargo.lock.
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: |
             ~/.cargo/registry
-            ~/.cargo/git
             apps/print/target
-          key: print-${{ runner.os }}-${{ hashFiles('apps/print/Cargo.lock', 'apps/print/**/Cargo.toml') }}-${{ github.sha }}
-          restore-keys: |
-            print-${{ runner.os }}-${{ hashFiles('apps/print/Cargo.lock', 'apps/print/**/Cargo.toml') }}-
-            print-${{ runner.os }}-
+          key: print-${{ hashFiles('apps/print/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: print-
       # En la Mac del equipo no hay Rust: si el formato no cuadra, el arreglo queda
       # listo para aplicar en el artefacto «formato».
       - name: TEMPORAL crear Cargo.lock
@@ -63,6 +62,13 @@ jobs:
         run: cargo clippy --locked --release --workspace -- -D warnings
       - name: Compilar
         run: cargo build --locked --release -p vendix-print
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/print/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Probar el .exe con impresoras de mentira
         run: ./ci/probar.ps1
       - name: Paquete MSIX sin firmar

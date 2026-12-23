@@ -151,7 +151,8 @@ impl Worker {
         let html = html::render(&job.document(), job.roll, layout, LOGO)?;
         if self.engine.is_none() {
             self.engine = Some(Engine::start(&self.data)?);
-            m.notes.push(format!("Incluye {} ms de abrir WebView2 por primera vez", ms(start)));
+            m.notes
+                .push(format!("Incluye {} ms de abrir WebView2 por primera vez", ms(start)));
         }
         let engine = self.engine.as_ref().expect("se acaba de abrir");
         let page = engine.load(&html, layout.page_width_mm)?;
@@ -164,7 +165,8 @@ impl Worker {
                 m.prepare_ms = ms(start);
                 let start = Instant::now();
                 if !engine.print(name, page)? {
-                    m.notes.push("El controlador no aceptó papel a la medida; se usó el suyo".into());
+                    m.notes
+                        .push("El controlador no aceptó papel a la medida; se usó el suyo".into());
                 }
                 m.send_ms = ms(start);
                 watch_queue(name, &mut m);

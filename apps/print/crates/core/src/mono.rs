@@ -97,7 +97,11 @@ impl Mono {
 
     /// Quita lo blanco del final para no gastar papel.
     pub fn trim_bottom(mut self) -> Self {
-        let last = self.dots.iter().rposition(|d| *d).map_or(0, |i| i as u32 / self.width + 1);
+        let last = self
+            .dots
+            .iter()
+            .rposition(|d| *d)
+            .map_or(0, |i| i as u32 / self.width + 1);
         self.height = last;
         self.dots.truncate((last * self.width) as usize);
         self
@@ -129,7 +133,8 @@ impl Mono {
             image::Luma([if self.get(x, y) { 0 } else { 255 }])
         });
         let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        img.write_to(&mut out, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
         Ok(out.into_inner())
     }
 }

@@ -158,7 +158,12 @@ impl Drop for Printer {
 
 /// Manda los bytes tal cual: el controlador no los toca.
 pub fn send_raw(name: &str, title: &str, bytes: &[u8]) -> Result<(), String> {
-    let failed = |step: &str| format!("Windows no aceptó el trabajo ({step}): {}", windows::core::Error::from_thread().message());
+    let failed = |step: &str| {
+        format!(
+            "Windows no aceptó el trabajo ({step}): {}",
+            windows::core::Error::from_thread().message()
+        )
+    };
     let printer = Printer::open(name)?;
     let mut title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     let mut kind: Vec<u16> = "RAW".encode_utf16().chain([0]).collect();

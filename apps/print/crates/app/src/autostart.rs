@@ -52,7 +52,10 @@ pub fn set(on: bool) -> Result<(), String> {
             if !on {
                 return task.Disable().map_err(|e| e.message());
             }
-            let state = task.RequestEnableAsync().and_then(|r| r.join()).map_err(|e| e.message())?;
+            let state = task
+                .RequestEnableAsync()
+                .and_then(|r| r.join())
+                .map_err(|e| e.message())?;
             if is_on(state) {
                 Ok(())
             } else {

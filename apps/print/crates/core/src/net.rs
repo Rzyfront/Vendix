@@ -139,7 +139,11 @@ mod tests {
     #[test]
     fn without_paper_nothing_is_sent() {
         let (port, h) = fake(Some(0x72), 0x12);
-        assert!(send(Ipv4Addr::LOCALHOST, port, b"hola").unwrap_err().contains("sin papel"));
+        assert!(
+            send(Ipv4Addr::LOCALHOST, port, b"hola")
+                .unwrap_err()
+                .contains("sin papel")
+        );
         assert!(h.join().unwrap().is_empty());
     }
 

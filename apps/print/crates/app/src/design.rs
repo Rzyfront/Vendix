@@ -80,7 +80,8 @@ impl Engine {
             Ok(())
         }));
         let folder = HSTRING::from(data.as_os_str());
-        unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, None, &handler) }.map_err(explain)?;
+        unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, None, &handler) }
+            .map_err(explain)?;
         let env = wait(&rx, "abrir")?.map_err(explain)?.ok_or("WebView2 no abrió")?;
 
         let (tx, rx) = channel();
@@ -113,7 +114,9 @@ impl Engine {
         }));
         let mut token = 0;
         unsafe {
-            self.view.add_NavigationCompleted(&handler, &mut token).map_err(explain)?;
+            self.view
+                .add_NavigationCompleted(&handler, &mut token)
+                .map_err(explain)?;
             let loaded = self
                 .view
                 .NavigateToString(&HSTRING::from(html))
@@ -254,7 +257,8 @@ pub fn rasterize(pdf: Vec<u8>, width_dots: u32) -> Result<Mono, String> {
             None => all = Some(page),
         }
     }
-    all.map(Mono::trim_bottom).ok_or_else(|| "El documento quedó vacío".into())
+    all.map(Mono::trim_bottom)
+        .ok_or_else(|| "El documento quedó vacío".into())
 }
 
 fn render_pages(pdf: &[u8], width_dots: u32) -> windows::core::Result<Vec<Vec<u8>>> {

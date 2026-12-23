@@ -77,7 +77,13 @@ mod tests {
 
     #[test]
     fn driver_left_on_letter_or_on_another_roll_is_ignored() {
-        assert_eq!(page_layout(Roll::Mm80, driver(215.9, 203.0, 6.0)), page_layout(Roll::Mm80, None));
-        assert_eq!(page_layout(Roll::Mm58, driver(80.0, 72.0, 4.0)), page_layout(Roll::Mm58, None));
+        assert_eq!(
+            page_layout(Roll::Mm80, driver(215.9, 203.0, 6.0)),
+            page_layout(Roll::Mm80, None)
+        );
+        assert_eq!(
+            page_layout(Roll::Mm58, driver(80.0, 72.0, 4.0)),
+            page_layout(Roll::Mm58, None)
+        );
     }
 }

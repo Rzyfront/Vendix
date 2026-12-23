@@ -308,7 +308,10 @@ mod tests {
 
     #[test]
     fn spanish_letters_in_each_table() {
-        assert_eq!(Charset::Pc850.encode("áéíóúñÑ¿¡"), [0xA0, 0x82, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA8, 0xAD]);
+        assert_eq!(
+            Charset::Pc850.encode("áéíóúñÑ¿¡"),
+            [0xA0, 0x82, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA8, 0xAD]
+        );
         assert_eq!(Charset::Wpc1252.encode("áñÑ¿"), [0xE1, 0xF1, 0xD1, 0xBF]);
         assert_eq!(Charset::Pc858.encode("ñ€"), [0xA4, 0xD5]);
         assert_eq!(Charset::Pc850.encode("“a” — 🍕"), *b"\"a\" - ?");
@@ -316,13 +319,11 @@ mod tests {
 
     #[test]
     fn samples_have_no_letter_the_printer_cannot_write() {
-        let logo = Mono::blank(8, 8);
-        for charset in [Charset::Pc850, Charset::Wpc1252, Charset::Pc858] {
-            for doc in [sample_ticket("m".into(), "d".into()), sample_kitchen("m".into(), "d".into())] {
-                let out = render(&doc, Roll::Mm58, charset, &logo).unwrap();
-                // Solo la pregunta del pie lleva «?», y va seguida de fin de renglón.
-                let marks = out.windows(2).filter(|w| w[0] == b'?' && w[1] != b'\n').count();
-                assert!(marks <= 1, "{charset:?}: {marks}");
+        for doc in [sample_ticket("·".into(), "d".into()), sample_kitchen("·".into(), "d".into())] {
+            let text = format!("{doc:?}");
+            for charset in [Charset::Pc850, Charset::Wpc1252, Charset::Pc858] {
+                let lost: String = text.chars().filter(|c| *c != '?' && charset.encode_char(*c) == b'?').collect();
+                assert!(lost.is_empty(), "{charset:?} no puede escribir: {lost}");
             }
         }
     }
@@ -349,7 +350,11 @@ mod tests {
             for l in two_columns("Empanada de pollo y champiñón con queso doble", "$13.500", cols) {
                 assert!(len(&l) <= cols, "{l}");
             }
-            assert!(wrap("supercalifragilisticoespialidososinespacios fin", 16).iter().all(|l| len(l) <= 16));
+            assert!(
+                wrap("supercalifragilisticoespialidososinespacios fin", 16)
+                    .iter()
+                    .all(|l| len(l) <= 16)
+            );
         }
         assert!(two_columns("Pan", "$1", 10)[0].ends_with("$1"));
     }
