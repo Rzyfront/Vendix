@@ -304,6 +304,17 @@ jobs:
       - name: Generar Prisma Client
         working-directory: apps/backend
         run: npx prisma generate
+      # QUI-1363: «Permitir sobreventa» en la tienda en línea. Va en lista fija
+      # porque «PR regressions» no corre en los PR hacia main.
+      - name: Jest — sobreventa en la tienda en línea
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --config jest.isolated.config.js
+          --runTestsByPath
+          src/domains/ecommerce/cart/cart-oversell.spec.ts
+          src/domains/ecommerce/catalog/catalog.service.spec.ts
+          src/domains/ecommerce/checkout/checkout.service.spec.ts
+          src/domains/ecommerce/wishlist/wishlist.service.spec.ts
       # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
       # pasos de Jest): con el cliente Prisma generado, el typecheck por
       # archivo de ts-jest pasaba los ~4 GB de heap por defecto en CADA spec

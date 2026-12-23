@@ -194,6 +194,7 @@ describe('CheckoutService — precio con impuesto por línea (gross)', () => {
         {
           provide: StockValidatorService,
           useValue: {
+            resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowOversell: false }),
             resolveEffectiveTracking: jest.fn().mockReturnValue(false),
             validateAvailability: jest
               .fn()
