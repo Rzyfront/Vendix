@@ -347,8 +347,12 @@ export class InventoryAdjustmentsService {
           select: { id: true, name: true, track_inventory_override: true },
         })
       : [];
-    const productById = new Map(products.map((row) => [row.id, row]));
-    const variantById = new Map(variants.map((row) => [row.id, row]));
+    const productById = new Map<number, (typeof products)[number]>(
+      products.map((row) => [row.id, row]),
+    );
+    const variantById = new Map<number, (typeof variants)[number]>(
+      variants.map((row) => [row.id, row]),
+    );
 
     const off: Array<{
       product_id: number;
@@ -1808,7 +1812,9 @@ export class InventoryAdjustmentsService {
         },
       },
     });
-    const productById = new Map(products.map((row) => [row.id, row]));
+    const productById = new Map<number, (typeof products)[number]>(
+      products.map((row) => [row.id, row]),
+    );
     const states: StockControlState[] = [];
     const seen = new Set<string>();
     for (const target of targets) {
