@@ -3951,7 +3951,12 @@
                         </div>
                       </div>
                     }
-                    @if (onlineAbonoUnapplied(payment); as unapplied) {
+                    @for (done of surplusResolutions(payment); track $index) {
+                      <p class="mt-1 text-[11px] text-text-secondary" data-testid="online-surplus-resolved">
+                        {{ surplusResolutionText(done) }}
+                      </p>
+                    }
+                    @if (pendingOnlineSurplus(payment, isCreditOrder()); as unapplied) {
                       <p
                         class="mt-1 text-[11px] font-semibold text-warning"
                         role="status"
@@ -3959,6 +3964,16 @@
                       >
                         Por conciliar: {{ unapplied | currency }} de este pago no se aplicó al saldo.
                       </p>
+                      @if (isCreditOrder()) {
+                        <app-button
+                          class="mt-1 inline-block"
+                          variant="outline"
+                          size="xsm"
+                          (clicked)="surplusPaymentId.set(+payment.id)"
+                        >
+                          Devolver o abonar
+                        </app-button>
+                      }
                     }
                     <!-- QUI-1351 — la misma confirmación de la mesa, desde la orden -->
                     @if (isTablePaymentToConfirm(payment)) {
@@ -4406,6 +4421,13 @@
       (useFinalConsumer)="onHolderUseFinalConsumer()"
       (assignCustomer)="onAssignCustomerForInvoice()"
     ></app-customer-holder-completion-modal>
+
+    <!-- QUI-1360 — devolver o abonar lo que el cliente pagó de más en línea -->
+    <app-credit-surplus-modal
+      [paymentId]="surplusPaymentId()"
+      (resolved)="loadData()"
+      (closed)="surplusPaymentId.set(null)"
+    />
 
     <!-- COURIER NAME (despacho rápido: "Entrega completa" pide el domiciliario) -->
     <app-courier-name-modal

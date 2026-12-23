@@ -154,6 +154,7 @@ import {
   DispatchMethodSelectorModalComponent,
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
+import { CreditSurplusModalComponent } from '../../components/credit-surplus-modal/credit-surplus-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
 import {
   canModifyEmptiedOrder,
@@ -175,6 +176,7 @@ import {
   PayOrderDto,
   PayOrderResponse,
   OnlineAbonoStatus,
+  CreditSurplusResolution,
   RefundRecord,
   RefundCoverageResult,
   RefundCoverageLine,
@@ -209,7 +211,8 @@ import {
   sumSettledPayments,
   isPendingOnlineAbono,
   onlineAbonoNextStep,
-  onlineAbonoUnapplied,
+  pendingOnlineSurplus,
+  surplusResolutions,
 } from '../../utils/order-settlement.util';
 
 /** Pagos ya asentados (sin reembolsos): base de «¿queda saldo por registrar?». */
@@ -1489,6 +1492,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     GenerateDispatchWizardComponent,
     DispatchMethodSelectorModalComponent,
     CourierNameModalComponent,
+    CreditSurplusModalComponent,
     ShippingAddressModalComponent,
     ResendDishModalComponent,
     NgClass,
@@ -4308,7 +4312,22 @@ export class OrderDetailsPageComponent {
   readonly discardingPaymentId = signal<number | null>(null);
   protected readonly isPendingOnlineAbono = isPendingOnlineAbono;
   protected readonly onlineAbonoNextStep = onlineAbonoNextStep;
-  protected readonly onlineAbonoUnapplied = onlineAbonoUnapplied;
+  protected readonly pendingOnlineSurplus = pendingOnlineSurplus;
+  protected readonly surplusResolutions = surplusResolutions;
+  /** QUI-1360 — pago cuyo sobrante se está devolviendo o abonando. */
+  readonly surplusPaymentId = signal<number | null>(null);
+
+  protected surplusResolutionText(done: CreditSurplusResolution): string {
+    const amount = this.currencyService.format(done.amount);
+    if (done.kind === 'applied') {
+      return Number(done.order_id) === Number(this.order()?.id)
+        ? `${amount} de este pago se abonaron después a esta venta.`
+        : `${amount} de este pago se abonaron a la venta ${done.order_number ?? `#${done.order_id}`}.`;
+    }
+    return `${amount} de este pago se le devolvieron al cliente ${
+      done.method === 'cash' ? 'en efectivo' : 'por transferencia'
+    }${done.reference ? ` (ref. ${done.reference})` : ''}.`;
+  }
 
   /** Mismo contenido que la huella del servidor: métodos, montos y cuota. */
   private abonoIdempotencyKey(dto: PayOrderDto): string {

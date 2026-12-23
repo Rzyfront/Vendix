@@ -2,6 +2,7 @@ import {
   buildWithholdingDisplayLines,
   onlineAbonoNextStep,
   onlineAbonoUnapplied,
+  pendingOnlineSurplus,
   paymentSettledAmount,
   paymentWithheldAmount,
   summarizeOrderSettlement,
@@ -189,5 +190,22 @@ describe('order-settlement.util — abono en línea por confirmar (QUI-1287)', (
     });
     expect(onlineAbonoUnapplied(payment({ applied_amount: 50000 }))).toBe(10000);
     expect(onlineAbonoUnapplied(payment({}))).toBe(0);
+  });
+
+  it('QUI-1360: lo que ya se devolvió o se abonó deja de estar por conciliar', () => {
+    const payment = (extra: object) => ({
+      state: 'succeeded',
+      amount: 30000,
+      gateway_response: { reconciliation_required: true, ...extra },
+    });
+    const done = (amount: number) => ({ applied_amount: 10000, surplus_resolutions: [{ kind: 'returned', amount }] });
+    expect(pendingOnlineSurplus(payment({ applied_amount: 10000 }), true)).toBe(20000);
+    expect(pendingOnlineSurplus(payment(done(8000)), true)).toBe(12000);
+    expect(pendingOnlineSurplus(payment(done(20000)), true)).toBe(0);
+    // Pago tardío de mesa guardado antes: a crédito todo sigue pendiente.
+    const late = payment({ reconciliation_reason: 'approved_after_local_cancellation' });
+    expect(pendingOnlineSurplus(late, true)).toBe(30000);
+    expect(pendingOnlineSurplus(late, false)).toBe(0);
+    expect(pendingOnlineSurplus({ ...late, state: 'refunded' }, true)).toBe(0);
   });
 });

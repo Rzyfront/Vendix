@@ -1388,6 +1388,36 @@ export interface OnlineAbonoStatus {
   unapplied_amount?: number;
 }
 
+/** QUI-1360 — sobrante «Por conciliar» de un pago en línea y las ventas que el cliente debe. */
+export interface CreditSurplusOptions {
+  payment_id: number;
+  pending_amount: number;
+  receivables: Array<{
+    accounts_receivable_id: number;
+    order_id: number;
+    order_number: string | null;
+    balance: number;
+    same_order: boolean;
+  }>;
+}
+
+/** Lo que ya se hizo con una parte del sobrante (`gateway_response.surplus_resolutions`). */
+export interface CreditSurplusResolution {
+  kind: 'returned' | 'applied';
+  amount: number;
+  at: string;
+  method?: 'cash' | 'bank_transfer';
+  reference?: string;
+  order_id?: number;
+  order_number?: string | null;
+}
+
+export interface CreditSurplusResult {
+  payment_id: number;
+  pending_amount: number;
+  resolution: CreditSurplusResolution;
+}
+
 /**
  * Body for `POST /store/orders/:id/flow/fast-track`.
  * Drives the backend OrderFlowService.fastTrackOrder to execute
