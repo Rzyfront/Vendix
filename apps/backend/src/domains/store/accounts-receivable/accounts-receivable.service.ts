@@ -248,6 +248,10 @@ export class AccountsReceivableService {
         if (order.state === 'cancelled') {
           throw new BadRequestException('No se puede abonar una orden cancelada');
         }
+        // El aviso de un pago ya registrado sí baja la cartera: entró antes.
+        if (order.state === 'refunded' && !dto.payment_id) {
+          throw new BadRequestException('No se puede abonar una orden reembolsada');
+        }
         // QUI-1311 — sin ítems activos la deuda se anula al cancelar la orden. Un
         // abono con `payment_id` ya entró a la orden: Cartera solo lo refleja.
         const order_items = await tx.order_items.findMany({
@@ -526,6 +530,12 @@ export class AccountsReceivableService {
         }
         if (current.status === 'written_off') {
           throw new BadRequestException('Esta cuenta ya fue castigada');
+        }
+        // QUI-1361 — castigada, «Reactivar» ya no le devolvería la deuda.
+        if (current.status === 'cancelled') {
+          throw new BadRequestException(
+            'No se puede castigar una cuenta cancelada: no tiene saldo por cobrar',
+          );
         }
         const row = await tx.accounts_receivable.update({
           where: { id: ar_id },

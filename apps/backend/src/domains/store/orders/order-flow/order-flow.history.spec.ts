@@ -559,15 +559,15 @@ describe('OrderFlowService.confirmPayment — payment_registered + state_changed
     );
   });
 
-  it('con opts.source="webhook": ambos eventos llevan source webhook', async () => {
+  it('con opts.source="webhook": solo cambia de estado; no registra el pago que sigue pendiente (QUI-1360)', async () => {
     const { service, orderHistoryService } = buildHarness();
     jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder());
 
     await service.confirmPayment(ORDER_ID, { source: 'webhook' });
 
-    expect(orderHistoryService.record).toHaveBeenCalledWith(
+    expect(orderHistoryService.record).not.toHaveBeenCalledWith(
       prismaMock,
-      expect.objectContaining({ type: 'payment_registered', source: 'webhook' }),
+      expect.objectContaining({ type: 'payment_registered' }),
     );
     expect(orderHistoryService.record).toHaveBeenCalledWith(
       prismaMock,

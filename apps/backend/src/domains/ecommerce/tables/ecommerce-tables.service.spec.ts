@@ -40,6 +40,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     };
 
     prismaMock = {
+      accounts_receivable: { findMany: jest.fn().mockResolvedValue([]) },
       tables: {
         findFirst: jest.fn(),
       },
@@ -590,8 +591,39 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     });
 
     it('orden a crédito: conserva los abonos que no están en los pagos', async () => {
-      arrange({ payment_form: '2', total_paid: 20000 });
+      arrange({ payment_form: '2', total_paid: 20000, remaining_balance: 40000 });
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 20000, balance_due: 40000 });
+    });
+
+    it('QUI-1360: a crédito con una cuota condonada, solo se le cobra lo que aún debe', async () => {
+      arrange({ payment_form: '2', total_paid: 20000, remaining_balance: 25000 });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: 25000 });
+      await pay();
+      expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(25000);
+    });
+
+    it('QUI-1360: a crédito, un pago en línea aprobado tarde no cuenta como pagado', async () => {
+      arrange({
+        payment_form: '2', total_paid: 0, remaining_balance: TOTAL,
+        payments: [{
+          state: 'succeeded', amount: 50000,
+          gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+        }],
+      });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 0, balance_due: TOTAL });
+    });
+
+    it('QUI-1361: a crédito pagada, devuelta y reactivada, el comensal no debe nada y no puede pagar', async () => {
+      arrange({ payment_form: '2', total_paid: 0, remaining_balance: 0 });
+      prismaMock.accounts_receivable.findMany.mockResolvedValue([{ paid_amount: TOTAL, balance: 0 }]);
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: 0 });
+      await expect(pay()).rejects.toMatchObject({ errorCode: 'PAY_INVALID_AMOUNT_001' });
+      expect(prismaMock.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1360: a crédito sin saldo guardado todavía, se le cobra el total', async () => {
+      arrange({ payment_form: '2', total_paid: 0, remaining_balance: 0 });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: TOTAL });
     });
   });
 

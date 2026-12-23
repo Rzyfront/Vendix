@@ -911,7 +911,7 @@ describe('WebhookHandlerService', () => {
 
         const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
 
-        expect(result.reopenClaimed).toBe(false);
+        expect(result.transitioned).toBe(false);
         expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
       });
 
@@ -973,32 +973,21 @@ describe('WebhookHandlerService', () => {
           expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, expect.objectContaining({ order_reopened: false }));
         });
 
-        it('… APPROVED repetido del mismo pago (ya cobrado, hoy cancelado): no reabre, conciliación y alerta', async () => {
+        it('… APPROVED repetido del mismo pago (ya cobrado, hoy cancelado): no reabre ni lo cuenta como dinero nuevo (QUI-1361)', async () => {
           arrange({ bookings: 1, cancelledBookings: 1 });
-          // The payment was charged before (paid_at), so it counts as money received.
+          // The payment was charged before (paid_at) and returned when the order was cancelled.
           (prisma.payments.findFirst as jest.Mock).mockResolvedValue({
             id: 8, order_id: 1, state: 'cancelled', paid_at: new Date('2026-11-30T10:00:00Z'), gateway_response: {},
           });
-          (prisma.payments.count as jest.Mock).mockImplementation(async ({ where }: any) =>
-            where.OR?.some((c: any) => c.paid_at) ? 1 : 0);
           const accounting = jest.spyOn(service as any, 'emitPaymentReceivedAccounting');
 
           const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
 
-          expect(result).toMatchObject({ transitioned: true, reconciliationRequired: true, reopenClaimed: false });
-          expect(prisma.payments.count).toHaveBeenCalledWith({
-            where: {
-              order_id: 1,
-              orders: { store_id: 7 },
-              OR: [
-                { id: { not: 8 }, state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] } },
-                { paid_at: { not: null } },
-              ],
-            },
-          });
+          expect(result).toMatchObject({ transitioned: false, reconciliationRequired: false });
+          expect(prisma.payments.updateMany).not.toHaveBeenCalled();
           expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
           expect(accounting).not.toHaveBeenCalled();
-          expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, expect.objectContaining({ order_reopened: false }));
+          expect((service as any).eventEmitter.emit).not.toHaveBeenCalled();
         });
 
         it('un pago parcialmente reembolsado que vuelve a aprobarse no reabre', async () => {
@@ -1007,7 +996,7 @@ describe('WebhookHandlerService', () => {
 
           const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
 
-          expect(result.reopenClaimed).toBe(false);
+          expect(result.transitioned).toBe(false);
           expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
         });
 

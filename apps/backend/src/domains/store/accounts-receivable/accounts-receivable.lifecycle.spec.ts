@@ -180,6 +180,25 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     expect(tx.accounts_receivable.update).not.toHaveBeenCalled();
   });
 
+  it('QUI-1361: una venta reembolsada no recibe abonos a mano; el aviso de un pago ya registrado sí baja la cartera', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'refunded' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    await expect(service.registerPayment(55, { amount: 40 }, 1)).rejects.toThrow('reembolsada');
+    expect(tx.ar_payments.create).not.toHaveBeenCalled();
+    tx.payments.findFirst.mockResolvedValue({ state: 'succeeded' });
+    await service.registerPayment(55, { amount: 40, payment_id: 9 }, 1);
+    expect(tx.ar_payments.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1361: una cuenta cancelada no se puede castigar: «Reactivar» no le devolvería la deuda', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'cancelled' });
+    tx.accounts_receivable.findFirst.mockResolvedValue({ ...creditAr, balance: 0, cancelled_amount: 100, status: 'cancelled' });
+    await expect(service.writeOff(55, 1)).rejects.toThrow('cuenta cancelada');
+    expect(tx.accounts_receivable.update).not.toHaveBeenCalled();
+  });
+
   it('QUI-1287: castigar usa el saldo releído con la orden bloqueada', async () => {
     const { service, tx } = setup();
     const emit = (service as any).event_emitter.emit as jest.Mock;

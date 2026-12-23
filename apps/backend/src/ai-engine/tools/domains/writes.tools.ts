@@ -39,6 +39,7 @@ import {
   OrderFlowService,
   VALID_TRANSITIONS,
 } from '../../../domains/store/orders/order-flow/order-flow.service';
+import { isCancelledCreditSale } from '../../../domains/store/orders/order-flow/credit-sale-closed.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { CreateFromOrderDto } from '../../../domains/store/dispatch-notes/dto/create-from-order.dto';
 
@@ -2430,6 +2431,15 @@ export function createOrderWriteTools(
       return failure(
         orderLabel,
         'La orden está reembolsada, que es un estado final: ya no admite más transiciones.',
+      );
+    }
+
+    // QUI-1361 — `forceOrderState` la rechaza: se avisa antes de proponer.
+    if (isCancelledCreditSale(order)) {
+      return failure(
+        orderLabel,
+        ErrorCodes.ORD_CREDIT_REACTIVATE_REQUIRED_001.devMessage,
+        'Deriva al usuario al detalle de la orden, en el módulo de órdenes, donde está el botón «Reactivar».',
       );
     }
 

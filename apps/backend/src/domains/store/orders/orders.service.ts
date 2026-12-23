@@ -120,6 +120,7 @@ import {
   isVatResponsible,
 } from '@common/helpers/vat-responsibility.helper';
 import { OrderFlowService } from './order-flow/order-flow.service';
+import { assertNotCancelledCreditSale } from './order-flow/credit-sale-closed.util';
 import {
   getOrderCancellationPolicy,
   type OrderCancellationPolicy,
@@ -3659,6 +3660,8 @@ export class OrdersService {
      * forzada auditada en `internal_notes._flow_metadata.forced_transition`.
      */
     const targetState = updateOrderDto.state;
+    // QUI-1361 — antes de escribir nada: el resto del PATCH tampoco se guarda.
+    if (targetState && targetState !== order.state) assertNotCancelledCreditSale(order);
 
     // El motivo no es columna de orders. En esta arista NO se puede usar el
     // motivo sintético histórico del PATCH: debe venir del operador.

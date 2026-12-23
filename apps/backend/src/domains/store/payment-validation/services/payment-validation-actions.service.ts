@@ -9,6 +9,10 @@ import {
   OrderFlowService,
 } from '../../orders/order-flow/order-flow.service';
 import { getUnpaidBalanceForFinish } from '../../orders/order-flow/order-action-policy.util';
+import {
+  assertWithinCreditBalance,
+  withCreditReceivable,
+} from '../../payments/utils/order-balance-sync.util';
 import { PaymentRequestsService } from '../../payment-requests/payment-requests.service';
 import {
   NoticeCandidate,
@@ -412,7 +416,10 @@ export class PaymentValidationActionsService {
     const order = await this.prisma.orders.findFirst({
       where: { id: payment.order_id },
       select: {
+        id: true,
+        store_id: true,
         grand_total: true,
+        total_paid: true,
         remaining_balance: true,
         payment_form: true,
         payments: {
@@ -421,6 +428,7 @@ export class PaymentValidationActionsService {
             state: true,
             amount: true,
             withheld_amount: true,
+            paid_at: true,
             gateway_response: true,
             store_payment_method: {
               select: { system_payment_method: { select: { type: true, processing_mode: true } } },
@@ -440,6 +448,11 @@ export class PaymentValidationActionsService {
         payment_amount: payment.amount,
       });
     }
+    assertWithinCreditBalance(
+      await withCreditReceivable(this.prisma, order),
+      order.payments ?? [],
+      payment.amount,
+    );
   }
 
   private async confirm(payment: LoadedPayment): Promise<void> {

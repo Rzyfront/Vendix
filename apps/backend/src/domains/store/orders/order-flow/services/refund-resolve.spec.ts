@@ -361,6 +361,35 @@ describe('RefundFlowService — gate de resolve canónico (paso 5, CP-REFUND-FLO
     });
   });
 
+  describe('QUI-1361: reembolso fallido de un crédito cancelado', () => {
+    const voided = () => eventEmitter.emit.mock.calls.filter(([n]) => n === 'credit_sale.voided');
+    const resolveFailed = (over: any) => {
+      mockPrisma.orders.findFirst.mockResolvedValue(orderRow(over));
+      return service.manuallyResolveRefund(1, 55, 'failed', 'pasarela rechazó', 7);
+    };
+
+    it('avisa a contabilidad para completar la reversa de la venta', async () => {
+      await resolveFailed({ state: 'cancelled', payment_form: '2' });
+      expect(voided()).toEqual([['credit_sale.voided', {
+        order_id: 1, order_number: 'O-1', organization_id: 1, store_id: 10, user_id: 7,
+      }]]);
+    });
+
+    it.each([
+      ['crédito activo', { state: 'finished', payment_form: '2' }],
+      ['contado cancelado', { state: 'cancelled', payment_form: '1' }],
+    ])('%s: no avisa', async (_name, over) => {
+      await resolveFailed(over);
+      expect(voided()).toHaveLength(0);
+    });
+
+    it('completado: no avisa, el reembolso trae su propio asiento', async () => {
+      mockPrisma.orders.findFirst.mockResolvedValue(orderRow({ state: 'cancelled', payment_form: '2' }));
+      await service.manuallyResolveRefund(1, 55, 'completed', 'verificado', 7, 'MAN-001', RefundPayoutChannel.BANK_TRANSFER);
+      expect(voided()).toHaveLength(0);
+    });
+  });
+
   describe('release-853 paso 7: caché tras failed + is_full_refund bajo lock', () => {
     it('rama failed: re-agrega el caché en la misma tx del claim', async () => {
       await service.manuallyResolveRefund(1, 55, 'failed', 'pasarela rechazó', 7);

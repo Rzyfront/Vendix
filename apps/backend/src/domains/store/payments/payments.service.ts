@@ -205,7 +205,11 @@ import { WalletBalanceService } from '../wallet/services/wallet-balance.service'
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
 import { getSettledOrderAmount } from './services/payment-validator.service';
-import { syncOrderBalanceFromPayments } from './utils/order-balance-sync.util';
+import {
+  creditOrderBalanceDue,
+  syncOrderBalanceFromPayments,
+  withCreditReceivable,
+} from './utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
   formatTableMoney,
@@ -6546,13 +6550,20 @@ export class PaymentsService {
     });
     const hasPriorPayments = priorPayments.length > 0;
     const priorSettled = getSettledOrderAmount({ payments: priorPayments }).toNumber();
+    // QUI-1361 — the abonos from Cuentas por cobrar are not in `payments`, and a
+    // credit sale returned and reactivated owes nothing: neither owes the total.
+    if (
+      session.order.payment_form === '2' &&
+      (hasPriorPayments ||
+        creditOrderBalanceDue(await withCreditReceivable(tx, session.order), []) <
+          Number(session.order.grand_total ?? 0) - 0.01)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_PAY_CREDIT_ORDER_001,
+        'La cuenta es a crédito: registra el abono desde el detalle de la orden.',
+      );
+    }
     if (hasPriorPayments) {
-      if (session.order.payment_form === '2') {
-        throw new VendixHttpException(
-          ErrorCodes.ORD_PAY_CREDIT_ORDER_001,
-          'La cuenta es a crédito: registra el abono desde el detalle de la orden.',
-        );
-      }
       // Same 1-cent tolerance as the finish guard. A credit sale or a draft
       // cannot be created over money already received.
       if (

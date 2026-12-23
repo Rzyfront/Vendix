@@ -679,6 +679,8 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
     beforeEach(() => {
       prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
+      // Orden de la venta a crédito, leída bajo bloqueo al liquidar.
+      prismaMock.$queryRaw.mockResolvedValue([{ id: 321, state: 'shipped' }]);
     });
 
     it('cuotas con recaudo parcial: queda delivered y el recaudo se emite para abonar cuotas/CxC', async () => {
