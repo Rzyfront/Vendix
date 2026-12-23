@@ -157,6 +157,12 @@ function buildDb() {
   const client = {
     late_withholdings,
     withholding_calculations,
+    // Documento soporte: 31-dic 23:30 en Bogotá ya es 1-ene en UTC.
+    invoices: {
+      findFirst: jest.fn(async (): Promise<{ issue_date: Date } | null> => ({
+        issue_date: new Date('2027-01-01T04:30:00Z'),
+      })),
+    },
     purchase_orders: {
       findFirst: jest.fn(async ({ where }: any) => {
         const po = orders.get(where.id);
@@ -266,6 +272,8 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
           base: 1_000_000,
           ivaAmount: 190_000,
           year: 2027,
+          // Fecha civil de Colombia: decide la versión oficial (QUI-1208).
+          on_date: '2026-12-31',
         }),
       );
     });

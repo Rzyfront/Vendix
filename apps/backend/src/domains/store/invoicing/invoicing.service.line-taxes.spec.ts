@@ -283,6 +283,7 @@ describe('InvoicingService · desglose de tributos por línea', () => {
       (Object.create(InvoicingService.prototype) as any).needsPersistedLineTaxes(
         header_taxes,
         lines,
+        [],
       );
 
     /** Línea normal: lo que grava es exactamente lo que vale. */

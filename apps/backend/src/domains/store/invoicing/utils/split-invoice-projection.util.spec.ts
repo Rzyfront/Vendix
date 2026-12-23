@@ -38,11 +38,22 @@ describe('financial account invoice projection', () => {
     expect(p.total.toFixed(2)).toBe('10000.00');
     expect(p.tip_amount.toFixed(2)).toBe('5000.00');
   });
-  it('congela «Excluido de IVA» solo en la línea del producto marcado (QUI-1208)', () => {
+  it('congela «Excluido de IVA» solo si la línea se vendió sin tributo (QUI-1208)', () => {
     const a = fixture()[1];
-    const marked = { ...a, lines: a.lines.map((line) => line.kind === 'item' ? { ...line, source_order_item: { products: { iva_excluded: true } } } : line) };
-    const flags = projectFinancialAccountInvoice(marked, 'QA').items.map((i) => (i.data as { iva_excluded?: boolean }).iva_excluded ?? false);
-    expect(flags).toEqual(a.lines.filter((l) => l.kind !== 'tip').map((l) => l.kind === 'item'));
+    const flag = (taxed: boolean) => {
+      const lines = a.lines.filter((line) => line.kind === 'item').map((line) => ({
+        ...line,
+        ...(taxed ? {} : { tax_amount: '0.00', total_amount: line.subtotal_amount, discount_amount: '0.00', taxes: [] }),
+        source_order_item: { products: { iva_excluded: true } },
+      }));
+      const totals = {
+        subtotal_amount: lines[0].subtotal_amount, discount_amount: lines[0].discount_amount, tax_amount: lines[0].tax_amount,
+        shipping_cost: '0.00', tip_amount: '0.00', grand_total: lines[0].total_amount,
+      };
+      return (projectFinancialAccountInvoice({ ...a, ...totals, lines }, 'QA').items[0].data as { iva_excluded?: boolean }).iva_excluded ?? false;
+    };
+    expect(flag(false)).toBe(true);
+    expect(flag(true)).toBe(false);
     expect(projectFinancialAccountInvoice(a, 'QA').items.some((i) => 'iva_excluded' in i.data)).toBe(false);
   });
   it('represents financial participation explicitly without claiming additional stock units', () => {

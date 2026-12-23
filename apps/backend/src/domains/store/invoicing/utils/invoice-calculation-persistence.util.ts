@@ -33,6 +33,7 @@ export interface CalculatedLinePersistenceInput {
   tax_amount: Prisma.Decimal.Value;
   is_inclusive: boolean;
   total_amount: Prisma.Decimal.Value;
+  taxes?: readonly unknown[];
 }
 
 export interface InvoiceTaxPersistenceInput {
@@ -110,7 +111,9 @@ export function buildInvoiceItemCreateInput(
     price_unit_quantity: snapshot.price_unit_quantity,
     unit_code: snapshot.unit_code,
     account_code: snapshot.account_code,
-    ...(snapshot.iva_excluded ? { iva_excluded: true } : {}),
+    // Una línea con tributo propio (IVA 0 % = exento) no es excluida, aunque el
+    // producto se haya marcado después de venderla.
+    ...(snapshot.iva_excluded && !line.taxes?.length ? { iva_excluded: true } : {}),
     aiu_component: item.aiu_component as AiuComponentValue | undefined,
   };
 }

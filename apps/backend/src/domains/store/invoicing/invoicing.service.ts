@@ -3828,7 +3828,10 @@ export class InvoicingService {
         total_amount: new Prisma.Decimal(total_amount),
         is_inclusive: false,
         // Se congela al facturar: excluido no es lo mismo que exento (QUI-1208).
-        ...(item.products?.iva_excluded ? { iva_excluded: true } : {}),
+        // Si se vendió con tributo (IVA 0 %), manda lo vendido.
+        ...(item.products?.iva_excluded && !item.order_item_taxes?.length
+          ? { iva_excluded: true }
+          : {}),
         // `order_items.price_unit_quantity` (snapshot de `products.price_unit_quantity`
         // al vender, ver el schema): a cuántas unidades de stock corresponde
         // `unit_price`. Sin copiarlo, el prevalidador (`fiscal-document.validator.ts`
@@ -4198,7 +4201,7 @@ export class InvoicingService {
       needsOrderLineTaxSplit(
         taxGroups.size,
         orderLineTaxes,
-        items.map((item: { iva_excluded?: boolean }) => item.iva_excluded === true),
+        items.map((item) => 'iva_excluded' in item && item.iva_excluded === true),
       ) ||
       shippingTax.applies ||
       projectedLines.some((line) => line.reason !== 'unchanged');

@@ -176,6 +176,8 @@ export class WithholdingTaxService {
           `«${concept.name}» no se aplica a la misma operación o proveedor que «${official.name}».`,
         );
       }
+      // Aceptarlo de nuevo no mueve la fecha desde la que ya rige.
+      if (concept.official_code === official_code) return concept;
       return this.prisma.withholding_concepts.update({
         where: { id: concept_id },
         data: link,

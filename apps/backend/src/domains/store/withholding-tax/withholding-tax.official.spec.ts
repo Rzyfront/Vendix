@@ -68,6 +68,16 @@ describe('seguir la tabla oficial de retenciones (QUI-1208)', () => {
     });
   });
 
+  it('aceptar de nuevo no mueve la fecha desde la que ya rige', async () => {
+    concepts.findFirst.mockResolvedValue({
+      ...own,
+      official_code: 'RF_COMPRAS',
+      official_since: new Date('2026-08-01T00:00:00Z'),
+    });
+    await service.followOfficialConcept('RF_COMPRAS', 5);
+    expect(concepts.update).not.toHaveBeenCalled();
+  });
+
   it('no enlaza un concepto de otra operación', async () => {
     concepts.findFirst.mockResolvedValue({ ...own, applies_to: 'service' });
     await expect(service.followOfficialConcept('RF_COMPRAS', 5)).rejects.toMatchObject({

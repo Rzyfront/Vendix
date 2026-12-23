@@ -59,6 +59,19 @@ describe('invoice-calculation-persistence.util', () => {
     });
   });
 
+  it('congela «excluido» solo en la línea sin tributo; con IVA 0 % es exenta (QUI-1208)', () => {
+    const build = (taxes: unknown[], iva_excluded: boolean) =>
+      buildInvoiceItemCreateInput(
+        { quantity: 1, unit_price: 500, description: 'Arroz' },
+        { discount_amount: '0', tax_amount: '0', is_inclusive: false, total_amount: '500', taxes },
+        { iva_excluded },
+      ).iva_excluded;
+
+    expect(build([], true)).toBe(true);
+    expect(build([{ tax_type: 'iva', tax_rate: '0.00' }], true)).toBeUndefined();
+    expect(build([], false)).toBeUndefined();
+  });
+
   describe('buildInvoiceTaxCreateInput', () => {
     it('preserves an already-resolved fiscal type and inclusive tax semantics', () => {
       const result = buildInvoiceTaxCreateInput({
