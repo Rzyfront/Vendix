@@ -1,7 +1,6 @@
 import { Component, inject } from '@angular/core';
 
 import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
-import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { RestaurantSettingsForm } from '../components/restaurant-settings-form/restaurant-settings-form.component';
 import {
   KitchenSettingsForm,
@@ -24,7 +23,6 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
   selector: 'app-tables-settings-page',
   standalone: true,
   imports: [
-    IconComponent,
     AlertBannerComponent,
     SettingsSectionComponent,
     RestaurantSettingsForm,
@@ -32,18 +30,6 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
   ],
   template: `
     <div class="settings-page">
-      <div class="page-intro">
-        <div class="page-intro__icon">
-          <app-icon name="utensils" size="16"></app-icon>
-        </div>
-        <p class="page-intro__text">
-          <span class="page-intro__lead">Gobierna el salón.</span>
-          Define qué puede hacer el comensal cuando escanea el QR de su mesa, si
-          la cuenta se puede cerrar sin pasar por el mesero y cómo trabaja la
-          cocina.
-        </p>
-      </div>
-
       @if (!store.isRestaurant()) {
         <app-alert-banner variant="info" icon="info">
           Estos ajustes sólo surten efecto en tiendas con industria
