@@ -1743,6 +1743,7 @@ describe('CatalogService public smart search (D.3)', () => {
         'sku',
         'slug',
         'stock_quantity',
+        'thumbnail_url',
         'track_inventory',
         'variant_count',
       ].sort(),
