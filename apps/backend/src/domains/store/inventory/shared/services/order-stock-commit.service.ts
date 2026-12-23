@@ -1298,7 +1298,8 @@ export class OrderStockCommitService {
         );
       }
       // Dispatch delivery: goods already left physically — deduct the
-      // remainder from the intended location (floor 0) and raise an alert
+      // remainder from the intended location (floor 0, or below it when
+      // the store allows overselling) and raise an alert
       // instead of blocking.
       const candidateLocationId =
         line.location_id_override ??
@@ -1320,7 +1321,8 @@ export class OrderStockCommitService {
       this.logger.warn(
         `[commit] Stock insuficiente al entregar (no bloqueante) — product ${line.product_id}` +
           `${variant ? ` variant ${variant}` : ''} disponible ${allocation.available} requerido ${qty} ` +
-          `loc ${fallbackLocationId} ref ${reservationRefId}; se deduce con piso 0.`,
+          `loc ${fallbackLocationId} ref ${reservationRefId}; ` +
+          `${opts.allowNegativeOnShortfall ? 'sobreventa activa: el saldo queda en negativo' : 'se deduce con piso 0'}.`,
       );
       opts.onShortfall?.({
         product_id: line.product_id,

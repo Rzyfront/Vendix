@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { isPrismaBusyError } from '@common/errors/prisma-busy.util';
 
 /**
  * QUI-1365 — bloqueo de los saldos de inventario.
@@ -96,7 +97,10 @@ export async function claimDeliveryRows(
   await claim('stock_levels', Prisma.sql`product_id IN (${ids})`);
 }
 
-/** Repite `attempt` mientras las filas estén ocupadas (hasta `maxMs`). */
+/**
+ * Repite `attempt` mientras las filas estén ocupadas o la base no entregue
+ * conexión (hasta `maxMs`). En los dos casos la transacción se deshizo entera.
+ */
 export async function retryWhileStockBusy<T>(
   attempt: () => Promise<T>,
   maxMs = 60_000,
@@ -108,6 +112,7 @@ export async function retryWhileStockBusy<T>(
     } catch (error) {
       const retryable =
         error instanceof StockRowsBusyError ||
+        isPrismaBusyError(error) ||
         (error as { code?: string } | null)?.code === 'P2034';
       if (!retryable || Date.now() >= deadline) throw error;
       // Espera corta y desigual, sin ocupar una conexión mientras tanto.

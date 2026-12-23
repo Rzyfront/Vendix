@@ -11349,7 +11349,12 @@ export class OrderFlowService {
         order.store_id,
         tx,
       );
-      const missing: { product_id: number; product_name: string; available: number; required: number }[] = [];
+      // Total asked per product and variant, with what there was before this
+      // order reserved anything: the refusal must name what is really needed.
+      const asked = new Map<
+        string,
+        { product_id: number; product_name: string; available: number; required: number; short: boolean }
+      >();
 
       // QUI-1365: reserve exactly what delivery will deduct, with the same
       // rules as the sale (real pack units; no cancelled, delivered or kitchen
@@ -11409,15 +11414,20 @@ export class OrderFlowService {
             tx,
             { orderId },
           );
+          const askedKey = `${demand.product_id}-${demand.product_variant_id ?? 'base'}`;
+          const total = asked.get(askedKey) ?? {
+            product_id: demand.product_id,
+            product_name: demand.product_name,
+            available: allocation.available,
+            required: 0,
+            short: false,
+          };
+          total.required += required;
+          asked.set(askedKey, total);
           let slices = allocation.slices;
           if (allocation.shortfall > 0) {
             if (!allowOversell) {
-              missing.push({
-                product_id: demand.product_id,
-                product_name: demand.product_name,
-                available: allocation.available,
-                required,
-              });
+              total.short = true;
               continue;
             }
             // Two lines of the same product are one notice with the total.
@@ -11471,6 +11481,9 @@ export class OrderFlowService {
         }
       }
 
+      const missing = [...asked.values()]
+        .filter((total) => total.short)
+        .map(({ short: _short, ...total }) => total);
       if (missing.length > 0) {
         throw new VendixHttpException(
           ErrorCodes.ORD_VALIDATE_001,

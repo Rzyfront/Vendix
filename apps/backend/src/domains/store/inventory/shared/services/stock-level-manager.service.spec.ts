@@ -255,6 +255,19 @@ describe('StockLevelManager', () => {
       expect(getLevel).not.toHaveBeenCalled();
     });
 
+    // QUI-1365 — el inventario ya se guardó: un aviso que falla no lo desmiente.
+    it('un aviso que falla después de guardar no devuelve error', async () => {
+      (prismaService as any).$transaction = jest.fn((run: any) => run({}));
+      const later = jest.fn();
+      jest.spyOn(service as any, 'executeStockUpdate').mockImplementation(async (_tx: any, params: any) => {
+        params.afterCommit.push(() => { throw new Error('aviso caído'); }, later);
+        return { previous_quantity: 1 };
+      });
+
+      await expect(service.updateStock(updateStockParams)).resolves.toEqual({ previous_quantity: 1 });
+      expect(later).toHaveBeenCalledTimes(1);
+    });
+
     it('should update stock successfully with stock_in movement', async () => {
       const mockTx = {
         // El espejo denormalizado suma con `$queryRaw` para esquivar el filtro

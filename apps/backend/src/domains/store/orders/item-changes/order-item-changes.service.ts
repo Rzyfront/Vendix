@@ -893,6 +893,9 @@ export class OrderItemChangesService {
         l.products,
         l.product_variants ?? undefined,
       );
+    // QUI-1365 — fuera de restaurantes un combo aparta los productos que incluye.
+    const holdsComboStock = (l: any) =>
+      !restaurant && l.product_id != null && l.products?.is_combo === true;
     const variantLabelOf = (l: any): string | null =>
       l.product_variants?.name ?? l.variant_sku ?? null;
 
@@ -950,7 +953,11 @@ export class OrderItemChangesService {
         } else if (c.resolvedType === 'after_fire_waste' && c.preparedFired) {
           line.stock_effect = 'ingredients_wasted';
           line.messages.push('Los insumos se registran como merma');
-        } else if (!c.wasFired && isTracked(l) && reservesStock) {
+        } else if (
+          !c.wasFired &&
+          reservesStock &&
+          (isTracked(l) || holdsComboStock(l))
+        ) {
           line.stock_effect = 'release';
           line.messages.push('Se liberará la reserva de stock');
         }
@@ -1033,12 +1040,7 @@ export class OrderItemChangesService {
       } else if (orderBlock) {
         markBlocked(line, orderBlock.message, orderBlock.code.code);
       }
-      const releasesCombo =
-        !increase &&
-        reservesStock &&
-        !restaurant &&
-        l.product_id != null &&
-        l.products?.is_combo === true;
+      const releasesCombo = !increase && reservesStock && holdsComboStock(l);
       if (delta !== 0 || releasesCombo) {
         line.stock_effect = delta > 0 ? 'reserve' : 'release';
         line.messages.push(

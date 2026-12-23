@@ -821,6 +821,7 @@ jobs:
           src/domains/store/cash-registers/sessions/sessions.service.spec.ts
           src/domains/store/inventory/adjustments/inventory-adjustments.service.spec.ts
           src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
+          src/domains/store/inventory/shared/helpers/stock-lock.helper.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-negative-available.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts

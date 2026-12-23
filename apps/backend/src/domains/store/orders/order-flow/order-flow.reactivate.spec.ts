@@ -206,6 +206,33 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
     expect((stock.reserveStock.mock.calls as any[][]).map((c) => [c[2], c[3]])).toEqual([[7, 1], [8, 1]]);
   });
 
+  // El dueño repone lo que dice el mensaje: tiene que ser el total del pedido.
+  it.each([
+    { quantities: [5, 5], required: 10 },
+    // La primera línea sí cabía: el total la incluye y el disponible es el real.
+    { quantities: [2, 5], required: 7 },
+    { quantities: [5, 2], required: 7 },
+  ])('el rechazo nombra una vez el producto con el total de sus líneas ($quantities)', async ({ quantities, required }) => {
+    const { service, tx, stock } = build({
+      items: quantities.map((quantity, index) => ({
+        id: index + 1, product_id: 50, product_variant_id: null, quantity,
+        products: { id: 50, name: 'Pollo', track_inventory: true, product_type: 'physical' },
+      })),
+    });
+    let left = 3;
+    tx.stock_levels.findMany.mockImplementation(async () => [{ location_id: 7, quantity_available: left }]);
+    stock.reserveStock.mockImplementation(async (...args: any[]) => { left -= args[3]; });
+
+    const error: any = await service
+      .reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any)
+      .catch((e: unknown) => e);
+
+    expect(error.message).toBe(
+      `No se puede reactivar el pedido: faltan unidades de Pollo (necesita ${required}, hay 3).`,
+    );
+    expect(tx.orders.update).not.toHaveBeenCalled();
+  });
+
   it('un producto con serial sigue exigiendo unidades aunque haya sobreventa', async () => {
     const { service, stock } = build({ available: 0, allowOversell: true, serialized: true });
 

@@ -627,6 +627,16 @@ describe('OrderItemChangesService (QUI-650)', () => {
     });
     expect((await run(['retail'], 6)).release).not.toHaveBeenCalled();
     expect((await run(['restaurant'], 2)).release).not.toHaveBeenCalled();
+
+    // Quitarlo entero también lo avisa en la vista previa.
+    const removed = async (industries: string[]) => {
+      const ctx: any = build([combo(), mkLine(2)], { stores: { id: 4, organization_id: 1, industries } });
+      return (await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 1 }] })).lines[0];
+    };
+    expect(await removed(['retail'])).toMatchObject({
+      stock_effect: 'release', messages: ['Se liberará la reserva de stock'],
+    });
+    expect((await removed(['restaurant'])).stock_effect).toBe('none');
   });
 
   it('L5) insumos faltantes de un plato nuevo: bloquea con OFF y avisa con ON', async () => {

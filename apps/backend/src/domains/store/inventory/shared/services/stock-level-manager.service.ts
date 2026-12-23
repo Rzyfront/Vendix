@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import {
   Injectable,
+  Logger,
   ConflictException,
   NotFoundException,
   BadRequestException,
@@ -168,6 +169,8 @@ export interface StockUpdatedEvent {
 
 @Injectable()
 export class StockLevelManager {
+  private readonly logger = new Logger(StockLevelManager.name);
+
   constructor(
     private prisma: StorePrismaService,
     private transactionsService: InventoryTransactionsService,
@@ -196,7 +199,12 @@ export class StockLevelManager {
         afterCommit: params.afterCommit ?? afterCommit,
       }),
     );
-    for (const publish of afterCommit) publish();
+    for (const publish of afterCommit) {
+      // El inventario ya quedó guardado: un aviso que falla no es un error.
+      try { publish(); } catch (error) {
+        this.logger.warn(`Stock committed; notification failed: ${(error as Error).message}`);
+      }
+    }
     return result;
   }
 
