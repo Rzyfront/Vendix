@@ -145,6 +145,8 @@ interface PlannedUpdate {
   /** Impuesto TOTAL resultante de la línea (filas, o `tax_amount_item` × unidades). */
   new_tax_total: number;
   reserve_delta_units: number; // >0 reservar, <0 liberar, 0 nada
+  /** Combo que baja de cantidad: unidades antes y después (en stock real). */
+  release_combo_units?: { before: number; after: number };
   /** Cambio de tarifa (misma cantidad): precio y snapshot de tarifa nuevos. */
   retier?: PlannedRetier;
 }
@@ -306,6 +308,18 @@ export class OrderItemChangesService {
 
         // --- Cambiar cantidad: update in place (mismo id) -------------------
         for (const u of plan.updates) {
+          // QUI-1365 — un combo aparta los productos que incluye: bajar su
+          // cantidad los devuelve con la misma regla que cancelar unidades.
+          if (u.release_combo_units) {
+            await this.orderFlowService.releaseComboLineReservationsInTx(tx, {
+              storeId,
+              orderId,
+              orderItemId: u.line.id,
+              comboProductId: u.line.product_id,
+              unitsBefore: u.release_combo_units.before,
+              unitsAfter: u.release_combo_units.after,
+            });
+          }
           await tx.order_items.update({
             where: { id: u.line.id },
             data: {
@@ -799,7 +813,7 @@ export class OrderItemChangesService {
       orderBy: { id: 'asc' },
       include: {
         products: {
-          select: { id: true, name: true, product_type: true, track_inventory: true },
+          select: { id: true, name: true, product_type: true, track_inventory: true, is_combo: true },
         },
         product_variants: {
           select: { id: true, name: true, sku: true, track_inventory_override: true },
@@ -1019,7 +1033,13 @@ export class OrderItemChangesService {
       } else if (orderBlock) {
         markBlocked(line, orderBlock.message, orderBlock.code.code);
       }
-      if (delta !== 0) {
+      const releasesCombo =
+        !increase &&
+        reservesStock &&
+        !restaurant &&
+        l.product_id != null &&
+        l.products?.is_combo === true;
+      if (delta !== 0 || releasesCombo) {
         line.stock_effect = delta > 0 ? 'reserve' : 'release';
         line.messages.push(
           delta > 0
@@ -1048,6 +1068,9 @@ export class OrderItemChangesService {
         new_tax_amount_item: newTaxItem,
         new_tax_total: newTaxTotal,
         reserve_delta_units: delta,
+        ...(releasesCombo
+          ? { release_combo_units: { before: oldUnits, after: newUnits } }
+          : {}),
       });
     }
 
