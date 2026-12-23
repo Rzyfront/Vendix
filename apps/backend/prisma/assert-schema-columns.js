@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Vendix Print (20270425090000) ---
+  // Cada impresión consulta las reglas: sin la migración da 500.
+  'print_routes.printer_id',
+  'print_jobs.dedupe_key',
   // --- UVT oficial por año (20270423120700, QUI-1207) ---
   // Retenciones, nómina y el centro fiscal la leen: sin la migración dan 500.
   'official_uvt_values.value_cop',

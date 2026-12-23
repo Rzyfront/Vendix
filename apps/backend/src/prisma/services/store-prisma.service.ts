@@ -413,6 +413,11 @@ export class StorePrismaService extends BasePrismaService {
     'product_options',
     'product_option_group_assignments',
     'order_item_options',
+    // ===== Vendix Print (impresión directa) — `store_id` propio NOT NULL =====
+    'print_agents',
+    'print_printers',
+    'print_routes',
+    'print_jobs',
   ];
 
   private readonly fiscal_entity_scoped_models = [
@@ -3040,6 +3045,23 @@ export class StorePrismaService extends BasePrismaService {
   // ===== Apps media (docs/apps/apps-customization-plan.md F1.1) — scoped getter =====
   get store_app_media() {
     return this.scoped_client.store_app_media;
+  }
+
+  // ===== Vendix Print =====
+  get print_agents() {
+    return this.scoped_client.print_agents;
+  }
+
+  get print_printers() {
+    return this.scoped_client.print_printers;
+  }
+
+  get print_routes() {
+    return this.scoped_client.print_routes;
+  }
+
+  get print_jobs() {
+    return this.scoped_client.print_jobs;
   }
 
   // Email reception remains scoped to the operational tenant, not a shared NIT.

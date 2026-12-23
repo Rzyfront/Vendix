@@ -719,6 +719,57 @@ export const ErrorCodes = {
     devMessage:
       'x-store-id does not belong to the JWT organization_id. Cross-tenant render blocked.',
   },
+  // Vendix Print — impresión directa por área y caja.
+  VENDIX_PRINT_CODE_INVALID_001: {
+    code: 'VENDIX_PRINT_CODE_INVALID_001',
+    httpStatus: 400,
+    devMessage: 'El código no es válido o ya venció. Genera uno nuevo en Vendix.',
+  },
+  VENDIX_PRINT_AGENT_UNAUTHORIZED_001: {
+    code: 'VENDIX_PRINT_AGENT_UNAUTHORIZED_001',
+    httpStatus: 401,
+    devMessage: 'Este equipo no está vinculado a Vendix. Vincúlalo de nuevo.',
+  },
+  VENDIX_PRINT_RATE_LIMITED_001: {
+    code: 'VENDIX_PRINT_RATE_LIMITED_001',
+    httpStatus: 429,
+    devMessage: 'Demasiados intentos. Espera un minuto y vuelve a intentar.',
+  },
+  VENDIX_PRINT_AGENT_NOT_FOUND_001: {
+    code: 'VENDIX_PRINT_AGENT_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'No encontramos ese equipo.',
+  },
+  VENDIX_PRINT_PRINTER_NOT_FOUND_001: {
+    code: 'VENDIX_PRINT_PRINTER_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'No encontramos esa impresora.',
+  },
+  VENDIX_PRINT_PRINTER_UNUSABLE_001: {
+    code: 'VENDIX_PRINT_PRINTER_UNUSABLE_001',
+    httpStatus: 409,
+    devMessage: 'Esa impresora está desactivada o su equipo ya no está vinculado.',
+  },
+  VENDIX_PRINT_ROUTE_INVALID_001: {
+    code: 'VENDIX_PRINT_ROUTE_INVALID_001',
+    httpStatus: 400,
+    devMessage: 'La regla no es válida para ese documento.',
+  },
+  VENDIX_PRINT_ROUTE_NOT_FOUND_001: {
+    code: 'VENDIX_PRINT_ROUTE_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'No encontramos esa regla.',
+  },
+  VENDIX_PRINT_JOB_NOT_FOUND_001: {
+    code: 'VENDIX_PRINT_JOB_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'No encontramos esa impresión.',
+  },
+  VENDIX_PRINT_JOB_STATE_001: {
+    code: 'VENDIX_PRINT_JOB_STATE_001',
+    httpStatus: 409,
+    devMessage: 'Esa impresión ya cambió de estado. Actualiza y vuelve a intentar.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',
