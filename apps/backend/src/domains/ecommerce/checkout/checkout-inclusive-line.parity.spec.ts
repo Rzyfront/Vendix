@@ -33,11 +33,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 /**
  * A.2 (CP-facturacion-impuesto-incluido-redondeo, F-009/F-061) — ARCHIVO NUEVO.
  *
- * Granularidad por bruto de LÍNEA en el checkout: UNA llamada al espejo por
- * línea, escala en Decimal, totales reusados del único resolve, y warn
- * estructurado con residuo antes de persistir. Cifras a mano:
- * - 3 × 1000 INC 8% ⇒ base 2777.78 / impuesto 222.22 / total 3000.00
- *   (por unidad daba 2777.79 contra 2777.78 del motor).
+ * La UNIDAD cierra en el checkout: UNA llamada al espejo por línea sobre el
+ * bruto unitario, línea = cantidad × unidad en Decimal, y warn estructurado
+ * con residuo antes de persistir. Cifras a mano:
+ * - 3 × 1000 INC 8% ⇒ unidad 925.93 + 74.07 = 1000.00; línea 2777.79 / 222.21
+ *   / 3000.00 (el motor, que despeja por línea, reparte 2777.78 / 222.22).
  * - 1 × 17 INC 8% ⇒ 15.74/1.25/16.99 + residuo 1 + warn (closest-below).
  *
  * `calculateProductTaxes` se mockea con FILAS (lo único que el núcleo lee de
@@ -78,7 +78,7 @@ jest.mock('../../store/workflows/engine/workflow-trigger.outbox', () => ({
   recordTriggerEvent: jest.fn().mockResolvedValue(false),
 }));
 
-describe('CheckoutService — línea inclusiva por bruto de línea (A.2)', () => {
+describe('CheckoutService — línea inclusiva por unidad que cierra (A.2)', () => {
   let service: CheckoutService;
   let prisma: any;
   let warn: jest.Mock;
@@ -303,7 +303,7 @@ describe('CheckoutService — línea inclusiva por bruto de línea (A.2)', () =>
     }).compile();
 
     service = module.get<CheckoutService>(CheckoutService);
-    (service as unknown as { logger: unknown }).logger = { warn } as any;
+    (service as unknown as { logger: unknown }).logger = { warn, error: jest.fn() } as any;
   }
 
   afterEach(() => {
@@ -320,7 +320,7 @@ describe('CheckoutService — línea inclusiva por bruto de línea (A.2)', () =>
     );
   }
 
-  it('3 × 1000 INC 8%: línea 2777.78/222.22/3000.00, sin warn', async () => {
+  it('3 × 1000 INC 8%: línea 2777.79/222.21/3000.00, sin warn', async () => {
     await boot({ 100: buildProduct({ id: 100, price: 1000 }) });
     mockOrderCreate();
 
@@ -330,14 +330,14 @@ describe('CheckoutService — línea inclusiva por bruto de línea (A.2)', () =>
     } as any);
 
     const orderArgs = prisma.orders.create.mock.calls[0][0].data;
-    // Totales de LÍNEA exactos del espejo (nunca unidad×qty en floats).
-    expect(orderArgs.subtotal_amount).toBe(2777.78);
-    expect(orderArgs.tax_amount).toBe(222.22);
+    // Línea = unidad × cantidad en Decimal; el total cobrado cierra exacto.
+    expect(orderArgs.subtotal_amount).toBe(2777.79);
+    expect(orderArgs.tax_amount).toBe(222.21);
     expect(orderArgs.grand_total).toBe(3000);
-    // Unitario derivado truncando en Decimal.
+    // La unidad cierra: 925.93 + 74.07 = 1000.00.
     const [item] = orderArgs.order_items.create;
-    expect(item.unit_price).toBe(925.92);
-    expect(item.total_price).toBe(2777.78);
+    expect(item.unit_price).toBe(925.93);
+    expect(item.total_price).toBe(2777.79);
     expect(item.tax_amount_item).toBe(74.07);
     expect(item.order_item_taxes.create[0]).toMatchObject({
       tax_rate_id: 68, tax_type: 'inc', is_inclusive: true,
@@ -371,7 +371,6 @@ describe('CheckoutService — línea inclusiva por bruto de línea (A.2)', () =>
       product_id: 100,
       quantity: 1,
       unit_gross: 17,
-      line_gross: 17,
       residual_cents: 1,
     });
     expect(typeof warn.mock.calls[0][0].order_number).toBe('string');
