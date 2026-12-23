@@ -123,7 +123,7 @@ async function visit(browser, browserContextId, url, { scroll = false, screensho
     lcp_s: perf.lcp / 1000, cls: cls(perf.shifts), total_kB: sum(() => true), js_kB: sum((r) => r.type === 'Script'),
     js_files: all.filter((r) => r.type === 'Script' && !r.cached).length, api_kB: sum((r) => isApi(r) && r.type !== 'Preflight'),
     api_requests: all.filter((r) => isApi(r) && r.type !== 'Preflight').length, preflights: all.filter((r) => r.type === 'Preflight').length,
-    img_kB: sum((r) => r.type === 'Image'), third_party_kB: sum((r) => !/vendix\.online|amazonaws\.com/.test(new URL(r.url).hostname)),
+    img_kB: sum((r) => r.type === 'Image'), third_party_kB: sum((r) => { const { hostname } = new URL(r.url); return hostname !== new URL(url).hostname && !/(^|\.)(vendix\.online|amazonaws\.com)$/.test(hostname); }),
     lcp_element: perf.lcpEl, shifts: perf.shifts.filter((s) => s.v > 0.01).map((s) => ({ ...s, v: +s.v.toFixed(3), t: Math.round(s.t) })),
     api_repeated: Object.entries(all.filter((r) => isApi(r) && r.type !== 'Preflight').reduce((m, r) => { const k = new URL(r.url).pathname; m[k] = (m[k] ?? 0) + 1; return m; }, {})).filter(([, n]) => n > 1),
   };

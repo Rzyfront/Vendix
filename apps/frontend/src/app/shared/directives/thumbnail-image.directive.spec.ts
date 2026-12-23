@@ -7,12 +7,11 @@ const px = (n: number) => `data:image/gif;base64,R0lGODlhAQABAAAAACw=#${n}`;
 @Component({
   standalone: true,
   imports: [ThumbnailImageDirective],
-  template: `<img [appThumbnail]="thumb()" [full]="full()" [sizes]="sizes()" alt="" />`,
+  template: `<img [appThumbnail]="thumb()" [full]="full()" alt="" />`,
 })
 class HostComponent {
   readonly thumb = signal<string | null | undefined>(px(1));
   readonly full = signal<string | null>(px(2));
-  readonly sizes = signal<string | null>(null);
 }
 
 describe('ThumbnailImageDirective', () => {
@@ -32,7 +31,6 @@ describe('ThumbnailImageDirective', () => {
 
   it('en una lista pequeña pide solo la miniatura', () => {
     expect(img.getAttribute('src')).toBe(px(1));
-    expect(img.hasAttribute('srcset')).toBeFalse();
   });
 
   it('sin miniatura (API anterior o foto vieja) muestra la foto completa', () => {
@@ -53,16 +51,14 @@ describe('ThumbnailImageDirective', () => {
     expect(img.getAttribute('src')).toBe(px(3));
   });
 
-  it('en una tarjeta deja elegir al navegador y, si falla, queda la completa', () => {
-    fixture.componentInstance.sizes.set('50vw');
+  it('si solo cambia la firma del enlace, no vuelve a pedir la que falló', () => {
+    const { thumb, full } = fixture.componentInstance;
+    thumb.set(`${px(1)}?X-Amz-Signature=a`);
     fixture.detectChanges();
-    expect(img.getAttribute('srcset')).toBe(`${px(1)} 300w, ${px(2)} 1200w`);
-    expect(img.getAttribute('sizes')).toBe('50vw');
-    expect(img.getAttribute('src')).toBe(px(2));
-
     fail();
-    expect(img.hasAttribute('srcset')).toBeFalse();
-    expect(img.hasAttribute('sizes')).toBeFalse();
-    expect(img.getAttribute('src')).toBe(px(2));
+    thumb.set(`${px(1)}?X-Amz-Signature=b`);
+    full.set(`${px(2)}?X-Amz-Signature=b`);
+    fixture.detectChanges();
+    expect(img.getAttribute('src')).toBe(`${px(2)}?X-Amz-Signature=b`);
   });
 });

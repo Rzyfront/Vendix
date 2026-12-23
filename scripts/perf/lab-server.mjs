@@ -34,7 +34,7 @@ function makeCertificate(dir) {
   return { key: fs.readFileSync(key), cert: pem, spkiHash: createHash('sha256').update(spki).digest('base64') };
 }
 
-/** Fotos inventadas con el peso de las reales (~147 kB a 1200 px, ~15 kB a 300 px). */
+/** Fotos inventadas con el peso de las reales (~147 kB a 1200 px). */
 async function makePhotos() {
   const sharp = require('sharp');
   const cells = 150;
@@ -46,7 +46,6 @@ async function makePhotos() {
   const webp = (w, h, quality) => sharp(base).resize(w, h, { fit: 'cover' }).webp({ quality }).toBuffer();
   return {
     full: await webp(1200, 1200, 72),
-    thumb: await webp(300, 300, 62),
     banner: await webp(1200, 520, 85),
     logo: await webp(240, 120, 80),
   };
@@ -54,7 +53,6 @@ async function makePhotos() {
 
 function buildApi({ improved }) {
   const signed = (name) => `https://${PHOTO_HOST}/${name}?X-Amz-Signature=${randomBytes(32).toString('hex')}&X-Amz-Credential=lab&X-Amz-Expires=86400`;
-  const photo = (id) => ({ image_url: signed(`foto-${id}.webp`), ...(improved ? { thumbnail_url: signed(`thumb_foto-${id}.webp`) } : {}) });
   const section = (enabled, sort_order) => ({ enabled, sort_order });
   const ecommerce = {
     catalog: { enable_quick_filters: true, products_per_page: 12 },
@@ -71,10 +69,10 @@ function buildApi({ improved }) {
   const dish = (id) => ({
     id, name: `Plato de prueba ${id}`, slug: `plato-${id}`, base_price: 10000 + id * 100, sale_price: null, is_on_sale: false,
     final_price: 10000 + id * 100, regular_final_price: 10000 + id * 100, is_combo: false, has_variants: false, variant_count: 0,
-    ...photo(id),
+    image_url: signed(`foto-${id}.webp`),
   });
   const product = (id) => ({
-    ...dish(id), description: 'Producto de prueba', sku: `LAB-${id}`, stock_quantity: 10, available_stock: 10, is_available: true,
+    ...dish(id), ...(improved ? { thumbnail_url: signed(`thumb_foto-${id}.webp`) } : {}), description: 'Producto de prueba', sku: `LAB-${id}`, stock_quantity: 10, available_stock: 10, is_available: true,
     track_inventory: false, product_type: 'prepared', brand: null, categories: [], is_available_now: true, next_available: null,
   });
   const available = { is_available_now: true, next_available: null, availability_windows: [] };
@@ -110,7 +108,7 @@ function buildApi({ improved }) {
 }
 
 /**
- * `improved` = API de esta entrega (comprimida, CORS recordado, miniaturas).
+ * `improved` = API de esta entrega (comprimida, CORS recordado, categorías marcadas).
  * `requests` acumula lo que pidió el navegador, para contar repetidos.
  */
 export async function startLab({ dist, improved, tmp }) {
@@ -155,7 +153,7 @@ export async function startLab({ dist, improved, tmp }) {
   });
   const photoServer = https.createServer({ key, cert }, (req, res) => {
     const name = req.url.split('?')[0];
-    const body = name.includes('thumb_') ? photos.thumb : name.includes('banner') ? photos.banner : name.includes('logo') ? photos.logo : photos.full;
+    const body = name.includes('banner') ? photos.banner : name.includes('logo') ? photos.logo : photos.full;
     res.writeHead(200, { 'content-type': 'image/webp', 'content-length': body.length });
     res.end(body);
   });

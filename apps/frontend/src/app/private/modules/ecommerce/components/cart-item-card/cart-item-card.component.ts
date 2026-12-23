@@ -19,7 +19,6 @@ import {
 } from '../../../../../shared/pipes/currency';
 import { CartService } from '../../services/cart.service';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
-import { ThumbnailImageDirective } from '../../../../../shared/directives/thumbnail-image.directive';
 
 /**
  * Shape of `cart.per_product_tier_ladder` as emitted by the backend from
@@ -70,7 +69,6 @@ type CartWithTierLadder = Cart & {
   selector: 'app-cart-item-card',
   standalone: true,
   imports: [
-    ThumbnailImageDirective,
     CommonModule,
     IconComponent,
     ButtonComponent,
@@ -89,8 +87,7 @@ type CartWithTierLadder = Cart & {
       <div class="ci-image">
         @if (item().product.image_url) {
           <img
-            [appThumbnail]="item().product.thumbnail_url"
-            [full]="item().product.image_url"
+            [src]="item().product.image_url"
             [alt]="item().product.name"
             loading="lazy"
           />

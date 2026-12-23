@@ -2062,15 +2062,14 @@ describe('CatalogService carta pública — agotado por existencia (QUI-1290)', 
   const soldOut = async (products: object[], inventory: object = {}) =>
     (await publicItems(products, inventory)).map((item) => item.is_sold_out);
 
-  it('cada plato trae la foto de siempre y, aparte, su miniatura', async () => {
+  it('cada plato trae la foto completa, sin firmar una miniatura que la carta no usa', async () => {
     const [withPhoto, withoutPhoto] = await publicItems([
       dish({ product_images: [{ image_url: 'tienda/torta.webp' }] }),
       dish(),
     ]);
     expect(withPhoto.product.image_url).toBe('full:tienda/torta.webp');
-    expect(withPhoto.product.thumbnail_url).toBe('thumb:tienda/torta.webp');
+    expect(withPhoto.product).not.toHaveProperty('thumbnail_url');
     expect(withoutPhoto.product.image_url).toBeNull();
-    expect(withoutPhoto.product.thumbnail_url).toBeNull();
   });
 
   it('sin existencia sale agotado; con existencia no', async () => {

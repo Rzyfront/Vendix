@@ -42,7 +42,6 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { StoreSeoService } from '../../services/store-seo';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal/product-quick-view-modal.component';
 import { ViewFocusDirective } from '../../directives/view-focus.directive';
-import { ThumbnailImageDirective } from '../../../../../shared/directives/thumbnail-image.directive';
 
 type AvailabilityDisplay = 'hide' | 'badge';
 
@@ -68,7 +67,6 @@ interface RenderMenu extends PublicMenu {
   selector: 'app-menus-page',
   standalone: true,
   imports: [
-    ThumbnailImageDirective,
     RouterModule,
     CurrencyPipe,
     ButtonComponent,

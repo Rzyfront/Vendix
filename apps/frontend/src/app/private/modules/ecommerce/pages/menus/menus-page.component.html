@@ -81,9 +81,7 @@
                   <div class="dish-image">
                     @if (item.product?.image_url) {
                       <img
-                        [appThumbnail]="item.product?.thumbnail_url"
-                        [full]="item.product?.image_url"
-                        sizes="(min-width: 1320px) 250px, (min-width: 1100px) 25vw, (min-width: 768px) 33vw, 20vw"
+                        [src]="item.product?.image_url"
                         [alt]="item.product?.name"
                         loading="lazy"
                       />

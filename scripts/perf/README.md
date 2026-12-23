@@ -13,7 +13,9 @@ cd ../..
 node scripts/perf/measure-web.mjs --dist /tmp/perf-nuevo/browser --out /tmp/nuevo.json
 ```
 
-Para el «antes», compila el commit anterior en otra carpeta y agrega `--api old`: la API simulada responde sin comprimir, sin recordar CORS y sin miniaturas.
+Para el «antes», compila el commit anterior en otra carpeta y agrega `--api old`: la API simulada responde sin comprimir y sin recordar CORS.
+
+El laboratorio no mide miniaturas: el inicio y la carta usan la foto completa. Si una página medida vuelve a pedir tamaños que pueden no existir, simula también las fotos que no los tienen; si no, la cifra sale mejor que la real.
 
 ## Tienda publicada
 

@@ -445,8 +445,6 @@ export interface MenuItemProduct {
   has_variants: boolean;
   variant_count: number;
   image_url: string | null;
-  /** Miniatura; puede no existir: usar `ThumbnailImageDirective`. */
-  thumbnail_url?: string | null;
 }
 
 export interface MenuItem {

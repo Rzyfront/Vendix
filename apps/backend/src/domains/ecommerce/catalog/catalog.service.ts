@@ -2789,9 +2789,6 @@ export class CatalogService {
                 const image_url = p?.product_images?.[0]?.image_url
                   ? await this.s3Service.signUrl(p.product_images[0].image_url)
                   : null;
-                const thumbnail_url = await this.s3Service.signThumbnailUrl(
-                  p?.product_images?.[0]?.image_url,
-                );
                 const variantCount = p?._count?.product_variants ?? 0;
                 return {
                   id: item.id,
@@ -2829,7 +2826,6 @@ export class CatalogService {
                         has_variants: variantCount > 0,
                         variant_count: variantCount,
                         image_url,
-                        thumbnail_url,
                       }
                     : null,
                 };
