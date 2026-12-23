@@ -1074,6 +1074,7 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
         // Un pago de contado no lleva las marcas de abono a crédito.
         h.db().payments[0].gateway_response = { id: 'w-1', status: 'APPROVED' };
         h.gateway.reversePaymentWithProcessor = jest.fn(async () => ({ success: true, status: 'succeeded', refundId: 'r-1' }));
+        h.gateway.ensureWompiTransactionId = jest.fn(async (payment: any) => payment.transaction_id);
         await h.refundSale(50000, true, 'original_payment');
         expect(h.prisma.refunds.create).toHaveBeenCalledTimes(1);
         expect(h.gateway.reversePaymentWithProcessor).toHaveBeenCalledTimes(1);
