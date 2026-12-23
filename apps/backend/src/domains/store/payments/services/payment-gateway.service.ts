@@ -25,6 +25,7 @@ import { isBankAccountAvailableInStore } from '@common/helpers/bank-account-avai
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-closed.util';
+import { creditOrderBalanceDue, withCreditReceivable } from '../utils/order-balance-sync.util';
 import { readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
@@ -1199,6 +1200,31 @@ export class PaymentGatewayService {
       .reduce((sum: number, r) => sum + Number(r.amount), 0);
 
     const netAmount = totalPaid - totalRefunded;
+
+    // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
+    // recibe abonos y su saldo quedaría sin forma de cobrarse. El pago devuelto
+    // sí se cierra, para que cancelar la venta después no lo devuelva otra vez.
+    if (order.payment_form === '2' && !isCancelledCreditSale(order) &&
+        order.state !== 'refunded' && refund?.state === refunds_state_enum.completed) {
+      const due = creditOrderBalanceDue(
+        await withCreditReceivable(this.prisma, order),
+        order.payments,
+      );
+      if (due > 0.01) {
+        const payment = order.payments.find((row) => row.id === refund.payment_id);
+        const returned = order.refunds
+          .filter((row) => row.payment_id === refund.payment_id &&
+            row.state === refunds_state_enum.completed)
+          .reduce((sum, row) => sum + Number(row.amount), 0);
+        if (payment && returned >= Number(payment.amount) - 0.01) {
+          await this.prisma.payments.update({
+            where: { id: payment.id },
+            data: { state: 'refunded', updated_at: new Date() },
+          });
+        }
+        return;
+      }
+    }
 
     // QUI-1361 — devolver lo abonado no saca de «Cancelada» a un crédito.
     if (netAmount <= 0 && totalRefunded > 0 && order.state !== 'refunded' &&

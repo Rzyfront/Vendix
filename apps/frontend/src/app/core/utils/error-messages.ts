@@ -1494,6 +1494,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // QUI-1351 — pagos de mesa: confirma quien maneja caja; comprobante del comensal.
   POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001:
     'Solo quien maneja la caja puede confirmar este pago. Pídele a caja que lo confirme.',
+  // El backend manda el texto con el monto que falta; este es el respaldo.
+  PAYVAL_EXCEEDS_CREDIT_BALANCE:
+    'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:

@@ -20,12 +20,19 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
 
   const build = (
     refundState: refunds_state_enum,
-    opts: { refundAmount?: number; orderState?: string; paymentForm?: string } = {},
+    opts: {
+      refundAmount?: number; orderState?: string; paymentForm?: string;
+      paid?: number; remaining?: number; receivables?: { paid_amount: number; balance: number }[];
+    } = {},
   ) => {
     const refundAmount = opts.refundAmount ?? 15000;
     const prisma: any = {
       payments: {
         findFirst: jest.fn().mockResolvedValue({ id: PAYMENT_ID, order_id: ORDER_ID }),
+        update: jest.fn(),
+      },
+      accounts_receivable: {
+        findMany: jest.fn().mockResolvedValue(opts.receivables ?? []),
       },
       refunds: {
         create: jest.fn().mockResolvedValue({
@@ -44,9 +51,11 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
           store_id: STORE_ID,
           state: opts.orderState ?? 'delivered',
           payment_form: opts.paymentForm ?? '1',
-          grand_total: 30000,
+          grand_total: 30000 + (opts.remaining ?? 0),
+          total_paid: opts.paid ?? 0,
+          remaining_balance: opts.remaining ?? 0,
           payments: [{ id: PAYMENT_ID, state: 'succeeded', amount: 30000 }],
-          refunds: [{ id: REFUND_ID, state: refundState, amount: refundAmount }],
+          refunds: [{ id: REFUND_ID, payment_id: PAYMENT_ID, state: refundState, amount: refundAmount }],
           stores: { organization_id: 8 },
         }),
         update: jest.fn(),
@@ -188,6 +197,44 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
     });
     await service.refundPayment('tx-1', 30000, 'cliente');
     expect(prisma.orders.update).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1361: crédito activo', () => {
+    const credit = { orderState: 'processing', paymentForm: '2' };
+
+    it('devolver su único abono no lo cierra si todavía debe, y ese pago queda devuelto', async () => {
+      const { prisma, orderHistory, service } = build(refunds_state_enum.completed, {
+        ...credit, refundAmount: 30000, paid: 30000, remaining: 79000,
+      });
+      await service.refundPayment('tx-1', 30000, 'cliente');
+      expect(prisma.orders.update).not.toHaveBeenCalled();
+      expect(orderHistory.record.mock.calls.some(([, e]) => e.type === 'state_changed')).toBe(false);
+      expect(prisma.payments.update).toHaveBeenCalledWith({
+        where: { id: PAYMENT_ID }, data: { state: 'refunded', updated_at: expect.any(Date) },
+      });
+    });
+
+    it('una devolución parcial del abono no da el pago por devuelto', async () => {
+      const { prisma, service } = build(refunds_state_enum.completed, {
+        ...credit, refundAmount: 10000, paid: 30000, remaining: 79000,
+      });
+      await service.refundPayment('tx-1', 10000, 'cliente');
+      expect(prisma.orders.update).not.toHaveBeenCalled();
+      expect(prisma.payments.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['en la orden', { paid: 30000, remaining: 0 }],
+      ['en Cartera', { receivables: [{ paid_amount: 30000, balance: 0 }] }],
+    ])('si ya no debe nada %s, pasa a «Reembolsada» como antes', async (_where, balance) => {
+      const { prisma, service } = build(refunds_state_enum.completed, {
+        ...credit, refundAmount: 30000, ...balance,
+      });
+      await service.refundPayment('tx-1', 30000, 'cliente');
+      expect(prisma.orders.update).toHaveBeenCalledWith({
+        where: { id: ORDER_ID }, data: { state: 'refunded', updated_at: expect.any(Date) },
+      });
+    });
   });
 
   it('orden ya refunded: no re-escribe ni duplica state_changed', async () => {

@@ -10970,6 +10970,9 @@ export class OrderFlowService {
       },
     });
     const isReturned = returnedAbonoFilter(order.payments);
+    const gatewayReturnedIds = new Set(
+      order.payments.filter((payment) => payment.state === 'refunded').map((payment) => payment.id),
+    );
     const legs: CancellationPendingLeg[] = [];
     for (const ar of ars) {
       for (const abono of ar.ar_payments) {
@@ -10979,6 +10982,8 @@ export class OrderFlowService {
         // QUI-1361: una venta reactivada conserva en Cartera los abonos que su
         // cancelación anterior ya devolvió.
         if (isReturned(abono)) continue;
+        // Devuelto por la pasarela con la venta activa: ese dinero ya salió.
+        if (abono.payment_id != null && gatewayReturnedIds.has(abono.payment_id)) continue;
         legs.push({
           ar_payment_id: abono.id,
           amount: new Prisma.Decimal(abono.amount as any),

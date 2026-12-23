@@ -1133,6 +1133,14 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       },
     );
 
+    it('un abono que la pasarela ya devolvió no se devuelve otra vez al cancelar', async () => {
+      const h = await sale('orden');
+      h.db().payments[0].state = 'refunded';
+      await cancel(h);
+      expect(legsOf(h, 0)).toEqual([]);
+      expect(cartera(h)).toMatchObject({ balance: 0, status: 'cancelled' });
+    });
+
     it('abonar y anular ese pago después deja la misma deuda en las tres', async () => {
       const h = await sale('cartera');
       await cancel(h);

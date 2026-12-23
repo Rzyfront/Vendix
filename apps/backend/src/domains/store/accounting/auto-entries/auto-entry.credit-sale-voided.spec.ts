@@ -471,6 +471,20 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
       expectOwed(h, 119000, 19000);
     });
 
+    it('un reembolso que se confirma después de cancelar otra vez reversa su parte', async () => {
+      const h = build();
+      await h.sale();
+      await h.note(20, 100000, 19000);
+      await h.cancel();
+      await h.reactivate();
+      await h.abono(1, 40000);
+      h.refundRow(801, 40000, 6386.55, { state: 'processing' });
+      await h.cancel();
+      h.t.refunds[0].state = 'completed';
+      await h.bookRefund(801);
+      h.expectNoSale();
+    });
+
     it('la nota que la DIAN acepta después de reactivar no vuelve a sacar la venta', async () => {
       const h = build();
       await h.sale();
@@ -638,6 +652,199 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
     expect(h.balance('130505')).toBe(109000);
     expect((await h.cancel()).total_credit).toBe(109000);
     h.expectNoSale();
+  });
+
+  describe('un reembolso que la cancelación esperaba se cierra como fallido', () => {
+    /** Venta con abonos; al cancelar, cada uno se devuelve y sigue en proceso. */
+    const cancelledWaiting = async (amounts: Array<[number, number]> = [[40000, 6386.55]]) => {
+      const h = build();
+      await h.sale();
+      for (const [index, [amount, tax]] of amounts.entries()) {
+        await h.abono(index + 1, amount);
+        h.refundRow(801 + index, amount, tax, { state: 'processing' });
+      }
+      await h.cancel();
+      return h;
+    };
+    const fail = (h: ReturnType<typeof build>, id = 801) => {
+      h.t.refunds.find((row) => row.id === id)!.state = 'failed';
+    };
+    /** Fuera de los libros, salvo el dinero que la tienda no devolvió. */
+    const expectOnlyHeld = (h: ReturnType<typeof build>, held: number) => {
+      expect(h.balance(...INCOME)).toBe(0);
+      expect(h.balance('240802')).toBe(0);
+      expect(h.balance('110505')).toBe(held);
+      expect(h.balance('130505')).toBe(-held);
+    };
+    const rests = (h: ReturnType<typeof build>) => h.entries('credit_sale.voided_rest');
+
+    it('completa el ingreso y el IVA que faltaban, una sola vez', async () => {
+      const h = await cancelledWaiting();
+      expect(h.balance('240802')).toBe(-6386.55);
+      fail(h);
+      expect((await h.cancel()).total_credit).toBe(40000);
+      expectOnlyHeld(h, 40000);
+      await h.cancel();
+      expect(rests(h)).toHaveLength(1);
+      expectOnlyHeld(h, 40000);
+    });
+
+    it('sin reembolsos fallidos, repetir el aviso no agrega nada', async () => {
+      const h = await cancelledWaiting();
+      await h.cancel();
+      await h.bookRefund(801);
+      await h.cancel();
+      expect(rests(h)).toHaveLength(0);
+      h.expectNoSale();
+    });
+
+    it('un reembolso fallido antes de cancelar no se cuenta dos veces', async () => {
+      const h = build();
+      await h.sale();
+      await h.abono(1, 40000);
+      h.refundRow(801, 40000, 6386.55, { state: 'failed' });
+      await h.cancel();
+      await h.cancel();
+      expect(rests(h)).toHaveLength(0);
+      expectOnlyHeld(h, 40000);
+    });
+
+    it('dos reembolsos: uno falla y el otro se paga; o fallan los dos', async () => {
+      const parts: Array<[number, number]> = [[40000, 6386.55], [23800, 3800]];
+      const one = await cancelledWaiting(parts);
+      fail(one);
+      await one.cancel();
+      await one.bookRefund(802);
+      await one.cancel();
+      expect(rests(one)).toHaveLength(1);
+      expectOnlyHeld(one, 40000);
+
+      const both = await cancelledWaiting(parts);
+      fail(both);
+      await both.cancel();
+      fail(both, 802);
+      await both.cancel();
+      expect(rests(both)).toHaveLength(2);
+      expectOnlyHeld(both, 63800);
+    });
+
+    it('el abono era toda la venta: al fallar, la cancelación la reversa entera', async () => {
+      const h = await cancelledWaiting([[119000, 19000]]);
+      expect(h.entries('credit_sale.voided')).toHaveLength(0);
+      fail(h);
+      expect((await h.cancel()).total_credit).toBe(119000);
+      expectOnlyHeld(h, 119000);
+    });
+
+    it('reactivar devuelve la venta entera y cancelar otra vez la saca entera', async () => {
+      const h = await cancelledWaiting();
+      fail(h);
+      await h.cancel();
+      expect((await h.reactivate()).total_credit).toBe(119000);
+      expect(h.balance('130505')).toBe(79000);
+      expect(h.balance('240802')).toBe(-19000);
+      await h.cancel();
+      expectOnlyHeld(h, 40000);
+    });
+
+    it('si falla después de reactivar, la siguiente cancelación recupera esa parte', async () => {
+      const h = await cancelledWaiting();
+      await h.reactivate();
+      fail(h);
+      expect((await h.cancel()).total_credit).toBe(119000);
+      expectOnlyHeld(h, 40000);
+      await h.reactivate();
+      h.refundRow(802, 40000, 6386.55, { state: 'processing' });
+      await h.cancel();
+      expect(h.balance('240802')).toBe(-6386.55);
+      await h.bookRefund(802);
+      h.expectNoSale();
+      expect(rests(h)).toHaveLength(0);
+    });
+
+    it('falla después de reactivar y de cancelar otra vez: también se completa', async () => {
+      const h = await cancelledWaiting();
+      await h.reactivate();
+      await h.cancel();
+      fail(h);
+      await h.cancel();
+      expect(rests(h)).toHaveLength(1);
+      expectOnlyHeld(h, 40000);
+    });
+
+    it('con nota crédito total: la nota ya reversó esa parte y no se repite', async () => {
+      const h = build();
+      await h.sale();
+      await h.abono(1, 40000);
+      h.refundRow(801, 40000, 6386.55, { state: 'processing' });
+      await h.note(20, 100000, 19000);
+      await h.cancel();
+      fail(h);
+      await h.cancel();
+      expect(rests(h)).toHaveLength(0);
+      expectOnlyHeld(h, 40000);
+      expect((await h.reactivate()).total_credit).toBe(119000);
+      expect(h.balance('130505')).toBe(79000);
+    });
+
+    describe('con un paso en la bandeja', () => {
+      const failNext = (h: ReturnType<typeof build>, source_type: string) => {
+        const post = h.create.getMockImplementation()!;
+        h.create.mockImplementation(async (event: any) => {
+          if (event.source_type !== source_type) return post(event);
+          h.create.mockImplementation(post);
+          h.t.accounting_entry_failures.push({
+            organization_id: ORG, source_type, source_id: event.source_id, resolved_at: null,
+            error_message: 'FISCAL_PERIOD_CLOSED', event_payload: event,
+          });
+          throw new Error('FISCAL_PERIOD_CLOSED');
+        });
+      };
+      const retry = async (h: ReturnType<typeof build>) => {
+        for (const row of h.t.accounting_entry_failures.filter((failure) => !failure.resolved_at)) {
+          await h.service.createAutoEntry(row.event_payload);
+          row.resolved_at = new Date();
+        }
+      };
+
+      it('la reversa esperaba: se arma de nuevo con lo que falta', async () => {
+        const h = build();
+        await h.sale();
+        await h.abono(1, 40000);
+        h.refundRow(801, 40000, 6386.55, { state: 'processing' });
+        failNext(h, 'credit_sale.voided');
+        await expect(h.cancel()).rejects.toThrow();
+        fail(h);
+        await h.cancel();
+        await retry(h);
+        expect(h.entries('credit_sale.voided')).toHaveLength(1);
+        expectOnlyHeld(h, 40000);
+      });
+
+      it('el complemento falla y se reintenta: entra una sola vez', async () => {
+        const h = await cancelledWaiting();
+        fail(h);
+        failNext(h, 'credit_sale.voided_rest');
+        await expect(h.cancel()).rejects.toThrow();
+        await h.cancel();
+        await retry(h);
+        expect(rests(h)).toHaveLength(1);
+        expectOnlyHeld(h, 40000);
+      });
+
+      it('reactivar retira el complemento pendiente, y cancelar otra vez lo recupera', async () => {
+        const h = await cancelledWaiting();
+        fail(h);
+        failNext(h, 'credit_sale.voided_rest');
+        await expect(h.cancel()).rejects.toThrow();
+        await h.reactivate();
+        await retry(h);
+        expect(rests(h)).toHaveLength(0);
+        expect(h.balance('130505')).toBe(79000);
+        await h.cancel();
+        expectOnlyHeld(h, 40000);
+      });
+    });
   });
 
   describe('un fallo antes de armar el asiento', () => {
