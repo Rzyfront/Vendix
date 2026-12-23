@@ -106,6 +106,27 @@ describe('invoice-calculation-persistence.util', () => {
       expect(needsPersistedLineTaxes([{}, {}], ordinaryLine)).toBe(true);
     });
 
+    it('guarda el desglose cuando hay exento (IVA 0 %) junto a una línea excluida (QUI-1208)', () => {
+      const line = (taxes: unknown[], iva_excluded = false) => ({
+        taxable_amount: '100',
+        line_extension_amount: '100',
+        taxes,
+        iva_excluded,
+      });
+      const exempt = { tax_type: 'iva', tax_rate: '0.00' };
+      const taxed = { tax_type: 'iva', tax_rate: '19.00' };
+
+      expect(needsPersistedLineTaxes([exempt], [line([exempt]), line([], true)])).toBe(true);
+      // Sin marca (envío, ítem libre, todo lo de antes): igual que siempre.
+      expect(needsPersistedLineTaxes([exempt], [line([exempt]), line([])])).toBe(false);
+      // Todo exento, o gravado con excluido: igual que siempre.
+      expect(needsPersistedLineTaxes([exempt], [line([exempt])])).toBe(false);
+      expect(needsPersistedLineTaxes([taxed], [line([taxed]), line([], true)])).toBe(false);
+      expect(
+        needsPersistedLineTaxes([exempt], [line([exempt]), { ...line([], true), omit_tax_total: true }]),
+      ).toBe(false);
+    });
+
     it('splits a single-tax line when its AIU taxable base differs from its extension', () => {
       expect(
         needsPersistedLineTaxes(

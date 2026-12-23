@@ -82,6 +82,7 @@ import {
   resolveOrganizationTimezone,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
+import { colombiaToday } from '../../../../common/services/official-fiscal-resolver';
 import { resolveInvoiceControl } from '../../../../common/helpers/invoice-control.helper';
 // `Strict`, no la tolerante: acá el valor viaja a la DIAN y un `EA` de relleno
 // declara piezas donde hubo kilos. La versión que devuelve `null` permite
@@ -956,15 +957,15 @@ export class InvoiceFlowService {
     });
   }
 
-  /** Año civil de la fecha del documento, en la zona de la tienda. */
-  private async documentYear(invoice: any): Promise<number> {
-    if (!invoice.issue_date) return new Date().getFullYear();
+  /** Fecha civil ('YYYY-MM-DD') del documento, en la zona de la tienda. */
+  private async documentDate(invoice: any): Promise<string> {
+    if (!invoice.issue_date) return colombiaToday();
     const issued = new Date(invoice.issue_date);
     try {
       const timezone = await this.resolveTimezone(invoice);
-      return Number(this.formatIssueDate(issued, timezone).slice(0, 4));
+      return this.formatIssueDate(issued, timezone);
     } catch {
-      return issued.getUTCFullYear();
+      return issued.toISOString().slice(0, 10);
     }
   }
 
@@ -972,7 +973,8 @@ export class InvoiceFlowService {
     invoice: any,
     is_support_document: boolean,
   ): Promise<WithholdingBatch[]> {
-    const year = await this.documentYear(invoice);
+    const on_date = await this.documentDate(invoice);
+    const year = Number(on_date.slice(0, 4));
     try {
       const organization_id = Number(invoice.organization_id);
       const store_id =
@@ -990,6 +992,7 @@ export class InvoiceFlowService {
           base,
           ivaAmount,
           year,
+          on_date,
         });
         return [{ role: 'practiced', resolution: practiced, year }];
       }
@@ -1014,6 +1017,7 @@ export class InvoiceFlowService {
           customer_id,
           items,
           year,
+          on_date,
         }),
         // L1: no `appliesTo` on purpose. `applies_to` classifies what a
         // PURCHASE is (purchase/service/rent/fees); the self-withholding is a
@@ -1025,6 +1029,7 @@ export class InvoiceFlowService {
           store_id,
           base,
           year,
+          on_date,
         }),
       ]);
 
@@ -4371,7 +4376,16 @@ export class InvoiceFlowService {
     lines.forEach((line, index) => {
       const row = rows[index];
       const persisted = taxes_by_item.get(Number(row?.id));
-      if (!persisted || persisted.length === 0) return;
+      if (!persisted || persisted.length === 0) {
+        // Producto EXCLUIDO: no causa ningún tributo. Heredar el IVA 0 % de una
+        // línea exenta lo declararía exento, que es otra figura; se calla su
+        // grupo (FAX01) y la cabecera deja de sumar su base (FAU04 lee la misma
+        // bandera).
+        if (row?.iva_excluded && toDecimal(line.tax_amount).isZero()) {
+          line.omit_tax_total = true;
+        }
+        return;
+      }
 
       // La base que el emisor VA A ESCRIBIR, no la que la fila afirma: son dos
       // cálculos distintos y sólo la primera llega a la DIAN.
