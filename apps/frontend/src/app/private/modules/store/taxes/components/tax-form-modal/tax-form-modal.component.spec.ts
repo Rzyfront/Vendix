@@ -80,7 +80,7 @@ describe('TaxFormModalComponent — sin retenciones (A3)', () => {
     const notice = document.querySelector('[data-testid="withholdings-notice"]') as HTMLElement;
     expect(notice).withContext('aviso visible').not.toBeNull();
     expect(notice.textContent!.replace(/\s+/g, ' ').trim()).toBe(
-      'Las retenciones se configuran en Contabilidad → Retenciones y declaraciones',
+      'Configurar retenciones',
     );
     const link = notice.querySelector('a') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/admin/accounting/taxes');
@@ -98,7 +98,7 @@ describe('TaxFormModalComponent — sin retenciones (A3)', () => {
     const notice = document.querySelector('[data-testid="ica-notice"]') as HTMLElement;
     expect(notice).withContext('aviso ICA visible').not.toBeNull();
     expect(notice.textContent!.replace(/\s+/g, ' ').trim()).toBe(
-      'El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en Retenciones y declaraciones › Tarifas de industria y comercio (ICA)',
+      'El ICA no se cobra en el precio: lo paga el negocio. Ver tarifa ICA',
     );
     const link = notice.querySelector('a') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/admin/accounting/taxes/ica');

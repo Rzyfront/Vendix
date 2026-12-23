@@ -132,16 +132,12 @@ interface TaxFormControls {
           class="flex items-start gap-1.5 text-xs text-text-secondary"
           data-testid="withholdings-notice"
         >
-          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
-          <span
-            >Las retenciones se configuran en
-            <a
-              [routerLink]="withholdingsRoute"
-              target="_blank"
-              rel="noopener"
-              class="font-medium text-primary hover:underline"
-              >Contabilidad → Retenciones y declaraciones</a
-            ></span
+          <a
+            [routerLink]="withholdingsRoute"
+            target="_blank"
+            rel="noopener"
+            class="font-medium text-primary hover:underline"
+            >Configurar retenciones</a
           >
         </p>
         <!-- C3: el ICA lo paga el negocio; su tarifa vive en Tarifas ICA. -->
@@ -151,13 +147,13 @@ interface TaxFormControls {
         >
           <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
           <span
-            >El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en
+            >El ICA no se cobra en el precio: lo paga el negocio.
             <a
               [routerLink]="icaRatesRoute"
               target="_blank"
               rel="noopener"
               class="font-medium text-primary hover:underline"
-              >Retenciones y declaraciones › Tarifas de industria y comercio (ICA)</a
+              >Ver tarifa ICA</a
             ></span
           >
         </p>

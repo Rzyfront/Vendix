@@ -355,11 +355,7 @@ interface PersistedTestResult {
                 {{ configurationTypeHint() }}
               </p>
               @if (salesInvoiceRedirected()) {
-                <app-alert-banner variant="info" heading="La factura de venta se activa en su propio asistente">
-                  <p>
-                    Para habilitar la factura de venta ante la DIAN usa el asistente
-                    «Activar facturación electrónica»: son 6 pasos y puedes retomarlo donde quedó.
-                  </p>
+                <app-alert-banner variant="info" heading="Activa la factura de venta en 6 pasos">
                   <app-button bannerActions size="sm" variant="outline" customClasses="min-h-11" (clicked)="goToActivation()">
                     Ir al asistente de activación
                   </app-button>

@@ -9,13 +9,12 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
 import { ConfirmationModalComponent } from '../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { DirectPrintGuideModalComponent } from '../../../../../../shared/components/direct-print-guide/direct-print-guide-modal.component';
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
-import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { ListSearchBarComponent } from '../../../../../../shared/components/list-search-bar/list-search-bar.component';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
@@ -31,7 +30,6 @@ import { ModuleShellActionsService } from '../../../../../../shared/components/m
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { MmToPxService } from '../../../../../../shared/services/print/mm-to-px.service';
 import { printTemplateEditorUrl } from '../../../../../../shared/constants/templates-module.constant';
-import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { PrintFormatType } from '../../../../../../core/models/print-formats.model';
@@ -143,10 +141,8 @@ const FORMAT_MODULE_ROUTE: Partial<Record<string, string>> = {
     ConfirmationModalComponent,
     DirectPrintGuideModalComponent,
     EmptyStateComponent,
-    IconComponent,
     ListSearchBarComponent,
     ModalComponent,
-    RouterLink,
     SelectorComponent,
     StatsComponent,
     TemplateCardComponent,
@@ -212,16 +208,6 @@ const FORMAT_MODULE_ROUTE: Partial<Record<string, string>> = {
         />
 
         <div class="px-2 pb-2 pt-3 md:p-4">
-          @if (showDocumentsHint()) {
-            <p class="mb-3 flex items-center gap-2 rounded-xl bg-surface-secondary px-3 py-2 text-xs text-text-secondary">
-              <app-icon name="info" [size]="14" />
-              ¿Buscas las plantillas de documentos de Flujos (contratos, constancias)?
-              <a routerLink="/admin/documents/templates" class="font-semibold text-primary hover:underline">
-                Ir a Plantillas de documentos
-              </a>
-            </p>
-          }
-
           @if (loading()) {
             <app-template-cards-skeleton />
           } @else if (error()) {
@@ -340,7 +326,6 @@ export class PrintTemplatesListPage {
   private readonly printClient = inject(PrintGatewayClientService);
   private readonly toast = inject(ToastService);
   private readonly shellActions = inject(ModuleShellActionsService);
-  private readonly menuFilter = inject(MenuFilterService);
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly timezone = injectTemplateTimezone();
 
@@ -482,12 +467,6 @@ export class PrintTemplatesListPage {
     if (!template) return '';
     return `«${template.name}» pasará a ser lo que la tienda imprime en ${template.format_name}. Lo que tenía ese formato queda guardado en su historial y puedes restaurarlo.`;
   });
-
-  protected readonly showDocumentsHint = computed(
-    () =>
-      this.menuFilter.isPanelPathVisible([['documents'], ['documents_templates']]) &&
-      this.menuFilter.diagnose({ label: '', icon: '', permissionAnyOf: ['store:documents:read'] }).visible,
-  );
 
   constructor() {
     // The module shell owns the sticky header: publish the buttons there.

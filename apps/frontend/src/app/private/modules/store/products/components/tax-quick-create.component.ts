@@ -13,7 +13,6 @@ import {
   TextareaComponent,
   SelectorComponent,
   SelectorOption,
-  IconComponent,
   ToastService,
 } from '../../../../../shared/components';
 import { TaxesService } from '../services/taxes.service';
@@ -35,7 +34,6 @@ import { RouterLink } from '@angular/router';
     InputComponent,
     TextareaComponent,
     SelectorComponent,
-    IconComponent,
     RouterLink,
   ],
   template: `
@@ -77,16 +75,12 @@ import { RouterLink } from '@angular/router';
           class="flex items-start gap-1.5 text-xs text-text-secondary"
           data-testid="withholdings-notice"
         >
-          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
-          <span
-            >Las retenciones se configuran en
-            <a
-              [routerLink]="withholdingsRoute"
-              target="_blank"
-              rel="noopener"
-              class="font-medium text-primary hover:underline"
-              >Contabilidad → Retenciones y declaraciones</a
-            ></span
+          <a
+            [routerLink]="withholdingsRoute"
+            target="_blank"
+            rel="noopener"
+            class="font-medium text-primary hover:underline"
+            >Configurar retenciones</a
           >
         </p>
 

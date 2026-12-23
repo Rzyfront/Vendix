@@ -8,6 +8,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import {
   GMAIL_FORWARDING_SENDER,
   extractGmailForwardingCode,
+  extractGmailForwardingLink,
 } from '../../../received-documents/services/gmail-forwarding-code.util';
 import {
   NOTICE_RAW_RETENTION_DAYS,
@@ -91,7 +92,8 @@ function bankFor(fromDomain: string | null): SupportedBank | null {
  * - Unknown address or assistant/email switch off: `ignored`, nothing stored (S10).
  * - Virus/spam, oversized or not-from-a-bank mails: stored as `discarded` with
  *   only the reason and the date: no sender, subject or body (D8).
- * - Gmail forwarding confirmation: its code is stored encrypted on the settings.
+ * - Gmail forwarding confirmation: its code (or its Google link when there is no
+ *   code) is stored encrypted on the settings. The link is never opened here.
  * - A bank notice is `unassigned` only when its DKIM/ARC signature is valid for
  *   the bank domain AND it arrives from the authorized forwarder; otherwise it
  *   is `untrusted` and never validates a payment by itself.
@@ -246,25 +248,28 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     }
   }
 
-  /** Gmail forwarding confirmation: keep the code encrypted for the owner to read; no notice row. */
+  /** Gmail forwarding confirmation: keep the code (or the link, without one) encrypted for the owner to read; no notice row. */
   private async receiveGmailCode(settings: SettingsRow, delivery: PaymentNoticeDelivery): Promise<PaymentNoticeOutcome> {
     if (!delivery.facts.gmail_authenticated) return this.discard(settings, delivery, 'not_bank_sender');
     const raw = await this.readRaw(delivery);
     if (raw === 'too_large') return this.discard(settings, delivery, 'too_large');
     let text = '';
+    let html = '';
     try {
       const parsed = await simpleParser(raw, { skipImageLinks: true, skipTextToHtml: true, skipTextLinks: true });
-      text = parsed.text || htmlToText(typeof parsed.html === 'string' ? parsed.html : '');
+      html = typeof parsed.html === 'string' ? parsed.html : '';
+      text = parsed.text || htmlToText(html);
     } catch {
       return this.discard(settings, delivery, 'unreadable');
     }
-    const code = extractGmailForwardingCode(text);
-    if (!code) return this.discard(settings, delivery, 'not_bank_sender');
+    const confirmation =
+      extractGmailForwardingCode(text) ?? extractGmailForwardingLink(text) ?? extractGmailForwardingLink(html);
+    if (!confirmation) return this.discard(settings, delivery, 'not_bank_sender');
     const now = new Date();
     await this.prisma.payment_assistant_settings.updateMany({
       where: { id: settings.id, store_id: settings.store_id },
       data: {
-        gmail_code_encrypted: this.encryption.encrypt(code),
+        gmail_code_encrypted: this.encryption.encrypt(confirmation),
         gmail_code_received_at: now,
         gmail_code_expires_at: new Date(now.getTime() + GMAIL_CODE_TTL_MS),
       },
