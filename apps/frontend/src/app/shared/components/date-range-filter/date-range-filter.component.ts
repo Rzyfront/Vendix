@@ -1,4 +1,4 @@
-import { Component, input, output, signal, computed, effect, untracked } from '@angular/core';
+import { Component, inject, input, output, signal, computed, effect, untracked } from '@angular/core';
 
 import { FormsModule } from '@angular/forms';
 import { SelectorComponent, SelectorOption } from '../selector/selector.component';
@@ -10,6 +10,7 @@ import {
   toLocalDateString,
 } from '../../utils/date.util';
 import { DatePresetRange, resolvePresetRange } from '../../utils/date-range-presets.util';
+import { STORE_TIMEZONE } from '../../services/store-timezone.token';
 import { DateRangeCalendarComponent } from './date-range-calendar.component';
 import {
   DateRangeFilter,
@@ -32,7 +33,7 @@ imports: [
     @if (calendar()) {
       <app-date-range-calendar
         [value]="value()"
-        [timezone]="timezone()"
+        [timezone]="calendarTimezone()"
         [withTime]="withTime()"
         [presetRange]="presetRange()"
         [optional]="emptyWhenUnset()"
@@ -162,6 +163,11 @@ export class DateRangeFilterComponent {
    * entradas de fecha. Opt-in: por defecto todo sigue igual.
    */
   calendar = input<boolean>(false);
+
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
+
+  /** El calendario usa siempre el día de la tienda, aunque no le pasen la zona. */
+  readonly calendarTimezone = computed(() => this.timezone() ?? this.storeTimezone());
 
   /** Sólo con `calendar`: permite elegir hora inicial y final. */
   withTime = input<boolean>(false);

@@ -59,15 +59,7 @@
         </span>
       </div>
       <div class="flex items-end gap-2 flex-wrap shrink-0">
-        <app-options-dropdown
-          class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-          [actions]="dropdownActions()"
-          [showActions]="true"
-          triggerLabel="Acciones"
-          triggerIcon="plus"
-          [isLoading]="exporting()"
-          (actionClick)="onActionClick($event)"
-        ></app-options-dropdown>
+        <vendix-export-button [loading]="exporting()" (export)="exportXlsx()"></vendix-export-button>
       </div>
     </div>
 

@@ -51,6 +51,13 @@ export interface ReportDefinition {
   icon: string; // Lucide icon name
   requiresDateRange: boolean;
   requiresFiscalPeriod: boolean;
+  /**
+   * Cómo usa el período este reporte. Sin declararlo, admite fecha y hora.
+   * - `day`: cuenta por días completos; la hora se descarta.
+   * - `mixed`: admite hora, pero alguna de sus cifras cuenta por día completo.
+   * - `snapshot`: muestra el estado del momento; el período no cambia los datos.
+   */
+  periodMode?: 'day' | 'mixed' | 'snapshot';
   columns: ReportColumn[];
   exportFilename: string;
   dataEndpoint: string;

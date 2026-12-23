@@ -11,6 +11,8 @@ import {
   selectProfitabilityGranularity,
 } from './profitability-analytics.selectors';
 import { ProductsAnalyticsQueryDto } from '../../../interfaces/products-analytics.interface';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
 
 @Injectable()
 export class ProfitabilityAnalyticsEffects {
@@ -18,6 +20,8 @@ export class ProfitabilityAnalyticsEffects {
   private store = inject(Store);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
+  private dateRangeSync = inject(DateRangeSyncService);
+  private downloads = inject(ReportDownloadService);
 
   loadProfitability$ = createEffect(() =>
     this.actions$.pipe(
@@ -47,6 +51,16 @@ export class ProfitabilityAnalyticsEffects {
     ),
   );
 
+  /** El período elegido aquí sigue puesto en las demás vistas del módulo. */
+  shareRange$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(ProfitabilityActions.setProfitabilityDateRange),
+        tap(({ dateRange }) => this.dateRangeSync.setDateRange(dateRange)),
+      ),
+    { dispatch: false },
+  );
+
   filterChanged$ = createEffect(() =>
     this.actions$.pipe(
       ofType(
@@ -63,28 +77,12 @@ export class ProfitabilityAnalyticsEffects {
       withLatestFrom(this.store.select(selectProfitabilityDateRange)),
       mergeMap(([, dateRange]) => {
         const query: ProductsAnalyticsQueryDto = { date_range: dateRange };
-        return this.analyticsService.exportProductProfitability(query).pipe(
-          tap((blob) => {
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `rentabilidad_productos_${new Date().toISOString().split('T')[0]}.xlsx`;
-            a.click();
-            window.URL.revokeObjectURL(url);
-            this.toastService.success('Reporte exportado correctamente');
-          }),
-          map(() => ProfitabilityActions.exportProfitabilityReportSuccess()),
-          catchError((error) =>
-            of(
-              ProfitabilityActions.exportProfitabilityReportFailure({
-                error:
-                  error.error?.message ||
-                  error.message ||
-                  'Error al exportar el reporte',
-              }),
-            ),
-          ),
-        );
+        return this.downloads
+          .file(this.analyticsService.exportReport('products/profitability', query), {
+            base: 'rentabilidad_productos',
+            range: dateRange,
+          })
+          .pipe(map(() => ProfitabilityActions.exportProfitabilityReportSuccess()));
       }),
     ),
   );
@@ -94,7 +92,6 @@ export class ProfitabilityAnalyticsEffects {
       this.actions$.pipe(
         ofType(
           ProfitabilityActions.loadProfitabilityFailure,
-          ProfitabilityActions.exportProfitabilityReportFailure,
         ),
         tap(({ error }) => this.toastService.error(error)),
       ),

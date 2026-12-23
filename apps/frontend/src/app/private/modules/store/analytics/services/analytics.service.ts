@@ -737,13 +737,6 @@ export class AnalyticsService {
     );
   }
 
-  exportSalesByUser(query: SalesAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('sales/by-user/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getSalesByDimension(
     query: SalesByDimensionQuery,
   ): Observable<SalesByDimensionResponse> {
@@ -756,15 +749,6 @@ export class AnalyticsService {
     );
   }
 
-  exportSalesByDimension(
-    query: Pick<SalesByDimensionQuery, 'dimension' | 'ids' | 'date_range'>,
-  ): Observable<Blob> {
-    return this.http.get(this.getApiUrl('sales/by-dimension/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getSalesByChannel(
     query: SalesAnalyticsQueryDto = {},
   ): Observable<ApiResponse<SalesByChannel[]>> {
@@ -772,13 +756,6 @@ export class AnalyticsService {
       this.getApiUrl('sales/by-channel'),
       { params: this.buildParams(query) },
     );
-  }
-
-  exportSalesAnalytics(query: SalesAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('sales/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== PRODUCTS ANALYTICS ====================
@@ -830,13 +807,6 @@ export class AnalyticsService {
     );
   }
 
-  exportProductsAnalytics(query: ProductsAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('products/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getProductProfitability(
     query: ProductsAnalyticsQueryDto = {},
   ): Observable<ApiResponse<ProfitabilityResponse>> {
@@ -847,15 +817,6 @@ export class AnalyticsService {
         { params: this.buildParams(query) },
       ),
     );
-  }
-
-  exportProductProfitability(
-    query: ProductsAnalyticsQueryDto = {},
-  ): Observable<Blob> {
-    return this.http.get(this.getApiUrl('products/profitability/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== INVENTORY ANALYTICS ====================
@@ -962,13 +923,6 @@ export class AnalyticsService {
     );
   }
 
-  exportMovementsXlsx(query: InventoryAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('inventory/movements/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   /**
    * CP-low-stock-by-supplier / Phase H — pre-aggregated envelope for the
    * analytics shell (FB-06). Cache key MUST include `supplier_id` /
@@ -992,20 +946,6 @@ export class AnalyticsService {
    * XLSX export for the "Stock Bajo por Proveedor" report.
    * Filters mirror the rows endpoint (`supplier_id`, `category_id`, `status`).
    */
-  exportLowStockBySupplier(query: Record<string, any> = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('inventory/low-stock-by-supplier/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
-  exportInventoryAnalytics(query: InventoryAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('inventory/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getIngredientConsumption(
     query: InventoryAnalyticsQueryDto = {},
   ): Observable<ApiResponse<IngredientConsumptionAnalyticsRow[]>> {
@@ -1016,13 +956,6 @@ export class AnalyticsService {
         { params: this.buildParams(query) },
       ),
     );
-  }
-
-  exportIngredientConsumption(query: InventoryAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('inventory/ingredient-consumption/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== MANUFACTURING (por planta) ====================
@@ -1098,13 +1031,6 @@ export class AnalyticsService {
     );
   }
 
-  exportCustomersAnalytics(query: CustomersAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('customers/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   // ==================== ABANDONED CARTS ANALYTICS ====================
 
   getAbandonedCartsSummary(
@@ -1135,13 +1061,6 @@ export class AnalyticsService {
       this.getApiUrl('customers/abandoned-carts/by-reason'),
       { params: this.buildParams(query) },
     );
-  }
-
-  exportAbandonedCartsAnalytics(query: AbandonedCartsAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('customers/abandoned-carts/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== DISPATCH ANALYTICS ====================
@@ -1222,13 +1141,6 @@ export class AnalyticsService {
     );
   }
 
-  exportCustomerReceivables(query: Record<string, any> = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('customers/receivable/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   // ==================== PURCHASES ANALYTICS ====================
 
   getPurchasesSummary(
@@ -1278,20 +1190,6 @@ export class AnalyticsService {
     );
   }
 
-  exportPurchaseTrends(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('purchases/trends/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
-  exportPayableAging(query: PayableAgingQuery = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('purchases/payable-aging/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   // ==================== REVIEWS ANALYTICS ====================
 
   getReviewsSummary(
@@ -1328,13 +1226,6 @@ export class AnalyticsService {
     );
   }
 
-  exportReviewsByProduct(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('reviews/by-product/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getReviewsTrend(
     query: any = {},
   ): Observable<ApiResponse<ReviewsTrend>> {
@@ -1344,13 +1235,6 @@ export class AnalyticsService {
         params: this.buildParams(query),
       }),
     );
-  }
-
-  exportReviewsTrend(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('reviews/trend/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== FINANCIAL ANALYTICS ====================
@@ -1402,22 +1286,14 @@ export class AnalyticsService {
 
   // ==================== EXPORTS ====================
 
-  exportPurchasesAnalytics(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('purchases/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
+  // ==================== EXCEL ====================
 
-  exportReviewsAnalytics(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('reviews/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
-  exportFinancialAnalytics(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('financial/export'), {
+  /**
+   * Excel de un reporte de `store/analytics`, con los mismos filtros de la
+   * pantalla. `path` es la ruta de sus datos, p. ej. `sales/by-product`.
+   */
+  exportReport(path: string, query: Record<string, any> = {}): Observable<Blob> {
+    return this.http.get(this.getApiUrl(`${path}/export`), {
       params: this.buildParams(query),
       responseType: 'blob',
     });
