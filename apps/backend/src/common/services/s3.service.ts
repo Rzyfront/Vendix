@@ -884,6 +884,23 @@ export class S3Service {
   }
 
   /**
+   * Firma la miniatura (`thumb_<archivo>`) de una imagen, para listas pequeñas.
+   *
+   * No comprueba que exista: las fotos viejas o importadas pueden no tenerla y
+   * preguntar a S3 por cada una frenaría la respuesta. Quien la muestra debe
+   * caer a la imagen completa si no carga. Una URL externa no tiene miniatura:
+   * devuelve `null`.
+   */
+  async signThumbnailUrl(
+    keyOrUrl: string | null | undefined,
+  ): Promise<string | null> {
+    if (!keyOrUrl) return null;
+    const key = extractS3KeyFromUrl(keyOrUrl, this.bucketName);
+    if (!key || !isS3Key(key)) return null;
+    return (await this.signUrl(key, true)) ?? null;
+  }
+
+  /**
    * Signs a URL for a given S3 key, optionally targeting a thumbnail.
    * If the URL is already an external HTTP(S) URL (not our bucket), returns it as is.
    */

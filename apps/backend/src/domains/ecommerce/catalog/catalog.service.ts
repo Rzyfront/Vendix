@@ -931,14 +931,21 @@ export class CatalogService {
    * rápidos) solo devuelve las que tienen al menos un producto que el listado
    * público mostraría: misma visibilidad y regla de agotados que
    * `getProducts`. Sin la opción, la respuesta es la de siempre.
+   *
+   * Con `mark_products` devuelve todas y marca cada una con `has_products`:
+   * el inicio con filtros rápidos necesita las dos listas y así las pide una
+   * sola vez.
    */
-  async getCategories(options: { with_products?: boolean } = {}) {
+  async getCategories(
+    options: { with_products?: boolean; mark_products?: boolean } = {},
+  ) {
     const where: any = {
       state: 'active',
       // store_id se aplica automáticamente por EcommercePrismaService
     };
+    let ids_with_products: Set<number> | null = null;
 
-    if (options.with_products) {
+    if (options.with_products || options.mark_products) {
       const store_id = RequestContextService.getStoreId();
       if (!store_id) return [];
       const catalogSettings = await this.getCatalogSettings(store_id);
@@ -946,7 +953,7 @@ export class CatalogService {
         store_id,
         catalogSettings,
       );
-      where.product_categories = {
+      const with_visible_products = {
         some: {
           products: {
             ...this.buildPublicProductBaseWhere(),
@@ -954,6 +961,15 @@ export class CatalogService {
           },
         },
       };
+      if (options.with_products) {
+        where.product_categories = with_visible_products;
+      } else {
+        const rows = await this.prisma.categories.findMany({
+          where: { ...where, product_categories: with_visible_products },
+          select: { id: true },
+        });
+        ids_with_products = new Set(rows.map((row) => row.id));
+      }
     }
 
     const categories = await this.prisma.categories.findMany({
@@ -977,6 +993,9 @@ export class CatalogService {
         description: cat.description,
         image_url: await this.s3Service.signUrl(cat.image_url),
         is_featured: cat.is_featured,
+        ...(ids_with_products
+          ? { has_products: ids_with_products.has(cat.id) }
+          : {}),
       })),
     );
   }
@@ -1655,6 +1674,7 @@ export class CatalogService {
       // and the quantity cap; a combo limited by its components is tracked.
       track_inventory: comboAvailable !== null ? true : product.track_inventory,
       image_url: signed_image_url || null,
+      thumbnail_url: await this.s3Service.signThumbnailUrl(raw_image_url),
       brand: product.brands,
       categories:
         product.product_categories?.map((pc: any) => pc.categories) || [],
@@ -2769,6 +2789,9 @@ export class CatalogService {
                 const image_url = p?.product_images?.[0]?.image_url
                   ? await this.s3Service.signUrl(p.product_images[0].image_url)
                   : null;
+                const thumbnail_url = await this.s3Service.signThumbnailUrl(
+                  p?.product_images?.[0]?.image_url,
+                );
                 const variantCount = p?._count?.product_variants ?? 0;
                 return {
                   id: item.id,
@@ -2806,6 +2829,7 @@ export class CatalogService {
                         has_variants: variantCount > 0,
                         variant_count: variantCount,
                         image_url,
+                        thumbnail_url,
                       }
                     : null,
                 };

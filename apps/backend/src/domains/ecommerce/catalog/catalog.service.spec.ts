@@ -88,7 +88,7 @@ describe('CatalogService reviews', () => {
         { provide: StorePrismaService, useValue: prisma },
         {
           provide: S3Service,
-          useValue: { signUrl: jest.fn(async (key) => key) },
+          useValue: { signUrl: jest.fn(async (key) => key), signThumbnailUrl: jest.fn(async () => null) },
         },
         {
           provide: PriceResolverService,
@@ -364,6 +364,8 @@ describe('CatalogService reviews', () => {
       const result = await service.getCategories();
 
       expect(result.map((c) => c.name)).toEqual(['Bebidas']);
+      // La respuesta de siempre no cambia de forma.
+      expect(result[0]).not.toHaveProperty('has_products');
       const args = categoriesFindMany.mock.calls[0][0];
       expect(args.where).toEqual({ state: 'active' });
       expect(args.orderBy).toEqual([{ is_featured: 'desc' }, { name: 'asc' }]);
@@ -407,6 +409,18 @@ describe('CatalogService reviews', () => {
         categoriesFindMany.mock.calls[0][0].where.product_categories.some.products;
       expect(products.AND).toBeUndefined();
       expect(products.available_for_ecommerce).toBe(true);
+    });
+
+    it('`mark_products` devuelve todas y marca cuáles tienen productos', async () => {
+      const row = (id: number) => ({ id, name: `C${id}`, slug: `c${id}`, description: null, image_url: null, is_featured: false });
+      categoriesFindMany.mockReset().mockImplementation(async ({ where }) =>
+        where.product_categories ? [{ id: 3 }] : [row(3), row(4)],
+      );
+      prisma.store_settings.findFirst.mockResolvedValue({ settings: {} });
+
+      const result = await service.getCategories({ mark_products: true });
+
+      expect(result.map((c: any) => [c.id, c.has_products])).toEqual([[3, true], [4, false]]);
     });
 
     it('sin tienda resuelta no consulta nada', async () => {
@@ -484,7 +498,7 @@ describe('CatalogService active promotions on listing', () => {
         { provide: StorePrismaService, useValue: prisma },
         {
           provide: S3Service,
-          useValue: { signUrl: jest.fn(async (key) => key ?? null) },
+          useValue: { signUrl: jest.fn(async (key) => key ?? null), signThumbnailUrl: jest.fn(async () => null) },
         },
         {
           provide: PriceResolverService,
@@ -841,7 +855,7 @@ describe('CatalogService featured fill cascade', () => {
         { provide: StorePrismaService, useValue: prisma },
         {
           provide: S3Service,
-          useValue: { signUrl: jest.fn(async (key) => key ?? null) },
+          useValue: { signUrl: jest.fn(async (key) => key ?? null), signThumbnailUrl: jest.fn(async () => null) },
         },
         {
           provide: PriceResolverService,
@@ -1146,7 +1160,7 @@ describe('CatalogService available_sale_units (QUI-648 fase 2b)', () => {
         { provide: StorePrismaService, useValue: prisma },
         {
           provide: S3Service,
-          useValue: { signUrl: jest.fn(async (key) => key ?? null) },
+          useValue: { signUrl: jest.fn(async (key) => key ?? null), signThumbnailUrl: jest.fn(async () => null) },
         },
         // Resolver REAL: la aritmética del paquete es lo que se está probando.
         PriceResolverService,
@@ -1373,7 +1387,7 @@ describe('CatalogService public smart search (D.3)', () => {
         { provide: StorePrismaService, useValue: prisma },
         {
           provide: S3Service,
-          useValue: { signUrl: jest.fn(async (key) => key ?? null) },
+          useValue: { signUrl: jest.fn(async (key) => key ?? null), signThumbnailUrl: jest.fn(async () => null) },
         },
         {
           provide: PriceResolverService,
@@ -1930,7 +1944,10 @@ describe('CatalogQueryDto y paridad precio vista previa == público', () => {
     const promotionEngine = {
       findActiveAutoPromotionsForProducts: jest.fn().mockResolvedValue(promoMap),
     };
-    const s3 = { signUrl: jest.fn(async (k?: string) => (k ? `signed:${k}` : null)) };
+    const s3 = {
+      signUrl: jest.fn(async (k?: string) => (k ? `signed:${k}` : null)),
+      signThumbnailUrl: jest.fn(async (k?: string) => (k ? `thumb:${k}` : null)),
+    };
 
     const storeSpy = jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
     try {
@@ -2003,7 +2020,7 @@ describe('CatalogService carta pública — agotado por existencia (QUI-1290)', 
     track_inventory_override, stock_levels: [{ quantity_available: quantity }],
   });
 
-  async function soldOut(products: object[], inventory: object = {}) {
+  async function publicItems(products: object[], inventory: object = {}) {
     const menusFindMany = jest.fn().mockResolvedValue([
       {
         id: 1, name: 'Carta', is_active: true, availability_windows: [],
@@ -2028,7 +2045,7 @@ describe('CatalogService carta pública — agotado por existencia (QUI-1290)', 
     const price = { resolvePrice: () => ({ unitBasePrice: 8000, unitPriceWithTax: 8000 }) };
     const service = new CatalogService(
       prisma as any, { menus: { findMany: menusFindMany } } as any,
-      { signUrl: jest.fn() } as any, price as any, new StorefrontPriceService(price as any),
+      { signUrl: jest.fn(async (k?: string) => (k ? `full:${k}` : undefined)), signThumbnailUrl: jest.fn(async (k?: string) => (k ? `thumb:${k}` : null)) } as any, price as any, new StorefrontPriceService(price as any),
       {} as any, checker as any, {} as any, {} as any,
     );
     const spy = jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
@@ -2036,11 +2053,24 @@ describe('CatalogService carta pública — agotado por existencia (QUI-1290)', 
       const { menus } = await service.getPublicMenus();
       // Una sola consulta de carta, sin importar cuántos platos tenga.
       expect(menusFindMany).toHaveBeenCalledTimes(1);
-      return menus[0].sections[0].items.map((item: any) => item.is_sold_out);
+      return menus[0].sections[0].items as any[];
     } finally {
       spy.mockRestore();
     }
   }
+  const soldOut = async (products: object[], inventory: object = {}) =>
+    (await publicItems(products, inventory)).map((item) => item.is_sold_out);
+
+  it('cada plato trae la foto de siempre y, aparte, su miniatura', async () => {
+    const [withPhoto, withoutPhoto] = await publicItems([
+      dish({ product_images: [{ image_url: 'tienda/torta.webp' }] }),
+      dish(),
+    ]);
+    expect(withPhoto.product.image_url).toBe('full:tienda/torta.webp');
+    expect(withPhoto.product.thumbnail_url).toBe('thumb:tienda/torta.webp');
+    expect(withoutPhoto.product.image_url).toBeNull();
+    expect(withoutPhoto.product.thumbnail_url).toBeNull();
+  });
 
   it('sin existencia sale agotado; con existencia no', async () => {
     expect(

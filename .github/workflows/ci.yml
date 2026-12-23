@@ -327,6 +327,8 @@ jobs:
           npx jest --ci --runInBand --config jest.isolated.config.js
           --runTestsByPath
           src/common/workflows/contract/workflow-contract.parity.spec.ts
+          src/common/middleware/http-compression.middleware.spec.ts
+          src/common/services/s3.service.thumbnail.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts

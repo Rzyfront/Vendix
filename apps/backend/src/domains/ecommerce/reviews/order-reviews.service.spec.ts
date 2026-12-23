@@ -10,7 +10,7 @@ describe('OrderReviewsService', () => {
   };
   let prisma: any;
   let reviews_service: any;
-  let s3: { signUrl: jest.Mock };
+  let s3: { signUrl: jest.Mock; signThumbnailUrl: jest.Mock };
 
   const baseOrder = (over: Record<string, unknown> = {}) => ({
     id: 50,
@@ -65,7 +65,10 @@ describe('OrderReviewsService', () => {
       assertDailyLimit: jest.fn().mockResolvedValue(undefined),
       emitReviewCreated: jest.fn().mockResolvedValue(undefined),
     };
-    s3 = { signUrl: jest.fn().mockResolvedValue('https://signed/a.png') };
+    s3 = {
+      signUrl: jest.fn().mockResolvedValue('https://signed/a.png'),
+      signThumbnailUrl: jest.fn().mockResolvedValue('https://signed/thumb_a.png'),
+    };
     jest
       .spyOn(RequestContextService, 'getContext')
       .mockReturnValue({ store_id: 11, user_id: 7 } as any);
