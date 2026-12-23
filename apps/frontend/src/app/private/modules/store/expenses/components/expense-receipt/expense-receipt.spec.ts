@@ -126,6 +126,23 @@ describe('Comprobante del gasto (QUI-1369)', () => {
       ]);
     });
 
+    it('cada página del PDF abre sin zoom, también una ya vista', async () => {
+      service.getReceipt.and.returnValue(of({ success: true, data: pdf } as any));
+      service.getReceiptPage.and.callFake((_id: number, page: number) =>
+        of({ success: true, data: { page, page_count: 3, image: `${PIXEL}#${page}` } } as any),
+      );
+      const fixture = await open();
+      button(fixture, 'Siguiente')!.click();
+      await fixture.whenStable();
+      root(fixture).querySelector<HTMLElement>('[aria-label="Acercar"]')!.click();
+      await fixture.whenStable();
+      expect(root(fixture).textContent).toContain('1.5x');
+      button(fixture, 'Anterior')!.click();
+      await fixture.whenStable();
+      expect(root(fixture).textContent).toContain('Página 1 de 3');
+      expect(root(fixture).textContent).not.toContain('1.5x');
+    });
+
     it('si no carga avisa y «Reintentar» lo trae', async () => {
       service.getReceipt.and.returnValues(
         fail(503, 'EXP_RECEIPT_UNAVAILABLE_001'),
@@ -167,6 +184,7 @@ describe('Comprobante del gasto (QUI-1369)', () => {
       const fixture = await open();
       expect(root(fixture).textContent).toContain('Descárgalo');
       expect(button(fixture, 'Descargar')).toBeDefined();
+      expect(button(fixture, 'Reintentar')).toBeUndefined();
     });
 
     it('«Descargar» usa un enlace recién pedido', async () => {

@@ -12,6 +12,8 @@ import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 const RECEIPT_URL_TTL_SECONDS = 300;
 /** A PDF above this size is only offered as a download. */
 const MAX_PREVIEW_PDF_BYTES = 25 * 1024 * 1024;
+/** Small print stays readable when the person zooms in. */
+const PREVIEW_MAX_SCALE = 4;
 
 /**
  * Folders an expense receipt can live in: the upload of the expense forms and
@@ -122,6 +124,7 @@ export class ExpenseReceiptService {
       const rendered = await this.pages.renderPdfPages(buffer, {
         pageRange: { from: page, to: page },
         maxPages: 1,
+        maxScale: PREVIEW_MAX_SCALE,
       });
       const image = rendered.pages[0]?.data_uri;
       if (!image) throw new Error('empty page');

@@ -183,7 +183,11 @@ export class ReceiptViewerComponent {
   private readonly sanitizer = inject(DomSanitizer);
 
   readonly maxZoomIndex = ZOOM_STEPS.length - 1;
-  readonly zoomIndex = signal(0);
+  /** Dentro de un modal, otra imagen (otra página del PDF) empieza sin zoom. */
+  readonly zoomIndex = linkedSignal({
+    source: () => (this.embedded() ? this.url() : null),
+    computation: () => 0,
+  });
   readonly fullscreen = signal(false);
   /** El navegador no pudo pintar la imagen (HEIC fuera de Safari). Vuelve a false con otra URL. */
   readonly imageFailed = linkedSignal({ source: this.url, computation: () => false });

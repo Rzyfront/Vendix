@@ -176,6 +176,8 @@ export interface RenderPdfPagesOptions {
   importMaxBytes?: number;
   /** Pages rendered per call. Default 10, never above 50. */
   maxPages?: number;
+  /** Largest drawing scale, for a person who zooms in. Default 1.5; the canvas limits still apply. */
+  maxScale?: number;
 }
 
 export interface RenderedPdfPages extends PreparedDocumentPages {
@@ -296,6 +298,8 @@ interface PdfReadConfig {
   shouldRender?: (text: string) => boolean;
   /** A page whose render throws is kept with its text instead of failing the PDF. */
   tolerateRenderFailure?: boolean;
+  /** Default `DEFAULT_RENDER_SCALE`. */
+  maxScale?: number;
   onPage?: (done: number, total: number) => Promise<void> | void;
 }
 
@@ -354,6 +358,7 @@ const MAX_TOTAL_OUTPUT_BYTES = 20 * 1024 * 1024;
 export const DEFAULT_MAX_PDF_PAGES = 10;
 /** Hard ceiling for any profile (render time and memory per job). */
 const ABSOLUTE_MAX_PDF_PAGES = 50;
+const DEFAULT_RENDER_SCALE = 1.5;
 const MAX_CANVAS_EDGE = 2048;
 const MAX_CANVAS_PIXELS = 8_000_000;
 const MAX_PDF_INTERNAL_CANVAS_EDGE = 8192;
@@ -607,6 +612,7 @@ export class DocumentPagesService {
         maxPages,
         maxPagesTotal: this.totalPageCap(),
         ...(options.pageRange ? { pageRange: options.pageRange } : {}),
+        ...(options.maxScale ? { maxScale: options.maxScale } : {}),
       };
       let read: { pages: PdfPageResult[]; page_count: number; page_range: PdfPageRange };
       if (Buffer.isBuffer(source)) {
@@ -1007,7 +1013,10 @@ export class DocumentPagesService {
       try {
         const baseViewport = page.getViewport({ scale: 1 });
         this.assertFiniteViewport(baseViewport);
-        const scale = Math.min(1.5, MAX_CANVAS_EDGE / Math.max(baseViewport.width, baseViewport.height));
+        const scale = Math.min(
+          config.maxScale ?? DEFAULT_RENDER_SCALE,
+          MAX_CANVAS_EDGE / Math.max(baseViewport.width, baseViewport.height),
+        );
         const viewport = page.getViewport({ scale });
         this.assertViewportSize(viewport);
 

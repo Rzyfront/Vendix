@@ -626,6 +626,16 @@ describe('DocumentPagesService', () => {
       expect(mock.document.destroy).toHaveBeenCalledTimes(1);
     });
 
+    it('renderPdfPages: maxScale draws a letter page larger, within the canvas limit; the default stays 1.5x (QUI-1369)', async () => {
+      const page = createPage(1, [], (scale) => ({ width: 612 * scale, height: 792 * scale }));
+      installPdfMock([page]);
+      const spy = canvasSpy();
+      await service.renderPdfPages(pdfFile().buffer);
+      expect(spy).toHaveBeenLastCalledWith(918, 1188);
+      await service.renderPdfPages(pdfFile().buffer, { maxScale: 4 });
+      expect(spy).toHaveBeenLastCalledWith(1583, 2048);
+    });
+
     it('importMaxBytes: the importer ceiling (IMPORT_PDF_MAX_BYTES) lets a 40 MiB PDF through; the scanners keep 25 MiB', async () => {
       const page = withTextItems(createPage(1, []), NATIVE);
       installPdfMock([page]);

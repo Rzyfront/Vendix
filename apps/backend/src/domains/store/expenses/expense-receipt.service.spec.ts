@@ -123,7 +123,11 @@ describe('ExpenseReceiptService (QUI-1369)', () => {
       page_count: 4,
       image: 'data:image/jpeg;base64,AA',
     });
-    expect(pages.renderPdfPages.mock.calls[0][1].pageRange).toEqual({ from: 2, to: 2 });
+    expect(pages.renderPdfPages.mock.calls[0][1]).toEqual({
+      pageRange: { from: 2, to: 2 },
+      maxPages: 1,
+      maxScale: 4,
+    });
   });
 
   it('PDF dañado, enorme o una imagen: dice que no se puede previsualizar', async () => {
