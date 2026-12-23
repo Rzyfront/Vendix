@@ -208,7 +208,7 @@ async function planCreate(
   });
   if (!check.ok) return check;
   const dto = check.dto;
-  const centers = await deps.costCenters.findAll({ include_inactive: true });
+  const centers = await deps.costCenters.findAll({ include_inactive: true, read_only: true });
   const name = dto.name.trim().toLowerCase();
   const clash = centers.find(
     (c) => c.code === normalizeCostCenterCode(dto.code) || c.name.trim().toLowerCase() === name,
@@ -240,6 +240,7 @@ async function planUpdate(
   deps: CostCenterVexToolDeps,
   args: Record<string, any>,
   context: ToolExecutionContext,
+  read_only: boolean,
 ): Promise<
   | { ok: true; center: CostCenterView; dto: UpdateCostCenterDto; changes: Change[]; kindChanged: boolean }
   | { ok: false; message: string }
@@ -248,7 +249,8 @@ async function planUpdate(
   if (noStore) return { ok: false, message: noStore };
   const ref = cleanString(args.cost_center);
   if (!ref) return { ok: false, message: 'Dime el código o el nombre del centro de costo.' };
-  const centers = await deps.costCenters.findAll({ include_inactive: true });
+  // Al aplicar hacen falta los ids reales: ahí sí se crean los de por defecto.
+  const centers = await deps.costCenters.findAll({ include_inactive: true, read_only });
   const center =
     centers.find((c) => c.code === normalizeCostCenterCode(ref)) ??
     centers.find((c) => c.name.trim().toLowerCase() === ref.toLowerCase());
@@ -343,6 +345,7 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
         if (noStore) return { error: noStore };
         const centers = await deps.costCenters.findAll({
           include_inactive: args.include_inactive === true,
+          read_only: true,
         });
         return {
           cost_centers: centers.map(readableCenter),
@@ -420,7 +423,7 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
       requiresConfirmation: true,
       fiscalResponsibility: 'standard',
       preview: async (args, context): Promise<ToolPreview> => {
-        const plan = await planUpdate(deps, args ?? {}, context);
+        const plan = await planUpdate(deps, args ?? {}, context, true);
         if (!plan.ok) return previewError('Editar centro de costo', plan.message);
         return {
           status: 'ok',
@@ -434,7 +437,7 @@ export function createCostCenterVexTools(deps: CostCenterVexToolDeps): Registere
         };
       },
       handler: guard(async (args, context) => {
-        const plan = await planUpdate(deps, args, context);
+        const plan = await planUpdate(deps, args, context, false);
         if (!plan.ok) return { error: plan.message };
         const saved = await deps.costCenters.update(plan.center.id, plan.dto, {
           source: 'ai_agent',

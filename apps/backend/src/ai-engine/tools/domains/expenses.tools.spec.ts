@@ -31,6 +31,9 @@ describe('expenses.tools · gastos', () => {
         create: jest.fn().mockResolvedValue({ ...PENDING, id: 10 }),
       },
       expenseFlowService: {
+        previewApproval: jest
+          .fn()
+          .mockResolvedValue({ held: null, will_request: false }),
         approve: jest.fn().mockResolvedValue(APPROVED),
       },
       ...overrides,
@@ -143,12 +146,53 @@ describe('expenses.tools · gastos', () => {
     const prev = await preview(byName.approve_expense, { expense_id: 9 });
     expect(prev.status).toBe('ok');
     expect(prev.target).toContain('Compra de insumos');
+    deps.expensesService.findOne
+      .mockResolvedValueOnce(PENDING)
+      .mockResolvedValueOnce(APPROVED);
     const out = await run(byName.approve_expense, { expense_id: 9 });
     expect(out).toEqual({
       resumen: 'gasto #9 — Compra de insumos aprobado.',
       expense_id: 9,
       estado: 'approved',
+      verificado: true,
+      quedo: { estado: 'approved', monto: 250000 },
     });
     expect(deps.expenseFlowService.approve).toHaveBeenCalledWith(9);
+  });
+
+  it('approve_expense: si ya espera aprobación, no pide otra', async () => {
+    const { deps, byName } = buildTools();
+    deps.expenseFlowService.previewApproval.mockResolvedValue({
+      held: 'Pendiente de aprobación (Gastos): solicitud G-1.',
+      will_request: false,
+    });
+    const prev = await preview(byName.approve_expense, { expense_id: 9 });
+    expect(prev.status).toBe('error');
+    expect(prev.message).toContain('solicitud G-1');
+  });
+
+  it('approve_expense: con un flujo que lo gobierna, la tarjeta dice que solo envía la solicitud', async () => {
+    const { deps, byName } = buildTools();
+    deps.expenseFlowService.previewApproval.mockResolvedValue({
+      held: null,
+      will_request: true,
+    });
+    const prev = await preview(byName.approve_expense, { expense_id: 9 });
+    expect(prev.status).toBe('warning');
+    expect(prev.target).toContain('Pedir aprobación');
+    expect(JSON.stringify(prev.changes)).not.toContain('approved');
+  });
+
+  it('create_expense rechaza una categoría inexistente antes de aprobar', async () => {
+    const { deps, byName } = buildTools();
+    deps.expensesService.findAllCategories = jest
+      .fn()
+      .mockResolvedValue([{ id: 2, name: 'Arriendo' }]);
+    const args = { amount: 100, expense_date: '2026-10-01' };
+    expect(
+      (await preview(byName.create_expense, { ...args, category_id: 99 })).status,
+    ).toBe('error');
+    const ok = await preview(byName.create_expense, { ...args, category_id: 2 });
+    expect(ok.changes).toContainEqual(expect.objectContaining({ to: 'Arriendo' }));
   });
 });

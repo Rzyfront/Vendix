@@ -932,6 +932,29 @@ describe('PaymentsService', () => {
       },
     );
 
+    it.each([
+      ['cash', 'order_flow'],
+      ['bank_transfer', 'order_flow'],
+      ['wompi', 'gateway'],
+      ['wallet', 'gateway'],
+    ])('D6: getRefundChannel de %s responde %s', async (type, channel) => {
+      jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
+        order_id: 40,
+        orders: { order_number: 'ORD-40', store_id: 1 },
+        store_payment_method: { system_payment_method: { type } },
+      } as any);
+      jest
+        .spyOn(prisma.store_users, 'findMany')
+        .mockResolvedValue([{ store_id: 1 }] as any);
+
+      await expect(service.getRefundChannel('txn_c', mockUser)).resolves.toEqual({
+        order_id: 40,
+        order_number: 'ORD-40',
+        method_type: type,
+        channel,
+      });
+    });
+
     it.each(['wompi', 'wallet'])(
       'B05: gateway %s payments keep the direct refund path',
       async (type) => {

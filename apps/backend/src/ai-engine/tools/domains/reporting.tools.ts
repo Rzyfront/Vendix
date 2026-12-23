@@ -343,6 +343,40 @@ function undeclaredQueryParams(body: string): string[] {
   );
 }
 
+/** Topes que algunos endpoints aplican a `limit` sin avisar. */
+const SILENT_ENDPOINT_CAPS = [100, 200];
+
+/** Tope de `limit` de los DTO que rechazan páginas más grandes. */
+const STRICT_ENDPOINT_LIMIT = 100;
+
+/** El total que declara el propio endpoint, o `null` si no lo dice. */
+function declaredTotal(meta: any): number | null {
+  const total = meta?.pagination?.total ?? meta?.total;
+  return typeof total === 'number' && Number.isFinite(total) ? total : null;
+}
+
+/**
+ * Cuántas filas hay de verdad. Lo que llegó solo es el total si el endpoint
+ * no recortó: contar la página recibida hacía decir «51 clientes» con 400.
+ */
+function resolveRowTotal(
+  received: number,
+  requested: number | null,
+  meta: any,
+): { total: number | null; more_than_received: boolean } {
+  const declared = declaredTotal(meta);
+  if (declared !== null) {
+    const total = Math.max(declared, received);
+    return { total, more_than_received: total > received };
+  }
+  const cut =
+    meta?.truncated === true ||
+    (requested !== null &&
+      (received === requested ||
+        (received < requested && SILENT_ENDPOINT_CAPS.includes(received))));
+  return { total: cut ? null : received, more_than_received: cut };
+}
+
 export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[] {
   return [
     // ─── A-2: analyze_report (READ) ────────────────────────────────
@@ -402,7 +436,9 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
         const params: Record<string, string | number | undefined> = {
           date_from: args.date_from as string | undefined,
           date_to: args.date_to as string | undefined,
-          limit: offset + limit,
+          // Una fila de más: si llega, hay otra página aunque el endpoint no
+          // diga el total.
+          limit: offset + limit + 1,
         };
 
         try {
@@ -423,6 +459,16 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
                 headers: internalAuthHeaders(),
               });
               detail = undefined;
+            } else if (
+              /\blimit must not be greater than/.test(detail) &&
+              Number(params.limit) > STRICT_ENDPOINT_LIMIT
+            ) {
+              params.limit = STRICT_ENDPOINT_LIMIT;
+              response = await fetch(buildUrl(entry.data, params), {
+                method: 'GET',
+                headers: internalAuthHeaders(),
+              });
+              detail = undefined;
             }
           }
 
@@ -437,10 +483,18 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
           }
 
           const payload = (await response.json()) as Record<string, any>;
-          const data =
+          const body =
             payload && typeof payload === 'object' && 'data' in payload
               ? (payload as { data: unknown }).data
               : payload;
+          // Algunos endpoints anidan `{ data: [...], meta }` dentro del sobre.
+          const nested =
+            body && typeof body === 'object' && Array.isArray((body as any).data)
+              ? (body as { data: unknown[]; meta?: any })
+              : null;
+          const data = nested?.meta ? nested.data : body;
+          const meta = nested?.meta ?? payload?.meta;
+          const requested = params.limit === undefined ? null : Number(params.limit);
 
           const range = {
             date_from: (args.date_from as string | undefined) ?? null,
@@ -449,29 +503,70 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
 
           if (Array.isArray(data)) {
             const rows = data.slice(offset, offset + limit);
-            const truncated = data.length > offset + rows.length;
+            const { total, more_than_received } = resolveRowTotal(
+              data.length,
+              requested,
+              meta,
+            );
+            const nextOffset = offset + rows.length;
+            const truncated = more_than_received || data.length > nextOffset;
+            // Si el endpoint recortó por debajo de lo pedido, pedir otra página
+            // devolvería las mismas filas.
+            const reachable =
+              data.length > nextOffset ||
+              (rows.length > 0 &&
+                requested !== null &&
+                data.length >= requested &&
+                requested > offset + limit);
+            const countNote =
+              total === null
+                ? 'No se sabe el total: nunca digas que estas son todas ni uses cuántas llegaron como total. '
+                : '';
             return JSON.stringify({
               report: entry.label,
               report_id: String(args.report_id),
               range,
-              row_count: data.length,
+              row_count: total,
+              total_known: total !== null,
+              rows_returned: rows.length,
               offset,
               limit,
               truncated,
               rows,
-              next_step: truncated
-                ? `Hay más filas: repite con offset ${offset + rows.length} para ver la siguiente página. Presenta las cifras tal cual, sin recalcularlas.`
-                : 'Presenta estas cifras tal cual vienen, sin recalcularlas a mano.',
+              next_step: !truncated
+                ? 'Presenta estas cifras tal cual vienen, sin recalcularlas a mano.'
+                : reachable
+                  ? `${countNote}Hay más filas: repite con offset ${nextOffset} para ver la siguiente página. Presenta las cifras tal cual, sin recalcularlas.`
+                  : `${countNote}Hay más filas, pero este reporte no las entrega por aquí: acota el rango de fechas${entry.export ? ' o usa export_report para el archivo completo' : ''}. Dilo; no presentes esto como el total.`,
             });
+          }
+
+          // Un resumen puede traer listas recortadas por el mismo `limit`.
+          const cutFields: string[] = [];
+          let summary: unknown = data;
+          if (requested !== null && data && typeof data === 'object') {
+            summary = Object.fromEntries(
+              Object.entries(data as Record<string, unknown>).map(([key, value]) => {
+                if (!Array.isArray(value) || value.length !== requested) {
+                  return [key, value];
+                }
+                cutFields.push(key);
+                return [key, value.slice(0, requested - 1)];
+              }),
+            );
           }
 
           return JSON.stringify({
             report: entry.label,
             report_id: String(args.report_id),
             range,
-            summary: data,
-            next_step:
-              'Presenta estas cifras tal cual vienen, sin recalcularlas a mano.',
+            summary,
+            ...(cutFields.length
+              ? { truncated: true, truncated_fields: cutFields }
+              : {}),
+            next_step: cutFields.length
+              ? `Las listas ${cutFields.join(', ')} vienen recortadas: no las cuentes ni las sumes como si fueran todas. Los totales del resumen sí se presentan tal cual.`
+              : 'Presenta estas cifras tal cual vienen, sin recalcularlas a mano.',
           });
         } catch (error: any) {
           logger.warn(

@@ -972,7 +972,7 @@ export function createCashRegisterTools(
       domain: 'cash-register',
       irreversible: true,
       description:
-        'Registra un movimiento manual de efectivo en una sesión abierta: cash_in (ingreso) o cash_out (egreso) con monto, reference y notes opcionales. Cadena: get_active_cash_session para la sesión.',
+        'Registra un movimiento manual de efectivo en una sesión abierta: cash_in (ingreso) o cash_out (egreso) con monto y reference opcional. Un egreso (cash_out) exige el motivo en notes; pregúntalo si no lo dijeron. Cadena: get_active_cash_session para la sesión.',
       parameters: {
         type: 'object',
         properties: {
@@ -993,7 +993,7 @@ export function createCashRegisterTools(
             type: 'string',
             description: 'Referencia (opcional).',
           },
-          notes: { type: 'string', description: 'Notas (opcional).' },
+          notes: { type: 'string', description: 'Motivo del movimiento. Obligatorio en cash_out.' },
         },
         required: ['session_id', 'type', 'amount'],
       },
@@ -1036,6 +1036,16 @@ export function createCashRegisterTools(
             `Solo se mueve en sesiones open; está en "${session.status}".`,
           );
         }
+        const notes = typeof args?.notes === 'string' ? args.notes.trim() : '';
+        try {
+          await deps.movementsService.checkManualMovement(id, {
+            type: args.type as 'cash_in' | 'cash_out',
+            amount,
+            ...(notes ? { notes } : {}),
+          });
+        } catch (error: any) {
+          return previewError(sessionLabel(session), describeError(error));
+        }
         const kind = args.type === 'cash_in' ? 'Ingreso' : 'Egreso';
         return {
           status: 'ok',
@@ -1048,6 +1058,9 @@ export function createCashRegisterTools(
               to: args.type === 'cash_in' ? 'ingreso' : 'egreso',
             },
             { field: 'amount', label: 'Monto', from: null, to: amount },
+            ...(notes
+              ? [{ field: 'notes', label: 'Motivo', from: null, to: notes }]
+              : []),
           ],
           domain: 'cash-register',
         };

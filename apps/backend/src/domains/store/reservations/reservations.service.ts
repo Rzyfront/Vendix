@@ -1644,7 +1644,7 @@ export class ReservationsService {
    * QUI-966 — the booking day may not be before the store's local today
    * (QUI-1068 rule, shared by create and reschedule).
    */
-  private async assertNotBeforeStoreToday(storeId: number, date: string): Promise<void> {
+  async assertNotBeforeStoreToday(storeId: number, date: string): Promise<void> {
     const storeToday = localDateString(new Date(), await resolveStoreTimezone(this.prisma, storeId));
     if (date.slice(0, 10) < storeToday) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);

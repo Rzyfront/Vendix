@@ -614,6 +614,40 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * Por dónde vuelve el dinero de un pago: por su pasarela (`refundPayment`) o
+   * por la caja de la tienda (flujo de devolución de la orden). Solo lectura.
+   */
+  async getRefundChannel(paymentId: string, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { transaction_id: paymentId },
+      select: {
+        order_id: true,
+        orders: { select: { order_number: true, store_id: true } },
+        store_payment_method: {
+          select: { system_payment_method: { select: { type: true } } },
+        },
+      },
+    });
+    if (!payment) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    await this.validateUserAccess(user, payment.orders.store_id);
+    const method_type =
+      payment.store_payment_method?.system_payment_method?.type ?? null;
+    return {
+      order_id: payment.order_id,
+      order_number: payment.orders.order_number,
+      method_type,
+      channel: this.isCounterRefund(method_type)
+        ? ('order_flow' as const)
+        : ('gateway' as const),
+    };
+  }
+
+  /** B05: efectivo, transferencia y tarjeta manual se devuelven por la caja. */
+  private isCounterRefund(methodType?: string | null): boolean {
+    return !!methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType);
+  }
+
   async refundPayment(
     paymentId: string,
     refundPaymentDto: RefundPaymentDto,
@@ -644,7 +678,7 @@ export class PaymentsService {
       // pasarelas (el dinero vuelve por el proveedor, no por el cajón).
       const methodType = (payment as any).store_payment_method
         ?.system_payment_method?.type as string | undefined;
-      if (methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType)) {
+      if (this.isCounterRefund(methodType)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_REFUND_USE_ORDER_FLOW,
           'Este pago es de mostrador: reembólsalo desde la orden (POST /store/orders/:id/flow/refund).',

@@ -48,6 +48,7 @@ describe('cash-register.tools · caja', () => {
           .mockResolvedValue({ ...CLOSED, actual_closing_amount: 350000 }),
       },
       movementsService: {
+        checkManualMovement: jest.fn().mockResolvedValue(undefined),
         createManualMovement: jest
           .fn()
           .mockResolvedValue({ id: 44, session_id: 5, type: 'cash_in', amount: 50000 }),
@@ -478,6 +479,20 @@ describe('cash-register.tools · caja', () => {
       5,
       expect.objectContaining({ type: 'cash_in', amount: 50000 }),
     );
+  });
+
+  it('record_cash_movement: lo que la caja rechazaría se dice antes de aprobar', async () => {
+    const { deps, byName } = buildTools();
+    deps.movementsService.checkManualMovement.mockRejectedValue(
+      new Error('El egreso exige un motivo'),
+    );
+    const prev = await preview(byName.record_cash_movement, {
+      session_id: 5,
+      type: 'cash_out',
+      amount: 1000,
+    });
+    expect(prev.status).toBe('error');
+    expect(prev.message).toContain('exige un motivo');
   });
 
   it('record_cash_movement rechaza tipo inválido sin tocar deps', async () => {

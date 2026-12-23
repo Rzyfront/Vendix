@@ -22,6 +22,12 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
     const deps = {
       paymentsService: {
         getPaymentStatus: jest.fn(),
+        getRefundChannel: jest.fn().mockResolvedValue({
+          order_id: 40,
+          order_number: 'ORD-40',
+          method_type: 'wompi',
+          channel: 'gateway',
+        }),
         processPayment: jest.fn(),
         processPaymentWithOrder: jest.fn(),
         refundPayment: jest.fn(),
@@ -373,6 +379,28 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       );
 
       expect(answer.error_code ?? answer.code).toBe('PAY_REFUND_USE_ORDER_FLOW');
+    });
+
+    it('D6: un pago de mostrador no llega a la tarjeta y se manda a su orden', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          getPaymentStatus: jest.fn().mockResolvedValue(STATUS),
+          getRefundChannel: jest.fn().mockResolvedValue({
+            order_id: 40,
+            order_number: 'ORD-40',
+            method_type: 'cash',
+            channel: 'order_flow',
+          }),
+        },
+      });
+      const preview = await getTool(tools, 'refund_payment').preview!(
+        { payment_id: 'TX-100' },
+        CONTEXT,
+      );
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain('ORD-40');
+      expect(preview.message).toContain('order_id 40');
+      expect(preview.message).toContain('refund_order');
     });
 
     it('preview cita cobertura y destino (total vs parcial)', async () => {

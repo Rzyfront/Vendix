@@ -3,6 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { VendixHttpException } from '../../../common/errors';
+import { readBack } from './read-back';
 import { PaymentsService } from '../../../domains/store/payments/payments.service';
 import { StorePaymentMethodsService } from '../../../domains/store/payments/services/store-payment-methods.service';
 import {
@@ -519,7 +520,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payments',
       description:
-        'Reembolsa un PAGO por su transaction_id (total o parcial con amount). Distinto de refund_order: este opera sobre el pago, aquel sobre la orden. Lee primero con get_payment_status: el preview cita cobertura y método, y el handler re-verifica que el pago siga siendo reembolsable.',
+        'Reembolsa un PAGO por su transaction_id (total o parcial con amount). Solo para pagos por pasarela (Wompi, billetera, Stripe, PayPal): los de mostrador (efectivo, transferencia, tarjeta manual) se devuelven con preview_refund + refund_order. Lee primero con get_payment_status: el preview cita cobertura y método, y el handler re-verifica que el pago siga siendo reembolsable.',
       parameters: {
         type: 'object',
         properties: {
@@ -557,6 +558,16 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
         }
 
         try {
+          const refundChannel = await paymentsService.getRefundChannel(
+            paymentId,
+            buildUser(context),
+          );
+          if (refundChannel.channel === 'order_flow') {
+            return previewError(
+              `Reembolso de pago ${paymentId}`,
+              `Este pago es de mostrador (caja) y se devuelve desde su orden ${refundChannel.order_number} para que quede el movimiento de caja: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order.`,
+            );
+          }
           const result = await paymentsService.getPaymentStatus(
             paymentId,
             buildUser(context),
@@ -656,6 +667,13 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
             resumen: `Pago ${paymentId} reembolsado${args.amount !== undefined ? ` parcialmente ($${args.amount})` : ''}`,
             payment_id: paymentId,
             resultado: refund ?? result,
+            ...(await readBack(
+              async () =>
+                (await paymentsService.getPaymentStatus(paymentId, buildUser(context)))
+                  ?.data,
+              (status) => ({ estado: status.status, monto: status.amount ?? null }),
+              'get_payment_status',
+            )),
           });
         } catch (error) {
           const info = describeError(error);

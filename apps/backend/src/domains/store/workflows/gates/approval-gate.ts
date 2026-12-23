@@ -313,6 +313,44 @@ export async function requestApproval(
   throw new VendixHttpException(ErrorCodes.WORKFLOW_STALE);
 }
 
+/**
+ * What {@link enforceApproval} would answer now, without opening a request or
+ * touching any gate: a preview never writes. `would_request` = a flow governs
+ * it and the attempt would only send the approval request. `hold` operations.
+ */
+export async function peekApproval(
+  prisma: RootDb,
+  input: ApprovalGateInput,
+): Promise<GateDecision | { status: 'would_request' }> {
+  const storeId = RequestContextService.getStoreId();
+  if (!storeId) return { status: 'free' };
+  const db = root(prisma);
+  const amount = Math.abs(Number.isFinite(input.amount) ? input.amount : 0);
+  const latest = (await db.workflow_approval_gates.findFirst({
+    where: {
+      store_id: storeId,
+      operation: input.operation,
+      entity_type:
+        input.entity_type ?? WORKFLOW_GATE_OPERATIONS[input.operation].subject,
+      entity_id: input.entity_id,
+    },
+    orderBy: { revision: 'desc' },
+  })) as GateRow | null;
+  if (latest?.status === 'pending' || latest?.status === 'rejected') {
+    return { status: latest.status, gate: latest };
+  }
+  if (
+    latest?.status === 'approved' &&
+    !latest.consumed_at &&
+    (latest.amount === null || amount <= Number(latest.amount))
+  ) {
+    return { status: 'approved', gate: latest };
+  }
+  return (await findGoverningDefinition(db, storeId, input.operation, amount))
+    ? { status: 'would_request' }
+    : { status: 'free' };
+}
+
 /** What the person reads when the operation is held. */
 export async function gateMessage(prisma: RootDb, gate: GateRow): Promise<string> {
   const label = WORKFLOW_GATE_OPERATIONS[gate.operation as WorkflowGateOperation]?.label ?? gate.operation;

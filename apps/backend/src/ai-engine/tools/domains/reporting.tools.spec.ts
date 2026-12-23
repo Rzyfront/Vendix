@@ -238,7 +238,7 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       });
       const calledUrl = String(fetchMock.mock.calls[0][0]);
       expect(calledUrl).not.toContain('offset=');
-      expect(calledUrl).toContain('limit=20');
+      expect(calledUrl).toContain('limit=21');
       expect(answer.rows[0]).toEqual({ cliente: 'C-10' });
     });
 
@@ -266,6 +266,87 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       expect(String(fetchMock.mock.calls[1][0])).not.toContain('limit=');
       expect(String(fetchMock.mock.calls[1][0])).toContain('date_from=2026-10-01');
       expect(answer.rows).toEqual([{ cliente: 'Ana', total: 9 }]);
+    });
+
+    describe('D4 · cuántas filas hay de verdad', () => {
+      const rowsOf = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({ cliente: `C-${i + 1}` }));
+      const ask = async (payload: unknown, args: Record<string, any> = {}) => {
+        fetchMock.mockResolvedValueOnce(jsonResponse(payload));
+        return run(buildTools().tools, 'analyze_report', {
+          report_id: 'sales-by-customer',
+          limit: 50,
+          ...args,
+        });
+      };
+
+      it('página llena sin total declarado: hay más y el total no se inventa', async () => {
+        const answer = await ask({ success: true, data: rowsOf(51) });
+        expect(answer.rows).toHaveLength(50);
+        expect(answer.truncated).toBe(true);
+        expect(answer.row_count).toBeNull();
+        expect(answer.total_known).toBe(false);
+        expect(answer.next_step).toContain('offset 50');
+      });
+
+      it('exactamente las pedidas y ni una más: es el total', async () => {
+        const answer = await ask({ success: true, data: rowsOf(50) });
+        expect(answer.truncated).toBe(false);
+        expect(answer.row_count).toBe(50);
+      });
+
+      it.each([
+        ['meta.pagination.total', { meta: { pagination: { total: 400 } } }],
+        ['meta.total', { meta: { total: 400 } }],
+      ])('usa el total del endpoint (%s)', async (_name, extra) => {
+        const answer = await ask({ success: true, data: rowsOf(51), ...extra });
+        expect(answer.row_count).toBe(400);
+        expect(answer.total_known).toBe(true);
+        expect(answer.truncated).toBe(true);
+      });
+
+      it('lee el total cuando viene anidado con las filas', async () => {
+        const answer = await ask({
+          success: true,
+          data: { data: rowsOf(51), meta: { pagination: { total: 80 } } },
+        });
+        expect(answer.row_count).toBe(80);
+        expect(answer.rows).toHaveLength(50);
+      });
+
+      it('si el endpoint no entrega más, no manda a repetir la página', async () => {
+        const answer = await ask(
+          { success: true, data: rowsOf(100), meta: { total: 400 } },
+          { offset: 100 },
+        );
+        expect(answer.rows).toEqual([]);
+        expect(answer.truncated).toBe(true);
+        expect(answer.next_step).toContain('acota el rango de fechas');
+        expect(answer.next_step).not.toContain('repite con offset');
+      });
+
+      it('si el reporte no acepta páginas tan grandes, baja a 100 en vez de fallar', async () => {
+        fetchMock.mockResolvedValueOnce(
+          jsonResponse({ message: ['limit must not be greater than 100'] }, 400),
+        );
+        const answer = await ask(
+          { success: true, data: rowsOf(100) },
+          { limit: 150 },
+        );
+        expect(String(fetchMock.mock.calls[1][0])).toContain('limit=100');
+        expect(answer.total_known).toBe(false);
+        expect(answer.truncated).toBe(true);
+      });
+
+      it('un resumen con una lista recortada lo avisa', async () => {
+        const answer = await ask({
+          success: true,
+          data: { total: 9, clientes: rowsOf(51) },
+        });
+        expect(answer.summary.total).toBe(9);
+        expect(answer.summary.clientes).toHaveLength(50);
+        expect(answer.truncated_fields).toEqual(['clientes']);
+      });
     });
 
     it('(a) sad: report_id desconocido → error y cero fetch', async () => {

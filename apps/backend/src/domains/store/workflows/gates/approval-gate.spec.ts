@@ -9,6 +9,7 @@ import {
   GATE_RETRY_BY_REQUESTER,
   consumeApproval,
   enforceApproval,
+  peekApproval,
   requestApproval,
 } from './approval-gate';
 import { ApprovalGateProcessor, GateOutboxRow } from './approval-gate.processor';
@@ -135,6 +136,19 @@ describe('approval gate (P1.3)', () => {
     asRequester();
   });
   afterEach(() => jest.restoreAllMocks());
+
+  it('peekApproval avisa lo que pasaría sin abrir ninguna solicitud', async () => {
+    seedDefinition(kit.db, governingFlow());
+    asRequester();
+    expect(await peekApproval(kit.prisma, PO_INPUT(1_000_000))).toEqual({ status: 'free' });
+    expect(await peekApproval(kit.prisma, PO_INPUT())).toEqual({ status: 'would_request' });
+    expect(gates()).toHaveLength(0);
+    expect(outbox('gate_start')).toHaveLength(0);
+
+    await requestApproval(kit.prisma, PO_INPUT());
+    expect((await peekApproval(kit.prisma, PO_INPUT())).status).toBe('pending');
+    expect(gates()).toHaveLength(1);
+  });
 
   it('no governing flow, or an amount under the threshold: the operation is free', async () => {
     expect(await requestApproval(kit.prisma, PO_INPUT())).toEqual({ status: 'free' });

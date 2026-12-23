@@ -948,6 +948,16 @@ export function createReservationsTools(
           return { status: 'error', target: 'Nueva reserva', changes: [], message: SERVICE_REQUIRED_MESSAGE };
         }
         const date = String(dto.date).slice(0, 10);
+        try {
+          await reservationsService.assertNotBeforeStoreToday(context.store_id, date);
+        } catch (error: any) {
+          return {
+            status: 'error',
+            target: `Nueva reserva ${date}`,
+            changes: [],
+            message: describeError(error),
+          };
+        }
         const timing = await resolveBookingTiming(dto);
         if (!timing.ok) {
           return {
@@ -1525,6 +1535,16 @@ export function createReservationsTools(
           const dto = validated.dto;
           const date = String(dto.date).slice(0, 10);
           let free: boolean;
+          try {
+            await reservationsService.assertNotBeforeStoreToday(context.store_id, date);
+          } catch (error: any) {
+            return {
+              status: 'error',
+              target: `Reprogramar ${bookingSubject(booking)}`,
+              changes: [],
+              message: describeError(error),
+            };
+          }
           try {
             free = await availabilityService.isSlotAvailable(
               booking.product_id,

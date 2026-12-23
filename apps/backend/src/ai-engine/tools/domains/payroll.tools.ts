@@ -1278,7 +1278,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Perfil fiscal del empleado (art. 387 ET): dependientes, deducciones mensuales (vivienda, medicina prepagada, pensión voluntaria, AFC) y procedimiento de retención. Solo lectura (misma lectura que GET :id/fiscal-profile; si no existe, el service dueño crea el perfil vacío por defecto como en el HTTP).',
+        'Perfil fiscal del empleado (art. 387 ET): dependientes, deducciones mensuales (vivienda, medicina prepagada, pensión voluntaria, AFC) y procedimiento de retención. Solo lectura: si el empleado aún no tiene perfil guardado, responde los valores por defecto con guardado=false y no crea nada.',
       parameters: {
         type: 'object',
         properties: {
@@ -1297,8 +1297,24 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         }
         try {
           const profile =
-            await employeeFiscalProfileService.getOrCreate(employeeId);
-          return JSON.stringify(projectFiscalProfile(profile as any));
+            await employeeFiscalProfileService.findCurrent(employeeId);
+          if (!profile) {
+            return JSON.stringify({
+              ...projectFiscalProfile({
+                employee_id: employeeId,
+                certificate_year: new Date().getFullYear(),
+                dependents_count: 0,
+                retention_procedure: 'proc1',
+                housing_interest_monthly: 0,
+                prepaid_medicine_monthly: 0,
+                voluntary_pension_monthly: 0,
+                afc_monthly: 0,
+              }),
+              guardado: false,
+              nota: 'Este empleado aún no tiene perfil fiscal guardado: estos son los valores por defecto que usaría la nómina.',
+            });
+          }
+          return JSON.stringify(projectFiscalProfile(profile));
         } catch (error) {
           return readToolError(
             `No pude leer el perfil fiscal del empleado #${employeeId}: ${describeReadError(error)}`,

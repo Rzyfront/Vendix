@@ -358,3 +358,31 @@ describe('AccountingReportsService · lines with their own store (F9-R5)', () =>
     expect(debitOf(a, '143505') + debitOf(b, '143505')).toBe(debitOf(org, '143505'));
   });
 });
+
+describe('Libro auxiliar por cuenta · cada fecha corta por sí sola (D3)', () => {
+  const ledger = (query: Record<string, string>) => {
+    const prisma: any = buildPrisma();
+    prisma.chart_of_accounts.findFirst = jest.fn(async () => ACCOUNTS[0]);
+    prisma.chart_of_accounts.findMany = jest.fn(async () => []);
+    // Este reporte filtra las líneas por `account_id: { in }`.
+    const findLines = prisma.accounting_entry_lines.findMany;
+    prisma.accounting_entry_lines.findMany = jest.fn(({ where }: any) =>
+      findLines({ where: { ...where, account_id: where.account_id.in[0] } }),
+    );
+    return asStore(STORE_A, () =>
+      new AccountingReportsService(prisma, fiscalScope as any).getSubsidiaryLedgerByAccountRange({
+        account_code: '110505',
+        ...query,
+      } as any),
+    ) as Promise<any>;
+  };
+
+  it.each([
+    ['solo hasta', { date_to: '2026-12-31' }, 1000],
+    ['solo desde', { date_from: '2027-01-01' }, 200],
+    ['ambas', { date_from: '2026-12-01', date_to: '2026-12-31' }, 1000],
+    ['ninguna', {}, 1200],
+  ])('%s', async (_name, query, total) => {
+    expect((await ledger(query as any)).grand_total.total_debit).toBe(total);
+  });
+});

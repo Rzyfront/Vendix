@@ -35,6 +35,7 @@ describe('reservations.tools · contrato T4', () => {
         noShow: jest.fn(),
         checkIn: jest.fn(),
         reschedule: jest.fn(),
+        assertNotBeforeStoreToday: jest.fn().mockResolvedValue(undefined),
         approveRescheduleRequest: jest.fn(),
         rejectRescheduleRequest: jest.fn(),
         getRescheduleRequestForAgent: jest.fn(),
@@ -1155,6 +1156,34 @@ describe('reservations.tools · contrato T4', () => {
         product: { name: 'Corte de cabello' },
       },
     };
+
+    it.each([
+      ['reschedule_booking', MOVE_ARGS],
+      [
+        'manage_bookings',
+        {
+          action: 'create',
+          product_id: 4,
+          customer_id: 2,
+          date: '2026-10-06',
+          start_time: '11:00',
+          end_time: '12:00',
+        },
+      ],
+    ])('%s: una fecha que ya pasó se rechaza antes de aprobar', async (name, args) => {
+      const { deps, tools } = buildTools();
+      deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      deps.reservationsService.assertNotBeforeStoreToday.mockRejectedValue(
+        new Error('La fecha ya pasó'),
+      );
+      const preview = await tools.find((t) => t.name === name)!.preview!(
+        args,
+        { store_id: 7, organization_id: 3, user_id: 11, roles: [] } as any,
+      );
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain('La fecha ya pasó');
+      expect(deps.availabilityService.isSlotAvailable).not.toHaveBeenCalled();
+    });
 
     it('(b) happy: mueve directo con slot re-verificado (excluye la propia)', async () => {
       const { deps, tools } = buildTools();

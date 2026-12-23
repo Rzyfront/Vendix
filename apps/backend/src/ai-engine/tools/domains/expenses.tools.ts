@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import {
   RegisteredTool,
   ToolExecutionContext,
@@ -269,6 +270,20 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
             'expense_date debe tener formato YYYY-MM-DD.',
           );
         }
+        let category: { name: string } | undefined;
+        if (args?.category_id !== undefined) {
+          const categories: unknown =
+            await deps.expensesService.findAllCategories();
+          category = (categories as Array<{ id: number; name: string }>).find(
+            (c) => c.id === Number(args.category_id),
+          );
+          if (!category) {
+            return previewError(
+              'Nuevo gasto',
+              'La categoría elegida no existe. Elige otra o deja el gasto sin categoría.',
+            );
+          }
+        }
         const subject =
           typeof args?.description === 'string' && args.description.trim()
             ? args.description.trim().slice(0, 60)
@@ -290,6 +305,16 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
               from: null,
               to: args?.description ?? '—',
             },
+            ...(category
+              ? [
+                  {
+                    field: 'category_id',
+                    label: 'Categoría',
+                    from: null,
+                    to: category.name,
+                  },
+                ]
+              : []),
           ],
           message: 'El gasto nace en pending; otro paso lo aprueba.',
           domain: 'expenses',
@@ -379,6 +404,27 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
             `Solo se puede aprobar desde pending; está en "${expense.state}".`,
           );
         }
+        const approval = await deps.expenseFlowService.previewApproval(id);
+        if (approval.held) {
+          return previewError(expenseLabel(expense), approval.held);
+        }
+        if (approval.will_request) {
+          return {
+            status: 'warning',
+            target: `Pedir aprobación de ${expenseLabel(expense)} ($${expense.amount})`,
+            changes: [
+              {
+                field: 'approval_request',
+                label: 'Solicitud de aprobación',
+                from: null,
+                to: 'enviada',
+              },
+            ],
+            message:
+              'Un flujo de la tienda exige aprobación para este gasto: esto solo envía la solicitud. El gasto sigue pendiente hasta que la aprueben.',
+            domain: 'expenses',
+          };
+        }
         return {
           status: 'ok',
           target: `Aprobar ${expenseLabel(expense)} ($${expense.amount})`,
@@ -420,6 +466,11 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           resumen: `${expenseLabel(row)} aprobado.`,
           expense_id: row.id ?? id,
           estado: row.state ?? 'approved',
+          ...(await readBack(
+            () => deps.expensesService.findOne(id),
+            (fresh: any) => ({ estado: fresh.state, monto: Number(fresh.amount) }),
+            'get_expense',
+          )),
         };
       }),
     },
