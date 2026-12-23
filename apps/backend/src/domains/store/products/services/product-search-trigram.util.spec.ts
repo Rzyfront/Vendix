@@ -390,6 +390,8 @@ describe('product-search-trigram (C.3)', () => {
       [{ brandId: -1 }, 'brandId'],
       [{ categoryId: 0 }, 'categoryId'],
       [{ ids: [] }, 'ids'],
+      [{ categoryIds: [] }, 'categoryIds'],
+      [{ categoryIds: [3, 0] }, 'categoryIds'],
     ])('filtro inválido %p → throw fail-closed', (filters: object, _label: string) => {
       void _label;
       expect(() =>
