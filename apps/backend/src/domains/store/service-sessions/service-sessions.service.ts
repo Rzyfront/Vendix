@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { entity_type_enum, order_items, payments_state_enum, Prisma } from '@prisma/client';
 import { filter } from 'rxjs';
@@ -52,6 +52,7 @@ import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay
 import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
 import { buildPaymentReceivedEvents } from '../payments/utils/payment-received-event.util';
 import { buildOrderSaleTaxPayload } from '../payments/utils/order-sale-tax-payload.util';
@@ -277,6 +278,8 @@ export class ServiceSessionsService {
     // QUI-1196: the store may send the access link with its own template.
     private readonly customerFlows: CustomerFlowSenderService,
     private readonly orderHistory: OrderHistoryService,
+    // QUI-1366 — opcional solo para los specs; el módulo siempre lo provee.
+    @Optional() private readonly kitchenFire?: KitchenFireService,
   ) {}
 
   /**
@@ -1774,6 +1777,8 @@ export class ServiceSessionsService {
       }
     }
     this.emit(storeId, id, dto.action === 'resume' ? 'resumed' : dto.action === 'pause' ? 'paused' : nextStatus, { status: nextStatus });
+    // QUI-1366 — sin atención abierta, la barra vuelve a poder entregar lo ya listo.
+    if (terminal && existing.order_id) await this.kitchenFire?.emitOpenDeliveryTicketsOfOrder(existing.order_id);
     return { updated, balancePending };
   }
 
