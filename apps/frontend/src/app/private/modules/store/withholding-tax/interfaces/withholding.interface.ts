@@ -10,11 +10,38 @@ export interface WithholdingConcept {
   account_code?: string | null;
   is_active: boolean;
   created_at: string;
+  /** Concepto oficial que sigue (QUI-1208); `null` = solo valores propios. */
+  official_code?: string | null;
+  /** Desde qué fecha de documento lo sigue. */
+  official_since?: string | null;
+  /** Valor oficial que rige hoy. `rate` y `min_uvt_threshold` son los propios. */
+  official?: {
+    name: string;
+    rate: number;
+    min_uvt_threshold: number;
+    effective_from: string;
+    source_ref: string | null;
+    source_url: string | null;
+  } | null;
   /**
    * Present only on the create/update response: the system account does not
    * fit this plan, so the concept was saved without its own account.
    */
   account_notice?: string;
+}
+
+/** Concepto vigente de la tabla oficial de la plataforma (QUI-1208). */
+export interface OfficialWithholdingConcept {
+  code: string;
+  name: string;
+  rate: number;
+  min_uvt_threshold: number;
+  applies_to: string;
+  supplier_type_filter: string;
+  withholding_type: 'retefuente' | 'reteiva';
+  effective_from: string;
+  source_ref: string | null;
+  source_url: string | null;
 }
 
 /** UVT que usa la organización en un año: propia u oficial heredada. */

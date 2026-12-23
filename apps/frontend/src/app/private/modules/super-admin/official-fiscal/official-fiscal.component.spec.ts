@@ -1,0 +1,93 @@
+import { provideZonelessChangeDetection } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ApiErrorService } from '../../../../core/services/api-error.service';
+import { DialogService, ToastService } from '../../../../shared/components/index';
+import { OfficialFiscalComponent } from './official-fiscal.component';
+import { OfficialFiscalAdminService, OfficialVersion } from './official-fiscal.service';
+
+const version = (over: Partial<OfficialVersion>): OfficialVersion => ({
+  id: 1,
+  kind: 'withholding',
+  code: 'COMPRAS',
+  name: 'Compras generales',
+  data: {
+    rate: 0.025,
+    min_uvt_threshold: 10,
+    withholding_type: 'retefuente',
+    applies_to: 'purchase',
+    supplier_type_filter: 'any',
+  },
+  effective_from: '2025-06-01',
+  state: 'draft',
+  needs_review: false,
+  source_ref: 'Decreto 572 de 2025',
+  source_url: 'https://dian',
+  notes: null,
+  ...over,
+});
+
+describe('OfficialFiscalComponent (QUI-1208)', () => {
+  const setup = async (versions: OfficialVersion[], confirmed = true) => {
+    const api = jasmine.createSpyObj<OfficialFiscalAdminService>('OfficialFiscalAdminService', [
+      'getVersions',
+      'activate',
+      'activateConfirmed',
+    ]);
+    api.getVersions.and.returnValue(of(versions));
+    api.activate.and.returnValue(of({}));
+    api.activateConfirmed.and.returnValue(of({ activated: 1, skipped: [] }));
+    const params = convertToParamMap({});
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: ActivatedRoute, useValue: { queryParamMap: of(params), snapshot: { queryParamMap: params } } },
+        { provide: OfficialFiscalAdminService, useValue: api },
+        { provide: ApiErrorService, useValue: { humanize: (_e: unknown, f: string) => f } },
+        { provide: DialogService, useValue: { confirm: () => Promise.resolve(confirmed) } },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
+      ],
+    });
+    const fixture = TestBed.createComponent(OfficialFiscalComponent);
+    await fixture.whenStable();
+    return { cmp: fixture.componentInstance, api, host: fixture.nativeElement as HTMLElement };
+  };
+
+  it('separa lo que falta validar con el contador de lo confirmado', async () => {
+    const { cmp, host } = await setup([
+      version({}),
+      version({ id: 2, name: 'Software', needs_review: true }),
+      version({ id: 3, name: 'Arroz', kind: 'product_category', data: { tax_rate_code: 'EXENTO', examples: [], condition: null } }),
+    ]);
+    expect(host.textContent).toContain('Para validar con el contador (1)');
+    expect(cmp.confirmedCount()).toBe(1);
+    cmp.filter.set('review');
+    expect(cmp.rows().map((row) => row.name)).toEqual(['Software']);
+    expect(cmp.rows()[0].summary).toBe('2,5 % desde 10 UVT · Compras');
+  });
+
+  it('no activa nada sin la confirmación de que se validó', async () => {
+    const { cmp, api } = await setup([version({})], false);
+    await cmp.activate(version({}));
+    await cmp.activateConfirmed();
+    expect(api.activate).not.toHaveBeenCalled();
+    expect(api.activateConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('activa el lote de la pestaña cuando se confirma', async () => {
+    const { cmp, api } = await setup([version({})]);
+    await cmp.activateConfirmed();
+    expect(api.activateConfirmed).toHaveBeenCalledOnceWith('withholding');
+    expect(api.getVersions).toHaveBeenCalledTimes(2);
+  });
+
+  it('lo vigente no se edita ni se activa otra vez: solo admite versión nueva', async () => {
+    const { cmp } = await setup([version({ state: 'current' })]);
+    const visible = cmp.actions
+      .filter((action) => !action.show || (action.show as (i: unknown) => boolean)(cmp.rows()[0]))
+      .map((action) => action.label);
+    expect(visible).toEqual(['Nueva versión', 'Ver la norma']);
+  });
+});

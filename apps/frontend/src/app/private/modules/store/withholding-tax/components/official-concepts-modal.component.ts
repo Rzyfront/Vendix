@@ -1,0 +1,288 @@
+import {
+  Component,
+  DestroyRef,
+  OnInit,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Observable } from 'rxjs';
+import {
+  AlertBannerComponent,
+  ButtonComponent,
+  ModalComponent,
+  SelectorComponent,
+  SelectorOption,
+  SpinnerComponent,
+  ToastService,
+} from '../../../../../shared/components';
+import { ApiErrorService } from '../../../../../core/services/api-error.service';
+import {
+  APPLIES_TO_OPTIONS,
+  SUPPLIER_TYPE_OPTIONS,
+  formatCivilDate,
+  formatFraction,
+  formatUvt,
+} from '../../../../../shared/official-fiscal/official-fiscal.model';
+import {
+  OfficialWithholdingConcept,
+  WithholdingConcept,
+} from '../interfaces/withholding.interface';
+
+/** Tienda y organización consultan rutas distintas con las mismas respuestas. */
+export interface OfficialConceptsApi {
+  list: () => Observable<OfficialWithholdingConcept[]>;
+  follow: (code: string, conceptId?: number) => Observable<unknown>;
+  unfollow: (conceptId: number) => Observable<unknown>;
+}
+
+interface OfficialRow {
+  official: OfficialWithholdingConcept;
+  value: string;
+  detail: string;
+  followers: WithholdingConcept[];
+  /** Conceptos propios de la misma operación que aún no lo siguen. */
+  candidates: SelectorOption[];
+}
+
+/**
+ * QUI-1208 — la organización decide, concepto por concepto, si sigue el valor
+ * oficial. Nada se aplica sin que lo acepte aquí.
+ */
+@Component({
+  selector: 'app-official-concepts-modal',
+  standalone: true,
+  imports: [
+    AlertBannerComponent,
+    ButtonComponent,
+    ModalComponent,
+    SelectorComponent,
+    SpinnerComponent,
+  ],
+  template: `
+    <app-modal
+      [isOpen]="true"
+      (isOpenChange)="closed.emit()"
+      size="lg"
+      title="Tabla oficial de retenciones"
+      subtitle="Elige en qué conceptos quieres usar el valor oficial"
+    >
+      <div class="flex flex-col gap-4">
+        <app-alert-banner variant="info" icon="info" heading="Tú decides">
+          El concepto que siga la tabla usará el valor oficial en los documentos desde hoy, y se
+          actualizará solo cuando cambie la ley. Los documentos anteriores no cambian. La última
+          palabra la tiene tu contador.
+        </app-alert-banner>
+
+        @if (error(); as msg) {
+          <app-alert-banner variant="danger" icon="alert-triangle" heading="No se pudo cargar la tabla oficial">
+            {{ msg }}
+            <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
+          </app-alert-banner>
+        } @else if (loading()) {
+          <div class="flex justify-center py-8"><app-spinner></app-spinner></div>
+        } @else {
+          @for (row of rows(); track row.official.code) {
+            <section class="rounded-2xl border border-border p-4 flex flex-col gap-3">
+              <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-1">
+                <div class="min-w-0">
+                  <h3 class="text-sm font-semibold text-text-primary">{{ row.official.name }}</h3>
+                  <p class="text-xs text-text-secondary mt-0.5">{{ row.detail }}</p>
+                  @if (row.official.source_url; as url) {
+                    <a class="text-xs text-primary underline" [href]="url" target="_blank" rel="noopener">
+                      {{ row.official.source_ref || 'Ver la norma' }}
+                    </a>
+                  }
+                </div>
+                <p class="text-sm font-semibold text-text-primary shrink-0">{{ row.value }}</p>
+              </div>
+
+              @for (concept of row.followers; track concept.id) {
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-primary/10 px-3 py-2">
+                  <p class="text-sm text-text-primary">«{{ concept.name }}» usa este valor.</p>
+                  <app-button variant="ghost" size="sm" [disabled]="busy() !== null" (clicked)="unfollow(concept)">
+                    Volver a mi valor ({{ fraction(concept.rate) }})
+                  </app-button>
+                </div>
+              }
+
+              @if (row.candidates.length > 0) {
+                <div class="flex flex-col sm:flex-row sm:items-end gap-2">
+                  <app-selector
+                    class="flex-1 min-w-0"
+                    label="¿Cuál de tus conceptos lo sigue?"
+                    size="sm"
+                    placeholder="Elige tu concepto"
+                    [options]="row.candidates"
+                    [value]="selected(row)"
+                    (valueChange)="select(row.official.code, $event)"
+                  ></app-selector>
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    [disabled]="selected(row) === null || busy() !== null"
+                    [loading]="busy() === row.official.code"
+                    (clicked)="follow(row)"
+                  >Usar el valor oficial</app-button>
+                </div>
+              } @else if (row.followers.length === 0) {
+                <app-button
+                  class="self-start"
+                  variant="outline"
+                  size="sm"
+                  [disabled]="busy() !== null"
+                  [loading]="busy() === row.official.code"
+                  (clicked)="follow(row)"
+                >Crear este concepto</app-button>
+              }
+            </section>
+          } @empty {
+            <p class="py-8 text-center text-sm text-text-secondary">
+              Todavía no hay conceptos oficiales activos. Sigue usando los tuyos.
+            </p>
+          }
+        }
+      </div>
+      <div slot="footer" class="flex justify-end">
+        <app-button variant="outline" (clicked)="closed.emit()">Cerrar</app-button>
+      </div>
+    </app-modal>
+  `,
+})
+export class OfficialConceptsModalComponent implements OnInit {
+  private readonly errors = inject(ApiErrorService);
+  private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly concepts = input.required<WithholdingConcept[]>();
+  readonly api = input.required<OfficialConceptsApi>();
+  /** Un concepto empezó o dejó de seguir la tabla: hay que recargar la lista. */
+  readonly changed = output<void>();
+  readonly closed = output<void>();
+
+  readonly official = signal<OfficialWithholdingConcept[]>([]);
+  readonly loading = signal(false);
+  readonly error = signal<string | null>(null);
+  /** Código (o id propio) con una petición en curso. */
+  readonly busy = signal<string | null>(null);
+  private readonly choices = signal<Record<string, number | null>>({});
+
+  readonly rows = computed<OfficialRow[]>(() =>
+    this.official().map((official) => {
+      const same_operation = this.concepts().filter(
+        (concept) =>
+          concept.is_active &&
+          (concept.withholding_type ?? 'retefuente') === official.withholding_type &&
+          concept.applies_to === official.applies_to &&
+          concept.supplier_type_filter === official.supplier_type_filter,
+      );
+      return {
+        official,
+        value: this.describe(official.rate, official.min_uvt_threshold),
+        detail: [
+          this.label(APPLIES_TO_OPTIONS, official.applies_to),
+          this.label(SUPPLIER_TYPE_OPTIONS, official.supplier_type_filter),
+          `desde ${formatCivilDate(official.effective_from)}`,
+        ].join(' · '),
+        followers: this.concepts().filter(
+          (concept) => concept.is_active && concept.official_code === official.code,
+        ),
+        candidates: same_operation
+          .filter((concept) => concept.official_code !== official.code)
+          .map((concept) => ({
+            value: concept.id,
+            label: `${concept.name} (hoy ${this.describe(
+              concept.official?.rate ?? concept.rate,
+              concept.official?.min_uvt_threshold ?? concept.min_uvt_threshold,
+            )})`,
+          })),
+      };
+    }),
+  );
+
+  ngOnInit(): void {
+    this.load();
+  }
+
+  load(): void {
+    this.loading.set(true);
+    this.error.set(null);
+    this.api()
+      .list()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (official) => {
+          this.official.set(official);
+          this.loading.set(false);
+        },
+        error: (err) => {
+          this.error.set(this.errors.humanize(err, 'Inténtalo de nuevo.'));
+          this.loading.set(false);
+        },
+      });
+  }
+
+  /** Con un solo concepto posible ya queda elegido; con varios, decide la persona. */
+  selected(row: OfficialRow): number | null {
+    const choice = this.choices()[row.official.code];
+    if (row.candidates.some((option) => option.value === choice)) return choice as number;
+    return row.candidates.length === 1 ? Number(row.candidates[0].value) : null;
+  }
+
+  select(code: string, value: string | number | null): void {
+    this.choices.update((choices) => ({
+      ...choices,
+      [code]: value === null || value === '' ? null : Number(value),
+    }));
+  }
+
+  follow(row: OfficialRow): void {
+    const concept_id = this.selected(row);
+    if (row.candidates.length > 0 && concept_id === null) return;
+    this.run(
+      row.official.code,
+      this.api().follow(row.official.code, concept_id ?? undefined),
+      `${row.official.name}: ya usas el valor oficial`,
+    );
+  }
+
+  unfollow(concept: WithholdingConcept): void {
+    this.run(
+      String(concept.id),
+      this.api().unfollow(concept.id),
+      `«${concept.name}» volvió a tu valor`,
+    );
+  }
+
+  fraction(rate: number): string {
+    return formatFraction(Number(rate));
+  }
+
+  private describe(rate: number, min_uvt: number): string {
+    const base = Number(min_uvt) > 0 ? ` desde ${formatUvt(Number(min_uvt))}` : '';
+    return `${formatFraction(Number(rate))}${base}`;
+  }
+
+  private label(options: Array<{ value: string; label: string }>, value: string): string {
+    return options.find((option) => option.value === value)?.label ?? value;
+  }
+
+  private run(key: string, request: Observable<unknown>, done: string): void {
+    if (this.busy() !== null) return;
+    this.busy.set(key);
+    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: () => {
+        this.busy.set(null);
+        this.toast.success(done);
+        this.changed.emit();
+      },
+      error: (err) => {
+        this.busy.set(null);
+        this.toast.error(this.errors.humanize(err, 'No se pudo guardar el cambio.'));
+      },
+    });
+  }
+}

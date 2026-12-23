@@ -3,9 +3,11 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import {
+  localDateString,
   localYear,
   resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
+import { civilDateForYear } from '@common/services/official-fiscal-resolver';
 import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
 import { deriveCounterpartyType } from './withholding-classification.util';
@@ -44,6 +46,7 @@ export interface WithholdingDbClient {
   uvt_values: { findMany: (args: any) => any };
   official_uvt_values: { findFirst: (args: any) => any };
   withholding_concepts: { findMany: (args: any) => any };
+  official_fiscal_versions: { findMany: (args: any) => any };
   withholding_calculations: { createMany: (args: any) => any };
 }
 
@@ -286,16 +289,30 @@ export class WithholdingFlowService {
   }
 
   /**
-   * Año en curso en la zona horaria de la tienda, para los llamadores que no
-   * pasan `year` (cobros). El reloj del servidor está en UTC: el 31 de diciembre
+   * Hoy en la zona horaria de la tienda, para los llamadores que no pasan el
+   * año ni la fecha del documento (cobros). El reloj del servidor está en UTC: el 31 de diciembre
    * desde las 7 p. m. de Colombia ya usaría la UVT del año siguiente. Sin tienda
    * o si la lectura falla, usa la hora de Colombia.
    */
+  private async currentCivilDate(
+    store_id?: number | null,
+    client?: WithholdingDbClient,
+  ): Promise<string> {
+    return localDateString(new Date(), await this.timezone(store_id, client));
+  }
+
   private async currentCivilYear(
     store_id?: number | null,
     client?: WithholdingDbClient,
   ): Promise<number> {
-    const timezone = await resolveStoreTimezoneOrDefault(
+    return localYear(new Date(), await this.timezone(store_id, client));
+  }
+
+  private timezone(
+    store_id?: number | null,
+    client?: WithholdingDbClient,
+  ): Promise<string> {
+    return resolveStoreTimezoneOrDefault(
       (client ?? this.prisma) as StorePrismaService,
       store_id,
       (error) =>
@@ -305,7 +322,24 @@ export class WithholdingFlowService {
           }`,
         ),
     );
-    return localYear(new Date(), timezone);
+  }
+
+  /**
+   * Año (UVT) y fecha civil (versión de la tabla oficial, QUI-1208) del
+   * documento. Los cobros no pasan ninguno: es hoy en la zona de la tienda.
+   */
+  private async documentPeriod(params: {
+    year?: number;
+    on_date?: string;
+    store_id?: number | null;
+    client?: WithholdingDbClient;
+  }): Promise<{ year: number; on_date: string }> {
+    const on_date =
+      params.on_date ??
+      (params.year
+        ? civilDateForYear(params.year)
+        : await this.currentCivilDate(params.store_id, params.client));
+    return { year: params.year ?? Number(on_date.slice(0, 4)), on_date };
   }
 
   /** Resolves the UVT for the year, swallowing WHT_UVT_NOT_FOUND → 0. */
@@ -338,6 +372,8 @@ export class WithholdingFlowService {
     ivaAmount?: number;
     appliesTo?: string | string[];
     year?: number;
+    /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
+    on_date?: string;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
@@ -364,8 +400,7 @@ export class WithholdingFlowService {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
-    const year =
-      params.year ?? (await this.currentCivilYear(params.store_id, params.client));
+    const { year, on_date } = await this.documentPeriod(params);
 
     const tenant = await this.getTenantFiscalProfile(
       params.organization_id,
@@ -384,6 +419,7 @@ export class WithholdingFlowService {
       base: params.base,
       ivaAmount: params.ivaAmount,
       year,
+      on_date,
       appliesTo: params.appliesTo,
       tenant,
       supplier: {
@@ -419,6 +455,8 @@ export class WithholdingFlowService {
     ivaAmount?: number;
     appliesTo?: string | string[];
     year?: number;
+    /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
+    on_date?: string;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
@@ -442,8 +480,7 @@ export class WithholdingFlowService {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
-    const year =
-      params.year ?? (await this.currentCivilYear(params.store_id, params.client));
+    const { year, on_date } = await this.documentPeriod(params);
 
     const tenant = await this.getTenantFiscalProfile(
       params.organization_id,
@@ -462,6 +499,7 @@ export class WithholdingFlowService {
       base: params.base,
       ivaAmount: params.ivaAmount,
       year,
+      on_date,
       appliesTo: params.appliesTo,
       tenant,
       customer: {
@@ -507,6 +545,8 @@ export class WithholdingFlowService {
     customer_id?: number | null;
     items: SufferedOperationItem[];
     year?: number;
+    /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
+    on_date?: string;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
@@ -548,6 +588,7 @@ export class WithholdingFlowService {
           ivaAmount: group.ivaAmount,
           appliesTo,
           year: params.year,
+          on_date: params.on_date,
           client: params.client,
         }),
       );
@@ -589,6 +630,8 @@ export class WithholdingFlowService {
     base: number;
     appliesTo?: string | string[];
     year?: number;
+    /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
+    on_date?: string;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
@@ -605,13 +648,13 @@ export class WithholdingFlowService {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
-    const year =
-      params.year ?? (await this.currentCivilYear(params.store_id, params.client));
+    const { year, on_date } = await this.documentPeriod(params);
 
     const lines = await this.resolver.resolveSelfWithholding({
       organization_id: params.organization_id,
       base: params.base,
       year,
+      on_date,
       appliesTo: params.appliesTo,
       tenant,
       client: params.client,

@@ -7,6 +7,10 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors/vendix-http.exception';
 import { ErrorCodes } from '@common/errors/error-codes';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import {
+  fiscalIssueDate,
+  resolveStoreTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { WithholdingFlowService } from './withholding-flow.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 
@@ -84,6 +88,7 @@ type LateRow = {
   accounting_entity_id: number | null;
   purchase_order_id: number;
   supplier_id: number;
+  invoice_id?: number | null;
   year: number;
   base_amount: Prisma.Decimal | number;
   iva_amount: Prisma.Decimal | number;
@@ -676,6 +681,28 @@ export class LateWithholdingService {
   }
 
   /**
+   * Fecha civil del documento soporte: decide qué versión de la tabla oficial
+   * le tocaba (QUI-1208). `null` sin documento: rige la del cierre de su año.
+   */
+  private async documentDate(
+    late: LateRow,
+    client?: Prisma.TransactionClient,
+  ): Promise<string | null> {
+    if (late.invoice_id == null) return null;
+    const db = client ?? this.prisma;
+    const invoice = await db.invoices.findFirst({
+      where: { id: late.invoice_id, organization_id: late.organization_id },
+      select: { issue_date: true },
+    });
+    if (!invoice?.issue_date) return null;
+    const timezone = await resolveStoreTimezoneOrDefault(
+      db as StorePrismaService,
+      late.store_id,
+    );
+    return fiscalIssueDate(invoice.issue_date, timezone);
+  }
+
+  /**
    * Calcula la retención con la UVT del año de la compra. `null` cuando aún
    * falta la UVT (salvo `rethrow`, que deja pasar ese error al usuario).
    */
@@ -690,6 +717,7 @@ export class LateWithholdingService {
     counterparty_type: string | null;
   } | null> {
     try {
+      const on_date = await this.documentDate(late, client);
       const resolution = await this.withholdingFlow.resolvePracticed({
         organization_id: late.organization_id,
         store_id: late.store_id,
@@ -697,6 +725,7 @@ export class LateWithholdingService {
         base: Number(late.base_amount),
         ivaAmount: Number(late.iva_amount),
         year: late.year,
+        ...(on_date ? { on_date } : {}),
         ...(client ? { client } : {}),
       });
       const lines = resolution.lines.filter(

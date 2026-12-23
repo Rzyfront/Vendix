@@ -8,6 +8,7 @@ import {
   WithholdingPreviewResult,
   CreateConceptDto,
   UpdateConceptDto,
+  OfficialWithholdingConcept,
   WithholdingCalculation,
   WithholdingCalculationsQuery,
   WithholdingCertificateData,
@@ -73,6 +74,29 @@ export class WithholdingTaxService {
   deleteConcept(id: number): Observable<any> {
     return this.http.delete(
       `${this.apiUrl}/store/withholding-tax/concepts/${id}`,
+    );
+  }
+
+  getOfficialConcepts(): Observable<OfficialWithholdingConcept[]> {
+    return this.http
+      .get<{ data: OfficialWithholdingConcept[] }>(
+        `${this.apiUrl}/store/withholding-tax/official-concepts`,
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** Sigue el concepto oficial en uno propio o, sin `conceptId`, crea uno. */
+  followOfficialConcept(code: string, conceptId?: number): Observable<unknown> {
+    return this.http.post(
+      `${this.apiUrl}/store/withholding-tax/official-concepts/${code}/follow`,
+      conceptId === undefined ? {} : { concept_id: conceptId },
+    );
+  }
+
+  /** Vuelve a los valores propios del concepto. */
+  unfollowOfficialConcept(conceptId: number): Observable<unknown> {
+    return this.http.delete(
+      `${this.apiUrl}/store/withholding-tax/concepts/${conceptId}/official`,
     );
   }
 

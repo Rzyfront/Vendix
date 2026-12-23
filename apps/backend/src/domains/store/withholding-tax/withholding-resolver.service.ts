@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
+import type { withholding_concepts } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
+import {
+  applyOfficialWithholding,
+  civilDateForYear,
+} from '@common/services/official-fiscal-resolver';
 import {
   WithholdingLine,
   WithholdingTypeValue,
@@ -43,6 +48,7 @@ export interface ResolverDbClient {
   uvt_values: { findMany: (args: any) => any };
   official_uvt_values: { findFirst: (args: any) => any };
   withholding_concepts: { findMany: (args: any) => any };
+  official_fiscal_versions: { findMany: (args: any) => any };
 }
 
 /** Fiscal snapshot of the tenant (from store/org fiscal_data). */
@@ -338,6 +344,8 @@ export class WithholdingResolverService {
           /** IVA amount of the operation; reteIVA is computed on this. */
           ivaAmount?: number;
           year?: number;
+          /** Fecha civil del documento: decide la versión oficial (QUI-1208). */
+          on_date?: string;
           appliesTo?: string | string[];
           tenant: TenantFiscalProfile;
           supplier: SupplierFiscalProfile;
@@ -350,6 +358,8 @@ export class WithholdingResolverService {
           /** IVA amount of the operation; reteIVA is computed on this. */
           ivaAmount?: number;
           year?: number;
+          /** Fecha civil del documento: decide la versión oficial (QUI-1208). */
+          on_date?: string;
           appliesTo?: string | string[];
           tenant: TenantFiscalProfile;
           customer: CustomerFiscalProfile;
@@ -363,6 +373,8 @@ export class WithholdingResolverService {
           /** IVA de la operación. No lo usa `self` (reteIVA está excluido). */
           ivaAmount?: number;
           year?: number;
+          /** Fecha civil del documento: decide la versión oficial (QUI-1208). */
+          on_date?: string;
           appliesTo?: string | string[];
           tenant: TenantFiscalProfile;
           client?: ResolverDbClient;
@@ -397,16 +409,26 @@ export class WithholdingResolverService {
       where: { organization_id: context.organization_id, is_active: true },
     });
 
-    const concepts: EvaluableConcept[] = rows.map((c) => ({
-      id: c.id,
-      code: c.code,
-      rate: Number(c.rate),
-      min_uvt_threshold: Number(c.min_uvt_threshold),
-      withholding_type: c.withholding_type as WithholdingTypeValue,
-      applies_to: c.applies_to as string,
-      supplier_type_filter: c.supplier_type_filter as CounterpartyType,
-      account_code: c.account_code ?? null,
-    }));
+    // Los conceptos que la organización dejó siguiendo al oficial usan la
+    // versión vigente en la fecha del documento; los demás, sus valores.
+    const effective = await applyOfficialWithholding(
+      context.client ?? this.prisma,
+      rows as withholding_concepts[],
+      context.on_date ?? civilDateForYear(year),
+    );
+
+    const concepts: EvaluableConcept[] = effective.map(
+      ({ concept: c, rate, min_uvt_threshold }) => ({
+        id: c.id,
+        code: c.code,
+        rate,
+        min_uvt_threshold,
+        withholding_type: c.withholding_type as WithholdingTypeValue,
+        applies_to: c.applies_to as string,
+        supplier_type_filter: c.supplier_type_filter as CounterpartyType,
+        account_code: c.account_code ?? null,
+      }),
+    );
 
     if (context.role === 'practiced') {
       return this.evaluate({
@@ -458,6 +480,7 @@ export class WithholdingResolverService {
     organization_id: number;
     base: number;
     year?: number;
+    on_date?: string;
     appliesTo?: string | string[];
     tenant: TenantFiscalProfile;
     client?: ResolverDbClient;

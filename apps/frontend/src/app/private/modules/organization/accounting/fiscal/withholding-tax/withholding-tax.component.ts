@@ -28,6 +28,10 @@ import {
   CreateUvtValueDto,
   UvtValue,
 } from '../../../../store/withholding-tax/interfaces/withholding.interface';
+import {
+  OfficialConceptsApi,
+  OfficialConceptsModalComponent,
+} from '../../../../store/withholding-tax/components/official-concepts-modal.component';
 import { UvtValuesModalComponent } from '../../../../store/withholding-tax/components/uvt-values-modal.component';
 import {
   CalculationsLoader,
@@ -62,6 +66,7 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
     ResponsiveDataViewComponent,
     StatsComponent,
     OrgWithholdingConceptFormModalComponent,
+    OfficialConceptsModalComponent,
     UvtValuesModalComponent,
     WithholdingCalculationsListComponent,
     OrgWithholdingCertificatesComponent,
@@ -156,6 +161,10 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
           (searchChange)="onSearch($event)"
           [showOptions]="false"
         >
+          <app-button [iconOnlyMobile]="true" ariaLabel="Tabla oficial" variant="outline" size="sm" (clicked)="isOfficialOpen.set(true)">
+            <app-icon name="landmark" [size]="16" slot="icon"></app-icon>
+            Tabla oficial
+          </app-button>
           <app-button [iconOnlyMobile]="true" ariaLabel="Nuevo concepto" variant="primary" size="sm" (clicked)="openCreateModal()">
             <app-icon name="plus" [size]="16" slot="icon"></app-icon>
             Nuevo Concepto
@@ -188,6 +197,15 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
         (save)="onSaveUvt($event)"
         (inherit)="onInheritUvt($event)"
       />
+
+      @if (isOfficialOpen()) {
+        <app-official-concepts-modal
+          [concepts]="concepts()"
+          [api]="officialApi"
+          (changed)="reload()"
+          (closed)="isOfficialOpen.set(false)"
+        ></app-official-concepts-modal>
+      }
 
       <app-org-withholding-concept-form-modal
         [isOpen]="isModalOpen()"
@@ -240,6 +258,16 @@ export class OrgWithholdingTaxComponent {
     return (query) => this.service.getCalculations(query, scope);
   });
 
+  /** Tabla oficial de la plataforma (QUI-1208): se acepta concepto por concepto. */
+  readonly isOfficialOpen = signal(false);
+  readonly officialApi: OfficialConceptsApi = {
+    list: () => this.service.getOfficialConcepts(this.currentQuery()),
+    follow: (code, conceptId) =>
+      this.service.followOfficialConcept(code, conceptId, this.currentQuery()),
+    unfollow: (conceptId) =>
+      this.service.unfollowOfficialConcept(conceptId, this.currentQuery()),
+  };
+
   readonly isModalOpen = signal(false);
   readonly selectedConcept = signal<OrgWithholdingConcept | null>(null);
   readonly isSubmitting = signal(false);
@@ -267,7 +295,8 @@ export class OrgWithholdingTaxComponent {
       align: 'right',
       sortable: true,
       priority: 1,
-      transform: (value) => formatRatePercent(value as number),
+      transform: (value, item?: OrgWithholdingConcept) =>
+        formatRatePercent(item?.official?.rate ?? (value as number)),
     },
     {
       key: 'withholding_type',
@@ -281,6 +310,15 @@ export class OrgWithholdingTaxComponent {
       align: 'right',
       priority: 3,
       defaultValue: '0',
+      transform: (value, item?: OrgWithholdingConcept) =>
+        String(item?.official?.min_uvt_threshold ?? value ?? 0),
+    },
+    {
+      key: 'official',
+      label: 'Origen',
+      priority: 3,
+      defaultValue: 'Propio',
+      transform: (value) => (value ? 'Tabla oficial' : 'Propio'),
     },
     {
       key: 'applies_to',
@@ -329,9 +367,10 @@ export class OrgWithholdingTaxComponent {
     },
     badgeTransform: (value) => (value ? 'Activo' : 'Inactivo'),
     detailKeys: [
-      { key: 'rate', label: 'Tasa', icon: 'percent', transform: (value) => formatRatePercent(value as number) },
+      { key: 'rate', label: 'Tasa', icon: 'percent', transform: (value, item?: OrgWithholdingConcept) => formatRatePercent(item?.official?.rate ?? (value as number)) },
       { key: 'withholding_type', label: 'Tipo', icon: 'tag', transform: (value) => this.withholdingTypeLabel(value) },
-      { key: 'min_uvt_threshold', label: 'Umbral UVT', icon: 'calculator', transform: (value) => String(value ?? 0) },
+      { key: 'min_uvt_threshold', label: 'Umbral UVT', icon: 'calculator', transform: (value, item?: OrgWithholdingConcept) => String(item?.official?.min_uvt_threshold ?? value ?? 0) },
+      { key: 'official', label: 'Origen', icon: 'landmark', transform: (value) => (value ? 'Tabla oficial' : 'Propio') },
       { key: 'applies_to', label: 'Aplica a', icon: 'tag', transform: (value) => String(value || '—') },
     ],
   };
@@ -344,7 +383,7 @@ export class OrgWithholdingTaxComponent {
   }
 
   // ─── Data loading ──────────────────────────────────────────────────────────
-  private reload(): void {
+  reload(): void {
     this.loadConcepts();
     this.loadStats();
   }

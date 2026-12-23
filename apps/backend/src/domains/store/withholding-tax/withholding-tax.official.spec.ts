@@ -1,0 +1,118 @@
+import { WithholdingTaxService } from './withholding-tax.service';
+
+const official = {
+  id: 9,
+  code: 'RF_COMPRAS',
+  name: 'Compras generales',
+  status: 'active',
+  effective_from: new Date('2026-07-01T00:00:00Z'),
+  source_ref: 'Decreto',
+  source_url: 'https://dian',
+  data: {
+    rate: 0.025,
+    min_uvt_threshold: 10,
+    applies_to: 'purchase',
+    supplier_type_filter: 'any',
+    withholding_type: 'retefuente',
+  },
+};
+const own = {
+  id: 5,
+  code: 'RTE',
+  name: 'Mi concepto',
+  rate: '0.03500',
+  min_uvt_threshold: '27.00',
+  applies_to: 'purchase',
+  supplier_type_filter: 'any',
+  withholding_type: 'retefuente',
+  official_code: null,
+  official_since: null,
+};
+
+describe('seguir la tabla oficial de retenciones (QUI-1208)', () => {
+  const concepts = { findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn() };
+  const versions = { findMany: jest.fn() };
+  const service = new WithholdingTaxService(
+    { withholding_concepts: concepts, official_fiscal_versions: versions } as any,
+    undefined as any,
+    undefined as any,
+    undefined as any,
+    undefined as any,
+    undefined as any,
+    undefined as any,
+  );
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    // 23-dic 22:00 en Bogotá.
+    jest.useFakeTimers({ now: new Date('2026-12-24T03:00:00Z') });
+    versions.findMany.mockResolvedValue([official]);
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('quien no sigue nada ve sus conceptos igual y sin consultar la tabla', async () => {
+    concepts.findMany.mockResolvedValue([own]);
+    await expect(service.findAllConcepts()).resolves.toEqual([{ ...own, official: null }]);
+    expect(versions.findMany).not.toHaveBeenCalled();
+  });
+
+  it('aceptar rige desde hoy (Colombia) y no reescribe la tarifa propia', async () => {
+    concepts.findFirst.mockResolvedValue(own);
+    await service.followOfficialConcept('RF_COMPRAS', 5);
+    expect(concepts.update).toHaveBeenCalledWith({
+      where: { id: 5 },
+      data: {
+        official_code: 'RF_COMPRAS',
+        official_since: new Date('2026-12-23T00:00:00.000Z'),
+      },
+    });
+  });
+
+  it('no enlaza un concepto de otra operación', async () => {
+    concepts.findFirst.mockResolvedValue({ ...own, applies_to: 'service' });
+    await expect(service.followOfficialConcept('RF_COMPRAS', 5)).rejects.toMatchObject({
+      errorCode: 'OFFICIAL_FISCAL_INVALID',
+    });
+    expect(concepts.update).not.toHaveBeenCalled();
+  });
+
+  it('no crea uno nuevo que compita con el que ya usa la organización', async () => {
+    concepts.findFirst.mockResolvedValue(own);
+    await expect(service.followOfficialConcept('RF_COMPRAS')).rejects.toMatchObject({
+      errorCode: 'OFFICIAL_FISCAL_INVALID',
+    });
+  });
+
+  it('un código sin versión vigente responde no encontrado', async () => {
+    versions.findMany.mockResolvedValue([]);
+    await expect(service.followOfficialConcept('RF_COMPRAS', 5)).rejects.toMatchObject({
+      errorCode: 'OFFICIAL_FISCAL_NOT_FOUND',
+    });
+  });
+
+  it('editar solo el nombre sigue la tabla aunque la pantalla mande 3,5 / 100', async () => {
+    concepts.findFirst.mockResolvedValue({ ...own, official_code: 'RF_COMPRAS' });
+    await service.updateConcept(5, { name: 'Otro', rate: 3.5 / 100, min_uvt_threshold: 27 });
+    const { data } = concepts.update.mock.calls[0][0];
+    expect(data.name).toBe('Otro');
+    expect(data).not.toHaveProperty('official_code');
+  });
+
+  it('cambiar a mano la tarifa deja de seguir la tabla', async () => {
+    concepts.findFirst.mockResolvedValue({ ...own, official_code: 'RF_COMPRAS' });
+    await service.updateConcept(5, { rate: 0.04 });
+    expect(concepts.update.mock.calls[0][0].data).toMatchObject({
+      official_code: null,
+      official_since: null,
+    });
+  });
+
+  it('dejar de seguir vuelve a los valores propios', async () => {
+    concepts.findFirst.mockResolvedValue({ ...own, official_code: 'RF_COMPRAS' });
+    await service.unfollowOfficialConcept(5);
+    expect(concepts.update).toHaveBeenCalledWith({
+      where: { id: 5 },
+      data: { official_code: null, official_since: null },
+    });
+  });
+});

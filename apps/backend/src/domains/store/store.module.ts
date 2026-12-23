@@ -5,6 +5,7 @@ import { CategoriesModule } from './categories/categories.module';
 import { ProductsModule } from './products/products.module';
 import { RefundsModule } from './refunds/refunds.module';
 import { TaxesModule } from './taxes/taxes.module';
+import { StoreOfficialFiscalModule } from './official-fiscal/official-fiscal.module';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { AddressesModule } from './addresses/addresses.module';
@@ -122,6 +123,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ProductsModule,
     RefundsModule,
     TaxesModule,
+    StoreOfficialFiscalModule,
     PurchaseOrdersModule,
     OrdersModule,
     PaymentsModule,

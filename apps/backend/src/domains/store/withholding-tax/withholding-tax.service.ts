@@ -10,9 +10,13 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { resolveUvt } from '@common/services/uvt-resolver';
 import {
+  applyOfficialWithholding,
+  resolveOfficialFiscalTable,
+} from '@common/services/official-fiscal-resolver';
+import {
   fiscalIssueDate,
   localCivil,
-  localYear,
+  localDateString,
   resolveStoreTimezone,
   resolveStoreTimezoneOrDefault,
   zonedWallClockToUtc,
@@ -86,10 +90,144 @@ export class WithholdingTaxService {
 
   // ===== Withholding Concepts CRUD =====
 
+  /**
+   * Conceptos de la organización. `rate` y `min_uvt_threshold` son siempre los
+   * propios; `official` trae los que rigen hoy si el concepto sigue la tabla
+   * oficial (QUI-1208), o `null`.
+   */
   async findAllConcepts() {
-    return this.prisma.withholding_concepts.findMany({
+    const concepts = await this.prisma.withholding_concepts.findMany({
       orderBy: { code: 'asc' },
     });
+    if (!concepts.some((concept) => concept.official_code)) {
+      return concepts.map((concept) => ({ ...concept, official: null }));
+    }
+    const effective = await applyOfficialWithholding(
+      this.prisma,
+      concepts,
+      await this.today(),
+    );
+    return effective.map(({ concept, rate, min_uvt_threshold, official }) => ({
+      ...concept,
+      official: official && {
+        name: official.name,
+        rate,
+        min_uvt_threshold,
+        effective_from: official.effective_from,
+        source_ref: official.source_ref,
+        source_url: official.source_url,
+      },
+    }));
+  }
+
+  // ===== Tabla oficial (QUI-1208) =====
+
+  /** Conceptos oficiales vigentes hoy que la organización puede seguir. */
+  async findOfficialConcepts() {
+    const table = await resolveOfficialFiscalTable(this.prisma, {
+      kind: 'withholding',
+      on_date: await this.today(),
+    });
+    return [...table.values()].map(({ data, ...version }) => ({
+      code: version.code,
+      name: version.name,
+      effective_from: version.effective_from,
+      source_ref: version.source_ref,
+      source_url: version.source_url,
+      ...data,
+    }));
+  }
+
+  /**
+   * La organización acepta seguir un concepto oficial, desde hoy y con sus
+   * versiones futuras. Con `concept_id` lo sigue un concepto propio, que
+   * conserva su tarifa para los documentos anteriores; sin él se crea uno.
+   */
+  async followOfficialConcept(official_code: string, concept_id?: number) {
+    const since = await this.today();
+    const official = (
+      await resolveOfficialFiscalTable(this.prisma, {
+        kind: 'withholding',
+        on_date: since,
+        codes: [official_code],
+      })
+    ).get(official_code);
+    if (!official) {
+      throw new VendixHttpException(
+        ErrorCodes.OFFICIAL_FISCAL_NOT_FOUND,
+        'Ese concepto oficial no está vigente.',
+      );
+    }
+    const { data } = official;
+    const link = {
+      official_code,
+      official_since: new Date(`${since}T00:00:00.000Z`),
+    };
+
+    if (concept_id !== undefined) {
+      const concept = await this.findOneConcept(concept_id);
+      if (
+        concept.withholding_type !== data.withholding_type ||
+        concept.applies_to !== data.applies_to ||
+        concept.supplier_type_filter !== data.supplier_type_filter
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.OFFICIAL_FISCAL_INVALID,
+          `«${concept.name}» no se aplica a la misma operación o proveedor que «${official.name}».`,
+        );
+      }
+      return this.prisma.withholding_concepts.update({
+        where: { id: concept_id },
+        data: link,
+      });
+    }
+
+    // Por operación se practica UN solo concepto de cada tipo: uno nuevo
+    // competiría con el que ya usa la organización y le cambiaría la retención.
+    const rival = await this.prisma.withholding_concepts.findFirst({
+      where: {
+        is_active: true,
+        withholding_type: data.withholding_type,
+        applies_to: data.applies_to,
+        supplier_type_filter: data.supplier_type_filter,
+      },
+    });
+    if (rival) {
+      throw new VendixHttpException(
+        ErrorCodes.OFFICIAL_FISCAL_INVALID,
+        `Ya usas «${rival.name}» para esta operación. Elígelo para que siga la tabla oficial, o desactívalo antes de crear otro.`,
+      );
+    }
+    return this.createConcept(
+      {
+        code: official.code.slice(0, 30),
+        name: official.name,
+        rate: data.rate,
+        min_uvt_threshold: data.min_uvt_threshold,
+        applies_to: data.applies_to,
+        supplier_type_filter: data.supplier_type_filter,
+        withholding_type: data.withholding_type,
+      },
+      link,
+    );
+  }
+
+  /** El concepto deja de seguir la tabla oficial y vuelve a sus valores. */
+  async unfollowOfficialConcept(id: number) {
+    await this.findOneConcept(id);
+    return this.prisma.withholding_concepts.update({
+      where: { id },
+      data: { official_code: null, official_since: null },
+    });
+  }
+
+  /** Fecha civil de hoy en la zona de la tienda (o de Colombia). */
+  private async today(): Promise<string> {
+    const timezone = await resolveStoreTimezoneOrDefault(
+      this.prisma,
+      RequestContextService.getContext()?.store_id,
+    );
+    return localDateString(new Date(), timezone);
   }
 
   async findOneConcept(id: number) {
@@ -104,7 +242,10 @@ export class WithholdingTaxService {
     return concept;
   }
 
-  async createConcept(dto: CreateWithholdingConceptDto) {
+  async createConcept(
+    dto: CreateWithholdingConceptDto,
+    official_link?: { official_code: string; official_since: Date },
+  ) {
     const context = RequestContextService.getContext()!;
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
@@ -168,6 +309,7 @@ export class WithholdingTaxService {
         withholding_type: withholding_type as any,
         account_code,
         account_origin,
+        ...official_link,
         is_active: dto.is_active ?? true,
       },
     });
@@ -262,6 +404,24 @@ export class WithholdingTaxService {
     if (dto.rate !== undefined) data.rate = new Prisma.Decimal(dto.rate);
     if (dto.min_uvt_threshold !== undefined)
       data.min_uvt_threshold = new Prisma.Decimal(dto.min_uvt_threshold);
+    // Cambiar a mano lo que fija la tabla oficial (QUI-1208) deja el concepto
+    // con sus propios valores. El formulario reenvía los que no cambiaron.
+    // Se compara redondeado: la pantalla manda 3,5 / 100 = 0.035000000000000003.
+    const changed = (next: number | undefined, own: unknown) =>
+      next !== undefined && Math.abs(next - Number(own ?? 0)) > 1e-7;
+    if (
+      current.official_code &&
+      (changed(dto.rate, current.rate) ||
+        changed(dto.min_uvt_threshold, current.min_uvt_threshold) ||
+        (dto.applies_to !== undefined && dto.applies_to !== current.applies_to) ||
+        (dto.supplier_type_filter !== undefined &&
+          dto.supplier_type_filter !== current.supplier_type_filter) ||
+        (dto.withholding_type !== undefined &&
+          dto.withholding_type !== current.withholding_type))
+    ) {
+      data.official_code = null;
+      data.official_since = null;
+    }
     if (dto.applies_to !== undefined) data.applies_to = dto.applies_to as ConceptUpdate['applies_to'];
     if (dto.supplier_type_filter !== undefined)
       data.supplier_type_filter =
@@ -507,13 +667,15 @@ export class WithholdingTaxService {
       this.prisma,
       context.store_id,
     );
+    const on_date = localDateString(new Date(), timezone);
 
     return this.calculator.calculateWithholding({
       amount,
       concept_code,
       supplier_type,
       organization_id: context.organization_id!,
-      year: localYear(new Date(), timezone),
+      year: Number(on_date.slice(0, 4)),
+      on_date,
     });
   }
 
@@ -636,9 +798,8 @@ export class WithholdingTaxService {
     const timezone = context.store_id
       ? await resolveStoreTimezone(this.prisma, context.store_id)
       : undefined;
-    const year = Number(
-      fiscalIssueDate(invoice.issue_date, timezone).slice(0, 4),
-    );
+    const on_date = fiscalIssueDate(invoice.issue_date, timezone);
+    const year = Number(on_date.slice(0, 4));
 
     // Calculate withholding
     const result = await this.calculator.calculateWithholding({
@@ -647,6 +808,7 @@ export class WithholdingTaxService {
       supplier_type,
       organization_id: context.organization_id!,
       year,
+      on_date,
     });
 
     if (!result.applies) {
