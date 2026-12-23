@@ -489,7 +489,7 @@ describe('ServiceBudgetsService', () => {
       });
       // Stock por el mismo camino que addItemTx: sin escrituras directas.
       expect(stockValidator.resolveInventoryPolicy).toHaveBeenCalledWith(1, tx);
-      expect(allocator.allocateForLine).toHaveBeenCalledWith(1, 2, undefined, 2, [], tx);
+      expect(allocator.allocateForLine).toHaveBeenCalledWith(1, 2, undefined, 2, [], tx, { orderId: 33 });
       expect(stockLevelManager.reserveStock).toHaveBeenCalledWith(
         2,
         undefined,
