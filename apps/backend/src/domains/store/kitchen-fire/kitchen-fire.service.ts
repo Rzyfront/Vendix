@@ -3946,9 +3946,9 @@ export class KitchenFireService {
    *
    * QUI-1366 — contrato de entrega (R46): con la mesa o la atención abierta, la
    * estación solo se lo entrega al mesero (queda «Listo») y el mesero lo entrega
-   * al cliente por `deliverOrderItem`, que exige que ya esté listo. Un tablero
-   * abierto con la versión anterior aún ofrece «Entregar» en lo pendiente: ese
-   * toque es la entrega al mesero. Sin mesa, la estación cierra la entrega ella
+   * al cliente por `deliverOrderItem`, que exige que ya esté listo. Si llega
+   * una entrega de algo aún pendiente (las pantallas no la ofrecen), cuenta como
+   * la entrega al mesero. Sin mesa, la estación cierra la entrega ella
    * misma, y si no lo había marcado listo este toque hace las dos cosas.
    */
   async deliverTicketItem(ticketItemId: number) {
@@ -4004,6 +4004,7 @@ export class KitchenFireService {
     await this.deliverDeliveryLineThroughOrder(
       row.kitchen_ticket.order_id,
       row.order_item_id,
+      ticketId,
     );
     return (await this.getTicketForStore(ticketId)).ticket;
   }
@@ -4238,10 +4239,14 @@ export class KitchenFireService {
    * repite si ya se descontó al cobrar), estampa quién y cuándo, mueve la
    * fila del KDS a `delivered`, cierra el ticket si era la última y avanza
    * la orden. Así el KDS no tiene una segunda verdad de entrega.
+   *
+   * QUI-1366 — si la entrega falla (p. ej. sin existencias), el «Listo» que se
+   * guardó justo antes sigue en pie: se avisa al tablero antes de lanzar.
    */
   private async deliverDeliveryLineThroughOrder(
     orderId: number,
     orderItemId: number,
+    ticketId: number,
   ): Promise<void> {
     const orderSync = this.resolveOrderSync();
     if (!orderSync) {
@@ -4250,7 +4255,12 @@ export class KitchenFireService {
         'No se pudo registrar la entrega. Intenta de nuevo.',
       );
     }
-    await orderSync.deliverOrderItem(orderId, orderItemId);
+    try {
+      await orderSync.deliverOrderItem(orderId, orderItemId);
+    } catch (error) {
+      await this.emitTicketUpdatedEvent(ticketId);
+      throw error;
+    }
   }
 
   // ---------------------------------------------------------------- helpers
@@ -4899,7 +4909,7 @@ export class KitchenFireService {
     if (liveDeliveryRows.length > 0 && ticket.order_id != null) {
       await this.prisma.$transaction((tx) => this.readyDeliveryRowsInTx(tx, ticketId));
       for (const it of liveDeliveryRows) {
-        await this.deliverDeliveryLineThroughOrder(ticket.order_id, it.order_item_id);
+        await this.deliverDeliveryLineThroughOrder(ticket.order_id, it.order_item_id, ticketId);
       }
       const after = await this.getTicketForStore(ticketId);
       if (after.ticket.status === 'delivered') {
@@ -5687,6 +5697,35 @@ export class KitchenFireService {
     } catch (err) {
       this.logger.warn(
         `Failed to emit ticket.updated for ticket ${ticketId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * QUI-1366 — al cerrar la mesa o la atención ya no hay mesero que entregue: la
+   * estación recupera «Entregar» en lo que dejó listo. Ese dato
+   * (`served_in_place`) viaja en el ticket, así que se reenvían los que aún
+   * tienen algo por entregar. Llamar tras el commit; nunca lanza.
+   */
+  async emitOpenDeliveryTicketsOfOrder(orderId: number): Promise<void> {
+    try {
+      const tickets = await this.prisma.kitchen_tickets.findMany({
+        where: {
+          order_id: orderId,
+          status: { in: ['pending', 'in_preparation', 'ready'] },
+          items: {
+            some: {
+              is_delivery_only: true,
+              status: { in: ['pending', 'in_preparation', 'ready'] },
+            },
+          },
+        },
+        select: { id: true },
+      });
+      for (const ticket of tickets) await this.emitTicketUpdatedEvent(ticket.id);
+    } catch (err) {
+      this.logger.warn(
+        `No se pudieron reenviar los tickets por entregar de la orden ${orderId}: ${(err as Error).message}`,
       );
     }
   }

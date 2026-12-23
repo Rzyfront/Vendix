@@ -117,6 +117,24 @@
         } @else {
           <ng-container [ngTemplateOutlet]="dish" [ngTemplateOutletContext]="{ $implicit: item }" />
         }
+        @if (canReadyDelivery(item)) {
+          <!-- R48 — en una comanda con platos, la bebida también tiene su «Listo»
+               grande: los botones del pie son de los platos. -->
+          <div class="kds-card__item-cta kds-card__item-cta--main" (click)="$event.stopPropagation()" (keydown)="$event.stopPropagation()">
+            <app-button
+              variant="success"
+              size="md"
+              [fullWidth]="true"
+              [customClasses]="deliveryButtonClasses"
+              (clicked)="onToggleItem(item)"
+              [disabled]="isItemBusy(item)"
+              data-testid="kds-item-delivery-ready"
+            >
+              <app-icon slot="icon" name="check" [size]="18" />
+              Listo
+            </app-button>
+          </div>
+        }
         @if (canDeliverItem(item)) {
           <div class="kds-card__item-cta kds-card__item-cta--main" (click)="$event.stopPropagation()">
             <app-button

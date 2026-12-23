@@ -839,6 +839,10 @@ jobs:
           src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
+          src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
+          src/domains/store/kitchen-fire/kitchen-fire-table-note.spec.ts
+          src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
+          src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
           src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
           src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts

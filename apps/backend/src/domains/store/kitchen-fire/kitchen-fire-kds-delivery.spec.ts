@@ -226,7 +226,7 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
       expect(orderSync.deliverOrderItem).not.toHaveBeenCalled();
     });
 
-    it('un tablero viejo que toca «Entregar» en lo pendiente de una mesa solo lo deja listo', async () => {
+    it('una entrega de algo pendiente de una mesa solo lo deja listo para el mesero', async () => {
       const orderSync = { deliverOrderItem: jest.fn() };
       const { service } = build({ prisma: prismaWith(row('pending'), { table: true }), orderSync });
       const ready = jest.spyOn(service, 'markTicketItemReady');

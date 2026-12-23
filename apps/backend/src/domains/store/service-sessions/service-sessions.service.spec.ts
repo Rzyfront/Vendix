@@ -1090,6 +1090,18 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       await expect(service.transition(21, { action: 'close' } as any)).resolves.toMatchObject({ status: 'closed' });
     });
 
+    it('QUI-1366 — al cerrar reenvía a la barra lo que quedó por entregar; pausar no', async () => {
+      const emitOpenDeliveryTicketsOfOrder = jest.fn().mockResolvedValue(undefined);
+      (service as any).kitchenFire = { emitOpenDeliveryTicketsOfOrder };
+      tx.orders.findFirst.mockImplementation((args: any) =>
+        Promise.resolve(args?.select?.remaining_balance !== undefined ? { remaining_balance: 0 } : { grand_total: 100, tip_amount: 0, currency: 'COP' }),
+      );
+      await service.transition(21, { action: 'pause' } as any);
+      expect(emitOpenDeliveryTicketsOfOrder).not.toHaveBeenCalled();
+      await service.transition(21, { action: 'close' } as any);
+      expect(emitOpenDeliveryTicketsOfOrder).toHaveBeenCalledWith(149);
+    });
+
     it('cierra con cuenta en cero y libera la asignación', async () => {
       tx.orders.findFirst.mockImplementation((args: any) =>
         Promise.resolve(
