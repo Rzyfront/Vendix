@@ -211,6 +211,7 @@ import {
   type PaymentLegMethodInfo,
 } from '../../payments/utils/payment-legs.util';
 import {
+  linesInCreditSale,
   pendingRefundConcepts,
   splitRefundByPending,
   totalsAfterRefund,
@@ -10502,7 +10503,7 @@ export class OrderFlowService {
         store_id: order.store_id,
         source_type: { in: ['credit_sale', 'order'] },
       },
-      select: { ar_payments: { select: { payment_id: true, amount: true } } },
+      select: { created_at: true, ar_payments: { select: { payment_id: true, amount: true } } },
     });
     const carteraAbonos = receivables
       .flatMap((receivable) => receivable.ar_payments)
@@ -10545,7 +10546,7 @@ export class OrderFlowService {
       return {
         ...settlement,
         refundTotals: {
-          ...(await this.creditAbonoRefundTotals(order, booked, client, returned)),
+          ...(await this.creditAbonoRefundTotals(order, booked, client, receivables, returned)),
           retained_remainder: retained,
         },
       };
@@ -10597,14 +10598,15 @@ export class OrderFlowService {
   /**
    * QUI-1311 — reparto de lo abonado a un crédito cuyas líneas se cancelaron
    * todas: en proporción a lo que falta por devolver de cada concepto (la venta
-   * menos lo ya devuelto). Los totales de la orden ya no sirven porque quedaron
-   * sin productos.
+   * menos lo ya devuelto), sin las líneas quitadas antes de esa venta. Los
+   * totales de la orden ya no sirven porque quedaron sin productos.
    */
   private async creditAbonoRefundTotals(
     order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
     retained: Prisma.Decimal,
     client: Prisma.TransactionClient | StorePrismaService,
-    returned: ReturnType<typeof returnedRefunds> = [],
+    receivables: ReadonlyArray<{ created_at: Date }>,
+    returned: ReturnType<typeof returnedRefunds>,
   ) {
     const lines = await client.order_items.findMany({
       where: { order_id: order.id },
@@ -10620,7 +10622,10 @@ export class OrderFlowService {
         order_item_taxes: { select: { tax_amount: true } },
       },
     });
-    const part = splitRefundByPending(retained, pendingRefundConcepts(order, lines, returned));
+    const part = splitRefundByPending(
+      retained,
+      pendingRefundConcepts(order, linesInCreditSale(lines, receivables), returned),
+    );
     return {
       grand_total: retained,
       tax_amount: part.tax,

@@ -823,6 +823,49 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       });
     });
 
+    describe('una línea cancelada que no se devolvió, y queda la propina', () => {
+      // Plato de $100.000 + $8.000 de impuesto, propina $10.000; pagada completa.
+      // El otro plato ($50.000 + $4.000) se quitó antes o después de vender.
+      const SOLD_AT = new Date('2026-12-01T10:00:00Z');
+      const run = async (removedAt: string, paid: number) => {
+        const { service, db, refundFlow } = credit(
+          {
+            state: 'processing', total_paid: D(paid), grand_total: D(10_000), tip_amount: D(10_000),
+            payments: [pay(10, 'partially_refunded', paid, 'card')],
+          },
+          [],
+          [refund(10, 108_000, {
+            subtotal_refund: D(100_000), tax_refund: D(8_000), shipping_refund: D(0),
+            refund_items: [{ order_item_id: 1, quantity: 1, refund_amount: D(108_000), tax_amount: D(8_000) }],
+          })],
+        );
+        db.accounts_receivable.findMany.mockResolvedValue([
+          { id: 7, status: 'paid', balance: D(0), cancelled_amount: D(0), created_at: SOLD_AT, ar_payments: [] },
+        ]);
+        const line = (id: number, total: number, tax: number, cancelled_at: string) => ({
+          id, cancelled_at: new Date(cancelled_at), total_price: D(total), discount_amount: null,
+          tax_amount_item: null, quantity: 1, order_item_taxes: [{ tax_amount: D(tax) }],
+        });
+        const others = db.order_items.findMany.getMockImplementation();
+        db.order_items.findMany.mockImplementation(async (args: any) =>
+          args.select?.tax_amount_item && args.where.cancelled_at === undefined
+            ? [line(1, 100_000, 8_000, '2026-12-01T11:00:00Z'), line(2, 50_000, 4_000, removedAt)]
+            : others(args),
+        );
+        await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+        const [, totals] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+        return [totals.grand_total, totals.tax_amount, totals.tip_amount].map(Number);
+      };
+
+      it('quitada antes de vender: lo que falta es solo propina', async () => {
+        expect(await run('2026-12-01T09:00:00Z', 118_000)).toEqual([10_000, 0, 10_000]);
+      });
+
+      it('cancelada después de vender: la deuda la incluye y también se devuelve', async () => {
+        expect(await run('2026-12-01T10:30:00Z', 172_000)).toEqual([64_000, 4_000, 10_000]);
+      });
+    });
+
     it('con todo ya devuelto se cancela sin devolver otra vez', async () => {
       const { service, db, refundFlow } = credit(
         { total_paid: D(59.5) },

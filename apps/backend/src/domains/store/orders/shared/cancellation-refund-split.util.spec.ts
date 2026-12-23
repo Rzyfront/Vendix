@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { RefundCalculationService } from '../order-flow/services/refund-calculation.service';
 import {
+  linesInCreditSale,
   pendingRefundConcepts,
   splitRefundByPending,
   totalsAfterRefund,
@@ -85,6 +86,29 @@ describe('pendingRefundConcepts', () => {
     ],
   ])('%s', (_name, order, lines, returned, expected) => {
     expect(nums(pendingRefundConcepts(order, lines, returned))).toEqual(expected);
+  });
+});
+
+describe('linesInCreditSale', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 1, 10, minute));
+  const lines = [
+    { id: 1, cancelled_at: null },
+    { id: 2, cancelled_at: at(5) },
+    { id: 3, cancelled_at: at(15) },
+  ];
+  const ids = (receivables: { created_at?: Date }[]) =>
+    linesInCreditSale(lines, receivables).map((l) => l.id);
+
+  it('deja fuera lo quitado antes de la venta y conserva lo cancelado después', () => {
+    expect(ids([{ created_at: at(10) }])).toEqual([1, 3]);
+  });
+
+  it('con varias cuentas por cobrar corta en la primera', () => {
+    expect(ids([{ created_at: at(20) }, { created_at: at(10) }])).toEqual([1, 3]);
+  });
+
+  it('sin cuenta por cobrar cuentan todas', () => {
+    expect(ids([])).toEqual([1, 2, 3]);
   });
 });
 

@@ -73,6 +73,24 @@ export interface ReturnedRefund {
 }
 
 /**
+ * Líneas que entraron en la venta a crédito. La cuenta por cobrar nace con el
+ * saldo de ese momento: lo que se quitó antes nunca se vendió, y lo cancelado
+ * después sigue contando porque la deuda sí lo incluye. Sin cuenta por cobrar no
+ * hay corte y cuentan todas.
+ */
+export function linesInCreditSale<T extends Pick<SoldLine, 'cancelled_at'>>(
+  lines: ReadonlyArray<T>,
+  receivables: ReadonlyArray<{ created_at?: Date | null }>,
+): T[] {
+  const dates = receivables.flatMap((r) => (r.created_at ? [r.created_at.getTime()] : []));
+  if (dates.length === 0) return [...lines];
+  const soldAt = Math.min(...dates);
+  return lines.filter(
+    (line) => line.cancelled_at == null || new Date(line.cancelled_at).getTime() >= soldAt,
+  );
+}
+
+/**
  * Lo que falta por devolver de cada concepto: la venta menos lo ya devuelto.
  *
  * Productos e impuesto van línea por línea, porque los totales de la orden ya no
