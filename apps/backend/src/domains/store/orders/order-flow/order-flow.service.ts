@@ -29,6 +29,7 @@ import {
   returnedRefunds,
 } from '../shared/emptied-order.util';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
+import { costLayerUnits } from '../../inventory/shared/helpers/cost-layer-units.helper';
 import {
   assertCreditSaleTakesPayments,
   assertNotCancelledCreditSale,
@@ -864,7 +865,7 @@ export class OrderFlowService {
       afterCommit: Array<() => void>;
     },
   ): Promise<void> {
-    await this.stockLevelManager.updateStock({
+    const returned = await this.stockLevelManager.updateStock({
       product_id: p.productId,
       variant_id: p.variantId ?? undefined,
       location_id: p.locationId,
@@ -890,7 +891,7 @@ export class OrderFlowService {
         product_id: p.productId,
         product_variant_id: p.variantId,
         location_id: p.locationId,
-        quantity_remaining: p.quantity,
+        quantity_remaining: costLayerUnits(returned?.stock_level?.quantity_on_hand, p.quantity),
         unit_cost: new Prisma.Decimal(p.unitCost),
         received_at: new Date(),
       },

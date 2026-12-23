@@ -18,6 +18,7 @@ import { resolveStockLevelRowLowStockThreshold } from '../helpers/low-stock-thre
 import { sellableLocationsWhere } from '../helpers/pos-stock-scope.helper';
 import { syncDenormalizedProductStock } from '../helpers/sync-product-stock.helper';
 import { lockActiveReservations, lockStockLevel } from '../helpers/stock-lock.helper';
+import { costLayerUnits } from '../helpers/cost-layer-units.helper';
 import { CostingService } from './costing.service';
 import {
   CostingMethodResolverService,
@@ -127,6 +128,9 @@ export interface UpdateStockParams {
    * to skip the `Math.max(0, …)` floor and let `quantity_on_hand` /
    * `quantity_available` go NEGATIVE. Default `false` (undefined) — every
    * existing caller keeps the current clamp-to-zero behavior unchanged.
+   *
+   * QUI-1365 (R50): the floor never applies to a balance that is ALREADY
+   * negative; any movement adds to it (−10 + 4 = −6), with or without this flag.
    *
    * ONLY the two per-store overuse/oversell paths may pass `true`, and only
    * after resolving the store's policy via
@@ -324,18 +328,28 @@ export class StockLevelManager {
     // comportamiento en los otros sitios de recorte, hay que tocarlos a la vez:
     // movements.service.ts (~371, ~382), inventory-integration.service.ts (~228)
     // y sellable-stock-allocator.service.ts (~108-130).
-    const on_hand_to_write = params.allow_negative
-      ? new_quantity_on_hand
-      : Math.max(0, new_quantity_on_hand);
+    //
+    // QUI-1365 (R50) — si el físico YA está en negativo, lo que entra se SUMA
+    // (−10 y llegan 4 = −6): subirlo a 0 borraba lo que falta por reponer. Vale
+    // también para una salida, que con el recorte dejaba el saldo en 0. No
+    // depende del ajuste de la tienda: el negativo ya existe.
+    const was_negative = stock_level.quantity_on_hand < 0;
+    const on_hand_to_write =
+      params.allow_negative || was_negative
+        ? new_quantity_on_hand
+        : Math.max(0, new_quantity_on_hand);
     let available_to_write = params.allow_negative
       ? new_quantity_available
-      : Math.max(0, new_quantity_available);
+      : was_negative
+        ? new_quantity_on_hand - new_quantity_reserved
+        : Math.max(0, new_quantity_available);
     // QUI-1365 — con sobreventa activa, los pedidos pendientes pueden reservar
     // más de lo que hay. Subir a 0 ese disponible negativo inventaría unidades
     // cuando uno de ellos se cancele (la cancelación suma sobre este valor). El
     // físico conserva su recorte; sin sobreventa no cambia nada.
     if (
       !params.allow_negative &&
+      !was_negative &&
       new_quantity_available < 0 &&
       new_quantity_reserved > 0 &&
       (await this.productAllowsOversell(prisma, params.product_id))
@@ -464,6 +478,7 @@ export class StockLevelManager {
         prisma,
         params,
         movementCostSnapshot.unit_cost,
+        updated_stock.quantity_on_hand,
       );
     }
 
@@ -764,6 +779,7 @@ export class StockLevelManager {
     prisma: any,
     params: UpdateStockParams,
     unitCost: number,
+    onHandAfter: number,
   ): Promise<void> {
     if (!unitCost) return;
 
@@ -784,7 +800,10 @@ export class StockLevelManager {
         product_id: params.product_id,
         product_variant_id: params.variant_id ?? null,
         location_id: params.location_id,
-        quantity_remaining: Math.abs(params.quantity_change),
+        quantity_remaining: costLayerUnits(
+          onHandAfter,
+          Math.abs(params.quantity_change),
+        ),
         unit_cost: new Prisma.Decimal(unitCost),
         received_at: new Date(),
       },
@@ -882,10 +901,11 @@ export class StockLevelManager {
    *   Existe porque `validate_availability = false` se usa hoy con DOS
    *   intenciones distintas que el flag no distingue:
    *
-   *     a) "ya validé arriba" — checkout, payments, `reactivateOrder` (los
-   *        tres, sin «Permitir sobreventa») y el listener de remisiones. Ahí un disponible negativo significa que la
-   *        validación previa era incorrecta o perdió una carrera, y el sistema
-   *        debe fallar fuerte en vez de corromper la fila.
+   *     a) "ya validé arriba" — checkout, payments y `reactivateOrder` (los tres,
+   *        sin «Permitir sobreventa») y el listener de remisiones. Ahí un
+   *        disponible negativo significa que la validación previa era
+   *        incorrecta o perdió una carrera, y el sistema debe fallar fuerte en
+   *        vez de corromper la fila.
    *     b) "vender igual" — POS y el pago de una orden, donde sobrevender es
    *        comportamiento de producto deliberado ("non-restrictive UX").
    *

@@ -8,6 +8,7 @@ import {
   toCents,
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
+import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
   Injectable,
@@ -3351,7 +3352,7 @@ export class RefundFlowService {
             ct.product_variant_id ?? undefined,
             tx,
           );
-        await this.stockLevelManager.updateStock(
+        const returned = await this.stockLevelManager.updateStock(
           {
             product_id: ct.product_id,
             variant_id: ct.product_variant_id ?? undefined,
@@ -3376,7 +3377,7 @@ export class RefundFlowService {
             product_id: ct.product_id,
             product_variant_id: ct.product_variant_id,
             location_id: locationId,
-            quantity_remaining: reverseQty,
+            quantity_remaining: costLayerUnits(returned?.stock_level?.quantity_on_hand, reverseQty),
             unit_cost: new Prisma.Decimal(unitCost),
             received_at: new Date(),
           },

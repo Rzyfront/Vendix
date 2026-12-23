@@ -13,8 +13,9 @@
 --      salieron todas, pero se descontó una sola. Se ve comparando el físico con
 --      la suma de `inventory_transactions.quantity_change` del producto; esa suma
 --      no guarda bodega y puede diferir por otras causas, así que se revisa a mano.
---   2. Mercancía recibida o devuelta sobre un físico negativo: el sistema olvidó
---      lo que faltaba (en −10 entran 4 y queda 0).
+--   2. Mercancía recibida o devuelta sobre un físico negativo antes de esta
+--      corrección: el sistema olvidó lo que faltaba (en −10 entraban 4 y quedaba 0;
+--      ahora queda −6).
 --   3. Un físico recortado a 0 porque la salida era mayor que las existencias.
 --   4. Reservas que siguen activas sin que su pedido las necesite: cuentan como
 --      reservadas y el saldo cuadra.

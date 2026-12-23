@@ -567,15 +567,18 @@ export class ProductVariantService {
         FROM stock_levels
         WHERE product_variant_id = ${variantId}
         GROUP BY location_id
-        HAVING COALESCE(SUM(quantity_available), 0) > 0
+        HAVING COALESCE(SUM(quantity_available), 0) <> 0
       `;
+      // QUI-1365 — un saldo negativo también cuenta: sin él, fijar 8 en una
+      // variante que está en −10 sumaba 8 y la dejaba en −2.
+      const withStock = stockRows.filter((row) => Number(row.total ?? 0) > 0);
 
       // Una cantidad sola no puede repartir stock entre varias ubicaciones. El
       // código aplicaba toda la diferencia en la ubicación por defecto, así que
       // fijar el total de una variante repartida vaciaba esa ubicación y dejaba
       // intactas las demás. Antes que adivinar el reparto, se rechaza y se
       // manda al flujo que sí sabe hacerlo.
-      if (stockRows.length > 1) {
+      if (withStock.length > 1) {
         throw new VendixHttpException(
           ErrorCodes.INV_STOCK_001,
           'Esta variante tiene existencias en varias ubicaciones. Ajusta el stock desde Ajustes de Stock o Transferencias, no desde el editor del producto.',
@@ -630,9 +633,11 @@ export class ProductVariantService {
         // el saldo se descontaba hasta 0 ahí y las unidades reales, en otra
         // ubicación, quedaban intactas. La ubicación por defecto sólo sirve de
         // destino cuando la variante todavía no tiene existencias en ninguna.
+        const targetRow =
+          stockRows.find((row) => Number(row.total ?? 0) > 0) ?? stockRows[0];
         const targetLocationId =
-          stockRows.length === 1
-            ? Number(stockRows[0].location_id)
+          targetRow
+            ? Number(targetRow.location_id)
             : (
                 await this.inventoryLocationsService.getDefaultLocation(
                   existingVariant.products.store_id,

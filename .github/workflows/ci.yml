@@ -826,6 +826,7 @@ jobs:
           src/domains/store/inventory/shared/helpers/stock-lock.helper.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-negative-available.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
+          src/domains/store/inventory/shared/services/costing.service.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
           src/domains/store/inventory/shared/services/order-stock-commit.service.spec.ts

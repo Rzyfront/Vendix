@@ -875,6 +875,37 @@ describe('StockLevelManager', () => {
         );
       });
 
+      it.each([
+        { change: 4, on_hand: -6, available: -8 },
+        { change: 15, on_hand: 5, available: 3 },
+        { change: -2, on_hand: -12, available: -14 },
+      ])(
+        'QUI-1365 (R50): $change sobre −10 deja $on_hand sin pasar allow_negative',
+        async ({ change, on_hand, available }) => {
+          prismaService.stock_levels.findFirst.mockResolvedValue({
+            ...mockStockLevel,
+            quantity_on_hand: -10,
+            quantity_reserved: 2,
+            quantity_available: -12,
+          } as any);
+          prismaService.stock_levels.update.mockResolvedValue(mockStockLevel);
+          await service.updateStock({
+            ...updateStockParams,
+            quantity_change: change,
+            movement_type: 'adjustment',
+            validate_availability: false,
+          });
+          expect(prismaService.stock_levels.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({
+                quantity_on_hand: on_hand,
+                quantity_available: available,
+              }),
+            }),
+          );
+        },
+      );
+
       it('still clamps to 0 when allow_negative is omitted (every other caller)', async () => {
         prismaService.stock_levels.update.mockResolvedValue({
           ...mockStockLevel,

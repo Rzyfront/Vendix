@@ -14,6 +14,7 @@ import { OrderFlowService } from '../../../orders/order-flow/order-flow.service'
 import { OrderItemChangesService } from '../../../orders/item-changes/order-item-changes.service';
 import { OrdersService } from '../../../orders/orders.service';
 import { WebhookHandlerService } from '../../../payments/services/webhook-handler.service';
+import { InventoryAdjustmentsService } from '../../adjustments/inventory-adjustments.service';
 import { InventoryTransactionsService } from '../../transactions/inventory-transactions.service';
 import { CostingMethodResolverService } from './costing-method-resolver.service';
 import { CostingService } from './costing.service';
@@ -845,6 +846,226 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
 
       expect(await change(1)).toMatchObject({ action: 'decrease', stock_effect: 'release' });
       expect(await balance(shop)).toEqual({ fisico: 20, reservado: 5, disponible: 15 });
+    });
+  });
+
+  // R50: lo que entra sobre un físico negativo se suma; no lo sube a 0.
+  describe('entradas sobre un físico negativo', () => {
+    const inventory = new CostingService(prisma, globalPrisma, scope);
+
+    /** Tienda que ya quedó debiendo `owed` unidades por ventas entregadas. */
+    async function openOwing(owed: number, oversell = true) {
+      const shop = await openShop(true);
+      await deliver(shop, await placeOrder(shop, owed), 'sin remisión');
+      expect(await balance(shop)).toEqual({ fisico: -owed, reservado: 0, disponible: -owed });
+      if (!oversell) {
+        await db.store_settings.updateMany({
+          where: { store_id: shop.storeId },
+          data: { settings: { inventory: { allow_negative_stock: false } } },
+        });
+      }
+      return { ...shop, oversell };
+    }
+
+    const enter = (shop: Shop, quantity_change: number, movement_type: any, extra = {}) =>
+      asStaff(shop, () =>
+        stock.updateStock({
+          product_id: shop.productId,
+          location_id: shop.locationId,
+          quantity_change,
+          movement_type,
+          user_id: userId,
+          ...extra,
+        }),
+      );
+
+    /** Recepción como la compra: primero el costo y después las unidades. */
+    const receive = (shop: Shop, quantity: number, unit_cost: number) =>
+      asStaff(shop, () =>
+        prisma.$transaction(async (tx: any) => {
+          const cost = await inventory.calculateCostOnReceipt(
+            {
+              product_id: shop.productId,
+              location_id: shop.locationId,
+              quantity_received: quantity,
+              unit_cost,
+              costing_method: 'weighted_average',
+            },
+            tx,
+          );
+          await stock.updateStock(
+            {
+              product_id: shop.productId,
+              location_id: shop.locationId,
+              quantity_change: quantity,
+              movement_type: 'stock_in',
+              unit_cost: cost.new_cost_per_unit,
+              movement_unit_cost: unit_cost,
+              user_id: userId,
+            },
+            tx,
+          );
+        }),
+      );
+
+    const costs = async (shop: Shop) => {
+      const level = await db.stock_levels.findFirstOrThrow({ where: { product_id: shop.productId } });
+      const product = await db.products.findUniqueOrThrow({ where: { id: shop.productId } });
+      const layers = await db.inventory_cost_layers.aggregate({
+        where: { product_id: shop.productId },
+        _sum: { quantity_remaining: true },
+      });
+      return {
+        bodega: Number(level.cost_per_unit),
+        producto: Number(product.cost_price),
+        capas: layers._sum.quantity_remaining ?? 0,
+      };
+    };
+
+    it.each(['stock_in', 'return', 'adjustment', 'transfer', 'production'])(
+      'en −10 entran 4 por %s y queda −6',
+      async (type) => {
+        const shop = await openOwing(10);
+        await enter(shop, 4, type);
+        expect(await balance(shop)).toEqual({ fisico: -6, reservado: 0, disponible: -6 });
+        expect((await costs(shop)).capas).toBe(0);
+      },
+    );
+
+    it('entregados 3 y 5, si vuelve el de 5 queda −3, también con la sobreventa ya apagada', async () => {
+      for (const oversell of [true, false]) {
+        const shop = await openOwing(8, oversell);
+        await enter(shop, 5, 'return');
+        expect(await balance(shop)).toEqual({ fisico: -3, reservado: 0, disponible: -3 });
+      }
+    });
+
+    it('cancelar una línea ya entregada devuelve sus unidades sobre el negativo', async () => {
+      const shop = await openShop(true);
+      await deliver(shop, await placeOrder(shop, 3), 'sin remisión');
+      const order = await placeOrder(shop, 5);
+      await deliver(shop, order, 'sin remisión');
+      const item = await db.order_items.findFirstOrThrow({ where: { order_id: order.id } });
+      expect(item.inventory_committed).toBe(true);
+      await db.order_items.update({ where: { id: item.id }, data: { delivered_at: new Date() } });
+      await asStaff(shop, () =>
+        orderFlow.cancelDeliveredOrderItem(order.id, item.id, 'el cliente lo devolvió', 'restock'),
+      );
+      expect(await balance(shop)).toEqual({ fisico: -3, reservado: 0, disponible: -3 });
+    });
+
+    it('con otro pedido pendiente, el disponible descuenta también lo reservado', async () => {
+      const shop = await openOwing(10);
+      const pending = await placeOrder(shop, 2);
+      await enter(shop, 4, 'stock_in');
+      expect(await balance(shop)).toEqual({ fisico: -6, reservado: 2, disponible: -8 });
+      await cancel(shop, pending);
+      expect(await balance(shop)).toEqual({ fisico: -6, reservado: 0, disponible: -6 });
+    });
+
+    it('una entrada que se reversa vuelve al negativo de antes', async () => {
+      const shop = await openOwing(10);
+      await enter(shop, 4, 'adjustment');
+      await enter(shop, -4, 'adjustment');
+      expect(await balance(shop)).toEqual({ fisico: -10, reservado: 0, disponible: -10 });
+    });
+
+    it('trasladar a una bodega en negativo suma en el destino', async () => {
+      const shop = await openOwing(10);
+      const origin = await db.inventory_locations.create({
+        data: {
+          organization_id: organizationId,
+          store_id: shop.storeId,
+          name: 'Origen',
+          code: `SVO-${run}-${sequence}`,
+          stock_levels: {
+            create: {
+              product_id: shop.productId, quantity_on_hand: 20, quantity_available: 20, cost_per_unit: 600,
+            },
+          },
+        },
+      });
+      await asStaff(shop, () =>
+        prisma.$transaction(async (tx: any) => {
+          const move = { product_id: shop.productId, movement_type: 'transfer' as const, user_id: userId };
+          await stock.updateStock({ ...move, location_id: origin.id, quantity_change: -12, validate_availability: true }, tx);
+          await stock.updateStock({ ...move, location_id: shop.locationId, quantity_change: 12, unit_cost: 600 }, tx);
+        }),
+      );
+      const levels = await db.stock_levels.findMany({ where: { product_id: shop.productId } });
+      expect(levels.map((l) => [l.location_id, l.quantity_on_hand, l.quantity_available]).sort()).toEqual(
+        [[shop.locationId, 2, 2], [origin.id, 8, 8]].sort(),
+      );
+      // De las 12 que llegaron, 10 cubrieron lo vendido: solo 2 quedan en capa.
+      expect((await costs(shop)).capas).toBe(2);
+    });
+
+    it.each([
+      { received: 4, left: -6 },
+      { received: 10, left: 0 },
+      { received: 15, left: 5 },
+    ])(
+      'comprar $received a 900 sobre −10 deja $left y el costo queda en 900',
+      async ({ received, left }) => {
+        const shop = await openOwing(10);
+        await receive(shop, received, 900);
+        expect(await balance(shop)).toEqual({ fisico: left, reservado: 0, disponible: left });
+        expect(await costs(shop)).toEqual({ bodega: 900, producto: 900, capas: Math.max(0, left) });
+      },
+    );
+
+    it('un insumo que vuelve de un plato reutilizado deja en capa solo lo que sobra', async () => {
+      const shop = await openOwing(10);
+      const giveBack = (quantity: number) =>
+        asStaff(shop, () =>
+          prisma.$transaction((tx: any) =>
+            orderFlow.returnConsumedLeafToStockInTx(tx, {
+              productId: shop.productId, variantId: null, locationId: shop.locationId, quantity,
+              unitCost: 600, organizationId, reason: 'plato reutilizado', afterCommit: [],
+            }),
+          ),
+        );
+      await giveBack(4);
+      expect(await balance(shop)).toEqual({ fisico: -6, reservado: 0, disponible: -6 });
+      expect((await costs(shop)).capas).toBe(0);
+      await giveBack(8);
+      expect(await balance(shop)).toEqual({ fisico: 2, reservado: 0, disponible: 2 });
+      expect((await costs(shop)).capas).toBe(2);
+    });
+
+    it('después de salir del negativo, el costo vuelve a promediar', async () => {
+      const shop = await openOwing(10);
+      await receive(shop, 15, 900);
+      await receive(shop, 5, 1100);
+      expect(await balance(shop)).toEqual({ fisico: 10, reservado: 0, disponible: 10 });
+      expect(await costs(shop)).toEqual({ bodega: 1000, producto: 1000, capas: 10 });
+    });
+
+    it('un conteo físico deja el número contado', async () => {
+      const shop = await openOwing(10);
+      const adjustments: any = Object.assign(Object.create(InventoryAdjustmentsService.prototype), {
+        prisma, stockLevelManager: stock, enforceAdjustmentApproval: async () => ({ status: 'free' }),
+      });
+      await asStaff(shop, () =>
+        prisma.$transaction((tx: any) =>
+          adjustments.createAdjustmentInTransaction(tx, {
+            product_id: shop.productId,
+            location_id: shop.locationId,
+            type: 'count_variance',
+            quantity_after: 8,
+          }),
+        ),
+      );
+      expect(await balance(shop)).toEqual({ fisico: 8, reservado: 0, disponible: 8 });
+    });
+
+    it('sin negativo previo todo sigue igual: el recorte a 0 y la capa completa', async () => {
+      const shop = await openShop(false, 3);
+      await enter(shop, -5, 'adjustment');
+      expect(await balance(shop)).toEqual({ fisico: 0, reservado: 0, disponible: 0 });
+      await receive(shop, 4, 900);
+      expect(await balance(shop)).toEqual({ fisico: 4, reservado: 0, disponible: 4 });
+      expect(await costs(shop)).toEqual({ bodega: 900, producto: 900, capas: 4 });
     });
   });
 
