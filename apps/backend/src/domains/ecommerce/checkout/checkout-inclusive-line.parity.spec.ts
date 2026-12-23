@@ -33,11 +33,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 /**
  * A.2 (CP-facturacion-impuesto-incluido-redondeo, F-009/F-061) — ARCHIVO NUEVO.
  *
- * La UNIDAD cierra en el checkout: UNA llamada al espejo por línea sobre el
- * bruto unitario, línea = cantidad × unidad en Decimal, y warn estructurado
- * con residuo antes de persistir. Cifras a mano:
+ * La UNIDAD cierra en el checkout (f73eb42f05): UNA llamada al espejo por
+ * línea sobre el bruto unitario, escala en Decimal, totales reusados del único
+ * resolve, y warn estructurado con residuo antes de persistir. Cifras a mano:
  * - 3 × 1000 INC 8% ⇒ unidad 925.93 + 74.07 = 1000.00; línea 2777.79 / 222.21
- *   / 3000.00 (el motor, que despeja por línea, reparte 2777.78 / 222.22).
+ *   / 3000.00 (el motor reparte 2777.78 / 222.22: mismo total, ≤1¢ de split).
  * - 1 × 17 INC 8% ⇒ 15.74/1.25/16.99 + residuo 1 + warn (closest-below).
  *
  * `calculateProductTaxes` se mockea con FILAS (lo único que el núcleo lee de
@@ -78,7 +78,7 @@ jest.mock('../../store/workflows/engine/workflow-trigger.outbox', () => ({
   recordTriggerEvent: jest.fn().mockResolvedValue(false),
 }));
 
-describe('CheckoutService — línea inclusiva por unidad que cierra (A.2)', () => {
+describe('CheckoutService — línea inclusiva por bruto de línea (A.2)', () => {
   let service: CheckoutService;
   let prisma: any;
   let warn: jest.Mock;
@@ -254,7 +254,10 @@ describe('CheckoutService — línea inclusiva por unidad que cierra (A.2)', () 
         { provide: S3PathHelper, useValue: { buildReceiptPath: jest.fn(() => 'receipts/test') } },
         {
           provide: CustomersService,
-          useValue: { resolveGuestCustomerForCheckout: jest.fn().mockResolvedValue(null) },
+          useValue: {
+            resolveGuestCustomerForCheckout: jest.fn().mockResolvedValue(null),
+            recordCustomerConsent: jest.fn().mockResolvedValue(undefined),
+          },
         },
         {
           provide: PromotionEngineService,
@@ -303,7 +306,7 @@ describe('CheckoutService — línea inclusiva por unidad que cierra (A.2)', () 
     }).compile();
 
     service = module.get<CheckoutService>(CheckoutService);
-    (service as unknown as { logger: unknown }).logger = { warn, error: jest.fn() } as any;
+    (service as unknown as { logger: unknown }).logger = { warn } as any;
   }
 
   afterEach(() => {
@@ -330,11 +333,10 @@ describe('CheckoutService — línea inclusiva por unidad que cierra (A.2)', () 
     } as any);
 
     const orderArgs = prisma.orders.create.mock.calls[0][0].data;
-    // Línea = unidad × cantidad en Decimal; el total cobrado cierra exacto.
+    // Totales de LÍNEA = unidad cerrada × cantidad, en Decimal.
     expect(orderArgs.subtotal_amount).toBe(2777.79);
     expect(orderArgs.tax_amount).toBe(222.21);
     expect(orderArgs.grand_total).toBe(3000);
-    // La unidad cierra: 925.93 + 74.07 = 1000.00.
     const [item] = orderArgs.order_items.create;
     expect(item.unit_price).toBe(925.93);
     expect(item.total_price).toBe(2777.79);
