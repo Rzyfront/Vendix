@@ -53,7 +53,25 @@ export interface SettlementPaystubData {
   gross_settlement: number;
   total_deductions: number;
   net_settlement: number;
+  /** Operation behind each amount; empty on settlements that predate it. */
+  calculation_steps?: {
+    concept: string;
+    amount: number;
+    explanation: string;
+    legal_basis: string;
+  }[];
 }
+
+const SETTLEMENT_CONCEPT_LABELS: Record<string, string> = {
+  severance: 'Cesantias',
+  severance_interest: 'Intereses sobre Cesantias',
+  bonus: 'Prima de Servicios',
+  vacation: 'Vacaciones',
+  pending_salary: 'Salario Pendiente',
+  indemnification: 'Indemnizacion',
+  health_deduction: 'Salud',
+  pension_deduction: 'Pension',
+};
 
 const COP = new Intl.NumberFormat('es-CO', {
   style: 'currency',
@@ -340,6 +358,12 @@ export class PaystubPdfBuilder {
         // --- Footer ---
         this.drawFooter(doc);
 
+        // --- How each amount was obtained (own page, signatures stay put) ---
+        if (data.calculation_steps?.length) {
+          doc.addPage();
+          this.drawCalculationSteps(doc, data.calculation_steps);
+        }
+
         doc.end();
       } catch (error) {
         reject(error);
@@ -414,6 +438,40 @@ export class PaystubPdfBuilder {
       });
       doc.moveDown(0.2);
     }
+  }
+
+  private static drawCalculationSteps(
+    doc: PDFKit.PDFDocument,
+    steps: NonNullable<SettlementPaystubData['calculation_steps']>,
+  ): void {
+    this.drawSectionTitle(doc, 'COMO SE CALCULO');
+
+    for (const step of steps) {
+      const label = SETTLEMENT_CONCEPT_LABELS[step.concept] ?? step.concept;
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(9)
+        .text(`${label}: ${COP.format(step.amount)}`, MARGIN, doc.y, {
+          width: CONTENT_WIDTH,
+        });
+      doc
+        .font('Helvetica')
+        .fontSize(8)
+        .text(`${step.explanation} Norma: ${step.legal_basis}.`, MARGIN, doc.y, {
+          width: CONTENT_WIDTH,
+        });
+      doc.moveDown(0.6);
+    }
+
+    doc
+      .font('Helvetica-Oblique')
+      .fontSize(8)
+      .text(
+        'Este resultado es una ayuda para el cálculo: debe revisarlo el contador antes de pagar.',
+        MARGIN,
+        doc.y,
+        { width: CONTENT_WIDTH },
+      );
   }
 
   private static drawTotals(

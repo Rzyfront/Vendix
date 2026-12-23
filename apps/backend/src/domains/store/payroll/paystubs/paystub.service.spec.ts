@@ -138,4 +138,30 @@ describe('PaystubService PDF download (FQ3 · TQ3.3)', () => {
     expect(file.buffer.subarray(0, 5).toString()).toBe('%PDF-');
     expect(file.filename).toBe('liquidacion-LIQ-2026-0001.pdf');
   });
+
+  it('adds how each amount was obtained only when the settlement carries it (QUI-1126)', async () => {
+    const pageCount = (pdf: Buffer): number =>
+      (pdf.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length;
+    const { service, prisma } = build();
+    const spy = jest.spyOn(PaystubPdfBuilder, 'generateSettlementPaystub');
+
+    const before = await service.getSettlementPdf(9);
+    expect(spy.mock.calls[0][0].calculation_steps).toEqual([]);
+
+    const step = {
+      concept: 'severance',
+      amount: 100,
+      explanation: '(Salario $1.000.000) × 120 días del año ÷ 360.',
+      legal_basis: 'CST art. 249 y 253',
+    };
+    const row = await prisma.payroll_settlements.findFirst();
+    prisma.payroll_settlements.findFirst.mockResolvedValue({
+      ...row,
+      calculation_detail: { calculation_version: 2, steps: [step] },
+    });
+    const after = await service.getSettlementPdf(9);
+    expect(spy.mock.calls[1][0].calculation_steps).toEqual([step]);
+    expect(pageCount(after.buffer)).toBe(pageCount(before.buffer) + 1);
+    spy.mockRestore();
+  });
 });

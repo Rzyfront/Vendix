@@ -16,6 +16,7 @@ import {
   PaystubData,
   SettlementPaystubData,
 } from './paystub-pdf.builder';
+import type { SettlementCalculationDetail } from '../settlements/interfaces/settlement-calculation.interface';
 
 /** Maps payroll earnings JSON keys to display labels. */
 const EARNINGS_LABELS: Record<string, string> = {
@@ -340,6 +341,12 @@ export class PaystubService {
       gross_settlement: Number(settlement.gross_settlement),
       total_deductions: Number(settlement.total_deductions),
       net_settlement: Number(settlement.net_settlement),
+      calculation_steps:
+        (
+          settlement.calculation_detail as unknown as
+            | Partial<SettlementCalculationDetail>
+            | null
+        )?.steps ?? [],
     };
 
     const pdf_buffer = await PaystubPdfBuilder.generateSettlementPaystub(data);
