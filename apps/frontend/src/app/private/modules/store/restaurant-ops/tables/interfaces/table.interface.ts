@@ -343,6 +343,8 @@ export interface KitchenTicketItemRef {
     fired_at: string | Date;
     /** QUI-1304 — estación (KDS) que prepara el ticket: «Cocina», «Barra». */
     station_name?: string | null;
+    /** La misma estación, como llega en la atención de una estación (QUI-1366). */
+    kds?: { name: string } | null;
   };
 }
 

@@ -35,6 +35,10 @@ export type OrderEventType =
   /** QUI-1284: corrección del vendedor de la orden. Payload: `from_user_id`,
    * `from_label`, `to_user_id`, `to_label` (nombres congelados). */
   | 'seller_changed'
+  /** QUI-1366: la barra (u otra estación) despachó un producto que se entrega por
+   * KDS; desde aquí lo puede entregar el mesero (`item_delivered`). Payload:
+   * `ticket_id`, `kds_id`, `station_name`, `product_name`. */
+  | 'item_ready'
   | 'item_delivered'
   | 'item_cancelled'
   | 'item_delivery_reverted'

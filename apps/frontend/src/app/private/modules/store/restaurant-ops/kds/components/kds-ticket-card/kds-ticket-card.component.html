@@ -8,6 +8,8 @@
   [class.kds-card--warning]="tier() === 'warning'"
   [class.kds-card--danger]="tier() === 'danger'"
   [class.kds-card--urgent]="tier() === 'warning'"
+  [class.kds-card--dispatch]="canDispatch()"
+  [class.kds-card--waiting]="waitsForWaiter()"
   [class.kds-card--delivered]="ticket().status === 'delivered'"
   [class.kds-card--cancelled]="ticket().status === 'cancelled'"
   [class.kds-card--mutating]="isMutating()"
@@ -87,11 +89,12 @@
 
   <!-- Items -->
   <ul class="kds-card__items">
-    @for (item of ticket().items; track trackByItemId($index, item)) {
+    @for (item of items(); track trackByItemId($index, item)) {
       <li
         class="kds-card__item"
         [class.kds-card__item--no-recipe]="!itemHasRecipe(item)"
-        [class.kds-card__item--done]="isDishDone(item)"
+        [class.kds-card__item--done]="isDishDone(item) && !deliveryTurn(item)"
+        [class.kds-card__item--waiting]="deliveryTurn(item) === 'wait'"
         [class.kds-card__item--cancelled]="item.status === 'cancelled'"
       >
         <!-- QUI-1327 — el renglón del plato es un botón grande: tocarlo lo
@@ -115,15 +118,17 @@
           <ng-container [ngTemplateOutlet]="dish" [ngTemplateOutletContext]="{ $implicit: item }" />
         }
         @if (canDeliverItem(item)) {
-          <div class="kds-card__item-cta" (click)="$event.stopPropagation()">
+          <div class="kds-card__item-cta kds-card__item-cta--main" (click)="$event.stopPropagation()">
             <app-button
-              variant="primary"
-              size="xsm"
+              variant="success"
+              size="md"
+              [fullWidth]="true"
+              [customClasses]="deliveryButtonClasses"
               (clicked)="onDeliverItem(item)"
               [disabled]="isMutating()"
               data-testid="kds-item-deliver"
             >
-              <app-icon slot="icon" name="package-check" [size]="12" />
+              <app-icon slot="icon" name="package-check" [size]="18" />
               Entregar
             </app-button>
           </div>
@@ -198,11 +203,28 @@
 
   <!-- Actions (stopPropagation so clicking a button here does NOT
        open the detail modal; the click is meant for the action). -->
-  <footer class="kds-card__actions" (click)="$event.stopPropagation()">
+  <footer class="kds-card__actions" [class.kds-card__actions--stack]="isDeliveryOnlyTicket()" (click)="$event.stopPropagation()">
     @if (isDeliveryOnlyTicket() && (ticket().status === 'pending' || ticket().status === 'in_preparation' || ticket().status === 'ready')) {
-      <!-- QUI-1278 — solo entregas: se cierran línea por línea, sin Iniciar/Listo.
-           Se cancelan desde la orden o la mesa, que devuelven su inventario. -->
+      <!-- QUI-1278 — solo entregas: sin «Iniciar». QUI-1366: la estación las marca
+           listas de un toque y ahí la mesa ya puede entregarlas. Se cancelan
+           desde la orden o la mesa, que devuelven su inventario. -->
+      @if (ticket().status !== 'ready') {
+        <app-button
+          variant="success"
+          size="md"
+          [fullWidth]="true"
+          [customClasses]="deliveryButtonClasses"
+          (clicked)="onReady()"
+          [disabled]="isMutating()"
+          [loading]="isMutating()"
+          data-testid="kds-delivery-ready"
+        >
+          <app-icon slot="icon" name="check" [size]="18" />
+          Listo
+        </app-button>
+      }
       <p class="text-xs text-[var(--color-text-secondary)] text-center w-full" data-testid="kds-delivery-cancel-hint">
+        @if (waitsForWaiter()) { El mesero lo entrega a la mesa. }
         Para cancelar, hazlo desde la orden o la mesa.
       </p>
     } @else if (ticket().status === 'pending') {
@@ -321,6 +343,8 @@
           <app-badge variant="success" size="xs" data-testid="kds-item-delivered">
             <app-icon name="check-circle" [size]="10" /> Entregado
           </app-badge>
+        } @else if (deliveryTurn(item) === 'wait') {
+          <app-badge variant="neutral" size="xs" data-testid="kds-item-waiting-waiter">Espera al mesero</app-badge>
         } @else {
           <app-badge variant="info" size="xs" data-testid="kds-item-to-deliver">
             <app-icon name="package-check" [size]="10" /> Por entregar

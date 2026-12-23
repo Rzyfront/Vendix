@@ -6151,7 +6151,12 @@ export class OrderFlowService {
         kitchen_ticket_items: {
           orderBy: { id: 'desc' },
           take: 1,
-          select: { id: true, status: true },
+          select: {
+            id: true,
+            status: true,
+            is_delivery_only: true,
+            kitchen_ticket: { select: { kds: { select: { name: true } } } },
+          },
         },
       },
     });
@@ -6215,6 +6220,15 @@ export class OrderFlowService {
         isRestaurant: storeIsRestaurant((order as any).stores?.industries),
       });
       if (!kitchenGate.enabled) {
+        // QUI-1366 — una bebida no «sale de cocina»: la despacha su estación.
+        const row = item.kitchen_ticket_items[0];
+        if (row?.is_delivery_only && (row.status === 'pending' || row.status === 'in_preparation')) {
+          const station = row.kitchen_ticket?.kds?.name?.trim() || 'su estación';
+          throw new VendixHttpException(
+            ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
+            `"${item.product_name}" todavía no está listo en ${station}. Podrás entregarlo cuando lo marquen «Listo» en esa pantalla.`,
+          );
+        }
         throw new VendixHttpException(
           ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
           `El plato "${item.product_name}" todavía no está listo (estado: ${kitchenStatus ?? 'sin enviar'}). Espera a que cocina lo marque como listo en el KDS antes de entregarlo.`,
@@ -6949,7 +6963,7 @@ export class OrderFlowService {
             kitchen_ticket_items: { select: { status: true, is_delivery_only: true } },
           },
         });
-        // QUI-1278: a «Por entregar» row still `ready` is not a preparation; the table may remove it.
+        // QUI-1278: a «Por entregar» row (pending or ready) is not a preparation; the table may remove it.
         if (line && tableLineSentOrDelivered(line)) {
           throw new VendixHttpException(
             ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,

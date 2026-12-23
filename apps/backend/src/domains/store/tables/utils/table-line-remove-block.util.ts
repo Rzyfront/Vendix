@@ -14,7 +14,7 @@ export interface TableLineRemoveFacts {
 
 /**
  * True when the line already went to the kitchen (or was delivered). QUI-1278: a KDS «Por entregar» row
- * (`is_delivery_only` still `ready`) is not a preparation — nothing was cooked nor consumed — so on its own it
+ * (`is_delivery_only`, waiting for its station or ready) is not a preparation — nothing was cooked nor consumed — so on its own it
  * does not count: the table can still remove the line (its row is cancelled and its reservation released).
  */
 export function tableLineSentOrDelivered(line: TableLineRemoveFacts): boolean {
@@ -22,7 +22,9 @@ export function tableLineSentOrDelivered(line: TableLineRemoveFacts): boolean {
     !!line.delivered_at ||
     line.inventory_consumed_at_fire === true ||
     (line.kitchen_ticket_items ?? []).some(
-      (kti) => kti.status !== 'cancelled' && !(kti.is_delivery_only === true && kti.status === 'ready'),
+      (kti) =>
+        kti.status !== 'cancelled' &&
+        !(kti.is_delivery_only === true && (kti.status === 'pending' || kti.status === 'ready')),
     )
   );
 }

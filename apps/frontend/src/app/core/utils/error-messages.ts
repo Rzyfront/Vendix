@@ -1438,7 +1438,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   KITCHEN_TICKET_NOT_TAKEAWAY:
     'Este ticket incluye platos de mesa. Entrégalos desde la mesa, no desde cocina.',
   ORDER_ITEM_NOT_DELIVERABLE:
-    'Cocina aún no marca este plato como listo. Espera a que aparezca listo en el KDS antes de entregarlo.',
+    'Aún no está listo. Podrás entregarlo cuando cocina o la barra lo marque «Listo» en el KDS.',
   KITCHEN_TICKET_NOT_READY:
     'Este plato aún no está listo. Espera a que cocina lo marque como listo en el KDS antes de entregarlo.',
   KITCHEN_TICKET_ALREADY_DELIVERED:

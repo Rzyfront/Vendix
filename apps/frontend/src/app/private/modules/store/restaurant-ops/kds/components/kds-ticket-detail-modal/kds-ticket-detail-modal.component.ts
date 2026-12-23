@@ -34,7 +34,16 @@ import {
   formatAddonQuantity,
   scaleRecipeComponentQty,
 } from '../../utils/kds-addon.util';
-import { canToggleDish, dishProgress, isDishDone } from '../../utils/kds-item-progress.util';
+import {
+  byDeliveryTurn,
+  canStationDeliver,
+  canToggleDish,
+  DELIVERY_BUTTON_CLASSES,
+  deliveryTurn,
+  dishProgress,
+  isDeliveryOnlyTicket,
+  isDishDone,
+} from '../../utils/kds-item-progress.util';
 import { closedTimes, formatDuration } from '../../utils/kds-ticket-times.util';
 import { KdsElapsedComponent } from '../kds-elapsed/kds-elapsed.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -332,21 +341,22 @@ export class KdsTicketDetailModalComponent {
     ),
   );
 
-  /** QUI-1278 — ticket de puras líneas «Por entregar»: sin Iniciar ni Listo. */
-  readonly isDeliveryOnlyTicket = computed(() => {
-    const items = this.ticketDisplay()?.items ?? [];
-    return items.length > 0 && items.every((it) => it.is_delivery_only === true);
-  });
+  /** QUI-1278 — ticket de puras líneas «Por entregar»: sin Iniciar. */
+  readonly isDeliveryOnlyTicket = computed(() => isDeliveryOnlyTicket(this.ticketDisplay()));
 
   canDeliverItem(item: KitchenTicketItem): boolean {
-    const status = this.ticketDisplay()?.status;
-    return (
-      item.is_delivery_only === true &&
-      item.status === 'ready' &&
-      status !== 'cancelled' &&
-      status !== 'expired' &&
-      status !== 'delivered'
-    );
+    return canStationDeliver(this.ticketDisplay(), item);
+  }
+
+  /** R48 — mismo orden y énfasis que la tarjeta. */
+  readonly orderedItems = computed(() => {
+    const ticket = this.ticketDisplay();
+    return ticket ? byDeliveryTurn(ticket) : [];
+  });
+  readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
+
+  deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
+    return deliveryTurn(this.ticketDisplay(), item);
   }
 
   /** QUI-1327 — «N de M listos». */
@@ -407,7 +417,7 @@ export class KdsTicketDetailModalComponent {
   /**
    * Etiqueta legible del estado DESTINO al revertir (paso anterior).
    *  - in_preparation → 'Pendiente'
-   *  - ready          → 'En preparación'
+   *  - ready          → 'En preparación' ('Pendiente' si no hay nada que preparar)
    *  - delivered      → 'Listo'
    *  - cancelled      → 'Listo'
    */
@@ -417,7 +427,7 @@ export class KdsTicketDetailModalComponent {
       case 'in_preparation':
         return 'Pendiente';
       case 'ready':
-        return 'En preparación';
+        return this.isDeliveryOnlyTicket() ? 'Pendiente' : 'En preparación';
       case 'delivered':
         return 'Listo';
       case 'cancelled':

@@ -19,7 +19,17 @@ import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
 import { KdsClockService } from '../../services/kds-clock.service';
 import { isCounting, secondsBetween } from '../../utils/kds-ticket-times.util';
 import { smallestPrepMinutes } from '../../utils/kds-urgency.util';
-import { canToggleDish, dishProgress, isDishDone } from '../../utils/kds-item-progress.util';
+import {
+  byDeliveryTurn,
+  canStationDeliver,
+  canToggleDish,
+  DELIVERY_BUTTON_CLASSES,
+  deliveryTurn,
+  dishProgress,
+  isDeliveryOnlyTicket,
+  isDishDone,
+  ticketDeliveryRank,
+} from '../../utils/kds-item-progress.util';
 import {
   itemHasActiveRecipe,
   itemInactiveRecipeId,
@@ -209,13 +219,10 @@ export class KdsTicketCardComponent {
   );
 
   /**
-   * QUI-1278 — ticket de puras líneas «Por entregar»: no se inicia ni se marca
-   * listo, y no tiene tiempo de preparación que vigilar.
+   * QUI-1278 — ticket de puras líneas «Por entregar»: no se inicia, se marca
+   * listo directo (QUI-1366), y no tiene tiempo de preparación que vigilar.
    */
-  readonly isDeliveryOnlyTicket = computed(() => {
-    const items = this.ticket().items ?? [];
-    return items.length > 0 && items.every((it) => it.is_delivery_only === true);
-  });
+  readonly isDeliveryOnlyTicket = computed(() => isDeliveryOnlyTicket(this.ticket()));
 
   /**
    * Alerta del ticket: `warning` al pasar el menor tiempo de preparación y
@@ -364,14 +371,18 @@ export class KdsTicketCardComponent {
 
   /** Una línea de entrega se puede entregar mientras espera («ready») en un ticket abierto. */
   canDeliverItem(item: KitchenTicketItem): boolean {
-    const status = this.ticket().status;
-    return (
-      item.is_delivery_only === true &&
-      item.status === 'ready' &&
-      status !== 'cancelled' &&
-      status !== 'expired' &&
-      status !== 'delivered'
-    );
+    return canStationDeliver(this.ticket(), item);
+  }
+
+  /** R48 — lo que la estación puede entregar va primero y resaltado. */
+  readonly items = computed(() => byDeliveryTurn(this.ticket()));
+  readonly canDispatch = computed(() => ticketDeliveryRank(this.ticket()) === 0);
+  /** Ya listo y con mesa abierta: falta que el mesero lo lleve. Va atenuado. */
+  readonly waitsForWaiter = computed(() => ticketDeliveryRank(this.ticket()) === 2);
+  readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
+
+  deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
+    return deliveryTurn(this.ticket(), item);
   }
 
   /** QUI-1327 — «N de M listos». */
