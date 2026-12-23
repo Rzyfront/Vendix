@@ -17,9 +17,7 @@
   <div class="space-y-6">
     <!-- Qué gobierna esta sección y cuándo lo ve el cajero -->
     <app-alert-banner variant="info" icon="monitor">
-      Todo lo de esta sección cambia <strong>la pantalla del cajero</strong> en Punto
-      de Venta, sólo para esta tienda. Si un cajero ya tiene el POS abierto, verá los
-      cambios cuando vuelva a iniciar sesión.
+      Un cajero con el POS abierto verá los cambios al volver a iniciar sesión.
     </app-alert-banner>
 
     <!-- Sales & Configuration -->
@@ -849,30 +847,16 @@
 
         <div class="flex flex-col gap-3 p-3 md:p-4">
           <!-- Same schedule as Agenda → Configuración → Horario de la tienda -->
-          <div
-            class="flex flex-col gap-3 rounded-2xl border border-info/25 bg-info/10 p-3 sm:flex-row sm:items-center"
-            data-testid="agenda-hours-link"
-          >
-            <app-icon name="link" size="18" class="hidden shrink-0 text-info sm:block"></app-icon>
-            <div class="min-w-0 flex-1 text-sm text-text-primary">
-              <p class="font-bold">Es el mismo horario de la Agenda</p>
-              <p class="text-text-secondary">
-                Es el horario de atención de la tienda: lo usan las reservas, la Agenda y los
-                prestadores que trabajan con el horario de la tienda. Lo que cambies aquí cambia
-                allá, y al revés. Se guarda con «Guardar cambios».
-              </p>
-            </div>
+          <p class="text-xs text-text-secondary" data-testid="agenda-hours-link">
+            También rige la Agenda y las reservas.
             @if (showAgendaLink()) {
               <a
-                class="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-info/25 bg-surface px-3 text-xs font-semibold text-info no-underline transition hover:bg-info/10"
+                class="font-semibold text-primary underline"
                 [routerLink]="agendaHoursRoute"
                 [queryParams]="agendaHoursParams"
-              >
-                Ver en la Agenda
-                <app-icon name="arrow-right" size="14"></app-icon>
-              </a>
+              >Ver en la Agenda</a>
             }
-          </div>
+          </p>
 
           <app-weekly-hours-editor
             [days]="hoursWeek()"
@@ -881,17 +865,6 @@
         </div>
       </app-expandable-card>
     </div>
-
-    <!-- Qué NO se configura acá, para que nadie lo busque en esta pantalla -->
-    <p class="cross-ref">
-      <app-icon name="printer" size="14"></app-icon>
-      <span>
-        La impresión del tiquete al cerrar la venta se activa en
-        <strong>Recibos y Facturación</strong>, y su tamaño de papel en el
-        <a class="font-semibold text-primary underline" [routerLink]="posTicketEditorRoute">formato Tiquete POS</a>
-        (Configuración → Plantillas → Formatos de impresión).
-      </span>
-    </p>
   </div>
   }
 </div>

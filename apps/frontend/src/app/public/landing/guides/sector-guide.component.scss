@@ -140,3 +140,14 @@ section {
 .guide-video-note {
   font-weight: 400;
 }
+.guide-demo {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.6rem 1.1rem;
+  border-radius: 0.6rem;
+  background: #006c49;
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+}
