@@ -87,4 +87,5 @@ jobs:
           if-no-files-found: ignore
       - name: El formato debe estar aplicado
         if: steps.formato.outputs.cambios == 'true'
-        run: throw 'Falta aplicar cargo fmt: descarga el artefacto «formato» y usa git apply.'
+        run: |
+          throw 'Falta aplicar cargo fmt: descarga el artefacto «formato» y usa git apply.'
