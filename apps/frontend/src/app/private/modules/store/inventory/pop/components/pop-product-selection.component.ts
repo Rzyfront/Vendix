@@ -342,10 +342,10 @@ export class PopProductSelectionComponent {
   readonly productAddedToCart = output<{ product: any; quantity: number }>();
   readonly scanInvoice = output<void>();
 
-  private destroyRef = inject(DestroyRef);
+  protected destroyRef = inject(DestroyRef);
   private productsService = inject(ProductsService);
-  private cartService = inject(PopCartService);
-  private toastService = inject(ToastService);
+  protected cartService = inject(PopCartService);
+  protected toastService = inject(ToastService);
   private storeSettingsFacade = inject(StoreSettingsFacade);
   private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+distinctUntilChanged search stream
   private productsRequest$ = new Subject<void>(); // LEGÍTIMO — switchMap descarta respuestas de búsquedas viejas (QUI-947)
@@ -405,6 +405,7 @@ export class PopProductSelectionComponent {
             catchError(() => {
               this.loading.set(false);
               this.toastService.error('Error al cargar productos');
+              this.onProductsSettled(false);
               return EMPTY;
             }),
           );
@@ -417,10 +418,14 @@ export class PopProductSelectionComponent {
           response.pagination?.total ?? response.data?.length ?? 0,
         );
         this.loading.set(false);
+        this.onProductsSettled(true);
       });
   }
 
-  private filterProducts(): void {
+  /** QUI-1224: la búsqueda terminó (`false` = falló). Lo usa la vista en tabla. */
+  protected onProductsSettled(_loaded: boolean): void {}
+
+  protected filterProducts(): void {
     this.productsRequest$.next();
   }
 

@@ -1,0 +1,310 @@
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { Component, signal, viewChild } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Observable, Subject, of, throwError } from 'rxjs';
+
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { ProductsService } from '../../../products/services/products.service';
+import { WithholdingTaxService } from '../../../withholding-tax/services/withholding-tax.service';
+import { InventoryService } from '../../services/inventory.service';
+import { SuppliersService } from '../../services/suppliers.service';
+import { UomService } from '../../services/uom.service';
+import { cartToPurchaseOrderRequest } from '../interfaces/pop-order.interface';
+import { PopCartService } from '../services/pop-cart.service';
+import { PopBulkDataModalComponent } from './pop-bulk-data-modal.component';
+import { PopCartComponent } from './pop-cart.component';
+import { PopDocumentHeaderComponent } from './pop-document-header.component';
+import {
+  PopDocumentSearchComponent,
+  PopSearchProduct,
+  canAddWithoutConfig,
+} from './pop-document-search.component';
+import { PopDocumentComponent } from './pop-document.component';
+import { PopHeaderComponent } from './pop-header.component';
+import { PopOrderConfigModalComponent } from './pop-order-config-modal.component';
+import { PopProductConfigModalComponent } from './pop-product-config-modal.component';
+import { PopProductSelectionComponent } from './pop-product-selection.component';
+
+/**
+ * QUI-1224 — Como encargado de compras, quiero armar la compra como un documento
+ * con los ítems en tabla, y que la orden guardada sea la misma de siempre.
+ */
+const RICE: PopSearchProduct = {
+  id: 1, name: 'Arroz', sku: 'ARR-1', barcode: '770001', cost_price: 2500, price: 4000, stock_quantity: 8,
+};
+const OIL: PopSearchProduct = {
+  id: 2, name: 'Aceite', sku: 'ACE-1', barcode: '770002', cost_price: 9000, price: 12000, stock_quantity: 3,
+};
+const SHIRT: PopSearchProduct = {
+  id: 3, name: 'Camisa', sku: 'CAM', cost_price: 30000,
+  product_variants: [{ sku: 'CAM-S', barcode: '770003' }],
+};
+
+@Component({
+  standalone: true,
+  imports: [PopDocumentHeaderComponent, PopDocumentSearchComponent, PopDocumentComponent],
+  template: `
+    <app-pop-document-header></app-pop-document-header>
+    <app-pop-document-search></app-pop-document-search>
+    <app-pop-document (createAndReceive)="created = created + 1"></app-pop-document>
+  `,
+})
+class PurchaseHost {
+  readonly header = viewChild(PopHeaderComponent);
+  readonly selection = viewChild(PopProductSelectionComponent);
+  readonly cart = viewChild(PopCartComponent);
+  readonly search = viewChild.required(PopDocumentSearchComponent);
+  readonly document = viewChild.required(PopDocumentComponent);
+  created = 0;
+}
+
+describe('Compra en tabla (QUI-1224)', () => {
+  let getProducts: jasmine.Spy;
+  let toast: jasmine.SpyObj<ToastService>;
+
+  const page = (items: PopSearchProduct[]) =>
+    of({ data: items, pagination: { total: items.length } });
+  const catalog = ({ search }: { search?: string }): Observable<unknown> =>
+    page(
+      [RICE, OIL, SHIRT].filter((product) =>
+        !search
+          ? true
+          : [product.name, product.sku, product.barcode, product.product_variants?.[0]?.barcode]
+              .some((value) => value?.toLowerCase().includes(search.toLowerCase())),
+      ),
+    );
+
+  function configure(): void {
+    localStorage.clear();
+    getProducts = jasmine.createSpy('getProducts').and.callFake(catalog);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning', 'info']);
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        PopCartService,
+        { provide: ProductsService, useValue: { getProducts } },
+        { provide: ToastService, useValue: toast },
+        { provide: DialogService, useValue: {} },
+        { provide: WithholdingTaxService, useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) } },
+        { provide: AuthFacade, useValue: { activeFiscalAreas: () => [], storeSupportsIngredients: () => false, userStore: () => ({ id: 1 }) } },
+        { provide: UomService, useValue: { getCatalog: () => of({ data: [] }) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => Promise.resolve(null),
+            format: (value: number) => `$${value}`,
+            currencyDecimals: () => 0,
+            currentCurrency: signal(null),
+            currencySymbol: () => '$',
+            currencyFormatStyle: () => 'dot_comma',
+          },
+        },
+        { provide: StoreSettingsFacade, useValue: { settings: signal({ inventory: {} }) } },
+        {
+          provide: SuppliersService,
+          useValue: {
+            getSuppliers: () => of({ success: true, data: [{ id: 5, name: 'Molinos SAS', code: 'P5', tax_id: '900123456-1' }] }),
+          },
+        },
+        { provide: InventoryService, useValue: { getLocations: () => of({ success: true, data: [{ id: 9, name: 'Bodega 1', is_active: true }] }) } },
+      ],
+    });
+    // Las ventanas tienen sus propias pruebas: aquí solo importa que abran.
+    for (const modal of [PopProductConfigModalComponent, PopBulkDataModalComponent, PopOrderConfigModalComponent]) {
+      TestBed.overrideComponent(modal, { set: { template: '', imports: [], providers: [] } });
+    }
+    TestBed.overrideComponent(PopProductSelectionComponent, { set: { template: '', imports: [] } });
+  }
+
+  async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
+    for (let i = 0; i < 5; i++) {
+      fixture.detectChanges();
+      await fixture.whenStable();
+    }
+  }
+
+  async function mount(): Promise<{ fixture: ComponentFixture<PurchaseHost>; host: PurchaseHost; el: HTMLElement; cart: PopCartService }> {
+    const fixture = TestBed.createComponent(PurchaseHost);
+    await settle(fixture);
+    return { fixture, host: fixture.componentInstance, el: fixture.nativeElement, cart: TestBed.inject(PopCartService) };
+  }
+
+  function scan(search: PopDocumentSearchComponent, code: string): void {
+    search.onInlineText(code);
+    search.onSearchEnter();
+  }
+
+  beforeEach(configure);
+  afterEach(() => localStorage.clear());
+
+  it('la pantalla encuentra las piezas nuevas donde ya buscaba las de siempre', async () => {
+    const { host } = await mount();
+    expect(host.header()).toBeInstanceOf(PopDocumentHeaderComponent);
+    expect(host.selection()).toBeInstanceOf(PopDocumentSearchComponent);
+    expect(host.cart()).toBeInstanceOf(PopDocumentComponent);
+  });
+
+  it('elegir varios productos a la vez deja la MISMA orden que agregarlos en la vista gráfica', async () => {
+    const request = (cart: PopCartService) => {
+      const { order_date: _date, ...body } = cartToPurchaseOrderRequest(cart.currentState, 1) as unknown as Record<string, unknown>;
+      return body;
+    };
+    const table = await mount();
+    const search = table.host.search();
+    search.openPicker();
+    search.setPicked(RICE, 3);
+    search.setPicked(OIL, 2);
+    search.confirmPicked();
+    await settle(table.fixture);
+    const fromTable = request(table.cart);
+
+    TestBed.resetTestingModule();
+    configure();
+    const graphic = TestBed.createComponent(PopProductSelectionComponent).componentInstance;
+    // Lo que entrega «Configurar producto» al confirmar sin cambiar nada más que la cantidad.
+    for (const [product, quantity] of [[RICE, 3], [OIL, 2]] as const) {
+      graphic.onAddToCart(product);
+      graphic.onProductConfigConfirmed({
+        quantity,
+        unit_cost: Number(product.cost_price),
+        pricing_type: 'unit',
+        lot_info: undefined,
+        purchase_uom_id: null,
+        stock_uom_id: null,
+        contentPerPackage: undefined,
+        purchase_to_stock_factor: null,
+      });
+    }
+    // El encabezado propone la bodega de la tienda en las dos vistas.
+    TestBed.inject(PopCartService).setLocation(9);
+    const fromGraphic = request(TestBed.inject(PopCartService));
+
+    expect((fromTable['items'] as unknown[]).length).toBe(2);
+    expect(fromTable).toEqual(fromGraphic);
+  });
+
+  it('lo que necesita decisiones (variantes, lote, peso, unidades, insumo) pasa por su ventana, de a uno', async () => {
+    expect(canAddWithoutConfig(RICE)).toBeTrue();
+    for (const extra of [
+      { requires_batch_tracking: true },
+      { pricing_type: 'weight' },
+      { stock_uom_id: 4 },
+      { purchase_uom_id: 4 },
+      { is_ingredient: true, is_sellable: false },
+      { product_variants: [{ sku: 'X' }] },
+    ]) {
+      expect(canAddWithoutConfig({ ...RICE, ...extra })).withContext(JSON.stringify(extra)).toBeFalse();
+    }
+    const { fixture, host, cart } = await mount();
+    const search = host.search();
+    search.setPicked(SHIRT, 4);
+    search.setPicked(RICE, 1);
+    expect(search.pickedQuantity(SHIRT)).toBe(1);
+    search.confirmPicked();
+    await settle(fixture);
+    expect(cart.currentState.items.map((item) => item.product.name)).toEqual(['Arroz']);
+    expect(search.configModalOpen()).toBeTrue();
+    expect(search.configModalProduct().id).toBe(SHIRT.id);
+  });
+
+  it('el lector agrega directo, y dos lecturas seguidas entran las dos', async () => {
+    const { fixture, host, cart } = await mount();
+    const answers: Array<{ search?: string; reply: Subject<unknown> }> = [];
+    getProducts.and.callFake(({ search }: { search?: string }) => {
+      const reply = new Subject<unknown>();
+      answers.push({ search, reply });
+      return reply;
+    });
+    scan(host.search(), '770001');
+    scan(host.search(), '770002');
+    expect(answers.map((a) => a.search)).toEqual(['770001']);
+    answers[0].reply.next({ data: [RICE] });
+    expect(answers[1].search).toBe('770002');
+    answers[1].reply.next({ data: [OIL] });
+    await settle(fixture);
+    expect(cart.currentState.items.map((item) => [item.product.id, item.quantity])).toEqual([[2, 1], [1, 1]]); // la última que entra va arriba
+    expect(host.search().pickerOpen()).toBeFalse();
+    expect(host.search().configModalOpen()).toBeFalse();
+  });
+
+  it('código desconocido avisa; un nombre con varias coincidencias no agrega el primero', async () => {
+    const { fixture, host, cart, el } = await mount();
+    scan(host.search(), 'zzz');
+    await settle(fixture);
+    expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('zzz'));
+    scan(host.search(), 'a');
+    await settle(fixture);
+    expect(cart.currentState.items.length).toBe(0);
+    expect(el.querySelectorAll('.doc-search__suggestion').length).toBe(3);
+  });
+
+  it('si la búsqueda falla no agrega nada y deja el código para reintentar', async () => {
+    const { fixture, host, cart } = await mount();
+    getProducts.and.returnValue(throwError(() => new Error('sin red')));
+    scan(host.search(), '770001');
+    expect(host.search().term()).toBe('770001');
+    getProducts.and.callFake(catalog);
+    host.search().onSearchEnter();
+    await settle(fixture);
+    expect(cart.currentState.items.length).toBe(1);
+  });
+
+  it('la tabla muestra código, costo, impuesto y subtotal, y el costo se edita en la línea', async () => {
+    const { fixture, host, el, cart } = await mount();
+    scan(host.search(), '770001');
+    await settle(fixture);
+    const headers = [...Array.from(el.querySelectorAll('.lines__head [role=columnheader]'))].map((h) => h.textContent?.trim());
+    expect(headers).toEqual(['#', 'Código', 'Producto', 'Cantidad y unidad', 'Costo unitario', 'Descuento', 'Impuesto', 'Subtotal', 'Quitar']);
+    const line = el.querySelector('.line') as HTMLElement;
+    expect(line.querySelector('.line__code')?.textContent?.trim()).toBe('ARR-1');
+    const item = cart.currentState.items[0];
+    host.document().onCostTyped(3000);
+    host.document().commitCost(item);
+    await settle(fixture);
+    expect(cart.currentState.items[0].unit_cost).toBe(3000);
+    expect(el.querySelector('.line__total')?.textContent).toContain('3000');
+  });
+
+  it('encabezado: NIT del proveedor, condiciones de pago, notas y resumen plegado', async () => {
+    const { fixture, host, el, cart } = await mount();
+    const header = host.header() as PopDocumentHeaderComponent;
+    header.onSupplierChange(5);
+    header.onPaymentTermChange('net_30');
+    header.headerOpen.set(false);
+    cart.setNotes('Entregar temprano');
+    await settle(fixture);
+    expect(header.supplierDocument()).toBe('900123456-1');
+    expect(cart.currentState.paymentTerms).toBe('30 Días');
+    const resume = el.querySelector('[data-testid=purchase-resume]')?.textContent ?? '';
+    for (const text of ['Molinos SAS', '900123456-1', '30 Días', 'Entregar temprano']) expect(resume).toContain(text);
+    header.onPaymentTermChange('custom');
+    expect(header.paymentTermPreset()).toBe('custom');
+    expect(cart.currentState.paymentTerms).toBe('30 Días');
+  });
+
+  it('teclado: F8 va a la cantidad, Supr quita la línea y F9 crea y recibe', async () => {
+    const { fixture, host, cart, el } = await mount();
+    scan(host.search(), '770001');
+    scan(host.search(), '770002');
+    await settle(fixture);
+    const doc = host.document();
+    const press = (key: string) => doc.handleShortcut(new KeyboardEvent('keydown', { key }));
+    document.body.appendChild(el);
+    press('F8');
+    expect((document.activeElement as HTMLElement)?.closest('.line__qty')).not.toBeNull();
+    (document.activeElement as HTMLElement).blur();
+    press('ArrowDown');
+    expect(press('Delete')).toBeTrue();
+    expect(cart.currentState.items.length).toBe(1);
+    press('F9');
+    expect(host.created).toBe(1);
+    expect(press('a')).toBeFalse();
+    el.remove();
+  });
+});
