@@ -1243,13 +1243,24 @@ export class StockLevelManager {
       const syncedProducts = new Set<string>();
 
       for (const group of groups.values()) {
-        const stock_level = await prisma.stock_levels.findFirst({
+        const candidate = await prisma.stock_levels.findFirst({
           where: {
             product_id: group.product_id,
             product_variant_id: group.product_variant_id,
             location_id: group.location_id,
           },
+          select: { id: true },
         });
+        // QUI-1365 — el saldo se reescribe completo: sin bloquear la fila antes
+        // de leerlo, otro pedido que se entrega a la vez quedaba pisado.
+        if (candidate) {
+          await prisma.$queryRaw`
+            SELECT id FROM stock_levels WHERE id = ${candidate.id} FOR UPDATE
+          `;
+        }
+        const stock_level = candidate
+          ? await prisma.stock_levels.findFirst({ where: { id: candidate.id } })
+          : null;
 
         if (stock_level) {
           const newReserved = Math.max(

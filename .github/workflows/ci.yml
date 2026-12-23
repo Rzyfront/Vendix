@@ -849,6 +849,7 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
+          src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts

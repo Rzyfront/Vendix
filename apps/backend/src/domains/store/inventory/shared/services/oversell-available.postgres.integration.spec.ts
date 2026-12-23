@@ -192,7 +192,7 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
     await db.orders.update({ where: { id: order.id }, data: { state: 'cancelled' } });
   };
 
-  const reactivate = (shop: Shop, order: { id: number }) =>
+  const reactivate = (shop: Shop, order: { id: number }): Promise<any> =>
     asStaff(shop, () => orderFlow.reactivateOrder(order.id, { reason: 'cliente volvió' }));
 
   async function balance(shop: Shop) {
@@ -310,6 +310,75 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
     expect(await balance(shop)).toEqual({ fisico: -3, reservado: 5, disponible: -8 });
     await deliver(shop, b, 'sin remisión');
     expect(await balance(shop)).toEqual({ fisico: -8, reservado: 0, disponible: -8 });
+  });
+
+  it('reactivar un bulto reserva sus unidades reales y salta la línea ya cancelada', async () => {
+    const shop = await openShop(true);
+    const order = await placeOrder(shop, 1);
+    await cancel(shop, order);
+    await db.order_items.updateMany({
+      where: { order_id: order.id },
+      data: { stock_units_consumed: 50 },
+    });
+    await db.order_items.create({
+      data: {
+        order_id: order.id,
+        product_id: shop.productId,
+        product_name: 'Producto',
+        quantity: 5,
+        unit_price: 1000,
+        total_price: 5000,
+        cancelled_at: new Date(),
+      },
+    });
+    const result = await reactivate(shop, order);
+    expect(result.stock_warnings).toEqual([
+      expect.objectContaining({ product_id: shop.productId, requested: 50, available: 0 }),
+    ]);
+    expect(await balance(shop)).toEqual({ fisico: 0, reservado: 50, disponible: -50 });
+  });
+
+  it.each([true, false])(
+    'dos reactivaciones a la vez reservan una sola vez (sobreventa %s)',
+    async (oversell) => {
+      const shop = await openShop(oversell, 20);
+      const order = await placeOrder(shop, 5);
+      await cancel(shop, order);
+      const results = await Promise.allSettled([reactivate(shop, order), reactivate(shop, order)]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.find((r) => r.status === 'rejected')).toMatchObject({
+        reason: { errorCode: 'ORD_STATUS_001' },
+      });
+      expect(await balance(shop)).toEqual({ fisico: 20, reservado: 5, disponible: 15 });
+    },
+  );
+
+  it('cancelar un pedido espera a que termine la entrega de otro y no la pisa', async () => {
+    const shop = await openShop(true);
+    const a = await placeOrder(shop, 3);
+    const b = await placeOrder(shop, 5);
+    let cancelling: Promise<void> | undefined;
+    await asStaff(shop, () =>
+      db.$transaction(async (tx) => {
+        await commit.commitOrderDelivery(
+          a.id,
+          {
+            blockOnInsufficient: false,
+            allowNegativeOnShortfall: true,
+            consumeSerials: false,
+            reason: 'entrega lenta',
+            userId,
+            movementType: 'sale',
+          },
+          tx as any,
+        );
+        // La entrega sigue abierta mientras el otro pedido intenta cancelarse.
+        cancelling = cancel(shop, b);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }),
+    );
+    await cancelling;
+    expect(await balance(shop)).toEqual({ fisico: -3, reservado: 0, disponible: -3 });
   });
 
   describe('sobreventa apagada: nada cambia', () => {

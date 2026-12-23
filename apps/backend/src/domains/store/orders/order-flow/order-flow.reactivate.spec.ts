@@ -12,7 +12,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
   const ORDER_ID = 300;
 
-  const build = (opts: { available?: number; allowOversell?: boolean; serialized?: boolean } = {}) => {
+  const build = (opts: { available?: number; allowOversell?: boolean; serialized?: boolean; items?: any[]; productionOrders?: any[] } = {}) => {
     const events: string[] = [];
     let committed = false;
     const cancelledOrder = {
@@ -20,7 +20,7 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
       store_id: 4,
       state: 'cancelled',
       internal_notes: JSON.stringify({ _flow_metadata: { previous_state: 'processing' } }),
-      order_items: [
+      order_items: opts.items ?? [
         {
           id: 1,
           product_id: 50,
@@ -47,6 +47,11 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
       stock_levels: {
         findFirst: jest.fn().mockResolvedValue({ quantity_available: opts.available ?? 10 }),
       },
+      production_orders: { findMany: jest.fn().mockResolvedValue(opts.productionOrders ?? []) },
+      $queryRaw: jest.fn(async () => {
+        events.push('lock');
+        return [{ id: ORDER_ID, state: 'cancelled' }];
+      }),
       workflow_definitions: { findFirst: jest.fn().mockResolvedValue(null) },
       // QUI-1063 — sin folio de hotelería la orden se reactiva como siempre.
       lodging_folios: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -115,7 +120,7 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
 
     await service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any);
 
-    expect(events).toEqual(['reserve', 'state_write', 'commit', 'order.status_changed']);
+    expect(events).toEqual(['lock', 'lock', 'reserve', 'state_write', 'commit', 'order.status_changed']);
   });
 
   it('sin stock suficiente rechaza con ORD_VALIDATE_001 y no escribe el estado (sin cambios)', async () => {
@@ -134,13 +139,52 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
   it('sin existencias y con sobreventa activa reactiva y reserva en negativo', async () => {
     const { service, tx, stock } = build({ available: -3, allowOversell: true });
 
+    // El faltante aceptado no es silencioso: vuelve en la respuesta.
     await expect(
       service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any),
-    ).resolves.toMatchObject({ state: 'processing' });
+    ).resolves.toMatchObject({
+      state: 'processing',
+      stock_warnings: [
+        { product_id: 50, product_name: 'Pollo', kind: 'product', requested: 2, available: 0 },
+      ],
+    });
 
     expect(stock.reserveStock).toHaveBeenCalledWith(
       50, undefined, 7, 2, 'order', ORDER_ID, 9, false, tx, undefined, false, undefined, true,
     );
+  });
+
+  it('con existencias no devuelve avisos', async () => {
+    const { service } = build({ allowOversell: true });
+    const result = await service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any);
+    expect(result).not.toHaveProperty('stock_warnings');
+  });
+
+  // QUI-1365 — reserva lo mismo que la entrega va a descontar.
+  it('reserva las unidades reales del bulto y salta líneas canceladas, entregadas y de producción sin terminar', async () => {
+    const line = (product_id: number, extra: object = {}) => ({
+      id: product_id, product_id, product_variant_id: null, quantity: 1,
+      products: { id: product_id, name: `P${product_id}`, track_inventory: true, product_type: 'physical' },
+      ...extra,
+    });
+    const { service, stock } = build({
+      available: 100,
+      items: [
+        line(1, { stock_units_consumed: 50 }),
+        line(2, { cancelled_at: new Date() }),
+        line(3, { inventory_committed: true }),
+        line(4, { fulfillment_destination: 'production' }),
+        line(5, { fulfillment_destination: 'production' }),
+      ],
+      productionOrders: [
+        { product_id: 5, product_variant_id: null, status: 'completed' },
+      ],
+    });
+
+    await service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any);
+
+    const reserved = (stock.reserveStock.mock.calls as any[][]).map((c) => [c[0], c[3]]);
+    expect(reserved).toEqual([[1, 50], [5, 1]]);
   });
 
   it('un producto con serial sigue exigiendo unidades aunque haya sobreventa', async () => {

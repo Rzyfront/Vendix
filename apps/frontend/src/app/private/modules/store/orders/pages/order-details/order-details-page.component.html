@@ -4566,7 +4566,11 @@
               La orden volverá al estado anterior a su cancelación
             </p>
             <p class="text-xs text-amber-600 mt-0.5">
-              Se re-reservara el stock. Si algún producto no tiene stock suficiente, la operación se cancela y no se modifica la orden.
+              @if (reactivateAllowsOversell()) {
+                Se volverá a reservar el stock. La tienda permite sobreventa: si falta stock, la orden se reactiva igual y el disponible queda en negativo. Los productos con serial sí necesitan unidades.
+              } @else {
+                Se volverá a reservar el stock. Si algún producto no tiene stock suficiente, la operación se cancela y no se modifica la orden.
+              }
             </p>
           </div>
         </div>

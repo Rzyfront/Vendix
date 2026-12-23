@@ -1317,6 +1317,11 @@ export interface ReactivateOrderDto {
   reason?: string;
 }
 
+/** Orden reactivada; trae los faltantes si la tienda permite sobreventa. */
+export type ReactivateOrderResult = Order & {
+  stock_warnings?: InsufficientStockItem[];
+};
+
 export interface RefundOrderDto {
   amount?: number;
   reason: string;

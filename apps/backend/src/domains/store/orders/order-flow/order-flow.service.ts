@@ -9,6 +9,7 @@ import {
   requestProductionSaleSync,
   type ProductionSaleCancelledOutcome,
 } from '../../production/production-sale-sync';
+import { findProductionOrderForLine } from '../../production/production-order-pairing.util';
 import { assertComboRestockSupported } from './utils/combo-restock.util';
 import { assertNotLodgingFolioOrder } from '../shared/lodging-folio-policy';
 import { activeStopWhere } from '../../dispatch-routes/utils/active-stop';
@@ -1819,10 +1820,14 @@ export class OrderFlowService {
    * `assertSplitSourceSettleable` so the pre-check can never diverge.
    * Excludes services, untracked lines, lines consumed at fire, delivered
    * (`inventory_committed`) or cancelled lines, and kitchen dishes.
+   *
+   * `productionCompleted` (reactivation only): a `production` line whose
+   * finished goods already exist is deducted at delivery, so it does reserve.
    */
   private collectDraftReservationDemand(
     order: any,
     isRestaurant: boolean,
+    productionCompleted?: (item: any) => boolean,
   ): ReservationGroup[] {
     const groups = new Map<string, ReservationGroup>();
 
@@ -1854,7 +1859,7 @@ export class OrderFlowService {
 
       // QUI-999: a `production` line never demands its own stock; its
       // production order moves it.
-      if (!lineConsumesOwnStock(item)) continue;
+      if (!lineConsumesOwnStock(item) && !productionCompleted?.(item)) continue;
 
       const variantId = item.product_variant_id ?? undefined;
       const key = `${item.product_id}-${variantId ?? 'null'}`;
@@ -11038,11 +11043,27 @@ export class OrderFlowService {
     // reservation + state write commit together.
     const afterCommit: Array<() => void> = [];
 
+    // QUI-1365: accepted shortages ("Permitir sobreventa"), returned as
+    // `stock_warnings` like every other oversell path.
+    const stockWarnings: InsufficientStockItem[] = [];
+
     const reactivated = await this.prisma.$transaction(async (tx) => {
+      // 0. Lock the order row before reading its state: two simultaneous
+      // reactivations both saw `cancelled` and reserved the stock twice.
+      const scoped = await tx.orders.findFirst({
+        where: { id: orderId },
+        select: { store_id: true },
+      });
+      if (!scoped) {
+        throw new NotFoundException(`Order #${orderId} not found`);
+      }
+      await lockOrderLifecycle(tx, orderId, scoped.store_id);
+
       // 1. Load order with items + products (track_inventory, product_type) + variants.
       const order = await tx.orders.findFirst({
         where: { id: orderId },
         include: {
+          stores: { select: { industries: true } },
           order_items: {
             include: {
               products: {
@@ -11054,7 +11075,9 @@ export class OrderFlowService {
                   requires_serial_numbers: true,
                 },
               },
-              product_variants: { select: { id: true } },
+              product_variants: {
+                select: { id: true, name: true, track_inventory_override: true },
+              },
             },
           },
         },
@@ -11121,13 +11144,30 @@ export class OrderFlowService {
       );
       const missing: { product_id: number; product_name: string; available: number; required: number }[] = [];
 
+      // QUI-1365: reserve exactly what delivery will deduct, with the same
+      // rules as the sale (real pack units; no cancelled, delivered or kitchen
+      // lines). A `production` line counts only if its goods already exist.
+      const isRestaurant = storeIsRestaurant((order as any).stores?.industries);
+      const productionOrders: Array<{
+        product_id: number;
+        product_variant_id: number | null;
+        status: string;
+      }> = order.order_items.some((item) => !lineConsumesOwnStock(item))
+        ? await tx.production_orders.findMany({
+            where: { order_id: orderId, status: { not: 'cancelled' } },
+            select: { product_id: true, product_variant_id: true, status: true },
+          })
+        : [];
+
       for (const item of order.order_items) {
-        if (
-          !item.products?.track_inventory ||
-          item.products?.product_type === 'service'
-        ) {
-          continue;
-        }
+        const [demand] = this.collectDraftReservationDemand(
+          { order_items: [item] },
+          isRestaurant,
+          (line) =>
+            findProductionOrderForLine(productionOrders, line)?.status === 'completed',
+        );
+        if (!demand) continue;
+        const required = demand.demand;
 
         const location_id =
           await this.stockLevelManager.getDefaultLocationForProduct(
@@ -11149,24 +11189,34 @@ export class OrderFlowService {
 
         const available = stockLevel?.quantity_available ?? 0;
         const oversells =
-          available < item.quantity &&
+          available < required &&
           inventoryPolicy?.allowOversell === true &&
           item.products?.requires_serial_numbers !== true;
-        if (available < item.quantity && !oversells) {
+        if (available < required && !oversells) {
           missing.push({
             product_id: item.product_id,
             product_name: item.products?.name ?? `Product #${item.product_id}`,
             available,
-            required: item.quantity,
+            required,
           });
           continue;
+        }
+        if (oversells) {
+          stockWarnings.push({
+            product_id: item.product_id,
+            product_variant_id: item.product_variant_id ?? null,
+            product_name: demand.product_name,
+            kind: 'product',
+            requested: required,
+            available: Math.max(0, available),
+          });
         }
 
         await this.stockLevelManager.reserveStock(
           item.product_id,
           item.product_variant_id || undefined,
           location_id,
-          item.quantity,
+          required,
           'order',
           orderId,
           userId,
@@ -11176,7 +11226,7 @@ export class OrderFlowService {
           tx,
           undefined, // expires_at
           false, // skip_reservation
-          undefined, // stock_units_consumed
+          undefined, // quantity already expressed in stock units
           oversells, // allow_negative_available
         );
       }
@@ -11214,7 +11264,13 @@ export class OrderFlowService {
     }, { timeout: 20_000, maxWait: 5_000 });
 
     for (const publish of afterCommit) publish();
-    return reactivated;
+    if (stockWarnings.length === 0) return reactivated;
+    this.logger.warn(
+      `Sobreventa permitida — orden #${orderId} reactivada sin stock suficiente: ${stockWarnings
+        .map((w) => `${w.product_name} (requiere ${w.requested}, disponible ${w.available})`)
+        .join('; ')}`,
+    );
+    return { ...reactivated, stock_warnings: stockWarnings };
   }
 
   /**
