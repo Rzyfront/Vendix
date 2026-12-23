@@ -1593,7 +1593,14 @@ describe('OrdersService', () => {
         amount: true,
         payment_id: true,
         notes: true,
-        refund_items: { select: { refund_amount: true } },
+        // QUI-1360: los botones descuentan lo devuelto de productos sin entregar.
+        refund_items: {
+          select: {
+            refund_amount: true,
+            tax_amount: true,
+            order_items: { select: { cancelled_at: true } },
+          },
+        },
       });
     });
 

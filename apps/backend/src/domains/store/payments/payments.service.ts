@@ -162,7 +162,7 @@ import {
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
 import {
-  creditUnappliedAmount,
+  creditPendingSurplus,
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
 } from './utils/credit-payment-legs.util';
@@ -813,7 +813,7 @@ export class PaymentsService {
                 ?.provider_response,
             )
           : null,
-      unapplied_amount: creditUnappliedAmount(payment),
+      unapplied_amount: creditPendingSurplus(payment),
     };
   }
 

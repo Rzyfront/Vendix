@@ -24,7 +24,7 @@ import { ErrorCodes, VendixHttpException, findErrorCodeEntry } from 'src/common/
 import { isBankAccountAvailableInStore } from '@common/helpers/bank-account-availability.helper';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
-import { fromCents, readCreditOnlineLeg, toCents } from '../utils/credit-payment-legs.util';
+import { fromCents, readCreditOnlineLeg, readSurplusResolutions, toCents } from '../utils/credit-payment-legs.util';
 import {
   OPEN_GATEWAY_REFUND_STATES,
   gatewayRefundClaim,
@@ -1181,11 +1181,16 @@ export class PaymentGatewayService {
           order_id,
           state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
         },
-        select: { id: true, state: true, amount: true, withheld_amount: true },
+        select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
       });
       const fresh = payments.find((row) => row.id === payment.id);
       if (!fresh || (fresh.state !== 'succeeded' && fresh.state !== 'captured')) {
         throw new PaymentError(PaymentErrorCodes.VALIDATION_FAILED, 'Payment cannot be refunded');
+      }
+      // QUI-1360 — its surplus already left (returned or applied to a sale): the
+      // gateway would give that money back a second time.
+      if (readSurplusResolutions(fresh).length > 0) {
+        throw new VendixHttpException(ErrorCodes.PAY_SURPLUS_RESOLVED_001);
       }
       const refunds = await tx.refunds.findMany({
         where: {

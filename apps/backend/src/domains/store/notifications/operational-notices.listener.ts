@@ -133,7 +133,9 @@ export class OperationalNoticesListener {
     payment_id: number;
     amount: number;
     unapplied_amount: number;
+    already_noticed?: boolean;
   }): Promise<void> {
+    if (event.already_noticed) return;
     await this.safely('credit.online_payment_unapplied', async () => {
       const order = event.order_number ? `el pedido ${event.order_number}` : `el pedido #${event.order_id}`;
       await this.notify(

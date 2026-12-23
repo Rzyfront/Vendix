@@ -2218,7 +2218,7 @@ export class OrdersService {
             amount: true,
             payment_id: true,
             notes: true,
-            refund_items: { select: { refund_amount: true } },
+            refund_items: REFUND_ITEMS_NET_SELECT,
           },
         },
         // QUI-576 / M1 — retenciones SUFRIDAS que el cliente agente retenedor

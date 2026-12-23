@@ -27,6 +27,7 @@ import {
   isOrderFullyPaid,
   getCompletedRefundAmount,
 } from '../../payments/services/payment-validator.service';
+import type { refundedOnCancelledLines } from '../shared/refund-cancelled-lines.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 
@@ -88,6 +89,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     amount?: Prisma.Decimal | number | string;
     payment_id?: number | null;
     notes?: string | null;
+    refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
   /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */
   lodging_folio?: { id: number } | null;
@@ -179,6 +181,7 @@ function toSettlementSnapshot(order: OrderActionSnapshot) {
     refunds: (order.refunds ?? []).map((r) => ({
       state: r.state ?? '',
       amount: r.amount ?? 0,
+      refund_items: r.refund_items,
     })),
   };
 }

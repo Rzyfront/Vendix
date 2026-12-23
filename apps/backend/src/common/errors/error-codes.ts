@@ -868,6 +868,33 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'The idempotency key was already used for a different credit payment',
   },
+  // QUI-1360 — sobrante «Por conciliar» de un pago en línea a crédito.
+  PAY_SURPLUS_NOT_FOUND_001: {
+    code: 'PAY_SURPLUS_NOT_FOUND_001',
+    httpStatus: 409,
+    devMessage: 'Este pago no tiene dinero por conciliar. Actualiza la orden.',
+  },
+  PAY_SURPLUS_CHANGED_001: {
+    code: 'PAY_SURPLUS_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El dinero por conciliar o la deuda cambiaron. Actualiza la orden y vuelve a intentarlo.',
+  },
+  PAY_SURPLUS_RESOLVED_001: {
+    code: 'PAY_SURPLUS_RESOLVED_001',
+    httpStatus: 409,
+    devMessage:
+      'El sobrante de este pago ya se devolvió o se aplicó a una venta: la pasarela no puede devolver el pago completo.',
+  },
+  PAY_SURPLUS_BLOCKED_001: {
+    code: 'PAY_SURPLUS_BLOCKED_001',
+    httpStatus: 409,
+    devMessage: 'Este pago tiene una devolución en curso o ya devuelta por la pasarela. Revísala antes de usar el sobrante.',
+  },
+  PAY_SURPLUS_TARGET_001: {
+    code: 'PAY_SURPLUS_TARGET_001',
+    httpStatus: 409,
+    devMessage: 'El sobrante solo se puede aplicar a una venta a crédito del mismo cliente que todavía deba.',
+  },
   PAY_CREDIT_DISCARD_UNVERIFIED: {
     code: 'PAY_CREDIT_DISCARD_UNVERIFIED',
     httpStatus: 409,

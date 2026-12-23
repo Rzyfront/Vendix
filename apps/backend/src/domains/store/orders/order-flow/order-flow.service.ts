@@ -204,6 +204,7 @@ import {
   AuditService,
   AuditResource,
 } from '@common/audit/audit.service';
+import { REFUND_ITEMS_NET_SELECT } from '../shared/refund-cancelled-lines.util';
 import {
   RefundFlowService,
   type CancellationLegRefundResult,
@@ -212,6 +213,7 @@ import {
 import {
   getSettledOrderAmount,
   isOrderFullyPaid,
+  refundedBeforeDelivery,
 } from '../../payments/services/payment-validator.service';
 import {
   paymentWithheldDecimal,
@@ -240,6 +242,7 @@ import {
   CREDIT_ONLINE_PENDING_STATES,
   belongsToSale,
   creditMoneyCents,
+  creditPendingSurplus,
   creditUnappliedAmount,
   customerCreditAmount,
   isLateUnappliedPayment,
@@ -2738,7 +2741,11 @@ export class OrderFlowService {
     // paid order, and that refund cancels its undelivered lines and lowers
     // `grand_total` by the same amount — the gross settled amount still
     // covers the new total, so the order correctly stays "already paid".
-    const settledAmount = getSettledOrderAmount(order).plus(heldDepositToApply);
+    // QUI-1360 — with a voided charge next to a partial refund the order is no
+    // longer fully paid: what that refund gave back does not pay the rest.
+    const settledAmount = getSettledOrderAmount(order)
+      .plus(heldDepositToApply)
+      .minus(await this.refundedWithVoidedCharge(this.prisma, order));
     if (isOrderFullyPaid(order, settledAmount)) {
       if (preClaimState && preClaimState !== 'draft') {
         await this.prisma.orders.updateMany({
@@ -5173,6 +5180,39 @@ export class OrderFlowService {
     }
   }
 
+  /** Venta de contado: lo que siguen pagando los cobros que «Anular pago» no toca. */
+  private async sumKeptPaymentsInTx(
+    tx: Prisma.TransactionClient,
+    order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
+    voidedIds: number[],
+  ): Promise<Prisma.Decimal> {
+    const payments = order.payments.map((payment) =>
+      voidedIds.includes(payment.id) ? { ...payment, state: 'cancelled' as const } : payment,
+    );
+    const kept = getSettledOrderAmount({ payments }).minus(
+      await this.refundedWithVoidedCharge(tx, { ...order, payments }),
+    );
+    return Prisma.Decimal.max(kept, 0);
+  }
+
+  /**
+   * Lo devuelto por productos que salieron de la orden sin entregarse, cuando
+   * además se anuló otro cobro: el total ya bajó, así que ese dinero no paga lo
+   * que queda. Sin un cobro anulado la orden sigue saldada y no hay que mirarlo.
+   */
+  private async refundedWithVoidedCharge(
+    client: Pick<Prisma.TransactionClient, 'refunds'> | StorePrismaService,
+    order: { id: number; payments?: ReadonlyArray<{ state: string }> },
+  ): Promise<Prisma.Decimal> {
+    const states = new Set((order.payments ?? []).map((payment) => payment.state));
+    if (!states.has('partially_refunded') || !states.has('cancelled')) return new Prisma.Decimal(0);
+    const refunds = await (client as Prisma.TransactionClient).refunds.findMany({
+      where: { order_id: order.id, state: 'completed' },
+      select: { state: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+    });
+    return refundedBeforeDelivery(refunds).refunded;
+  }
+
   /** Propina que se va con los pagos que «Anular pago» acaba de anular. */
   private async resolveTipRemovedByVoid(
     tx: Prisma.TransactionClient,
@@ -5423,13 +5463,21 @@ export class OrderFlowService {
       const creditPaid = isCreditOrder
         ? await this.sumCreditStillPaidInTx(tx, freshOrder, cancelledPaymentIds)
         : null;
+      const receivableAbonos = creditPaid
+        ? new Prisma.Decimal(0)
+        : await this.sumReceivableAbonosInTx(tx, freshOrder);
+      // De contado también sigue pagado lo que no se anula: un cobro con
+      // devolución parcial conserva el resto de su dinero (QUI-1360).
       const stillPaid =
-        creditPaid?.total ?? (await this.sumReceivableAbonosInTx(tx, freshOrder));
+        creditPaid?.total ??
+        receivableAbonos.plus(
+          await this.sumKeptPaymentsInTx(tx, freshOrder, cancelledPaymentIds),
+        );
       // La propina se anula con su cobro. A crédito es parte de la deuda y de sus
       // cuotas, no del abono: anular un abono no la quita.
       const removedTip = isCreditOrder
         ? new Prisma.Decimal(0)
-        : await this.resolveTipRemovedByVoid(tx, freshOrder, activePayments, stillPaid);
+        : await this.resolveTipRemovedByVoid(tx, freshOrder, activePayments, receivableAbonos);
       const tipTotals = removedTip.gt(0)
         ? this.totalsWithoutTip(freshOrder, removedTip)
         : {};
@@ -5963,7 +6011,10 @@ export class OrderFlowService {
     const [refunds, itemsWithKitchen] = await Promise.all([
       this.prisma.refunds.findMany({
         where: { order_id: orderId },
-        select: { state: true, amount: true, payment_id: true, notes: true },
+        select: {
+          state: true, amount: true, payment_id: true, notes: true,
+          refund_items: REFUND_ITEMS_NET_SELECT,
+        },
       }),
       this.prisma.order_items.findMany({
         where: { order_id: orderId },
@@ -10823,7 +10874,11 @@ export class OrderFlowService {
     const customerCreditCents = emptied
       ? order.payments
           .filter((payment) => SETTLED_PAYMENT_STATES.has(payment.state))
-          .reduce((sum, payment) => sum + toCents(customerCreditAmount(payment)), 0)
+          .reduce(
+            (sum, payment) =>
+              sum + (customerCreditAmount(payment) > 0 ? toCents(creditPendingSurplus(payment)) : 0),
+            0,
+          )
       : 0;
     if (customerCreditCents > 0) {
       warnings.push(
@@ -11443,7 +11498,7 @@ export class OrderFlowService {
       ? 0
       : order.payments
           .filter((payment) => coveredIds.has(payment.id))
-          .reduce((sum, payment) => sum + toCents(creditUnappliedAmount(payment)), 0);
+          .reduce((sum, payment) => sum + toCents(creditPendingSurplus(payment)), 0);
     if (unappliedCents > 0) {
       // Los abonos de Cuentas por cobrar también se devuelven: mismos que
       // `voidOrderCreditBalances` convierte en pierna de reembolso.

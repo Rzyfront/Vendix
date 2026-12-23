@@ -79,8 +79,8 @@ interface WebhookPaymentTransition {
   staleReopenClaim?: boolean;
   /** QUI-1343 — approved gateway payment of a table check. */
   tablePayment?: GatewayTablePaymentEvent;
-  /** QUI-1360 — part of an online payment above what a credit check owed. */
-  creditSurplus?: number;
+  /** QUI-1360 — money that stays as balance of the customer of a credit check. */
+  customerBalance?: number;
   /** QUI-1311 — the paid order had no active items: its invoice branch is already decided. */
   emptiedOrder?: boolean;
 }
@@ -448,7 +448,11 @@ export class WebhookHandlerService {
           (!lateApproval || (lateTableMoney && !orderClosed))
           ? await this.exceededTableBalance(tx, payment, receivedAmount) : null;
         const tableOverpaid = exceededBalance != null && !lateApproval;
-        const finalResponse = tableOverpaid ? {
+        const isCredit = order.payment_form === '2';
+        // QUI-1360 — late money of a credit check is not an abono either: all of it
+        // is customer balance in the books, to be returned or applied from the app.
+        const lateCreditMoney = lateTableMoney && isCredit && !reopenClaimed;
+        const finalResponse = lateCreditMoney ? { ...response, applied_amount: 0 } : tableOverpaid ? {
           ...(response && typeof response === 'object' && !Array.isArray(response) ? response : { gateway_event: response }),
           reconciliation_required: true,
           reconciliation_reason: 'table_overpaid',
@@ -461,10 +465,10 @@ export class WebhookHandlerService {
             ...(chargedAmount != null ? { amount: chargedAmount } : {}) },
         });
         if (cas.count === 0) return base;
-        const isCredit = order.payment_form === '2';
         // QUI-1360 — surplus of a credit check: customer balance in the books.
         const creditSurplus = tableOverpaid && isCredit
           ? Math.round((receivedAmount - exceededBalance) * 100) / 100 : 0;
+        const customerBalance = lateCreditMoney ? receivedAmount : creditSurplus;
         // A late approval is never booked: finance reconciles it by hand.
         let bookedAmount = lateTableMoney ? 0 : receivedAmount;
         let emptiedOrder = false;
@@ -503,7 +507,7 @@ export class WebhookHandlerService {
           });
         }
         return { ...base, transitioned: true, reconciliationRequired: lateApproval,
-          posReservedPayment, reopenClaimed, creditSurplus, emptiedOrder,
+          posReservedPayment, reopenClaimed, customerBalance, emptiedOrder,
           ...(tableSession && (!lateApproval || lateTableMoney) ? { tablePayment: {
             store_id: order.store_id, order_id: order.id, order_number: order.order_number ?? null,
             table_session_id: tableSession.id, payment_id: payment.id,
@@ -533,7 +537,7 @@ export class WebhookHandlerService {
       result.tablePayment.unbooked_amount >= result.tablePayment.amount;
     // QUI-1360 — same notice and entry (customer balance) as the surplus of an
     // online abono to a credit sale.
-    if (result.creditSurplus && result.tablePayment) {
+    if (result.customerBalance && result.tablePayment) {
       this.eventEmitter.emit('credit.online_payment_unapplied', {
         store_id: order.store_id,
         organization_id: null,
@@ -543,7 +547,9 @@ export class WebhookHandlerService {
         order_number: order.order_number ?? null,
         payment_id: result.tablePayment.payment_id,
         amount: result.tablePayment.amount,
-        unapplied_amount: result.creditSurplus,
+        unapplied_amount: result.customerBalance,
+        // Its late arrival is already told by the notice of the table payment.
+        ...(result.tablePayment.late ? { already_noticed: true } : {}),
       });
     }
     if (moneyEntersSale && result.paymentId && !nothingToBook) {

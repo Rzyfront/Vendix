@@ -153,6 +153,62 @@ export function creditUnappliedAmount(
   );
 }
 
+/** Clave de `payments.gateway_response` con lo que ya se hizo con el sobrante. */
+export const SURPLUS_RESOLUTIONS_KEY = 'surplus_resolutions';
+
+/** QUI-1360 — salida de una parte del sobrante «Por conciliar» de un pago. */
+export interface SurplusResolution {
+  /** `returned`: se le devolvió al cliente. `applied`: abonó una venta a crédito. */
+  kind: 'returned' | 'applied';
+  amount: number;
+  at: string;
+  user_id: number;
+  /** `returned`: medio por el que salió el dinero. */
+  method?: 'cash' | 'bank_transfer';
+  reference?: string;
+  /** `applied`: abono creado en Cuentas por cobrar y la venta que lo recibió. */
+  ar_payment_id?: number;
+  order_id?: number;
+  order_number?: string | null;
+}
+
+export const CREDIT_SURPLUS_RESOLVED_EVENT = 'credit.surplus_resolved';
+
+export interface CreditSurplusResolvedEvent {
+  store_id: number;
+  organization_id: number | null;
+  order_id: number;
+  order_number: string | null;
+  payment_id: number;
+  store_payment_method_id: number | null;
+  customer_id: number | null;
+  user_id: number;
+  /** Todo lo que el pago dejó sin aplicar al entrar: su asiento de entrada. */
+  surplus_amount: number;
+  resolution: SurplusResolution;
+}
+
+export function readSurplusResolutions(
+  payment: { gateway_response?: unknown } | null | undefined,
+): SurplusResolution[] {
+  const rows = asRecord(payment?.gateway_response)[SURPLUS_RESOLUTIONS_KEY];
+  return Array.isArray(rows) ? (rows as SurplusResolution[]) : [];
+}
+
+/**
+ * Sobrante que todavía nadie devolvió ni aplicó. `creditUnappliedAmount` sigue
+ * diciendo cuánto del pago no es de la venta, se haya resuelto o no.
+ */
+export function creditPendingSurplus(
+  payment: Parameters<typeof creditUnappliedAmount>[0],
+): number {
+  const resolved = readSurplusResolutions(payment).reduce(
+    (sum, row) => sum + toCents(row.amount),
+    0,
+  );
+  return fromCents(Math.max(toCents(creditUnappliedAmount(payment)) - resolved, 0));
+}
+
 /**
  * REGLA ÚNICA del dinero en línea que no es de la venta (QUI-1311). Todo el que
  * cancele, avise o devuelva sale de aquí o de `unbookedPaymentAmount`:
@@ -220,7 +276,8 @@ export function isLateUnappliedPayment(payment: { gateway_response?: unknown }):
   return (
     response.reconciliation_required === true &&
     response.reconciliation_reason === LATE_APPROVAL_REASON &&
-    response.applied_amount == null
+    // Los guardados antes no traen `applied_amount`; los de ahora, 0.
+    toCents(response.applied_amount) === 0
   );
 }
 

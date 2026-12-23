@@ -866,6 +866,7 @@ jobs:
           src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
+          src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
@@ -1146,6 +1147,7 @@ jobs:
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.resolve-refund.spec.ts'
+          --include='**/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts'
           --include='**/orders/utils/order-settlement.util.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'

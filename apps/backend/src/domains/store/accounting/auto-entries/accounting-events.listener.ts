@@ -6,6 +6,10 @@ import { AccountMappingService } from '../account-mappings/account-mapping.servi
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
+import {
+  CREDIT_SURPLUS_RESOLVED_EVENT,
+  type CreditSurplusResolvedEvent,
+} from '../../payments/utils/credit-payment-legs.util';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 
@@ -2051,6 +2055,55 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for credit.online_payment_unapplied #${event.payment_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1360 — el sobrante se devolvió o se aplicó: sale del saldo a favor. */
+  @OnEvent(CREDIT_SURPLUS_RESOLVED_EVENT)
+  async handleCreditSurplusResolved(event: CreditSurplusResolvedEvent) {
+    try {
+      const organization_id =
+        event.organization_id || (await this.resolveOrgId(event.store_id));
+      if (!(await this.isFlowEnabled(event.store_id, 'installments', organization_id))) return;
+      const customer = event.customer_id
+        ? { customer: { id: event.customer_id, type: 'customer' as const } }
+        : {};
+      // Su entrada primero (una sola vez por pago): los pagos tardíos de mesa
+      // guardados antes no la tenían, y sin ella saldría dinero que nunca entró.
+      await this.auto_entry_service.onInstallmentPaymentUnapplied({
+        payment_id: event.payment_id,
+        amount: event.surplus_amount,
+        store_id: event.store_id,
+        organization_id,
+        store_payment_method_id: event.store_payment_method_id,
+        order_id: event.order_id,
+        order_number: event.order_number,
+        ...customer,
+      });
+      const { resolution } = event;
+      await this.auto_entry_service.onCreditSurplusResolved({
+        payment_id: event.payment_id,
+        amount: resolution.amount,
+        store_id: event.store_id,
+        organization_id,
+        order_id: event.order_id,
+        order_number: event.order_number,
+        ...(resolution.kind === 'applied' && resolution.ar_payment_id
+          ? {
+              applied_to: {
+                ar_payment_id: resolution.ar_payment_id,
+                order_number: resolution.order_number ?? null,
+              },
+            }
+          : { returned_by: resolution.method }),
+        ...customer,
+        user_id: event.user_id,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for ${CREDIT_SURPLUS_RESOLVED_EVENT} #${event.payment_id}: ${error.message}`,
         error.stack,
       );
     }

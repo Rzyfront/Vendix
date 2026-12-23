@@ -139,11 +139,15 @@ describe('Pago en línea en una mesa a crédito con abono en Cartera (QUI-1360)'
         state: 'succeeded',
         gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
       });
-      expect(h.payment.gateway_response).not.toHaveProperty('applied_amount');
+      // Entra a los libros como saldo a favor del cliente, para devolverlo o aplicarlo.
+      expect(h.payment.gateway_response).toMatchObject({ applied_amount: 0 });
       expect(h.order).toMatchObject(open);
       await h.approve();
       expect(h.order).toMatchObject(open);
       expect(h.events('payment.received')).toEqual([]);
+      expect(h.events('credit.online_payment_unapplied')).toEqual([
+        expect.objectContaining({ payment_id: 77, unapplied_amount: 60000, already_noticed: true }),
+      ]);
       expect(h.events(GATEWAY_TABLE_PAYMENT_EVENT)).toHaveLength(1);
     });
 
