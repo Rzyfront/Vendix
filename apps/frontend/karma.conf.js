@@ -74,6 +74,10 @@ module.exports = function (config) {
         ],
       },
     },
+    // El CSS global se sirve en `/base/` y pide sus fuentes en `/base/media/`,
+    // pero el builder las publica en `/media/`. Sin esto dan 404 y los specs que
+    // miden anchos usan una letra distinta a la de producción.
+    proxies: { '/base/media/': '/media/' },
     restartOnFileChange: true,
 
     // El motivo de que este archivo exista. Ver la cabecera.
