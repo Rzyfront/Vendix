@@ -117,6 +117,8 @@ interface MovementsStats {
       <app-movement-detail-modal
         [isOpen]="is_detail_modal_open()"
         [movement]="selected_movement()"
+        [isLoadingOrigin]="is_loading_detail()"
+        [originFailed]="detail_failed()"
         (isOpenChange)="is_detail_modal_open.set($event)"
         (close)="closeDetailModal()"
       ></app-movement-detail-modal>
@@ -152,6 +154,9 @@ export class MovementsComponent implements OnInit, OnDestroy {
   readonly is_loading = signal(false);
   readonly is_detail_modal_open = signal(false);
   readonly selected_movement = signal<InventoryMovement | null>(null);
+  readonly is_loading_detail = signal(false);
+  readonly detail_failed = signal(false);
+  private detailRequest?: Subscription;
 
   private subscriptions: Subscription[] = [];
 
@@ -398,11 +403,30 @@ export class MovementsComponent implements OnInit, OnDestroy {
   }
 
   viewDetail(movement: InventoryMovement): void {
+    // La fila se ve de inmediato; la orden y el saldo llegan con el detalle.
+    this.detailRequest?.unsubscribe();
     this.selected_movement.set(movement);
+    this.is_loading_detail.set(true);
+    this.detail_failed.set(false);
     this.is_detail_modal_open.set(true);
+    this.detailRequest = this.inventoryService
+      .getMovementById(movement.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => {
+          if (response.data) this.selected_movement.set(response.data);
+          else this.detail_failed.set(true);
+          this.is_loading_detail.set(false);
+        },
+        error: () => {
+          this.detail_failed.set(true);
+          this.is_loading_detail.set(false);
+        },
+      });
   }
 
   closeDetailModal(): void {
+    this.detailRequest?.unsubscribe();
     this.is_detail_modal_open.set(false);
     this.selected_movement.set(null);
   }

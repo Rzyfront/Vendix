@@ -577,8 +577,64 @@ export type MovementType =
 
 export type SourceOrderType = 'purchase' | 'sale' | 'transfer' | 'return';
 
+export type MovementOriginDocumentType =
+  | 'purchase_order'
+  | 'transfer'
+  | 'dispatch_note'
+  | 'adjustment'
+  | 'production_order'
+  | 'plant_order'
+  | 'layaway'
+  | 'return_order';
+
+export interface MovementOrderItem {
+  product_name: string;
+  variant: string | null;
+  quantity: number;
+  notes: string | null;
+  kitchen_status: string | null;
+  delivered_at: string | null;
+  delivered_by: string | null;
+  cancelled_at: string | null;
+  cancelled_by: string | null;
+  cancellation_reason: string | null;
+}
+
+/** Sin permiso para ver órdenes solo llegan `order_number` y `can_open: false`. */
+export interface MovementOrder {
+  order_number: string;
+  can_open: boolean;
+  id?: number;
+  created_at?: string | null;
+  state?: string;
+  channel?: string;
+  customer_name?: string | null;
+  grand_total?: number;
+  pending_balance?: number;
+  table?: { name: string; zone: string | null; session_id: number | null } | null;
+  station?: string | null;
+  attended_by?: { role: 'waiter' | 'seller'; name: string } | null;
+  item?: MovementOrderItem | null;
+}
+
+/** El listado trae las tres primeras; el detalle (`GET :id`), todas. */
+export interface MovementOrigin {
+  type_label: string;
+  reason_label: string | null;
+  order_number: string | null;
+  order?: MovementOrder | null;
+  document?: {
+    type: MovementOriginDocumentType;
+    id: number;
+    number: string;
+    can_open: boolean;
+  } | null;
+  balance?: { before: number; after: number } | null;
+}
+
 export interface InventoryMovement {
   id: number;
+  origin?: MovementOrigin | null;
   organization_id: number;
   product_id: number;
   product_variant_id?: number;
@@ -607,7 +663,9 @@ export interface InventoryMovement {
   to_location?: InventoryLocation;
   users?: {
     id: number;
-    user_name: string;
+    first_name?: string | null;
+    last_name?: string | null;
+    username?: string | null;
     email?: string;
   } | null;
 }
