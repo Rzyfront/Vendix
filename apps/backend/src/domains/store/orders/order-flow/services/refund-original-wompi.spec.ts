@@ -1959,6 +1959,147 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     expect(h.alerts()).toEqual([expect.objectContaining({ outcome: 'to_close', refund_id: 900 })]);
   });
 
+  describe('el aviso de Wompi se cruza con otra escritura del mismo reembolso', () => {
+    const rejected = () => ({ status: 422, body: { error: { reason: 'No se puede anular' } } });
+    const lockedTables = (h: ReturnType<typeof build>) =>
+      h.prisma.$queryRaw.mock.calls.map(([sql]: any) => /FROM (\w+)/.exec(sql.join('?'))?.[1]);
+    /** Quien escribe sin el bloqueo gana justo antes de la escritura número `nth`. */
+    const beforeWrite = (h: ReturnType<typeof build>, change: () => void, nth = 1) => {
+      const write = h.prisma.refunds.updateMany.getMockImplementation();
+      let calls = 0;
+      h.prisma.refunds.updateMany.mockImplementation(async (args: any) => {
+        calls += 1;
+        if (calls === nth) change();
+        return write(args);
+      });
+    };
+
+    it.each(['refund', 'direct'] as const)('guardar un rechazo (%s) bloquea la orden y luego el reembolso', async (ask) => {
+      const h = build();
+      h.remote.onVoid = () => { h.prisma.$queryRaw.mockClear(); return rejected() as any; };
+      await h[ask]().catch(() => undefined);
+      expect(h.db().refunds[0].state).toBe('failed');
+      expect(lockedTables(h).slice(0, 3)).toEqual(['orders', 'payments', 'refunds']);
+    });
+
+    it('primero el rechazo y luego el aviso: se reabre, avisa y no cabe devolverlo en efectivo', async () => {
+      const h = build();
+      h.remote.onVoid = rejected as any;
+      await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REJECTED_001' });
+      await h.notice();
+      expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
+      expect(h.alerts()).toEqual([expect.objectContaining({ refund_id: 900, outcome: 'to_close' })]);
+      await expect(h.refund(2, 'cash')).rejects.toThrow();
+    });
+
+    it('primero el aviso y luego el rechazo: el rechazo no lo pisa y avisa una vez', async () => {
+      const h = build();
+      let notice: Promise<unknown> | undefined;
+      h.remote.onVoid = () => { notice = h.notice(); return rejected() as any; };
+      expect((await h.refund()).state).toBe('processing');
+      await notice;
+      expect(h.db().refunds[0].gateway_response).toMatchObject({ gateway_reversed: true });
+      expect(h.alerts()).toEqual([expect.objectContaining({ refund_id: 900, outcome: 'to_close' })]);
+      await expect(h.refund(2, 'cash')).rejects.toThrow();
+    });
+
+    it('si el reembolso cambia mientras se guarda el aviso, vuelve a leerlo y lo reabre', async () => {
+      const h = build();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.refund();
+      beforeWrite(h, () => { h.db().refunds[0].state = 'failed'; });
+      await h.notice();
+      expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
+      expect(h.alerts()).toEqual([expect.objectContaining({ refund_id: 900, outcome: 'to_close' })]);
+    });
+
+    it('si nunca logra guardarlo en el reembolso, queda en el pago y avisa', async () => {
+      const h = build();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.refund();
+      h.prisma.refunds.updateMany.mockImplementation(async () => ({ count: 0 }));
+      await h.notice();
+      expect(h.db().payments[0].gateway_response.void_noticed_at).toEqual(expect.any(String));
+      expect(h.alerts()).toHaveLength(1);
+    });
+
+    it('si alguien cerró el reembolso mientras Wompi lo rechazaba, el rechazo no lo cambia', async () => {
+      const h = build();
+      h.remote.onVoid = () => {
+        Object.assign(h.db().refunds[0], { state: 'completed', refund_method: 'cash' });
+        return rejected() as any;
+      };
+      await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
+      expect(h.db().refunds[0]).toMatchObject({ state: 'completed', refund_method: 'cash' });
+    });
+
+    it.each(['refund', 'direct'] as const)('Wompi devolvió (%s) y alguien ya lo había pagado en efectivo: no pasa callado', async (ask) => {
+      const h = build();
+      const accept = h.remote.onVoid;
+      h.remote.onVoid = () => {
+        Object.assign(h.db().refunds[0], { state: 'completed', refund_method: 'cash' });
+        return accept();
+      };
+      await expect(h[ask]()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
+      expect(h.db().refunds[0]).toMatchObject({
+        state: 'completed', refund_method: 'cash', gateway_response: { gateway_reversed: true },
+      });
+      if (ask === 'refund') expect(h.alerts()).toEqual([expect.objectContaining({ outcome: 'paid_twice' })]);
+    });
+
+    it('por Vexi, si quedó «Fallido» pero Wompi sí devolvió, se reabre', async () => {
+      const h = build();
+      const accept = h.remote.onVoid;
+      h.remote.onVoid = () => { h.db().refunds[0].state = 'failed'; return accept(); };
+      await expect(h.direct()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
+      expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
+    });
+
+    it('cerrar a mano: si el aviso entra mientras se consulta a Wompi, no se borra ni se repite la alerta', async () => {
+      const h = build();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.refund();
+      h.remote.status = 'VOIDED';
+      const read = h.prisma.refunds.findFirst.getMockImplementation();
+      h.prisma.refunds.findFirst.mockImplementationOnce(async (args: any) => {
+        const stale = structuredClone(await read(args));
+        await h.notice();
+        return stale;
+      });
+      await expect(h.resolve('failed')).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REVERSED_001' });
+      await h.notice();
+      expect(h.alerts()).toHaveLength(1);
+    });
+
+    it('cerrar a mano: si otra persona lo cerró mientras se consultaba a Wompi, lo dice', async () => {
+      const h = build();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.refund();
+      h.remote.status = 'VOIDED';
+      beforeWrite(h, () => { h.db().refunds[0].state = 'completed'; });
+      await expect(h.resolve('failed')).rejects.toMatchObject({ errorCode: 'REF_RESOLUTION_CONFLICT_001' });
+    });
+
+    it('cancelar sin ítems: si el aviso entra mientras tanto, no pide devolverlo a mano', async () => {
+      const h = build();
+      h.db().order.state = 'processing';
+      h.db().items[0].cancelled_at = new Date();
+      // Lo último antes de dejarlo «por devolver a mano» es guardar el rechazo.
+      const write = h.prisma.refunds.updateMany.getMockImplementation();
+      let notice: Promise<unknown> | undefined;
+      h.prisma.refunds.updateMany.mockImplementation(async (args: any) => {
+        if (args.data.state === 'failed') notice ??= h.notice();
+        return write(args);
+      });
+      const result = await cancel(h);
+      await notice;
+      expect(notice).toBeDefined();
+      expect(h.db().refunds[0]).toMatchObject({ state: 'completed', gateway_response: { gateway_reversed: true } });
+      expect(result.warnings ?? []).toEqual([]);
+      expect(h.events('refund.completed')).toHaveLength(1);
+    });
+  });
+
   it('un cobro por retención (`GR-…`) no es una transacción de Wompi: no se consulta ni queda fallido', async () => {
     const h = build();
     h.db().payments[0].transaction_id = 'GR-10-21';

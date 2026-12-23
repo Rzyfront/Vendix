@@ -22,6 +22,7 @@ import { RefundFlowService } from '../order-flow/services/refund-flow.service';
 import { WebhookHandlerService } from '../../payments/services/webhook-handler.service';
 import { OrderHistoryService } from '../order-history/order-history.service';
 import { OrdersService } from '../orders.service';
+import { GATEWAY_VOID_NOTICED_EVENT } from '../../payments/utils/gateway-refund-claim.util';
 import { OrderItemChangesService } from './order-item-changes.service';
 
 /**
@@ -70,7 +71,8 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
   );
   // QUI-1359: estos pagos en línea no guardan el identificador de Wompi: no hay a quién preguntarle.
   const gateway = {
-    ensureWompiTransactionId: async () => { throw new Error('sin identificador'); },
+    ensureWompiTransactionId: async (): Promise<string> => { throw new Error('sin identificador'); },
+    reversePaymentWithProcessor: async (): Promise<any> => { throw new Error('sin respuesta'); },
   };
   const refundFlow = new RefundFlowService(
     prisma, events as any, new RefundCalculationService(prisma), stock as any,
@@ -1101,6 +1103,97 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       const returned = (await snapshot(orderId)).refunds.map((r) => Number(r.amount)).sort((a, b) => a - b);
       expect(returned).toEqual([SHIPPING, PRICE, PRICE + SHIPPING]);
       expect(await ledger(orderId)).toEqual({});
+    });
+  });
+
+  // QUI-1359: la base simulada pone las transacciones en fila y no puede mostrar este
+  // cruce. Aquí la fila del reembolso se retiene hasta que los dos esperan de verdad.
+  describe('el rechazo de Wompi y su aviso de anulación a la vez (QUI-1359)', () => {
+    /** Sesiones de esta base detenidas esperando un bloqueo. */
+    const waiting = async (sessions: number) => {
+      for (let i = 0; i < 200; i += 1) {
+        const [{ count }] = await db.$queryRaw<Array<{ count: number }>>`
+          SELECT COUNT(*)::int AS count FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        if (count >= sessions) return;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error(`No llegaron a esperar ${sessions} sesiones`);
+    };
+
+    it.each(['rechazo', 'aviso'] as const)('primero el %s: la constancia queda, avisa una vez y no cabe otra devolución', async (first) => {
+      const orderId = await onlineOrder(
+        'created',
+        { state: 'succeeded', paid_at: new Date(), transaction_id: `wompi-${run}-${first}` },
+        0,
+        { state: 'finished', subtotal_amount: PRICE, grand_total: PRICE },
+      );
+      await db.order_items.updateMany({
+        where: { order_id: orderId }, data: { cancelled_at: null, delivered_at: new Date() },
+      });
+      const [item] = await db.order_items.findMany({ where: { order_id: orderId } });
+      const [payment] = await db.payments.findMany({ where: { order_id: orderId } });
+      const ask = (refund_method: string) => asStaff(() => refundFlow.createRefund(orderId, {
+        items: [{ order_item_id: item.id, quantity: 1, inventory_action: 'no_return' }],
+        include_shipping: false, refund_method, reason: 'No le quedó',
+      } as any));
+      const notice = () => asStaff(() =>
+        refundFlow.recordGatewayVoid({ paymentId: payment.id, orderId, storeId }));
+
+      let release = () => undefined as void;
+      let holding: Promise<unknown> = Promise.resolve();
+      let noticed: Promise<unknown> = Promise.resolve();
+      const identify = jest.spyOn(gateway, 'ensureWompiTransactionId')
+        .mockResolvedValue(payment.transaction_id!);
+      const reverse = jest.spyOn(gateway, 'reversePaymentWithProcessor').mockImplementation(async () => {
+        const [refund] = await db.refunds.findMany({ where: { order_id: orderId } });
+        await new Promise<void>((held) => {
+          holding = db.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM refunds WHERE id = ${refund.id} FOR UPDATE`;
+            const released = new Promise<void>((resolve) => { release = resolve; });
+            held();
+            await released;
+          }, { timeout: 30_000 });
+        });
+        if (first === 'aviso') {
+          noticed = notice();
+          await waiting(1);
+        }
+        return { success: false, status: 'failed', message: 'No se puede anular' };
+      });
+
+      const asked = ask('original_payment').then((r: any) => r.state, (e) => e.errorCode ?? e.message);
+      try {
+        await Promise.race([
+          waiting(first === 'aviso' ? 2 : 1),
+          asked.then((early) => { throw new Error(`Respondió sin esperar el bloqueo: ${early}`); }),
+        ]);
+        if (first === 'rechazo') {
+          noticed = notice();
+          await waiting(2);
+        }
+      } finally {
+        release();
+        await holding;
+      }
+      const [answer] = await Promise.all([asked, noticed]);
+      reverse.mockRestore();
+      identify.mockRestore();
+
+      expect(answer).toBe(first === 'rechazo' ? 'REFUND_GATEWAY_REJECTED_001' : 'processing');
+      const after = await snapshot(orderId);
+      expect(after.refunds).toEqual([expect.objectContaining({
+        state: 'processing', gateway_response: expect.objectContaining({ gateway_reversed: true }),
+      })]);
+      expect(after.state).toBe('finished');
+      expect(after.payments[0].state).toBe('succeeded');
+      expect(events.emit.mock.calls.filter(([name]) => name === GATEWAY_VOID_NOTICED_EVENT)).toEqual([
+        [GATEWAY_VOID_NOTICED_EVENT, expect.objectContaining({
+          order_id: orderId, refund_id: after.refunds[0].id, outcome: 'to_close',
+        })],
+      ]);
+      await expect(ask('cash')).rejects.toBeDefined();
+      expect((await snapshot(orderId)).refunds).toHaveLength(1);
     });
   });
 

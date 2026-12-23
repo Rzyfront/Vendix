@@ -6094,6 +6094,19 @@ export class OrderDetailsPageComponent {
     this.loadData();
   }
 
+  /**
+   * QUI-1359 — sin tiquete mientras la pasarela no confirme: el cliente se llevaría el
+   * comprobante de un dinero que quizá no salió. Un reembolso ya completado puede
+   * conservar la marca `awaiting_gateway`: solo cuenta mientras siga abierto.
+   */
+  canPrintRefundTicket(refund: RefundRecord): boolean {
+    if (refund.state === 'completed') return true;
+    return (
+      (refund.state === 'processing' || refund.state === 'pending_approval') &&
+      refund.gateway_response?.awaiting_gateway !== true
+    );
+  }
+
   /** QUI-1300 — imprime el tiquete individual de un reembolso (58 mm / 80 mm). */
   async printRefundTicket(refund: RefundRecord): Promise<void> {
     if (!this.orderId || this.printingRefundId() !== null) return;

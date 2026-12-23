@@ -1353,20 +1353,45 @@ export class PaymentGatewayService {
         // No money is known to have left; a rejection is reported as such.
         if (state === refunds_state_enum.failed) return;
       } else {
-        await this.prisma.refunds
-          .updateMany({
-            where,
-            data: {
-              gateway_response: {
-                gateway_reversed: true,
-                message: result.message ?? null,
-                gateway_refund_id: result.refundId ?? null,
-                gateway: result.gatewayResponse ?? null,
-              },
-              updated_at: new Date(),
+        const data = {
+          gateway_response: {
+            gateway_reversed: true,
+            message: result.message ?? null,
+            gateway_refund_id: result.refundId ?? null,
+            gateway: result.gatewayResponse ?? null,
+          },
+          updated_at: new Date(),
+        };
+        const keepRecord = async (db: Prisma.TransactionClient): Promise<number> => {
+          // «Fallido» mientras respondía: se reabre, el dinero sí salió.
+          const open = await db.refunds.updateMany({
+            where: {
+              id: claim.id,
+              state: { in: [refunds_state_enum.processing, refunds_state_enum.failed] },
             },
+            data: { ...data, state: refunds_state_enum.processing },
+          });
+          if (open.count > 0) return open.count;
+          // Completado a mano: con la constancia, la orden avisa si salió dos veces.
+          const closed = await db.refunds.updateMany({
+            where: { id: claim.id, state: refunds_state_enum.completed },
+            data,
+          });
+          return closed.count;
+        };
+        const kept = await this.prisma
+          .$transaction(async (tx) => {
+            await lockOrderLifecycle(tx, claim.order_id, claim.store_id);
+            return keepRecord(tx);
           })
-          .catch(() => undefined);
+          // Sin el bloqueo también se guarda: importa más la constancia.
+          .catch(() => keepRecord(this.prisma as unknown as Prisma.TransactionClient))
+          .catch(() => 0);
+        if (kept === 0) {
+          this.logger.error(
+            `Refund #${claim.id} (order #${claim.order_id}): the gateway returned the money and no record could be saved`,
+          );
+        }
       }
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001, undefined, {
         refund_id: claim.id,

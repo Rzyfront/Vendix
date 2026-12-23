@@ -1684,6 +1684,8 @@ describe('RefundFlowService — refund overhaul invariants', () => {
 
     it('CAMINO B: processor responde failed → state=failed, avisa el rechazo y NO mueve pago ni orden', async () => {
       setupFinishedOrderWithSucceededPayment();
+      mockPrisma.refunds.updateMany.mockResolvedValueOnce({ count: 1 });
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: 3830, state: 'finished' }]);
       paymentGatewayService.reversePaymentWithProcessor.mockResolvedValue({
         success: false,
         status: 'failed',
@@ -1706,7 +1708,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(mockPrisma.orders.update).not.toHaveBeenCalled();
 
       // 1. state actualizado a 'failed'.
-      const updates = mockPrisma.refunds.update.mock.calls.filter(
+      const updates = mockPrisma.refunds.updateMany.mock.calls.filter(
         ([args]) => args?.where?.id === 999,
       );
       const failedUpdate = updates.find(
@@ -1726,6 +1728,8 @@ describe('RefundFlowService — refund overhaul invariants', () => {
 
     it('processor lanza → persiste failed y NO emite refund.completed', async () => {
       setupFinishedOrderWithSucceededPayment();
+      mockPrisma.refunds.updateMany.mockResolvedValueOnce({ count: 1 });
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: 3830, state: 'finished' }]);
       paymentGatewayService.reversePaymentWithProcessor.mockRejectedValue(
         new Error('gateway unavailable'),
       );
@@ -1742,9 +1746,9 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(
         paymentGatewayService.reversePaymentWithProcessor,
       ).toHaveBeenCalledTimes(1);
-      expect(mockPrisma.refunds.update).toHaveBeenCalledWith(
+      expect(mockPrisma.refunds.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 999 },
+          where: { id: 999, state: { in: ['processing', 'pending_approval'] } },
           data: expect.objectContaining({
             state: 'failed',
             processed_at: null,
