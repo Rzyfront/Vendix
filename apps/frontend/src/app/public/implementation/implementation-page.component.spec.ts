@@ -50,7 +50,8 @@ describe('ImplementationPageComponent (SEO-OPS-19)', () => {
   it('sends the WhatsApp CTA without personal data', () => {
     expect(IMPLEMENTATION_WHATSAPP_URL.startsWith('https://wa.me/573234668500?text=')).toBeTrue();
     const links = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('a[href^="https://wa.me/"]'));
-    expect(links.length).toBe(2);
+    // Dos «Cuéntanos…» y «Pedir una demo» en el cierre.
+    expect(links.length).toBe(3);
     expect(links.every((a) => a.getAttribute('rel') === 'noopener')).toBeTrue();
   });
 });
