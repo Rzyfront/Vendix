@@ -1807,7 +1807,7 @@ export class OrdersService {
     const [refunds, notes, folios, payments] = await Promise.all([
       this.prisma.refunds.findMany({
         where: { order_id: { in: ids } },
-        select: { order_id: true, state: true, amount: true, payment_id: true },
+        select: { order_id: true, state: true, amount: true, payment_id: true, notes: true },
       }),
       this.prisma.dispatch_notes.findMany({
         where: { ...UNDELIVERED_DISPATCH_NOTE_WHERE, order_id: { in: ids } },
@@ -2214,6 +2214,7 @@ export class OrdersService {
             state: true,
             amount: true,
             payment_id: true,
+            notes: true,
             refund_items: { select: { refund_amount: true } },
           },
         },

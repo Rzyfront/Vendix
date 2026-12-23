@@ -396,6 +396,40 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     expect(await payByHand(orderId, order.refunds[0].id)).toEqual([]);
   });
 
+  it('dos pagos en efectivo, cancelar, reactivar y un pago nuevo: «Cancelar» devuelve el nuevo completo', async () => {
+    const orderId = await onlineOrder(
+      'created',
+      { amount: 12_000, state: 'succeeded', store_payment_method_id: methodId },
+      0,
+      { subtotal_amount: PRICE, grand_total: PRICE },
+    );
+    await db.order_items.updateMany({ where: { order_id: orderId }, data: { cancelled_at: null } });
+    // Como el cobro del punto de venta: sin `paid_at`.
+    await db.payments.create({
+      data: { order_id: orderId, amount: 8_000, state: 'succeeded', store_payment_method_id: methodId },
+    });
+    await cancel(orderId);
+    const first = await snapshot(orderId);
+    expect(first.payments.map((p) => p.state)).toEqual(['cancelled', 'cancelled']);
+    expect(first.refunds.map((r) => [r.payment_id, Number(r.amount), r.state])).toEqual([[null, PRICE, 'completed']]);
+
+    await asStaff(() => orderFlow.reactivateOrder(orderId, { reason: 'Se retoma' } as any));
+    await db.order_items.updateMany({ where: { order_id: orderId }, data: { cancelled_at: new Date() } });
+    const late = await db.payments.create({
+      data: {
+        order_id: orderId, amount: 8_000, state: 'succeeded', paid_at: new Date(),
+        store_payment_method_id: onlineMethodId,
+        gateway_response: { reconciliation_required: true },
+      },
+    });
+    const results = await Promise.allSettled([cancel(orderId), cancel(orderId)]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const order = await snapshot(orderId);
+    expect(order.state).toBe('cancelled');
+    expect(order.refunds.map((r) => [r.payment_id, Number(r.amount)])).toEqual([[null, PRICE], [late.id, 8_000]]);
+  });
+
   /** La tienda devuelve el dinero y pulsa «Resolver manualmente»: lo que se asienta. */
   async function payByHand(orderId: number, refundId: number) {
     postRefund.mockClear();

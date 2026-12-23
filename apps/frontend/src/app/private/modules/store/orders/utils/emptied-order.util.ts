@@ -34,6 +34,18 @@ export function canModifyEmptiedOrder(
   );
 }
 
+const CASH_CANCELLATION_NOTES = 'Cancelación; pagos en efectivo: ';
+
+/**
+ * Pagos que devolvió un reembolso. El de una cancelación con varios pagos en
+ * efectivo no enlaza ninguno y los nombra en su nota (`cashCancellationNotes`).
+ */
+function refundedPaymentIds(refund: NonNullable<Order['refunds']>[number]): number[] {
+  if (refund.payment_id != null) return [Number(refund.payment_id)];
+  if (!refund.notes?.startsWith(CASH_CANCELLATION_NOTES)) return [];
+  return refund.notes.slice(CASH_CANCELLATION_NOTES.length).split(', ').map(Number);
+}
+
 /** Lo que el cliente pagó de más en línea y conserva a favor al cancelar. */
 export function customerCreditMoney(order: Pick<Order, 'payments'> | null | undefined): number {
   return (order?.payments ?? [])
@@ -56,13 +68,16 @@ export function retainedOrderMoney(
   const settled = sumSettledPayments(order?.payments ?? []) - customerCreditMoney(order);
   const received =
     order?.payment_form === '2' ? Math.max(settled, Number(order.total_paid ?? 0)) : settled;
-  // El reembolso de un pago ya anulado no descuenta lo que se cobró después.
+  // El reembolso de pagos ya anulados no descuenta lo que se cobró después.
   const voided = new Set(
     (order?.payments ?? []).filter((p) => p.state === 'cancelled').map((p) => Number(p.id)),
   );
   const returned = (order?.refunds ?? [])
     .filter((r) => r.state === 'completed' || r.state === 'approved')
-    .filter((r) => r.payment_id == null || !voided.has(Number(r.payment_id)))
+    .filter((r) => {
+      const ids = refundedPaymentIds(r);
+      return ids.length === 0 || !ids.every((id) => voided.has(id));
+    })
     .reduce((sum, r) => sum + Number(r.amount || 0), 0);
   const retained = Math.round((received - returned) * 100) / 100;
   return retained > 0.01 ? retained : 0;

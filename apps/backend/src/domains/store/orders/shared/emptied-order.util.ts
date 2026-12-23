@@ -103,6 +103,7 @@ interface EmptiedRefund {
   state?: string | null;
   amount?: Money;
   payment_id?: number | null;
+  notes?: string | null;
   withholding_reversed?: Money;
   shipping_refund?: Money;
   tax_refund?: Money;
@@ -180,13 +181,36 @@ export function continuesInNewOrder(
   return hasReceivedMoney(payments) || hasOnlineCharge(payments);
 }
 
-/** El reembolso de un pago ya anulado no descuenta lo que se cobró después. */
+const CASH_CANCELLATION_NOTES = 'Cancelación; pagos en efectivo: ';
+
+/**
+ * Nota del reembolso en efectivo de una cancelación. Con varios pagos queda sin
+ * `payment_id`: esta lista es el único rastro de cuáles devolvió. El detalle de
+ * la orden en la web lee el mismo texto (`emptied-order.util.ts`).
+ */
+export function cashCancellationNotes(payment_ids: ReadonlyArray<number>): string {
+  return `${CASH_CANCELLATION_NOTES}${payment_ids.join(', ')}`;
+}
+
+function refundedPaymentIds(refund: {
+  payment_id?: number | null;
+  notes?: string | null;
+}): number[] {
+  if (refund.payment_id != null) return [refund.payment_id];
+  if (!refund.notes?.startsWith(CASH_CANCELLATION_NOTES)) return [];
+  return refund.notes.slice(CASH_CANCELLATION_NOTES.length).split(', ').map(Number);
+}
+
+/** El reembolso de pagos ya anulados no descuenta lo que se cobró después. */
 function isRefundOfVoidedPayment(
-  refund: { payment_id?: number | null },
+  refund: { payment_id?: number | null; notes?: string | null },
   payments?: ReadonlyArray<{ id?: number; state: string }> | null,
 ): boolean {
-  if (refund.payment_id == null) return false;
-  return (payments ?? []).some((p) => p.id === refund.payment_id && p.state === 'cancelled');
+  const ids = refundedPaymentIds(refund);
+  return (
+    ids.length > 0 &&
+    ids.every((id) => (payments ?? []).some((p) => p.id === id && p.state === 'cancelled'))
+  );
 }
 
 /** Dinero de la venta en un pago: sin el sobrante que ya es saldo a favor. */

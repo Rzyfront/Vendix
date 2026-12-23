@@ -87,6 +87,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     state?: string | null;
     amount?: Prisma.Decimal | number | string;
     payment_id?: number | null;
+    notes?: string | null;
   }>;
   /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */
   lodging_folio?: { id: number } | null;

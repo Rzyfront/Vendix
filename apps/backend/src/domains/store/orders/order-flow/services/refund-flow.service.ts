@@ -36,6 +36,7 @@ import {
   REFUND_LEDGER_STATES,
 } from './refund-calculation.service';
 import { RefundCoverageService } from './refund-coverage.service';
+import { cashCancellationNotes } from '../../shared/emptied-order.util';
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
 import { resolveRefundStockUnits } from '../../../products/services/packaging.util';
 import { CreateRefundDto } from '../dto/create-refund.dto';
@@ -559,7 +560,7 @@ export class RefundFlowService {
         shipping_refund: breakdown.shipping,
         currency: order.currency,
         reason,
-        notes: `Cancelación; pagos en efectivo: ${paymentIds.join(', ')}`,
+        notes: cashCancellationNotes(paymentIds),
         refund_method: 'cash',
         state: 'processing',
         processed_by_user_id: RequestContextService.getUserId(),

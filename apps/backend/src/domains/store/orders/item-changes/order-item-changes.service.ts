@@ -2521,7 +2521,7 @@ export class OrderItemChangesService {
     const [refunds, lodging_folio, reopenInvoiceBlock, undeliveredDispatchNote, openServiceSession, links] = await Promise.all([
       db.refunds.findMany({
         where: { order_id: order.id },
-        select: { state: true, amount: true, payment_id: true },
+        select: { state: true, amount: true, payment_id: true, notes: true },
       }),
       db.lodging_folios.findFirst({ where: { order_id: order.id }, select: { id: true } }),
       findReopenInvoiceBlock(db, order.id),

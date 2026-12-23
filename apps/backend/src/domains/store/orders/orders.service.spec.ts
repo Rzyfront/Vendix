@@ -1592,6 +1592,7 @@ describe('OrdersService', () => {
         state: true,
         amount: true,
         payment_id: true,
+        notes: true,
         refund_items: { select: { refund_amount: true } },
       });
     });

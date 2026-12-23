@@ -294,6 +294,7 @@ export interface Order {
     amount: number | string;
     /** Pago que devolvió (null si se repartió entre varios). */
     payment_id?: number | null;
+    notes?: string | null;
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;

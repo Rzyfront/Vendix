@@ -20,6 +20,8 @@ import {
   isEmptiedOrder,
   remaindersByPayment,
   retainedMoney,
+  returnedRefunds,
+  cashCancellationNotes,
 } from '../shared/emptied-order.util';
 
 /**
@@ -295,6 +297,22 @@ describe('orden sin ítems activos — reglas puras', () => {
     expect(canCreditPayment({ ...credit, order_items: [{ id: 3, quantity: 1, cancelled_at: null }] })).toEqual({ enabled: true });
   });
 
+  it('la devolución de dos pagos en efectivo ya anulados no descuenta un pago nuevo', () => {
+    const old = (state: string) => [pay(10, state, 3000), pay(11, state, 2000)];
+    const both = refund(null, 5000, { notes: cashCancellationNotes([10, 11]) });
+    const order = snapshot({ payments: [...old('cancelled'), online(12, 'succeeded', 8000)], refunds: [both] });
+    expect(retainedMoney(order).toNumber()).toBe(8000);
+    expect(returnedRefunds(order)).toEqual([]);
+    expect(remaindersByPayment(order.payments, order.refunds).get(12)!.cash.toNumber()).toBe(8000);
+    // Si esos pagos siguen contando (cierran como devueltos), su devolución también.
+    const live = { ...order, payments: [...old('refunded'), online(12, 'succeeded', 8000)] };
+    expect(retainedMoney(live).toNumber()).toBe(8000);
+    expect(returnedRefunds(live)).toHaveLength(1);
+    // Un pago anulado sin devolver no absorbe la devolución de otro: saldría dos veces.
+    const other = { payments: [pay(9, 'cancelled', 5000), pay(10, 'partially_refunded', 6000)], refunds: [refund(null, 5000)] };
+    expect(retainedMoney(other).toNumber()).toBe(1000);
+  });
+
   it('reparte un reembolso sin pago enlazado primero sobre el efectivo', () => {
     const rest = remaindersByPayment(
       [pay(10, 'refunded', 60, 'card'), pay(11, 'refunded', 50, 'cash')],
@@ -481,6 +499,21 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       expect(db.accounts_receivable.findMany.mock.calls[0][0].where).toMatchObject({
         source_id: ORDER_ID, store_id: 4,
       });
+    });
+
+    it('tras cancelar con dos pagos en efectivo y reactivar: devuelve el pago nuevo completo', async () => {
+      const { service, db, refundFlow } = build(
+        {
+          state: 'created', internal_notes: null, order_items: [CANCELLED], grand_total: D(0), shipping_cost: D(0),
+          payments: [pay(8, 'cancelled', 3000), pay(9, 'cancelled', 2000), online(10, 'succeeded', 8000, LATE)],
+        },
+        [refund(null, 5000, { notes: cashCancellationNotes([8, 9]) })],
+      );
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+      const [, , legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+      expect(legs.map((l: any) => [l.payment_id, l.amount.toNumber()])).toEqual([[10, 8000]]);
+      expect(db.payments.update.mock.calls.map(([c]: any) => [c.where.id, c.data.state])).toEqual([[10, 'cancelled']]);
+      expect(db.refunds.findMany.mock.calls[0][0].select.notes).toBe(true);
     });
 
     it('junto a un cobro asentado, envío y propina salen solo del asentado', async () => {

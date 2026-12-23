@@ -42,6 +42,23 @@ describe('emptied-order.util (QUI-1311)', () => {
     expect(retainedOrderMoney(null)).toBe(0);
   });
 
+  it('dos pagos en efectivo ya devueltos y anulados no tapan un pago nuevo', () => {
+    const paid = (notes: string | null, state = 'cancelled') => order({
+      payments: [
+        { id: 1, state, amount: 3000 },
+        { id: 2, state, amount: 2000 },
+        { id: 3, state: 'succeeded', amount: 8000 },
+      ],
+      refunds: [{ state: 'completed', amount: 5000, payment_id: null, notes }],
+    });
+    const notes = 'Cancelación; pagos en efectivo: 1, 2';
+    expect(retainedOrderMoney(paid(notes))).toBe(8000);
+    // Si esos pagos siguen contando, su devolución también.
+    expect(retainedOrderMoney(paid(notes, 'refunded'))).toBe(8000);
+    // Sin saber qué pagos cubrió, descuenta como siempre.
+    expect(retainedOrderMoney(paid(null))).toBe(3000);
+  });
+
   it('en una venta a crédito cuenta los abonos recibidos en Cartera', () => {
     const credit = { payment_form: '2', total_paid: 40, payments: [], refunds: [] };
     expect(retainedOrderMoney(order(credit))).toBe(40);

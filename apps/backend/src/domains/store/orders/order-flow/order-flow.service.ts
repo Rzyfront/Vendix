@@ -5579,7 +5579,7 @@ export class OrderFlowService {
     const [refunds, itemsWithKitchen] = await Promise.all([
       this.prisma.refunds.findMany({
         where: { order_id: orderId },
-        select: { state: true, amount: true, payment_id: true },
+        select: { state: true, amount: true, payment_id: true, notes: true },
       }),
       this.prisma.order_items.findMany({
         where: { order_id: orderId },
@@ -10450,6 +10450,7 @@ export class OrderFlowService {
         state: true,
         amount: true,
         payment_id: true,
+        notes: true,
         withholding_reversed: true,
         shipping_refund: true,
         tax_refund: true,
