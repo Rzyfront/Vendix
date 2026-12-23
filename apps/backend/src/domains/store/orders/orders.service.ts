@@ -1,4 +1,4 @@
-import { ORDER_LINK_EVENTS, isEmptiedOrder, readOrderLinks, retainedMoney } from './shared/emptied-order.util';
+import { ORDER_LINK_EVENTS, continuesInNewOrder, isEmptiedOrder, readOrderLinks, retainedMoney } from './shared/emptied-order.util';
 import {
   ORDER_CREATOR_SELECT,
   ORDER_PERSON_SELECT,
@@ -4584,6 +4584,34 @@ export class OrdersService {
     }
   }
 
+  /**
+   * QUI-1311 — una orden sin ítems activos que ya tuvo dinero o tiene un cobro en
+   * línea sigue en otra orden (R32): «Modificar» la crea, estas rutas no.
+   */
+  private async assertNotContinuedElsewhere(
+    orderId: number,
+    order: { state: string },
+  ): Promise<void> {
+    const order_items = await this.prisma.order_items.findMany({
+      where: { order_id: orderId },
+      select: { cancelled_at: true, quantity: true, refunded_qty: true },
+    });
+    if (!isEmptiedOrder({ state: order.state, order_items })) return;
+    const payments = await this.prisma.payments.findMany({
+      where: { order_id: orderId },
+      select: {
+        state: true,
+        paid_at: true,
+        store_payment_method: {
+          select: { system_payment_method: { select: { type: true, processing_mode: true } } },
+        },
+      },
+    });
+    if (continuesInNewOrder(payments)) {
+      throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NEW_ORDER_001);
+    }
+  }
+
   async updateOrderItems(id: number, dto: UpdateOrderItemsDto) {
     this.assertNoNewDraftOptions(dto.items);
     // PR #1004: Insumo y Uso interno nunca se venden; mismo guard que el
@@ -4597,6 +4625,7 @@ export class OrdersService {
     }
 
     await this.assertTableOrderEditable(id, order.store_id);
+    await this.assertNotContinuedElsewhere(id, order);
     await this.assertOrderNotInvoiceLocked(id);
     // QUI-1259: el saldo, las cuotas y la CxC de un crédito no siguen al total.
     await this.orderFlowService.assertNoCreditAbono(
@@ -5376,6 +5405,7 @@ export class OrdersService {
 
     // ADR-07: protege ambos escritores de ítems con la misma regla.
     await this.assertTableOrderEditable(orderId, storeId);
+    await this.assertNotContinuedElsewhere(orderId, existingOrder);
     await this.assertOrderNotInvoiceLocked(orderId);
     await this.assertNoEditorPlanBookings(storeId, dto.items);
 

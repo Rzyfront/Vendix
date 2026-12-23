@@ -1923,6 +1923,18 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'La orden ya continúa en otra orden. Agrega los ítems allí.',
   },
+  ORD_EMPTIED_NEW_ORDER_001: {
+    code: 'ORD_EMPTIED_NEW_ORDER_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden no tiene ítems activos y ya tuvo un cobro: los ítems nuevos van en otra orden. Usa «Modificar» en el detalle de la orden.',
+  },
+  TABLE_SESSION_MONEY_RETAINED_001: {
+    code: 'TABLE_SESSION_MONEY_RETAINED_001',
+    httpStatus: 409,
+    devMessage:
+      'La cuenta de la mesa se quedó sin ítems y conserva un pago sin devolver. Cierra la mesa, abre una cuenta nueva y cancela la orden anterior para devolver el dinero.',
+  },
   ORD_EMPTIED_SERVICE_SESSION_001: {
     code: 'ORD_EMPTIED_SERVICE_SESSION_001',
     httpStatus: 409,

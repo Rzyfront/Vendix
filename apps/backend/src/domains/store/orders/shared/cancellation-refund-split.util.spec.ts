@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { splitLineForPartialCancel } from '../order-flow/utils/partial-cancel.util';
+import { repriceLineForQuantity } from '../utils/line-quantity-reprice.util';
 import { RefundCalculationService } from '../order-flow/services/refund-calculation.service';
 import {
   linesInCreditSale,
@@ -171,6 +172,61 @@ describe('unidades canceladas en parte después de vender a crédito', () => {
     const line = row(1, 4, 10_000, 0.19);
     const events = [cancelUnits(line, 1, 5), cancelUnits(line, 1, 20)];
     expect(pendingOf(NOTHING, [line], events)).toEqual([30_000, 5_700, 0, 0]);
+  });
+
+  describe('unidades cambiadas con «Modificar» (`item_updated`), que tampoco mueve la deuda', () => {
+    /** Cambia la cantidad con la misma función del servicio y deja el evento del historial. */
+    const modify = (line: any, quantity: number, minute: number) => {
+      const from = line.quantity;
+      const next = repriceLineForQuantity(line, quantity, quantity / from);
+      line.order_item_taxes = next.newTaxRows.map((t: any, i: number) => ({ ...line.order_item_taxes[i], ...t }));
+      line.quantity = quantity;
+      line.total_price = D(next.newBase);
+      return {
+        order_item_id: line.id, created_at: at(minute),
+        payload: { origin: 'order_item_changes', quantity, changes: [{ field: 'quantity', from, to: quantity }] },
+      };
+    };
+
+    it('de 2 a 1 y se reembolsa la que queda: faltan $100.000 y $19.000', () => {
+      const line = row(1, 2, 100_000, 0.19);
+      const events = [modify(line, 1, 20)];
+      expect(pendingOf(NOTHING, [line], events, [byItems([item(1, 100_000, 19_000)])])).toEqual([100_000, 19_000, 0, 0]);
+    });
+
+    it('bajada antes de vender: no cuenta', () => {
+      const line = row(1, 2, 100_000, 0.19);
+      const events = [modify(line, 1, 5)];
+      expect(pendingOf(NOTHING, [line], events)).toEqual([100_000, 19_000, 0, 0]);
+    });
+
+    it('bajar y volver a subir: no inventa unidades', () => {
+      const line = row(1, 2, 100_000, 0.19);
+      const events = [modify(line, 1, 20), modify(line, 2, 21)];
+      expect(pendingOf(NOTHING, [line], events)).toEqual([200_000, 38_000, 0, 0]);
+    });
+
+    it.each([true, false])('mezclado con cancelar unidades (valor guardado: %s): vuelve a sumar la venta', (stored) => {
+      const line = row(1, 5, 10_000, 0.08);
+      const events = [modify(line, 3, 20), cancelUnits(line, 1, 21, stored)];
+      expect(pendingOf(NOTHING, [line], events)).toEqual([50_000, 4_000, 0, 0]);
+      const back = row(2, 2, 10_000, 0.08);
+      const mixed = [cancelUnits(back, 1, 20, stored), modify(back, 2, 21)];
+      expect(pendingOf(NOTHING, [back], mixed)).toEqual([20_000, 1_600, 0, 0]);
+    });
+
+    it('la propina por porcentaje también vuelve a ser la que se vendió', () => {
+      const line = row(1, 2, 100_000, 0.19);
+      const events = [modify(line, 1, 20)];
+      const order = { ...NOTHING, tip_type: 'percentage', tip_value: D(10), tip_amount: D(11_900) };
+      expect(pendingOf(order, [line], events)).toEqual([200_000, 38_000, 0, 23_800]);
+    });
+
+    it('una edición que no cambia la cantidad no suma nada', () => {
+      const line = row(1, 2, 100_000, 0);
+      const events = [{ order_item_id: 1, created_at: at(20), payload: { changes: [{ field: 'notes', from: null, to: 'x' }] } }];
+      expect(pendingOf(NOTHING, [line], events)).toEqual([200_000, 0, 0, 0]);
+    });
   });
 
   it('una cancelación completa no se suma dos veces y las de otra línea no se mezclan', () => {

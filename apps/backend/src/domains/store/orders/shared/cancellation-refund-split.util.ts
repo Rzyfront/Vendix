@@ -67,7 +67,10 @@ export interface SoldLine {
   }> | null;
 }
 
-/** Evento `item_cancelled` del historial. Solo cuentan los de `partial`. */
+/**
+ * Evento `item_cancelled` (solo cuentan los de `partial`) o `item_updated` (solo
+ * los que cambian la cantidad: «Modificar» tampoco mueve la deuda).
+ */
 export interface ItemCancelledEvent {
   order_item_id?: number | null;
   created_at: Date;
@@ -112,11 +115,19 @@ export function linesInCreditSale<T extends Pick<SoldLine, 'cancelled_at'>>(
   );
 }
 
+/** Unidades que una edición quitó de la línea; negativo si las aumentó. */
+const unitsLowered = (payload: Record<string, unknown>): number => {
+  const changes = Array.isArray(payload.changes) ? payload.changes : [];
+  const change = changes.find((c) => c?.field === 'quantity');
+  return change ? Number(change.from ?? 0) - Number(change.to ?? 0) : 0;
+};
+
 /**
- * Unidades canceladas en parte después de vender a crédito. La línea se reduce
- * en sitio y la deuda no baja, así que se suman como si fueran una línea
- * cancelada completa. El valor sale del evento; los anteriores a QUI-1311 no lo
- * guardaban y se recalcula con la misma fórmula que redujo la línea.
+ * Unidades canceladas en parte, o bajadas con «Modificar», después de vender a
+ * crédito. La línea se reduce en sitio y la deuda no baja, así que se suman como
+ * si fueran una línea cancelada completa. El valor sale del evento; los anteriores a QUI-1311 no lo
+ * guardaban y se recalcula con la misma fórmula que redujo la línea. Una edición
+ * tampoco lo guarda, y puede volver a subir la cantidad: ahí cuenta el neto.
  */
 export function partialUnitsInCreditSale(
   lines: ReadonlyArray<SoldLine>,
@@ -130,15 +141,20 @@ export function partialUnitsInCreditSale(
       if (soldAt != null && event.created_at.getTime() < soldAt) return [];
       const payload = (event.payload ?? {}) as Record<string, unknown>;
       const units = Number(payload.quantity_cancelled ?? 0);
-      return payload.partial === true && units > 0 ? [{ units, payload }] : [];
+      if (payload.partial === true && units > 0) return [{ units, payload }];
+      const lowered = unitsLowered(payload);
+      return lowered !== 0 ? [{ units: lowered, payload }] : [];
     });
-    if (cancelled.length === 0) return [];
+    const quantitySold = cancelled.reduce((sum, { units }) => sum + units, 0);
+    if (quantitySold <= 0) return [];
+    // Si la línea volvió a subir, lo guardado en cada evento ya no suma el neto.
+    const raised = cancelled.some(({ units }) => units < 0);
 
     let total = ZERO;
     let tax = ZERO;
     let legacyUnits = 0;
     for (const { units, payload } of cancelled) {
-      if (typeof payload.total_price_cancelled !== 'number') {
+      if (raised || typeof payload.total_price_cancelled !== 'number') {
         legacyUnits += units;
         continue;
       }
@@ -162,7 +178,7 @@ export function partialUnitsInCreditSale(
       {
         cancelled_at: line.cancelled_at ?? new Date(),
         total_price: total,
-        quantity: cancelled.reduce((sum, { units }) => sum + units, 0),
+        quantity: quantitySold,
         order_item_taxes: [{ tax_amount: tax }],
       },
     ];

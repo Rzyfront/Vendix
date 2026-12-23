@@ -10640,7 +10640,7 @@ export class OrderFlowService {
       },
     });
     const events = await client.order_events.findMany({
-      where: { order_id: order.id, event_type: 'item_cancelled' },
+      where: { order_id: order.id, event_type: { in: ['item_cancelled', 'item_updated'] } },
       select: { order_item_id: true, created_at: true, payload: true },
     });
     const sold = [

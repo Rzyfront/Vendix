@@ -37,6 +37,7 @@ import {
   REFUNDED_LINE_CLOSED_BY_CANCEL_SQL,
 } from '../analytics-metrics.contract';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { UNBOOKED_REFUND_KEY } from '../../accounting/auto-entries/manual-refund-accounting.util';
 import {
   isServiceDepositSale,
   SERVICE_DEPOSIT_MOVEMENT_SOURCE,
@@ -1464,6 +1465,7 @@ export class FinancialAnalyticsService {
    * refunded and then cancelled. Cancelling empties the order's totals, so the
    * value comes from its refunds (the whole sale). Return-rate base only: its
    * refund stays in the numerator, so the sale must stay in the denominator.
+   * Money that was never booked as a sale (inside `subtotal_refund`) is left out.
    */
   private async aggregateRefundedSalesCancelled(
     storeId: number,
@@ -1478,6 +1480,7 @@ export class FinancialAnalyticsService {
         COALESCE(SUM(
           COALESCE(r.subtotal_refund, 0) + COALESCE(r.shipping_refund, 0)
             * (1 - COALESCE(o.shipping_tax_amount / NULLIF(o.shipping_cost, 0), 0))
+            - COALESCE((r.gateway_response->>${UNBOOKED_REFUND_KEY}::text)::numeric, 0)
         ), 0) AS cancelled_sales
       FROM refunds r
       INNER JOIN orders o ON o.id = r.order_id
@@ -1529,6 +1532,33 @@ export class FinancialAnalyticsService {
       WHERE t.residue > 0 AND t.residue <= t.tip
     `;
     return Number(rows?.[0]?.tip_refund ?? 0);
+  }
+
+  /**
+   * QUI-1311 — money returned by a cancellation that had entered without being
+   * booked as a sale (`UNBOOKED_REFUND_KEY`). It never was revenue, so the
+   * return-rate numerator leaves it out; the money cards keep it.
+   */
+  private async aggregateUnbookedRefunds(
+    storeId: number,
+    startDate: Date,
+    endDate: Date,
+  ): Promise<number> {
+    const states = sqlStateList([...REFUND_RECOGNIZED_STATES]);
+    const rows = await (this.prisma.withoutScope() as any).$queryRaw<
+      Array<{ unbooked_refund: unknown }>
+    >`
+      SELECT COALESCE(SUM(
+        (r.gateway_response->>${UNBOOKED_REFUND_KEY}::text)::numeric
+      ), 0) AS unbooked_refund
+      FROM refunds r
+      INNER JOIN orders o ON o.id = r.order_id
+      WHERE o.store_id = ${storeId}
+        AND r.state IN (${states})
+        AND r.created_at >= ${startDate}
+        AND r.created_at <= ${endDate}
+    `;
+    return Number(rows?.[0]?.unbooked_refund ?? 0);
   }
 
   private async computeProfitLossSummary(
@@ -2045,6 +2075,8 @@ export class FinancialAnalyticsService {
       previousTipRefund,
       currentCancelledSales,
       previousCancelledSales,
+      currentUnbookedRefund,
+      previousUnbookedRefund,
     ] = await Promise.all([
       this.prisma.refunds.aggregate({
         where: {
@@ -2185,6 +2217,8 @@ export class FinancialAnalyticsService {
         previousStartDate,
         previousEndDate,
       ),
+      this.aggregateUnbookedRefunds(storeId, startDate, endDate),
+      this.aggregateUnbookedRefunds(storeId, previousStartDate, previousEndDate),
     ]);
 
     const currentRevenue = computeOperatingRevenue({
@@ -2269,12 +2303,14 @@ export class FinancialAnalyticsService {
       totalRefunds -
       taxRefunds -
       Number(currentShippingTaxRefund || 0) -
-      Number(currentTipRefund || 0);
+      Number(currentTipRefund || 0) -
+      Number(currentUnbookedRefund || 0);
     const previousPreTaxRefunds =
       previousRefunds -
       previousTaxRefunds -
       Number(previousShippingTaxRefund || 0) -
-      Number(previousTipRefund || 0);
+      Number(previousTipRefund || 0) -
+      Number(previousUnbookedRefund || 0);
     // `null` (not 0) without operating revenue: a rate over no base is not
     // "0 % returns", it is "no base" (metrics contract, growth rule).
     const rateBase = currentRevenue + currentCancelledSales;

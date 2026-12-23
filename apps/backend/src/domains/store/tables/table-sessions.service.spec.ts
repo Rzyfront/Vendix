@@ -1237,6 +1237,37 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect((service as any).stockLevelManager.reserveStock).not.toHaveBeenCalled();
     });
 
+    describe('QUI-1311 — cuenta que se quedó sin productos', () => {
+      const PAID = { id: 9, state: 'succeeded', amount: 8000, withheld_amount: 0, gateway_response: null };
+      const closedLine = { cancelled_at: new Date(), quantity: 1, refunded_qty: 0 };
+      const add = (check: Record<string, unknown>) => {
+        prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+        prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+        prismaMock.order_items.create.mockResolvedValue({ id: 707 });
+        prismaMock.orders.update.mockResolvedValue({});
+        prismaMock.orders.findFirst.mockResolvedValue({
+          state: 'draft', payment_form: '1', total_paid: 0,
+          order_items: [closedLine], payments: [PAID], refunds: [], ...check,
+        });
+        return service.addItems(1, { items: [{ product_id: 51, quantity: 1 }] } as any);
+      };
+
+      it('con un pago sin devolver no recibe productos: ese dinero no paga lo nuevo', async () => {
+        await expect(add({})).rejects.toMatchObject({ errorCode: 'TABLE_SESSION_MONEY_RETAINED_001' });
+        expect(prismaMock.order_items.create).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['sin pagos', { payments: [] }],
+        ['con el cobro en línea todavía pendiente', { payments: [{ ...PAID, state: 'pending' }] }],
+        ['con el pago ya devuelto', { refunds: [{ state: 'completed', amount: 8000, payment_id: 9, notes: null }] }],
+        ['con pago, pero con un producto activo', { order_items: [closedLine, { ...closedLine, cancelled_at: null }] }],
+      ])('%s sigue recibiendo productos', async (_name, check) => {
+        await add(check);
+        expect(prismaMock.order_items.create).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('reserves a physical item in the table transaction', async () => {
       prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
       prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);

@@ -3880,6 +3880,48 @@ describe('OrdersService', () => {
     });
   });
 
+  describe('QUI-1311 — orden sin productos activos que sigue en otra', () => {
+    const line = { cancelled_at: new Date(), quantity: 1, refunded_qty: 0 };
+    const online = (state: string) => ({
+      state, paid_at: null,
+      store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+    });
+    const PASSED = new Error('pasó la regla');
+
+    const edit = async (route: 'items' | 'editor', items: unknown[], payments: unknown[]) => {
+      const order = { id: 500, store_id: 1, state: 'draft', active_financial_split_id: null };
+      jest.spyOn(service, 'findOne').mockResolvedValue(order as any);
+      jest.spyOn(service, 'assertTableOrderEditable').mockResolvedValue(undefined);
+      // Primer control después de la regla: si se llega, la regla dejó pasar.
+      jest.spyOn(service as any, 'assertOrderNotInvoiceLocked').mockRejectedValue(PASSED);
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 99 } as any);
+      mockPrismaService.orders.findFirst.mockResolvedValue(order as any);
+      mockPrismaService.order_items.findMany.mockResolvedValue(items as any);
+      mockPrismaService.payments.findMany.mockResolvedValue(payments as any);
+      try {
+        await (route === 'items'
+          ? service.updateOrderItems(500, { items: [] } as any)
+          : service.updateOrderFromEditor(500, { items: [] } as any));
+        return null;
+      } catch (error) {
+        return error;
+      } finally {
+        jest.restoreAllMocks();
+      }
+    };
+
+    it.each(['items', 'editor'] as const)('PUT /%s la rechaza si tuvo o puede recibir un cobro', async (route) => {
+      for (const payment of [online('pending'), online('cancelled'), { state: 'succeeded', paid_at: new Date() }]) {
+        expect(await edit(route, [line], [payment])).toMatchObject({ errorCode: 'ORD_EMPTIED_NEW_ORDER_001' });
+      }
+    });
+
+    it.each(['items', 'editor'] as const)('PUT /%s la deja si nunca tuvo cobro, o si le queda un producto', async (route) => {
+      expect(await edit(route, [line], [])).toBe(PASSED);
+      expect(await edit(route, [line, { ...line, cancelled_at: null }], [online('pending')])).toBe(PASSED);
+    });
+  });
+
   describe('assertTotalNotBelowPaid — B22', () => {
     const tx = (
       amounts: Array<string | number>,

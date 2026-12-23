@@ -10,6 +10,7 @@ import {
   MANUAL_REFUND_DELIVERY_KEY,
   ManualRefundDeliveryService,
 } from '../../accounting/auto-entries/manual-refund-delivery.service';
+import { FinancialAnalyticsService } from '../../analytics/services/financial-analytics.service';
 import { computeSessionProductSales } from '../../analytics/services/session-product-sales.calculator';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
 import { OrderFlowService } from '../order-flow/order-flow.service';
@@ -449,7 +450,14 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     expect(events.emit.mock.calls.filter(([name]) => name === 'refund.completed')).toHaveLength(0);
     const [done] = results.filter((r) => r.status === 'fulfilled') as PromiseFulfilledResult<any>[];
     expect(done.value.warnings).toEqual([expect.stringContaining('Devuélvelo a mano')]);
+    // La tasa de devoluciones no lo cuenta: nunca fue una venta.
+    const analytics: any = Object.assign(Object.create(FinancialAnalyticsService.prototype), { prisma });
+    const from = new Date(run - 60_000);
+    const unbooked = () => analytics.aggregateUnbookedRefunds(storeId, from, new Date(Date.now() + 60_000));
+    const before = await unbooked();
     expect(await payByHand(orderId, order.refunds[0].id)).toEqual([]);
+    expect((await unbooked()) - before).toBe(PRICE);
+    expect(await analytics.aggregateRefundedSalesCancelled(storeId, from, new Date(Date.now() + 60_000))).toEqual(expect.any(Number));
   });
 
   it('productos reembolsados en efectivo y un pago en línea que entró tarde: «Cancelar» devuelve el de línea, sin asiento', async () => {
@@ -738,6 +746,29 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       expect(refunds.map((r) => [Number(r.amount), Number(r.subtotal_refund), Number(r.tax_refund), r.state])).toEqual([
         [119_000, 100_000, 19_000, 'completed'],
         [119_000, 100_000, 19_000, 'processing'],
+      ]);
+      expect(await payByHand(orderId, refunds[1].id)).toEqual([
+        expect.objectContaining({ amount: 119_000, subtotal: 100_000, tax_amount: 19_000, tip_amount: 0, shipping: 0 }),
+      ]);
+    });
+
+    it('2 unidades de $100.000 + 19 %, bajada a 1 con «Modificar» y la otra reembolsada: $100.000 y $19.000 de impuesto', async () => {
+      const orderId = await creditOrder([line(2, 100_000, 0.19)], { subtotal: 200_000, tax: 38_000 }, { state: 'created' });
+      const [item] = await itemsOf(orderId);
+      const change = { update: [{ order_item_id: item.id, quantity: 1 }] };
+      const { version } = await asStaff(() => itemChanges.preview(orderId, change as any));
+      await asStaff(() => itemChanges.apply(orderId, { ...change, expected_version: version } as any));
+      const reduced = await snapshot(orderId);
+      expect([reduced.order_items[0].quantity, Number(reduced.grand_total)]).toEqual([1, 119_000]);
+      const payment = await pay(orderId, 238_000, 'partially_refunded', onlineMethodId);
+      await db.orders.update({ where: { id: orderId }, data: { total_paid: 238_000, remaining_balance: 0, grand_total: 0 } });
+      await refundLine(orderId, payment.id, item.id, 100_000, 19_000);
+
+      await cancel(orderId);
+
+      const { refunds } = await snapshot(orderId);
+      expect(refunds.map((r) => [Number(r.amount), Number(r.subtotal_refund), Number(r.tax_refund)])).toEqual([
+        [119_000, 100_000, 19_000], [119_000, 100_000, 19_000],
       ]);
       expect(await payByHand(orderId, refunds[1].id)).toEqual([
         expect.objectContaining({ amount: 119_000, subtotal: 100_000, tax_amount: 19_000, tip_amount: 0, shipping: 0 }),

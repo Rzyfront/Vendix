@@ -371,6 +371,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden ya no tiene productos activos, así que no recibe abonos ni condonaciones, ni se puede finalizar. Cancélala para anular la deuda o devolver el dinero.',
   ORD_EMPTIED_CONTINUED_001:
     'Esta orden ya continúa en otra orden. Abre el enlace del detalle y agrega los productos allí. Si esa orden está cancelada, reactívala primero.',
+  ORD_EMPTIED_NEW_ORDER_001:
+    'Esta orden ya no tiene productos activos y ya tuvo un cobro, así que lo nuevo va en otra orden. Abre el detalle de la orden y usa Modificar.',
+  TABLE_SESSION_MONEY_RETAINED_001:
+    'Esta cuenta se quedó sin productos y conserva un pago sin devolver, así que no recibe productos nuevos. El personal debe cerrar la mesa y abrir una cuenta nueva; el pago se devuelve cancelando la orden anterior.',
   ORD_EMPTIED_SERVICE_SESSION_001:
     'Esta orden tiene una atención de estación abierta. Ciérrala en Estaciones de Servicio antes de agregarle productos, o cancela la orden.',
   ORD_EMPTIED_CREDIT_001:

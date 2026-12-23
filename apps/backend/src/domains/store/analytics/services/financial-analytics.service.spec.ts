@@ -2006,6 +2006,8 @@ describe('FinancialAnalyticsService', () => {
       tipRefund?: [number, number];
       /** Refunded sales cancelled later (QUI-1311): [current, previous]. */
       cancelledSales?: [number, number];
+      /** Money returned that was never a sale (QUI-1311): [current, previous]. */
+      unbooked?: [number, number];
       series?: Array<{ period: string; amount: number; count: number }>;
     }) => {
       prisma.refunds.aggregate
@@ -2041,10 +2043,14 @@ describe('FinancialAnalyticsService', () => {
       const shippingTaxQueue = [...(opts.shippingTax ?? [0, 0])];
       const tipQueue = [...(opts.tipRefund ?? [0, 0])];
       const cancelledSalesQueue = [...(opts.cancelledSales ?? [0, 0])];
+      const unbookedQueue = [...(opts.unbooked ?? [0, 0])];
       prisma.$queryRaw.mockImplementation((q: any) => {
         const text = sqlText(q);
         if (text.includes('AS tip_refund')) {
           return Promise.resolve([{ tip_refund: tipQueue.shift() ?? 0 }]);
+        }
+        if (text.includes('AS unbooked_refund')) {
+          return Promise.resolve([{ unbooked_refund: unbookedQueue.shift() ?? 0 }]);
         }
         if (text.includes('AS cancelled_sales')) {
           return Promise.resolve([
@@ -2119,6 +2125,21 @@ describe('FinancialAnalyticsService', () => {
       expect(result.return_rate).toBe(10); // 300 / (2700 + 300)
       expect(result.previous_return_rate).toBe(5); // 100 / (1900 + 100)
       expect(result.revenue_for_period).toBe(2700);
+    });
+
+    it('QUI-1311: el dinero que entró sin venta y se devolvió no sube la tasa, pero sí sale en el total', async () => {
+      setupSummary({
+        current: { amount: 308, subtotal: 308, tax: 0, shipping: 0, count: 2 },
+        previous: { amount: 105, count: 2 },
+        revenue: [3000, 2000],
+        unbooked: [8, 5],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.return_rate).toBe(10); // (308 - 8) / 3000
+      expect(result.previous_return_rate).toBe(5); // (105 - 5) / 2000
+      expect(result.total_refunds).toBe(308);
     });
 
     it('QUI-631: a store that sells WITHOUT tax keeps the same return rate (base = total)', async () => {
@@ -2407,7 +2428,8 @@ describe('FinancialAnalyticsService', () => {
       expect(topProducts).toBeDefined();
       // QUI-1293: + the two tip-returned queries (current, previous).
       // QUI-1311: + the two refunded-then-cancelled sales queries.
-      expect(calls).toHaveLength(9);
+      // QUI-1311: + the two never-booked refund queries.
+      expect(calls).toHaveLength(11);
       for (const q of calls) {
         expect(q.text).toContain('o.store_id = ');
         expect(q.values).toContain(42);
