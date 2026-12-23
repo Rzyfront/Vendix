@@ -164,9 +164,7 @@ jobs:
           MONITOR_TELEGRAM_CHAT_ID=\$(echo "\$APP_SECRETS" | python3 -c "import sys, json; data=json.load(sys.stdin); print(data.get('MONITOR_TELEGRAM_CHAT_ID', ''))")
           MONITOR_TELEGRAM_MAX_PER_MINUTE=\$(echo "\$APP_SECRETS" | python3 -c "import sys, json; data=json.load(sys.stdin); print(data.get('MONITOR_TELEGRAM_MAX_PER_MINUTE', ''))")
 
-          # Email reception P0: independent pilot flag, default disabled; no provisioning here.
-          EMAIL_RECEPTION_ENABLED=\$(echo "\$APP_SECRETS" | python3 -c "import sys, json; data=json.load(sys.stdin); print(str(data.get('EMAIL_RECEPTION_ENABLED', 'false')).lower())")
-          EMAIL_RECEPTION_STORE_ALLOWLIST=\$(echo "\$APP_SECRETS" | python3 -c "import sys, json; data=json.load(sys.stdin); print(str(data.get('EMAIL_RECEPTION_STORE_ALLOWLIST', '')))")
+          # Email reception: on only when queue, topic and bucket are all set (empty = off); no provisioning here.
           EMAIL_RECEPTION_ENVIRONMENT=\$(echo "\$APP_SECRETS" | python3 -c "import sys, json; data=json.load(sys.stdin); print(str(data.get('EMAIL_RECEPTION_ENVIRONMENT', 'production')))")
           EMAIL_RECEPTION_DOMAIN=\$(echo "\$APP_SECRETS" | python3 -c "import sys, json; data=json.load(sys.stdin); print(str(data.get('EMAIL_RECEPTION_DOMAIN', 'recepcion.vendix.online')))")
           EMAIL_RECEPTION_AWS_REGION=\$(echo "\$APP_SECRETS" | python3 -c "import sys, json; data=json.load(sys.stdin); print(str(data.get('EMAIL_RECEPTION_AWS_REGION', 'us-east-1')))")
@@ -342,8 +340,6 @@ jobs:
               -e MONITOR_TELEGRAM_BOT_TOKEN="\$MONITOR_TELEGRAM_BOT_TOKEN" \\
               -e MONITOR_TELEGRAM_CHAT_ID="\$MONITOR_TELEGRAM_CHAT_ID" \\
               -e MONITOR_TELEGRAM_MAX_PER_MINUTE="\$MONITOR_TELEGRAM_MAX_PER_MINUTE" \\
-              -e EMAIL_RECEPTION_ENABLED="\$EMAIL_RECEPTION_ENABLED" \\
-              -e EMAIL_RECEPTION_STORE_ALLOWLIST="\$EMAIL_RECEPTION_STORE_ALLOWLIST" \\
               -e EMAIL_RECEPTION_ENVIRONMENT="\$EMAIL_RECEPTION_ENVIRONMENT" \\
               -e EMAIL_RECEPTION_DOMAIN="\$EMAIL_RECEPTION_DOMAIN" \\
               -e EMAIL_RECEPTION_AWS_REGION="\$EMAIL_RECEPTION_AWS_REGION" \\
@@ -554,8 +550,6 @@ jobs:
               -e MONITOR_TELEGRAM_BOT_TOKEN="\$MONITOR_TELEGRAM_BOT_TOKEN" \\
               -e MONITOR_TELEGRAM_CHAT_ID="\$MONITOR_TELEGRAM_CHAT_ID" \\
               -e MONITOR_TELEGRAM_MAX_PER_MINUTE="\$MONITOR_TELEGRAM_MAX_PER_MINUTE" \\
-              -e EMAIL_RECEPTION_ENABLED="\$EMAIL_RECEPTION_ENABLED" \\
-              -e EMAIL_RECEPTION_STORE_ALLOWLIST="\$EMAIL_RECEPTION_STORE_ALLOWLIST" \\
               -e EMAIL_RECEPTION_ENVIRONMENT="\$EMAIL_RECEPTION_ENVIRONMENT" \\
               -e EMAIL_RECEPTION_DOMAIN="\$EMAIL_RECEPTION_DOMAIN" \\
               -e EMAIL_RECEPTION_AWS_REGION="\$EMAIL_RECEPTION_AWS_REGION" \\

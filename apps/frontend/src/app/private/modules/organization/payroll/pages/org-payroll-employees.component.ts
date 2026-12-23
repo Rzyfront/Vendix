@@ -8,9 +8,8 @@ import {
   FilterConfig,
   FilterValues,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -49,8 +48,7 @@ const STATUS_LABELS: Record<string, string> = {
     ButtonComponent,
     CardComponent,
     IconComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
@@ -88,38 +86,27 @@ const STATUS_LABELS: Record<string, string> = {
       }
 
       <app-card [responsive]="true" [padding]="false">
-        <div class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border">
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-              Empleados ({{ pagination().total }})
-            </h2>
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-inputsearch
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
-                size="sm"
-                placeholder="Buscar nombre, documento o código..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              />
-              <app-options-dropdown
-                class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues()"
-                [isLoading]="loading()"
-                triggerLabel="Filtros"
-                triggerIcon="filter"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-              />
-              @if (canCreate()) {
-                <app-button variant="primary" size="sm" (clicked)="createOpen.set(true)">
-                  <app-icon name="plus" [size]="16" slot="icon"></app-icon>
-                  Nuevo empleado
-                </app-button>
-              }
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Empleados"
+          placeholder="Buscar nombre, documento o código..."
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [isLoading]="loading()"
+          triggerLabel="Filtros"
+          triggerIcon="filter"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+        >
+          <ng-container ngProjectAs="[barEnd]">
+            @if (canCreate()) {
+              <app-button [iconOnlyMobile]="true" ariaLabel="Nuevo empleado" variant="primary" size="sm" (clicked)="createOpen.set(true)">
+                <app-icon name="plus" [size]="16" slot="icon"></app-icon>
+                Nuevo empleado
+              </app-button>
+            }
+          </ng-container>
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           <app-responsive-data-view

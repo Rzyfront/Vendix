@@ -15,6 +15,7 @@ describe('PaymentFromDispatchRouteListener — withholding hand-off', () => {
     const { listener, orderFlow } = build();
     await listener.handlePaymentReceived({
       ...base,
+      user_id: 33,
       withholding_breakdown: [
         { code: 'retefuente', amount: 15 },
         { code: 'reteiva', amount: 5 },
@@ -25,6 +26,7 @@ describe('PaymentFromDispatchRouteListener — withholding hand-off', () => {
         amount: 100,
         correlationKey: 'dispatch_route_stop:4',
         withholdingAmount: 20,
+        collectedByUserId: 33,
         withholdingBreakdown: { retefuente: 15, reteiva: 5 },
       }),
     );

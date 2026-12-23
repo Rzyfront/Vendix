@@ -145,6 +145,18 @@ export class OutboundTimeoutError extends Error {
   }
 }
 
+/** Marks a transport failure that happened before any byte of the request left. */
+const notSent = new WeakSet<object>();
+
+export function requestNeverSent(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && notSent.has(error);
+}
+
+export function markRequestNotSent<T extends object>(error: T): T {
+  notSent.add(error);
+  return error;
+}
+
 function flattenHeaders(
   raw: http.IncomingHttpHeaders,
 ): Record<string, string> {
@@ -225,6 +237,16 @@ export const outboundHttpTransport: OutboundHttpTransport = (req) =>
     const deadline = setTimeout(() => {
       request.destroy(new OutboundTimeoutError(Math.round(req.timeoutMs / 1000)));
     }, req.timeoutMs);
-    request.on('error', (e) => settle(() => reject(e)));
+    // Node writes the request once the connection (with its TLS handshake) is
+    // ready: a failure before that never reached the service.
+    let connected = false;
+    request.on('socket', (socket) => {
+      socket.once(secure ? 'secureConnect' : 'connect', () => {
+        connected = true;
+      });
+    });
+    request.on('error', (e) =>
+      settle(() => reject(connected ? e : markRequestNotSent(e))),
+    );
     request.end(req.body);
   });

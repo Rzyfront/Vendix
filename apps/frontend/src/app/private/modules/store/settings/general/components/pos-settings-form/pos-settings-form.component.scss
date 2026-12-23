@@ -136,7 +136,7 @@
 }
 
 .field__link {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-weight: 600;
   text-decoration: underline;
 }

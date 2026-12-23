@@ -73,3 +73,13 @@ export const selectAvailableRoles = createSelector(
   selectStoreUsersState,
   (state) => state.available_roles,
 );
+
+export const selectAvailableRolesLoading = createSelector(
+  selectStoreUsersState,
+  (state) => state.available_roles_loading,
+);
+
+export const selectAvailableRolesError = createSelector(
+  selectStoreUsersState,
+  (state) => state.available_roles_error,
+);

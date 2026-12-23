@@ -36,10 +36,13 @@ import {
   ReactiveFormsModule,
   FormBuilder,
   FormGroup,
+  ValidatorFn,
   Validators,
 } from '@angular/forms';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { CartService, Cart, CartItem } from '../../services/cart.service';
+import { StoreUiService } from '../../services/store-ui.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import {
   OrderLineItemComponent,
   cartItemToLineView,
@@ -53,8 +56,12 @@ import {
   isDateOnlyBookingService,
   type ServiceDurationInfo,
 } from '../../../store/reservations/utils/service-duration.util';
-import { sumGrossSubtotal } from '../../utils/gross-subtotal.util';
 import { TableContextService } from '../../services/table-context.service';
+import {
+  rememberGuestContact,
+  rememberGuestDraft,
+} from '../../utils/guest-contact-memory.util';
+import { toWhatsappItems } from '../../utils/whatsapp-items.util';
 import { environment } from '../../../../../../environments/environment';
 import {
   CheckoutService,
@@ -68,7 +75,14 @@ import {
   BankAccountOption,
   DeliveryOption,
   AddressScope,
+  WhatsappCheckoutRequest,
+  WhatsappCheckoutResponse,
 } from '../../services/checkout.service';
+import {
+  WhatsappOrderMessageOptions,
+  WhatsappOrderMessageService,
+  WhatsappOrderSummary,
+} from '../../services/whatsapp-order-message.service';
 import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
 import { WompiService } from '../../../../../shared/services/wompi.service';
 import { AccountService, Address } from '../../services/account.service';
@@ -103,6 +117,7 @@ import {
   FulfillmentSlotPickerComponent,
   FulfillmentSlotValue,
 } from '../../components/fulfillment-slot-picker/fulfillment-slot-picker.component';
+import { StoreBottomBarComponent } from '../../components/store-bottom-bar/store-bottom-bar.component';
 import { CartPromotionsComponent } from '../../components/cart-promotions/cart-promotions.component';
 import { InputComponent } from '../../../../../shared/components/input/input.component';
 import {
@@ -111,6 +126,7 @@ import {
 } from '../../../../../shared/pipes/currency';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { WhatsappLogoComponent } from '../../components/whatsapp-logo/whatsapp-logo.component';
 import { IconName } from '../../../../../shared/components/icon/icons.registry';
 import {
   SelectorComponent,
@@ -120,13 +136,19 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { isFreeServiceOnlyOrder } from '../../../../../shared/utils/free-service.util';
 import { AuthFacade } from '../../../../../core/store';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
+import { GuestCheckoutData } from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
+import { GuestCheckoutFormComponent } from '../../components/guest-checkout-form/guest-checkout-form.component';
+import { cartTaxIncluded } from '../../utils/cart-tax.util';
+import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
 import {
-  GuestCheckoutData,
-  GuestCheckoutDataModalComponent,
-} from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
+  MARKETING_CONSENT_COPY,
+  MarketingConsentPayload,
+} from '../../../../../shared/constants/marketing-consent.constants';
+import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { PaymentInstructionsModalComponent } from '../../components/payment-instructions-modal/payment-instructions-modal.component';
 import { LocationPermissionModalComponent } from '../../components/location-permission-modal/location-permission-modal.component';
 import { WhatsappFallbackModalComponent } from '../../components/whatsapp-fallback-modal/whatsapp-fallback-modal.component';
+import { WhatsappBarButtonComponent } from '../../components/whatsapp-bar-button/whatsapp-bar-button.component';
 import { AddressMapPickerComponent } from '../../components/address-map-picker/address-map-picker.component';
 import {
   GeolocationError,
@@ -137,26 +159,25 @@ import {
   GeocodePrecision,
 } from '../../services/geocoding.service';
 
+import { homeDeliveryRequiresLocation } from '../../../../../shared/utils/home-delivery-location.util';
+
 /** r5 P1-2: a plan in the cart without the people (or event) chosen in /book. */
 const PLAN_NEEDS_BOOKING_MESSAGE =
   'Elige personas y fecha del plan antes de pagar.';
 
+/** PR #2011 r5 m1: pedido por WhatsApp a una dirección sin envío. */
+const WHATSAPP_NO_COVERAGE_MESSAGE =
+  'Sin cobertura de envío a esa dirección: elige Recoger en tienda o cambia la dirección.';
+
+/** Domicilio por distancia sin punto: «Continuar» y el pedido directo (r6 M1). */
+const LOCATION_REQUIRED_MESSAGE =
+  'Necesitamos tu ubicación exacta para calcular el envío. Marca el punto en el mapa o usa tu ubicación automática.';
+
 const UNLOCATED_ADDRESS_WARNING =
   'No pudimos ubicar tu dirección automáticamente. Marca tu ubicación en el mapa para calcular la tarifa de envío.';
 
-/**
- * Hotfix envío tarifa fija (2026-12-10): el domicilio necesita el punto del
- * comprador solo si algún método de entrega no-recogida cobra por distancia.
- * Un `requires_location` ausente (respuesta vieja) cuenta como «sí»: conserva
- * la conducta previa. Tienda mixta (fijo + distancia) también pide el punto.
- */
-export function homeDeliveryRequiresLocation(
-  options: ReadonlyArray<Pick<DeliveryOption, 'delivery_type' | 'requires_location'>>,
-): boolean {
-  const home = options.filter((o) => o.delivery_type !== 'pickup');
-  if (home.length === 0) return true;
-  return home.some((o) => o.requires_location !== false);
-}
+// Regla compartida con el POS (hotfix pos-cliente): vive en shared/utils.
+export { homeDeliveryRequiresLocation };
 
 /** Result of one line quote: its price, a plan quote error, or nothing to show. */
 type QuoteOutcome = [string, number] | { key: string; error: string } | null;
@@ -175,15 +196,19 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
     CurrencyPipe,
     ButtonComponent,
     IconComponent,
+    WhatsappLogoComponent,
     SelectorComponent,
     BookingSlotPickerComponent,
     FulfillmentSlotPickerComponent,
-    GuestCheckoutDataModalComponent,
+    GuestCheckoutFormComponent,
+    ToggleComponent,
     PaymentInstructionsModalComponent,
     CustomerAddressPickerComponent,
     CartPromotionsComponent,
+    StoreBottomBarComponent,
     LocationPermissionModalComponent,
     WhatsappFallbackModalComponent,
+    WhatsappBarButtonComponent,
     AddressMapPickerComponent,
     OrderLineItemComponent,
   ],
@@ -197,7 +222,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
         animation: order-success-in 0.25s ease-out;
       }
       .order-success-overlay .success-icon {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
         filter: drop-shadow(0 2px 12px rgba(0, 0, 0, 0.45));
       }
       .order-success-overlay .success-title {
@@ -515,12 +540,21 @@ export class CheckoutComponent implements OnInit {
         item.product_id,
         item.product_variant_id,
         item.price_tier?.id ?? null,
+        item.options?.option_ids,
       )
     );
   }
 
   address_form!: FormGroup;
   readonly notes = signal('');
+  /**
+   * QUI-1217: permisos de marketing del comprador. Con sesión se muestran
+   * los guardados en la tienda; solo se envía lo que el comprador cambia,
+   * así quien se dio de baja no vuelve a quedar aceptado sin tocar nada.
+   */
+  readonly consentCopy = MARKETING_CONSENT_COPY;
+  readonly contact_consent = new ConsentToggle();
+  readonly smart_ads_consent = new ConsentToggle();
   /**
    * Optional coupon code typed by the customer. We only send the raw string
    * to the backend; totals are recomputed there. Empty string = no coupon.
@@ -580,9 +614,72 @@ export class CheckoutComponent implements OnInit {
     return !!checkout?.whatsapp_checkout && !!checkout?.whatsapp_number?.trim();
   });
 
+  /**
+   * «Continuar por WhatsApp» dentro del checkout (barra en celular, botonera
+   * en escritorio): misma regla que «Finalizar por WhatsApp» del carrito
+   * (activo + número) y oculto si ya se está en el canal WhatsApp.
+   */
+  readonly canSwitchToWhatsapp = computed<boolean>(
+    () => this.canUseWhatsappFallback() && !this.is_whatsapp_channel(),
+  );
+
+  /**
+   * r6 n2: el pedido por WhatsApp se está creando (o recotizando antes de
+   * crearlo): los botones «Continuar por WhatsApp» muestran carga.
+   */
+  readonly whatsappSubmitting = computed<boolean>(
+    // r8 n1: solo el pedido por WhatsApp (recotización previa incluida), no
+    // un «Confirmar Pedido» normal: ese ya los deshabilita sin spinner.
+    () =>
+      this.whatsapp_direct_pending() ||
+      this.whatsapp_fallback_submitting() ||
+      this.store_ui.whatsappOrderInFlight(),
+  );
+
+  /** r8 n1: `submitDirectWhatsappOrder` en curso (validación y recotización). */
+  private readonly whatsapp_direct_pending = signal(false);
+
   // Wompi Widget
   readonly isWompiPayment = signal(false);
   readonly wompiWidgetLoading = signal(false);
+
+  /**
+   * Canal WhatsApp: Wompi cobra en su widget y nunca abre WhatsApp, así que
+   * ahí no se puede usar para confirmar. La tarjeta se muestra deshabilitada
+   * con un aviso en línea; fuera del canal no cambia nada.
+   * Solo se bloquea si hay OTRO método: si Wompi es el único, el comprador
+   * no tendría salida, así que se paga con Wompi como antes (con aviso).
+   */
+  readonly wompiBlockedByWhatsapp = computed<boolean>(() => {
+    if (!this.is_whatsapp_channel()) return false;
+    const methods = this.payment_methods();
+    return (
+      methods.some((m) => this.isWompiMethod(m)) &&
+      methods.some((m) => !this.isWompiMethod(m))
+    );
+  });
+
+  /** Canal WhatsApp y Wompi es el único método de la tienda. */
+  readonly wompiOnlyInWhatsapp = computed<boolean>(() => {
+    if (!this.is_whatsapp_channel()) return false;
+    const methods = this.payment_methods();
+    return methods.length > 0 && methods.every((m) => this.isWompiMethod(m));
+  });
+
+  readonly wompiWhatsappNotice =
+    'Para enviar tu pedido por WhatsApp elige otro método de pago.';
+
+  readonly wompiOnlyWhatsappNotice =
+    'Esta tienda solo recibe pagos en línea con Wompi: pagas aquí y la tienda recibe tu pedido al aprobarse el pago.';
+
+  isWompiMethod(method: PaymentMethod | undefined): boolean {
+    return method?.type === 'wompi' || method?.provider === 'wompi';
+  }
+
+  /** Tarjeta de pago no elegible (hoy: Wompi en canal WhatsApp). */
+  isPaymentMethodDisabled(method: PaymentMethod): boolean {
+    return this.wompiBlockedByWhatsapp() && this.isWompiMethod(method);
+  }
 
   /**
    * Paso 10 (roku-shop-checkout) — overlay de éxito entre `response.success`
@@ -590,7 +687,7 @@ export class CheckoutComponent implements OnInit {
    */
   readonly showOrderSuccessOverlay = signal(false);
 
-  // Payment instructions modal + receipt file (bank_transfer / voucher)
+  // Payment instructions modal + receipt file (bank_transfer)
   readonly show_payment_instructions_modal = signal(false);
   readonly payment_receipt_file = signal<File | null>(null);
   /** Bumped to ask the payment modal to scroll to and focus the receipt upload. */
@@ -602,14 +699,14 @@ export class CheckoutComponent implements OnInit {
         (m) => m.id === this.selected_payment_method_id(),
       ) ?? null,
   );
-  readonly requiresPaymentInstructions = computed(() => {
-    const t = this.selectedPaymentMethodObj()?.type;
-    return t === 'bank_transfer' || t === 'voucher';
-  });
+  /** Solo la transferencia abre el modal: el datáfono se paga al recibir o recoger. */
+  readonly requiresPaymentInstructions = computed(
+    () => this.selectedPaymentMethodObj()?.type === 'bank_transfer',
+  );
   /**
    * True cuando el método actual es transferencia Y la tienda marcó el
    * soporte como obligatorio (`ecommerce.checkout.require_payment_receipt`).
-   * Datáfono (voucher) admite soporte pero nunca lo exige.
+   * Datáfono (voucher) no pide ni ofrece soporte.
    * Ausente/false ⇒ comprobante opcional (flujo actual sin cambios).
    */
   readonly requiresPaymentReceipt = computed(() =>
@@ -618,7 +715,7 @@ export class CheckoutComponent implements OnInit {
     ),
   );
 
-  // ====== Cuentas bancarias (bank_transfer / voucher) ======
+  // ====== Cuentas bancarias (bank_transfer) ======
   /**
    * Cuenta bancaria destino seleccionada por el cliente. Se inicializa al
    * cargar el catálogo del método y se persiste en el `CheckoutRequest` para
@@ -760,22 +857,6 @@ export class CheckoutComponent implements OnInit {
     return this.cart_service.hasOnlyServices();
   }
 
-  /**
-   * Adiciones en el carrito: solo se venden en pedido programado, así que la
-   * franja de entrega pasa a ser obligatoria antes de pagar.
-   */
-  get cartHasOptions(): boolean {
-    return (this.cart()?.items ?? []).some(
-      (item: CartItem) => (item.options?.option_ids?.length ?? 0) > 0,
-    );
-  }
-
-  /** Mensaje cuando hay adiciones sin franja; null si se puede pagar. */
-  private missingScheduleForOptions(): string | null {
-    if (!this.cartHasOptions || this.scheduled_slot()) return null;
-    return 'Tu pedido tiene adiciones: elige el día y la hora de entrega para continuar.';
-  }
-
   /** True when the cart has at least one physical product */
   get cartHasPhysicalItems(): boolean {
     return this.cart_service.hasPhysicalItems();
@@ -838,9 +919,11 @@ export class CheckoutComponent implements OnInit {
   /** Host element, used by `focusFirstInvalid` to scroll/focus the first invalid field. */
   private readonly host = inject(ElementRef<HTMLElement>);
   private catalogService = inject(CatalogService);
+  private readonly product_options = inject(EcommerceProductOptionsService);
   private countryService = inject(CountryService);
   private currencyService = inject(CurrencyFormatService);
   private toast = inject(ToastService);
+  private whatsappMessage = inject(WhatsappOrderMessageService);
   private wompiService = inject(WompiService);
   private auth_facade = inject(AuthFacade);
   private tenant_facade = inject(TenantFacade);
@@ -850,15 +933,33 @@ export class CheckoutComponent implements OnInit {
   // originating product-card has already routed via the mesa chokepoint.
   private tableContext = inject(TableContextService);
   private booking_service = inject(EcommerceBookingService);
-  readonly guestDataModal = viewChild(GuestCheckoutDataModalComponent);
-  private guest_data_decision_made = false;
-  private guest_checkout_data: GuestCheckoutData | null = null;
+  private store_ui = inject(StoreUiService);
   /**
-   * `true` when the guest-data modal was opened FROM the WhatsApp-fallback
-   * confirm (guest without prior data), so `onGuestDataCompleted` routes to
-   * `submitWhatsappFallbackOrder()` instead of the normal `placeOrder()`.
+   * QUI-1227 (decisión 12): los datos del comprador sin cuenta se piden en
+   * el paso 1 del checkout (`app-guest-checkout-form`), sin ventana. Se leen
+   * al avanzar del paso 1 y otra vez al confirmar.
    */
-  private whatsapp_fallback_pending_guest_data = false;
+  readonly guestForm = viewChild(GuestCheckoutFormComponent);
+  /** Título de la dirección: destino al elegir «Envío a domicilio». */
+  private readonly deliveryAddressTitle =
+    viewChild<ElementRef<HTMLElement>>('deliveryAddressTitle');
+
+  /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
+  showTaxBreakdown(): boolean {
+    return (
+      this.tenant_facade.getCurrentDomainConfig()?.customConfig?.ecommerce
+        ?.checkout?.show_tax_breakdown === true
+    );
+  }
+
+  /**
+   * Impuestos ya incluidos en los productos del carrito (informativo). El
+   * cupón del checkout baja el total y, en la misma proporción, el impuesto.
+   */
+  readonly taxIncluded = computed(() =>
+    cartTaxIncluded(this.cart(), this.couponDiscount()),
+  );
+  private guest_checkout_data: GuestCheckoutData | null = null;
 
   /**
    * Pending timer for an AUTOMATIC map-scroll request (owner decision
@@ -907,55 +1008,9 @@ export class CheckoutComponent implements OnInit {
     this.initForm();
     this.watchRentalQuotes();
 
-    // CP-tienda-checkout-whatsapp (C.2): recotización de fondo del domicilio.
-    // Cuando el modo es domicilio y hay una dirección válida, cotiza con
-    // debounce para detectar cobertura en el paso 1; la elección explícita
-    // vive en el paso Pago junto al total. Lee como deps reactivas
-    // solo signals; el valor del formulario se lee untracked vía la clave.
-    // H2 (paso 2): `coords_version` es dep para que el pin movido y el
-    // forward-geocode tardío invaliden la cotización sellada sin coords.
-    effect(() => {
-      const mode = this.selected_delivery();
-      const valid = this.addressFormValid();
-      const savedId = this.selected_address_id();
-      const fresh = this.use_new_address();
-      const onStep1 = this.step() === 1;
-      const coordsV = this.coords_version();
-      // Hotfix envío tarifa fija: si las formas de entrega llegan después,
-      // se re-evalúa si hace falta el punto para cotizar.
-      const needsPoint = this.homeRequiresLocation();
-      untracked(() => {
-        if (mode !== 'home' || this.cartHasOnlyServices || !onStep1) return;
-        void valid;
-        void savedId;
-        void fresh;
-        void coordsV;
-        if (!needsPoint) {
-          this.addressWarning.set(null);
-          this.pendingAddressWarning = false;
-        }
-        // H2: la guardada sin coords dispara su geocode; al resolver, el bump
-        // re-ejecuta este effect con la clave ya versionada por coords.
-        const activeSavedId = this.selected_address_id();
-        if (!this.use_new_address() && activeSavedId != null) {
-          this.ensureSavedAddressCoords(activeSavedId);
-        }
-        // Owner directive (change #2): no coords yet → no auto-quote, no
-        // auto-selected/zone-default rate. `hasResolvedCoords` itself reads
-        // `coords_version` so this re-evaluates the instant a pin/GPS/geocode
-        // resolves.
-        if (!this.hasQuotableLocation()) return;
-        const key = this.currentAddressKey();
-        if (!key || key === this.shipping_quote_key()) return;
-        // Anti-carrera A→B→A (auditoría D.3): solo la última clave programa;
-        // al disparar se revalida que siga vigente antes de cotizar.
-        if (this.shipping_fetch_timer) clearTimeout(this.shipping_fetch_timer);
-        this.shipping_fetch_timer = setTimeout(() => {
-          if (this.currentAddressKey() !== key) return;
-          void this.refreshShippingQuote(key);
-        }, 600);
-      });
-    });
+    // CP-tienda-checkout-whatsapp (C.2): recotización de fondo del domicilio
+    // (ver `runHomeQuoteEffect`).
+    effect(() => this.runHomeQuoteEffect());
 
     // Owner directive: whenever the "Solo encontramos la calle/el barrio"
     // badge shows (warning tone) and no pin is confirmed, ask for the device
@@ -967,6 +1022,26 @@ export class CheckoutComponent implements OnInit {
       if (badge?.tone === 'warning' && !pinned) {
         untracked(() => this.scheduleAutoLocate());
       }
+    });
+
+    // Canal WhatsApp + Wompi elegido (o preseleccionado al cargar métodos):
+    // se limpia la selección para que el comprador elija otro método (solo
+    // si lo hay; ver `wompiBlockedByWhatsapp`).
+    effect(() => {
+      if (this.wompiBlockedByWhatsapp() && this.isWompiPayment()) {
+        untracked(() => {
+          this.selected_payment_method_id.set(null);
+          this.isWompiPayment.set(false);
+        });
+      }
+    });
+
+    // El teléfono de la dirección solo se valida con sesión (sin ella no se ve).
+    effect(() => {
+      this.is_authenticated();
+      untracked(() =>
+        this.address_form.get('phone_number')?.updateValueAndValidity(),
+      );
     });
 
     // Cobertura de municipio único: re-aplica la precarga al activar la
@@ -1243,11 +1318,15 @@ export class CheckoutComponent implements OnInit {
       postal_code: ['', [Validators.maxLength(20)]],
       phone_number: [
         '',
+        // Invitado: el campo no se ve; su número se valida en «Tus datos».
         [
           Validators.required,
           Validators.pattern(/^[\d+#*\s()-]*$/),
           phoneDigitsValidator(),
-        ],
+        ].map(
+          (validator): ValidatorFn =>
+            (control) => (this.is_authenticated() ? validator(control) : null),
+        ),
       ],
       // Hidden coordinates captured via the opt-in map picker. No validators so
       // they never affect address_form.valid nor canProceedFromAddress.
@@ -1863,6 +1942,7 @@ export class CheckoutComponent implements OnInit {
     this.departments.set(await this.countryService.getDepartments());
     this.loading_departments.set(false);
     if (this.departments().length > 0) ctrl?.enable({ emitEvent: false });
+    this.syncAddressFormState();
   }
 
   private async loadCities(depId: number): Promise<void> {
@@ -1871,7 +1951,26 @@ export class CheckoutComponent implements OnInit {
     this.loading_cities.set(true);
     this.cities.set(await this.countryService.getCitiesByDepartment(depId));
     this.loading_cities.set(false);
-    if (this.cities().length > 0) ctrl?.enable({ emitEvent: false });
+    // Al cambiar de departamento, la ciudad anterior ya no está en la lista.
+    // Si la lista no llegó, se conserva: el campo queda deshabilitado y sin
+    // ciudad el formulario contaría como completo.
+    if (this.cities().length > 0) {
+      if (!this.cities().some((c) => c.id === Number(ctrl?.value))) {
+        ctrl?.setValue('', { emitEvent: false });
+      }
+      ctrl?.enable({ emitEvent: false });
+    }
+    this.syncAddressFormState();
+  }
+
+  /**
+   * Habilitar un campo con `emitEvent: false` cambia la validez del formulario
+   * sin avisar a las signals: sin esto, al faltar la ciudad el paso quedaba en
+   * «Calculando la tarifa…» en vez de decir qué falta.
+   */
+  private syncAddressFormState(): void {
+    this.addressFormValid.set(this.address_form.valid);
+    this.addressFormRev.update((v) => v + 1);
   }
 
   private normalizeGeoName(value: string | null | undefined): string {
@@ -1921,8 +2020,7 @@ export class CheckoutComponent implements OnInit {
         return;
       }
       cityCtrl?.setValue(city.id, { emitEvent: false });
-      this.addressFormValid.set(this.address_form.valid);
-      this.addressFormRev.update((v) => v + 1);
+      this.syncAddressFormState();
       this.scope_locked.set(true);
       void this.loadScopeFocus(muni);
     } finally {
@@ -2003,6 +2101,8 @@ export class CheckoutComponent implements OnInit {
       this.is_loading.set(false);
       return;
     }
+
+    this.loadSavedConsent();
 
     // Load addresses
     this.account_service.getAddresses().subscribe({
@@ -2260,6 +2360,10 @@ export class CheckoutComponent implements OnInit {
   }
 
   selectPaymentMethod(method_id: number): void {
+    // Canal WhatsApp: Wompi no se puede elegir (ver `wompiBlockedByWhatsapp`).
+    const target = this.payment_methods().find((m) => m.id === method_id);
+    if (target && this.isPaymentMethodDisabled(target)) return;
+
     // Guarda de "mismo método": si el cliente ya está en este método (re-click
     // del pill desde el picker) NO reiniciamos nada — preservamos su elección
     // de cuenta, el comprobante ya cargado y el flag de acuse. Antes este
@@ -2280,15 +2384,12 @@ export class CheckoutComponent implements OnInit {
     );
 
     const t = selectedMethod?.type;
-    if (t === 'bank_transfer' || t === 'voucher') {
+    if (t === 'bank_transfer') {
       if (isSameMethod) {
         // Mismo método: re-abrimos el modal y salimos. Estado preservado.
         // QUI-849: si es bank_transfer y las cuentas aún no están cacheadas
         // (ej. preselección automática inicial), aseguramos su carga antes de abrir el modal.
-        if (
-          t === 'bank_transfer' &&
-          !this.bankAccountsByMethod().has(method_id)
-        ) {
+        if (!this.bankAccountsByMethod().has(method_id)) {
           this.loadBankAccountsForMethod(method_id);
         }
         this.show_payment_instructions_modal.set(true);
@@ -2304,22 +2405,20 @@ export class CheckoutComponent implements OnInit {
       this.payment_receipt_file.set(null);
       this.payment_instructions_acknowledged.set(false);
 
-      // Carga lazy de cuentas. Solo aplica a `bank_transfer` (vouchers son cupones).
+      // Carga lazy de cuentas.
       // Si ya están cacheadas, no refetch — el modal las resuelve instantáneamente.
-      if (t === 'bank_transfer') {
-        if (!this.bankAccountsByMethod().has(method_id)) {
-          this.loadBankAccountsForMethod(method_id);
-        } else {
-          // Cache hit: default a la primera cuenta SOLO si la elección actual
-          // no es válida para este método (cuenta borrada, método nuevo que
-          // nunca tuvo elección previa, etc.). Misma guarda que
-          // `loadBankAccountsForMethod` (líneas 1126-1131): respeta elecciones
-          // previas válidas y solo rellena el hueco. El predicado vive en
-          // `isBankAccountStillValid` para no divergir entre los dos sitios.
-          const cached = this.bankAccountsByMethod().get(method_id) ?? [];
-          if (!this.isBankAccountStillValid(cached)) {
-            this.selected_bank_account_id.set(cached[0]?.id ?? null);
-          }
+      if (!this.bankAccountsByMethod().has(method_id)) {
+        this.loadBankAccountsForMethod(method_id);
+      } else {
+        // Cache hit: default a la primera cuenta SOLO si la elección actual
+        // no es válida para este método (cuenta borrada, método nuevo que
+        // nunca tuvo elección previa, etc.). Misma guarda que
+        // `loadBankAccountsForMethod` (líneas 1126-1131): respeta elecciones
+        // previas válidas y solo rellena el hueco. El predicado vive en
+        // `isBankAccountStillValid` para no divergir entre los dos sitios.
+        const cached = this.bankAccountsByMethod().get(method_id) ?? [];
+        if (!this.isBankAccountStillValid(cached)) {
+          this.selected_bank_account_id.set(cached[0]?.id ?? null);
         }
       }
 
@@ -2327,13 +2426,34 @@ export class CheckoutComponent implements OnInit {
     } else {
       // Cambio a un método no-transferencia: descartar comprobante y acuse
       // del método anterior. La cuenta seleccionada NO se descarta — si el
-      // usuario vuelve a Transferencia/Voucher, la preservamos mientras siga
+      // usuario vuelve a Transferencia, la preservamos mientras siga
       // siendo válida (la guarda del cache hit de arriba se encarga). Esto
       // es lo que faltaba para que el round trip del repro original no
       // re-pise la elección.
       this.payment_receipt_file.set(null);
       this.payment_instructions_acknowledged.set(false);
     }
+  }
+
+  /** Cuándo se paga con datáfono, según la entrega elegida. */
+  voucherPaymentHint(): string {
+    if (this.selected_delivery() === 'pickup') {
+      return 'Pagas con datáfono al recoger en la tienda';
+    }
+    return this.cartHasOnlyServices
+      ? 'Pagas con datáfono al recibir el servicio'
+      : 'Pagas con datáfono al recibir tu pedido';
+  }
+
+  /** Instrucciones que el comerciante escribió para el datáfono (solo informativas). */
+  voucherInstructions(method: PaymentMethod): string[] {
+    const info = method.payment_instructions;
+    const phone = info?.redemption_phone?.trim();
+    return [
+      info?.voucher_instructions?.trim(),
+      phone ? `Teléfono: ${phone}` : '',
+      info?.notes?.trim(),
+    ].filter((line): line is string => !!line);
   }
 
   /**
@@ -2464,6 +2584,21 @@ export class CheckoutComponent implements OnInit {
   );
 
   /**
+   * «Total estimado»: promociones, alquiler, envío y cupón. Único valor para la
+   * tarjeta «Resumen», la barra fija y su cajón.
+   */
+  readonly checkoutTotal = computed<number>(() => {
+    const cart = this.cart();
+    if (!cart) return 0;
+    return (
+      (cart.promotional_subtotal ?? cart.subtotal) +
+      this.rental_quote_delta() +
+      this.shippingCostForTotal() -
+      this.couponDiscount()
+    );
+  });
+
+  /**
    * Cupón actual del carrito: prioriza el que el cliente tipeó en el input
    * (signal local). Como el backend lo aplica al confirmar (no en el
    * summary), aquí sólo reflejamos la INTENCIÓN del cliente.
@@ -2536,6 +2671,20 @@ export class CheckoutComponent implements OnInit {
 
   /** True mientras se están recalculando las opciones de envío. */
   readonly loading_shipping = signal(false);
+
+  /**
+   * Hotfix checkout «Calculando…»: la última cotización falló (red/servidor).
+   * La clave no se sella y el comprador ve un motivo accionable («Continuar»
+   * reintenta) en vez de «Calculando…» sin fin.
+   */
+  readonly shipping_quote_failed = signal(false);
+  /** Clave de la dirección cuya cotización falló (para limpiar el aviso al editarla). */
+  private shipping_quote_failed_key: string | null = null;
+  /**
+   * Token de la última llamada a `fetchShipping`: solo la más nueva apaga
+   * `loading_shipping` (una respuesta vieja no la apaga con otra en vuelo).
+   */
+  private shipping_request_seq = 0;
 
   /** True cuando la única forma de entrega es retirar en tienda. */
   readonly isPickupOnlyCoverage = computed(
@@ -2620,6 +2769,75 @@ export class CheckoutComponent implements OnInit {
   >({});
   /** Guard single-flight por dirección mientras su forward-geocode vuela. */
   private savedGeocodeInFlight = new Set<number>();
+
+  /**
+   * Cuerpo del effect de recotización de fondo del domicilio (constructor).
+   * Cuando el modo es domicilio y hay una dirección válida, cotiza con
+   * debounce para detectar cobertura en el paso 1; la elección explícita
+   * vive en el paso Pago junto al total. H2 (paso 2): `coords_version` es dep
+   * para que el pin movido y el forward-geocode tardío invaliden la
+   * cotización sellada sin coords; la clave de la dirección es dep para que
+   * cada edición (debounced) reprograme la cotización.
+   */
+  private runHomeQuoteEffect(): void {
+    const mode = this.selected_delivery();
+    const valid = this.addressFormValid();
+    const savedId = this.selected_address_id();
+    const fresh = this.use_new_address();
+    const onStep1 = this.step() === 1;
+    const coordsV = this.coords_version();
+    // Hotfix envío tarifa fija: si las formas de entrega llegan después,
+    // se re-evalúa si hace falta el punto para cotizar.
+    const needsPoint = this.homeRequiresLocation();
+    // Hotfix checkout «Calculando…» (2026-12-20): la clave de la dirección
+    // también es dep. Antes solo `addressFormValid` re-ejecutaba el effect:
+    // el formulario queda válido con la primera letra de la calle, el timer
+    // se programaba con esa clave y, al seguir escribiendo, se descartaba sin
+    // reprogramar. Con tarifa fija nada más (geocode/GPS) re-dispara: nunca
+    // se cotizaba y «Continuar» quedaba en «Calculando…» para siempre.
+    const addressKey = this.currentAddressKey();
+    untracked(() => {
+      // Hotfix «Calculando…»: al editar la dirección que falló, el aviso de
+      // error se limpia ya (durante el debounce se ve «Calculando…»). Se usa
+      // la clave en campo plano para no hacer del flag una dependencia.
+      if (
+        this.shipping_quote_failed_key !== null &&
+        addressKey !== this.shipping_quote_failed_key
+      ) {
+        this.shipping_quote_failed_key = null;
+        this.shipping_quote_failed.set(false);
+      }
+      if (mode !== 'home' || this.cartHasOnlyServices || !onStep1) return;
+      void valid;
+      void savedId;
+      void fresh;
+      void coordsV;
+      if (!needsPoint) {
+        this.addressWarning.set(null);
+        this.pendingAddressWarning = false;
+      }
+      // H2: la guardada sin coords dispara su geocode; al resolver, el bump
+      // re-ejecuta este effect con la clave ya versionada por coords.
+      const activeSavedId = this.selected_address_id();
+      if (!this.use_new_address() && activeSavedId != null) {
+        this.ensureSavedAddressCoords(activeSavedId);
+      }
+      // Owner directive (change #2): no coords yet → no auto-quote, no
+      // auto-selected/zone-default rate. `hasResolvedCoords` itself reads
+      // `coords_version` so this re-evaluates the instant a pin/GPS/geocode
+      // resolves.
+      if (!this.hasQuotableLocation()) return;
+      const key = this.currentAddressKey();
+      if (!key || key === this.shipping_quote_key()) return;
+      // Anti-carrera A→B→A (auditoría D.3): solo la última clave programa;
+      // al disparar se revalida que siga vigente antes de cotizar.
+      if (this.shipping_fetch_timer) clearTimeout(this.shipping_fetch_timer);
+      this.shipping_fetch_timer = setTimeout(() => {
+        if (this.currentAddressKey() !== key) return;
+        void this.refreshShippingQuote(key);
+      }, 600);
+    });
+  }
 
   /** Identidad de la dirección activa de domicilio, o null si no hay. */
   private currentAddressKey(): string | null {
@@ -2722,8 +2940,16 @@ export class CheckoutComponent implements OnInit {
         ? 'Activa tu ubicación para calcular el envío.'
         : 'Marca tu ubicación en el mapa para calcular el envío.';
     }
+    // Con el punto ya marcado pero la dirección incompleta no hay nada que
+    // calcular: antes decía «Calculando…» sin terminar nunca.
+    if (this.homeAddressIncomplete()) {
+      return 'Completa tu dirección para calcular el envío.';
+    }
     const key = this.currentAddressKey();
     const quoteFresh = !!key && key === this.shipping_quote_key();
+    if (!quoteFresh && !this.loading_shipping() && this.shipping_quote_failed()) {
+      return 'No pudimos calcular el envío. Toca Continuar para reintentar.';
+    }
     if (!quoteFresh || this.loading_shipping()) {
       return 'Calculando la tarifa de envío para tu ubicación…';
     }
@@ -2731,6 +2957,37 @@ export class CheckoutComponent implements OnInit {
       return 'No hay tarifa de envío para esta ubicación.';
     }
     return null;
+  }
+
+  /** Domicilio con la dirección nueva incompleta o sin dirección guardada elegida. */
+  private readonly homeAddressIncomplete = computed<boolean>(() => {
+    this.addressFormRev();
+    if (this.selected_delivery() !== 'home') return false;
+    return this.use_new_address()
+      ? !this.address_form.valid
+      : this.selected_address_id() == null;
+  });
+
+  /**
+   * El paso está detenido por algo que el comprador puede completar (dirección
+   * o punto en el mapa). «Continuar» queda activo: no avanza, pero le dice qué
+   * falta y lo lleva ahí. Calculando o sin tarifa sigue deshabilitado.
+   */
+  private buyerCanFixAddressStep(): boolean {
+    return (
+      this.selected_delivery() === 'home' &&
+      (this.homeAddressIncomplete() ||
+        !this.hasQuotableLocation() ||
+        (this.shipping_quote_failed() && !this.loading_shipping()))
+    );
+  }
+
+  /** Domicilio con varias tarifas y ninguna elegida todavía. */
+  private missingShippingChoice(): boolean {
+    return (
+      this.selected_delivery() === 'home' &&
+      this.selected_shipping_option_id == null
+    );
   }
 
   /** True when the address/shipping step may advance (Continuar enabled). */
@@ -2864,6 +3121,7 @@ export class CheckoutComponent implements OnInit {
     this.error_message.set('');
     // Toda selección de envío anterior queda obsoleta al cambiar de modo.
     this.shipping_quote_key.set(null);
+    this.shipping_quote_failed.set(false);
     this.shipping_options.set([]);
     this.selected_shipping_method_id = null;
     this.selected_shipping_option_id = null;
@@ -2881,6 +3139,37 @@ export class CheckoutComponent implements OnInit {
       }
       this.loadPaymentMethods('home');
     }
+  }
+
+  /**
+   * El comprador tocó «Envío a domicilio»: elige el modo y sube la dirección
+   * al inicio de la pantalla. La preselección automática usa
+   * `selectDelivery` y no mueve la página.
+   */
+  chooseHomeDelivery(): void {
+    this.selectDelivery('home');
+    this.scrollToDeliveryAddress();
+  }
+
+  /**
+   * Deja «Dirección de Envío» arriba, justo debajo de la cabecera fija. El
+   * foco va al título y no a un campo, para no abrir el teclado del celular.
+   */
+  private scrollToDeliveryAddress(): void {
+    setTimeout(() => {
+      const title = this.deliveryAddressTitle()?.nativeElement;
+      if (!title) return;
+      const header = document.querySelector<HTMLElement>('.ecommerce-header');
+      const reduceMotion = window.matchMedia(
+        '(prefers-reduced-motion: reduce)',
+      ).matches;
+      title.style.scrollMarginTop = `${(header?.offsetHeight ?? 0) + 12}px`;
+      title.focus({ preventScroll: true });
+      title.scrollIntoView({
+        behavior: reduceMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    }, 0);
   }
 
   /** Carga los tipos de entrega de la tienda y preselecciona si hay uno solo. */
@@ -3016,7 +3305,8 @@ export class CheckoutComponent implements OnInit {
     const p = this.fetchShipping(address, false, true, key).then(() => {
       // Solo sella si la dirección no cambió durante el vuelo (la respuesta
       // lenta de una clave vieja nunca pisa la cotización vigente).
-      if (this.currentAddressKey() === key) {
+      // Una cotización fallida no se sella: «Continuar» la reintenta.
+      if (this.currentAddressKey() === key && !this.shipping_quote_failed()) {
         this.shipping_quote_key.set(key);
       }
     });
@@ -3146,17 +3436,31 @@ export class CheckoutComponent implements OnInit {
     // pantalla con el spinner global ni spamea toasts (el estado vive en
     // `loading_shipping()` junto a la lista de opciones).
     if (!quiet) this.is_loading.set(true);
+    const seq = ++this.shipping_request_seq;
+    const stopLoading = () => {
+      if (!quiet) this.is_loading.set(false);
+      if (seq === this.shipping_request_seq) this.loading_shipping.set(false);
+    };
+    // Una respuesta para una dirección que ya cambió no toca el estado.
+    const isStale = () => !!quoteKey && this.currentAddressKey() !== quoteKey;
     this.loading_shipping.set(true);
+    this.shipping_quote_failed.set(false);
+    this.shipping_quote_failed_key = null;
 
     return new Promise<void>((resolve) => {
       this.cart_service.getShippingEstimates(address).subscribe({
         next: (options) => {
           // Anti-carrera: la respuesta lenta de una dirección vieja se
           // descarta antes de tocar signals (auditoría D.3).
-          if (quoteKey && this.currentAddressKey() !== quoteKey) {
+          // Hotfix «Calculando…»: el descarte también apaga los indicadores
+          // de carga; si no, `loading_shipping` quedaba en true para siempre.
+          if (isStale()) {
+            stopLoading();
             resolve();
             return;
           }
+          this.shipping_quote_failed.set(false);
+          this.shipping_quote_failed_key = null;
           this.shipping_options.set(options);
 
           if (options.length > 0) {
@@ -3230,14 +3534,20 @@ export class CheckoutComponent implements OnInit {
             }
           }
 
-          if (!quiet) this.is_loading.set(false);
-          this.loading_shipping.set(false);
+          stopLoading();
           resolve();
         },
         error: () => {
-          if (!quiet) this.is_loading.set(false);
-          this.loading_shipping.set(false);
+          stopLoading();
+          // El fallo de una cotización vieja no marca error a la vigente
+          // (que sigue en vuelo o ya respondió bien).
+          if (isStale()) {
+            resolve();
+            return;
+          }
           this.shipping_coverage.set('unknown');
+          this.shipping_quote_failed.set(true);
+          this.shipping_quote_failed_key = quoteKey ?? null;
           if (!quiet) {
             this.toast.error(
               'No pudimos cargar las opciones de envío. Intenta de nuevo.',
@@ -3417,14 +3727,383 @@ export class CheckoutComponent implements OnInit {
     return this.paymentStep + 1;
   }
 
+  /**
+   * Botón principal del paso actual. Lo leen la botonera de escritorio y la
+   * barra fija, para que rótulo, carga y bloqueo nunca difieran. Es método y no
+   * `computed`: parte de la selección de envío vive en propiedades planas.
+   */
+  primaryAction(): {
+    label: string;
+    shortLabel: string | null;
+    icon: string;
+    /** Logo de marca de WhatsApp en lugar de `icon` (canal WhatsApp). */
+    whatsappLogo: boolean;
+    loading: boolean;
+    disabled: boolean;
+  } {
+    if (this.step() < this.confirmStep) {
+      const missingShipping =
+        this.step() === this.paymentStep &&
+        !this.cartHasOnlyServices &&
+        this.shipping_options().length === 0;
+      return {
+        label: 'Continuar',
+        shortLabel: null,
+        icon: 'arrow-right',
+        whatsappLogo: false,
+        loading: this.crossSellChecking(),
+        // Si al comprador le falta algo, el botón sigue activo: `nextStep` le
+        // dice qué es y lo lleva ahí.
+        disabled:
+          missingShipping ||
+          (this.step() === 1 &&
+            !this.cartHasOnlyServices &&
+            !this.canProceedFromAddressStep() &&
+            !this.buyerCanFixAddressStep()),
+      };
+    }
+
+    const busy = this.is_submitting() || this.wompiWidgetLoading();
+    const wompi = this.isWompiPayment();
+    const confirmLabel =
+      this.cartHasOnlyServices && this.cartHasBookableServices
+        ? 'Confirmar Reserva'
+        : 'Confirmar Pedido';
+    // Canal WhatsApp: el botón principal dice a dónde va el pedido.
+    const whatsapp = this.is_whatsapp_channel() && !wompi;
+    return {
+      label: busy
+        ? 'Procesando...'
+        : wompi
+          ? 'Pagar con Wompi'
+          : whatsapp
+            ? 'Confirmar por WhatsApp'
+            : confirmLabel,
+      shortLabel: busy ? null : wompi ? 'Pagar' : 'Confirmar',
+      icon: wompi ? 'shield-check' : 'check',
+      whatsappLogo: whatsapp,
+      loading: busy,
+      disabled: busy || !this.canConfirmOrder(),
+    };
+  }
+
+  /**
+   * «Continuar por WhatsApp» dentro del checkout: igual que el botón de
+   * WhatsApp del carrito (pedido DIRECTO), pero con lo ya llenado —datos del
+   * invitado, entrega, dirección, envío, notas y cupón— sin pedirlo de nuevo.
+   * Crea la orden con `POST /whatsapp` (domicilio sin tarifa: `POST /checkout`
+   * con envío por asignar), copia el pedido y abre el chat de la tienda. Sin
+   * método de pago: se acuerda en el chat.
+   *
+   * Adiciones, reservas y pedido programado no caben en ese endpoint: con
+   * ellas se sigue en el checkout por el canal WhatsApp (confirmar → wa.me),
+   * así el precio y la cita nunca se pierden.
+   */
+  continueViaWhatsapp(): void {
+    if (
+      !this.canSwitchToWhatsapp() ||
+      this.is_submitting() ||
+      this.whatsapp_fallback_submitting() ||
+      // r6 m2: otra instancia (p. ej. la barra del carrito) ya tiene una
+      // orden por WhatsApp en vuelo.
+      this.store_ui.whatsappOrderInFlight()
+    ) {
+      return;
+    }
+    if (!this.canSendDirectWhatsapp()) {
+      this.switchToWhatsappChannel();
+      return;
+    }
+    if (!this.collectGuestData()) return;
+    if (!this.is_authenticated() && !this.guest_checkout_data?.first_name?.trim()) {
+      const message = 'Escribe tu nombre para enviar el pedido por WhatsApp.';
+      this.step.set(1);
+      this.error_message.set(message);
+      this.toast.warning(message, 'Revisa tus datos');
+      return;
+    }
+    this.whatsapp_direct_pending.set(true);
+    void this.submitDirectWhatsappOrder().finally(() =>
+      this.whatsapp_direct_pending.set(false),
+    );
+  }
+
+  /** El pedido en curso cabe en el pedido directo (`POST /whatsapp`). */
+  private canSendDirectWhatsapp(): boolean {
+    const items = this.cart()?.items ?? [];
+    return (
+      items.length > 0 &&
+      !this.cartHasBookableServices &&
+      !this.scheduled_slot() &&
+      !items.some((i) => i.options?.option_ids?.length)
+    );
+  }
+
+  /**
+   * Pasa el pedido en curso al canal WhatsApp del checkout, igual que entrar
+   * con `?channel=whatsapp`: solo cambia el query param, así que lo llenado
+   * se conserva. Al confirmar se abre WhatsApp con el pedido.
+   */
+  private switchToWhatsappChannel(): void {
+    this.is_whatsapp_channel.set(true);
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { channel: 'whatsapp' },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
+    // Si Wompi estaba elegido, el effect del canal limpia la selección y el
+    // paso de pago muestra el aviso en línea para elegir otro método.
+    this.toast.success(
+      'Al confirmar, tu pedido se abrirá en WhatsApp.',
+      'Continúas por WhatsApp',
+      3000,
+    );
+  }
+
+  /**
+   * Arma el pedido directo con lo ya llenado. La orden sale SIEMPRE con la
+   * entrega que eligió el comprador (PR #2011 r3 M1/M2):
+   * - Domicilio: exige dirección (la guardada elegida viaja por id, la nueva
+   *   en línea) y el servidor cotiza el envío hasta ESA dirección. En una
+   *   tienda por distancia sin punto marcado NO se cotiza ni se crea la
+   *   orden: vuelve al paso 1 y pide marcar el punto (r6 M1, mismo gate que
+   *   «Continuar»). Si con punto la tarifa aún no se puede saber, la orden
+   *   se crea con «envío por asignar» y el chat dice «Envío por definir» y
+   *   «Total (sin envío)»: nunca un total que parezca final sin el domicilio.
+   * - Recoger: viaja el método y la tarifa de retiro (se cotiza si falta; si
+   *   no se puede, no se crea la orden — r6 m1).
+   * - Sin modo de entrega elegido: se pide antes de crear la orden.
+   *
+   * r4 m1: como «Continuar» (`nextStep`), si la dirección cambió desde la
+   * última cotización (o no hay tarifa elegida) se recotiza ANTES de decidir
+   * entre tarifa y «envío por asignar»: la orden nunca sale con la tarifa o
+   * zona de la dirección anterior.
+   */
+  private async submitDirectWhatsappOrder(): Promise<void> {
+    const physical = !this.cartHasOnlyServices;
+    const delivery = this.selected_delivery();
+    if (physical && delivery !== 'home' && delivery !== 'pickup') {
+      this.step.set(1);
+      this.guideTo('Elige cómo quieres recibir tu pedido.', '.delivery-cards');
+      return;
+    }
+    const home = physical && delivery === 'home';
+
+    let address: {
+      shipping_address?: CheckoutShippingAddress;
+      shipping_address_id?: number;
+    } = {};
+    if (home) {
+      if (!this.hasDeliveryAddress()) {
+        this.step.set(1);
+        this.guideToMissingAddress();
+        return;
+      }
+      // r6 M1 (regla del dueño): sin punto en el mapa no se cotiza. Mismo
+      // gate que «Continuar» (`nextStep`): en una tienda con tarifa por
+      // distancia, una dirección escrita sin punto no se manda a cotizar con
+      // un geocode aproximado ni crea la orden.
+      if (!this.hasQuotableLocation()) {
+        this.step.set(1);
+        this.error_message.set(LOCATION_REQUIRED_MESSAGE);
+        this.toast.warning('Marca tu ubicación en el mapa.', 'Falta un dato');
+        this.focusMapHint('user');
+        return;
+      }
+      const resolved = this.resolveShippingAddressForRequest();
+      if (resolved.unresolvedCityError) {
+        this.error_message.set(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
+        this.toast.error(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
+        return;
+      }
+      address = resolved;
+      const key = this.currentAddressKey();
+      if (
+        key &&
+        (key !== this.shipping_quote_key() ||
+          this.selected_shipping_option_id == null)
+      ) {
+        this.is_submitting.set(true);
+        try {
+          await this.refreshShippingQuote(key);
+        } finally {
+          this.is_submitting.set(false);
+        }
+        if (this.shipping_quote_failed()) {
+          this.error_message.set(
+            'No pudimos calcular el envío. Revisa tu conexión e intenta de nuevo.',
+          );
+          return;
+        }
+      }
+      if (this.selected_shipping_method_id == null) {
+        // r5 m1: el calculador respondió que NO hay envío a esa dirección
+        // (o solo retiro). Como el checkout normal, se avisa y no se crea una
+        // orden para una dirección que la tienda no cubre. «Envío por
+        // asignar» queda solo para cuando la tarifa aún no se puede saber.
+        const coverage = this.shipping_coverage();
+        if (coverage === 'none' || coverage === 'pickup_only') {
+          this.step.set(1);
+          this.error_message.set(WHATSAPP_NO_COVERAGE_MESSAGE);
+          this.toast.error(WHATSAPP_NO_COVERAGE_MESSAGE, 'Sin cobertura de envío');
+          return;
+        }
+        this.submitWhatsappFallbackOrder();
+        return;
+      }
+    }
+    // r5 n2: recoger con la cotización del retiro aún en vuelo → esperarla.
+    // r6 m1: si tras esperar sigue sin método/tarifa, se cotiza el retiro
+    // como «Continuar» (`preparePickupQuote`); si aun así no hay, se avisa y
+    // NO se crea la orden: nunca sale sin la tarifa de retiro que la tienda
+    // cobra.
+    if (physical && delivery === 'pickup') {
+      this.is_submitting.set(true);
+      try {
+        if (this.loading_shipping() && this.shipping_fetch_promise) {
+          await this.shipping_fetch_promise;
+        }
+        if (this.selected_shipping_method_id == null) {
+          await this.preparePickupQuote();
+        }
+      } finally {
+        this.is_submitting.set(false);
+      }
+      if (this.selected_shipping_method_id == null) {
+        // preparePickupQuote ya fijó el mensaje concreto.
+        const message =
+          this.error_message() ||
+          'No pudimos cargar el retiro en tienda. Intenta de nuevo.';
+        this.step.set(1);
+        this.error_message.set(message);
+        this.toast.error(message, 'Recoger en tienda');
+        return;
+      }
+    }
+    const inlineAddress = address.shipping_address;
+
+    const request: WhatsappCheckoutRequest = {
+      notes: this.notes() || undefined,
+      items: toWhatsappItems(this.cart()?.items),
+      ...(physical && this.selected_shipping_method_id != null
+        ? {
+            shipping_method_id: this.selected_shipping_method_id,
+            shipping_rate_id: this.selected_shipping_option_id ?? undefined,
+          }
+        : {}),
+      ...(inlineAddress ? { shipping_address: inlineAddress } : {}),
+      ...(address.shipping_address_id != null
+        ? { shipping_address_id: address.shipping_address_id }
+        : {}),
+      guest_customer: this.toGuestCustomer(this.guest_checkout_data),
+      ...this.consentPayload(),
+      coupon_code: this.coupon_code().trim() || undefined,
+    };
+
+    if (this.store_ui.whatsappOrderInFlight()) return;
+    this.is_submitting.set(true);
+    this.store_ui.setWhatsappOrderInFlight(true);
+    this.error_message.set('');
+    this.checkout_service
+      .whatsappCheckout(request)
+      .pipe(finalize(() => this.store_ui.setWhatsappOrderInFlight(false)))
+      .subscribe({
+        next: (response) => {
+          this.is_submitting.set(false);
+          if (!response.success) return;
+          this.orderPlaced = true;
+          this.rememberGuestAfterOrder();
+          this.openWhatsAppFromResponse(response.data, {
+            pendingShipping: false,
+            contactPhone:
+              this.resolveFallbackContact(inlineAddress).phone ||
+              this.guest_checkout_data?.phone ||
+              undefined,
+            deliveryLines: this.whatsappDeliveryLines(inlineAddress),
+          });
+          this.finishDirectWhatsappOrder(response.data);
+        },
+        error: (err) => {
+          this.is_submitting.set(false);
+          const msg = extractApiErrorMessage(err);
+          this.error_message.set(msg);
+          this.toast.error(msg, 'No se pudo procesar tu pedido');
+        },
+      });
+  }
+
+  private finishDirectWhatsappOrder(data: WhatsappCheckoutResponse): void {
+    if (!this.is_authenticated() && data.public_order_token) {
+      this.cart_service.clearAllCart();
+      this.navigateAfterSuccessOverlay(['/pedido', data.public_order_token], {
+        success: true,
+      });
+    } else {
+      this.navigateAfterSuccessOverlay(['/account/orders', data.order_id], {
+        success: true,
+      });
+    }
+  }
+
+  /** Lo mismo que hacen «Continuar» y «Confirmar» en escritorio. */
+  runPrimaryAction(): void {
+    if (this.step() < this.confirmStep) void this.nextStep();
+    else this.placeOrder();
+  }
+
+  /** Dice qué falta (aviso fijo y flotante) y sube suave hasta ese punto. */
+  private guideTo(message: string, selector: string): void {
+    this.error_message.set(message);
+    this.toast.warning(message, 'Falta un dato');
+    setTimeout(() =>
+      this.host.nativeElement
+        .querySelector(selector)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
+    );
+  }
+
+  /** Hay dirección de entrega: la nueva completa o una guardada elegida. */
+  private hasDeliveryAddress(): boolean {
+    return this.use_new_address()
+      ? this.address_form.valid
+      : !!this.selected_address_id();
+  }
+
+  /** Lleva a completar la dirección nueva o a elegir una guardada. */
+  private guideToMissingAddress(): void {
+    if (this.use_new_address()) {
+      this.guideToAddress();
+    } else {
+      this.guideTo(
+        ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_SAVED_001'],
+        'app-customer-address-picker',
+      );
+    }
+  }
+
+  /** Marca la dirección nueva incompleta, dice qué corregir y lleva al campo. */
+  private guideToAddress(): void {
+    this.address_form.markAllAsTouched();
+    const message =
+      this.missingAddressFieldsMessage() ||
+      ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_REQUIRED_001'];
+    this.error_message.set(message);
+    this.toast.warning(message, 'Revisa tu dirección');
+    focusFirstInvalid(this.host, { scroll: true });
+  }
+
   // Override nextStep to load shipping if moving from Step 1
   async nextStep(): Promise<void> {
+    // QUI-1227: el invitado deja nombre y número en el paso 1 (sin ventana).
+    if (this.step() === 1 && !this.collectGuestData()) return;
+
     // Paso 1 delivery-first (solo carritos con físicos): primero el modo de
     // entrega; domicilio pide dirección y cotiza; recoger autocotiza el retiro.
     if (this.step() === 1 && !this.cartHasOnlyServices) {
       const mode = this.selected_delivery();
       if (!mode) {
-        this.error_message.set('Elige cómo quieres recibir tu pedido');
+        this.guideTo('Elige cómo quieres recibir tu pedido.', '.delivery-cards');
         return;
       }
 
@@ -3446,17 +4125,14 @@ export class CheckoutComponent implements OnInit {
       }
 
       if (this.use_new_address() && !this.address_form.valid) {
-        this.address_form.markAllAsTouched();
-        const missing = this.missingAddressFieldsMessage();
-        this.error_message.set(
-          missing || ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_REQUIRED_001'],
-        );
-        focusFirstInvalid(this.host, { scroll: true });
+        this.guideToAddress();
         return;
       }
       if (!this.use_new_address() && !this.selected_address_id()) {
-        this.error_message.set(ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_SAVED_001']);
-        focusFirstInvalid(this.host, { scroll: true });
+        this.guideTo(
+          ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_SAVED_001'],
+          'app-customer-address-picker',
+        );
         return;
       }
 
@@ -3465,9 +4141,8 @@ export class CheckoutComponent implements OnInit {
       // por defecto — defensa en profundidad del mismo bloqueo del botón
       // Continuar (ver `canProceedFromAddressStep`).
       if (!this.hasQuotableLocation()) {
-        this.error_message.set(
-          'Necesitamos tu ubicación exacta para calcular el envío. Marca el punto en el mapa o usa tu ubicación automática.',
-        );
+        this.error_message.set(LOCATION_REQUIRED_MESSAGE);
+        this.toast.warning('Marca tu ubicación en el mapa.', 'Falta un dato');
         this.focusMapHint('user');
         return;
       }
@@ -3494,6 +4169,12 @@ export class CheckoutComponent implements OnInit {
           this.selected_shipping_option_id == null)
       ) {
         await this.refreshShippingQuote(key);
+        if (this.shipping_quote_failed()) {
+          this.error_message.set(
+            'No pudimos calcular el envío. Revisa tu conexión e intenta de nuevo.',
+          );
+          return;
+        }
         if (this.shippableOptions().length === 0) {
           // Sin despacho a domicilio no hay a dónde avanzar: el paso 1
           // muestra el estado vacío accionable (otra dirección o recoger).
@@ -3514,10 +4195,11 @@ export class CheckoutComponent implements OnInit {
     // Booking step validation
     if (this.bookingStep !== null && this.step() === this.bookingStep) {
       if (!this.allBookingSlotsSelected) {
-        this.error_message.set(
+        this.guideTo(
           this.plan_items_needing_booking().length > 0
             ? PLAN_NEEDS_BOOKING_MESSAGE
-            : 'Por favor selecciona un horario para todos los servicios',
+            : 'Elige un horario para todos los servicios.',
+          '[data-guide="booking"]',
         );
         return;
       }
@@ -3538,22 +4220,21 @@ export class CheckoutComponent implements OnInit {
         return;
       }
 
-      if (!this.selected_payment_method_id()) {
-        this.error_message.set('Por favor selecciona un método de pago');
-        return;
-      }
-
-      // Check shipping selection (only for physical items)
+      // Envío primero: en la pantalla va antes que el método de pago.
       if (
         !this.cartHasOnlyServices &&
-        this.shipping_options().length > 0 &&
-        !this.selected_shipping_method_id
+        (!this.selected_shipping_method_id || this.missingShippingChoice())
       ) {
-        this.error_message.set('Por favor selecciona un método de envío');
+        this.guideTo('Elige el envío para continuar.', '[data-guide="shipping"]');
         return;
       }
 
-      // bank_transfer / voucher require the customer to see the
+      if (!this.selected_payment_method_id()) {
+        this.guideTo('Elige el método de pago para continuar.', '[data-guide="payment"]');
+        return;
+      }
+
+      // bank_transfer requires the customer to see the
       // payment-instructions modal at least once before advancing. Catches
       // the case where the method is pre-selected (default) and the user
       // never clicked the card to trigger selectPaymentMethod.
@@ -4022,7 +4703,10 @@ export class CheckoutComponent implements OnInit {
     ) {
       return;
     }
-    if (crossSellNeedsSelector(product)) {
+    if (
+      crossSellNeedsSelector(product) ||
+      this.product_options.hasOptions(product.id)
+    ) {
       this.onQuickView(product);
       return;
     }
@@ -4084,6 +4768,13 @@ export class CheckoutComponent implements OnInit {
           this.crossSellPaymentStepAtOpen = null;
           return;
         }
+        if (this.shipping_quote_failed()) {
+          this.closeCrossSell();
+          this.error_message.set(
+            'No pudimos calcular el envío. Revisa tu conexión e intenta de nuevo.',
+          );
+          return;
+        }
         if (this.shippableOptions().length === 0) {
           this.closeCrossSell();
           this.error_message.set(
@@ -4118,11 +4809,21 @@ export class CheckoutComponent implements OnInit {
    * navegación al detalle. Lo usan el flujo normal y el pedido de $0 que
    * salta Wompi (QUI-1160).
    */
-  private completePlacedOrder(data: CheckoutResponse): void {
-    // Canal WhatsApp: mismo flujo, pero al finalizar muestra el resumen
-    // y abre el WhatsApp de la tienda con el automensaje de la compra.
+  private completePlacedOrder(
+    data: CheckoutResponse,
+    resolvedNewAddress?: CheckoutShippingAddress,
+  ): void {
+    // Canal WhatsApp: mismo flujo, pero al finalizar muestra el resumen,
+    // copia el pedido y abre el WhatsApp de la tienda con ese texto.
     if (this.is_whatsapp_channel()) {
-      this.openWhatsAppFromResponse(data);
+      this.openWhatsAppFromResponse(data, {
+        pendingShipping: false,
+        contactPhone:
+          this.resolveFallbackContact(resolvedNewAddress).phone ||
+          this.guest_checkout_data?.phone ||
+          undefined,
+        deliveryLines: this.whatsappDeliveryLines(resolvedNewAddress),
+      });
     }
     if (!this.is_authenticated() && data.public_order_token) {
       this.cart_service.clearAllCart();
@@ -4222,14 +4923,6 @@ export class CheckoutComponent implements OnInit {
       this.error_message.set('Por favor selecciona un método de pago');
       return;
     }
-
-    const missingSchedule = this.missingScheduleForOptions();
-    if (missingSchedule) {
-      this.error_message.set(missingSchedule);
-      this.toast.warning(missingSchedule, 'Pedido programado');
-      return;
-    }
-
     // Soporte obligatorio: sin comprobante no se finaliza la compra (defensa
     // en profundidad junto al gate de nextStep y al bloqueo del modal).
     if (this.requiresPaymentReceipt() && !this.payment_receipt_file()) {
@@ -4265,10 +4958,7 @@ export class CheckoutComponent implements OnInit {
       return;
     }
 
-    if (!this.is_authenticated() && !this.guest_data_decision_made) {
-      this.guestDataModal()?.open();
-      return;
-    }
+    if (!this.collectGuestData()) return;
 
     this.is_submitting.set(true);
     this.error_message.set('');
@@ -4302,10 +4992,9 @@ export class CheckoutComponent implements OnInit {
         // y el comprador paga otra cosa de la que eligió.
         price_tier_id: item.price_tier?.id ?? undefined,
         notes: item.notes?.trim() || undefined,
-        // Adiciones: solo los ids; el servidor recalcula el precio.
-        ...(item.options?.option_ids?.length
-          ? { option_ids: item.options.option_ids }
-          : {}),
+        // Adiciones: solo los ids; el servidor recalcula el precio. Siempre
+        // viajan (vacías si no se eligió) para que exija los obligatorios.
+        option_ids: item.options?.option_ids ?? [],
       })),
       // Pedido programado: solo si el cliente eligió una franja.
       ...(this.scheduled_slot()
@@ -4320,10 +5009,11 @@ export class CheckoutComponent implements OnInit {
           }
         : {}),
       guest_customer: this.toGuestCustomer(this.guest_checkout_data),
+      ...this.consentPayload(),
       // Send coupon code as raw string; backend validates and recomputes
       // the total. Frontend never sends a precomputed grand_total.
       coupon_code: this.coupon_code().trim() || undefined,
-      // bank_transfer / voucher: backend resuelve y valida la cuenta con
+      // bank_transfer: backend resuelve y valida la cuenta con
       // `resolveAndValidateBankAccount`. Solo viajamos el id cuando el
       // método actual lo soporta y el cliente eligió una cuenta. Para el
       // resto de métodos omitimos el campo (undefined) para que el backend
@@ -4351,10 +5041,19 @@ export class CheckoutComponent implements OnInit {
 
     const idempotencyKey = this.newIdempotencyKey();
 
+    const receiptFile = this.requiresPaymentInstructions()
+      ? this.payment_receipt_file()
+      : null;
+
+    // Defensa en profundidad: en canal WhatsApp Wompi no confirma (no abriría
+    // WhatsApp). El effect del canal ya limpia la selección.
+    if (this.isWompiPayment() && this.wompiBlockedByWhatsapp()) {
+      this.is_submitting.set(false);
+      this.error_message.set(this.wompiWhatsappNotice);
+      return;
+    }
+
     // Wompi payment flow: create order first, then open widget.
-    // En canal WhatsApp NO se abre wa.me antes del pago: el mensaje de
-    // confirmación saldría con una orden aún impaga. La consulta post-pago
-    // vive en "Consultar por WhatsApp" de la página del pedido.
     if (this.isWompiPayment()) {
       this.wompiWidgetLoading.set(true);
       this.is_submitting.set(false);
@@ -4363,11 +5062,12 @@ export class CheckoutComponent implements OnInit {
       const cartLines = this.cart()?.items ?? [];
 
       this.checkout_service
-        .checkout(request, this.payment_receipt_file(), idempotencyKey)
+        .checkout(request, receiptFile, idempotencyKey)
         .subscribe({
           next: (response) => {
             if (response.success) {
               this.orderPlaced = true;
+              this.rememberGuestAfterOrder();
               const orderId = response.data.order_id;
               const publicOrderToken = response.data.public_order_token;
               // Use the backend-authoritative total returned in the order
@@ -4381,7 +5081,10 @@ export class CheckoutComponent implements OnInit {
               // un pedido de $0 con productos (cupón 100 %) sigue como antes.
               if (isFreeServiceOnlyOrder(response.data.total, cartLines)) {
                 this.wompiWidgetLoading.set(false);
-                this.completePlacedOrder(response.data);
+                this.completePlacedOrder(
+                  response.data,
+                  shippingAddress.shipping_address,
+                );
                 return;
               }
 
@@ -4421,13 +5124,17 @@ export class CheckoutComponent implements OnInit {
     }
 
     this.checkout_service
-      .checkout(request, this.payment_receipt_file(), idempotencyKey)
+      .checkout(request, receiptFile, idempotencyKey)
       .subscribe({
         next: (response) => {
           if (response.success) {
             this.orderPlaced = true;
+            this.rememberGuestAfterOrder();
             this.is_submitting.set(false);
-            this.completePlacedOrder(response.data);
+            this.completePlacedOrder(
+              response.data,
+              shippingAddress.shipping_address,
+            );
           }
         },
         error: (err) => {
@@ -4435,31 +5142,115 @@ export class CheckoutComponent implements OnInit {
           const msg = extractApiErrorMessage(err);
           this.error_message.set(msg);
           this.toast.error(msg, 'Error al procesar el pedido');
-          // La decisión guest que llevó a un pedido fallido se deshace: al
-          // pulsar "Finalizar" de nuevo el modal vuelve a abrirse en vez de
-          // reintentar a ciegas contra el mismo 400 (auditoría D.3).
-          if (!this.is_authenticated()) {
-            this.guest_data_decision_made = false;
-          }
         },
       });
   }
 
-  onGuestDataCompleted(data: GuestCheckoutData | null): void {
-    // `null` = el invitado canceló el modal: se aborta, sin reintentar solo.
-    // Al pulsar "Finalizar" de nuevo el modal vuelve a abrirse.
-    if (!data) {
-      this.whatsapp_fallback_pending_guest_data = false;
-      return;
+  /**
+   * QUI-1217: los interruptores del comprador con sesión muestran el permiso
+   * guardado en la tienda (sin contarlo como respuesta). Si el comprador ya
+   * tocó un interruptor, no se pisa. Un fallo deja el valor por defecto, que
+   * igual no se envía mientras no lo cambie.
+   */
+  loadSavedConsent(): void {
+    this.account_service
+      .getProfile()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => {
+          const profile = response?.data;
+          if (!profile) return;
+          if (
+            profile.contact_consent !== undefined &&
+            !this.contact_consent.touched()
+          ) {
+            this.contact_consent.reset(profile.contact_consent);
+          }
+          if (
+            profile.smart_ads_consent !== undefined &&
+            !this.smart_ads_consent.touched()
+          ) {
+            this.smart_ads_consent.reset(profile.smart_ads_consent);
+          }
+        },
+        error: () => undefined,
+      });
+  }
+
+  /** Solo los permisos que el comprador cambió (ausente = sin cambio). */
+  private consentPayload(): MarketingConsentPayload {
+    const payload: MarketingConsentPayload = {};
+    const contact = this.contact_consent.payload();
+    const smartAds = this.smart_ads_consent.payload();
+    if (contact !== undefined) payload.contact_consent = contact;
+    if (smartAds !== undefined) payload.smart_ads_consent = smartAds;
+    return payload;
+  }
+
+  /**
+   * QUI-1227: el invitado solo debe dar correo si de verdad agenda (el
+   * servidor lo exige con `bookings`, STATION_BOOKING_014). Tener un servicio
+   * reservable en el carrito sin elegir horario no basta.
+   */
+  guestRequiresEmail(): boolean {
+    return this.cartHasBookableServices && this.bookingSelections().size > 0;
+  }
+
+  /**
+   * QUI-1227: valida y guarda los datos del invitado del paso 1. Con sesión
+   * no hace nada. Si faltan datos vuelve al paso 1 y señala los campos, en
+   * vez de abrir una ventana. Devuelve si se puede seguir.
+   */
+  collectGuestData(): boolean {
+    if (this.is_authenticated()) return true;
+    const form = this.guestForm();
+    if (!form) return true;
+    if (!form.validate()) {
+      const message = form.pendingMessage();
+      if (this.step() !== 1) this.step.set(1);
+      this.error_message.set(message);
+      this.toast.warning(message, 'Revisa tus datos');
+      setTimeout(() => form.focusFirstError());
+      return false;
     }
-    this.guest_checkout_data = data;
-    this.guest_data_decision_made = true;
-    if (this.whatsapp_fallback_pending_guest_data) {
-      this.whatsapp_fallback_pending_guest_data = false;
-      this.submitWhatsappFallbackOrder();
-      return;
-    }
-    this.placeOrder();
+    this.guest_checkout_data = form.value();
+    this.onGuestPhoneChange(this.guest_checkout_data.phone ?? '');
+    this.error_message.set('');
+    return true;
+  }
+
+  /**
+   * PR #2011 r6 m3: el contacto del invitado (nombre, apellido, correo y
+   * teléfono) se recuerda SOLO al crear con éxito la orden y solo si la
+   * tienda tiene WhatsApp activo con número: así el botón de WhatsApp del
+   * carrito no vuelve a pedirlo, sin guardar datos de quien no compró ni en
+   * tiendas que no lo usan (minimización en equipo compartido).
+   */
+  private rememberGuestAfterOrder(): void {
+    if (this.is_authenticated() || !this.canUseWhatsappFallback()) return;
+    if (this.guest_checkout_data) rememberGuestContact(this.guest_checkout_data);
+  }
+
+  /**
+   * «Tus datos» cambió: borra el aviso anterior y guarda el borrador de la
+   * pestaña (E2E D1), para que el botón de WhatsApp precargue su ventana
+   * aunque el invitado no haya pulsado «Continuar».
+   */
+  onGuestEdited(): void {
+    this.error_message.set('');
+    // r7 n3: sin WhatsApp en la tienda el borrador no sirve: no se guarda.
+    if (this.is_authenticated() || !this.canUseWhatsappFallback()) return;
+    rememberGuestDraft(this.guestForm()?.value());
+  }
+
+  /**
+   * El teléfono de la entrega del invitado ES el «Número de celular» de «Tus
+   * datos» (el campo no se muestra en la dirección): siempre se iguala.
+   */
+  onGuestPhoneChange(phone: string): void {
+    const control = this.address_form?.get('phone_number');
+    if (!control || control.value === phone) return;
+    control.setValue(phone);
   }
 
   // ========== WHATSAPP LOCATION FALLBACK HANDLERS ===
@@ -4472,29 +5263,18 @@ export class CheckoutComponent implements OnInit {
    * entire point of the fallback.
    */
   onWhatsappFallbackConfirm(): void {
-    const addressValid = this.use_new_address()
-      ? this.address_form.valid
-      : !!this.selected_address_id();
-    if (!addressValid) {
+    if (!this.hasDeliveryAddress()) {
       this.show_whatsapp_fallback_modal.set(false);
-      if (this.use_new_address()) {
-        this.address_form.markAllAsTouched();
-      }
-      this.toast.warning(
-        'Completa tu dirección y datos de contacto para enviar el pedido.',
-        'Datos incompletos',
-      );
+      this.guideToMissingAddress();
       return;
     }
 
-    if (!this.is_authenticated() && !this.guest_data_decision_made) {
-      this.whatsapp_fallback_pending_guest_data = true;
+    if (!this.collectGuestData()) {
       this.show_whatsapp_fallback_modal.set(false);
-      this.guestDataModal()?.open();
       return;
     }
 
-    this.submitWhatsappFallbackOrder();
+    this.submitWhatsappFallbackOrder('No pudimos ubicarme en el mapa');
   }
 
   /** Buyer declined the fallback: close the modal and re-focus the map. */
@@ -4512,12 +5292,7 @@ export class CheckoutComponent implements OnInit {
    * shipping-address resolution and idempotency-key helpers `placeOrder()`
    * uses, so the two flows never drift apart.
    */
-  private submitWhatsappFallbackOrder(): void {
-    const missingSchedule = this.missingScheduleForOptions();
-    if (missingSchedule) {
-      this.toast.warning(missingSchedule, 'Pedido programado');
-      return;
-    }
+  private submitWhatsappFallbackOrder(pendingReason?: string): void {
     const shippingAddress = this.resolveShippingAddressForRequest();
     if (shippingAddress.unresolvedCityError) {
       this.toast.error(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
@@ -4536,15 +5311,15 @@ export class CheckoutComponent implements OnInit {
         quantity: item.quantity,
         price_tier_id: item.price_tier?.id ?? undefined,
         notes: item.notes?.trim() || undefined,
-        // Adiciones: solo los ids; el servidor recalcula el precio.
-        ...(item.options?.option_ids?.length
-          ? { option_ids: item.options.option_ids }
-          : {}),
+        // Adiciones: solo los ids; el servidor recalcula el precio. Siempre
+        // viajan (vacías si no se eligió) para que exija los obligatorios.
+        option_ids: item.options?.option_ids ?? [],
       })),
       ...(this.scheduled_slot()
         ? { schedule: { ...this.scheduled_slot()! } }
         : {}),
       guest_customer: this.toGuestCustomer(this.guest_checkout_data),
+      ...this.consentPayload(),
       coupon_code: this.coupon_code().trim() || undefined,
       ...(shippingAddress.shipping_address
         ? { shipping_address: shippingAddress.shipping_address }
@@ -4565,8 +5340,10 @@ export class CheckoutComponent implements OnInit {
         if (!response.success) return;
         this.show_whatsapp_fallback_modal.set(false);
         this.orderPlaced = true;
+        this.rememberGuestAfterOrder();
         this.openWhatsAppFromResponse(response.data, {
           pendingShipping: true,
+          pendingReason,
           contactName: contact.name,
           contactPhone: contact.phone,
           address: contact.address,
@@ -4589,9 +5366,6 @@ export class CheckoutComponent implements OnInit {
         this.whatsapp_fallback_submitting.set(false);
         const msg = extractApiErrorMessage(err);
         this.toast.error(msg, 'Error al procesar el pedido');
-        if (!this.is_authenticated()) {
-          this.guest_data_decision_made = false;
-        }
       },
     });
   }
@@ -4670,27 +5444,35 @@ export class CheckoutComponent implements OnInit {
   copyStoreAddress(): void {
     const text = this.storeAddressText();
     if (!text) return;
-    const done = () => this.toast.success('Dirección copiada', 'Listo');
-    const fallback = () => {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        done();
-      } catch {
-        this.toast.warning(text, 'Copia la dirección');
-      }
-    };
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(done, fallback);
-    } else {
-      fallback();
+    this.whatsappMessage.writeClipboard(text).then(
+      () => this.toast.success('Dirección copiada', 'Listo'),
+      () => this.toast.warning(text, 'Copia la dirección'),
+    );
+  }
+
+  /**
+   * Entrega del pedido para el mensaje de WhatsApp (como el mensaje de antes,
+   * que llevaba la dirección de envío): «Domicilio» + dirección, o «Recoger
+   * en tienda». Vacío en carritos solo de servicios.
+   */
+  private whatsappDeliveryLines(
+    resolvedNewAddress?: CheckoutShippingAddress,
+  ): string[] {
+    if (this.cartHasOnlyServices) return [];
+    if (this.selected_delivery() === 'pickup') {
+      return ['*Entrega:* Recoger en tienda'];
     }
+    if (this.selected_delivery() !== 'home') return [];
+    const { address } = this.resolveFallbackContact(resolvedNewAddress);
+    const addressText = address
+      ? [address.line1, address.line2, address.city, address.state]
+          .filter(Boolean)
+          .join(', ')
+      : '';
+    return [
+      '*Entrega:* Domicilio',
+      addressText ? `*Dirección:* ${addressText}` : '',
+    ].filter(Boolean);
   }
 
   /**
@@ -4714,151 +5496,23 @@ export class CheckoutComponent implements OnInit {
 
   /**
    * CP-tienda-checkout-whatsapp (anotación 2): automensaje con TODOS los datos
-   * de la compra recién creada. Se arma desde la respuesta del backend (lo
-   * realmente comprado), nunca desde el carrito local. Si el navegador
-   * bloquea el popup, se informa para que el comprador lo abra manualmente
-   * (la orden YA existe: nunca se pierde la venta por un popup bloqueado).
+   * de la compra recién creada (desde la respuesta del backend). El armado, la
+   * copia y la apertura de `wa.me` viven en `WhatsappOrderMessageService`,
+   * compartido con el botón directo del carrito. Aquí solo se agrega el nombre
+   * del comprador para el saludo: el del invitado o, con sesión, el de su
+   * cuenta (mismo saludo «Hola, soy *Nombre*!» que el botón directo).
    */
   private openWhatsAppFromResponse(
-    order: {
-      order_number: string;
-      total: number;
-      subtotal?: number;
-      tax_amount?: number;
-      discount_amount?: number;
-      shipping_cost?: number;
-      subtotal_gross?: number;
-      items?: Array<{
-        name: string;
-        variant_sku: string | null;
-        quantity: number;
-        total_price: number;
-        unit_price_gross?: number;
-        total_price_gross?: number;
-        cancelled_at?: string | null;
-      }>;
-    },
-    /**
-     * checkout-whatsapp-location-fallback: extends the message with the
-     * pending-shipping context when the order was created via
-     * `submitWhatsappFallbackOrder()`. Omitted (or `pendingShipping: false`)
-     * on the normal `?channel=whatsapp` flow, where the message lists the gross
-     * lines, then `*Envío:*` / `*Descuento:*` when present, then the Total.
-     */
-    opts?: {
-      pendingShipping: boolean;
-      contactName?: string;
-      contactPhone?: string;
-      address?: { line1: string; line2?: string; city: string; state: string };
-      notes?: string;
-    },
+    order: WhatsappOrderSummary,
+    opts?: Omit<WhatsappOrderMessageOptions, 'customerName'>,
   ): void {
-    const config = this.tenant_facade.getCurrentDomainConfig();
-    const phone = (
-      config?.customConfig?.ecommerce?.checkout?.whatsapp_number || ''
-    ).replace(/\D/g, '');
-    if (!phone) {
-      this.toast.warning(
-        'La tienda no tiene un WhatsApp configurado. Tu pedido quedó registrado.',
-        'Pedido creado',
-      );
-      return;
-    }
-    const storeName =
-      config?.customConfig?.branding?.name || config?.store_name || 'la tienda';
-    const fmt = (v: number) => this.currencyService.format(v);
-    const itemLines = (order.items ?? [])
-      .map(
-        (i) =>
-          `  - ${i.name}${i.variant_sku ? ' (' + i.variant_sku + ')' : ''} x${i.quantity} — ${fmt(Number(i.total_price_gross ?? i.total_price))}`,
-      )
-      .join('\n');
-    // Subtotal con impuesto incluido (lo que vio el cliente). Nunca neto.
-    const grossSubtotal =
-      order.subtotal_gross != null
-        ? Number(order.subtotal_gross)
-        : order.items?.length
-          ? sumGrossSubtotal(order.items)
-          : Number(order.subtotal ?? 0) + Number(order.tax_amount ?? 0);
-    const shippingCost = Number(order.shipping_cost ?? 0);
-    const discountAmount = Number(order.discount_amount ?? 0);
-    // Flujo normal: productos + envío − descuento = Total.
-    const totalsLines = opts?.pendingShipping
-      ? ''
-      : [
-          shippingCost > 0 ? `*Envío:* ${fmt(shippingCost)}` : '',
-          discountAmount > 0 ? `*Descuento:* -${fmt(discountAmount)}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
     const guest = this.guest_checkout_data;
-    const customerName =
-      this.is_authenticated() || !guest
-        ? ''
-        : `${guest.first_name ?? ''} ${guest.last_name ?? ''}`.trim();
-    // Pitch configurable por la tienda (admin ecommerce): reemplaza el
-    // saludo por defecto. `{tienda}`/`{web}` se sustituyen (compat con
-    // plantillas guardadas; el admin ya prellena resuelto).
-    const shopUrl = typeof window !== 'undefined' ? window.location.origin : '';
-    const pitch = (
-      config?.customConfig?.ecommerce?.checkout?.whatsapp_pitch || ''
-    )
-      .trim()
-      .replaceAll('{tienda}', storeName)
-      .replaceAll('{web}', shopUrl);
-    const header = pitch
-      ? pitch
-      : customerName
-        ? `Hola, soy *${customerName}*! Acabo de comprar en *${storeName}* 🛒`
-        : `Hola! Acabo de comprar en *${storeName}* 🛒`;
-    // checkout-whatsapp-location-fallback: extra block with contact/address/
-    // notes/pending-shipping totals, only when the order was created via the
-    // location fallback. Empty string when `opts` is omitted; the normal flow
-    // then shows gross lines, `*Envío:*`/`*Descuento:*` and the Total.
-    const pendingLines = opts?.pendingShipping
-      ? [
-          opts.contactName ? `*Cliente:* ${opts.contactName}` : '',
-          opts.contactPhone ? `*Teléfono:* ${opts.contactPhone}` : '',
-          opts.address
-            ? `*Dirección:* ${[
-                opts.address.line1,
-                opts.address.line2,
-                opts.address.city,
-                opts.address.state,
-              ]
-                .filter(Boolean)
-                .join(', ')}`
-            : '',
-          opts.notes ? `*Notas:* ${opts.notes}` : '',
-          `*Envío:* por definir con la tienda`,
-          `*Subtotal:* ${fmt(grossSubtotal)}`,
-          discountAmount > 0 ? `*Descuento:* -${fmt(discountAmount)}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n')
-      : '';
-    const message = encodeURIComponent(
-      `${header}\n\n` +
-        `*Pedido:* ${order.order_number}\n\n` +
-        (itemLines ? `*Productos:*\n${itemLines}\n\n` : '') +
-        (pendingLines ? `${pendingLines}\n\n` : '') +
-        (totalsLines ? `${totalsLines}\n\n` : '') +
-        `${opts?.pendingShipping ? '*Total (sin envío):*' : '*Total:*'} ${fmt(Number(order.total))}\n\n` +
-        (opts?.pendingShipping
-          ? `*Motivo:* No pudimos ubicarme en el mapa\n\n`
-          : '') +
-        `Quedo atento para coordinar el pago y la entrega!`,
-    );
-    const popup = window.open(
-      `https://wa.me/${phone}?text=${message}`,
-      '_blank',
-    );
-    if (!popup) {
-      this.toast.warning(
-        'Tu pedido quedó registrado. Permite ventanas emergentes para abrir WhatsApp.',
-        'Pedido creado',
-      );
-    }
+    const customerName = this.is_authenticated()
+      ? (this.auth_facade.userName() ?? '').trim()
+      : guest
+        ? `${guest.first_name ?? ''} ${guest.last_name ?? ''}`.trim()
+        : '';
+    this.whatsappMessage.send(order, { ...opts, customerName });
   }
 
   private toGuestCustomer(
@@ -4872,6 +5526,8 @@ export class CheckoutComponent implements OnInit {
       phone: data.phone,
       document_type: data.document_type,
       document_number: data.document_number,
+      legal_name: data.legal_name,
+      person_type: data.person_type,
     };
   }
 
@@ -5087,16 +5743,23 @@ export class CheckoutComponent implements OnInit {
   };
 
   /**
-   * Builds a "Completa: X, Y" summary from the currently invalid, enabled
-   * controls of `address_form`, so the customer sees exactly what is missing
-   * in addition to the per-field errors already shown via `getFieldError`.
+   * Un solo campo mal: su mensaje propio. Varios: "Completa: X, Y" with the
+   * currently invalid, enabled controls of `address_form`, so the customer
+   * sees exactly what is missing in addition to the per-field errors already
+   * shown via `getFieldError`.
    * Returns '' if nothing maps to a known label (falls back to the generic
    * coded message at the call site).
    */
   private missingAddressFieldsMessage(): string {
-    const missing = Object.entries(this.address_form.controls)
+    const invalid = Object.entries(this.address_form.controls)
       .filter(([, control]) => control.enabled && control.invalid)
-      .map(([name]) => CheckoutComponent.ADDRESS_FIELD_LABELS[name])
+      .map(([name]) => name);
+    if (invalid.length === 1) {
+      const message = this.getFieldError(invalid[0]);
+      if (message) return message;
+    }
+    const missing = invalid
+      .map((name) => CheckoutComponent.ADDRESS_FIELD_LABELS[name])
       .filter((label): label is string => Boolean(label));
     return missing.length > 0 ? `Completa: ${missing.join(', ')}` : '';
   }

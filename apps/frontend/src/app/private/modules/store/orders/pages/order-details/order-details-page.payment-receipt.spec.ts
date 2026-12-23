@@ -57,6 +57,57 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
     });
   });
 
+  it('QUI-1351: quien maneja caja adjunta el comprobante aunque no edite órdenes', () => {
+    expect(page({ permissions: ['store:cash_registers:open_session'] }).canUploadPaymentReceipt(payment())).toBeTrue();
+  });
+
+  describe('QUI-1351: confirmar desde la orden el pago pendiente de su mesa', () => {
+    const transfer = { store_payment_method: { id: 3, system_payment_method: { type: 'bank_transfer' } } };
+    const table = (over: Record<string, unknown> = {}, split = false) => {
+      const self = page({ permissions: ['store:payments:validate'] });
+      Object.assign(self, {
+        tableSession: signal({ id: 77, closed_at: null, ...over }),
+        splitLocked: signal(split),
+        isConfirmingTablePayment: signal(false),
+        confirmingPaymentId: signal<number | null>(55),
+        destroyRef: { onDestroy: () => () => undefined },
+        tablesService: { confirmPayment: jasmine.createSpy('confirmPayment').and.returnValue(of({ state: 'succeeded' })) },
+      });
+      return self;
+    };
+    const pending = (over: Record<string, unknown> = {}) => payment({ state: 'pending', ...transfer, ...over });
+
+    it('se ofrece solo para un pago manual pendiente de una mesa abierta y sin dividir', () => {
+      expect(table().isTablePaymentToConfirm(pending())).toBeTrue();
+      expect(table().isTablePaymentToConfirm(pending({ state: 'succeeded' }))).toBeFalse();
+      expect(table().isTablePaymentToConfirm(pending({ financial_account_id: 4 }))).toBeFalse();
+      expect(table({ closed_at: '2026-12-22T10:00:00Z' }).isTablePaymentToConfirm(pending())).toBeFalse();
+      expect(table({}, true).isTablePaymentToConfirm(pending())).toBeFalse();
+      const online = { store_payment_method: { id: 1, system_payment_method: { type: 'wompi' } } };
+      expect(table().isTablePaymentToConfirm(pending(online))).toBeFalse();
+    });
+
+    it('confirma por el mismo camino de la mesa, una sola vez, y recarga la orden', () => {
+      const self = table();
+      self.confirmTablePayment(55);
+      expect(self.tablesService.confirmPayment).toHaveBeenCalledOnceWith(77, 55);
+      expect(self.refreshOrder).toHaveBeenCalled();
+      expect(self.confirmingPaymentId()).toBeNull();
+
+      self.isConfirmingTablePayment.set(true);
+      self.confirmTablePayment(55);
+      expect(self.tablesService.confirmPayment).toHaveBeenCalledTimes(1);
+    });
+
+    it('si el servidor lo rechaza muestra el motivo y trae el estado real', () => {
+      const self = table();
+      self.tablesService.confirmPayment.and.returnValue(throwError(() => 'Solo quien maneja la caja puede confirmar este pago.'));
+      self.confirmTablePayment(55);
+      expect(self.toastService.error).toHaveBeenCalledWith('Solo quien maneja la caja puede confirmar este pago.');
+      expect(self.refreshOrder).toHaveBeenCalled();
+    });
+  });
+
   it('tras subir recarga la orden («Ver comprobante» e historial al día)', () => {
     const self = page({ owner: true });
     self.onPaymentReceiptUploaded();
@@ -70,6 +121,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
         download_url: 'https://s3/r/a.heic?sig=2',
         content_type: 'image/heic',
         uploaded_at: '2026-12-09T10:00:00.000Z',
+        uploaded_by: 'Ana Mesera',
         expires_at: '2026-12-09T10:05:00.000Z',
       }),
     });
@@ -80,6 +132,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       downloadUrl: 'https://s3/r/a.heic?sig=2',
       contentType: 'image/heic',
       uploadedAt: '2026-12-09T10:00:00.000Z',
+      uploadedBy: 'Ana Mesera',
     });
     expect(self.showPaymentReceiptModal()).toBeTrue();
   });

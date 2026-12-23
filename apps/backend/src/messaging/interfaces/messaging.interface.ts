@@ -51,7 +51,10 @@ export type OutboundCarouselCard = {
 export interface OutboundMessage {
   store_id: number;
   channel: MessagingChannel;
-  /** E.164 phone (`+573001234567`) or email address. */
+  /**
+   * E.164 phone (`+573001234567`) or email address. On WhatsApp, also the user
+   * id Meta gives of a person who hides their phone (`CO.1349…`).
+   */
   to: string;
   body?: string;
   /**

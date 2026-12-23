@@ -7,15 +7,23 @@ export interface WithholdingConcept {
   applies_to: string;
   supplier_type_filter: string;
   withholding_type?: 'retefuente' | 'reteiva' | 'reteica';
-  account_code?: string;
+  account_code?: string | null;
   is_active: boolean;
   created_at: string;
+  /**
+   * Present only on the create/update response: the system account does not
+   * fit this plan, so the concept was saved without its own account.
+   */
+  account_notice?: string;
 }
 
+/** UVT que usa la organización en un año: propia u oficial heredada. */
 export interface UvtValue {
-  id: number;
   year: number;
   value_cop: number;
+  source: 'organization' | 'official';
+  /** Valor oficial del año; `null` si aún no está publicado en Vendix. */
+  official_value_cop: number | null;
 }
 
 /** Body of `POST .../uvt-values` (upsert by year). */
@@ -26,9 +34,11 @@ export interface CreateUvtValueDto {
 
 export interface WithholdingStats {
   active_concepts: number;
-  /** Null when the UVT of the current year is not registered. */
+  /** Null only when there is no UVT for this year nor for an earlier one. */
   current_uvt: number | null;
+  /** Year the value belongs to: the previous one when this year's is missing. */
   current_uvt_year?: number | null;
+  current_uvt_is_fallback?: boolean;
   month_withholdings: number;
   year_withholdings: number;
 }
@@ -41,7 +51,7 @@ export interface CreateConceptDto {
   applies_to: string;
   supplier_type_filter?: 'any' | 'gran_contribuyente' | 'regimen_simple' | 'persona_natural';
   withholding_type?: 'retefuente' | 'reteiva' | 'reteica';
-  account_code?: string;
+  account_code?: string | null;
 }
 
 export type UpdateConceptDto = Partial<CreateConceptDto> & {

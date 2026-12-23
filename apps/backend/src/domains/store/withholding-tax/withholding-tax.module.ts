@@ -13,6 +13,10 @@ import { ExogenousModule } from '../exogenous/exogenous.module';
 import { ExogenousService } from '../exogenous/exogenous.service';
 import { TaxesModule } from '../taxes/taxes.module';
 import { TaxesService } from '../taxes/taxes.service';
+// Mismo servicio único de mapeos del motor. No se importa AccountingModule:
+// AccountingModule -> AccountsPayableModule -> WithholdingTaxModule sería un
+// ciclo. Sus dependencias (Cache, Redis, FiscalScope, Prisma) son globales.
+import { AccountMappingService } from '../accounting/account-mappings/account-mapping.service';
 
 @Module({
   // ExogenousModule y TaxesModule solo importan Prisma/Response(/S3): ninguno
@@ -20,6 +24,7 @@ import { TaxesService } from '../taxes/taxes.service';
   imports: [PrismaModule, ResponseModule, ExogenousModule, TaxesModule],
   controllers: [WithholdingTaxController],
   providers: [
+    AccountMappingService,
     WithholdingTaxService,
     WithholdingCalculatorService,
     WithholdingResolverService,

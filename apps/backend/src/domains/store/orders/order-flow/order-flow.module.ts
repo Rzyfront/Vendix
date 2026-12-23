@@ -13,6 +13,7 @@ import { RefundCoverageService } from './services/refund-coverage.service';
 import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
 import { RefundFlowService } from './services/refund-flow.service';
 import { RefundMethodsService } from './services/refund-methods.service';
+import { RefundTicketService } from './services/refund-ticket.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../../inventory/shared/services/stock-validator.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
@@ -75,6 +76,7 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     CreditNoteBalanceService,
     RefundFlowService,
     RefundMethodsService,
+    RefundTicketService,
     StockLevelManager,
     // docs/plans/no-overselling-stock-guard-plan.md step 4 — re-declared
     // locally per the established pattern (see `OrderStockCommitModule`'s
@@ -94,6 +96,6 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     // B07/B11: retries the close of orders paid but left pending close.
     FinishPendingSweepJob,
   ],
-  exports: [OrderFlowService, RefundFlowService, OrderEtaService],
+  exports: [OrderFlowService, RefundFlowService, RefundTicketService, OrderEtaService],
 })
 export class OrderFlowModule {}

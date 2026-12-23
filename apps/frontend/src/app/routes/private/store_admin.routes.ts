@@ -704,6 +704,14 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.PipelineComponent,
               ),
           },
+          // QUI-1220: pipeline manager (create, order, archive, stages).
+          {
+            path: 'pipeline/manage',
+            loadComponent: () =>
+              import(
+                '../../private/modules/store/customers/crm/pipeline/pipeline-manager.component'
+              ).then((c) => c.PipelineManagerComponent),
+          },
           {
             path: 'tasks',
             loadComponent: () =>
@@ -719,6 +727,15 @@ export const storeAdminRoutes: Routes = [
             loadComponent: () =>
               import('../../private/modules/store/customers/crm/segments/segments.component').then(
                 (c) => c.SegmentsComponent,
+              ),
+          },
+          // CRM Meta-ads report (QUI-1216); API gated by store:analytics:read
+          // or store:crm_campaigns:send.
+          {
+            path: 'ads',
+            loadComponent: () =>
+              import('../../private/modules/store/customers/crm/ads/crm-ads.component').then(
+                (c) => c.CrmAdsComponent,
               ),
           },
           // WhatsApp message templates (QUI-1132) moved to Configuración →

@@ -1,12 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, inject, input, model, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, of, Subject, switchMap } from 'rxjs';
-import { ButtonComponent, IconComponent } from '../../../../../../../shared/components';
+import { ButtonComponent, IconComponent, StationDepositLegendComponent } from '../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { DepositPaymentModalComponent, DepositModalCustomer } from '../deposit-payment-modal/deposit-payment-modal.component';
 import { DepositPaymentInput, DepositQuote, ServiceStation, ServiceStationsService } from '../service-stations.service';
 import { depositMethodLabel } from './deposit-payment-methods.util';
-import type { OpenSessionDepositValue } from './open-session-deposit.util';
+import { openDepositLegend, type OpenSessionDepositValue } from './open-session-deposit.util';
 
 /**
  * Deposit block of the "Nuevo ingreso" dialog (S4). Hidden when the station has no deposit
@@ -16,7 +16,7 @@ import type { OpenSessionDepositValue } from './open-session-deposit.util';
 @Component({
   selector: 'app-open-session-deposit-action',
   standalone: true,
-  imports: [CurrencyPipe, ButtonComponent, IconComponent, DepositPaymentModalComponent],
+  imports: [CurrencyPipe, ButtonComponent, IconComponent, DepositPaymentModalComponent, StationDepositLegendComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[class.block]': 'visible()', '[class.hidden]': '!visible()' },
   template: `
@@ -25,21 +25,20 @@ import type { OpenSessionDepositValue } from './open-session-deposit.util';
         class="p-3.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]/80 space-y-3"
         aria-labelledby="open-deposit-title"
       >
-        <div>
-          <h4 id="open-deposit-title" class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
-            Anticipo {{ isRequired() ? '(obligatorio)' : '(opcional)' }}
-          </h4>
-          <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">
-            @if (isRequired()) {
-              Mínimo {{ minimumAmount() | currency }}; el cliente puede dejar ese valor o más, y se descuenta de los consumos de la atención.
-              @if (!customerIdentified()) {
-                <span class="text-[var(--color-error)]"> Identifica al cliente para poder abrir.</span>
-              }
-            } @else {
-              Si el cliente deja un anticipo, se descuenta de sus consumos. Puedes abrir sin anticipo.
+        <h4 id="open-deposit-title" class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+          Anticipo de la estación
+        </h4>
+        <app-station-deposit-legend [legend]="legend()" />
+        <p class="text-xs text-[var(--color-text-secondary)]">
+          @if (isRequired()) {
+            El mínimo es {{ minimumAmount() | currency }}; el cliente puede dejar más.
+            @if (!customerIdentified()) {
+              <span class="text-[var(--color-error)]"> Identifica al cliente para poder abrir.</span>
             }
-          </p>
-        </div>
+          } @else {
+            Puedes abrir sin anticipo.
+          }
+        </p>
 
         @if (value(); as deposit) {
           <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)]">
@@ -106,6 +105,10 @@ export class OpenSessionDepositActionComponent {
   /** Amount prefilled in the modal: what was registered, else the minimum, else the station default. */
   readonly suggestedAmount = computed(() => this.value()?.amount ?? this.minimumAmount());
 
+  /** Last quote read, only to explain the deposit (QUI-1283). */
+  private readonly quote = signal<DepositQuote | null>(null);
+  readonly legend = computed(() => openDepositLegend(this.station(), this.quote(), this.suggestedAmount()));
+
   private readonly quote$ = new Subject<{ stationId: number; productId: number | null; variantId: number | null }>();
 
   constructor() {
@@ -118,6 +121,7 @@ export class OpenSessionDepositActionComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((quote) => {
+        this.quote.set(quote);
         const minimum = quote ? Number(quote.minimum_amount) : NaN;
         this.minimum.set(Number.isFinite(minimum) ? minimum : null);
       });
@@ -126,6 +130,7 @@ export class OpenSessionDepositActionComponent {
     effect(() => {
       this.station();
       untracked(() => {
+        this.quote.set(null);
         this.minimum.set(null);
         this.value.set(null);
         this.modalOpen.set(false);

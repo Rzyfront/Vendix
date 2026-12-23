@@ -1,3 +1,4 @@
+import { GroupDraft, usedFieldValues, withMissingOptions } from './segments.utils';
 import {
   ConditionLabels,
   SEGMENT_TEMPLATES,
@@ -11,6 +12,8 @@ import {
 const labels: ConditionLabels = {
   tags: new Map([['4', 'Mayorista']]),
   stages: new Map([['12', 'Negociación']]),
+  ads: new Map([['7', 'Black Friday']]),
+  adCampaigns: new Map([['3', 'Navidad']]),
   money: (amount) => `$${amount.toLocaleString('es-CO')}`,
 };
 
@@ -114,5 +117,59 @@ describe('segment conditions (QUI-1134)', () => {
       }),
     ).toBeNull();
     expect(conditionsFromFilter({ op: 'and', rules: [] })).toBeNull();
+  });
+
+  it('maps «llegó por el anuncio / la campaña» to meta_ad / meta_ad_campaign rules and back (QUI-1216)', () => {
+    const draft = {
+      op: 'and' as const,
+      conditions: [newCondition('from_ad', '7'), newCondition('from_ad_campaign', '3')],
+    };
+    const filter = filterFromConditions(draft);
+    expect(filter).toEqual({
+      op: 'and',
+      rules: [
+        { field: 'meta_ad', cmp: 'eq', value: 7 },
+        { field: 'meta_ad_campaign', cmp: 'eq', value: 3 },
+      ],
+    });
+    expect(conditionsFromFilter(filter)?.conditions.map((c) => [c.kind, c.value])).toEqual([
+      ['from_ad', '7'],
+      ['from_ad_campaign', '3'],
+    ]);
+    expect(segmentSentence(draft, labels)).toBe(
+      'Clientes que llegaron por el anuncio «Black Friday» y llegaron por la campaña «Navidad».',
+    );
+    expect(filterFromConditions({ op: 'and', conditions: [newCondition('from_ad')] })).toBeNull();
+  });
+});
+
+describe('saved ad rules whose ad or campaign was deleted (QUI-1216)', () => {
+  const draft: GroupDraft = {
+    uid: 1,
+    op: 'and',
+    rules: [{ uid: 2, field: 'meta_ad_campaign', cmp: 'eq', value: '9', value2: '', multi: [] }],
+    groups: [
+      {
+        uid: 3,
+        op: 'or',
+        rules: [{ uid: 4, field: 'meta_ad_campaign', cmp: 'in', value: '', value2: '', multi: ['3', '8'] }],
+        groups: [],
+      },
+    ],
+  };
+
+  it('collects the values a field uses anywhere in the draft', () => {
+    expect(usedFieldValues(draft, 'meta_ad_campaign')).toEqual(['9', '3', '8']);
+    expect(usedFieldValues(draft, 'meta_ad')).toEqual([]);
+  });
+
+  it('keeps an option for each used id that no longer exists', () => {
+    const options = [{ value: '3', label: 'Navidad' }];
+    expect(withMissingOptions(options, ['9', '3', '8', ''], '(campaña eliminada)')).toEqual([
+      { value: '3', label: 'Navidad' },
+      { value: '9', label: '(campaña eliminada)' },
+      { value: '8', label: '(campaña eliminada)' },
+    ]);
+    expect(withMissingOptions(options, [], '(campaña eliminada)')).toEqual(options);
   });
 });

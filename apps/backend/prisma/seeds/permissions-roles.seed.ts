@@ -142,6 +142,94 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   'organization:payroll:novelties:read',
 ];
 
+/**
+ * C5 (Parte C) — rol global `accountant` (Contador). Lectura completa de
+ * contabilidad e impuestos y escritura del trabajo contable/tributario
+ * (asientos, períodos, conciliación, presupuestos, activos, retenciones,
+ * exógena, declaraciones y cierre). Lista literal: sin prefijos ni `includes`.
+ * Excluidos a propósito (ver PENDING_DECISION.accountant): usuarios y roles,
+ * suscripciones/planes/pagos, `store:settings:*` salvo la lectura de
+ * identidad y estado fiscal (`store:settings:fiscal_data:read` y
+ * `store:settings:fiscal_status:read`), escrituras de facturación, todo
+ * `:delete`, la escritura de consolidación, escrituras de identidad/estado fiscal, escrituras de cuentas
+ * y mapeos (#1836), cartera de pagos, nómina y `organization:*` salvo el par
+ * de organización de la exógena (`organization:exogenous:read/preview`, reglas
+ * de Luna del 13-dic: exógena, reportes financieros y `taxes:ica:report`
+ * generan archivo en S3, pero son su trabajo).
+ * Vex no cambia: sigue siendo de owner y admin.
+ */
+export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
+  // Contabilidad · lectura
+  'store:accounting:chart_of_accounts:read',
+  'store:accounting:fiscal_periods:read',
+  'store:accounting:account_mappings:read',
+  'store:accounting:journal_entries:read',
+  'store:accounting:bank_reconciliation:read',
+  'store:accounting:budgets:read',
+  // Estados consolidados (solo lectura; la exportación sube un XLSX a S3,
+  // que es su trabajo según las reglas de Luna del 13-dic).
+  'store:accounting:consolidation:read',
+  'store:accounting:fixed_assets:read',
+  'store:accounting:reports:read',
+  // Reportes
+  'store:reports:read',
+  'reports:financial:read',
+  // Retenciones, exógena e ICA · lectura
+  'withholding:read',
+  'exogenous:read',
+  'store:exogenous:config:read',
+  'taxes:ica:read',
+  'store:taxes:read',
+  // Operación fiscal · lectura
+  'store:fiscal:dashboard:read',
+  'store:fiscal:obligations:read',
+  'store:fiscal:declarations:read',
+  'store:fiscal:close:read',
+  'store:fiscal:evidence:read',
+  'store:fiscal:history:read',
+  'store:fiscal:rules:read',
+  'store:settings:fiscal_status:read',
+  'store:settings:fiscal_data:read',
+  // Facturación · solo lectura
+  'invoicing:read',
+  'invoicing:received:read',
+  'invoicing:profiles:read',
+  // Cartera · solo lectura
+  'store:accounts_receivable:read',
+  'store:accounts_payable:read',
+  // Contabilidad · escritura del trabajo contable (sin :delete)
+  'store:accounting:journal_entries:create',
+  'store:accounting:journal_entries:update',
+  'store:accounting:journal_entries:post',
+  'store:accounting:journal_entries:void',
+  'store:accounting:fiscal_periods:create',
+  'store:accounting:fiscal_periods:update',
+  'store:accounting:bank_reconciliation:create',
+  'store:accounting:bank_reconciliation:update',
+  'store:accounting:budgets:create',
+  'store:accounting:budgets:update',
+  // Activos fijos: el seed solo tiene `:write` (crea y edita; borrar es `:delete`).
+  'store:accounting:fixed_assets:write',
+  // Retenciones, exógena e ICA · escritura
+  'withholding:write',
+  'exogenous:write',
+  'store:exogenous:config:write',
+  'store:exogenous:preview',
+  // Reglas de Luna (13-dic): el par de organización de la exógena (leer y
+  // previsualizar). Genera archivo en S3, pero es su trabajo (C5).
+  'organization:exogenous:read',
+  'organization:exogenous:preview',
+  'taxes:ica:report',
+  // Operación fiscal · escritura (obligaciones, declaraciones, cierre, evidencia)
+  'store:fiscal:obligations:write',
+  'store:fiscal:declarations:write',
+  'store:fiscal:close:write',
+  'store:fiscal:evidence:write',
+  // Impuestos de venta (sin :delete)
+  'store:taxes:create',
+  'store:taxes:update',
+];
+
 export interface SeedPermissionsResult {
   permissionsCreated: number;
   rolesCreated: number;
@@ -1078,6 +1166,14 @@ export async function seedPermissionsAndRoles(
       name: 'store:orders:update',
       description: 'Actualizar orden',
       path: '/api/store/orders/:id',
+      method: 'PATCH',
+    },
+    // QUI-1284: corregir el vendedor cambia a quién se le atribuye la venta.
+    // Solo los roles que ya administran usuarios (owner/admin).
+    {
+      name: 'store:orders:seller:update',
+      description: 'Corregir el vendedor de una orden',
+      path: '/api/store/orders/:id/seller',
       method: 'PATCH',
     },
     {
@@ -2773,6 +2869,15 @@ export async function seedPermissionsAndRoles(
       name: 'store:pos:price_override',
       description: 'Editar el precio final de productos permitidos en POS',
       path: '/api/store/payments/pos/price-override',
+      method: 'POST',
+    },
+    {
+      // Hotfix pos-direccion-cliente (12-dic-2026): poner a mano el precio del
+      // envío (cobro POS, editor de órdenes, manual-quote). Owner, admin, manager
+      // y supervisor por defecto; el cajero NO. Migración 20270314090000.
+      name: 'store:pos:shipping_price_override',
+      description: 'Cambiar a mano el precio del envío en el POS y en el editor de órdenes',
+      path: '/api/store/shipping/manual-quote',
       method: 'POST',
     },
     {
@@ -5456,6 +5561,12 @@ export async function seedPermissionsAndRoles(
     'Supervisor fiscal de la organización',
   );
 
+  // C5 (Parte C) — Contador: rol global aparte de fiscal_supervisor.
+  const accountantRole = await findOrCreateSystemRole(
+    'accountant',
+    'Contador: contabilidad, impuestos, retenciones, exógena, declaraciones y cierre del mes',
+  );
+
   const managerRole = await findOrCreateSystemRole(
     'manager',
     'Gerente de tienda',
@@ -5532,7 +5643,7 @@ export async function seedPermissionsAndRoles(
   // Create-only seed: system roles are inserted with organization_id=null on
   // their initial upsert; existing roles are never mutated by this seed.
 
-  const rolesCreated = 17;
+  const rolesCreated = 18;
 
   // Assign permissions to roles
   const allPermissions = await client.permissions.findMany();
@@ -5696,6 +5807,17 @@ export async function seedPermissionsAndRoles(
   );
   assignmentsCreated += fiscalSupervisorSync.added;
 
+  // C5 (Parte C) — Contador: lista literal ACCOUNTANT_PERMISSIONS.
+  const accountantSync = await syncRolePermissions(
+    client,
+    accountantRole.id,
+    allPermissions
+      .filter((p) => ACCOUNTANT_PERMISSIONS.includes(p.name))
+      .map((p) => p.id),
+    'accountant',
+  );
+  assignmentsCreated += accountantSync.added;
+
   // Assign permissions to manager (full store management)
   //
   // STORE_ADMIN owns the per-store inventory write surface, but org-native
@@ -5718,6 +5840,8 @@ export async function seedPermissionsAndRoles(
       // Gestión de usuarios de tienda (incl. su panel_ui) es exclusiva de
       // owner/admin por decisión de negocio: manager NO administra usuarios.
       !p.name.startsWith('store:users:') &&
+      // QUI-1284: corregir el vendedor sigue a la gestión de usuarios.
+      p.name !== 'store:orders:seller:update' &&
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
       // (PLAN-CRM §4.1).
       p.name !== 'store:crm_campaigns:send' &&
@@ -5824,7 +5948,12 @@ export async function seedPermissionsAndRoles(
     (p) =>
       p.name === 'store:workflows:start' ||
       p.name === 'store:workflows:task' ||
-      p.name.includes('store:orders:') ||
+      // Hotfix pos-direccion-cliente (Rafael, 12-dic-2026 23:43): el
+      // supervisor también puede poner a mano el precio del envío.
+      p.name === 'store:pos:shipping_price_override' ||
+      // QUI-1284: corregir el vendedor es de quien administra usuarios.
+      (p.name.includes('store:orders:') &&
+        p.name !== 'store:orders:seller:update') ||
       p.name.includes('store:payments:read') ||
       (p.name.startsWith('store:inventory:') && p.name.includes(':read')) ||
       p.name.includes('store:coupons:read') ||
@@ -6233,7 +6362,8 @@ export async function seedPermissionsAndRoles(
   // subconjunto de LECTURA de productos y clientes refleja el que cashier ya
   // tiene (listado explícito, no derivado). ADR-2 cierra: el waiter SÍ cobra y
   // parte cuenta — `store:table_sessions:update` se asigna completo, con sus
-  // cuatro capacidades (add-items, cerrar mesa, confirmar pago, partir cuenta).
+  // tres capacidades (add-items, cerrar mesa, partir cuenta). Confirmar un pago
+  // pendiente pide además manejar caja o validar pagos (QUI-1351).
   //
   // QUI-730b amplió la lista con los permisos que la función central del rol
   // exige (medido contra el backend vivo, ver ticket QUI-730). Decisiones:
@@ -6298,6 +6428,15 @@ export async function seedPermissionsAndRoles(
     'store:products:read:slug',
     // Lectura de clientes (mismo subset read que cashier)
     'store:customers:read',
+    // Hotfix meseros-direcciones (22-dic-2026): el mesero prevende con
+    // domicilio y «Guardar» (pos-shipping-step) crea o edita la dirección en
+    // la libreta del cliente: `POST /store/addresses` (create) y
+    // `PATCH /store/addresses/:id` (update, también el backfill de
+    // coordenadas). `read` lista las direcciones guardadas del cliente. Mismo
+    // trío que cashier; `store:addresses:delete` queda fuera a propósito.
+    'store:addresses:read',
+    'store:addresses:create',
+    'store:addresses:update',
     // Hotelería (H3.6, D10) — "Cargo a habitación" al cerrar la mesa.
     'store:lodging:folio:charge',
     // permisos-roles F2 (12-dic-2026): lecturas que el POS en modo

@@ -8,13 +8,20 @@ import {
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WORKFLOW_ACTION_CATALOG, WORKFLOW_VENDIX_ACTIONS } from '@common/workflows/contract';
 import { ActionOutboxRow, WorkflowActionsExecutor } from './workflow-actions.executor';
-import { WorkflowNonRetryableError } from './workflow-engine.types';
+import { WorkflowNonRetryableError, WorkflowUnconfirmedEffectError } from './workflow-engine.types';
 import { WorkflowActionInputError } from './actions/workflow-action.types';
 import { WorkflowPeopleActions } from './actions/people.actions';
 import { WorkflowPurchasingActions } from './actions/purchasing.actions';
 import { WorkflowOperationsActions } from './actions/operations.actions';
 import { WorkflowDocumentSignActions } from './actions/documents-sign.actions';
+import { WorkflowWhatsappAgentActions } from './actions/whatsapp-agent.actions';
+import { WorkflowWhatsappAgentReadActions } from './actions/whatsapp-agent-read.actions';
 import { WorkflowDocumentsActions } from './actions/documents-issue.actions';
+import { WorkflowSalesActions } from './actions/sales.actions';
+import { WorkflowRecordsActions } from './actions/records.actions';
+import { WorkflowCrmActions } from './actions/crm.actions';
+import { WorkflowWebhookSendActions } from './actions/webhook-send.actions';
+import { WorkflowExternalConnectorActions } from './actions/external-connectors.actions';
 import { WorkflowConnectorsActions } from './actions/connectors.actions';
 import { WorkflowHttpActions } from './actions/http.actions';
 
@@ -253,6 +260,10 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       { handlers: {} } as any,
       { handlers: {} } as any,
       { handlers: {} } as any,
+      { handlers: {} } as any,
+      { handlers: {} } as any,
+      { handlers: {} } as any,
+      { handlers: {} } as any,
     );
   });
   afterEach(() => jest.restoreAllMocks());
@@ -268,6 +279,14 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       new WorkflowConnectorsActions({} as any, {} as any, {} as any, {} as any, {} as any),
       new WorkflowDocumentSignActions({} as any, {} as any),
       new WorkflowDocumentsActions({} as any),
+      new WorkflowSalesActions({} as any, {} as any, {} as any, {} as any, {} as any),
+      new WorkflowRecordsActions({} as any, {} as any, {} as any, {} as any, {} as any, {} as any),
+      new WorkflowCrmActions({} as any, {} as any, {} as any),
+      new WorkflowWebhookSendActions({} as any),
+      new WorkflowWhatsappAgentActions({} as any, {} as any, {} as any, {} as any, {} as any),
+      // QUI-1215 B: read tools of «Responder con IA».
+      new WorkflowWhatsappAgentReadActions({} as any, {} as any),
+      new WorkflowExternalConnectorActions({} as any, {} as any, {} as any),
     );
     expect([...real.registered()].sort()).toEqual([...WORKFLOW_VENDIX_ACTIONS].sort());
   });
@@ -292,6 +311,37 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       actor_type: 'system',
       actor_id: null,
       payload: { action: 'vendix.purchase_order.create_draft', created_id: 501 },
+    });
+  });
+
+  describe('QUI-1225 · runCapability (the same capability as an AI tool)', () => {
+    it('runs the SAME handler with the same publisher context and result as the node', async () => {
+      const map = { supplier_id: 7, location_id: 3, product_id: 4, quantity: 2, unit_price: 10 };
+      await inStore(() => executor.execute(outboxRow('vendix.purchase_order.create_draft', map)));
+      const asTool = await inStore(() =>
+        executor.runCapability('vendix.purchase_order.create_draft', instance() as any, map),
+      );
+      expect(createDraft).toHaveBeenCalledTimes(2);
+      expect(asTool).toEqual({ record_id: 501 });
+      expect(seen[1].map).toEqual(seen[0].map);
+      expect(seen[1].permissions).toEqual(seen[0].permissions);
+      expect(seen[1].ctx).toMatchObject({ store_id: 1, user_id: 1, is_owner: false, is_super_admin: false });
+    });
+
+    it('checks the publisher permission again on every call', async () => {
+      mockPublisherPermissions.mockResolvedValue(['store:orders:purchase_orders:create']);
+      await expect(
+        inStore(() => executor.runCapability('vendix.expense.create', instance() as any, {})),
+      ).rejects.toThrow('El publicador del flujo ya no tiene el permiso store:expenses:create');
+      expect(createExpense).not.toHaveBeenCalled();
+    });
+
+    it('turns wrong input or a business rejection into a final error, and leaves no outbox state', async () => {
+      createExpense.mockRejectedValueOnce(new WorkflowActionInputError('"amount" resolved to an empty value'));
+      await expect(
+        inStore(() => executor.runCapability('vendix.expense.create', instance() as any, {})),
+      ).rejects.toBeInstanceOf(WorkflowNonRetryableError);
+      expect(kit.db.table('workflow_outbox').filter((o) => o.kind === 'action')).toHaveLength(0);
     });
   });
 
@@ -367,22 +417,63 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
     expect(actionEvents('action_executed')).toHaveLength(1);
   });
 
-  it('P1.2 idempotency: the registry declares it; only field updates and tags may be replayed', () => {
+  it('an external effect nobody could confirm keeps the mark and is never run again alone (release review P1-3)', async () => {
+    const row = outboxRow('vendix.expense.create', {});
+    const stored = () => kit.db.table('workflow_outbox').find((o) => o.id === row.id)!;
+    const error = new WorkflowUnconfirmedEffectError('no se pudo confirmar; revisa antes de repetir.');
+    createExpense.mockRejectedValueOnce(error);
+    // Non-retryable: the dispatcher leaves the row dead at once.
+    await expect(inStore(() => executor.execute(row))).rejects.toBe(error);
+    expect(error).toBeInstanceOf(WorkflowNonRetryableError);
+    expect(stored().payload.effect_started_at).toEqual(expect.any(String));
+    await expect(inStore(() => executor.execute(stored() as ActionOutboxRow))).rejects.toThrow(/no se pudo confirmar/);
+    expect(createExpense).toHaveBeenCalledTimes(1);
+  });
+
+  it('P1.2 idempotency: the registry declares it; only field updates, tags, memberships and reads may be replayed', () => {
     const replaySafe = Object.entries(WORKFLOW_ACTION_CATALOG)
       .filter(([, spec]) => spec.idempotency === 'replay_safe')
       .map(([name]) => name)
       .sort();
     expect(replaySafe).toEqual([
+      // QUI-1215 B: the read tools of «Responder con IA» change nothing.
+      'vendix.catalog.search_products',
       'vendix.customer.add_tag',
+      'vendix.customer.assign_owner',
+      'vendix.customer.balance',
+      'vendix.customer.bookings_status',
+      'vendix.customer.find',
+      'vendix.customer.orders_status',
       'vendix.customer.update',
       'vendix.employee.update',
+      // QUI-1225 (F6, batch 2): reads of external connectors.
+      'vendix.envia.quote',
+      'vendix.inventory.get_stock',
+      'vendix.mercadopago.payment_status',
+      'vendix.order.find',
+      'vendix.product.find',
+      'vendix.segment.add_member',
+      'vendix.supplier.find',
       'vendix.supplier.update',
+      // QUI-1215: ending the AI turn only sets the chat state again.
+      'vendix.whatsapp.end_turn',
+      'vendix.wompi.payment_status',
     ]);
+    // QUI-1225 (F3): every read is replay-safe and only reads are `kind: read`.
+    for (const [name, spec] of Object.entries(WORKFLOW_ACTION_CATALOG)) {
+      if ((spec as { kind?: string }).kind === 'read') expect([name, spec.idempotency]).toEqual([name, 'replay_safe']);
+    }
     for (const money of [
       'vendix.order.register_payment',
       'vendix.expense.create',
       'vendix.payable.register_payment',
       'vendix.purchase_order.register_payment',
+      'vendix.payment_link.create',
+      'vendix.order.apply_coupon',
+      'vendix.quotation.convert_to_order',
+      // QUI-1225 (F6, batch 2): a payment link or a paid shipping label.
+      'vendix.mercadopago.payment_link',
+      'vendix.envia.create_guide',
     ] as const) {
       expect(WORKFLOW_ACTION_CATALOG[money].idempotency).toBe('at_most_once');
     }

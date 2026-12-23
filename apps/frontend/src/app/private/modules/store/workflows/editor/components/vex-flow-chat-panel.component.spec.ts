@@ -170,4 +170,17 @@ describe('VexFlowChatPanelComponent (QUI-1094 Diseñar con Vex)', () => {
     expect(aiPlan.openVexDesignPaywall).toHaveBeenCalled();
     expect(el().querySelector('[data-testid="vex-flow-error"]')?.textContent).toContain('Sin plan');
   });
+
+  it('hotfix iconos: el botón Enviar lleva el ícono por el slot y, mientras Vex responde, solo el spinner', async () => {
+    await setup(true);
+    const send = () => el().querySelector('[data-testid="vex-flow-send"]') as HTMLElement;
+    expect(send().querySelector('.btn-icon app-icon')).not.toBeNull();
+    expect(send().querySelector('.btn-text app-icon')).toBeNull();
+
+    fixture.componentInstance.sendPrompt('Agrega un paso de IA');
+    fixture.detectChanges();
+    expect(fixture.componentInstance.streaming()).toBeTrue();
+    expect(send().querySelector('app-icon')).toBeNull();
+    expect(send().querySelector('svg.animate-spin')).not.toBeNull();
+  });
 });

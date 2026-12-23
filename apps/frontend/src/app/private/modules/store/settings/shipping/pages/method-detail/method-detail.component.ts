@@ -195,7 +195,7 @@ import {
                   (change)="policy_collects_payment.set(!policy_collects_payment()); markPolicyDirty()"
                 />
                 <div class="w-11 h-6 bg-gray-200 peer-checked:bg-primary rounded-full transition"></div>
-                <div class="absolute left-1 top-1 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-5"></div>
+                <div class="vx-track vx-track--knob absolute left-1 top-1 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-5"></div>
               </label>
             </div>
 

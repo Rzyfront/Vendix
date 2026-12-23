@@ -145,9 +145,11 @@ export class ShippingController {
   }
 
   // --- CALCULATOR ---
+  // Hotfix pos-direccion-cliente (P2): solo se usa para poner a mano el
+  // precio del envío, así que exige el permiso específico.
   @Post('manual-quote')
   @UseGuards(PermissionsGuard)
-  @Permissions('store:pos:access', 'store:orders:create', 'store:orders:update')
+  @Permissions('store:pos:shipping_price_override')
   quoteManualShipping(
     @CurrentStore() storeId: number,
     @Body() dto: QuoteManualShippingDto,

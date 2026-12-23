@@ -153,6 +153,8 @@ export interface FiscalPeriod {
   status: 'open' | 'closing' | 'closed';
   created_at: string;
   updated_at: string;
+  /** C1 (Parte C): el año está cerrado (cierre anual) y no se puede reabrir. */
+  year_locked?: boolean;
 }
 
 export interface CreateFiscalPeriodDto {
@@ -344,8 +346,31 @@ export interface AccountMapping {
   account_id?: number;
   description: string;
   source: 'store' | 'organization' | 'default';
-  /** Whether the resolved account can take the entry (backend `getMappings`). */
-  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable';
+  /** Who chose the account: the person or the system (default/proposal). */
+  origin?: 'user' | 'system';
+  /**
+   * Exact decision the posting engine applies (backend resolver):
+   * `equivalent` = another account with the same meaning is used;
+   * `meaning_mismatch`/`missing`/`inactive`/`not_postable` = the entry goes to
+   * the suspense account «Partidas por Clasificar».
+   */
+  account_status?: 'ok' | 'equivalent' | 'meaning_mismatch' | 'missing' | 'inactive' | 'not_postable';
+  /** Name of the account in the store's plan for the row's code. */
+  plan_account_name?: string;
+  effective_account_code?: string;
+  effective_account_id?: number;
+  effective_account_name?: string;
+  /** Spanish reason when the row cannot be used as is. */
+  reason_text?: string;
+  /** Suspense account the engine uses instead (null = entries stay pending). */
+  suspense_account_code?: string | null;
+  suspense_account_name?: string | null;
+  /** Member of a balance group: it uses the canonical key's account (edited there). */
+  follows_key?: string | null;
+  follows_label?: string | null;
+  follows_notice?: string | null;
+  /** The row points at exactly the system default code (backend `getMappings`). */
+  is_system_default?: boolean;
 }
 
 // ── Query / List ───────────────────────────────────────────────────
@@ -578,8 +603,12 @@ export interface FixedAssetCategory {
   default_useful_life_months: number;
   default_depreciation_method: 'straight_line' | 'declining_balance';
   default_salvage_percentage: number;
-  depreciation_account_code?: string;
-  expense_account_code?: string;
+  /** Depreciación acumulada propia (subcuenta 1592xx); null = mapeo. */
+  depreciation_account_code?: string | null;
+  /** Gasto por depreciación propio (auxiliar de 5160, 5165, 5260, 5265 o 73); null = mapeo. */
+  expense_account_code?: string | null;
+  /** Cuenta del activo propia (auxiliar 15xx, no 1592/1597); null = mapeo de la baja. */
+  asset_account_code?: string | null;
   is_active: boolean;
 }
 

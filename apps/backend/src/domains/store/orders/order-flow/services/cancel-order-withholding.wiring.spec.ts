@@ -151,13 +151,13 @@ describe('Cancelación de una venta POS con retención sufrida — cableado hast
           findFirst: jest.fn().mockResolvedValue(null),
           findMany: jest.fn().mockResolvedValue([]),
         },
-        invoices: { findMany: jest.fn().mockResolvedValue([]) },
+        invoices: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
         refunds: { findMany: jest.fn().mockResolvedValue([]) },
         return_orders: { findMany: jest.fn().mockResolvedValue([]) },
       }),
     };
     const mapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         MAPPINGS[key] ? { account_code: MAPPINGS[key], source: 'default' } : null,
       ),
     };

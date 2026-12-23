@@ -75,3 +75,47 @@ describe('PosElectronicInvoiceDataProvider cashier', () => {
     expect(out.document.cashier_name).toBeUndefined();
   });
 });
+
+describe('PosElectronicInvoiceDataProvider vendedor y cajero (QUI-1284)', () => {
+  const ana = { id: 2, first_name: 'Ana', last_name: 'Ruiz' };
+  const juan = { id: 3, first_name: 'Juan', last_name: 'Pérez' };
+  const payment = (collected_by: any) => ({
+    state: 'succeeded',
+    collected_by,
+    cash_register_movements: [],
+  });
+  const order = (settings: any, payments: any[]) => ({
+    channel: 'pos',
+    users_orders_created_by: ana,
+    users_orders_seller: ana,
+    table_sessions: [],
+    payments,
+    stores: { store_settings: { settings } },
+  });
+  const on = { pos: { seller_code_enabled: true } };
+
+  it('Juan cobra y Ana vende: cajero Juan, vendedor Ana', async () => {
+    const { provider } = buildProvider(order(on, [payment(juan)]));
+    const out = await provider.fetchDocumentData(1, 7);
+    expect(out.document.cashier_name).toBe('Juan Pérez');
+    expect(out.document.seller_name).toBe('Ana Ruiz');
+  });
+
+  it('une con coma los cobradores distintos, sin repetir', async () => {
+    const { provider } = buildProvider(order(on, [payment(juan), payment(ana), payment(juan)]));
+    const out = await provider.fetchDocumentData(1, 7);
+    expect(out.document.cashier_name).toBe('Juan Pérez, Ana Ruiz');
+  });
+
+  it('pago antiguo sin cobrador: conserva a quien creó la orden', async () => {
+    const { provider } = buildProvider(order(on, [payment(null)]));
+    const out = await provider.fetchDocumentData(1, 7);
+    expect(out.document.cashier_name).toBe('Ana Ruiz');
+  });
+
+  it('función apagada: el cajero sigue siendo quien creó la orden', async () => {
+    const { provider } = buildProvider(order({}, [payment(juan)]));
+    const out = await provider.fetchDocumentData(1, 7);
+    expect(out.document.cashier_name).toBe('Ana Ruiz');
+  });
+});

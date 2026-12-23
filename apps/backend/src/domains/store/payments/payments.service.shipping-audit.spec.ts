@@ -27,6 +27,10 @@ describe('PaymentsService — auditoría del precio de envío manual (POS)', () 
       shipping_cost: persistedShippingCost,
     };
     return {
+      // Lock del ciclo de vida de la orden adoptada (hotfix asignar mesa).
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 41, state: 'draft' }]),
+      // La orden adoptada no tiene cuenta de mesa abierta.
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: {
         findFirst: jest.fn().mockResolvedValue(order),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -117,6 +121,29 @@ describe('PaymentsService — auditoría del precio de envío manual (POS)', () 
         shipping_rate_id: 9,
       },
     });
+  });
+
+  it('hotfix pos-direccion-cliente: el motivo opcional del precio a mano queda en la auditoría', async () => {
+    const client = tx();
+
+    await service.createOrUpdateOrderFromPos(client, dto({
+      manual_shipping_price: 7000, shipping_cost: 7000,
+      manual_shipping_reason: '  Cliente frecuente  ',
+    }), user);
+
+    expect(overrideCalls()[0][1].payload).toMatchObject({
+      manual_input: 7000, note: 'Cliente frecuente',
+    });
+  });
+
+  it('hotfix pos-direccion-cliente: sin motivo el evento no lleva `note`', async () => {
+    const client = tx();
+
+    await service.createOrUpdateOrderFromPos(client, dto({
+      manual_shipping_price: 7000, shipping_cost: 7000, manual_shipping_reason: '   ',
+    }), user);
+
+    expect(overrideCalls()[0][1].payload).not.toHaveProperty('note');
   });
 
   it('tarifa personalizada sin tarifa (fuera de cobertura): calculated_available false y reason quote_unavailable', async () => {

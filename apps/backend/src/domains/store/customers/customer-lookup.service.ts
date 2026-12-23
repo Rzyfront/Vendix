@@ -32,40 +32,24 @@ export interface ExternalLookupResult {
 export class CustomerLookupService {
   constructor(private readonly customersService: CustomersService) {}
 
+  /**
+   * QUI-1265 — solo clientes de esta tienda: el de otra tienda con la misma
+   * cédula no se devuelve ni se vincula por buscarlo.
+   */
   async lookupByDocument(
     storeId: number,
     organizationId: number,
     documentNumber: string,
     documentType?: string,
   ): Promise<CustomerLookupResult | null> {
-    const user = await this.customersService.findByDocumentInOrganization(
+    const customer = await this.customersService.findByDocumentInOrganization(
       organizationId,
       documentNumber,
       documentType,
+      storeId,
     );
-
-    if (!user) {
-      return null;
-    }
-
-    const hasStoreLink = user.store_users?.some(
-      (su: any) => su.store_id === storeId,
-    );
-
-    if (hasStoreLink) {
-      return {
-        customer: user,
-        needs_store_link: false,
-        linked: false,
-      };
-    }
-
-    await this.customersService.linkCustomerToStore(user.id, storeId);
-
-    return {
-      customer: user,
-      needs_store_link: true,
-      linked: true,
-    };
+    return customer
+      ? { customer, needs_store_link: false, linked: false }
+      : null;
   }
 }

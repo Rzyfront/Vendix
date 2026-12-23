@@ -26,9 +26,9 @@ export const importRunSourcesOf = (to: ImportRunStatus): ImportRunStatus[] =>
 
 /**
  * §5 Cancelación: in analysis or preview the cancellation is immediate and
- * without effects (it deletes the staging). Cancelling a load (`applying`)
- * stops at the end of the current page and leaves the run `partial`; that
- * belongs to the load job (f0-13), not to this endpoint.
+ * without effects (it deletes the staging). Cancelling a load (`queued`,
+ * `applying`, `needs_input(approval)`) belongs to `ImportRunControlService`
+ * (u2-07): `applying` stops at the end of the current page.
  */
 export const IMPORT_RUN_IMMEDIATE_CANCEL_STATUSES: readonly ImportRunStatus[] =
   ['uploaded', 'analyzing', 'needs_input', 'ready'];

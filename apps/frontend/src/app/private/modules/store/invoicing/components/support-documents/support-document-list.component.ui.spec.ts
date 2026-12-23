@@ -15,11 +15,12 @@ describe('support document list UI source guards', () => {
   it('uses the responsive card, dropdown filters/actions, and a real shared search binding', () => {
     expect(template).toContain('<div class="w-full">');
     expect(template).toContain('<app-card [responsive]="true" [padding]="false" overflow="visible">');
-    expect(template).toContain('sticky top-0');
-    expect(template).toContain('md:static');
-    expect(template).toContain('[(ngModel)]="searchTerm"');
+    expect(template).toContain('<app-list-search-bar');
+    expect(template).toContain('offset="top"');
+    expect(template).toContain('[searchValue]="searchTerm"');
+    expect(template).toContain('(termChange)="searchTerm = $event"');
     expect(template).toContain('(searchChange)="onSearch($event)"');
-    expect(template).toContain('ariaLabel="Buscar documentos soporte"');
+    expect(template).toContain('searchLabel="Buscar documentos soporte"');
     expect(template).toContain('[filterValues]="filterValues()"');
     expect(source).toContain("key: 'status'");
     expect(source).toContain("key: 'invoice_type'");
@@ -44,7 +45,7 @@ describe('support document list UI source guards', () => {
     expect(source).toContain("invoice_type: 'support_document'");
     expect(template).toContain('<app-pagination');
     expect(template).toContain('[currentPage]="filters().page"');
-    expect(template).toContain('{{ totalItems() }}');
+    expect(template).toContain('itemsName="documentos"');
     expect(template).toContain('[total]="totalItems()"');
     expect(template).not.toMatch(/@if\s*\([^)]*totalPages/);
   });

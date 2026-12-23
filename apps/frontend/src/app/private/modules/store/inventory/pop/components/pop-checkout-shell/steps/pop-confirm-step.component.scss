@@ -216,7 +216,7 @@
 .cnf-total-grand {
   font-size: 20px;
   font-weight: 800;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 /* Plan de pago */

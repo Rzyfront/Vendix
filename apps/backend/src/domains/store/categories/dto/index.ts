@@ -58,6 +58,17 @@ export class CreateCategoryDto {
   @IsOptional()
   image_url?: string;
 
+  @ApiPropertyOptional({
+    example: '413510',
+    description:
+      'Cuenta contable de ingreso propia de la categoría (subcuenta clase 4). Vacía o null: el ingreso usa el mapeo por defecto. Un producto o variante con cuenta propia manda sobre la categoría.',
+    nullable: true,
+  })
+  @IsString()
+  @IsOptional()
+  @MaxLength(20)
+  account_code?: string | null;
+
   // store_id se infiere automáticamente del contexto del token
   // @IsInt()
   // @IsOptional()
@@ -240,4 +251,29 @@ export interface CategoryAssignPreviewResult {
 export interface CategoryProductIdsResult {
   product_ids: number[];
   total: number;
+}
+
+/**
+ * QUI-1315 — Categorías principales para los filtros rápidos de la lista de
+ * productos. Sin `limit` se devuelven todas las de la tienda (la fila tiene
+ * desplazamiento horizontal); con `limit` se recorta como antes.
+ */
+export class TopSellingCategoriesQueryDto {
+  @ApiPropertyOptional({
+    example: 8,
+    description:
+      'Cuántas categorías devolver (1 o más). Si se omite: todas las categorías de la tienda con productos no archivados.',
+  })
+  @IsOptional()
+  @Transform(({ value }) => parseInt(value))
+  @IsInt()
+  @Min(1)
+  limit?: number;
+}
+
+/** Una categoría principal: sin montos, solo lo que el filtro necesita. */
+export interface TopSellingCategory {
+  id: number;
+  name: string;
+  product_count: number;
 }

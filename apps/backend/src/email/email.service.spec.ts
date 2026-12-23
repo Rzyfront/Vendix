@@ -427,7 +427,9 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
         crm_email_mailboxes: { findUnique: jest.fn(), create: jest.fn() },
       };
       const env: Record<string, string> = {
-        EMAIL_RECEPTION_ENABLED: 'true',
+        EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception',
+        EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+        EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
         EMAIL_RECEPTION_ENVIRONMENT: 'production',
         EMAIL_RECEPTION_DOMAIN: 'recepcion.vendix.online',
       };
@@ -448,7 +450,9 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
 
     it('r7 H1: with the setting on, a copy to the store staff keeps its current from; the customer gets the inbox mailbox', async () => {
       const env: Record<string, string> = {
-        EMAIL_RECEPTION_ENABLED: 'true',
+        EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception',
+        EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+        EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
         EMAIL_RECEPTION_ENVIRONMENT: 'production',
         EMAIL_RECEPTION_DOMAIN: 'recepcion.vendix.online',
       };

@@ -20,6 +20,7 @@ import { PosShippingQuoteNoticeComponent } from './steps/pos-shipping-quote-noti
 import { PosCartService } from '../../services/pos-cart.service';
 import { PosPaymentService } from '../../services/pos-payment.service';
 import { PosRestaurantIntegrationService } from '../../services/pos-restaurant-integration.service';
+import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
 import { PosShippingService } from '../../services/pos-shipping.service';
 import { PosWithholdingCertificateService } from '../../services/pos-withholding-certificate.service';
@@ -79,6 +80,8 @@ class PaymentStub {
   readonly tableId = input<number | null>(null);
   readonly fulfillment = input('entrega');
   readonly sessionId = input<number | null>(null);
+  readonly sellerOrderId = input<number | null>(null);
+  readonly askSellerWithoutOwner = input(false);
   readonly isAnonymous = input(false);
   readonly isAlias = input(false);
   readonly customerAlias = input('');
@@ -96,6 +99,9 @@ class PaymentStub {
   readonly paymentReady = output<unknown>();
   readonly amountConfirmed = output<void>();
   readonly requestCustomer = output<void>();
+  focusSellerCode(): boolean {
+    return false;
+  }
 }
 
 @Component({ selector: 'app-pos-customer-selector', standalone: true, template: `` })
@@ -109,6 +115,9 @@ class CustomerSelectorStub {
   readonly searchLimit = input(3);
   readonly splitByEstablishment = input(false);
   readonly enterPicksHighlighted = input(false);
+  readonly deliveryAddress = input(false);
+  readonly deliveryLockedLocation = input<unknown>(null);
+  readonly deliveryRequiresLocation = input(true);
   readonly customerSelected = output<unknown>();
   readonly customerCleared = output<void>();
   readonly searchDismissed = output<void>();
@@ -126,6 +135,8 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
   let quotes: Subject<PosShippingOption[]>[];
   let pickupQuotes: Subject<PosShippingOption[]>[];
   let methodsResponse: () => ReturnType<PosShippingService['getShippingMethods']>;
+  /** Hotfix pos-direccion-cliente (P2): permisos del usuario del POS. */
+  let userPermissions: ReturnType<typeof signal<string[]>>;
 
   const pickup: PosShippingMethod = { id: 4, name: 'Recoger en tienda', type: 'pickup', is_active: true };
   const ownFleet: PosShippingMethod = {
@@ -167,6 +178,7 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
     quotes = [];
     pickupQuotes = [];
     methodsResponse = () => of([pickup, ownFleet]);
+    userPermissions = signal<string[]>(['store:pos:shipping_price_override']);
     const shippingService = {
       getShippingMethods: () => methodsResponse(),
       getAddressScope: () => of(null),
@@ -190,11 +202,13 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
         { provide: PosShippingService, useValue: shippingService },
         {
           provide: AuthFacade,
-          useValue: { activeFiscalAreas: signal([]), isHospitality: signal(false), isRestaurant: signal(false), userPermissions: signal([]) },
+          useValue: { activeFiscalAreas: signal([]), isHospitality: signal(false), isRestaurant: signal(false), userPermissions, userRoles: signal([]) },
         },
         { provide: StoreSettingsFacade, useValue: { pos: () => null, checkout: () => null, settings: () => null } },
         { provide: PosCartService, useValue: {} },
         { provide: PosPaymentService, useValue: {} },
+        // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
+        { provide: PosSellerCodeService, useValue: { ready: () => true, payload: () => ({}), clear: () => {} } },
         {
           provide: PosRestaurantIntegrationService,
           useValue: { isRestaurantMode: () => false, currentTableSession: () => null, hasOpenTableSession: () => false },
@@ -565,6 +579,174 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
       fixture.detectChanges();
       expect(loader()).toBeNull();
       expect(entregaVisible()).toBeTrue();
+    });
+  });
+
+  // ── Hotfix pos-direccion-cliente ─────────────────────────────────────────
+  // Como cajero en el POS, quiero que al cambiar el cliente de un domicilio el
+  // panel me pida la dirección del nuevo, para no cobrar con la del anterior.
+  describe('hotfix pos-direccion-cliente', () => {
+    const ana = { id: 99, first_name: 'Ana', phone: '3001234567', addresses: [savedAddress] };
+    const nueva = { id: 100, first_name: 'Mariana', phone: '3000000000', addresses: [] };
+    const andres = {
+      id: 101, first_name: 'Andrés', phone: '3009998888',
+      // Otra ciudad (otra zona): con tarifa fija la misma zona no recotiza
+      // (hotfix pos-cliente), así que «su cotización» exige otro destino.
+      addresses: [{ ...savedAddress, id: 877, address_line1: 'Calle 14F con Carrera 31', city: 'Maicao' }],
+    };
+
+    /** A con dirección + domicilio: un clic, cotiza y queda en Cobro. */
+    const deliveryInCobro = (): void => {
+      openOnPedido(ana);
+      row('m:3').click();
+      fixture.detectChanges();
+      quotes[quotes.length - 1].next([quote(ownFleet.id, 6000)]);
+      fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('cobro');
+      expect(component.shippingCost()).toBe(6000);
+    };
+    const pickInCliente = (customer: Record<string, unknown>): void => {
+      component.editSection(component.stepKeys().indexOf('cliente'));
+      fixture.detectChanges();
+      component.onSelectCustomerAndAdvance(customer as never);
+      // El carrito todavía tiene al cliente anterior (llega asíncrono).
+      fixture.detectChanges();
+    };
+
+    it('B3 · Cobro con A → «Editar» Cliente → cliente nuevo sin dirección: vuelve a Pedido con «Por definir»', () => {
+      deliveryInCobro();
+      pickInCliente(nueva);
+      expect(component.currentStepKey()).toBe('entrega');
+
+      fixture.componentRef.setInput('cartState', cart(nueva));
+      fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('entrega');
+      expect(engine()?.address()).toBeNull();
+      expect(component.shippingCost()).toBe(0);
+      expect(component.shippingStatusText()).toBe('Por definir');
+      expect(component.showPedidoDeliveryDetails()).toBeTrue();
+    });
+
+    it('C1 · cliente nuevo con dirección: avanza a Cobro con SU cotización (un clic sin regresión)', () => {
+      deliveryInCobro();
+      pickInCliente(andres);
+      expect(component.currentStepKey()).toBe('entrega');
+
+      fixture.componentRef.setInput('cartState', cart(andres));
+      fixture.detectChanges();
+      expect(engine()?.addressId()).toBe(877);
+      expect(component.currentStepKey()).toBe('entrega');
+      quotes[quotes.length - 1].next([quote(ownFleet.id, 10000)]);
+      fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('cobro');
+      expect(component.shippingCost()).toBe(10000);
+    });
+
+    /**
+     * Hotfix pos-cliente (Rafael, 2026-12-20) — Como cajero, en un domicilio
+     * sin cliente elijo el método, creo el cliente nuevo y vuelvo a «Pedido»
+     * con el método intacto y el cursor en la dirección (no en la lista de
+     * métodos); si el cliente nuevo ya trae su dirección, sigo a Cobro.
+     */
+    const settle = async (): Promise<void> => {
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await Promise.resolve();
+    };
+
+    it('hotfix pos-cliente · cliente nuevo sin dirección: el domicilio sigue y el foco queda en la dirección', async () => {
+      openOnPedido(null);
+      row('m:3').click();
+      fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('cliente');
+
+      component.onSelectCustomerAndAdvance(nueva as never);
+      fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('entrega');
+      fixture.componentRef.setInput('cartState', cart(nueva));
+      fixture.detectChanges();
+
+      // El método del domicilio no se perdió y el formulario de dirección está a la vista.
+      expect(engine()?.selectedShippingMethod()?.id).toBe(ownFleet.id);
+      expect(component.showPedidoDeliveryDetails()).toBeTrue();
+      const host = fixture.nativeElement.querySelector(
+        '[data-testid="pedido-delivery"] app-address-form-fields',
+      ) as HTMLElement | null;
+      expect(host).not.toBeNull();
+      // El formulario real está aislado (plantilla vacía): un campo de calle basta.
+      const street = document.createElement('input');
+      host!.appendChild(street);
+      await settle();
+
+      expect(component.currentStepKey()).toBe('entrega');
+      expect(document.activeElement).toBe(street);
+    });
+
+    it('hotfix pos-cliente · cliente nuevo creado con su dirección: sigue solo a Cobro con la tarifa', async () => {
+      openOnPedido(null);
+      row('m:3').click();
+      fixture.detectChanges();
+      component.onSelectCustomerAndAdvance(andres as never);
+      fixture.detectChanges();
+      fixture.componentRef.setInput('cartState', cart({ ...andres, preferred_address_id: 877 }));
+      fixture.detectChanges();
+      expect(engine()?.addressId()).toBe(877);
+      quotes[quotes.length - 1].next([quote(ownFleet.id, 10000)]);
+      await settle();
+
+      expect(component.currentStepKey()).toBe('cobro');
+      expect(component.shippingCost()).toBe(10000);
+    });
+
+    it('H4 · el carrito cambia a un cliente sin dirección estando en Cobro: vuelve a Pedido con el formulario', () => {
+      deliveryInCobro();
+      fixture.componentRef.setInput('cartState', cart(nueva));
+      fixture.detectChanges();
+      fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('entrega');
+      expect(component.showPedidoDeliveryDetails()).toBeTrue();
+      expect(component.shippingStatusText()).toBe('Por definir');
+    });
+
+    it('D1 · quitar el cliente: el envío queda «Por definir», sin la tarifa anterior', () => {
+      deliveryInCobro();
+      fixture.componentRef.setInput('cartState', cart(null));
+      fixture.detectChanges();
+      expect(component.shippingCost()).toBe(0);
+      expect(engine()?.shippingRateId()).toBeNull();
+      expect(component.shippingStatusText()).toBe('Por definir');
+    });
+
+    it('P2 · sin el permiso, el aviso de Cobro no ofrece «Poner precio a mano»', () => {
+      userPermissions.set([]);
+      openOnPedido(ana);
+      row('m:3').click();
+      fixture.detectChanges();
+      quotes[quotes.length - 1].error({ status: 422 });
+      fixture.detectChanges();
+      expect(component.canOverrideShippingPrice()).toBeFalse();
+      const labels = [...fixture.nativeElement.querySelectorAll('app-pos-shipping-quote-notice button')]
+        .map((b: HTMLButtonElement) => b.textContent?.trim());
+      expect(labels).toContain('Corregir dirección');
+      expect(labels).not.toContain('Poner precio a mano');
+      component.onNoticeManualPrice();
+      expect(engine()?.manualCostOverride()).toBeFalse();
+    });
+
+    it('P2 · el motivo escrito en el aviso de Cobro llega al motor', () => {
+      openOnPedido(ana);
+      row('m:3').click();
+      fixture.detectChanges();
+      quotes[quotes.length - 1].next([]);
+      fixture.detectChanges();
+      component.onNoticeManualPrice();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('[data-testid="pos-notice-manual-reason"]')).not.toBeNull();
+      component.onNoticeManualReason('Zona cercana');
+      component.onNoticeManualAmount(2000);
+      expect(engine()?.buildShippingContext()).toEqual(jasmine.objectContaining({
+        manualShippingPrice: 2000, manualShippingReason: 'Zona cercana',
+      }));
     });
   });
 

@@ -188,7 +188,7 @@
 
 /* Active = "following": the control reads as engaged. */
 .mv-recenter--active {
-  color: var(--color-primary, #2563eb);
+  color: var(--vx-primary-text, var(--color-primary, #2563eb));
   border-color: var(--color-primary, #2563eb);
 }
 

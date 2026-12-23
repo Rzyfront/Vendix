@@ -9,7 +9,7 @@ describe('AutoEntryService · pago de folio hotelero (H3.4)', () => {
 
   const build = () => {
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) =>
+      resolveForPosting: jest.fn(async (_o: number, key: string) =>
         CODES[key] ? { account_code: CODES[key], source: 'default' } : null,
       ),
     };

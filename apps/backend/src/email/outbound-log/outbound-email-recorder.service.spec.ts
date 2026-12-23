@@ -29,8 +29,18 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
   };
 
   function prismaMock() {
+    const findFirst = jest.fn().mockResolvedValue(null);
     return {
-      users: { findFirst: jest.fn().mockResolvedValue(null), count: jest.fn().mockResolvedValue(0) },
+      users: {
+        findFirst,
+        // QUI-1256: the customer lookup reads a list to refuse a shared email;
+        // `findFirst` keeps saying who the only match is.
+        findMany: jest.fn(async (args: unknown) => {
+          const row = await findFirst(args);
+          return row ? [row] : [];
+        }),
+        count: jest.fn().mockResolvedValue(0),
+      },
       organizations: { count: jest.fn().mockResolvedValue(0) },
       crm_conversations: {
         upsert: jest.fn().mockResolvedValue({ id: 11, customer_id: null, status: 'closed' }),
@@ -304,6 +314,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       // `users.email` is stored lower-cased: equality uses users_email_idx, and
       // `_` / `%` can never act as ILIKE wildcards.
       email: 'cliente@x.co',
+      state: { not: 'archived' },
       store_users: { some: { store_id: 7 } },
       user_roles: { some: { roles: { name: 'customer' } } },
     });
@@ -406,6 +417,20 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
 
       await recorder.capture(snapshot({ context: flowContext }), SENT);
       expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1279: the reason the sender already knows is the one stored, except for an invalid address', async () => {
+      const { recorder, prisma } = build();
+      const failed: EmailResult = { success: false, error: 'x', failureReason: 'store_account_error' };
+      await recorder.capture(snapshot({ context: flowContext, provider: 'smtp_email' }), failed);
+      expect(prisma.crm_messages.create.mock.calls[0][0].data).toMatchObject({
+        provider: 'smtp_email',
+        status: 'failed',
+        status_reason_code: 'store_account_error',
+        error_message: expect.stringContaining('la cuenta de correo de la tienda'),
+      });
+      await recorder.capture(snapshot({ context: flowContext, to: 'sin-arroba' }), failed);
+      expect(prisma.crm_messages.create.mock.calls[1][0].data).toMatchObject({ status_reason_code: 'invalid_address' });
     });
 
     it('a row taken by another capture meanwhile (0 updated) is recorded as usual; other senders never look for a failed row', async () => {

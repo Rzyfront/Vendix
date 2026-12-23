@@ -6,6 +6,9 @@ WORKDIR /app
 COPY apps/frontend/package*.json ./
 RUN npm ci --omit=dev
 COPY apps/frontend/ ./
+# postcss.config.json resuelve su plugin desde node_modules con la forma del
+# monorepo (<raíz>/apps/frontend/scripts); aquí la raíz es /app.
+RUN mkdir -p apps/frontend && ln -s /app/scripts apps/frontend/scripts
 # Kernel compartido de aritmética de dinero: el alias `@money-kernel` de
 # `apps/frontend/tsconfig.json` apunta a `../backend/...`, que dentro de la
 # imagen (con `WORKDIR /app`) es `/backend/...`. Sin esto el build falla con

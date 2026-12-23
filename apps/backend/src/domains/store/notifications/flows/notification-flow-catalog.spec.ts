@@ -119,6 +119,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'account_email_verification is a locked mandatory flow; its welcome asks «Bienvenida» (welcomeDefaultOnResend)',
   'domains/auth/auth.service.ts#deliverPasswordResetEmail#sendPasswordResetEmail':
     'callers ask account_password_reset first (forgotPasswordCustomer); the staff reset is an account email',
+  'domains/auth/auth.service.ts#notifyAccountLocked#sendEmail':
+    'mandatory account security email (login lockout, QUI-1264): the holder needs it to regain access, so no store can turn it off',
   'domains/organization/settings/fiscal-scope-events.listener.ts#handleFiscalScopeChanged#sendEmail':
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
   'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
@@ -127,6 +129,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'the hub sender itself: every caller passes the flow already resolved',
   'domains/store/service-sessions/service-sessions.service.ts#sendDefaultAccessEmail#sendEmail':
     'its caller asks service_session_link and only falls back to the default email',
+  'domains/support/pqr/pqr-email.service.ts#notifyVendixOfStoreFollowUp#sendEmail':
+    'goes to the Vendix support inbox about a request the store filed to Vendix: not a notice of the store',
 };
 
 /**
@@ -275,7 +279,8 @@ describe('notification flow catalog', () => {
     it('reads the enum from the schema', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
-      expect(enumTypes.length).toBe(116);
+      // QUI-1220: + crm_opportunity_assigned.
+      expect(enumTypes.length).toBe(117);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -473,7 +478,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 120 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 122 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -481,8 +486,11 @@ describe('notification flow catalog', () => {
       // of the online store, WhatsApp and Vexi split from «Nuevas órdenes» (D168);
       // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
       // and the rejected payment receipt QUI-1197 already sends; plus the 5
-      // booking states of the customer (feat notif-reservas-cliente).
-      expect(adminFlows).toHaveLength(120);
+      // booking states of the customer (feat notif-reservas-cliente); plus
+      // the two notices of the universal importer (u2-07); plus the CRM
+      // opportunity assignment notice (QUI-1220) and the 80 % voice-minutes
+      // warning split from the AI balance notice (QUI-1297).
+      expect(adminFlows).toHaveLength(124);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -699,7 +707,34 @@ describe('notification flow catalog', () => {
       'auto_renew_disabled_no_credential', 'auto_renew_charge_failed', 'subscription_reactivated',
       'subscription_suspended', 'crm_sms_spend_limit_reached', 'vexi_task_completed',
       'vexi_task_failed',
+      // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
+      // without the store switching anything on.
+      'ai_voice_quota_low',
     ];
+
+    /**
+     * New personal notices a later approved plan promises in the bell of the
+     * person who caused them: the universal importer (SP13, 12-dic-2026,
+     * u2-07). They start on, bell only, without email nor padlock.
+     */
+    const ON_BY_PLAN = ['import_needs_review', 'import_completed'];
+
+    it('the importer notices start on in the bell of a store without configuration (SP13)', () => {
+      const snapshots = [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})];
+      for (const key of ON_BY_PLAN) {
+        const flow = adminFlows.find((f) => f.key === key)!;
+        expect([key, flow.delivery, flow.defaults, flow.lock]).toEqual([
+          key,
+          'targeted',
+          { enabled: true, in_app: true, email: false, whatsapp: false },
+          null,
+        ]);
+        for (const settings of snapshots) {
+          const effective = computeEffectiveNotificationFlow(flow, undefined, settings);
+          expect([key, effective.enabled, effective.in_app]).toEqual([key, true, true]);
+        }
+      }
+    });
 
     it('every staff flow of today is on, in the bell (unless email only) and without WhatsApp', () => {
       for (const flow of adminFlows.filter((f) => STAFF_SENT_TODAY.includes(f.key))) {
@@ -715,7 +750,7 @@ describe('notification flow catalog', () => {
     });
 
     it('any other staff flow is new: it starts off, without email nor padlock', () => {
-      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key));
+      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key) && !ON_BY_PLAN.includes(f.key));
       expect(fresh.map((f) => f.key)).toEqual(
         expect.arrayContaining(['subscription_blocked', 'notification_flow_attention']),
       );
@@ -730,7 +765,7 @@ describe('notification flow catalog', () => {
     });
 
     it('any other staff flow resolves off in a store without configuration, binding included', () => {
-      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key));
+      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key) && !ON_BY_PLAN.includes(f.key));
       // A store with today's default settings, and one whose settings miss every key.
       const snapshots = [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})];
       for (const flow of fresh) {
@@ -1053,6 +1088,20 @@ describe('notification flow catalog', () => {
       expect(findNotificationFlowByEmission('weekly_report', 'accounting_entry_failures')?.key).toBe(
         'accounting_entry_failures',
       );
+    });
+
+    it('QUI-1297: the 80 % voice warning has its own flow, on without any store override and worded in voice minutes', () => {
+      const flow = findNotificationFlowByEmission('ai_balance_low', 'voice_quota');
+      expect(flow?.key).toBe('ai_voice_quota_low');
+      // The AI balance flow keeps its own switch (it starts off).
+      expect(findNotificationFlowByEmission('ai_balance_low')?.key).toBe('ai_balance_low');
+      for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
+        const effective = computeEffectiveNotificationFlow(flow!, undefined, settings);
+        expect(effective.enabled).toBe(true);
+        expect(effective.in_app).toBe(true);
+      }
+      expect(`${flow!.name} ${flow!.description}`).toMatch(/voz/i);
+      expect(`${flow!.name} ${flow!.description}`).not.toMatch(/saldo|\$|COP|precio|dinero/i);
     });
 
     it('an unknown or no-emitter type has no flow (the gate applies the new-flow default)', () => {

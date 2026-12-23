@@ -121,7 +121,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
         display: flex;
         align-items: center;
         justify-content: center;
-        color: white;
+        color: var(--color-text-on-primary);
       }
 
       .cart-badge {
@@ -186,7 +186,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
       .view-order-btn:hover:not(:disabled) {
         background: var(--color-primary-light);
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .view-order-btn:active:not(:disabled) {
@@ -250,7 +250,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 
       .create-btn {
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
       }
 
       .create-btn:hover:not(:disabled) {

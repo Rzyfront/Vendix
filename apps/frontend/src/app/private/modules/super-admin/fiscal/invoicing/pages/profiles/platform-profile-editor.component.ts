@@ -342,12 +342,6 @@ type SectionId =
                     placeholder="Mapeo de la organización"
                     size="sm"
                   ></app-input>
-                  <app-input
-                    label="Cuenta de IVA por pagar"
-                    formControlName="vat_payable_account"
-                    placeholder="Mapeo de la organización"
-                    size="sm"
-                  ></app-input>
                 </div>
               }
             </div>

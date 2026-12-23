@@ -16,6 +16,10 @@ import { CreateBankAccountDto } from './dto/create-bank-account.dto';
 import { UpdateBankAccountDto } from './dto/update-bank-account.dto';
 import { QueryBankAccountDto } from './dto/query-bank-account.dto';
 import { Prisma } from '@prisma/client';
+import {
+  BANK_ACCOUNT_LEDGER_RULE,
+  entityAccountProblem,
+} from '../shared/entity-account-code';
 
 export interface BankAccountScopeContext {
   fiscal_scope: 'STORE' | 'ORGANIZATION';
@@ -331,16 +335,7 @@ export class BankAccountsService {
 
     // Validate chart_account_id exists if provided
     if (create_dto.chart_account_id) {
-      const chart_account = await this.prisma.chart_of_accounts.findFirst({
-        where: { id: create_dto.chart_account_id },
-      });
-
-      if (!chart_account) {
-        throw new VendixHttpException(
-          ErrorCodes.ACC_FIND_001,
-          'Linked chart of accounts entry not found',
-        );
-      }
+      await this.assertLedgerAccount(create_dto.chart_account_id);
     }
 
     const account = await this.prisma.bank_accounts.create({
@@ -398,18 +393,14 @@ export class BankAccountsService {
       }
     }
 
-    // Validate chart_account_id if provided
-    if (update_dto.chart_account_id) {
-      const chart_account = await this.prisma.chart_of_accounts.findFirst({
-        where: { id: update_dto.chart_account_id },
-      });
-
-      if (!chart_account) {
-        throw new VendixHttpException(
-          ErrorCodes.ACC_FIND_001,
-          'Linked chart of accounts entry not found',
-        );
-      }
+    // Validate chart_account_id only when it changes (r8 H10, same rule as
+    // `assertChangedAccountCode`): the modal always resends the current link,
+    // and a link saved before the rule must not block renaming the account.
+    if (
+      update_dto.chart_account_id &&
+      Number(update_dto.chart_account_id) !== Number(existingAccount.chart_account_id)
+    ) {
+      await this.assertLedgerAccount(update_dto.chart_account_id);
     }
 
     const shouldUpdateAssignment =
@@ -515,6 +506,39 @@ export class BankAccountsService {
     return this.formatAccount(updated, policy);
   }
 
+  /**
+   * S9 / D6: the linked ledger account must exist in the store's fiscal PUC
+   * (StorePrismaService scope), be an active auxiliary and hold cash
+   * (1105/1110/1120). A bank account linked to an expense or a grouping
+   * account would post every bank movement to the wrong place.
+   */
+  private async assertLedgerAccount(chart_account_id: number): Promise<void> {
+    const chart_account = await this.prisma.chart_of_accounts.findFirst({
+      where: { id: chart_account_id },
+      select: { code: true, name: true, is_active: true, accepts_entries: true },
+    });
+
+    if (!chart_account) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_FIND_001,
+        'Linked chart of accounts entry not found',
+      );
+    }
+
+    const problem = entityAccountProblem(
+      chart_account.code,
+      chart_account,
+      BANK_ACCOUNT_LEDGER_RULE,
+    );
+    if (problem) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_ENTITY_ACCOUNT_001,
+        `${BANK_ACCOUNT_LEDGER_RULE.entity_label} no se guardó: ${problem}.`,
+        { account_code: chart_account.code },
+      );
+    }
+  }
+
   async remove(id: number) {
     const policy = await this.resolvePolicy();
     const existingAccount = await this.findOne(id);
@@ -530,15 +554,42 @@ export class BankAccountsService {
     });
   }
 
-  async updateBalance(bank_account_id: number) {
-    const account = await this.findOne(bank_account_id);
+  /**
+   * Recalculates `current_balance` = opening + credits − debits.
+   *
+   * Without `tx` it is the same as always (account through `findOne`).
+   * With `tx` (universal importer, u3-14) everything runs inside that
+   * transaction: the account row is locked first (`FOR NO KEY UPDATE`, so
+   * two loads or an undo of the importer on the same account recalculate
+   * one after the other and none overwrites the other's balance; unlike
+   * `FOR UPDATE` it does not conflict with the `FOR KEY SHARE` the inserted
+   * transactions' FK takes, so two concurrent loads cannot deadlock) and
+   * read only by the organization of the context, not by the store
+   * visibility of `findOne`: the caller already checked the account when it
+   * loaded, and an undo by another user or the worker must still be able to
+   * recalculate it.
+   *
+   * Restricted use: pass `tx` ONLY with an account id the caller already
+   * validated for the store (through `findOne`/`findAll` or the import run
+   * that loaded it). The `tx` branch does not check store visibility by
+   * itself; a request-driven caller with an id from user input must call
+   * `findOne` first (or call this without `tx`).
+   */
+  async updateBalance(
+    bank_account_id: number,
+    tx?: Prisma.TransactionClient,
+  ) {
+    const account = tx
+      ? await this.lockForBalance(bank_account_id, tx)
+      : await this.findOne(bank_account_id);
+    const db = tx ?? this.prisma;
 
-    const credits = await this.prisma.bank_transactions.aggregate({
+    const credits = await db.bank_transactions.aggregate({
       where: { bank_account_id, type: 'credit' as any },
       _sum: { amount: true },
     });
 
-    const debits = await this.prisma.bank_transactions.aggregate({
+    const debits = await db.bank_transactions.aggregate({
       where: { bank_account_id, type: 'debit' as any },
       _sum: { amount: true },
     });
@@ -548,11 +599,34 @@ export class BankAccountsService {
     const opening = Number(account.opening_balance);
     const current_balance = opening + credit_total - debit_total;
 
-    await this.prisma.bank_accounts.update({
+    await db.bank_accounts.update({
       where: { id: bank_account_id },
       data: { current_balance },
     });
 
     return current_balance;
+  }
+
+  /** Account row of the context's organization, locked in `tx`. */
+  private async lockForBalance(
+    bank_account_id: number,
+    tx: Prisma.TransactionClient,
+  ): Promise<{ opening_balance: Prisma.Decimal | number | string }> {
+    const organization_id = this.getContext().organization_id;
+    if (!organization_id) {
+      throw new VendixHttpException(
+        ErrorCodes.ORG_CONTEXT_001,
+        'Se requiere contexto de organización para operar cuentas bancarias.',
+      );
+    }
+    const locked = await tx.$queryRaw<
+      Array<{ opening_balance: Prisma.Decimal | number | string }>
+    >`SELECT "opening_balance" FROM "bank_accounts"
+      WHERE "id" = ${bank_account_id} AND "organization_id" = ${organization_id}
+      FOR NO KEY UPDATE`;
+    if (locked.length === 0) {
+      throw new VendixHttpException(ErrorCodes.BANK_ACCOUNT_NOT_FOUND);
+    }
+    return locked[0];
   }
 }

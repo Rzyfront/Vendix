@@ -7,8 +7,12 @@ import {
 } from './vex-context-meter.util';
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
+import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
+import { PanelMessageReadoutService } from '../../../../../core/services/panel-message-readout.service';
+import { autoFallbackNotice } from '../../../../../core/services/voice-readout.types';
 import {
   VoiceConsentApplied,
+  VoiceConsentReceipt,
   voiceReceiptWasApplied,
 } from '../../../../../core/services/vexi-voice-consent.model';
 import {
@@ -68,6 +72,15 @@ const TITLE_FALLBACK_DELAY_MS = 5000;
 const STREAM_CUT_MESSAGE: string = VEX_COPY.store.stream_cut;
 const LOCAL_ID_PREFIX = 'local-';
 const MESSAGE_AUDIO_CACHE_LIMIT = 20;
+/**
+ * Pauses between reads while another turn still holds a batch continuation
+ * (QUI-1295). The last one repeats until `BATCH_RECHECK_MAX_MS`, a bit more
+ * than the server lock (300 s), after which the server offers it again.
+ */
+const BATCH_RECHECK_DELAYS_MS: readonly number[] = [1500, 2500, 4000, 6000, 10000];
+const BATCH_RECHECK_MAX_MS = 330_000;
+
+type BatchDecision = 'approved' | 'rejected';
 
 function isNotFoundError(error: unknown): boolean {
   const e = error as { status?: number; error?: { statusCode?: number } } | null;
@@ -387,6 +400,8 @@ export class VexChatStore {
   private readonly destroyRef = inject(DestroyRef);
   private readonly api = inject(VexApiService);
   private readonly voice = inject(VexiVoicePipelineService);
+  private readonly panelVoice = inject(PanelVoicePreferencesService);
+  private readonly messageReadout = inject(PanelMessageReadoutService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly objectiveApi = inject(VexiApiService);
   private readonly toast = inject(ToastService);
@@ -416,6 +431,25 @@ export class VexChatStore {
   private readonly _compactions = signal<Record<string, VexCompaction>>({});
   private readonly _search_term = signal('');
   private readonly _is_agent_typing = signal(false);
+  /** True while Vex is resuming automatically after a card approval/cancellation. */
+  private readonly _is_resuming = signal(false);
+  private active_continuation_message: {
+    conversation_id: string;
+    message_id: string;
+  } | null = null;
+  private readonly resumed_batch_ids = new Set<string>();
+  /**
+   * Card decisions that arrived while a turn was open (QUI-1295): starting
+   * their continuation then would cancel that turn, so they wait here and run
+   * once it settles.
+   */
+  private readonly queued_batch_decisions: Array<{
+    batch_id: string;
+    decision: BatchDecision;
+    conversation_id: string;
+  }> = [];
+  /** Next read while another turn still holds a batch continuation. */
+  private batch_recheck_timer: ReturnType<typeof setTimeout> | null = null;
   private readonly _loading_list = signal(false);
   private readonly _loading_thread = signal(false);
   private readonly _error = signal<string | null>(null);
@@ -504,6 +538,7 @@ export class VexChatStore {
   });
   readonly search_term = this._search_term.asReadonly();
   readonly is_agent_typing = this._is_agent_typing.asReadonly();
+  readonly is_resuming = this._is_resuming.asReadonly();
   readonly loading_list = this._loading_list.asReadonly();
   readonly loading_thread = this._loading_thread.asReadonly();
   readonly error = this._error.asReadonly();
@@ -576,45 +611,47 @@ export class VexChatStore {
       // Refresh LRU position.
       this.audio_cache.delete(cacheKey);
       this.audio_cache.set(cacheKey, cached);
-      this.playMessageSegments(message.id, cached);
-      return;
     }
 
-    this._loading_audio_message_id.set(message.id);
-    void firstValueFrom(this.api.synthesizeSpeech(text))
-      .then(({ segments, complete }) => {
-        if (requestId !== this.listen_request_id) return;
-        if (!segments.length) {
-          this.toast.warning?.(
-            complete
-              ? 'Este mensaje no tiene texto para reproducir en voz alta.'
-              : 'No se pudo generar el audio de este mensaje. Intenta de nuevo.',
-          );
-          return;
-        }
-        // Only a complete synthesis is the message's audio. A fragment plays
-        // once and the next click synthesizes again from the full text.
-        if (complete) {
-          this.cacheMessageAudio(cacheKey, segments);
+    void this.messageReadout.readMessage({
+      turnPrefix: 'vex-msg:',
+      messageId: message.id,
+      text,
+      isCurrent: () => requestId === this.listen_request_id,
+      cachedSegments: cached,
+      synthesize: () => this.api.synthesizeSpeech(text),
+      onStartTurn: (turnId) => {
+        this._active_audio_message.set({ turnId, messageId: message.id });
+        // Presence highlights (and offers «Detener» on) the message that sounds.
+        this._spoken_message_id.set(message.id);
+      },
+      onLoadingChange: (loading) => {
+        this._loading_audio_message_id.set(loading ? message.id : null);
+      },
+      onCacheSegments: (segments) => {
+        this.cacheMessageAudio(
+          cacheKey,
+          segments.map((s) => ({
+            index: s.index,
+            audio_base64: s.audio_base64,
+            content_type: s.content_type || 'audio/mpeg',
+          })),
+        );
+      },
+      onNotice: (notice, level) => {
+        if (level === 'info') {
+          this.toast.info?.(notice);
         } else {
-          this.toast.warning?.(
-            'Parte del audio no se pudo generar. Vuelve a tocar «Escuchar» para oírlo completo.',
-          );
+          this.toast.warning?.(notice);
         }
-        this.playMessageSegments(message.id, segments);
-      })
-      .catch((error) => {
-        if (requestId !== this.listen_request_id) return;
+      },
+      onError: (error) => {
         this.toast.error(
           extractApiErrorMessage(error),
           'No se pudo reproducir el audio',
         );
-      })
-      .finally(() => {
-        if (requestId === this.listen_request_id) {
-          this._loading_audio_message_id.set(null);
-        }
-      });
+      },
+    });
   }
 
   newConversation(): void {
@@ -772,7 +809,11 @@ export class VexChatStore {
 
   sendVoiceMessage(content: string): void {
     const text = content.trim();
-    if (!text || this._is_agent_typing()) return;
+    if (!text) return;
+    if (this._is_agent_typing()) {
+      if (!this._is_resuming()) return;
+      this.preemptResumingTurn();
+    }
     const speak = this._voice_mode();
     if (speak) this.voice.primeAudio?.();
     void this.runTurn(text, [], speak);
@@ -825,21 +866,8 @@ export class VexChatStore {
           : conversation,
       ),
     );
-    if (
-      applied &&
-      this._active_id() === conversation_id &&
-      result.receipt.audio_base64
-    ) {
-      const id = `voice-receipt-${Date.now()}`;
-      this.voice.startTurn(id);
-      // The receipt just appended above is the message this audio reads.
-      this._spoken_message_id.set(this.lastAgentMessageId(conversation_id));
-      this.voice.enqueue(id, {
-        index: 0,
-        audio_base64: result.receipt.audio_base64,
-        content_type: result.receipt.content_type || 'audio/mpeg',
-      });
-      this.voice.finishTurn(id);
+    if (applied && this._active_id() === conversation_id) {
+      this.speakVoiceReceipt(conversation_id, text, result.receipt);
     }
     if (this.active_objective()?.id && this._active_id() === conversation_id)
       this.refreshObjective(this.active_objective()!.id);
@@ -866,33 +894,95 @@ export class VexChatStore {
           : conversation,
       ),
     );
-    if (
-      applied &&
-      this._active_id() === conversation_id &&
-      result.receipt.audio_base64
-    ) {
-      const id = `voice-receipt-${Date.now()}`;
-      this.voice.startTurn(id);
-      // The receipt just appended above is the message this audio reads.
-      this._spoken_message_id.set(this.lastAgentMessageId(conversation_id));
-      this.voice.enqueue(id, {
-        index: 0,
-        audio_base64: result.receipt.audio_base64,
-        content_type: result.receipt.content_type || 'audio/mpeg',
-      });
-      this.voice.finishTurn(id);
+    if (applied && this._active_id() === conversation_id) {
+      this.speakVoiceReceipt(conversation_id, text, result.receipt);
     }
     const objective = this.active_objective();
     if (objective && this._active_id() === conversation_id)
       this.refreshObjective(objective.id);
   }
 
+  private speakVoiceReceipt(
+    conversationId: string,
+    text: string,
+    receipt: VoiceConsentReceipt,
+  ): void {
+    const mode = this.panelVoice.mode();
+    if (receipt.audio_base64 && mode !== 'device') {
+      this.panelVoice.resetActiveSource();
+      const id = `voice-receipt-${Date.now()}`;
+      this.voice.startTurn(id);
+      // The receipt just appended above is the message this audio reads.
+      this._spoken_message_id.set(this.lastAgentMessageId(conversationId));
+      this.voice.enqueue(id, {
+        index: 0,
+        audio_base64: receipt.audio_base64,
+        content_type: receipt.content_type || 'audio/mpeg',
+      });
+      this.voice.finishTurn(id);
+      return;
+    }
+
+    if (mode === 'device') {
+      const id = `voice-receipt-device-${Date.now()}`;
+      this._spoken_message_id.set(this.lastAgentMessageId(conversationId));
+      void this.voice.speakWithDevice?.(id, text, this.panelVoice.snapshot());
+      return;
+    }
+
+    if (mode === 'auto') {
+      const notice = autoFallbackNotice(receipt.voice_notice?.message);
+      if (this.panelVoice.markFallbackToDevice(notice)) {
+        this.toast.info?.(notice);
+      }
+      const id = `voice-receipt-auto-device-${Date.now()}`;
+      this._spoken_message_id.set(this.lastAgentMessageId(conversationId));
+      void this.voice.speakWithDevice?.(id, text, this.panelVoice.snapshot());
+      return;
+    }
+
+    if (receipt.voice_notice?.message) {
+      this.toast.info?.(receipt.voice_notice.message);
+    }
+  }
+
   sendMessage(content: string, attachment_ids: string[] = []): void {
     const text = content.trim();
-    if (!text || this._is_agent_typing()) return;
+    if (!text) return;
+    if (this._is_agent_typing()) {
+      if (!this._is_resuming()) return;
+      this.preemptResumingTurn();
+    }
     const speak = this._voice_mode();
     if (speak) this.voice.primeAudio?.();
     void this.runTurn(text, attachment_ids, speak);
+  }
+
+  /**
+   * QUI-1295: when the person writes while Vex is resuming after a card
+   * decision, stop the continuation cleanly (dropping an empty placeholder
+   * bubble) so their message runs immediately and is never lost.
+   */
+  private preemptResumingTurn(): void {
+    const active = this.active_continuation_message;
+    this.stopAudio();
+    this.abandonTurn();
+    if (active) {
+      const msg = this.findMessage(active.conversation_id, active.message_id);
+      if (msg && this.isEmptyMessage(msg)) {
+        this.removeMessage(active.conversation_id, active.message_id);
+      }
+    }
+  }
+
+  private isEmptyMessage(msg: VexMessage): boolean {
+    return (
+      !msg.content.trim() &&
+      !(msg.blocks && msg.blocks.length > 0) &&
+      !msg.plan &&
+      !(msg.tool_steps && msg.tool_steps.length > 0) &&
+      !msg.error
+    );
   }
 
   /** Figures of what deleting the conversation erases, or `null` (with a toast) when they cannot be read. */
@@ -1451,6 +1541,7 @@ export class VexChatStore {
     this.openStream(numeric, conversation_id, message_id, {
       continuation: 'rejected',
       skipUserMessage: true,
+      speak: this._voice_mode(),
     });
   }
 
@@ -1708,8 +1799,210 @@ export class VexChatStore {
       this.openStream(numeric, conversation_id, message_id, {
         continuation: 'approved',
         skipUserMessage: true,
+        speak: this._voice_mode(),
       });
     }
+  }
+
+  /**
+   * QUI-1295: resumes Vex after a write-batch card is approved or cancelled.
+   * Sends only the opaque `batch_id` + decision; the server reads the real
+   * batch outcome from DB and guards idempotency across reloads and tabs.
+   */
+  continueBatchDecision(
+    batch_id: string,
+    decision: BatchDecision,
+    conversation_id?: number | null,
+  ): void {
+    if (!batch_id || this.resumed_batch_ids.has(batch_id)) return;
+    const targetId =
+      conversation_id !== undefined && conversation_id !== null
+        ? String(conversation_id)
+        : this._active_id();
+    if (!targetId || this._active_id() !== targetId) return;
+    const numeric = Number(targetId);
+    if (!Number.isFinite(numeric)) return;
+    // A turn is open — streaming, or its intent still being created. Starting
+    // the continuation now would cancel it, so the decision waits its turn.
+    if (this.turnInFlight()) {
+      if (!this.queued_batch_decisions.some((q) => q.batch_id === batch_id)) {
+        this.queued_batch_decisions.push({
+          batch_id,
+          decision,
+          conversation_id: targetId,
+        });
+      }
+      return;
+    }
+
+    this.resumed_batch_ids.add(batch_id);
+    const anchor =
+      this.messageOfBatch(targetId, batch_id) ||
+      this.lastAgentMessageId(targetId) ||
+      '';
+    this.openStream(numeric, targetId, anchor, {
+      continuation: decision,
+      batchId: batch_id,
+      skipUserMessage: true,
+      speak: this._voice_mode(),
+    });
+  }
+
+  private turnInFlight(): boolean {
+    return (
+      this._is_agent_typing() || (!!this.stream_sub && !this.stream_sub.closed)
+    );
+  }
+
+  /**
+   * Runs the next queued card decision once the turn in flight settled. A
+   * decision for a conversation that is no longer open is dropped: the server
+   * offers it again (`pending_batch_continuation`) when the person returns.
+   */
+  private scheduleBatchDecisionDrain(): void {
+    if (this.queued_batch_decisions.length === 0) return;
+    // After the current frame: the stream completes right after `done`.
+    queueMicrotask(() => {
+      if (this.turnInFlight()) return;
+      while (this.queued_batch_decisions.length > 0) {
+        const next = this.queued_batch_decisions.shift()!;
+        if (this.resumed_batch_ids.has(next.batch_id)) continue;
+        if (this._active_id() !== next.conversation_id) continue;
+        this.continueBatchDecision(
+          next.batch_id,
+          next.decision,
+          Number(next.conversation_id),
+        );
+        return;
+      }
+    });
+  }
+
+  /**
+   * What the server said about a decided batch on load: resume it, or — when
+   * another turn still holds it — wait visibly and ask again.
+   */
+  private resumePendingBatch(
+    conversation_id: string,
+    numeric: number,
+    pending: VexBackendConversation['pending_batch_continuation'],
+    wait_in_flight: boolean,
+  ): void {
+    if (!pending || this._active_id() !== conversation_id) return;
+    if (this._is_agent_typing()) return;
+    if (pending.in_flight) {
+      if (wait_in_flight) this.awaitBatchContinuation(conversation_id, numeric);
+      return;
+    }
+    // The server is the authority: a continuation this page started before
+    // (and cut, e.g. by switching conversations) did not land, so it runs again.
+    this.resumed_batch_ids.delete(pending.batch_id);
+    this.continueBatchDecision(pending.batch_id, pending.continuation, numeric);
+  }
+
+  /**
+   * Another turn holds this conversation's batch continuation: another tab,
+   * or the turn a reload just cut, still winding down on the server. Shows
+   * Vex working (the person can still write: it is a resuming turn) and reads
+   * the conversation again until that turn lands its answer or frees the batch.
+   */
+  private awaitBatchContinuation(
+    conversation_id: string,
+    numeric: number,
+    attempt = 0,
+    started_at = Date.now(),
+  ): void {
+    if (attempt === 0) {
+      this.closeStream();
+      this._is_agent_typing.set(true);
+      this._is_resuming.set(true);
+      const placeholder: VexMessage = {
+        ...buildMessage('agent', '', new Date()),
+        blocks: [],
+        tool_steps: [],
+        streaming: true,
+      };
+      this.active_continuation_message = {
+        conversation_id,
+        message_id: placeholder.id,
+      };
+      this._conversations.update((list) =>
+        list.map((c) =>
+          c.id === conversation_id
+            ? { ...c, messages: [...c.messages, placeholder] }
+            : c,
+        ),
+      );
+    }
+    const generation = this.stream_generation;
+    const delay =
+      BATCH_RECHECK_DELAYS_MS[
+        Math.min(attempt, BATCH_RECHECK_DELAYS_MS.length - 1)
+      ];
+    const stillWaiting = () =>
+      generation === this.stream_generation &&
+      this._active_id() === conversation_id;
+    const again = () => {
+      if (Date.now() - started_at < BATCH_RECHECK_MAX_MS) {
+        this.awaitBatchContinuation(
+          conversation_id,
+          numeric,
+          attempt + 1,
+          started_at,
+        );
+        return true;
+      }
+      return false;
+    };
+    this.batch_recheck_timer = setTimeout(() => {
+      this.batch_recheck_timer = null;
+      if (!stillWaiting()) return;
+      firstValueFrom(this.api.getConversation(numeric))
+        .then((row) => {
+          if (!stillWaiting()) return;
+          if (row.pending_batch_continuation?.in_flight && again()) return;
+          this.endBatchWait(conversation_id);
+          // Shows the answer the other turn saved, or resumes a batch it freed.
+          this.applyThreadRow(conversation_id, numeric, row, false);
+        })
+        .catch(() => {
+          if (!stillWaiting() || again()) return;
+          this.endBatchWait(conversation_id);
+        });
+    }, delay);
+  }
+
+  private endBatchWait(conversation_id: string): void {
+    const active = this.active_continuation_message;
+    this._is_agent_typing.set(false);
+    this._is_resuming.set(false);
+    this.active_continuation_message = null;
+    if (active?.conversation_id !== conversation_id) return;
+    const msg = this.findMessage(conversation_id, active.message_id);
+    if (msg && this.isEmptyMessage(msg)) {
+      this.removeMessage(conversation_id, active.message_id);
+    }
+  }
+
+  private messageOfBatch(conversation_id: string, batch_id: string): string {
+    const conversation = this._conversations().find(
+      (c) => c.id === conversation_id,
+    );
+    const messages = conversation?.messages ?? [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const blocks = messages[i].blocks ?? [];
+      if (
+        blocks.some(
+          (b) =>
+            b.kind === 'write_batch' &&
+            (b.data as Record<string, unknown> | undefined)?.['batch_id'] ===
+              batch_id,
+        )
+      ) {
+        return messages[i].id;
+      }
+    }
+    return '';
   }
 
   sendBlockInteraction(
@@ -1818,37 +2111,7 @@ export class VexChatStore {
     if (!Number.isFinite(numeric)) return Promise.resolve();
     this._loading_thread.set(true);
     return firstValueFrom(this.api.getConversation(numeric))
-      .then((row) => {
-        const pointer = objectivePointer(row.metadata);
-        if (pointer) this.refreshObjective(pointer);
-        const adapted = (row.messages ?? [])
-          .map(adaptMessage)
-          .filter(
-            (m): m is { message: VexMessage; refs: VexBlockRef[] } =>
-              m !== null,
-          );
-        this._conversations.update((list) =>
-          list.map((c) =>
-            c.id === id
-              ? {
-                  ...c,
-                  title: row.title?.trim() ? row.title : c.title,
-                  messages: adapted.map((a) => a.message),
-                  updated_at: new Date(row.updated_at),
-                }
-              : c,
-          ),
-        );
-        this.loaded_ids.add(id);
-        this.hydrateCompaction(id, row);
-        this.hydrateContextBudget(id, row);
-        // Blocks arrive as refs; their payloads (with fresh signed URLs)
-        // land per message as each read resolves. Plans need no fetch —
-        // their steps + status already adapted above.
-        for (const { message, refs } of adapted) {
-          if (refs.length > 0) this.rehydrateBlocks(id, message.id, refs);
-        }
-      })
+      .then((row) => this.applyThreadRow(id, numeric, row))
       .catch((error) => {
         if (isNotFoundError(error)) {
           this.handleMissingConversation(id);
@@ -1857,6 +2120,52 @@ export class VexChatStore {
         this.toast.error(extractApiErrorMessage(error), VEX_COPY.store.open_failed);
       })
       .finally(() => this._loading_thread.set(false));
+  }
+
+  /** Puts a conversation read from the server on screen. */
+  private applyThreadRow(
+    id: string,
+    numeric: number,
+    row: VexBackendConversation,
+    wait_in_flight = true,
+  ): void {
+    const pointer = objectivePointer(row.metadata);
+    if (pointer) this.refreshObjective(pointer);
+    const adapted = (row.messages ?? [])
+      .map(adaptMessage)
+      .filter(
+        (m): m is { message: VexMessage; refs: VexBlockRef[] } =>
+          m !== null,
+      );
+    this._conversations.update((list) =>
+      list.map((c) =>
+        c.id === id
+          ? {
+              ...c,
+              title: row.title?.trim() ? row.title : c.title,
+              messages: adapted.map((a) => a.message),
+              updated_at: new Date(row.updated_at),
+            }
+          : c,
+      ),
+    );
+    this.loaded_ids.add(id);
+    this.hydrateCompaction(id, row);
+    this.hydrateContextBudget(id, row);
+    // Blocks arrive as refs; their payloads (with fresh signed URLs)
+    // land per message as each read resolves. Plans need no fetch —
+    // their steps + status already adapted above.
+    for (const { message, refs } of adapted) {
+      if (refs.length > 0) this.rehydrateBlocks(id, message.id, refs);
+    }
+    // QUI-1295: reload right after approving/cancelling a write batch —
+    // the server found no reply that narrated it yet.
+    this.resumePendingBatch(
+      id,
+      numeric,
+      row.pending_batch_continuation,
+      wait_in_flight,
+    );
   }
 
   /**
@@ -2001,6 +2310,7 @@ export class VexChatStore {
         if (generation !== this.stream_generation) return;
         if (!conversation_id) {
           this._is_agent_typing.set(false);
+          this.scheduleBatchDecisionDrain();
           return;
         }
         holder_id = conversation_id;
@@ -2019,16 +2329,18 @@ export class VexChatStore {
           ),
         );
         const numeric = Number(conversation_id);
+        const voiceMode = this.panelVoice.mode();
+        const serverSpeak = speak && voiceMode !== 'device';
         firstValueFrom(
           this.api.createStreamIntent(numeric, text, {
             attachmentIds: attachment_ids.length ? attachment_ids : undefined,
-            ...(speak ? { speak: true } : {}),
+            ...(serverSpeak ? { speak: true } : {}),
             ...(skip_user_message ? { skipUserMessage: true } : {}),
           }),
         )
           .then((stream_id) => {
             if (generation !== this.stream_generation) return;
-            if (speak) {
+            if (serverSpeak) {
               this._active_audio_message.set({
                 turnId: stream_id,
                 messageId: full.id,
@@ -2036,7 +2348,14 @@ export class VexChatStore {
               this.voice.startTurn?.(stream_id);
               this._spoken_message_id.set(full.id);
             }
-            this.subscribeStream(numeric, conversation_id, full.id, stream_id);
+            this.subscribeStream(
+              numeric,
+              conversation_id,
+              full.id,
+              stream_id,
+              false,
+              speak ? voiceMode : null,
+            );
           })
           .catch((error) => {
             if (generation !== this.stream_generation) return;
@@ -2170,6 +2489,7 @@ export class VexChatStore {
       send_failed: true,
       error: parseApiError(error).userMessage,
     });
+    this.scheduleBatchDecisionDrain();
   }
 
   private removeMessage(conversation_id: string, message_id: string): void {
@@ -2265,12 +2585,17 @@ export class VexChatStore {
     anchor_message_id: string,
     options: {
       continuation: 'approved' | 'rejected' | 'resume';
+      batchId?: string;
       skipUserMessage?: boolean;
+      speak?: boolean;
     },
   ): void {
     this.closeStream();
     const generation = this.stream_generation;
+    const speak = options.speak === true;
+    if (speak) this.voice.primeAudio?.();
     this._is_agent_typing.set(true);
+    this._is_resuming.set(true);
     const continuation_message: VexMessage = {
       ...buildMessage('agent', '', new Date()),
       blocks: [],
@@ -2278,6 +2603,7 @@ export class VexChatStore {
       streaming: true,
     };
     const message_id = continuation_message.id;
+    this.active_continuation_message = { conversation_id, message_id };
     this._conversations.update((list) =>
       list.map((c) => {
         if (c.id !== conversation_id) return c;
@@ -2296,6 +2622,14 @@ export class VexChatStore {
     firstValueFrom(this.api.createStreamIntent(numeric, '', options))
       .then((stream_id) => {
         if (generation !== this.stream_generation) return;
+        if (speak) {
+          this._active_audio_message.set({
+            turnId: stream_id,
+            messageId: message_id,
+          });
+          this.voice.startTurn?.(stream_id);
+          this._spoken_message_id.set(message_id);
+        }
         this.subscribeStream(
           numeric,
           conversation_id,
@@ -2316,14 +2650,26 @@ export class VexChatStore {
     message_id: string,
     stream_id: string,
     adopt_server_id = false,
+    speakMode: 'vendix' | 'device' | 'auto' | null = null,
   ): void {
+    // `closeStream` forgets the continuation in flight; when this stream IS that
+    // continuation it must stay marked as resuming until it settles (QUI-1295).
+    const continuation = this.active_continuation_message;
     this.closeStream();
+    if (
+      continuation?.conversation_id === conversation_id &&
+      continuation.message_id === message_id
+    ) {
+      this.active_continuation_message = continuation;
+      this._is_resuming.set(true);
+    }
     // Continuations adopt the server id of the new row (frame `message_id`)
     // when the backend reports it; otherwise the local id stays.
     let target = message_id;
     let reconcileRequired = false;
     let ended = false;
     let voiceFinished = false;
+    let voiceNoticeMessage: string | null = null;
     const liveAudioSegments: VexSpeechSegment[] = [];
     // Set by the `voice_status` frame. The live audio becomes the message's
     // reusable audio only when the server confirms no segment was lost.
@@ -2366,9 +2712,14 @@ export class VexChatStore {
               });
             }
           }
-          // T14: the answer arrives as text only; say why once.
-          if (chunk.type === 'voice_notice' && chunk.message)
-            this.voice.notice(chunk.message);
+          // T14 / QUI-1298: en modo automático pasamos a la voz del equipo al
+          // terminar la respuesta en vez de anunciar que no habrá voz.
+          if (chunk.type === 'voice_notice' && chunk.message) {
+            voiceNoticeMessage = chunk.message;
+            if (speakMode !== 'auto') {
+              this.voice.notice(chunk.message);
+            }
+          }
           if (chunk.type === 'voice_status')
             voiceComplete = chunk.complete === true;
           if (chunk.type === 'done' || chunk.type === 'error') {
@@ -2376,19 +2727,46 @@ export class VexChatStore {
             finishVoiceTurn();
           }
           this.applyChunk(conversation_id, target, chunk);
-          if (
-            chunk.type === 'done' &&
-            voiceComplete &&
-            liveAudioSegments.length > 0
-          ) {
+          if (chunk.type === 'done') {
             const finalText = this.findMessageContent(conversation_id, target);
-            if (finalText) {
+            if (voiceComplete && liveAudioSegments.length > 0 && finalText) {
               const ordered = [...liveAudioSegments]
                 .sort((a, b) => a.index - b.index)
                 .map((seg, idx) => ({ ...seg, index: idx }));
               this.cacheMessageAudio(
                 this.audioCacheKey(target, finalText),
                 ordered,
+              );
+              this.panelVoice.resetActiveSource();
+            } else if (speakMode === 'device' && finalText) {
+              this._active_audio_message.set({
+                turnId: stream_id,
+                messageId: target,
+              });
+              this._spoken_message_id.set(target);
+              void this.voice.speakWithDevice?.(
+                stream_id,
+                finalText,
+                this.panelVoice.snapshot(),
+              );
+            } else if (
+              speakMode === 'auto' &&
+              liveAudioSegments.length === 0 &&
+              finalText
+            ) {
+              const notice = autoFallbackNotice(voiceNoticeMessage);
+              if (this.panelVoice.markFallbackToDevice(notice)) {
+                this.voice.notice(notice);
+              }
+              this._active_audio_message.set({
+                turnId: stream_id,
+                messageId: target,
+              });
+              this._spoken_message_id.set(target);
+              void this.voice.speakWithDevice?.(
+                stream_id,
+                finalText,
+                this.panelVoice.snapshot(),
               );
             }
           }
@@ -2419,6 +2797,8 @@ export class VexChatStore {
           if (!ended) {
             this.failMessage(conversation_id, target, STREAM_CUT_MESSAGE, false, true);
           }
+          // A card decided during this turn runs now that the stream closed.
+          this.scheduleBatchDecisionDrain();
         },
       });
   }
@@ -2455,6 +2835,12 @@ export class VexChatStore {
     if (activeAudio?.messageId === from) {
       this._active_audio_message.set({ ...activeAudio, messageId: to });
     }
+    if (
+      this.active_continuation_message?.conversation_id === conversation_id &&
+      this.active_continuation_message.message_id === from
+    ) {
+      this.active_continuation_message = { conversation_id, message_id: to };
+    }
   }
 
   private audioCacheKey(messageId: string, text: string): string {
@@ -2469,26 +2855,6 @@ export class VexChatStore {
       if (oldest === undefined) break;
       this.audio_cache.delete(oldest);
     }
-  }
-
-  private playMessageSegments(
-    messageId: string,
-    segments: VexSpeechSegment[],
-  ): void {
-    const turnId = `vex-msg:${messageId}:${Date.now()}`;
-    this._active_audio_message.set({ turnId, messageId });
-    // Presence highlights (and offers «Detener» on) the message that sounds.
-    this._spoken_message_id.set(messageId);
-    this.voice.startTurn?.(turnId);
-    const ordered = [...segments].sort((a, b) => a.index - b.index);
-    ordered.forEach((segment, idx) => {
-      this.voice.enqueue?.(turnId, {
-        index: idx,
-        audio_base64: segment.audio_base64,
-        content_type: segment.content_type || 'audio/mpeg',
-      });
-    });
-    this.voice.finishTurn?.(turnId);
   }
 
   private findMessageContent(
@@ -2728,6 +3094,21 @@ export class VexChatStore {
           ),
         );
         this._is_agent_typing.set(false);
+        const wasContinuation =
+          this.active_continuation_message?.conversation_id ===
+            conversation_id &&
+          this.active_continuation_message.message_id === message_id;
+        if (wasContinuation) {
+          this._is_resuming.set(false);
+          this.active_continuation_message = null;
+          // Silent server no-op (e.g. another tab already continued this batch):
+          // drop the empty placeholder bubble cleanly.
+          const settled = this.findMessage(conversation_id, message_id);
+          if (settled && this.isEmptyMessage(settled)) {
+            this.removeMessage(conversation_id, message_id);
+          }
+        }
+        this.scheduleBatchDecisionDrain();
         return;
       }
       case 'error': {
@@ -2770,6 +3151,9 @@ export class VexChatStore {
       can_retry,
     });
     this._is_agent_typing.set(false);
+    this._is_resuming.set(false);
+    this.active_continuation_message = null;
+    this.scheduleBatchDecisionDrain();
   }
 
   private setTitle(conversation_id: string, title: string): void {
@@ -3100,6 +3484,12 @@ export class VexChatStore {
   private closeStream(): void {
     this.stream_generation++;
     this._stream_progress.set('');
+    this._is_resuming.set(false);
+    this.active_continuation_message = null;
+    if (this.batch_recheck_timer) {
+      clearTimeout(this.batch_recheck_timer);
+      this.batch_recheck_timer = null;
+    }
     this.stream_sub?.unsubscribe();
     this.stream_sub = undefined;
   }

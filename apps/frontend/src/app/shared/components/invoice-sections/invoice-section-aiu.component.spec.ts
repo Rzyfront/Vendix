@@ -5,6 +5,9 @@ import {
   HttpTestingController,
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
+import { By } from '@angular/platform-browser';
+import { AccountCodeSelectComponent } from '../../../private/modules/store/products/components/account-code-select.component';
+import { REVENUE_ACCOUNT_PREFIXES } from '../../utils/account-prefixes';
 import { TenantFacade } from '../../../core/store/tenant/tenant.facade';
 import { environment } from '../../../../environments/environment';
 
@@ -164,7 +167,7 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
     taxRules = form.get('aiu_taxes') as FormArray;
   });
 
-  describe('contexto «invoice» con «Responsable de IVA» (O-48)', () => {
+  describe('contexto «invoice» con «Responsable del impuesto sobre las ventas (IVA)» (O-48)', () => {
     /**
      * La matriz derivada siembra IVA por omisión, y un IVA ya declarado no se
      * sugiere. Para probar la sugerencia de IVA la matriz previa declara OTRO
@@ -207,7 +210,7 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
       );
       expect(text()).toContain('Nada de esto está aplicado');
       expect(text()).toContain(
-        'Sugerido por «Responsable de IVA» (O-48) en las responsabilidades fiscales del cliente.',
+        'Sugerido por «Responsable del impuesto sobre las ventas (IVA)» (O-48) en las responsabilidades fiscales del cliente.',
       );
       expect(text()).toContain('IVA (01)');
       expect(text()).toContain('19.00 %');
@@ -294,7 +297,7 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
     it('cambiar de adquiriente borra los descartes del anterior', () => {
       buttonWithLabel('Descartar este tributo sugerido')!.click();
       fixture.detectChanges();
-      expect(text()).not.toContain('Sugerido por «Responsable de IVA»');
+      expect(text()).not.toContain('Sugerido por «Responsable del impuesto sobre las ventas (IVA)»');
 
       // Otro cliente, también responsable de IVA: la decisión del anterior no
       // puede esconderle la sugerencia.
@@ -304,7 +307,7 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
       ]);
       fixture.detectChanges();
 
-      expect(text()).toContain('Sugerido por «Responsable de IVA» (O-48)');
+      expect(text()).toContain('Sugerido por «Responsable del impuesto sobre las ventas (IVA)» (O-48)');
     });
   });
 
@@ -457,7 +460,7 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
   describe('precarga híbrida de cuentas (C.9)', () => {
     let httpMock: HttpTestingController;
 
-    /** Las cinco rutas de cuenta de la FACTURA (la del costo es la raíz). */
+    /** Las rutas de cuenta de la FACTURA (la del costo es la raíz; el IVA ya no se pinta, L28). */
     const accountPaths = [
       'aiu.revenue_administracion',
       'aiu.revenue_imprevistos',
@@ -514,11 +517,11 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
       ]);
       fixture.detectChanges();
 
-      // El valor efectivo se MUESTRA con su marca en los CINCO selectores: la
-      // clave de ingreso cubre los cuatro buckets y la de IVA el quinto.
-      expect(inheritedChips().length).withContext('5 chips heredados').toBe(5);
+      // El valor efectivo se MUESTRA con su marca en los CUATRO selectores de
+      // ingreso; el IVA no tiene selector (va por su llave de mapeo, L28).
+      expect(inheritedChips().length).withContext('4 chips heredados').toBe(4);
       expect(text()).toContain('413510');
-      expect(text()).toContain('240802');
+      expect(text()).not.toContain('240802');
 
       // Y no se ESCRIBIÓ nada: valores vacíos y pristine. Es lo que hace que
       // `buildConfig` → `nullIfEmpty` produzca el MISMO config.accounting de
@@ -661,6 +664,28 @@ describe('InvoiceSectionAiuComponent · sugerencia de tributos (DOM)', () => {
       // quedó exento, y el índice de las demás no se corre.
       expect(matrix().length).toBe(4);
       expect(matrix()[3].bucket).toBe('costo');
+    });
+  });
+
+  /**
+   * L51 — Como contador, en las cuentas AIU solo quiero poder elegir cuentas de
+   * ingreso (41/42, sin 4175). L28: no hay selector de IVA por pagar, porque el
+   * motor contabiliza el IVA por su llave de mapeo.
+   */
+  describe('prefijos de los selectores de cuentas (L51)', () => {
+    it('los cuatro ingresos reciben los prefijos de ingreso y no se pinta un IVA por pagar', () => {
+      mount('profile', []);
+      TestBed.inject(HttpTestingController)
+        .match(`${environment.apiUrl}/store/accounting/account-mappings`)
+        .forEach((req) => req.flush({ success: true, data: [] }));
+      fixture.detectChanges();
+
+      const selects = fixture.debugElement
+        .queryAll(By.directive(AccountCodeSelectComponent))
+        .map((d) => d.componentInstance as AccountCodeSelectComponent);
+      expect(selects.length).toBe(4);
+      expect(selects.every((s) => s.allowedPrefixes() === REVENUE_ACCOUNT_PREFIXES)).toBeTrue();
+      expect(fixture.nativeElement.textContent).not.toContain('IVA por pagar');
     });
   });
 });

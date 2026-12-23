@@ -1434,6 +1434,29 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
     expect(call?.[1].via_request).toBeUndefined();
   });
 
+  it('QUI-1361: reabrir el pedido de un crédito cancelado se rechaza y la cita no se mueve; de contado se reabre', async () => {
+    const open = (payment_form: string) => {
+      const h = build();
+      h.bookings[0].order_id = 90;
+      h.prisma.orders = {
+        findUnique: jest.fn().mockResolvedValue({ id: 90, state: 'cancelled', store_id: 1, order_number: 'O-90', payment_form, stores: { organization_id: 2 } }),
+        update: jest.fn(),
+      };
+      return h;
+    };
+    const credit = open('2');
+    await expect(credit.service.reschedule(7, { ...dto, reopen_order: true } as any))
+      .rejects.toMatchObject({ errorCode: 'ORD_CREDIT_REACTIVATE_REQUIRED_001' });
+    expect(credit.prisma.bookings.update).not.toHaveBeenCalled();
+    expect(credit.prisma.orders.update).not.toHaveBeenCalled();
+
+    const cash = open('1');
+    await cash.service.reschedule(7, { ...dto, reopen_order: true } as any);
+    expect(cash.prisma.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ state: 'processing' }),
+    }));
+  });
+
   it('keeps the provider when dto has no provider_id', async () => {
     const { service, prisma, availabilityService } = build();
     await service.reschedule(7, dto as any);

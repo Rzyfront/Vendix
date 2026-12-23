@@ -1,19 +1,38 @@
-import { Injectable, ConflictException } from '@nestjs/common';
+import { Injectable, ConflictException, BadRequestException } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
-import { CreateAccountDto } from './dto/create-account.dto';
+import {
+  CreateAccountDto,
+  natureForAccount,
+} from './dto/create-account.dto';
+import {
+  AccountMappingService,
+  mappingConceptLabel,
+} from '../account-mappings/account-mapping.service';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { QueryAccountDto } from './dto/query-account.dto';
 import { EntryLinesDelegate, withMovementFlags } from './movement-flags.util';
 import { Prisma } from '@prisma/client';
+import { codePrefixesWhere } from './code-prefixes.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { ImportAccountsDto } from './dto/import-accounts.dto';
+import { planAccountImport } from './account-import.util';
+
+/** Mapping states in which the engine does not post to the configured account. */
+const BLOCKING_MAPPING_STATUSES: ReadonlySet<string> = new Set([
+  'meaning_mismatch',
+  'missing',
+  'inactive',
+  'not_postable',
+]);
 
 @Injectable()
 export class ChartOfAccountsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly fiscalScopeService: FiscalScopeService,
+    private readonly accountMappings: AccountMappingService,
   ) {}
 
   private getContext() {
@@ -40,10 +59,15 @@ export class ChartOfAccountsService {
       level,
       accepts_entries,
       is_active,
+      code_prefixes,
     } = query;
+    // Prefixes never narrow the hydration path: a stored value must render
+    // even if it falls outside the allowed classes.
+    const prefixes = ids?.length ? null : codePrefixesWhere(code_prefixes);
 
     return {
       accounting_entity_id: accountingEntityId,
+      ...(prefixes && { AND: [prefixes] }),
       // `ids` is the hydration path for server-search selectors: when present
       // it pins the result set, so `search` is intentionally ignored (a
       // selector never sends both).
@@ -253,6 +277,9 @@ export class ChartOfAccountsService {
       store_id: context.store_id,
     });
     let level = 1;
+    let parent_id: number | null = create_dto.parent_id || null;
+    // r2 H1: the parent's nature feeds the derived nature of a subaccount.
+    let parent_nature: { account_type: string; nature: string } | null = null;
 
     // Validate parent exists and set level
     if (create_dto.parent_id) {
@@ -268,6 +295,34 @@ export class ChartOfAccountsService {
       }
 
       level = parent.level + 1;
+      parent_nature = parent;
+    } else if (create_dto.parent_code?.trim()) {
+      // S13 — CSV import: parent by code, validated as a real hierarchy.
+      const parent_code = create_dto.parent_code.trim();
+      if (!create_dto.code.startsWith(parent_code) || create_dto.code === parent_code) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_VALIDATE_001,
+          `La cuenta ${create_dto.code} no puede estar bajo ${parent_code}: el código de una subcuenta empieza por el de su cuenta padre.`,
+        );
+      }
+      const parent = await this.prisma.chart_of_accounts.findFirst({
+        where: { code: parent_code, accounting_entity_id: accountingEntity.id },
+      });
+      if (!parent) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_FIND_001,
+          `La cuenta padre ${parent_code} no existe en el plan de cuentas: impórtala antes que ${create_dto.code}.`,
+        );
+      }
+      if (parent.accepts_entries) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_VALIDATE_001,
+          `La cuenta padre ${parent_code} (${parent.name}) recibe movimientos: una cuenta auxiliar no puede tener subcuentas.`,
+        );
+      }
+      parent_id = parent.id;
+      level = parent.level + 1;
+      parent_nature = parent;
     }
 
     // Validate code uniqueness within organization (handled by @@unique but give better error)
@@ -289,8 +344,13 @@ export class ChartOfAccountsService {
         code: create_dto.code,
         name: create_dto.name,
         account_type: create_dto.account_type as any,
-        nature: create_dto.nature as any,
-        parent_id: create_dto.parent_id || null,
+        nature: (create_dto.nature ??
+          natureForAccount({
+            name: create_dto.name,
+            account_type: create_dto.account_type,
+            parent: parent_nature,
+          })) as any,
+        parent_id,
         level,
         is_active: create_dto.is_active ?? true,
         accepts_entries: create_dto.accepts_entries ?? false,
@@ -305,6 +365,72 @@ export class ChartOfAccountsService {
     });
 
     return account;
+  }
+
+  /**
+   * r3 H2 — imports a whole custom plan at once. It has no HTTP endpoint of
+   * its own: the Importador (u3-09) consumes it (CONTRATO-CONTABLE §4b).
+   * Every row is validated first (`planAccountImport`): with any error nothing
+   * is written and the response lists each row with its reason. Otherwise all
+   * accounts are created in ONE transaction, parents before children, so the
+   * plan is never left half imported; codes the plan already has are skipped,
+   * so retrying the same file is idempotent.
+   */
+  async importAccounts(dto: ImportAccountsDto) {
+    const context = this.getContext();
+    const accountingEntity = await this.resolveEntity();
+    const existing = await this.prisma.chart_of_accounts.findMany({
+      where: { accounting_entity_id: accountingEntity.id },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        level: true,
+        accepts_entries: true,
+        account_type: true,
+        nature: true,
+      },
+    });
+    const plan = planAccountImport(dto.accounts, existing);
+    if (plan.errors.length > 0) {
+      const n = plan.errors.length;
+      throw new VendixHttpException(
+        ErrorCodes.ACC_VALIDATE_001,
+        n === 1
+          ? 'Una fila del archivo tiene un error: no se importó ninguna cuenta.'
+          : `${n} filas del archivo tienen errores: no se importó ninguna cuenta.`,
+        { row_errors: plan.errors.slice(0, 200), error_count: n },
+      );
+    }
+
+    const ids = new Map<string, number>(existing.map((a) => [a.code, a.id]));
+    await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        for (const account of plan.creates) {
+          const created = await tx.chart_of_accounts.create({
+            data: {
+              code: account.code,
+              name: account.name,
+              account_type: account.account_type as any,
+              nature: account.nature as any,
+              parent_id: account.parent_code
+                ? (ids.get(account.parent_code) ?? null)
+                : null,
+              level: account.level,
+              is_active: true,
+              accepts_entries: account.accepts_entries,
+              organization_id: context.organization_id!,
+              accounting_entity_id: accountingEntity.id,
+            },
+            select: { id: true },
+          });
+          ids.set(account.code, created.id);
+        }
+      },
+      { timeout: 120_000 },
+    );
+
+    return { created: plan.creates.length, skipped: plan.skipped.length };
   }
 
   async update(id: number, update_dto: UpdateAccountDto) {
@@ -375,10 +501,13 @@ export class ChartOfAccountsService {
       }
     }
 
+    // parent_code is only an import convenience of create().
+    const { parent_code: _parent_code, ...update_data } = update_dto;
+
     const updated = await this.prisma.chart_of_accounts.update({
       where: { id },
       data: {
-        ...update_dto,
+        ...update_data,
         ...(update_dto.account_type && {
           account_type: update_dto.account_type as any,
         }),
@@ -396,7 +525,138 @@ export class ChartOfAccountsService {
       },
     });
 
+    // S13: a change of meaning (name, type or nature) of an account that a
+    // concept posts to is saved, but the person is told which concepts use it:
+    // a system default stops matching and its entries go to the equivalent or
+    // to «Partidas por Clasificar».
+    const meaning_changed =
+      (update_dto.name !== undefined && update_dto.name !== account.name) ||
+      (update_dto.account_type !== undefined &&
+        update_dto.account_type !== account.account_type) ||
+      (update_dto.nature !== undefined && update_dto.nature !== account.nature);
+    if (meaning_changed) {
+      const mapping_notice = await this.affectedMappingsNotice(account.code, id);
+      if (mapping_notice) return { ...updated, mapping_notice };
+    }
+
     return updated;
+  }
+
+  /**
+   * Concepts that post to this account, read from the single mapping service
+   * (`AccountMappingService.getMappings`) in the scope the posting engine
+   * reads: rows of the effective store (fiscal STORE) or of the organization
+   * (fiscal ORGANIZATION), the system default where no row exists, and the
+   * account the engine really uses when it is an equivalent. This notice never
+   * filters mapping rows on its own.
+   */
+  private async affectedMappingsNotice(
+    code: string,
+    account_id: number,
+  ): Promise<string | null> {
+    const { organization_id } = this.getContext();
+    const keys = new Set<string>();
+    let scope_unknown = false;
+    try {
+      const mappings = await this.accountMappings.getMappings(organization_id!);
+      for (const m of mappings) {
+        // The account the engine really posts to: the equivalent when there
+        // is one; the configured account only when it is usable. Blocking
+        // states (meaning mismatch, missing, inactive, not postable) go to
+        // the suspense account, so they are not «using» this account.
+        const posts_here = m.effective_account_code
+          ? m.effective_account_code === code
+          : !BLOCKING_MAPPING_STATUSES.has(m.account_status) &&
+            (m.account_id === account_id || m.account_code === code);
+        if (posts_here) keys.add(m.mapping_key);
+      }
+    } catch (error) {
+      // Fiscal scope STORE with several stores and no store in the request:
+      // which concepts post here depends on each store's mappings.
+      if (!(error instanceof BadRequestException)) throw error;
+      scope_unknown = true;
+    }
+    const entities = await this.entitiesUsingAccount(code);
+    if (keys.size === 0 && entities.length === 0 && !scope_unknown) return null;
+
+    const parts: string[] = [];
+    if (scope_unknown) {
+      parts.push(
+        `No se pudo saber qué conceptos de Mapeos usan la cuenta ${code}: con contabilidad por tienda depende de cada tienda. ` +
+          `Si cambió su significado, revisa Contabilidad → Configuración → Mapeos en cada tienda.`,
+      );
+    }
+    if (keys.size > 0) {
+      const labels = [...keys].sort().map((k) => `«${mappingConceptLabel(k)}»`);
+      const shown = labels.slice(0, 5).join(', ');
+      const more = labels.length > 5 ? ` y ${labels.length - 5} más` : '';
+      parts.push(
+        `La cuenta ${code} la usan ${keys.size === 1 ? 'este concepto' : 'estos conceptos'}: ${shown}${more}. ` +
+          `Si cambió su significado, revisa Contabilidad → Configuración → Mapeos: ` +
+          `una cuenta del sistema que ya no corresponde se reemplaza por su equivalente ` +
+          `si tu plan tiene una; si no, los asientos van a la cuenta transitoria de ` +
+          `Partidas por Clasificar (o quedan pendientes si el plan no tiene dónde crearla).`,
+      );
+    }
+    if (entities.length > 0) {
+      // r3 H7: an account chosen on an entity is the person's choice: the
+      // engine keeps posting there after a rename, so the person must review it.
+      parts.push(
+        `${keys.size > 0 ? 'También la eligieron' : `La cuenta ${code} la eligieron`}: ${entities.join(', ')}. ` +
+          `Esas elecciones siguen contabilizando en ella: si cambió su significado, cámbialas en cada una.`,
+      );
+    }
+    return parts.join(' ');
+  }
+
+  /**
+   * r3 H7 — entities whose own account (chosen by the person) is `code`:
+   * withholding concepts, expense, product and fixed asset categories, and
+   * products/variants. Scoped by the store Prisma client like every read here.
+   */
+  private async entitiesUsingAccount(code: string): Promise<string[]> {
+    const names = (rows: Array<{ name: string }>, label: string) =>
+      rows.map((r) => `${label} «${r.name}»`);
+    const [concepts, expense, product_categories, asset_categories, products, variants] =
+      await Promise.all([
+        this.prisma.withholding_concepts.findMany({
+          where: { account_code: code },
+          select: { name: true },
+          take: 5,
+        }),
+        this.prisma.expense_categories.findMany({
+          where: { account_code: code },
+          select: { name: true },
+          take: 5,
+        }),
+        this.prisma.categories.findMany({
+          where: { account_code: code },
+          select: { name: true },
+          take: 5,
+        }),
+        this.prisma.fixed_asset_categories.findMany({
+          where: {
+            OR: [
+              { asset_account_code: code },
+              { expense_account_code: code },
+              { depreciation_account_code: code },
+            ],
+          },
+          select: { name: true },
+          take: 5,
+        }),
+        this.prisma.products.count({ where: { account_code: code } }),
+        this.prisma.product_variants.count({ where: { account_code: code } }),
+      ]);
+    const list = [
+      ...names(concepts, 'concepto de retención'),
+      ...names(expense, 'categoría de gasto'),
+      ...names(product_categories, 'categoría de producto'),
+      ...names(asset_categories, 'categoría de activo fijo'),
+    ];
+    if (products > 0) list.push(products === 1 ? '1 producto' : `${products} productos`);
+    if (variants > 0) list.push(variants === 1 ? '1 variante' : `${variants} variantes`);
+    return list;
   }
 
   async remove(id: number) {

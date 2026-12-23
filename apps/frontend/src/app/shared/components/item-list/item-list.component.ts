@@ -13,6 +13,7 @@ import { TooltipComponent } from '../tooltip/tooltip.component';
 import type { TooltipColor } from '../tooltip/tooltip.component';
 import {
   ItemListCardConfig,
+  ItemListDetailField,
   ItemListSize,
   RowSelectionState,
   TableAction,
@@ -144,6 +145,11 @@ export class ItemListComponent {
     avatarClick(item, event);
   }
 
+  /** Detail fields this card shows: the ones without `show` or whose `show` accepts the item. */
+  getDetailFields(item: any): ItemListDetailField[] {
+    return (this.cardConfig().detailKeys ?? []).filter((field) => field.show?.(item) ?? true);
+  }
+
   getBadgeValue(item: any): any {
     const key = this.cardConfig().badgeKey;
     if (key) {
@@ -259,6 +265,10 @@ export class ItemListComponent {
       return field.transform(value, item);
     }
     return String(value);
+  }
+
+  getDetailValueClass(item: any, field: ItemListDetailField): string {
+    return field.valueClass?.(this.getNestedValue(item, field.key), item) ?? '';
   }
 
   getInfoIcon(item: any, field: any): string | undefined {

@@ -3,6 +3,7 @@ import {
   IsNumber,
   IsOptional,
   IsArray,
+  IsIn,
   ValidateNested,
   ArrayMinSize,
 } from 'class-validator';
@@ -15,6 +16,14 @@ export class MappingItemDto {
   @IsNumber()
   @Type(() => Number)
   account_id: number;
+
+  /**
+   * D4 — 'user' (default): chosen in Mapeos, respected in meaning.
+   * 'system': applied from the wizard proposal, validated by meaning.
+   */
+  @IsOptional()
+  @IsIn(['user', 'system'])
+  origin?: 'user' | 'system';
 }
 
 export class UpsertAccountMappingDto {

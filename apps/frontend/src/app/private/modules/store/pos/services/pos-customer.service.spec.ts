@@ -159,3 +159,66 @@ describe('PosCustomerService.updateCustomer (QUI-1085)', () => {
     expect(result?.addresses?.[1].longitude).toBeNull();
   });
 });
+
+// QUI-1255 — «Editar» del cliente en el checkout del POS: ruta propia que el
+// servidor protege (tienda del JWT, «Consumidor final» compartido en 409).
+describe('PosCustomerService.quickEditCustomer (QUI-1255)', () => {
+  let service: PosCustomerService;
+  let http: HttpTestingController;
+
+  const editing: PosCustomer = {
+    id: 7,
+    email: 'ana@test.co',
+    first_name: 'Ana',
+    last_name: 'Pérez',
+    phone: '3001111111',
+    preferred_address_id: 55,
+    addresses: [
+      { id: 55, address_line1: 'Calle 1 # 2-3', city: 'Bogotá', country_code: 'CO', type: 'shipping', is_primary: true },
+    ],
+    created_at: new Date('2026-01-01'),
+    updated_at: new Date('2026-01-01'),
+  };
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+    service = TestBed.inject(PosCustomerService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  it('envía PATCH /store/customers/:id/quick-edit y conserva direcciones y sede elegida', () => {
+    let result: PosCustomer | undefined;
+
+    service.quickEditCustomer(7, { phone: '3002222222' }, editing).subscribe((c) => (result = c));
+
+    const req = http.expectOne(`${environment.apiUrl}/store/customers/7/quick-edit`);
+    expect(req.request.method).toBe('PATCH');
+    expect(req.request.body).toEqual({ phone: '3002222222' });
+    req.flush({ success: true, data: { id: 7, first_name: 'Ana', last_name: 'Pérez', phone: '3002222222', updated_at: '2026-12-14T10:00:00Z' } });
+
+    expect(result?.phone).toBe('3002222222');
+    expect(result?.addresses).toEqual(editing.addresses);
+    expect(result?.preferred_address_id).toBe(55);
+    expect(service.loading()).toBeFalse();
+  });
+
+  it('un 409 del «Consumidor final» compartido se propaga sin tocar el estado local', () => {
+    service.selectCustomer(editing);
+    let error: { status?: number } | undefined;
+
+    service.quickEditCustomer(7, { phone: '3002222222' }, editing).subscribe({ error: (e) => (error = e) });
+
+    http.expectOne(`${environment.apiUrl}/store/customers/7/quick-edit`).flush(
+      { error_code: 'CUST_GENERIC_READONLY_001', message: 'compartido' },
+      { status: 409, statusText: 'Conflict' },
+    );
+
+    expect(error?.status).toBe(409);
+    expect(service.selectedCustomer()).toBe(editing);
+    expect(service.loading()).toBeFalse();
+  });
+});

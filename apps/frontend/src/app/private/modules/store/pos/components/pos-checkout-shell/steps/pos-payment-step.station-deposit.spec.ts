@@ -39,6 +39,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     };
     const cart = { items, customer, summary: { total: 100 }, linkedOrderId: null };
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      sellerCode: { ready: () => true },
       cartState: () => cart,
       autoExecute: () => true,
       checkoutIntent: () => 'pickup',

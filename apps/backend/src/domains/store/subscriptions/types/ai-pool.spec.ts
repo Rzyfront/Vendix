@@ -10,9 +10,12 @@ import {
   aiPoolPeriods,
   aiPoolWarningMessage,
   approxMessages,
+  defaultVoiceSecondsForTier,
   deriveAiPoolLimits,
   evaluateAiPool,
   mergeAiPoolLimits,
+  voiceMonthlyMinutesFromPlan,
+  voiceMonthlySecondsFromPlan,
 } from './ai-pool';
 
 /**
@@ -237,6 +240,41 @@ describe('ai-pool', () => {
           now,
         ),
       ).toBe('Tu plan no incluye uso de IA.'); // cap 0: no top-up offer
+    });
+  });
+
+  describe('QUI-1297: monthly voice caps by AI tier', () => {
+    it.each([
+      ['esencial', 1800, 30],
+      ['potenciada', 9000, 150],
+      ['turbo', 18000, 300],
+      [null, 1800, 30],
+      ['unknown', 1800, 30],
+    ] as const)('tier %s -> %d s (%d min)', (tier, seconds, minutes) => {
+      expect(defaultVoiceSecondsForTier(tier)).toBe(seconds);
+      expect(voiceMonthlySecondsFromPlan({ ai_tier: tier })).toBe(seconds);
+      expect(voiceMonthlyMinutesFromPlan({ ai_tier: tier })).toBe(minutes);
+    });
+
+    it('API plans have 0 voice seconds', () => {
+      expect(
+        voiceMonthlySecondsFromPlan({ ai_tier: 'turbo', is_api_plan: true }),
+      ).toBe(0);
+      expect(
+        voiceMonthlyMinutesFromPlan({ ai_tier: 'turbo', is_api_plan: true }),
+      ).toBe(0);
+    });
+
+    it('prefers finite voice_readout entitlement rows and takes strictest shared cap', () => {
+      expect(
+        voiceMonthlyMinutesFromPlan({
+          ai_tier: 'esencial',
+          ai_entitlements: [
+            { capability_key: 'voice_readout', enabled: true, cap_value: BigInt(9000) },
+            { capability_key: 'voice_readout', enabled: true, cap_value: BigInt(5400) },
+          ],
+        }),
+      ).toBe(90);
     });
   });
 });

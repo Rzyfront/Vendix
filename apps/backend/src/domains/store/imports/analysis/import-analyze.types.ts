@@ -25,11 +25,23 @@ export const IMPORT_ANALYZE_SLOT_RETRY_MS = 5_000;
 export const IMPORT_ANALYZE_MAX_SLOT_WAIT_MS =
   2 * IMPORT_LIMITS.analyzeCounterTtlSeconds * 1000;
 
+/**
+ * Longest wait for the AI estimate (`AiEstimatePort`, u4-04) once the
+ * analysis ended in `needs_input/ai_consent`. It runs after the analysis
+ * timeout race, so it has its own bound: past it the run is «sin estimado».
+ */
+export const IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS = 30_000;
+
 /** Job data: the snapshot of who started the run (never client payload). */
 export interface ImportAnalyzeJobData extends ImportJobSnapshot {
   revision: number;
   /** ISO instant the job was enqueued (bounds the wait for a slot). */
   enqueued_at: string;
+  /**
+   * `after_ai`: the AI lane handed its tables back (stages 4–7 only).
+   * Absent = `initial` (jobs enqueued by `ImportRunsService.create`).
+   */
+  phase?: 'initial' | 'after_ai';
 }
 
 export type ImportAnalyzeOutcome =

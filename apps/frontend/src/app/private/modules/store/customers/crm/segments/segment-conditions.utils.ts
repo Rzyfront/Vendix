@@ -18,6 +18,8 @@ export type ConditionKind =
   | 'has_tag'
   | 'without_tag'
   | 'stage'
+  | 'from_ad'
+  | 'from_ad_campaign'
   | 'city'
   | 'birthday'
   | 'abandoned_cart'
@@ -31,6 +33,8 @@ export type ConditionInput =
   | 'none'
   | 'tag'
   | 'stage'
+  | 'ad'
+  | 'ad_campaign'
   | 'city'
   | 'birthday'
   | 'rfm';
@@ -56,6 +60,8 @@ export const CONDITIONS: readonly ConditionDef[] = [
   { kind: 'has_tag', label: 'Tiene una etiqueta', input: 'tag', before: 'Tiene la etiqueta', defaultValue: '' },
   { kind: 'without_tag', label: 'No tiene una etiqueta', input: 'tag', before: 'No tiene la etiqueta', defaultValue: '' },
   { kind: 'stage', label: 'Está en una etapa del pipeline', input: 'stage', before: 'Está en la etapa', defaultValue: '' },
+  { kind: 'from_ad', label: 'Llegó por un anuncio', input: 'ad', before: 'Llegó por el anuncio', defaultValue: '' },
+  { kind: 'from_ad_campaign', label: 'Llegó por una campaña de anuncios', input: 'ad_campaign', before: 'Llegó por la campaña', defaultValue: '' },
   { kind: 'city', label: 'Vive en una ciudad', input: 'city', before: 'Vive en', defaultValue: '' },
   { kind: 'birthday', label: 'Cumple años', input: 'birthday', before: 'Cumple años', defaultValue: 'this_month' },
   { kind: 'abandoned_cart', label: 'Dejó un carrito abandonado', input: 'days', before: 'Dejó un carrito sin comprar en los últimos', after: 'días', defaultValue: '7' },
@@ -157,6 +163,14 @@ export function ruleFromCondition(condition: ConditionDraft): SegmentRule | null
       const id = positiveId(value);
       return id === null ? null : { field: 'stage', cmp: 'eq', value: id };
     }
+    case 'from_ad': {
+      const id = positiveId(value);
+      return id === null ? null : { field: 'meta_ad', cmp: 'eq', value: id };
+    }
+    case 'from_ad_campaign': {
+      const id = positiveId(value);
+      return id === null ? null : { field: 'meta_ad_campaign', cmp: 'eq', value: id };
+    }
     case 'city': {
       const city = value.trim();
       return city && city.length <= 200 ? { field: 'city', cmp: 'eq', value: city } : null;
@@ -191,6 +205,8 @@ export function conditionFromRule(rule: SegmentRule): ConditionDraft | null {
   if (field === 'tag' && cmp === 'eq' && num !== null) return match('has_tag', num);
   if (field === 'tag' && cmp === 'neq' && num !== null) return match('without_tag', num);
   if (field === 'stage' && cmp === 'eq' && num !== null) return match('stage', num);
+  if (field === 'meta_ad' && cmp === 'eq' && num !== null) return match('from_ad', num);
+  if (field === 'meta_ad_campaign' && cmp === 'eq' && num !== null) return match('from_ad_campaign', num);
   if (field === 'city' && cmp === 'eq' && text !== null) return match('city', text);
   if (field === 'birthday' && cmp === 'eq' && text !== null) return match('birthday', text);
   if (field === 'abandoned_cart' && cmp === 'within_days' && num !== null) return match('abandoned_cart', num);
@@ -230,6 +246,8 @@ export function conditionsFromFilter(filter: SegmentGroup | null | undefined): C
 export interface ConditionLabels {
   tags: ReadonlyMap<string, string>;
   stages: ReadonlyMap<string, string>;
+  ads?: ReadonlyMap<string, string>;
+  adCampaigns?: ReadonlyMap<string, string>;
   money: (amount: number) => string;
 }
 
@@ -266,6 +284,10 @@ export function conditionPhrase(condition: ConditionDraft, labels: ConditionLabe
       return `no tienen la etiqueta «${labels.tags.get(String(n)) ?? 'elegida'}»`;
     case 'stage':
       return `están en la etapa «${labels.stages.get(String(n)) ?? 'elegida'}»`;
+    case 'from_ad':
+      return `llegaron por el anuncio «${labels.ads?.get(String(n)) ?? 'elegido'}»`;
+    case 'from_ad_campaign':
+      return `llegaron por la campaña «${labels.adCampaigns?.get(String(n)) ?? 'elegida'}»`;
     case 'city':
       return `viven en ${value as string}`;
     case 'birthday':

@@ -11,9 +11,13 @@ import { JournalEntriesService } from '../../../domains/store/accounting/journal
 import { JournalEntryFlowService } from '../../../domains/store/accounting/journal-entries/journal-entry-flow.service';
 import { ChartOfAccountsService } from '../../../domains/store/accounting/chart-of-accounts/chart-of-accounts.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { AccountMappingService } from '../../../domains/store/accounting/account-mappings/account-mapping.service';
+import {
+  AccountMappingService,
+  mappingAccountTypeProblem,
+} from '../../../domains/store/accounting/account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from '../../../domains/store/accounting/auto-entries/accounting-entry-failure.service';
 import { ErrorCodes } from '../../../common/errors';
+import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../common/services/data/default-account-mappings.data';
 import { ENTRY_STATUS_LABELS } from '../../../domains/store/accounting/source-documents/source-document-registry';
 import { CreateJournalEntryDto } from '../../../domains/store/accounting/journal-entries/dto/create-journal-entry.dto';
 import { CreateFiscalPeriodDto } from '../../../domains/store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
@@ -1198,7 +1202,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Resumen del IVA del periodo desde la cuenta PUC 2408: IVA generado en ventas (240802), IVA descontable en compras (240804) y el saldo neto del grupo, que indica si queda por pagar a la DIAN o a favor. Úsala cuando pregunten cuánto IVA deben, cuánto IVA pagaron en compras, o para preparar la declaración bimestral. No liquida ni declara nada: sólo lee los saldos ya contabilizados.',
+        'Resumen del IVA del periodo desde las cuentas de IVA que usa el motor contable (las de Mapeos): IVA generado en ventas, IVA descontable en compras y el saldo neto por pagar (generado menos descontable), que indica si queda por pagar a la DIAN o a favor. Úsala cuando pregunten cuánto IVA deben, cuánto IVA pagaron en compras, o para preparar la declaración bimestral. No liquida ni declara nada: sólo lee los saldos ya contabilizados.',
       parameters: {
         type: 'object',
         properties: {
@@ -1217,12 +1221,73 @@ export function createAccountingTools(
       handler: guard(async (args, context) => {
         const entity = await describeFiscalEntity(context);
 
-        const report: any =
-          await deps.reportsService.getSubsidiaryLedgerByAccountRange({
-            account_code: '2408',
-            ...(args.date_from && { date_from: String(args.date_from) }),
-            ...(args.date_to && { date_to: String(args.date_to) }),
-          });
+        // r6 H5: each row is labelled with the account the ENGINE posts to
+        // for its concept (resolver of the VAT settlement keys: the
+        // merchant's mapping, the equivalent in an imported plan…), not by
+        // number. System defaults only without an organization to resolve
+        // against. L30: the ledger range (PUC group) is the 4-digit parent of
+        // the RESOLVED codes, never a literal; with no valid account at all it
+        // falls back to the group of the system defaults of the same keys.
+        // r7 H16: when the resolver finds no valid account for the concept
+        // (the code means something else in this plan and there is no
+        // equivalent: the engine posts to the suspense account), the row is
+        // NOT labelled with the literal: it says so and points to Mapeos.
+        const codeOf = async (
+          mapping_key: string,
+        ): Promise<string | null> => {
+          if (!context.organization_id) {
+            return DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code ?? null;
+          }
+          try {
+            const resolved = await deps.accountMappingService.resolve({
+              organization_id: context.organization_id,
+              mapping_key,
+              store_id: context.store_id ?? undefined,
+            });
+            return resolved?.account_code ?? null;
+          } catch {
+            return null;
+          }
+        };
+        const [generadoCode, descontableCode, porPagarCode] = await Promise.all([
+          codeOf('vat.declaration.settled.iva_generated'),
+          codeOf('vat.declaration.settled.iva_deductible'),
+          codeOf('vat.declaration.settled.vat_payable'),
+        ]);
+        const VAT_KEYS = [
+          'vat.declaration.settled.iva_generated',
+          'vat.declaration.settled.iva_deductible',
+          'vat.declaration.settled.vat_payable',
+        ];
+        const groupOf = (code: string) => code.slice(0, 4);
+        let groups = [
+          ...new Set(
+            [generadoCode, descontableCode, porPagarCode]
+              .filter((c): c is string => !!c)
+              .map(groupOf),
+          ),
+        ];
+        if (!groups.length) {
+          groups = [
+            ...new Set(
+              VAT_KEYS.map((k) => DEFAULT_ACCOUNT_MAPPINGS[k]?.code)
+                .filter((c): c is string => !!c)
+                .map(groupOf),
+            ),
+          ];
+        }
+        const reports: any[] = await Promise.all(
+          groups.map((account_code) =>
+            deps.reportsService.getSubsidiaryLedgerByAccountRange({
+              account_code,
+              ...(args.date_from && { date_from: String(args.date_from) }),
+              ...(args.date_to && { date_to: String(args.date_to) }),
+            }),
+          ),
+        );
+        const report: any = {
+          accounts: reports.flatMap((r) => r.accounts as any[]),
+        };
 
         const compact = (a: any) => ({
           code: a.account_code,
@@ -1236,19 +1301,43 @@ export function createAccountingTools(
         const rows = (report.accounts as any[]).filter((a) => !a.is_parent);
         const parentRow = (report.accounts as any[]).find((a) => a.is_parent);
 
-        // Códigos según el contrato de mapeos ya vigente en
-        // `AccountMappingService` / `default-account-mappings.seed.ts`:
-        // 240802 = IVA generado por ventas, 240804 = IVA descontable en
-        // compras, 240810 = IVA por pagar tras la liquidación.
-        const byCode = (code: string) =>
-          rows.find((a) => String(a.account_code) === code);
+        const byCode = (code: string | null) =>
+          code ? rows.find((a) => String(a.account_code) === code) : undefined;
 
-        const generado = byCode('240802');
-        const descontable = byCode('240804');
-        const porPagar = byCode('240810');
-        const known = new Set(['240802', '240804', '240810']);
+        const generado = byCode(generadoCode);
+        const descontable = byCode(descontableCode);
+        const porPagar = byCode(porPagarCode);
+        const known = new Set(
+          [generadoCode, descontableCode, porPagarCode].filter(
+            (c): c is string => !!c,
+          ),
+        );
+        const NO_VALID_ACCOUNT = 'sin cuenta válida (revisa Mapeos)';
+        const unresolved = [
+          ['IVA generado', generadoCode],
+          ['IVA descontable', descontableCode],
+          ['IVA por pagar', porPagarCode],
+        ]
+          .filter(([, code]) => code === null)
+          .map(([label]) => label);
 
-        const net = money(report.grand_total.closing_balance);
+        // L30: `closing_balance` is signed by each account's own nature, so the
+        // groups cannot be added as they come. Net payable (credit positive) =
+        // generated − deductible (+ settled payable): the sign of each account
+        // comes from its concept (key) and, for any other account of the group,
+        // from its nature.
+        const signOf = (a: any): number => {
+          const code = String(a.account_code);
+          if (code === descontableCode) return -1;
+          if (code === generadoCode || code === porPagarCode) return 1;
+          return a.nature === 'debit' ? -1 : 1;
+        };
+        const net = money(
+          (report.accounts as any[]).reduce(
+            (sum, a) => sum + signOf(a) * Number(a.closing_balance ?? 0),
+            0,
+          ),
+        );
 
         return {
           accounting_entity: entity,
@@ -1259,20 +1348,21 @@ export function createAccountingTools(
           iva_generado_ventas: generado ? compact(generado) : null,
           iva_descontable_compras: descontable ? compact(descontable) : null,
           iva_por_pagar_liquidado: porPagar ? compact(porPagar) : null,
-          other_2408_accounts: rows
+          other_vat_accounts: rows
             .filter((a) => !known.has(String(a.account_code)))
             .map(compact),
-          account_2408_direct: parentRow ? compact(parentRow) : null,
-          net_balance_2408: net,
+          vat_group_direct_account: parentRow ? compact(parentRow) : null,
+          net_vat_payable: net,
           net_interpretation:
             net > 0
               ? 'Saldo crédito: queda IVA por pagar a la DIAN.'
               : net < 0
                 ? 'Saldo débito: hay saldo a favor en IVA.'
-                : 'El grupo 2408 está en cero para el rango consultado.',
-          notes:
-            !generado && !descontable
-              ? 'No se encontraron las subcuentas 240802/240804 en el plan de cuentas de esta entidad; se listan las subcuentas de 2408 que sí existen.'
+                : 'Las cuentas de IVA están en cero para el rango consultado.',
+          notes: unresolved.length
+            ? `${unresolved.join(', ')}: ${NO_VALID_ACCOUNT}. La cuenta del sistema no significa ese concepto en el plan de esta contabilidad y no hay una equivalente: los asientos van a Partidas por Clasificar con aviso. Se listan las demás cuentas del grupo de IVA que sí existen.`
+            : !generado && !descontable
+              ? `No se encontraron las subcuentas de IVA generado (${generadoCode}) ni descontable (${descontableCode}) en el plan de cuentas de esta entidad; se listan las demás cuentas del grupo de IVA que sí existen.`
               : SIGN_NOTE,
         };
       }),
@@ -2205,8 +2295,11 @@ export function createAccountingTools(
           };
         }
         try {
-          const closed: any =
-            await deps.fiscalPeriodsService.close(fiscal_period_id);
+          // C1 (r2 H13): audit the close under the Vex door, like the other Vex tools.
+          const closed: any = await deps.fiscalPeriodsService.close(
+            fiscal_period_id,
+            'vex',
+          );
           const entity = await describeFiscalEntity(context);
           return {
             accounting_entity: entity,
@@ -2661,11 +2754,11 @@ export function createAccountingTools(
           args?.store_id !== undefined
             ? toPositiveInt(args.store_id) ?? undefined
             : (context.store_id ?? undefined);
-        const current = await deps.accountMappingService.getMapping(
-          context.organization_id,
+        const current = await deps.accountMappingService.resolve({
+          organization_id: context.organization_id,
           mapping_key,
           store_id,
-        );
+        });
         if (!current) {
           return writePreviewError(
             `Mapeo ${mapping_key}`,
@@ -2676,25 +2769,33 @@ export function createAccountingTools(
           store_id !== undefined
             ? `override de tienda ${store_id}`
             : 'base de organización';
+        // r7 H16: the preview says what the save will do. The save rejects an
+        // account that is inactive, a grouping or of another accounting type
+        // (assertAccountsUsableForMapping, D6); it never «fails later».
+        const save_problem = account.is_active === false
+          ? `la cuenta ${account.code} ${account.name} está inactiva`
+          : !account.accepts_entries
+            ? `la cuenta ${account.code} ${account.name} es de agrupación y no acepta movimientos`
+            : mappingAccountTypeProblem(mapping_key, account);
+        if (save_problem) {
+          return writePreviewError(
+            `Mapeo ${mapping_key}`,
+            `No se puede guardar: ${save_problem}. Elige una subcuenta auxiliar activa del tipo que necesita el concepto (find_puc_account).`,
+          );
+        }
         return {
-          status: account.accepts_entries ? 'ok' : 'warning',
+          status: 'ok',
           target: `${mapping_key} → ${account.code} ${account.name}`,
           changes: [
             {
               field: mapping_key,
               label: `Cuenta efectiva (${current.source} → ${scope})`,
-              from: `${current.account_code} (origen: ${current.source})`,
+              from: `${current.configured_code} (origen: ${current.source})`,
               to: `${account.code} ${account.name} (${scope})`,
             },
           ],
-          ...(account.accepts_entries
-            ? {
-                message:
-                  'Solo se escribe el override: los defaults del sistema quedan intactos y el cambio aplica a los próximos asientos automáticos, no recontabiliza el pasado.',
-              }
-            : {
-                message: `La cuenta ${account.code} no acepta movimientos directos: la contabilización automática fallará si la usas aquí. Elige una cuenta hoja.`,
-              }),
+          message:
+            'Solo se escribe el override: los defaults del sistema quedan intactos y el cambio aplica a los próximos asientos automáticos, no recontabiliza el pasado.',
           domain: 'accounting',
         };
       },
@@ -2728,11 +2829,11 @@ export function createAccountingTools(
           args?.store_id !== undefined
             ? toPositiveInt(args.store_id) ?? undefined
             : (context.store_id ?? undefined);
-        const current = await deps.accountMappingService.getMapping(
-          context.organization_id,
+        const current = await deps.accountMappingService.resolve({
+          organization_id: context.organization_id,
           mapping_key,
           store_id,
-        );
+        });
         if (!current) {
           return {
             error: `La clave "${mapping_key}" no existe en el catálogo. No se cambió nada.`,
@@ -2750,7 +2851,7 @@ export function createAccountingTools(
             accounting_entity: entity,
             updated: {
               mapping_key,
-              previous_account_code: current.account_code,
+              previous_account_code: current.configured_code,
               previous_source: current.source,
               account_code: account.code,
               account_name: account.name,

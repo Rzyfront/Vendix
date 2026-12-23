@@ -245,7 +245,7 @@ describe('ProfileAccountHealthService — panel de salud PUC por fiscal scope', 
     ]);
   });
 
-  it('marca también vat_payable_account y mapping_key_overrides, todos juntos', async () => {
+  it('L28: no marca vat_payable_account ni mapping_key_overrides (sin consumidor contable)', async () => {
     const h = makeHarness();
     h.setProfiles([profileRow({ state: 'inactive', current_version: 2 })]);
     h.setVersions([
@@ -262,15 +262,9 @@ describe('ProfileAccountHealthService — panel de salud PUC por fiscal scope', 
 
     const rows = await h.service.health();
 
-    expect(rows[0].version).toBe(2);
-    expect(rows[0].state).toBe('inactive');
-    expect(rows[0].issues.map((issue) => issue.field)).toEqual([
-      'accounting.vat_payable_account',
-      'accounting.mapping_key_overrides.sales_income',
-    ]);
-    expect(rows[0].issues.every((issue) => issue.code === 'ACCOUNT_NOT_IN_CHART')).toBe(
-      true,
-    );
+    const fields = rows.flatMap((row) => row.issues.map((issue) => issue.field));
+    expect(fields).not.toContain('accounting.vat_payable_account');
+    expect(fields).not.toContain('accounting.mapping_key_overrides.sales_income');
   });
 
   it('sólo juzga la versión ACTUAL: una versión vieja inválida bajo un perfil corregido no aparece', async () => {

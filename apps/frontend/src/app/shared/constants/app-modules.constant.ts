@@ -801,7 +801,7 @@ export const APP_MODULES: {
           key: 'taxes',
           label: 'Impuestos de venta',
           description:
-            'Impuestos que se cobran en la venta (IVA, INC, ICA, incluidos o adicionales)',
+            'Impuestos que se cobran en la venta (IVA e INC, incluidos o adicionales)',
         },
       ],
     },

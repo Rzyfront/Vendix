@@ -8,11 +8,14 @@ import {
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { InventoryReconciliationQueryDto } from './dto/inventory-reconciliation-query.dto';
 
 /**
  * Papel de trabajo de auditoría READ-ONLY: concilia el auxiliar de inventario
- * (1435 + descendientes, asientos `posted`) contra el mayor operativo
+ * (cuentas de inventario resueltas + descendientes, asientos `posted`) contra el mayor operativo
  * (`inventory_valuation_snapshots`), agrupando SIEMPRE por
  * `accounting_entity_id` — nunca por `store_id` a secas, porque
  * `fiscal_scope` puede ser STORE u ORGANIZATION y agrupar por store rompe la
@@ -28,7 +31,53 @@ export class InventoryReconciliationService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly fiscalScope: FiscalScopeService,
+    private readonly accountMappingService: AccountMappingService,
   ) {}
+
+  /**
+   * L31 (CONTRATO-CONTABLE §1): the inventory accounts are the ones the
+   * engine resolves for the inventory-asset keys (those whose system default
+   * lives in the same PUC group as `inventory.adjusted.inventory`), not a
+   * fixed prefix. Returns the distinct 4-digit PUC groups of the resolved
+   * codes. R5: a key with no valid account (or whose resolution failed) is
+   * never skipped silently: it is returned in `unresolved` so the response
+   * says so.
+   */
+  private async resolveInventoryGroups(
+    accounting_entity_id: number,
+  ): Promise<{ groups: string[]; unresolved: string[] }> {
+    const groupOf = (code: string) => code.slice(0, 4);
+    const base = DEFAULT_ACCOUNT_MAPPINGS['inventory.adjusted.inventory'];
+    const default_group = base ? groupOf(base.code) : null;
+    const keys = Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
+      .filter(([, v]) => default_group && v.code.startsWith(default_group))
+      .map(([k]) => k);
+    const context = RequestContextService.getContext();
+    const organization_id = context?.organization_id;
+    const groups = new Set<string>();
+    const unresolved: string[] = [];
+    if (organization_id) {
+      const resolved = await Promise.all(
+        keys.map((mapping_key) =>
+          this.accountMappingService
+            .resolve({
+              organization_id,
+              mapping_key,
+              store_id: context?.store_id ?? undefined,
+              accounting_entity_id,
+            })
+            .catch(() => null),
+        ),
+      );
+      resolved.forEach((r, i) => {
+        if (r?.account_code) groups.add(groupOf(r.account_code));
+        else unresolved.push(keys[i]);
+      });
+    } else if (default_group) {
+      groups.add(default_group);
+    }
+    return { groups: [...groups], unresolved };
+  }
 
   async getInventoryReconciliation(query: InventoryReconciliationQueryDto) {
     const fiscal_period = await this.prisma.fiscal_periods.findFirst({
@@ -95,8 +144,15 @@ export class InventoryReconciliationService {
       this.getAccountingSideTotal(accounting_entity_id, period_end, visibility),
     ]);
 
-    const difference =
-      inventory_side.total_value - accounting_side.total_balance;
+    // R5: when no inventory key resolves to an account there is no accounting
+    // side to compare against: the difference is unknown (null), never a real 0.
+    const no_accounts_resolved = accounting_side.groups_resolved === 0;
+    const difference = no_accounts_resolved
+      ? null
+      : inventory_side.total_value - accounting_side.total_balance;
+    const warning = accounting_side.accounts_unresolved.length
+      ? `Los conceptos de inventario ${accounting_side.accounts_unresolved.join(', ')} no tienen una cuenta válida en el plan de esta contabilidad${no_accounts_resolved ? ': no hay saldo contable contra el cual conciliar' : ': el saldo contable puede dejar cuentas por fuera'}. Revisa Contabilidad → Configuración → Mapeos.`
+      : null;
 
     return {
       fiscal_period: {
@@ -115,9 +171,11 @@ export class InventoryReconciliationService {
       accounting_side: {
         total_balance: accounting_side.total_balance,
         accounts: accounting_side.accounts,
+        accounts_unresolved: accounting_side.accounts_unresolved,
       },
       difference,
-      is_reconciled: Math.abs(difference) < 0.01,
+      is_reconciled: difference !== null && Math.abs(difference) < 0.01,
+      warning,
       entries_detail: accounting_side.entries_detail,
     };
   }
@@ -227,8 +285,8 @@ export class InventoryReconciliationService {
   }
 
   /**
-   * Lado contable: saldo de 1435 + descendientes (chart_of_accounts.code LIKE
-   * '1435%'), solo asientos `posted`, `entry_date <= period_end`, agrupado
+   * Lado contable: saldo de las cuentas de inventario resueltas por el motor (y sus
+   * descendientes), solo asientos `posted`, `entry_date <= period_end`, agrupado
    * por accounting_entity_id. Mismo patrón de signo por naturaleza que
    * getTrialBalance (débito - crédito, cuenta de activo = debit-nature).
    */
@@ -237,16 +295,34 @@ export class InventoryReconciliationService {
     period_end: Date,
     visibility: StoreVisibilityContext = { fiscal_scope: null, store_id: null },
   ) {
+    const { groups, unresolved: accounts_unresolved } =
+      await this.resolveInventoryGroups(accounting_entity_id);
+    const groups_resolved = groups.length;
+    if (groups.length === 0) {
+      return {
+        total_balance: 0,
+        accounts: [],
+        entries_detail: [],
+        accounts_unresolved,
+        groups_resolved,
+      };
+    }
     const accounts = await this.prisma.chart_of_accounts.findMany({
       where: {
         accounting_entity_id,
-        code: { startsWith: '1435' },
+        OR: groups.map((g) => ({ code: { startsWith: g } })),
       },
       orderBy: { code: 'asc' },
     });
 
     if (accounts.length === 0) {
-      return { total_balance: 0, accounts: [], entries_detail: [] };
+      return {
+        total_balance: 0,
+        accounts: [],
+        entries_detail: [],
+        accounts_unresolved,
+        groups_resolved,
+      };
     }
 
     const account_ids = accounts.map((a) => a.id);
@@ -276,6 +352,8 @@ export class InventoryReconciliationService {
           balance: 0,
         })),
         entries_detail: [],
+        accounts_unresolved,
+        groups_resolved,
       };
     }
 
@@ -319,7 +397,7 @@ export class InventoryReconciliationService {
       balance_by_account.set(line.account_id, acc);
     }
 
-    // 1435 es debit-nature (activo): balance = DR - CR. Mismo criterio que
+    // El inventario es debit-nature (activo): balance = DR - CR. Mismo criterio que
     // el resto del módulo (ver signedBalance en AccountingReportsService) —
     // nunca Math.abs, un saldo negativo es una señal real para el contador.
     let total_balance = 0;
@@ -340,7 +418,7 @@ export class InventoryReconciliationService {
       };
     });
 
-    // Drill-down: todas las líneas que tocan 1435* en el período, para que
+    // Drill-down: todas las líneas que tocan las cuentas de inventario en el período, para que
     // el contador pueda explicar cualquier diferencia contra el snapshot.
     const entries_detail = lines.map((line) => ({
       line_id: line.id,
@@ -363,6 +441,8 @@ export class InventoryReconciliationService {
       total_balance,
       accounts: accounts_detail,
       entries_detail,
+      accounts_unresolved,
+      groups_resolved,
     };
   }
 }

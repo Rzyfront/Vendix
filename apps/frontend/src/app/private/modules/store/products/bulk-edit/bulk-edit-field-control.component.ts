@@ -76,6 +76,7 @@ import {
 import type { BulkEditableField } from './bulk-edit.interface';
 import type { TaxCategory } from '../interfaces';
 import { AccountCodeSelectComponent } from '../components/account-code-select.component';
+import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../shared/utils/account-prefixes';
 
 @Component({
   selector: 'app-bulk-edit-field-control',
@@ -97,6 +98,9 @@ import { AccountCodeSelectComponent } from '../components/account-code-select.co
   templateUrl: './bulk-edit-field-control.component.html',
 })
 export class BulkEditFieldControlComponent {
+  /** Prefijos PUC de ingreso (41/42 sin 4175): fuente única en `shared/utils/account-prefixes`. */
+  readonly revenueAccountPrefixes = REVENUE_ACCOUNT_PREFIXES;
+
   /** Metadatos declarativos del campo. */
   readonly field = input.required<BulkEditableField>();
   /** `FormGroup` con un control por campo, creado una sola vez por la página. */

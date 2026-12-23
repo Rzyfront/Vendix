@@ -38,7 +38,7 @@ describe('AutoEntryService — retención sufrida en venta POS de contado (QUI-5
       }),
     };
     const mapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         MAPPINGS[key] ? { account_code: MAPPINGS[key], source: 'default' } : null,
       ),
     };
@@ -186,6 +186,7 @@ describe('AutoEntryService — retención sufrida en venta POS de contado (QUI-5
         store_id: 2,
         breakdown: [item],
         side,
+        self_only: item.role === 'self',
       });
 
     it('practiced: respeta el override del concepto (236515 honorarios)', async () => {
@@ -194,10 +195,10 @@ describe('AutoEntryService — retención sufrida en venta POS de contado (QUI-5
       expect(out).toMatchObject({ account_code: '236515', credit_amount: 100 });
     });
 
-    it('self (autorretención, pasivo): respeta el override del concepto', async () => {
+    it('self (autorretención, pasivo): IGNORA el override del concepto y usa la llave withholding.self (L1)', async () => {
       const { service } = build();
       const [out] = await resolve(service, line('self', '236540'), 'credit');
-      expect(out).toMatchObject({ account_code: '236540', credit_amount: 100 });
+      expect(out).toMatchObject({ account_code: '236575', credit_amount: 100 });
     });
 
     it('suffered: IGNORA el override (pasivo del retenedor) y usa el activo del mapping', async () => {

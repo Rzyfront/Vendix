@@ -36,6 +36,11 @@ export interface TicketItem {
    * `undefined` se comporta como "consumo en el lugar".
    */
   isTakeaway?: boolean;
+  /**
+   * QUI-1324 — adiciones de la línea («+ Sin cebolla»), como las imprimía la
+   * pre-cuenta. Ausentes = línea sin sublíneas de adiciones (lo histórico).
+   */
+  addons?: string[];
 }
 
 export interface TicketData {
@@ -111,6 +116,18 @@ export interface TicketData {
     number: string;
     cufe?: string;
   };
+  /**
+   * QUI-1324 — cuenta todavía sin pagar (carrito del POS sin orden): el
+   * tiquete lleva un «Pre-cuenta» pequeño y no imprime método de pago.
+   */
+  preBill?: boolean;
+  /** QUI-1324 — propina sugerida informativa (no se cobra con el tiquete). */
+  suggestedTip?: { label: string; amount: number };
+  /**
+   * QUI-1324 — retención que el cliente agente retenedor practica; `total`
+   * ya llega neto de ella.
+   */
+  withholding?: number;
 }
 
 export interface PrinterConfig {

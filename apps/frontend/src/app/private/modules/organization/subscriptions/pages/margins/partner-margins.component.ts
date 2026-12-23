@@ -3,7 +3,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import {
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
   EmptyStateComponent,
   ModalComponent,
@@ -29,7 +29,7 @@ import {
   standalone: true,
   imports: [
     ReactiveFormsModule,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
     ModalComponent,
@@ -39,26 +39,19 @@ import {
   ],
   template: `
     <div class="w-full">
-      <div class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-             md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border">
-        <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-          <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-            Margenes Partner ({{ overrides().length }})
-          </h2>
-          <div class="flex items-center gap-2 w-full md:w-auto">
-            <app-inputsearch
-              class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              placeholder="Buscar plan..."
-              [debounceTime]="300"
-              (searchChange)="onSearch($event)"
-            ></app-inputsearch>
-            <app-button variant="primary" size="sm" (clicked)="openCreateModal()">
-              <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
-              <span class="hidden sm:inline">Nuevo Override</span>
-            </app-button>
-          </div>
-        </div>
-      </div>
+      <app-list-search-bar
+        label="Márgenes de partner"
+        [total]="overrides().length"
+        itemsName="márgenes"
+        placeholder="Buscar plan..."
+        (searchChange)="onSearch($event)"
+        [showOptions]="false"
+      >
+        <app-button variant="primary" size="sm" ariaLabel="Nuevo Override" (clicked)="openCreateModal()">
+          <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
+          <span class="hidden sm:inline">Nuevo Override</span>
+        </app-button>
+      </app-list-search-bar>
 
       @if (loading()) {
         <div class="p-8 text-center">

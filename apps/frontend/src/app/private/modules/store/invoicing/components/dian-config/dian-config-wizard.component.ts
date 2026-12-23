@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { NgClass, DatePipe } from '@angular/common';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   FormBuilder,
   FormControl,
@@ -58,6 +58,8 @@ import {
   StepsLineItem,
 } from '../../../../../../shared/components/steps-line/steps-line.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import type { FiscalDataEnvelope, FiscalDataSettings } from '../../../../fiscal-operations/interfaces/fiscal-operations.interface';
+import { FiscalOperationsService } from '../../../../fiscal-operations/services/fiscal-operations.service';
 import {
   PaginationComponent,
   ResponsiveDataViewComponent,
@@ -261,6 +263,7 @@ interface PersistedTestResult {
   selector: 'vendix-dian-config-wizard',
   standalone: true,
   imports: [
+    RouterLink,
     NgClass,
     DatePipe,
     ReactiveFormsModule,
@@ -381,20 +384,38 @@ interface PersistedTestResult {
                 tooltipText="Selecciona el tipo de documento que aparece en el RUT o documento fiscal."
               ></app-selector>
             </div>
+            <!-- C7 (Parte C): NIT, DV y tipo salen de la Identidad fiscal y aqui solo se leen. -->
+            @if (identityLoadError()) {
+              <app-alert-banner variant="danger" heading="No pudimos leer tu Identidad fiscal" data-testid="dian-identity-load-error">
+                Revisa tu conexión e inténtalo de nuevo. Sin la Identidad fiscal no se puede guardar la configuración DIAN.
+                <app-button bannerActions size="sm" variant="outline" customClasses="min-h-11" (clicked)="retryIdentity()">
+                  Reintentar
+                </app-button>
+              </app-alert-banner>
+            } @else if (identityLoaded() && !identityHasNit()) {
+              <app-alert-banner variant="warning" heading="Completa tu NIT en Identidad fiscal" data-testid="dian-identity-missing">
+                Para guardar la configuración DIAN primero registra el NIT en Identidad fiscal.
+                <a bannerActions routerLink="/admin/fiscal/identity" class="text-sm font-medium text-primary underline min-h-11 inline-flex items-center">Editar en Identidad fiscal</a>
+              </app-alert-banner>
+            } @else {
+              <p class="text-xs text-text-secondary" data-testid="dian-identity-readonly">
+                El NIT, el DV y el tipo se toman de tu Identidad fiscal y no se editan aquí.
+                <a routerLink="/admin/fiscal/identity" class="font-medium text-primary underline">Editar en Identidad fiscal</a>
+              </p>
+            }
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <app-input size="lg"
                 label="NIT / Documento"
                 formControlName="nit"
                 [control]="nitControl"
-                placeholder="Ej: 900123456"
-                [required]="true"
-                tooltipText="Escribe el NIT o documento sin el dígito de verificación."
+                placeholder="Se toma de Identidad fiscal"
+                tooltipText="El NIT viene de tu Identidad fiscal y se edita allí."
               ></app-input>
               <app-input size="lg"
                 label="Dígito de Verificación (DV)"
                 formControlName="nit_dv"
                 [control]="nitDvControl"
-                placeholder="Ej: 7"
+                placeholder="Se toma de Identidad fiscal"
                 tooltipText="Dígito de verificación asociado al NIT; se valida junto con el número."
               ></app-input>
             </div>
@@ -454,7 +475,7 @@ interface PersistedTestResult {
               <app-button class="w-full sm:w-auto"
                 variant="primary"
                 (clicked)="saveCredentials()"
-                [disabled]="credentialsForm.invalid || savingCredentials() || salesInvoiceRedirected()"
+                [disabled]="credentialsForm.invalid || !identityHasNit() || savingCredentials() || salesInvoiceRedirected()"
                 [loading]="savingCredentials()"
               >
                 {{ selectedConfig() ? 'Actualizar' : 'Guardar' }} Credenciales
@@ -1397,6 +1418,7 @@ interface PersistedTestResult {
 export class DianConfigWizardComponent {
   private readonly invoicingService = inject(DianConfigApiService);
   private readonly router = inject(Router);
+  private readonly fiscalOps = inject(FiscalOperationsService);
   private readonly fb = inject(FormBuilder);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
@@ -1412,6 +1434,16 @@ export class DianConfigWizardComponent {
   readonly configurationType = input<DianConfigurationType | null>(null);
   /** Reception reuses the tenant's invoicing setup, never another document axis. */
   readonly configurationTypeLocked = input(false);
+  /** Ámbito de la identidad fiscal de donde se leen NIT, DV y tipo. */
+  readonly identityScope = input<'store' | 'organization'>('store');
+
+  // C7 (Parte C) — Identidad fiscal: fuente única de NIT, DV y tipo.
+  readonly identity = signal<FiscalDataSettings | null>(null);
+  readonly identityLoaded = signal(false);
+  /** La lectura de la identidad falló (red/servidor): no es lo mismo que «sin NIT». */
+  readonly identityLoadError = signal(false);
+  private identitySubscription: Subscription | null = null;
+  readonly identityHasNit = computed(() => !!this.identity()?.nit?.toString().trim());
 
   /**
    * Ejes que YA tienen configuración. Se ofrecen deshabilitados en vez de
@@ -1867,6 +1899,17 @@ export class DianConfigWizardComponent {
   private tipSubscription: Subscription | null = null;
 
   constructor() {
+    // C7 (Parte C): NIT, DV y tipo nunca se escriben aquí; vienen de la identidad.
+    this.credentialsForm.controls.nit.disable({ emitEvent: false });
+    this.credentialsForm.controls.nit_dv.disable({ emitEvent: false });
+    this.credentialsForm.controls.nit_type.disable({ emitEvent: false });
+    // H20: el ámbito es un input; leerlo en el constructor siempre daba 'store'.
+    // El effect lo lee ya enlazado y recarga si el host lo cambia.
+    effect(() => {
+      const scope = this.identityScope();
+      untracked(() => this.loadIdentity(scope));
+    });
+
     // Sync initial inputs → internal signals (react to changes from parent)
     effect(() => {
       const cfg = this.initialConfig();
@@ -1986,6 +2029,7 @@ export class DianConfigWizardComponent {
     // Create mode requires a pin; restore validator (cleared on edit).
     this.softwarePinControl.setValidators([Validators.required]);
     this.softwarePinControl.updateValueAndValidity({ emitEvent: false });
+    this.applyIdentityToForm();
     this.certificateForm.reset({ certificate_password: '' });
     this.selectedFile.set(null);
     this.selectedEnvironment.set('test');
@@ -2027,11 +2071,54 @@ export class DianConfigWizardComponent {
     });
     this.softwarePinControl.clearValidators();
     this.softwarePinControl.updateValueAndValidity({ emitEvent: false });
+    this.applyIdentityToForm();
+  }
+
+  /** C7 (Parte C): lee NIT, DV y tipo de la Identidad fiscal (solo lectura). */
+  private loadIdentity(scope: 'store' | 'organization' = this.identityScope()): void {
+    this.identitySubscription?.unsubscribe();
+    this.identityLoadError.set(false);
+    this.identitySubscription = this.fiscalOps
+      .getFiscalDataSettings(scope)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (envelope: FiscalDataEnvelope) => {
+          this.identity.set(this.unwrapIdentity(envelope));
+          this.identityLoaded.set(true);
+          this.applyIdentityToForm();
+        },
+        error: () => {
+          this.identity.set(null);
+          this.identityLoadError.set(true);
+          this.identityLoaded.set(true);
+          this.applyIdentityToForm();
+        },
+      });
+  }
+
+  /** Reintenta leer la Identidad fiscal tras un fallo de carga. */
+  retryIdentity(): void {
+    this.loadIdentity();
+  }
+
+  private unwrapIdentity(envelope: FiscalDataEnvelope): FiscalDataSettings | null {
+    if (envelope && 'fiscal_data' in envelope) return envelope.fiscal_data ?? null;
+    const wrapped = envelope as { data?: { fiscal_data?: FiscalDataSettings | null } } | null;
+    return wrapped?.data?.fiscal_data ?? null;
+  }
+
+  private applyIdentityToForm(): void {
+    const id = this.identity();
+    this.credentialsForm.patchValue({
+      nit: id?.nit?.toString().trim() ?? '',
+      nit_dv: id?.nit_dv?.toString().trim() ?? '',
+      nit_type: id?.nit_type || 'NIT',
+    });
   }
 
   // ── Step 1: Save Credentials ──────────────────────────────
   saveCredentials(): void {
-    if (this.credentialsForm.invalid) {
+    if (this.credentialsForm.invalid || !this.identityHasNit()) {
       this.credentialsForm.markAllAsTouched();
       return;
     }

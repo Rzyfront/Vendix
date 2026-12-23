@@ -20,6 +20,7 @@ import { HelpCenterAdminModule } from './help-center/help-center-admin.module';
 import { MonitoringModule } from './monitoring/monitoring.module';
 import { BackupModule } from './backups/backups.module';
 import { PayrollDefaultsModule } from './payroll-defaults/payroll-defaults.module';
+import { OfficialUvtModule } from './official-uvt/official-uvt.module';
 import { SuperadminSubscriptionsModule } from './subscriptions/subscriptions.module';
 import { SuperadminSettingsSyncModule } from './settings-sync/settings-sync.module';
 import { SuperadminSocialSalesModule } from './social-sales/social-sales.module';
@@ -58,6 +59,7 @@ import { WorkflowsOpsModule } from './workflows-ops/workflows-ops.module';
     MonitoringModule,
     BackupModule,
     PayrollDefaultsModule,
+    OfficialUvtModule,
     SuperadminSubscriptionsModule,
     SuperadminSettingsSyncModule,
     SuperadminSocialSalesModule,

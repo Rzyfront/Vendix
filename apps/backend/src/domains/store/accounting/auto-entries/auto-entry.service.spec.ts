@@ -123,6 +123,23 @@ describe('D.2 prepared dish disposition reclassification', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('QUI-1333: cada disposición parcial es su propio origen (no la deduplica la de la línea entera)', async () => {
+    const service = new AutoEntryService({} as any, {} as any, {} as any, {} as any, {} as any);
+    jest.spyOn(service as any, 'resolveAccountLine').mockImplementation(
+      async (_org: number, key: string, description: string, debit: number, credit: number) => ({
+        account_code: key.endsWith('cogs') ? '6135' : '1435', description, debit_amount: debit, credit_amount: credit,
+      }),
+    );
+    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+    await service.onPreparedDishDisposition({
+      order_id: 17, order_item_id: 901, organization_id: 2, store_id: 4,
+      total_cost: 12, disposition: 'reuse', partial_disposition_id: 5501,
+    });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      source_type: 'order_item.prepared_disposition_partial', source_id: 5501,
+    }));
+  });
+
   it('active posting failure records item-scoped retry payload for repair', async () => {
     const failure = { recordFailure: jest.fn().mockResolvedValue(undefined) };
     const service = new AutoEntryService(
@@ -171,7 +188,7 @@ describe('AutoEntryService credit note reversal', () => {
       ...overrides.prisma,
     };
     const accountMapping = {
-      getMapping: jest.fn(
+      resolveForPosting: jest.fn(
         async (_org: number, mapping_key: string) =>
           MAPPING_CODES[mapping_key]
             ? { account_code: MAPPING_CODES[mapping_key], source: 'default' }
@@ -342,24 +359,39 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
   };
 
   const createVatService = (
-    opts: { previousEntry?: any; entityId?: number } = {},
+    opts: { previousEntry?: any; entityId?: number; postedLines?: any[] } = {},
   ) => {
     const entityId = opts.entityId ?? 77;
     const accEntriesFindFirst = jest
       .fn()
       .mockResolvedValue(opts.previousEntry ?? null);
+    const linesFindMany = jest
+      .fn()
+      .mockResolvedValue(
+        opts.postedLines ?? opts.previousEntry?.accounting_entry_lines ?? [],
+      );
     const prisma = {
       accounting_entries: { findFirst: accEntriesFindFirst },
       withoutScope: () => ({
         accounting_entities: {
           findFirst: jest.fn().mockResolvedValue({ id: entityId }),
         },
+        accounting_entry_lines: { findMany: linesFindMany },
       }),
     };
     const accountMapping = {
-      getMapping: jest.fn(async (_org: number, mapping_key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, mapping_key: string) =>
         VAT_MAPPING_CODES[mapping_key]
           ? { account_code: VAT_MAPPING_CODES[mapping_key], source: 'default' }
+          : null,
+      ),
+      resolve: jest.fn(async ({ mapping_key }: { mapping_key: string }) =>
+        VAT_MAPPING_CODES[mapping_key]
+          ? {
+              account_code: VAT_MAPPING_CODES[mapping_key],
+              configured_code: VAT_MAPPING_CODES[mapping_key],
+              source: 'default',
+            }
           : null,
       ),
     };
@@ -391,27 +423,36 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
     id: number,
     generated: number,
     deductible: number,
+    codes: Partial<Record<'generated' | 'deductible' | 'payable' | 'favor', string>> = {},
   ) => {
     const balance = generated - deductible;
     const lines: any[] = [
-      { debit_amount: generated, credit_amount: 0, account: { code: '240802' } },
       {
+        description: 'IVA Generado por Ventas (liquidación)',
+        debit_amount: generated,
+        credit_amount: 0,
+        account: { code: codes.generated ?? '240802' },
+      },
+      {
+        description: 'IVA Descontable en Compras (liquidación)',
         debit_amount: 0,
         credit_amount: deductible,
-        account: { code: '240804' },
+        account: { code: codes.deductible ?? '240804' },
       },
     ];
     if (balance > 0.001) {
       lines.push({
+        description: 'IVA por Pagar - Liquidación',
         debit_amount: 0,
         credit_amount: balance,
-        account: { code: '240810' },
+        account: { code: codes.payable ?? '240810' },
       });
     } else if (balance < -0.001) {
       lines.push({
+        description: 'Saldo a Favor en IVA',
         debit_amount: -balance,
         credit_amount: 0,
-        account: { code: '135520' },
+        account: { code: codes.favor ?? '135520' },
       });
     }
     return { id, accounting_entry_lines: lines };
@@ -477,6 +518,7 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
   it('void posts the mirror reversal that nets the settlement to 0', async () => {
     const { service, createAutoEntry } = createVatService({
       previousEntry: { id: 500 },
+      postedLines: settlementEntry(500, 1900, 1140).accounting_entry_lines,
     });
 
     await service.onVatSettlementReversed({
@@ -550,6 +592,83 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
     expect(finalLedger['240804']).toBeCloseTo(-1000, 3);
     expect(finalLedger['240810']).toBeCloseTo(-1000, 3);
   });
+
+  /**
+   * r7 H5 — Como contador con un plan importado, cuya liquidación de IVA
+   * original quedó en Partidas por Clasificar (289590) porque 240802 no
+   * significaba «IVA generado», quiero que re-aprobar la declaración no la
+   * vuelva a contabilizar completa: los montos viejos se leen por el rol de
+   * cada línea, y la corrección y la reversa cancelan el saldo donde quedó.
+   */
+  describe('r7 H5: la reliquidación lee el asiento anterior por rol, no por la cuenta de hoy', () => {
+    const inSuspense = () =>
+      settlementEntry(500, 1900, 1140, { generated: '289590' });
+
+    it('montos iguales con el generado en la transitoria: no hay corrección', async () => {
+      const { service, createAutoEntry } = createVatService({ previousEntry: inSuspense() });
+      await service.onVatSettlement({
+        declaration_id: 46,
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        generated_tax_amount: 1900,
+        deductible_tax_amount: 1140,
+        period_end: new Date('2026-06-30T00:00:00Z'),
+      });
+      expect(createAutoEntry.mock.calls[0][0].source_type).toBe('vat_declaration');
+    });
+
+    it('montos nuevos: la corrección reversa 289590 (donde quedó) y aplica el nuevo una sola vez', async () => {
+      const { service, createAutoEntry } = createVatService({ previousEntry: inSuspense() });
+      await service.onVatSettlement({
+        declaration_id: 47,
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        generated_tax_amount: 2000,
+        deductible_tax_amount: 1000,
+        period_end: new Date('2026-06-30T00:00:00Z'),
+      });
+      const payload = createAutoEntry.mock.calls[0][0];
+      expect(payload.source_type).toBe('vat_declaration_correction');
+      expect(balances(payload.lines)).toBe(true);
+      const ledger = netByCode([
+        ...inSuspense().accounting_entry_lines,
+        ...payload.lines,
+      ]);
+      expect(ledger['289590']).toBeCloseTo(0, 3);
+      expect(ledger['240802']).toBeCloseTo(2000, 3);
+      expect(ledger['240804']).toBeCloseTo(-1000, 3);
+      expect(ledger['240810']).toBeCloseTo(-1000, 3);
+    });
+
+    it('anular después de una corrección deja en cero todas las cuentas tocadas', async () => {
+      const original = inSuspense().accounting_entry_lines;
+      const correction = [
+        { debit_amount: 0, credit_amount: 1900, account: { code: '289590' } },
+        { debit_amount: 2000, credit_amount: 0, account: { code: '240802' } },
+        { debit_amount: 140, credit_amount: 0, account: { code: '240804' } },
+        { debit_amount: 0, credit_amount: 240, account: { code: '240810' } },
+      ];
+      const { service, createAutoEntry } = createVatService({
+        previousEntry: { id: 500 },
+        postedLines: [...original, ...correction],
+      });
+      await service.onVatSettlementReversed({
+        declaration_id: 48,
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        generated_tax_amount: 2000,
+        deductible_tax_amount: 1000,
+        period_end: new Date('2026-06-30T00:00:00Z'),
+      });
+      const payload = createAutoEntry.mock.calls[0][0];
+      expect(balances(payload.lines)).toBe(true);
+      const ledger = netByCode([...original, ...correction, ...payload.lines]);
+      for (const value of Object.values(ledger)) expect(value).toBeCloseTo(0, 3);
+    });
+  });
 });
 
 /**
@@ -571,7 +690,7 @@ describe('AutoEntryService purchase_order.received — flete asumido (C.6)', () 
 
   const build = (codes: Record<string, string> = MAPPING_CODES) => {
     const accountMapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         codes[key] ? { account_code: codes[key], source: 'default' } : null,
       ),
     };
@@ -697,11 +816,11 @@ describe('AutoEntryService.onPurchaseVatContributionRecognized', () => {
       purchase_vat_contributions: { findFirst, updateMany },
       accounting_entries: { findFirst: findJournal },
     })) };
-    const getMapping = jest.fn();
+    const resolveForPosting = jest.fn();
     const recordSkip = jest.fn().mockResolvedValue(undefined);
     const recordFailure = jest.fn().mockResolvedValue(undefined);
     const service = new AutoEntryService(
-      prisma as any, { getMapping } as any, {} as any, {} as any,
+      prisma as any, { resolveForPosting } as any, {} as any, {} as any,
       { recordFailure, recordSkip } as any,
     );
     const resolve = jest.spyOn(service as any, 'resolveAccountLine').mockImplementation(
@@ -711,7 +830,7 @@ describe('AutoEntryService.onPurchaseVatContributionRecognized', () => {
       }),
     );
     const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 501, status: 'posted' } as any);
-    return { service, prisma, findFirst, findJournal, updateMany, getMapping, recordSkip, recordFailure, resolve, create };
+    return { service, prisma, findFirst, findJournal, updateMany, resolveForPosting, recordSkip, recordFailure, resolve, create };
   };
 
   it('uses persisted contribution amount and supplier identity for a balanced IVA-only entry', async () => {
@@ -742,10 +861,10 @@ describe('AutoEntryService.onPurchaseVatContributionRecognized', () => {
   });
 
   it('rejects missing or foreign contribution before resolving mappings or creating a JE', async () => {
-    const { service, getMapping, resolve, create, findFirst } = build(null);
+    const { service, resolveForPosting, resolve, create, findFirst } = build(null);
     await expect(service.onPurchaseVatContributionRecognized(data)).rejects.toThrow(/not found/);
     expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 88, organization_id: 6, accounting_entity_id: 25, store_id: 10 } }));
-    expect(getMapping).not.toHaveBeenCalled();
+    expect(resolveForPosting).not.toHaveBeenCalled();
     expect(resolve).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
   });
@@ -880,7 +999,7 @@ describe('AutoEntryService postAutoEntry — omisiones instrumentadas (C.9)', ()
         fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
         ...overrides.prisma,
       } as any,
-      { getMapping: jest.fn().mockResolvedValue(null) } as any,
+      { resolveForPosting: jest.fn().mockResolvedValue(null) } as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       {
         isAreaEnabled: jest.fn().mockResolvedValue(true),
@@ -1112,6 +1231,29 @@ describe('AutoEntryService.onPaymentVoided — reversa del asiento de payment.re
     expect(result).toEqual({ id: 999 });
   });
 
+  it('un abono a crédito (installment_payment) también se revierte: DR CxC / CR caja', async () => {
+    const { service, createAutoEntry } = createService((args: any) =>
+      args.where.source_type === 'installment_payment'
+        ? originalEntryFixture({
+            accounting_entry_lines: [
+              { debit_amount: 100, credit_amount: 0, third_party_id: null, account: { code: '110505' } },
+              { debit_amount: 0, credit_amount: 100, third_party_id: null, account: { code: '130505' } },
+            ],
+          })
+        : null,
+    );
+    await service.onPaymentVoided({ payment_id: 321, organization_id: 1, store_id: 2, order_id: 70 });
+    expect(createAutoEntry).toHaveBeenCalledTimes(1);
+    expect(createAutoEntry.mock.calls[0][0]).toMatchObject({
+      source_type: 'payment.voided',
+      source_id: 321,
+      lines: [
+        { account_code: '110505', debit_amount: 0, credit_amount: 100 },
+        { account_code: '130505', debit_amount: 100, credit_amount: 0 },
+      ],
+    });
+  });
+
   it('no-op: si nunca existió asiento payment.received para ese pago, no crea nada', async () => {
     const { service, createAutoEntry, accounting_entries } = createService(
       () => null,
@@ -1125,7 +1267,7 @@ describe('AutoEntryService.onPaymentVoided — reversa del asiento de payment.re
       order_id: 70,
     });
 
-    expect(accounting_entries.findFirst).toHaveBeenCalledTimes(1);
+    expect(accounting_entries.findFirst).toHaveBeenCalledTimes(2);
     expect(createAutoEntry).not.toHaveBeenCalled();
     expect(result).toBeNull();
     expect(debug).toHaveBeenCalledWith(expect.stringContaining('#321'));

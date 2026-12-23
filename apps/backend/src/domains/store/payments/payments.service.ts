@@ -1,3 +1,11 @@
+import {
+  readSellerCodePolicy,
+  ORDER_SELLER_SELECT,
+  type OrderSellerRef,
+  chargeSavedOrderWithSeller,
+  resolvePosSellerUserId,
+} from '../sellers/pos-seller.util';
+import { currentCollectorUserId } from '../sellers/payment-collector.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { assertSaleNatureLines } from '../products/services/product-usage-nature.util';
 import {
@@ -5,11 +13,13 @@ import {
   BadRequestException,
   ConflictException,
   Logger,
+  NotFoundException,
   Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
 import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
+import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
 import {
@@ -20,7 +30,7 @@ import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reserv
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import { isServiceReservationSale } from '../scheduled-orders/utils/service-reservation-sale.util';
 import {
-  OptionPricingService,
+  OptionPricingService, applyOptionNotes,
   ResolvedOptions,
 } from '../product-options/option-pricing.service';
 import { Prisma, payment_processing_mode_enum, table_status_enum, order_state_enum } from '@prisma/client';
@@ -58,6 +68,7 @@ import {
 import { PaymentError, PaymentErrorCodes, LEGACY_TO_NEW } from './utils';
 import { assertVariantRequiredForPrepared } from '../orders/utils/variant-required.validator';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { isNonSalesTaxType } from '../taxes/utils/sales-tax-type.util';
 import { findDianMunicipality } from '../invoicing/providers/dian-direct/constants/dian-geography';
 import {
   resolveTierSnapshotsForItems,
@@ -150,6 +161,11 @@ import {
   EMPTY_SHIPPING_TAX,
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
+import {
+  creditUnappliedAmount,
+  readCreditOnlineLeg,
+  readCreditOnlineNextStep,
+} from './utils/credit-payment-legs.util';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
 import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
@@ -172,6 +188,7 @@ import {
   splitWithholdingLines,
 } from './utils/payment-sale-share.util';
 import type { PaymentReceivedSaleFields } from './utils/payment-sale-share.util';
+import { chargedTipField, resolveChargedTips } from './utils/payment-charged-tip.util';
 import {
   normalizePaymentLegs,
   type PaymentLegMethodInfo,
@@ -179,11 +196,29 @@ import {
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import {
   buildShippingOverridePayload,
+  hasShippingPriceOverridePermission,
+  MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
   type PosManualShippingAudit,
 } from '../orders/order-history/shipping-override-audit.util';
+import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
+import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
+import { getSettledOrderAmount } from './services/payment-validator.service';
+import {
+  creditOrderBalanceDue,
+  syncOrderBalanceFromPayments,
+  withCreditReceivable,
+} from './utils/order-balance-sync.util';
+import {
+  assertNoOrderChargeInProgress,
+  formatTableMoney,
+  rejectTableAlreadyCharged,
+  rejectTableBalanceChanged,
+  staleTableOrderId,
+  tableBalanceChangedText,
+} from '../tables/utils/table-charge-guard.util';
 import { kitchenPendingItemsWhere } from '../scheduled-orders/scheduled-orders.service';
 import {
   GATE_RETRY_BY_REQUESTER,
@@ -211,8 +246,6 @@ import {
  * el alias local porque el resto del servicio lo referencia por este nombre.
  */
 type PosTierSnapshot = TierSnapshot;
-/** Venta con pedido programado o borrador: los únicos que aceptan adiciones. */
-type PosLineOptionsMode = { scheduled: boolean; draft: boolean };
 
 /**
  * ADR-03 (P1, CP-pos-exclusive-tax-double-charge) — discriminante de
@@ -249,6 +282,34 @@ interface CreditInitialPaymentRecord {
   store_payment_method_id: number | null;
   bank_account_id: number | null;
 }
+
+/**
+ * Hotfix pos-direccion-cliente (r2) — quién cobra y qué costo de envío ya
+ * tenía la orden adoptada (`null` en venta nueva). Gobierna los costos de
+ * envío que no salen de la tarifa ni de `manual_shipping_price`.
+ */
+interface PosShippingPriceGuard {
+  can_override_price: boolean;
+  /**
+   * r4 — envío ya guardado en la orden adoptada que se puede volver a cobrar
+   * tal cual: misma tarifa, dirección y cliente, y el último evento
+   * `shipping_price_overridden` de la orden (solo lo deja un usuario con el
+   * permiso) registra ese mismo costo. Sin esa constancia, `null`.
+   */
+  persisted_cost: number | null;
+  /** r4 — impuesto de envío que llevaba esa orden (se conserva al cobrarla). */
+  persisted_tax?: {
+    snapshot: ShippingTaxSnapshot;
+    is_inclusive: boolean | null;
+  } | null;
+}
+
+/** Sin datos del usuario se asume sin permiso (fail-closed). */
+const DENY_SHIPPING_PRICE_OVERRIDE: PosShippingPriceGuard = {
+  can_override_price: false,
+  persisted_cost: null,
+  persisted_tax: null,
+};
 
 @Injectable()
 export class PaymentsService {
@@ -338,7 +399,7 @@ export class PaymentsService {
         RequestContextService.getUserId(),
       );
 
-      const result = await this.paymentGateway.processPayment({
+      const charge = () => this.paymentGateway.processPayment({
         orderId: createPaymentDto.orderId,
         customerId: createPaymentDto.customerId,
         amount: createPaymentDto.amount,
@@ -354,9 +415,28 @@ export class PaymentsService {
         // safety requires the caller to start passing a stable key.
         idempotencyKey: crypto.randomUUID(),
         metadata: createPaymentDto.metadata,
+        collectedByUserId: currentCollectorUserId(),
         returnUrl: createPaymentDto.returnUrl,
         cancelUrl: createPaymentDto.cancelUrl,
       }, this.counterSaleOptions());
+
+      // QUI-1284: orden guardada sin vendedor (p. ej. una reserva en línea) que
+      // el POS cobra con un código digitado.
+      const result = createPaymentDto.seller_code
+        ? await chargeSavedOrderWithSeller(
+            this.prisma,
+            {
+              storeId: createPaymentDto.storeId,
+              orderId: createPaymentDto.orderId,
+              policy: readSellerCodePolicy(await this.settingsService.getSettings()),
+              sellerCode: createPaymentDto.seller_code,
+            },
+            charge,
+            (error) => this.logger.error(
+              `Seller not saved on order ${createPaymentDto.orderId}: ${String(error)}`,
+            ),
+          )
+        : await charge();
 
       return {
         success: true,
@@ -464,9 +544,20 @@ export class PaymentsService {
   async processPaymentWithOrder(
     createOrderPaymentDto: CreateOrderPaymentDto,
     user: any,
+    options?: { isPosSale?: boolean },
   ) {
     try {
       await this.validateUserAccess(user, createOrderPaymentDto.storeId);
+
+      // QUI-1284: solo la venta del POS pide código de vendedor; la renovación
+      // de membresías y la IA usan este mismo método y no se bloquean.
+      const sellerUserId = options?.isPosSale
+        ? await resolvePosSellerUserId(this.prisma, {
+            storeId: createOrderPaymentDto.storeId,
+            policy: readSellerCodePolicy(await this.settingsService.getSettings()),
+            sellerCode: createOrderPaymentDto.seller_code,
+          })
+        : null;
 
       // Insumo y Uso interno nunca se cobran: mismo guard que el cobro POS,
       // antes de crear la orden. Este DTO usa `productId` (camelCase).
@@ -497,6 +588,8 @@ export class PaymentsService {
         // Back-compat: see comment in processPayment above.
         idempotencyKey: crypto.randomUUID(),
         metadata: createOrderPaymentDto.metadata,
+        collectedByUserId: currentCollectorUserId(),
+        sellerUserId,
         returnUrl: createOrderPaymentDto.returnUrl,
         cancelUrl: createOrderPaymentDto.cancelUrl,
         customerEmail: createOrderPaymentDto.customerEmail,
@@ -578,6 +671,22 @@ export class PaymentsService {
         refundPaymentDto.reason,
       );
 
+      // QUI-1359 — only a confirmed refund is reported as done.
+      if (result.status === 'pending') {
+        return {
+          success: false,
+          data: result,
+          message:
+            'La pasarela todavía no confirma la devolución: quedó «En proceso». No la pidas otra vez; revísala en el historial de reembolsos de la orden.',
+        };
+      }
+      if (!result.success) {
+        const base = ErrorCodes.REFUND_GATEWAY_REJECTED_001.devMessage;
+        throw new VendixHttpException(
+          ErrorCodes.REFUND_GATEWAY_REJECTED_001,
+          result.message ? `${base} Motivo: ${result.message}` : base,
+        );
+      }
       return {
         success: true,
         data: result,
@@ -625,6 +734,90 @@ export class PaymentsService {
   }
 
   /**
+   * QUI-1287 — «Verificar pago» del tramo en línea de un abono. Además de aplicar
+   * el estado de Wompi, guarda la página del banco o el QR cuando ya existen.
+   */
+  async confirmCreditWompiPayment(paymentId: number, user: any) {
+    await this.assertCreditOnlineLeg(paymentId);
+    const { transaction, lookupFailed: _lookupFailed, ...result } =
+      await this.syncWompiPayment(paymentId, user);
+    if (result.state === 'pending' && transaction?.id) {
+      const current = await this.prisma.payments.findUnique({
+        where: { id: paymentId },
+        select: { gateway_response: true },
+      });
+      await this.prisma.payments.updateMany({
+        where: { id: paymentId, state: 'pending' },
+        data: {
+          transaction_id: String(transaction.id),
+          gateway_response: {
+            ...(current?.gateway_response as Record<string, any>),
+            provider_response: transaction,
+          },
+          updated_at: new Date(),
+        },
+      });
+    }
+    return this.describeCreditOnlinePayment(paymentId, result);
+  }
+
+  /**
+   * QUI-1287 — «Descartar» el pago en línea pendiente de un abono y liberar su
+   * monto. Antes consulta Wompi: si ya se pagó, se aplica en vez de descartarse;
+   * si Wompi no responde, no se descarta a ciegas.
+   */
+  async discardCreditWompiPayment(paymentId: number, user: any) {
+    const payment = await this.assertCreditOnlineLeg(paymentId);
+    const { transaction: _transaction, lookupFailed, ...result } =
+      await this.syncWompiPayment(paymentId, user);
+    if (['pending', 'authorized'].includes(result.state)) {
+      if (lookupFailed) {
+        throw new VendixHttpException(ErrorCodes.PAY_CREDIT_DISCARD_UNVERIFIED);
+      }
+      await this.webhookHandler.discardCreditOnlinePayment(
+        payment,
+        user?.id ?? null,
+      );
+    }
+    return this.describeCreditOnlinePayment(paymentId, result);
+  }
+
+  private async assertCreditOnlineLeg(paymentId: number) {
+    const payment = await this.prisma.payments.findUnique({
+      where: { id: paymentId },
+      select: { id: true, order_id: true, amount: true, gateway_response: true },
+    });
+    if (!payment || !readCreditOnlineLeg(payment)) {
+      throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    }
+    return payment;
+  }
+
+  /** Estado real del pago tras consultar o descartar, y lo que la persona debe ver. */
+  private async describeCreditOnlinePayment<T extends { state: string }>(
+    paymentId: number,
+    result: T,
+  ) {
+    const payment = await this.prisma.payments.findUnique({
+      where: { id: paymentId },
+      select: { state: true, amount: true, gateway_response: true },
+    });
+    const state: string = payment?.state ?? result.state;
+    return {
+      ...result,
+      state,
+      next_action:
+        state === 'pending'
+          ? readCreditOnlineNextStep(
+              (payment?.gateway_response as Record<string, unknown> | null)
+                ?.provider_response,
+            )
+          : null,
+      unapplied_amount: creditUnappliedAmount(payment),
+    };
+  }
+
+  /**
    * Force-confirm a POS Wompi payment by polling Wompi for the canonical
    * transaction state and applying it through the shared webhook-handler
    * code path. Used by the POS frontend when:
@@ -650,6 +843,26 @@ export class PaymentsService {
     transactionId: string | null;
     alreadyConfirmed: boolean;
     message?: string;
+  }> {
+    const { transaction: _transaction, lookupFailed: _lookupFailed, ...result } =
+      await this.syncWompiPayment(paymentId, user);
+    return result;
+  }
+
+  /**
+   * Consulta y aplicación comunes a POS y abonos. `transaction` es lo que Wompi
+   * respondió; `lookupFailed` indica que no se le pudo preguntar.
+   */
+  private async syncWompiPayment(
+    paymentId: number,
+    user: any,
+  ): Promise<{
+    state: string;
+    transactionId: string | null;
+    alreadyConfirmed: boolean;
+    message?: string;
+    transaction?: any;
+    lookupFailed?: boolean;
   }> {
     const payment = await this.prisma.payments.findUnique({
       where: { id: paymentId },
@@ -723,6 +936,7 @@ export class PaymentsService {
     //     placeholder format `wompi_<ts>_<rand>` or `vendix_*`)
     //  2. gateway_reference -> /v1/transactions/?reference=
     let txn: any = null;
+    let lookupFailed = false;
     const placeholderRe = /^[a-z_]+_\d{10,}_[a-z0-9]+$/i;
 
     if (
@@ -737,6 +951,7 @@ export class PaymentsService {
           txn = response.data;
         }
       } catch (err) {
+        lookupFailed = true;
         this.logger.warn(
           `confirmPosWompiPayment getTransaction failed: ${(err as Error).message}`,
         );
@@ -765,6 +980,7 @@ export class PaymentsService {
           }, txns[0]);
         }
       } catch (err) {
+        lookupFailed = true;
         this.logger.warn(
           `confirmPosWompiPayment getTransactionsByReference failed: ${(err as Error).message}`,
         );
@@ -781,6 +997,7 @@ export class PaymentsService {
         transactionId: payment.transaction_id,
         alreadyConfirmed: false,
         message: 'No transaction recorded at gateway yet',
+        lookupFailed,
       };
     }
 
@@ -798,6 +1015,7 @@ export class PaymentsService {
       state: updated?.state ?? mappedState ?? payment.state,
       transactionId: updated?.transaction_id ?? payment.transaction_id,
       alreadyConfirmed: false,
+      transaction: txn,
     };
   }
 
@@ -1135,6 +1353,36 @@ export class PaymentsService {
     return { withholding: { total, lines } };
   }
 
+  /**
+   * QUI-1284 — orden ya guardada sobre la que cobra el POS (carrito retomado o
+   * mesa abierta), con lo necesario para saber si ya trae vendedor. `null` en
+   * una venta nueva, también cuando la mesa elegida aún no tiene cuenta.
+   */
+  private async findPosSaleOrderSeller(
+    dto: CreatePosPaymentDto,
+    storeId: number,
+  ): Promise<OrderSellerRef | null> {
+    const select = ORDER_SELLER_SELECT;
+    if (dto.table_session_id != null || dto.table_id != null) {
+      const session = await this.prisma.table_sessions.findFirst({
+        where: {
+          store_id: storeId,
+          ...(dto.table_session_id != null
+            ? { id: dto.table_session_id }
+            : { table_id: dto.table_id, closed_at: null }),
+        },
+        orderBy: { opened_at: 'desc' },
+        select: { order: { select } },
+      });
+      return session?.order ?? null;
+    }
+    if (dto.order_id == null) return null;
+    return this.prisma.orders.findFirst({
+      where: { id: dto.order_id, store_id: storeId },
+      select,
+    });
+  }
+
   async processPosPayment(
     createPosPaymentDto: CreatePosPaymentDto,
     user: any,
@@ -1201,6 +1449,13 @@ export class PaymentsService {
 
       await this.validateUserAccess(user, createPosPaymentDto.store_id);
 
+      // Hotfix pos-direccion-cliente (P2): poner a mano el precio del envío
+      // exige `store:pos:shipping_price_override` (owner, admin, manager y supervisor por defecto).
+      // La tarifa automática no lo necesita.
+      if (createPosPaymentDto.manual_shipping_price != null) {
+        this.requireShippingPriceOverride(user);
+      }
+
       // Insumo y Uso interno nunca se cobran, aunque el cliente los mande
       // (app vieja, llamada directa): 422 legible antes de abrir la venta.
       await assertSaleNatureLines(this.prisma, createPosPaymentDto.items);
@@ -1234,6 +1489,31 @@ export class PaymentsService {
       }
 
       const settings = await this.settingsService.getSettings();
+
+      // QUI-1284 — vendedor de la venta. Siempre lo resuelve el servidor desde
+      // el código: `seller_user_id` del navegador no atribuye nada.
+      const sellerPolicy = readSellerCodePolicy(settings);
+      createPosPaymentDto.resolved_seller_user_id = await resolvePosSellerUserId(
+        this.prisma,
+        {
+          storeId: ctxStoreId,
+          // La exigencia es para ventas nuevas del POS: una orden ya guardada
+          // sin vendedor (p. ej. de la tienda en línea) no se bloquea.
+          policy: {
+            ...sellerPolicy,
+            required:
+              sellerPolicy.required &&
+              (createPosPaymentDto.order_id == null ||
+                createPosPaymentDto.table_session_id != null ||
+                createPosPaymentDto.table_id != null),
+          },
+          sellerCode: createPosPaymentDto.seller_code,
+          existingOrder: sellerPolicy.enabled
+            ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
+            : null,
+          isDraft: createPosPaymentDto.is_draft === true,
+        },
+      );
 
       // ----------------------------------------------------------------
       // CP-POS-CREAR-EDITAR-COBRAR-001 — B.2 draft/payment invariant.
@@ -1408,6 +1688,15 @@ export class PaymentsService {
           tx,
           await this.enforcePosDiscountApproval(createPosPaymentDto, order),
         );
+        // QUI-1357 — motivo, valor y persona de cada precio cambiado, en la
+        // misma transacción (venta nueva, borrador cobrado o cuenta de mesa).
+        await recordItemPriceOverrides(this.orderHistory, tx, {
+          orderId: order.id,
+          storeId: order.store_id,
+          organizationId: order.stores?.organization_id ?? null,
+          origin: 'pos',
+          items: order.order_items,
+        });
         // Pedido programado: toma el cupo bajo el bloqueo de la tienda en la
         // misma transacción; franja llena o sin anticipación revierte la venta.
         if (createPosPaymentDto.schedule && !createPosPaymentDto.is_draft) {
@@ -1426,13 +1715,18 @@ export class PaymentsService {
         // la ruta multimétodo valida los tramos contra ese neto. La comparten
         // `payment.received` y `credit_sale.created` (excluyentes). Los
         // borradores no son ventas: sin retención.
-        const wh: WithholdingResolution = createPosPaymentDto.is_draft
-          ? { lines: [], uvt_value_used: 0, counterparty_type: null }
-          : await this.resolvePosSufferedWithholding(
-              tx,
-              order,
-              createPosPaymentDto,
-            );
+        // QUI-1343 — saldo de una mesa con pagos previos: solo se cobra eso.
+        // Igual que un abono, no se combina con retención.
+        const tableBalanceDue =
+          ('tableBalanceDue' in orderCreation ? orderCreation.tableBalanceDue : null) ?? null;
+        const wh: WithholdingResolution =
+          createPosPaymentDto.is_draft || tableBalanceDue != null
+            ? { lines: [], uvt_value_used: 0, counterparty_type: null }
+            : await this.resolvePosSufferedWithholding(
+                tx,
+                order,
+                createPosPaymentDto,
+              );
 
         // PR #840: dine_in (table consumption) keeps direct_delivery handover
         // semantics — goods leave our hands at charge (stock commit + COGS).
@@ -1466,7 +1760,7 @@ export class PaymentsService {
           orderCreation.tableSessionOrderId == null &&
           isValuelessOrder(order);
         committedNoChargeSale = noChargeSale;
-        const directPayable = this.resolveDirectPayable(
+        const directPayable = tableBalanceDue ?? this.resolveDirectPayable(
           this.roundMoney(
             Number(
               order?.grand_total ??
@@ -1490,7 +1784,11 @@ export class PaymentsService {
         committedPartialSale = partialPlan != null;
         // The charge DTO: the partial plan turns a scalar charge into one leg,
         // so the single multi-tender path persists it (leg = paid amount).
-        const chargeDto = partialPlan?.dto ?? createPosPaymentDto;
+        const chargeDto =
+          partialPlan?.dto ??
+          (tableBalanceDue != null
+            ? this.toTableBalanceDto(createPosPaymentDto, tableBalanceDue)
+            : createPosPaymentDto);
         const paymentRoute = noChargeSale
           ? { isDigitalPayment: false, isOnDelivery: false }
           : await this.resolvePosPaymentRoute(
@@ -2078,7 +2376,23 @@ export class PaymentsService {
                   },
                 },
               );
-              if (pendingScheduledKitchenLines > 0) {
+              // QUI-1278 — un pedido programado con productos de entrega por
+              // KDS también espera la agenda: no se cierra al cobrar.
+              const pendingScheduledDeliveryLines =
+                pendingScheduledKitchenLines > 0
+                  ? 0
+                  : (
+                      await this.kitchenFireService.sendDeliveryLinesInTx(
+                        tx,
+                        order.store_id,
+                        order.id,
+                        { allowScheduled: true, onlyScheduled: true, dryRun: true },
+                      )
+                    ).orderItemIds.length;
+              if (
+                pendingScheduledKitchenLines > 0 ||
+                pendingScheduledDeliveryLines > 0
+              ) {
                 hasKitchenItems = true;
               }
             }
@@ -2092,6 +2406,28 @@ export class PaymentsService {
         // branch.
         if (kitchenFireResult !== null) {
           hasKitchenItems = true;
+        }
+
+        // QUI-1278 — productos que no se preparan con entrega por KDS (agua,
+        // gaseosa): llegan a su estación como «Por entregar» y la orden pagada
+        // queda abierta hasta entregarlos, igual que un plato. Con platos, el
+        // fire de arriba ya los envió en su mismo ticket; sin platos se envían
+        // aquí. No toca inventario. Un pedido programado espera la agenda.
+        let kdsDeliveryTicketIds: number[] = [];
+        if (
+          !createPosPaymentDto.is_draft &&
+          kitchenFireResult === null &&
+          (await this.isRestaurantStore(tx, order.store_id))
+        ) {
+          const delivery = await this.kitchenFireService.sendDeliveryLinesInTx(
+            tx,
+            order.store_id,
+            order.id,
+          );
+          kdsDeliveryTicketIds = delivery.createdTicketIds;
+          if (delivery.orderItemIds.length > 0) {
+            hasKitchenItems = true;
+          }
         }
 
         let inventoryCost = 0;
@@ -2147,8 +2483,12 @@ export class PaymentsService {
             isOnDelivery,
             orderCreation.discount_already_applied_to_lines,
             wh.lines,
-            partialPlan?.paid,
+            partialPlan?.paid ?? tableBalanceDue ?? undefined,
           );
+          // The prior payments may not be in `total_paid` (gateway payments).
+          if (tableBalanceDue != null) {
+            await syncOrderBalanceFromPayments(tx, order.id);
+          }
           if (
             orderCreation.tableSessionOrderId != null &&
             payment?.state === 'succeeded'
@@ -2176,7 +2516,20 @@ export class PaymentsService {
                 paidSessionId = projection?.sessionId ?? null;
               }
               if (emitSessionPaidAfterCommit == null) {
-                emitSessionPaidAfterCommit = projection?.emitAfterCommit;
+                // QUI-1343 — una cuenta ya marcada como pagada (saldo restante,
+                // o cobro anulado y repetido) no vuelve a marcarse, pero los
+                // demás equipos deben ver el saldo en $0.
+                const paidSession = projection?.sessionId;
+                emitSessionPaidAfterCommit =
+                  projection?.alreadyPaid && paidSession != null
+                    ? () =>
+                        this.tableSessionsService.emitSessionPaid(
+                          order.store_id,
+                          paidSession,
+                          order.id,
+                          projectionPayment.id,
+                        )
+                    : projection?.emitAfterCommit;
               }
             }
           }
@@ -2399,6 +2752,8 @@ export class PaymentsService {
             order_number: order.order_number,
             grand_total: Number(order.grand_total),
             currency: order.currency || createPosPaymentDto.currency,
+            // QUI-1252: `{{event.channel}}` of a POS sale (the catalog token was always null here).
+            channel: order.channel,
           });
           this.eventEmitter.emit('order.created', {
             store_id: createPosPaymentDto.store_id,
@@ -3007,6 +3362,12 @@ export class PaymentsService {
             ? {
                 fired_count: kitchenFireResult.firedItemSnapshots.length,
                 kitchen_ticket_id: kitchenFireResult.ticketId,
+                // QUI-1278 — todas las estaciones del envío (incluida la de
+                // los productos «Por entregar»), para que el SSE llegue a cada una.
+                kitchen_ticket_ids:
+                  (kitchenFireResult as { ticketIds?: number[] }).ticketIds ?? [
+                    kitchenFireResult.ticketId,
+                  ],
                 cogs_total: Number(
                   kitchenFireResult.cogsTotal.toFixed(4),
                 ),
@@ -3016,6 +3377,8 @@ export class PaymentsService {
           // close-out (null when a digital payment deferred the close). Used
           // AFTER commit to emit `session_closed` to staff + comensal streams.
           closed_session_id: orderCreation.closedSessionId ?? null,
+          // QUI-1278 — tickets «Por entregar» creados sin fire; SSE tras el commit.
+          kds_delivery_ticket_ids: kdsDeliveryTicketIds,
           // La proyección canónica devuelve la sesión pagada; la emisión
           // correspondiente ocurre exclusivamente después del commit.
           paid_session_id: paidSessionId,
@@ -3096,6 +3459,12 @@ export class PaymentsService {
           const committed = await this.findPosWalletAttemptReplay(ctxStoreId, createPosPaymentDto);
           if (committed) return { ...committed, _idempotentReplay: true } as any;
         }
+        // QUI-1343 — the rollback also undid the new totals: store them, so the
+        // screen shows the amount it has to charge and the retry goes through.
+        const staleOrderId = staleTableOrderId(error);
+        if (staleOrderId != null) {
+          await this.tableSessionsService.refreshOpenAccountTotals(staleOrderId);
+        }
         throw error;
       });
 
@@ -3173,6 +3542,14 @@ export class PaymentsService {
             (err as Error).stack,
           );
         }
+      }
+
+      // QUI-1278 — tickets «Por entregar» de una venta sin platos.
+      if (result.kds_delivery_ticket_ids?.length) {
+        await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
+          ctxStoreId,
+          result.kds_delivery_ticket_ids,
+        );
       }
 
       // Restaurant Suite (Obj 4): if the POS payment closed out a table
@@ -3352,11 +3729,18 @@ export class PaymentsService {
           );
         }
 
+        const draftShippingAdjusted = this.posShippingCostAdjustment(
+          createPosPaymentDto,
+          result.order,
+        );
         return {
           success: true,
           order: result.order,
           message: 'Draft saved successfully',
           _isDraft: true,
+          ...(draftShippingAdjusted
+            ? { shipping_cost_adjusted: draftShippingAdjusted }
+            : {}),
         };
       }
 
@@ -3439,6 +3823,16 @@ export class PaymentsService {
 
       // Interno del fan-out post-commit (2a): no es parte del contrato HTTP.
       delete (result as any)._leg_payments;
+
+      // r3 — dentro del margen se cobró el envío calculado y no el enviado:
+      // la respuesta lo dice para que la caja pueda avisarlo.
+      const shippingAdjusted = this.posShippingCostAdjustment(
+        createPosPaymentDto,
+        result?.order,
+      );
+      if (shippingAdjusted) {
+        (result as any).shipping_cost_adjusted = shippingAdjusted;
+      }
 
       return result;
   }
@@ -3569,6 +3963,7 @@ export class PaymentsService {
             transaction_id: transactionId,
             paid_at: new Date(),
             store_payment_method_id: terms.initial_payment_method_id || null,
+            collected_by_user_id: currentCollectorUserId(),
             // QUI-1159 — cuenta de destino validada de la transferencia.
             bank_account_id: initial.bank_account_id,
             gateway_response: {
@@ -3764,6 +4159,173 @@ export class PaymentsService {
         'No tienes permiso para realizar esta operación en POS.',
       );
     }
+  }
+
+  /** Hotfix pos-direccion-cliente (P2): precio de envío a mano. */
+  private requireShippingPriceOverride(user: any): void {
+    // r4 — misma regla que el editor y la API de órdenes.
+    if (!hasShippingPriceOverridePermission(user)) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para cambiar el precio del envío.',
+      );
+    }
+  }
+
+  /**
+   * Hotfix pos-direccion-cliente (r2) — un `shipping_cost` que no sale de la
+   * tarifa ni de `manual_shipping_price` es un precio puesto a mano. Devuelve
+   * el costo a cobrar:
+   * - con `store:pos:shipping_price_override` ⇒ el enviado (se audita aparte);
+   * - el mismo que ya tiene guardado la orden adoptada, con constancia de que
+   *   lo fijó alguien con permiso (r4, ver `posPersistedShippingGuard`) ⇒ el
+   *   enviado; cobrar el borrador no lo cambia;
+   * - sin permiso y a ≤ `MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE` del
+   *   calculado ⇒ el calculado (redondeo);
+   * - sin permiso y más lejos ⇒ rechaza el cobro.
+   *
+   * r3 — `calculated = null`: la tarifa no es `flat` y el servidor no la
+   * puede recotizar (sin dirección con país, fuera de las opciones,
+   * `carrier_calculated`). Sin permiso cuenta como $0 calculado: dentro del
+   * margen se cobra $0 y más lejos se rechaza con un mensaje que lo explica.
+   */
+  private resolveUnauthorizedShippingCost(
+    sent: number,
+    calculated: number | null,
+    guard: PosShippingPriceGuard,
+  ): number {
+    if (guard.can_override_price) return sent;
+    if (
+      guard.persisted_cost != null &&
+      !differsByAtLeastCents(sent, guard.persisted_cost, 1)
+    ) {
+      return sent;
+    }
+    const diff = Math.abs(this.roundMoney(sent - (calculated ?? 0)));
+    if (diff > MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE && calculated == null) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_VALIDATE_001,
+        `No se pudo calcular el envío de esta tarifa para la dirección, así que no se puede cobrar ${sent}. ` +
+          'Revisa la dirección de entrega o pide a un usuario con permiso que ponga el precio a mano.',
+        {
+          expected_shipping_cost: null,
+          client_shipping_cost: sent,
+          max_allowed_diff: MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
+        },
+      );
+    }
+    if (diff > MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_VALIDATE_001,
+        `El costo del envío (${sent}) no coincide con el de la tarifa (${calculated}). ` +
+          'Vuelve a calcular el envío o pide a un usuario con permiso que ponga el precio a mano.',
+        {
+          expected_shipping_cost: calculated,
+          client_shipping_cost: sent,
+          max_allowed_diff: MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
+        },
+      );
+    }
+    return calculated ?? 0;
+  }
+
+  /**
+   * Hotfix pos-direccion-cliente (r3) — `{ sent, charged }` cuando el envío
+   * guardado en la orden no es el `shipping_cost` que mandó la caja (ajuste
+   * al calculado dentro del margen); `null` si coinciden o no aplica (mesa).
+   */
+  private posShippingCostAdjustment(
+    dto: CreatePosPaymentDto,
+    order: { shipping_cost?: unknown } | null | undefined,
+  ): { sent: number; charged: number } | null {
+    if (dto.table_id != null || dto.table_session_id != null) return null;
+    if (dto.shipping_cost == null || order?.shipping_cost == null) return null;
+    const sent = this.roundMoney(Number(dto.shipping_cost));
+    const charged = this.roundMoney(Number(order.shipping_cost));
+    if (!Number.isFinite(sent) || !Number.isFinite(charged)) return null;
+    return differsByAtLeastCents(sent, charged, 1) ? { sent, charged } : null;
+  }
+
+  /**
+   * Hotfix pos-direccion-cliente (r3) — el cobro conserva la tarifa, la
+   * dirección de envío y el cliente que tenía guardados la orden adoptada.
+   */
+  private samePosShippingContext(
+    dto: Pick<
+      CreatePosPaymentDto,
+      'shipping_rate_id' | 'shipping_address_id' | 'customer_id'
+    >,
+    order: {
+      shipping_rate_id?: number | null;
+      shipping_address_id?: number | null;
+      customer_id?: number | null;
+    },
+  ): boolean {
+    const id = (value: unknown): number | null =>
+      value == null ? null : Number(value);
+    return (
+      id(dto.shipping_rate_id) === id(order.shipping_rate_id) &&
+      id(dto.shipping_address_id) === id(order.shipping_address_id) &&
+      id(dto.customer_id) === id(order.customer_id)
+    );
+  }
+
+  /**
+   * Hotfix pos-direccion-cliente (r4) — datos del envío guardado en la orden
+   * adoptada para `PosShippingPriceGuard`. El costo guardado solo queda
+   * exento de la regla del permiso si, además de conservar tarifa, dirección
+   * y cliente, el último evento `shipping_price_overridden` de la orden
+   * registra ese mismo costo: ese evento solo lo deja un usuario con
+   * `store:pos:shipping_price_override` (POS, editor y API de órdenes). Un
+   * costo puesto por otra vía (p. ej. `POST /store/orders` sin el permiso)
+   * no tiene esa constancia y sigue la regla normal. El impuesto de envío de
+   * la orden viaja aparte para no perderlo al cobrarla.
+   */
+  private async posPersistedShippingGuard(
+    tx: any,
+    dto: CreatePosPaymentDto,
+    store_id: number,
+    order: any,
+  ): Promise<Pick<PosShippingPriceGuard, 'persisted_cost' | 'persisted_tax'>> {
+    if (!order || !this.samePosShippingContext(dto, order)) {
+      return { persisted_cost: null, persisted_tax: null };
+    }
+    const cost = this.roundMoney(Number(order.shipping_cost ?? 0));
+    const taxAmount = this.roundMoney(Number(order.shipping_tax_amount ?? 0));
+    const persisted_tax =
+      taxAmount > 0 &&
+      order.shipping_tax_rate_id != null &&
+      order.shipping_tax_type != null
+        ? {
+            snapshot: {
+              shipping_tax_rate_id: Number(order.shipping_tax_rate_id),
+              shipping_tax_name: String(order.shipping_tax_name ?? ''),
+              shipping_tax_type: order.shipping_tax_type,
+              shipping_tax_rate: Number(order.shipping_tax_rate ?? 0),
+              shipping_tax_amount: taxAmount,
+            } as ShippingTaxSnapshot,
+            is_inclusive:
+              order.shipping_tax_is_inclusive == null
+                ? null
+                : Boolean(order.shipping_tax_is_inclusive),
+          }
+        : null;
+    if (cost <= 0 || typeof tx?.order_events?.findFirst !== 'function') {
+      return { persisted_cost: null, persisted_tax };
+    }
+    const lastOverride = await tx.order_events.findFirst({
+      where: {
+        order_id: order.id,
+        store_id,
+        event_type: 'shipping_price_overridden',
+      },
+      orderBy: { id: 'desc' },
+      select: { amount: true },
+    });
+    const proven =
+      lastOverride?.amount != null &&
+      !differsByAtLeastCents(Number(lastOverride.amount), cost, 1);
+    return { persisted_cost: proven ? cost : null, persisted_tax };
   }
 
   /**
@@ -4529,6 +5091,17 @@ export class PaymentsService {
       include: { tax_rates: true },
     });
 
+    // C3/H13: ICA and legacy withholdings are not sales taxes: a new custom
+    // POS line must never charge them by id (historical rows are not re-read
+    // through this path).
+    if (taxCategory && isNonSalesTaxType(taxCategory.tax_type)) {
+      throw new VendixHttpException(
+        taxCategory.tax_type === 'ica'
+          ? ErrorCodes.TAX_ICA_NOT_SALES_TAX_001
+          : ErrorCodes.TAX_WITHHOLDING_NOT_SALES_TAX_001,
+      );
+    }
+
     if (!taxCategory) {
       // QUI-INC — falla RUIDOSA y tipada. La línea ad-hoc no tiene
       // `product_tax_assignments`; sin esta categoría no hay ninguna otra
@@ -4598,60 +5171,32 @@ export class PaymentsService {
   }
 
   /**
-   * Adiciones de una línea POS. Sin `OptionPricingService` (sólo en specs) o
-   * sin `option_ids` y sin grupos obligatorios → sin efecto. Solo se cobran
-   * en una venta con pedido programado (`scheduled`), que es quien las
-   * descuenta del inventario al pasar a producción. Un borrador (`draft`) las
-   * guarda sin agendamiento: no cobra, no aparta cupo ni descuenta; fuera de
-   * restaurante el agendamiento se exige al cobrarlo
-   * (`assertAdoptedOptionsScheduled`).
+   * Adiciones de una línea POS (venta directa, borrador, pedido programado o
+   * línea agregada al cobrar la mesa). Las reglas y el precio viven en
+   * `OptionPricingService`, iguales para todos los canales (QUI-1277). Sin el
+   * servicio (sólo en specs) y sin `option_ids` → sin efecto. `scheduled`
+   * mantiene la regla de siempre del pedido programado (obligatorios exigidos
+   * aunque no llegue el campo).
    */
   private async resolvePosLineOptions(
     tx: any,
     item: any,
     storeId: number,
-    mode: PosLineOptionsMode,
+    scheduled = false,
   ): Promise<ResolvedOptions> {
     const optionIds: number[] | undefined = item.option_ids;
     if (!this.optionPricingService) {
       if (optionIds?.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
       return { unit_price_delta: new Prisma.Decimal(0), snapshots: [] };
     }
-    // QUI-999: a restaurant sells add-ons without a schedule. Only looked up
-    // when it matters (add-ons on a plain, non-draft sale).
-    const restaurant =
-      !mode.scheduled && !mode.draft && !!optionIds?.length
-        ? await this.isRestaurantStore(tx, storeId)
-        : false;
     const resolved = await this.optionPricingService.resolve(
       storeId,
       item.product_id,
       optionIds,
       Number(item.quantity) || 1,
-      { scheduled: mode.scheduled, draft: mode.draft, restaurant, client: tx },
+      { client: tx, scheduled },
     );
-    return this.applyOptionNotes(resolved, item.option_notes);
-  }
-
-  /**
-   * QUI-994: copia la nota de cada adición elegida a su snapshot. Sin
-   * `option_notes` el resultado no cambia (los cobros viejos guardan lo mismo
-   * de siempre); una nota de una opción no elegida se ignora.
-   */
-  private applyOptionNotes(
-    resolved: ResolvedOptions,
-    notes: Array<{ option_id: number; note?: string | null }> | undefined,
-  ): ResolvedOptions {
-    if (!notes?.length || !resolved.snapshots.length) return resolved;
-    const byOption = new Map<number, string>();
-    for (const n of notes) {
-      const text = n.note?.trim();
-      if (text) byOption.set(Number(n.option_id), text);
-    }
-    return {
-      ...resolved,
-      snapshots: resolved.snapshots.map((s) => ({ ...s, note: byOption.get(s.option_id) ?? null })),
-    };
+    return applyOptionNotes(resolved, item.option_notes);
   }
 
   /**
@@ -4733,13 +5278,13 @@ export class PaymentsService {
     // `session.order_id` (cierre de mesa, orden ya existe) u `orderNumber`
     // (venta nueva, recién generado antes de mapear los ítems).
     orderRef?: string | number | null,
-    // Venta con pedido programado o borrador: únicos que aceptan adiciones
-    // (ver `resolvePosLineOptions`). El cierre de mesa nunca agenda.
-    optionsMode: PosLineOptionsMode = { scheduled: false, draft: false },
     // QUI-999: destination resolved in batch by the caller (see
     // `resolveLineDestinations`). `null` = no matrix decision (non
     // restaurant store, custom line): the client `skip_kds` stays as today.
     lineDestination: ResolvedLineDestination | null = null,
+    // Venta con pedido programado (ver `resolvePosLineOptions`). El cierre de
+    // mesa nunca agenda.
+    scheduled = false,
   ): Promise<any> {
     const isCustomItem = item.item_type === 'custom' || !item.product_id;
     const lineUnits = this.getPosLineUnits(item);
@@ -5079,7 +5624,7 @@ export class PaymentsService {
     // Adiciones (S3): el servidor valida las reglas y calcula el delta FINAL
     // por unidad; el cliente solo manda `option_ids`. Sin adiciones el delta
     // es 0 y nada de este bloque cambia el cálculo de hoy.
-    const lineOptions = await this.resolvePosLineOptions(tx, item, dtoStoreId, optionsMode);
+    const lineOptions = await this.resolvePosLineOptions(tx, item, dtoStoreId, scheduled);
     const optionUnitDelta = Number(lineOptions.unit_price_delta);
     const catalogFinalWithOptions = this.roundMoney(catalogFinalPrice + optionUnitDelta);
 
@@ -5790,6 +6335,32 @@ export class PaymentsService {
     return { paid: paidCents / 100, dto: { ...dto, payments: legs } };
   }
 
+  /**
+   * QUI-1343 — charge of what is missing on a table check: a single method
+   * becomes ONE leg for the balance, so the multi-tender path persists it with
+   * its own sale share. `payments[]` already travels per leg and must add up to
+   * the balance.
+   */
+  private toTableBalanceDto(
+    dto: CreatePosPaymentDto,
+    balanceDue: number,
+  ): CreatePosPaymentDto {
+    if (Array.isArray(dto.payments) && dto.payments.length > 0) return dto;
+    if (dto.store_payment_method_id == null) return dto;
+    return {
+      ...dto,
+      payments: [
+        {
+          store_payment_method_id: dto.store_payment_method_id,
+          amount: balanceDue,
+          amount_received: dto.amount_received,
+          payment_reference: dto.payment_reference,
+          bank_account_id: dto.bank_account_id,
+        },
+      ],
+    };
+  }
+
   private async posSalePaidNowBase(tx: any, dto: CreatePosPaymentDto): Promise<'full' | number> {
     if (dto.is_draft) return 0;
     if (dto.requires_payment === false) {
@@ -5908,10 +6479,29 @@ export class PaymentsService {
     // Orden vinculada a la sesión abierta. El caller proyecta solo cuando
     // existe una fila de pago `succeeded`, dentro de la misma transacción.
     tableSessionOrderId: number | null;
+    // QUI-1343 — what is left to charge when the check already had settled
+    // payments; null when nothing had been paid (the whole total is charged).
+    tableBalanceDue: number | null;
     // Regla de negocio (owner, 2026-09-28) — ver comentario en el `return`.
     discount_already_applied_to_lines: boolean;
   }> {
     const tableSessionId = dto.table_session_id!;
+
+    // QUI-1343 — two devices charging the same table: take the order row lock
+    // BEFORE reading the check, so the second one waits and then reads the
+    // payment the first one committed. `dtoStoreId` comes from the request
+    // context; a session of another store locks nothing and is rejected below.
+    const sessionRef = await tx.table_sessions.findUnique({
+      where: { id: tableSessionId },
+      select: { order_id: true },
+    });
+    if (sessionRef?.order_id != null) {
+      await tx.$queryRaw`
+        SELECT id FROM orders
+        WHERE id = ${sessionRef.order_id} AND store_id = ${dtoStoreId}
+        FOR UPDATE
+      `;
+    }
 
     const session = await tx.table_sessions.findUnique({
       where: { id: tableSessionId },
@@ -5949,27 +6539,62 @@ export class PaymentsService {
     // informativa: el único cobro válido es por cuenta (split/accounts/:id/pay).
     assertNoActiveFinancialSplit(session.order);
 
-    // QUI-704 — second-charge guard. Now that the session is no
-    // longer auto-closed on payment, a second applyPosPaymentToTableSession
-    // call (e.g., operator double-clicks "Cobrar" or the POS retries
-    // after a network blip) would re-merge items into a fresh order
-    // total and double-bill the customer. Block the second attempt
-    // by checking for a previously-succeeded payment on the same
-    // order — the canonical close path stays the canonical close
-    // path; the only thing that changed is that this branch no
-    // longer closes the session, so we must guard against re-entry
-    // here.
-    const existingPaid = await tx.payments.findFirst({
+    // QUI-704 / QUI-1343 — second-charge guard. The session stays open after a
+    // payment, so the BALANCE decides: a settled check with nothing owed is
+    // rejected; one that still owes money is charged only for what is missing.
+    const priorPayments = await tx.payments.findMany({
       where: {
         order_id: session.order_id,
-        state: 'succeeded',
+        state: { in: [...SETTLED_PAYMENT_STATES] },
       },
-      select: { id: true, transaction_id: true, amount: true },
+      select: { id: true, state: true, amount: true, withheld_amount: true },
     });
-    if (existingPaid) {
+    const hasPriorPayments = priorPayments.length > 0;
+    const priorSettled = getSettledOrderAmount({ payments: priorPayments }).toNumber();
+    // QUI-1361 — the abonos from Cuentas por cobrar are not in `payments`, and a
+    // credit sale returned and reactivated owes nothing: neither owes the total.
+    if (
+      session.order.payment_form === '2' &&
+      (hasPriorPayments ||
+        creditOrderBalanceDue(await withCreditReceivable(tx, session.order), []) <
+          Number(session.order.grand_total ?? 0) - 0.01)
+    ) {
       throw new VendixHttpException(
-        ErrorCodes.POS_TABLE_SESSION_ALREADY_CHARGED,
-        `La sesión de mesa ya fue cobrada (payment #${existingPaid.id} / ${existingPaid.transaction_id} por ${existingPaid.amount})`,
+        ErrorCodes.ORD_PAY_CREDIT_ORDER_001,
+        'La cuenta es a crédito: registra el abono desde el detalle de la orden.',
+      );
+    }
+    if (hasPriorPayments) {
+      // Same 1-cent tolerance as the finish guard. A credit sale or a draft
+      // cannot be created over money already received.
+      if (
+        dto.requires_payment === false ||
+        dto.is_draft === true ||
+        this.roundMoney(Number(session.order.grand_total ?? 0) - priorSettled) <= 0.01
+      ) {
+        rejectTableAlreadyCharged();
+      }
+    }
+    assertNoOrderChargeInProgress(session.order);
+
+    // The screen may be stale: compare what it showed with what the check owes
+    // now (stored total, before this charge reprices it). A single method over
+    // a previous payment must say what it saw; `payments[]` already has to add
+    // up to the balance.
+    const owedNow = this.roundMoney(
+      Number(session.order.grand_total ?? 0) - priorSettled,
+    );
+    const isScalarCharge = !(Array.isArray(dto.payments) && dto.payments.length > 0);
+    if (
+      dto.expected_amount_due != null
+        ? Math.abs(owedNow - dto.expected_amount_due) > 0.01
+        : hasPriorPayments && isScalarCharge
+    ) {
+      rejectTableBalanceChanged(
+        dto.expected_amount_due != null
+          ? tableBalanceChangedText(owedNow)
+          : `La mesa ya tiene pagos y solo falta ${formatTableMoney(owedNow)}. Cobra ese saldo desde la mesa.`,
+        owedNow,
       );
     }
 
@@ -6013,7 +6638,6 @@ export class PaymentsService {
                 user,
                 tierSnapshots[index],
                 session.order_id,
-                undefined,
                 tableLineDestinations[index] ?? null,
               ),
             ),
@@ -6025,6 +6649,7 @@ export class PaymentsService {
     const existingItems = await tx.order_items.findMany({
       where: { order_id: session.order_id, cancelled_at: null },
       include: { order_item_taxes: true },
+      orderBy: { id: 'asc' },
     });
     const mergedItems = [...existingItems, ...newItems];
 
@@ -6089,9 +6714,31 @@ export class PaymentsService {
     const resolvedTip = resolveTip(dto, newSubtotalGross, (v) =>
       this.roundMoney(v),
     );
-    const tip = resolvedTip.amount;
-    const resolvedTipType = resolvedTip.type;
-    const resolvedTipValue = resolvedTip.value;
+    // QUI-1343 — the amount on the table screen already includes the tip stored
+    // on the order (also after voiding its payment): charging it keeps that tip.
+    // Voiding a charge now removes its tip; orders voided before that still have it.
+    // QUI-1362 — with no live payment, that tip belongs to a voided charge: a new
+    // tip replaces it, and an explicit 0 removes it (the cashier took it off).
+    // Tips only add up when the earlier one was really paid.
+    const replacesVoidedTip =
+      !hasPriorPayments && (resolvedTip.amount > 0 || dto.tip_amount === 0);
+    const priorTip =
+      !replacesVoidedTip && (hasPriorPayments || dto.expected_amount_due != null)
+        ? this.roundMoney(Number(session.order.tip_amount ?? 0))
+        : 0;
+    const tip = this.roundMoney(priorTip + resolvedTip.amount);
+    const keepsPriorTip = priorTip > 0 && !(resolvedTip.amount > 0);
+    // Two tips added up are a fixed amount: neither entry describes the sum.
+    const addsToPriorTip = priorTip > 0 && resolvedTip.amount > 0;
+    const resolvedTipType = keepsPriorTip
+      ? session.order.tip_type
+      : addsToPriorTip ? 'fixed' : resolvedTip.type;
+    const resolvedTipValue = keepsPriorTip
+      ? session.order.tip_value
+      : addsToPriorTip ? tip : resolvedTip.value;
+    const resolvedTipWaiterId = keepsPriorTip
+      ? session.order.tip_waiter_id
+      : (dto.tip_waiter_id ?? (addsToPriorTip ? session.order.tip_waiter_id : null));
     // Re-evaluate promotions + coupons over the merged subtotal so the
     // final total stays consistent with the fresh path.
     // La promo se cotiza sobre TODAS las líneas vivas de la cuenta: las ya
@@ -6108,7 +6755,11 @@ export class PaymentsService {
       )
       .filter((item): item is PromotionQuoteItemInput => item != null);
     const promotionQuote = await this.calculatePosPromotionQuote(
-      dto,
+      // QUI-1343 — same customer the open check was priced with: without it, a
+      // customer promotion shown on screen is not the one charged.
+      dto.customer_id == null && !dto.customer_alias
+        ? { ...dto, customer_id: session.order.customer_id ?? undefined }
+        : dto,
       session.order_id ?? null,
       { items: persistedQuoteItems, lineOffset: existingItems.length },
     );
@@ -6150,10 +6801,36 @@ export class PaymentsService {
     const grandTotal = this.roundMoney(
       Math.max(0, newSubtotal + newTax - totalDiscount + shippingCost + tip),
     );
+    // QUI-1343 — repricing may change the check (a promotion that expired since
+    // the last product). Never charge an amount the screen did not show. Lines
+    // or codes sent with the charge change the total on purpose.
+    const chargeChangesTotal =
+      newItems.length > 0 ||
+      !!dto.coupon_code ||
+      dto.coupon_id != null ||
+      (dto.promotion_ids?.length ?? 0) > 0;
+    if (dto.expected_amount_due != null && !chargeChangesTotal) {
+      const repricedDelta = this.roundMoney(
+        newSubtotal + newTax - totalDiscount -
+          (Number(session.order.grand_total ?? 0) -
+            Number(session.order.tip_amount ?? 0) -
+            Number(session.order.shipping_cost ?? 0)),
+      );
+      if (Math.abs(repricedDelta) > 0.01) {
+        const owedRepriced = Math.max(0, this.roundMoney(owedNow + repricedDelta));
+        rejectTableBalanceChanged(
+          tableBalanceChangedText(owedRepriced),
+          owedRepriced,
+          session.order_id,
+        );
+      }
+    }
+    const balanceDue = hasPriorPayments
+      ? this.roundMoney(grandTotal - priorSettled)
+      : null;
+    if (balanceDue != null && balanceDue <= 0.01) rejectTableAlreadyCharged();
 
-    const tableSellerUserId = dto.seller_user_id
-      ? (Number(dto.seller_user_id) || null)
-      : (user?.id ?? null);
+    const tableRegisteredBy = user?.id ?? null;
 
     const tableOrderNote = mergeOrderNote(
       session.order?.notes,
@@ -6167,8 +6844,12 @@ export class PaymentsService {
       where: { id: session.order_id },
       data: {
         delivery_type: 'dine_in',
-        ...(session.order?.created_by_user_id == null && tableSellerUserId
-          ? { created_by_user_id: tableSellerUserId }
+        ...(session.order?.created_by_user_id == null && tableRegisteredBy
+          ? { created_by_user_id: tableRegisteredBy }
+          : {}),
+        // QUI-1284: solo llega cuando la mesa aún no tenía vendedor.
+        ...(dto.resolved_seller_user_id != null
+          ? { seller_user_id: dto.resolved_seller_user_id }
           : {}),
         // ADR-9 (CP-POLLO-ARABE-727): alias↔cliente mutuamente excluyentes
         // (CHECK orders_customer_xor_alias). El alias también aplica a mesas
@@ -6195,7 +6876,7 @@ export class PaymentsService {
         tip_amount: tip,
         tip_type: resolvedTipType,
         tip_value: resolvedTipValue,
-        tip_waiter_id: dto.tip_waiter_id ?? null,
+        tip_waiter_id: resolvedTipWaiterId,
         // Hotfix G — the cart note typed at checkout reaches the KDS and the
         // comanda (`orders.notes`) without erasing the table order's note.
         ...(tableOrderNote !== undefined ? { notes: tableOrderNote } : {}),
@@ -6353,6 +7034,7 @@ export class PaymentsService {
       kitchenFire,
       closedSessionId,
       tableSessionOrderId: session.order_id,
+      tableBalanceDue: balanceDue,
       // Regla de negocio (owner, 2026-09-28): `orders.tax_amount` ya salió
       // post-descuento y `orders.discount_amount` ya es BASE-only (ver
       // `retaxMergedPosOrderItemsForTableClose`). Consumidores que recalculan
@@ -6481,6 +7163,7 @@ export class PaymentsService {
     store_id: number,
     shipping_cost: number,
     order_items: ReadonlyArray<any> = [],
+    price_guard: PosShippingPriceGuard = DENY_SHIPPING_PRICE_OVERRIDE,
   ): Promise<{
     snapshot: ShippingTaxSnapshot;
     rate_id: number | null;
@@ -6542,14 +7225,20 @@ export class PaymentsService {
       // P2-1 — un costo de envío sin tarifa que lo respalde lo fijó quien
       // llama (cliente de API sin `manual_shipping_price`): se audita igual,
       // así el registro no depende de que el cliente mande el campo.
+      // r2 — sin tarifa el servidor calcula $0: sin el permiso, más del
+      // margen se rechaza y dentro del margen se cobra $0.
+      const charged_cost =
+        shipping_cost > 0
+          ? this.resolveUnauthorizedShippingCost(shipping_cost, 0, price_guard)
+          : shipping_cost;
       return {
         snapshot: { ...EMPTY_SHIPPING_TAX },
         rate_id: null,
         is_inclusive: null,
-        gross_cost: shipping_cost,
+        gross_cost: charged_cost,
         manual_audit:
-          shipping_cost > 0
-            ? { calculated_cost: null, manual_input: shipping_cost }
+          charged_cost > 0
+            ? { calculated_cost: null, manual_input: charged_cost }
             : null,
       };
     }
@@ -6761,13 +7450,43 @@ export class PaymentsService {
             ? flat_charge.gross
             : Number(rate.base_cost ?? 0)
           : null;
+    // r2 — costo distinto del recalculado sin `manual_shipping_price`: sin
+    // el permiso, más del margen rechaza y dentro del margen cobra el
+    // calculado (deja de ser costo manual).
+    // r3 — sin costo esperado (tarifa calculada que no recotiza) cualquier
+    // costo > 0 es un precio puesto a mano: misma regla, con $0 calculado.
+    const charged_cost =
+      expected_cost == null
+        ? shipping_cost > 0
+          ? this.resolveUnauthorizedShippingCost(
+              shipping_cost,
+              null,
+              price_guard,
+            )
+          : shipping_cost
+        : differsByAtLeastCents(shipping_cost, expected_cost, 1)
+          ? this.resolveUnauthorizedShippingCost(
+              shipping_cost,
+              expected_cost,
+              price_guard,
+            )
+          : shipping_cost;
     const isManualCost =
       expected_cost == null ||
-      differsByAtLeastCents(shipping_cost, expected_cost, 1);
+      differsByAtLeastCents(charged_cost, expected_cost, 1);
+    // r4 (MINOR 4) — se vuelve a cobrar el envío ya guardado en la orden
+    // adoptada (misma tarifa, dirección y cliente, mismo costo): conserva el
+    // impuesto que llevaba la orden aunque el recálculo de hoy ya no cuadre.
+    const keepsPersistedTax =
+      isManualCost &&
+      price_guard.persisted_tax != null &&
+      price_guard.persisted_cost != null &&
+      !differsByAtLeastCents(charged_cost, price_guard.persisted_cost, 1);
 
-    const snapshot =
-      this.shippingTaxService && !isManualCost
-        ? await this.shippingTaxService.snapshotForRate(tx, rate.id, shipping_cost, {
+    const snapshot = keepsPersistedTax
+      ? { ...price_guard.persisted_tax!.snapshot }
+      : this.shippingTaxService && !isManualCost
+        ? await this.shippingTaxService.snapshotForRate(tx, rate.id, charged_cost, {
             store_id,
           })
         : { ...EMPTY_SHIPPING_TAX };
@@ -6776,13 +7495,15 @@ export class PaymentsService {
     // del atajo; el resto (incluida una `flat` resuelta por
     // `quoteRateGross`) lo evalúa sobre el costo cobrado (el modo vive en
     // la fila de la tarifa, así que el precio de entrada no lo mueve).
-    let is_inclusive: boolean | null = null;
-    if (snapshot.shipping_tax_amount > 0) {
+    let is_inclusive: boolean | null = keepsPersistedTax
+      ? price_guard.persisted_tax!.is_inclusive
+      : null;
+    if (!keepsPersistedTax && snapshot.shipping_tax_amount > 0) {
       const mode_charge =
         flat_charge ??
         (this.shippingTaxService &&
         typeof this.shippingTaxService.chargeForRate === 'function'
-          ? await this.shippingTaxService.chargeForRate(tx, rate.id, shipping_cost, {
+          ? await this.shippingTaxService.chargeForRate(tx, rate.id, charged_cost, {
               store_id,
             })
           : null);
@@ -6795,7 +7516,7 @@ export class PaymentsService {
       snapshot,
       rate_id: rate.id,
       is_inclusive,
-      gross_cost: shipping_cost,
+      gross_cost: charged_cost,
       // P2-1 — costo distinto del que el servidor calcula para la tarifa,
       // sin `manual_shipping_price` (cliente de API): también es un precio
       // puesto a mano y queda auditado con ambos valores.
@@ -6805,7 +7526,7 @@ export class PaymentsService {
         isManualCost && expected_cost != null
           ? {
               calculated_cost: expected_cost,
-              manual_input: shipping_cost,
+              manual_input: charged_cost,
               source: 'cost_mismatch',
             }
           : null,
@@ -7115,6 +7836,20 @@ export class PaymentsService {
     // An adopted POS cart already has an order. Claim that row inside the
     // payment transaction before checking payments, so concurrent POS retries
     // cannot both pass the state gate and create a second charge/order.
+    // Hotfix asignar mesa: el lock del ciclo de vida va ANTES de leer la
+    // orden, igual que `assignOrderToTable`, para que el cobro vea el envío
+    // ya quitado si la orden pasó a mesa mientras el carrito estaba abierto.
+    // `dtoStoreId` sale del contexto de la petición (no del cuerpo), así que
+    // el raw queda acotado a la tienda; una orden ajena o inexistente no
+    // bloquea nada y cae en el ORD_FIND_001 de abajo.
+    if (dto.order_id != null) {
+      await lockOrderLifecycle(tx, dto.order_id, dtoStoreId).catch(
+        (error: unknown) => {
+          if (error instanceof NotFoundException) return null;
+          throw error;
+        },
+      );
+    }
     const existingOrder = dto.order_id != null
       ? await tx.orders.findFirst({
           where: { id: dto.order_id, store_id: dtoStoreId },
@@ -7124,6 +7859,14 @@ export class PaymentsService {
             service_session_id: true, currency: true,
             shipping_address_id: true,
             shipping_cost: true,
+            shipping_rate_id: true,
+            customer_id: true,
+            shipping_tax_rate_id: true,
+            shipping_tax_name: true,
+            shipping_tax_type: true,
+            shipping_tax_rate: true,
+            shipping_tax_amount: true,
+            shipping_tax_is_inclusive: true,
             active_financial_split_id: true,
             stores: { select: { organization_id: true } },
           },
@@ -7179,6 +7922,21 @@ export class PaymentsService {
       }
       if (!dto.schedule) {
         await this.assertAdoptedOptionsScheduled(tx, existingOrder.id, dtoStoreId);
+      }
+      // Hotfix asignar mesa: una orden con cuenta de mesa abierta no lleva
+      // domicilio. Un carrito cargado antes de pasarla a mesa todavía trae el
+      // envío: cobrarlo volvería a sumar lo que se quitó.
+      if (this.roundMoney(Number(dto.shipping_cost || 0)) > 0) {
+        const openTable = await tx.table_sessions.findFirst({
+          where: { order_id: existingOrder.id, store_id: dtoStoreId, closed_at: null },
+          select: { id: true },
+        });
+        if (openTable) {
+          throw new VendixHttpException(
+            ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001,
+            `La orden ${orderLabel} pasó a una mesa y ya no tiene envío. Actualiza la lista de órdenes antes de cobrarla.`,
+          );
+        }
       }
     }
 
@@ -7275,8 +8033,8 @@ export class PaymentsService {
               user,
               tierSnapshots[index],
               orderNumber,
-              { scheduled: !!dto.schedule, draft: dto.is_draft === true },
               saleLineDestinations[index] ?? null,
+              !!dto.schedule,
             ),
           ),
         );
@@ -7418,6 +8176,19 @@ export class PaymentsService {
           dtoStoreId,
           requestedShippingCost,
           orderItems,
+          {
+            // r4 — misma regla de permiso que el editor y la API de órdenes.
+            can_override_price: hasShippingPriceOverridePermission(user),
+            // r3/r4 — la exención del envío ya guardado solo vale si la
+            // tarifa, la dirección y el cliente siguen siendo los de esa
+            // orden y consta que ese costo lo fijó alguien con permiso.
+            ...(await this.posPersistedShippingGuard(
+              tx,
+              dto,
+              dtoStoreId,
+              existingOrder,
+            )),
+          },
         );
         const shippingCost = shippingTax.gross_cost;
 
@@ -7464,9 +8235,8 @@ export class PaymentsService {
           }
         }
 
-        const sellerUserId = dto.seller_user_id
-          ? (Number(dto.seller_user_id) || null)
-          : (user?.id ?? context?.user_id ?? null);
+        // Quién la registra en el sistema: siempre el usuario autenticado.
+        const registeredByUserId = user?.id ?? context?.user_id ?? null;
 
         // Build order data - only include customer_id if provided (for anonymous sales)
         // Initial state is 'created' - state transitions handled by OrderFlowService.
@@ -7475,7 +8245,12 @@ export class PaymentsService {
         const orderData: any = {
           store_id: dto.store_id,
           order_number: orderNumber,
-          created_by_user_id: sellerUserId,
+          created_by_user_id: registeredByUserId,
+          // QUI-1284 — dueño del código digitado. En una orden adoptada solo
+          // llega si aún no tenía vendedor; si ya lo tenía, se conserva.
+          ...(dto.resolved_seller_user_id != null
+            ? { seller_user_id: dto.resolved_seller_user_id }
+            : {}),
           state: dto.is_draft ? 'draft' : 'created',
           channel: 'pos', // POS orders are assigned 'pos' channel
           subtotal_amount: calculatedSubtotal,
@@ -7630,6 +8405,11 @@ export class PaymentsService {
                   id: existingOrder.shipping_address_id,
                   store_id: dtoStoreId,
                   user_id: null,
+                  // Solo una entrega de venta: las direcciones de la propia
+                  // tienda tampoco tienen dueño y no se reescriben desde aquí.
+                  organization_id: null,
+                  type: 'shipping',
+                  is_primary: false,
                 },
                 select: { id: true },
               });
@@ -7758,6 +8538,10 @@ export class PaymentsService {
               shippingMethodId: dto.shipping_method_id ?? null,
               shippingRateId: shippingTax.rate_id,
               origin: 'pos',
+              note:
+                dto.manual_shipping_price != null
+                  ? dto.manual_shipping_reason
+                  : null,
             }),
           });
         }
@@ -8109,6 +8893,16 @@ export class PaymentsService {
       methodsById[leg.store_payment_method_id]?.type === 'wallet',
     );
     let walletKeyClaimed = false;
+    const chargedTips = await resolveChargedTips(
+      tx,
+      order.id,
+      legs.map((leg, i) =>
+        (withholdingByLeg[i] ?? []).reduce(
+          (sum, line) => sum + Number(line.amount || 0),
+          Number(leg.amount),
+        ),
+      ),
+    );
     for (const [legIndex, leg] of legs.entries()) {
       const isWallet = methodsById[leg.store_payment_method_id]?.type === 'wallet';
       const legWithholdingLines = withholdingByLeg[legIndex] ?? [];
@@ -8139,6 +8933,7 @@ export class PaymentsService {
         data: {
           order_id: order.id,
           store_payment_method_id: leg.store_payment_method_id,
+          collected_by_user_id: currentCollectorUserId(),
           // QUI-728 — cuenta bancaria de destino del pago por transferencia.
           bank_account_id: resolvedBankAccountId,
           // Sin redondeo: el DTO ya limita a 2 decimales y la Σ en centavos
@@ -8157,6 +8952,7 @@ export class PaymentsService {
             reference: leg.payment_reference,
             // El vuelto del acto vive sólo en el tramo en efectivo.
             change: leg.is_cash ? change : 0,
+            ...chargedTipField(chargedTips[legIndex]),
             metadata: {
               register_id: dto.register_id,
               seller_user_id: dto.seller_user_id,
@@ -8220,6 +9016,7 @@ export class PaymentsService {
                 wallet_transaction_id: debit.transaction.id,
                 balance_after: debit.balance_after,
                 change: 0,
+                ...chargedTipField(chargedTips[legIndex]),
                 metadata: {
                   register_id: dto.register_id,
                   seller_user_id: dto.seller_user_id,
@@ -8429,6 +9226,7 @@ export class PaymentsService {
           customerEmail: dto.customer_email,
           is_pos_payment: true,
         },
+        collectedByUserId: currentCollectorUserId(),
         returnUrl: dto.return_url,
       });
 
@@ -8550,11 +9348,15 @@ export class PaymentsService {
       resolvedBankAccountId = account.id;
     }
 
+    const [chargedTip] = await resolveChargedTips(tx, order.id, [
+      netPayable + direct.withholding,
+    ]);
     // Create payment record
     const payment = await tx.payments.create({
       data: {
         order_id: order.id,
         store_payment_method_id: dto.store_payment_method_id,
+        collected_by_user_id: currentCollectorUserId(),
         // QUI-728 — cuenta bancaria de destino del pago por transferencia.
         bank_account_id: resolvedBankAccountId,
         amount: netPayable,
@@ -8566,6 +9368,7 @@ export class PaymentsService {
         gateway_response: {
           reference: dto.payment_reference,
           change: change,
+          ...chargedTipField(chargedTip),
           metadata: {
             register_id: dto.register_id,
             seller_user_id: dto.seller_user_id,

@@ -23,7 +23,7 @@ describe('AutoEntryService.onPaymentReceived — venta de $0 (QUI-1160)', () => 
       }),
     };
     const mapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         MAPPINGS[key]
           ? { account_code: MAPPINGS[key], source: 'default' }
           : null,

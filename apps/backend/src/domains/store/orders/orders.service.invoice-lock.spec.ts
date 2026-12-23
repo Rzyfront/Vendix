@@ -67,6 +67,8 @@ describe('OrdersService — bloqueo por factura (ORD_INVOICED_LOCKED_001)', () =
       store_id: 1,
       organization_id: 1,
       user_id: 9,
+      // r4 — costo de envío a mano: el usuario tiene el permiso.
+      permissions: ['store:pos:shipping_price_override'],
     } as any);
     prisma.invoices.findFirst.mockResolvedValue(null);
     prisma.table_sessions.findFirst.mockResolvedValue(null);

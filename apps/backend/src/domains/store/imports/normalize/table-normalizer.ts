@@ -110,6 +110,7 @@ export interface TableNormalizerSessionMeta {
   headers?: string[];
   merges?: NormalizeMergedRange[];
   text_rendering?: NormalizeTextRendering;
+  column_semantics?: NormalizeInput['column_semantics'];
 }
 
 export class TableNormalizerSession {
@@ -557,7 +558,10 @@ export class TableNormalizerSession {
       values,
       this.locale,
       written,
-      { textRendering: this.meta.text_rendering },
+      {
+        textRendering: this.meta.text_rendering,
+        declared: this.meta.column_semantics?.[headerKey(header)],
+      },
     );
     return {
       index,
@@ -702,6 +706,7 @@ export class TableNormalizer {
       headers: input.headers,
       merges: input.merges,
       text_rendering: input.text_rendering,
+      column_semantics: input.column_semantics,
     });
     const batches = session.push(input.rows, input.first_row_number ?? 1);
     const end = session.finish();

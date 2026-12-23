@@ -1,0 +1,74 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideZonelessChangeDetection } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { firstValueFrom } from 'rxjs';
+import { CrmInboxService } from './crm-inbox.service';
+
+describe('CrmInboxService · nota interna (QUI-1254 r1 H2)', () => {
+  let service: CrmInboxService;
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [provideZonelessChangeDetection(), provideHttpClient(), provideHttpClientTesting()],
+    });
+    service = TestBed.inject(CrmInboxService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  it('sends the note with its client_request_id so a retry is not saved twice', async () => {
+    const saved = firstValueFrom(service.addNote(5, 'Pidió envío a Medellín', 'req-note-0001'));
+
+    const request = http.expectOne(`${service.baseUrl}/5/notes`);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({
+      body: 'Pidió envío a Medellín',
+      client_request_id: 'req-note-0001',
+    });
+    request.flush({ success: true, data: { id: 801, channel: 'internal_note' } });
+
+    expect(await saved).toEqual(jasmine.objectContaining({ id: 801 }));
+  });
+});
+
+describe('CrmInboxService · cliente de la conversación (QUI-1256)', () => {
+  let service: CrmInboxService;
+  let http: HttpTestingController;
+  const conversation = { id: 2, customer: { id: 90, first_name: 'Laura', last_name: 'Gómez' } };
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [provideZonelessChangeDetection(), provideHttpClient(), provideHttpClientTesting()],
+    });
+    service = TestBed.inject(CrmInboxService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  it('detects, links and creates through the endpoints of the conversation', async () => {
+    const detected = firstValueFrom(service.detectCustomer(2));
+    const detect = http.expectOne(`${service.baseUrl}/2/customer/detect`);
+    expect(detect.request.method).toBe('POST');
+    detect.flush({ success: true, data: { conversation, matches: [] } });
+    expect((await detected).matches).toEqual([]);
+
+    const linked = firstValueFrom(service.linkCustomer(2, 90));
+    const link = http.expectOne(`${service.baseUrl}/2/customer/link`);
+    expect(link.request.method).toBe('POST');
+    expect(link.request.body).toEqual({ customer_id: 90 });
+    link.flush({ success: true, data: conversation });
+    expect((await linked).customer?.id).toBe(90);
+
+    const data = { first_name: 'Laura', last_name: 'Gómez', phone: '+573005551234', email: '' };
+    const created = firstValueFrom(service.createCustomer(2, data));
+    const create = http.expectOne(`${service.baseUrl}/2/customer`);
+    expect(create.request.method).toBe('POST');
+    expect(create.request.body).toEqual(data);
+    create.flush({ success: true, data: conversation });
+    expect((await created).customer?.id).toBe(90);
+  });
+});

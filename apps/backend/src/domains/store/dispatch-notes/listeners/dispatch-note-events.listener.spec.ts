@@ -1213,7 +1213,7 @@ describe('DispatchNoteEventsListener — handleInvoiced → no fake payment on c
     const { listener, orderFlowMock } = build({ remaining_balance: 500, payment_form: '1' });
     await listener.handleInvoiced({ ...event, user_id: 9, cod_cash_collection: true });
     expect(orderFlowMock.applyDispatchCodPayment).toHaveBeenCalledWith(
-      expect.objectContaining({ amount: 500, cashUserId: 9 }),
+      expect.objectContaining({ amount: 500, cashUserId: 9, collectedByUserId: 9 }),
     );
   });
 

@@ -1,0 +1,49 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "102290129340398",
+      "changes": [
+        {
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550783881",
+              "phone_number_id": "106540352242922"
+            },
+            "contacts": [
+              {
+                "profile": {
+                  "name": "Sheena Nelson"
+                },
+                "wa_id": "573001234567"
+              }
+            ],
+            "messages": [
+              {
+                "from": "573001234567",
+                "id": "wamid.HBgLMTY1MDM4Nzk0MzkVAgASGBQzQUQxMjM0NTY3ODkwQUJDREVGAA==",
+                "timestamp": "1761900000",
+                "text": {
+                  "body": "Hola, vi el anuncio de las sandalias"
+                },
+                "type": "text",
+                "referral": {
+                  "source_url": "https://fb.me/3cr4Wqqkv",
+                  "source_id": "120211234567890123",
+                  "source_type": "ad",
+                  "headline": "Sandalias en promoción",
+                  "body": "Envío gratis a todo el país",
+                  "media_type": "image",
+                  "image_url": "https://scontent.xx.fbcdn.net/v/t45.1600-4/sample.jpg",
+                  "ctwa_clid": "ARAkLkA8rmlFeiCktEJQ-QTwRiyYHAFDLMNDBH0CD3qpjd0HR4irJ6LEkR7JwFF4XvnO2E4Nx0-eM-GABDLOPaOdRMv-_zfUQ2a"
+                }
+              }
+            ]
+          },
+          "field": "messages"
+        }
+      ]
+    }
+  ]
+}

@@ -10,7 +10,7 @@ Dropdown de notificaciones con contaje de no leidas, navegacion automatica y fac
 ```
 
 ```typescript
-// Se integra automaticamente con NotificationsFacade
+// Se integra automáticamente con NotificationsFacade
 // No necesita inputs — todo viene del store NgRx
 ```
 
@@ -30,6 +30,6 @@ No tiene inputs. Toda la data viene del `NotificationsFacade` inyectado.
   - `layaway_*` -> `/admin/orders/layaway/...`
   - `installment_*` -> `/admin/orders/credits/...`
 - `formatTime()` muestra: "Ahora", "hace Xm", "hace Xh" o fecha curta
-- El icono se selecciona automaticamente por `type` via `getIconForType()`
+- El icono se selecciona automáticamente por `type` via `getIconForType()`
 - Marcar todas como leidas con `markAllRead()`
 - Requiere `Router` para navegacion

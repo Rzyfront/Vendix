@@ -1,0 +1,376 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import type Redis from 'ioredis';
+import { REDIS_CLIENT } from '@common/redis/redis.module';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
+import {
+  importCancelKey,
+  type ImportNotificationType,
+  type ImportRunStatus,
+  type NeedsInputReason,
+} from '../contracts/imports-contract';
+import {
+  IMPORT_RUN_FINISHED_EVENT,
+  parseImportVexRowReservation,
+  type ImportRunFinishedEvent,
+} from './import-run-events';
+import {
+  importScopedExecuteRaw,
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+} from '../common/import-tenant-sql';
+import { renewImportDraftLife } from './import-run-draft-life';
+import {
+  IMPORT_RUN_LOAD_END_STATUSES,
+  ImportRunTransitionHooks,
+  importRunMoveFinishes,
+  type ImportRunMove,
+} from './import-run-hooks';
+
+/** Route of the run detail in the admin (u5-01 owns the screen, §10.4). */
+export const importRunDetailUrl = (publicId: string): string =>
+  `/admin/settings/imports/${publicId}`;
+
+/** `import_needs_review` is sent once per (run, revision, reason): 8 days covers a draft. */
+const NEEDS_REVIEW_GUARD_TTL_SECONDS = 8 * 24 * 60 * 60;
+
+/** Staging rows deleted per statement when a load ends `cancelled` (§4.3). */
+export const IMPORT_STAGING_DELETE_CHUNK = 5_000;
+
+const needsReviewGuardKey = (dedupeKey: string): string =>
+  `import:notified:${dedupeKey}`;
+
+/** Motive of a «lista para revisar» notice (§13.1): `review` = `ready`. */
+type ReviewMotive = 'review' | NeedsInputReason;
+
+const AI_PAUSED_MOTIVES: readonly ReviewMotive[] = [
+  'ai_quota',
+  'ai_unavailable',
+  'subscription_state',
+];
+
+/** Texts of §13.1 / §14.9 / SP13 (Spanish, the bell). */
+export function importNeedsReviewText(
+  number: number,
+  motive: ReviewMotive,
+): { title: string; body: string } {
+  if (motive === 'ai_consent') {
+    return {
+      title: `Importación #${number} necesita tu permiso para usar IA`,
+      body: 'Tu importación necesita tu permiso para usar IA',
+    };
+  }
+  if (AI_PAUSED_MOTIVES.includes(motive)) {
+    return {
+      title: `Importación #${number} lista para revisar`,
+      body: 'La lectura con IA de tu importación se pausó',
+    };
+  }
+  return {
+    title: `Importación #${number} lista para revisar`,
+    body: 'Tu importación está lista para revisar',
+  };
+}
+
+export function importCompletedText(
+  number: number,
+  status: ImportRunStatus,
+  counters: { created: number; updated: number; errors: number },
+): { title: string; body: string } {
+  const title = `Importación #${number} terminada`;
+  const written = counters.created + counters.updated;
+  switch (status) {
+    case 'completed':
+      return {
+        title,
+        body:
+          counters.errors > 0
+            ? `Se cargaron ${written} registros; ${counters.errors} filas con error.`
+            : `Se cargaron ${written} registros.`,
+      };
+    case 'partial':
+      return {
+        title,
+        body: `La carga quedó a medias: se cargaron ${written} registros. Puedes continuar o deshacer lo cargado.`,
+      };
+    case 'cancelled':
+      return { title, body: 'Descartaste la carga antes de escribir datos.' };
+    default:
+      return { title, body: 'La carga no pudo escribir ningún dato.' };
+  }
+}
+
+interface RunFacts {
+  id: number;
+  public_id: string;
+  number: number;
+  user_id: number;
+  store_id: number;
+  revision: number;
+  completed_at: Date | null;
+  /** Job of the load that just ended: one per «Importar» / «Continuar». */
+  apply_job_id: string | null;
+  counters: unknown;
+}
+
+const counter = (counters: unknown, key: string): number => {
+  if (!counters || typeof counters !== 'object') return 0;
+  const n = Number((counters as Record<string, unknown>)[key]);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+};
+
+/**
+ * What a won move of a run causes outside the run row (u2-07, §13.1–§13.3):
+ *
+ * - `analyzing → ready | needs_input(*)`: `import_needs_review` to the person
+ *   who started the run, once per (revision, motive) — a Redis `SET NX`
+ *   guard, since the dispatcher's `dedupe_key` only deduplicates the email.
+ * - Leaving `applying` to `completed | partial | failed | cancelled`:
+ *   `import_completed` to the same person. Compare-and-set makes the mover
+ *   unique, so the call is made once per exit.
+ * - The first end of the run (`importRunMoveFinishes`): `import.run.finished`
+ *   with the Vex reservation taken and cleared in the same statement.
+ * - Leaving the load: the cooperative cancel key `import:cancel:{public_id}`
+ *   is deleted, so a later «Continuar» does not stop on a stale request.
+ * - A load that ends `cancelled` (nothing was ever applied) loses its
+ *   staging at once (§13.3 «borra el staging»), whoever moved it: the
+ *   cancel of `queued`/`needs_input(approval)`, the job or the reconciler.
+ *
+ * Only the author ever gets the bell: `user_ids = [run.user_id]`, store of
+ * the run. Never throws.
+ */
+@Injectable()
+export class ImportRunOutcomesService extends ImportRunTransitionHooks {
+  private readonly logger = new Logger(ImportRunOutcomesService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly dispatcher: NotificationDispatcher,
+    private readonly events: EventEmitter2,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
+  ) {
+    super();
+  }
+
+  async afterMove(move: ImportRunMove): Promise<void> {
+    let run: RunFacts | null;
+    try {
+      run = await this.facts(move);
+    } catch (error) {
+      this.warn(move, 'facts', error);
+      return;
+    }
+    if (!run) return;
+    const facts = run;
+    const fromLoad = move.from.status === 'applying' || move.from.status === 'queued';
+    const fromApproval =
+      move.from.status === 'needs_input' && move.from.needs_input_reason === 'approval';
+    // Each effect is independent: one that fails (a slow staging delete)
+    // never takes away the bell nor `import.run.finished` of the move.
+    if (fromLoad) await this.step(move, 'cancel-key', () => this.clearCancelKey(facts.public_id));
+    if ((fromLoad || fromApproval) && move.to.status === 'cancelled') {
+      await this.step(move, 'staging', () => this.discardStaging(facts));
+    }
+    if (fromLoad && move.to.status === 'ready') {
+      await this.step(move, 'draft-life', () =>
+        renewImportDraftLife(this.prisma.withoutScope(), facts, new Date()),
+      );
+    }
+    if (
+      move.from.status === 'analyzing' &&
+      (move.to.status === 'ready' || move.to.status === 'needs_input')
+    ) {
+      await this.step(move, 'needs-review', () => this.notifyNeedsReview(facts, move));
+    }
+    if (move.from.status === 'applying' && IMPORT_RUN_LOAD_END_STATUSES.includes(move.to.status)) {
+      await this.step(move, 'completed', () => this.notifyCompleted(facts, move.to.status));
+    }
+    if (importRunMoveFinishes(move)) {
+      await this.step(move, 'finished', () => this.emitFinished(facts, move.to.status));
+    }
+  }
+
+  private async step(move: ImportRunMove, name: string, fn: () => Promise<unknown>): Promise<void> {
+    try {
+      await fn();
+    } catch (error) {
+      this.warn(move, name, error);
+    }
+  }
+
+  private warn(move: ImportRunMove, step: string, error: unknown): void {
+    this.logger.warn(
+      `[ImportRun] after move run=${move.run_id} ${move.from.status}→${move.to.status} (${step}): ${(error as Error)?.message ?? error}`,
+    );
+  }
+
+  private async facts(move: ImportRunMove): Promise<RunFacts | null> {
+    // A worker or the reconciler has no request scope: the store is explicit.
+    return (await this.prisma.withoutScope().import_runs.findFirst({
+      where: { id: move.run_id, store_id: move.store_id },
+      select: {
+        id: true,
+        public_id: true,
+        number: true,
+        user_id: true,
+        store_id: true,
+        revision: true,
+        completed_at: true,
+        apply_job_id: true,
+        counters: true,
+      },
+    })) as RunFacts | null;
+  }
+
+  private async notifyNeedsReview(run: RunFacts, move: ImportRunMove): Promise<void> {
+    const motive: ReviewMotive =
+      move.to.status === 'needs_input' && move.to.needs_input_reason
+        ? move.to.needs_input_reason
+        : 'review';
+    const dedupeKey = `import_needs_review:${run.public_id}:${run.revision}:${motive}`;
+    const first = await this.redis
+      .set(needsReviewGuardKey(dedupeKey), '1', 'EX', NEEDS_REVIEW_GUARD_TTL_SECONDS, 'NX')
+      .catch(() => 'OK');
+    if (first !== 'OK') return;
+    const text = importNeedsReviewText(run.number, motive);
+    const type: ImportNotificationType = 'import_needs_review';
+    try {
+      await this.notifyNeedsReviewOnce(run, dedupeKey, motive, type, text);
+    } catch (error) {
+      // The guard only marks a SENT notice: a failed send can be tried again.
+      await this.redis.del(needsReviewGuardKey(dedupeKey)).catch(() => 0);
+      throw error;
+    }
+  }
+
+  private async notifyNeedsReviewOnce(
+    run: RunFacts,
+    dedupeKey: string,
+    motive: ReviewMotive,
+    type: ImportNotificationType,
+    text: { title: string; body: string },
+  ): Promise<void> {
+    await this.dispatcher.notify({
+      store_id: run.store_id,
+      user_ids: [run.user_id],
+      type,
+      title: text.title,
+      body: text.body,
+      dedupe_key: dedupeKey,
+      data: {
+        public_id: run.public_id,
+        number: run.number,
+        motive,
+        icon: 'help-circle',
+        url: importRunDetailUrl(run.public_id),
+      },
+    });
+  }
+
+  private async notifyCompleted(run: RunFacts, status: ImportRunStatus): Promise<void> {
+    const counters = {
+      created: counter(run.counters, 'created'),
+      updated: counter(run.counters, 'updated'),
+      errors: counter(run.counters, 'errors'),
+    };
+    const text = importCompletedText(run.number, status, counters);
+    const type: ImportNotificationType = 'import_completed';
+    await this.dispatcher.notify({
+      store_id: run.store_id,
+      user_ids: [run.user_id],
+      type,
+      title: text.title,
+      body: text.body,
+      // One per load job: the first exit and each continuation's end are
+      // different notices; a retried move of the same job is the same one.
+      dedupe_key: `import_completed:${run.public_id}:${run.apply_job_id ?? run.completed_at?.toISOString() ?? status}`,
+      data: {
+        public_id: run.public_id,
+        number: run.number,
+        status,
+        url: importRunDetailUrl(run.public_id),
+      },
+    });
+  }
+
+  /**
+   * The reconciler's second chance (`ImportRunTransitionHooks`): the run
+   * ended, but its mover never took the reservation. Emits only when this
+   * call takes it, so a race with a late mover never adjusts it twice.
+   */
+  override async reclaimFinished(target: { id: number; store_id: number }): Promise<boolean> {
+    const run = (await this.prisma.withoutScope().import_runs.findFirst({
+      where: { id: target.id, store_id: target.store_id },
+      select: {
+        id: true,
+        public_id: true,
+        number: true,
+        user_id: true,
+        store_id: true,
+        revision: true,
+        completed_at: true,
+        apply_job_id: true,
+        counters: true,
+        status: true,
+      },
+    })) as (RunFacts & { status: ImportRunStatus }) | null;
+    if (!run) return false;
+    return this.emitFinished(run, run.status, { onlyWithReservation: true });
+  }
+
+  /**
+   * Takes the Vex reservation and clears it in ONE statement, then emits. A
+   * second mover could only find `NULL` (the adjustment happens once).
+   */
+  private async emitFinished(
+    run: RunFacts,
+    status: ImportRunStatus,
+    options: { onlyWithReservation?: boolean } = {},
+  ): Promise<boolean> {
+    const store = { store_id: run.store_id };
+    const taken = await importScopedQueryRaw<{ vex_row_reservation: unknown }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`WITH prev AS (
+          SELECT "id", "vex_row_reservation" FROM "import_runs"
+          WHERE "id" = ${run.id} AND ${tenantSql(store)} AND "vex_row_reservation" IS NOT NULL
+          FOR UPDATE
+        )
+        UPDATE "import_runs" r SET "vex_row_reservation" = NULL
+        FROM prev
+        WHERE r."id" = prev."id" AND ${tenantSql(store, 'r')}
+        RETURNING prev."vex_row_reservation"`,
+    );
+    const event: ImportRunFinishedEvent = {
+      run_id: run.id,
+      store_id: run.store_id,
+      status,
+      applied_rows: counter(run.counters, 'created') + counter(run.counters, 'updated'),
+      vex_row_reservation: parseImportVexRowReservation(taken[0]?.vex_row_reservation),
+    };
+    if (options.onlyWithReservation && taken.length === 0) return false;
+    this.events.emit(IMPORT_RUN_FINISHED_EVENT, event);
+    return true;
+  }
+
+  /** In chunks of `IMPORT_STAGING_DELETE_CHUNK` (§4.3), never one statement. */
+  private async discardStaging(run: RunFacts): Promise<void> {
+    const store = { store_id: run.store_id };
+    for (;;) {
+      const deleted = await importScopedExecuteRaw(
+        this.prisma.withoutScope(),
+        importScopedSql`DELETE FROM "import_staging_rows" WHERE "id" IN (
+            SELECT "id" FROM "import_staging_rows"
+            WHERE "run_id" = ${run.id} AND ${tenantSql(store)}
+            LIMIT ${IMPORT_STAGING_DELETE_CHUNK}
+          )`,
+      );
+      if (deleted < IMPORT_STAGING_DELETE_CHUNK) return;
+    }
+  }
+
+  private async clearCancelKey(publicId: string): Promise<void> {
+    await this.redis.del(importCancelKey(publicId)).catch(() => 0);
+  }
+}

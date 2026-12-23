@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
+import { invalidatesAccountMappings } from '../../../../../shared/utils/account-mapping-cache';
 import { environment } from '../../../../../../environments/environment';
 import {
   ChartAccount,
@@ -80,7 +81,7 @@ export class AccountingService {
     return this.http.post<ApiResponse<ChartAccount>>(
       this.getApiUrl('chart-of-accounts'),
       dto,
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   // PUT, no PATCH: `chart-of-accounts.controller.ts` declara `@Put(':id')` y no
@@ -90,13 +91,13 @@ export class AccountingService {
     return this.http.put<ApiResponse<ChartAccount>>(
       this.getApiUrl(`chart-of-accounts/${id}`),
       dto,
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   deleteAccount(id: number): Observable<ApiResponse<null>> {
     return this.http.delete<ApiResponse<null>>(
       this.getApiUrl(`chart-of-accounts/${id}`),
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   // ── Journal Entries ──────────────────────────────────────────────
@@ -210,6 +211,14 @@ export class AccountingService {
     );
   }
 
+  /** C1 (Parte C): reabrir un mes cerrado; exige motivo (>= 20 caracteres) y owner/admin. */
+  reopenFiscalPeriod(id: number, reason: string): Observable<ApiResponse<FiscalPeriod>> {
+    return this.http.patch<ApiResponse<FiscalPeriod>>(
+      this.getApiUrl(`fiscal-periods/${id}/reopen`),
+      { reason },
+    );
+  }
+
   getClosePreflight(id: number): Observable<ApiResponse<ClosePreflightResult>> {
     return this.http.get<ApiResponse<ClosePreflightResult>>(
       this.getApiUrl(`fiscal-periods/${id}/close-preflight`),
@@ -296,18 +305,18 @@ export class AccountingService {
     );
   }
 
-  updateAccountMappings(body: { mappings: Array<{ mapping_key: string; account_id: number }>; store_id?: number }): Observable<ApiResponse<any>> {
+  updateAccountMappings(body: { mappings: Array<{ mapping_key: string; account_id: number; origin?: 'user' | 'system' }>; store_id?: number }): Observable<ApiResponse<any>> {
     return this.http.put<ApiResponse<any>>(
       this.getApiUrl('account-mappings'),
       body,
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   resetAccountMappings(body?: { store_id?: number }): Observable<ApiResponse<any>> {
     return this.http.post<ApiResponse<any>>(
       this.getApiUrl('account-mappings/reset'),
       body || {},
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   // ── Fixed Assets ───────────────────────────────────────────────

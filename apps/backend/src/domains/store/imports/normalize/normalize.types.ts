@@ -139,9 +139,12 @@ export interface NormalizedColumn {
    * Numeric columns of a `sheetjs` source whose written figures are all in
    * the en-US form SheetJS renders and at least one can only be en-US
    * («1,234.56», «0.125», «1.5»): `.` is the decimal separator, and those figures reach `parseMoneyCell` as numbers, like a
-   * native value. Unset: the text goes to `parseMoneyCell` as written.
+   * native value. `,`: a source-system profile declared it as the decimal
+   * separator (D19); figures in the «4.500,50» / «320,125» form are read with
+   * it (`.` as thousands) and reach `parseMoneyCell` as numbers.
+   * Unset: the text goes to `parseMoneyCell` as written.
    */
-  decimal_separator?: '.';
+  decimal_separator?: '.' | ',';
   /** `money` columns: ISO currency when the header or the values say it. */
   currency?: string;
   /** `quantity` columns: dominant unit («kg», «und», «lt»…). */
@@ -255,6 +258,21 @@ export interface TableNormalizerOptions {
   today?: string;
 }
 
+/**
+ * Type of a column declared by whoever knows the file (a source-system
+ * profile, D19): the normalizer reads the column with it instead of inferring
+ * one. Keyed by `headerKey` of the header in `NormalizeInput.column_semantics`.
+ */
+export interface NormalizeDeclaredColumn {
+  semantic: ImportSemanticType;
+  /** `document` columns: what the column holds (no per-cell guess). */
+  document_kind?: Exclude<ImportDocumentKind, 'mixed'>;
+  /** `date` columns: the order the system writes (never ambiguous). */
+  date_order?: ImportDateOrder;
+  /** Numeric columns: the decimal separator the system writes. */
+  decimal_separator?: ',' | '.';
+}
+
 /** What the normalizer reads: a `RawTable` or the rows of its chunks. */
 export interface NormalizeInput {
   table_key: string;
@@ -280,4 +298,9 @@ export interface NormalizeInput {
    * Note: `RawTableChunk` does not carry it yet (u0-03/u1-04).
    */
   text_rendering?: NormalizeTextRendering;
+  /**
+   * Declared column types by `headerKey` (source-system profiles, u2-12).
+   * A declared column skips type inference; the rest infer as usual.
+   */
+  column_semantics?: Readonly<Record<string, NormalizeDeclaredColumn>>;
 }

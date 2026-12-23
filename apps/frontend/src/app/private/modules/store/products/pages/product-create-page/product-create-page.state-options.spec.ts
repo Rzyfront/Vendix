@@ -76,6 +76,22 @@ describe('ProductCreatePageComponent · Archivado = eliminado (QUI-1097)', () =>
     });
   });
 
+  it('if the product cannot be opened, goes back to the list with its filters (QUI-1331)', () => {
+    const page = Object.create(ProductCreatePageComponent.prototype) as Record<string, unknown>;
+    const router = jasmine.createSpyObj('Router', ['navigate']);
+    Object.assign(page, {
+      productsService: { getProductById: () => throwError(() => PRODUCT_DELETED_MESSAGE) },
+      toastService: jasmine.createSpyObj('ToastService', ['error']),
+      router,
+      listBackQueryParams: { page: '3', search: 'pan' },
+    });
+    (page as unknown as { loadProduct(id: number): void }).loadProduct(5);
+
+    expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/products'], {
+      queryParams: { page: '3', search: 'pan' },
+    });
+  });
+
   it('ProductsService maps PROD_ARCHIVED_001 to «Este producto fue eliminado»', (done) => {
     spyOn(console, 'error');
     const service = Object.create(ProductsService.prototype) as {

@@ -1,44 +1,57 @@
-import { Prisma, PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './shared/client';
-import { getColombiaPucAccounts } from '../../src/common/services/data/colombia-puc.data';
+import { DefaultChartOfAccountsSeederService } from '../../src/common/services/default-chart-of-accounts-seeder.service';
+import { FiscalScopeService } from '../../src/common/services/fiscal-scope.service';
+import type { GlobalPrismaService } from '../../src/prisma/services/global-prisma.service';
+import type { StorePrismaService } from '../../src/prisma/services/store-prisma.service';
 
 export interface SeedDefaultPucResult {
+  /**
+   * Accounts the seeder processed (created or already present). The service
+   * never rewrites an existing account (S13), so this is an upper bound of
+   * what was created.
+   */
   accounts_created: number;
+}
+
+/**
+ * Builds the contract §4 seeder on top of the seed's own Prisma client.
+ *
+ * `DefaultChartOfAccountsSeederService.seed` only needs the unscoped client
+ * (`withoutScope()`) of both Prisma services and never reads the request
+ * context, so a minimal `withoutScope` provider is enough. This avoids opening
+ * two extra connection pools and keeps the seed on its own client.
+ */
+export function buildPucSeeder(
+  client: PrismaClient,
+): DefaultChartOfAccountsSeederService {
+  const unscoped = { withoutScope: () => client };
+  const fiscalScope = new FiscalScopeService(
+    unscoped as unknown as StorePrismaService,
+  );
+  return new DefaultChartOfAccountsSeederService(
+    unscoped as unknown as GlobalPrismaService,
+    fiscalScope,
+  );
 }
 
 /**
  * DEPENDENCIES: Requires an organization to exist.
  *
- * Seeds the Colombian PUC (Plan Único de Cuentas) chart of accounts
- * for a given organization. Covers the full SGE (Sistema de Gestión Empresarial)
- * scope — not just comerciantes but also servicios, manufactura, and NIIF.
- *
- * Based on Decreto 2650 de 1993 and Resolución 040 de 2023.
- *
- * Idempotency model:
- *   The DB has a partial UNIQUE INDEX `chart_of_accounts_entity_code_uidx`
- *   on (accounting_entity_id, code) WHERE accounting_entity_id IS NOT NULL.
- *   The legacy compound unique (organization_id, code) was DROPPED in
- *   migration 20260503020000_accounting_entities_inventory_valuation.
- *
- *   Because the unique is *partial* and Prisma cannot model partial indexes
- *   in @@unique, we cannot use a native `upsert` here. Instead this seed:
- *     1. Resolves parent_id by re-reading the DB on every run (parents are
- *        created before children because the PUC array is level-ordered).
- *     2. Finds the existing row by full business key (org, entity, code).
- *     3. Updates if found, creates otherwise — and falls back to update
- *        on P2002 (unique violation) to absorb races / partial-state runs.
- *     4. Always re-applies parent_id, level, and metadata so re-runs
- *        converge to the canonical PUC even if intermediate edits drifted.
+ * Seeds the Colombian PUC for an organization. It does NOT own any seeding
+ * logic: contract §4 makes `DefaultChartOfAccountsSeederService.seed` the only
+ * way to seed the chart (parent resolution, 2650 anti-clash rules and the
+ * "never rewrite an existing account" rule live there). This function only
+ * picks which accounting entities to seed and delegates, with `force: true`
+ * so re-runs are idempotent (missing accounts are created, existing ones are
+ * kept as they are).
  *
  * @param organization_id - The organization to seed accounts for
  * @param prisma - Optional PrismaClient instance
  * @param options.accounting_entity_ids - Restrict seeding to these entities.
- *   By default every active entity of the organization gets the full PUC,
- *   which is right for a tenant being onboarded but wrong for a caller that
- *   just created one entity and wants only that one populated: an org with
- *   three entities would otherwise take 3× the writes, most of them for
- *   entities the caller never asked about. Pass the ids to scope the work.
+ *   By default every active entity of the organization is seeded. A caller
+ *   that created one entity should pass its id to avoid writing the plan for
+ *   entities it never asked about.
  */
 export async function seedDefaultPuc(
   organization_id: number,
@@ -46,115 +59,44 @@ export async function seedDefaultPuc(
   options?: { accounting_entity_ids?: number[] },
 ): Promise<SeedDefaultPucResult> {
   const client = prisma || getPrismaClient();
-
-  const accounts = getColombiaPucAccounts();
-  let accounts_created = 0;
+  const seeder = buildPucSeeder(client);
 
   const requested = options?.accounting_entity_ids;
-  const accounting_entities = await client.accounting_entities.findMany({
+  const entities = await client.accounting_entities.findMany({
     where: {
       organization_id,
       is_active: true,
       ...(requested?.length ? { id: { in: requested } } : {}),
     },
-    select: { id: true },
+    select: { id: true, scope: true, store_id: true },
   });
-  // The `[null]` fallback seeds org-scope rows for organizations that have no
-  // entity yet. It must NOT trigger when a caller asked for specific entities
-  // and none matched — that would silently write to the wrong scope.
-  const accounting_entity_ids: (number | null)[] = accounting_entities.length
-    ? accounting_entities.map((entity) => entity.id)
-    : requested?.length
-      ? []
-      : [null];
 
-  for (const accounting_entity_id of accounting_entity_ids) {
-    for (const account of accounts) {
-      // Always re-resolve parent_id from DB. The PUC array is level-ordered,
-      // so by the time we hit a child, its parent has already been
-      // created/updated in this same iteration.
-      let parent_id: number | null = null;
-      if (account.parent_code) {
-        const parent = await client.chart_of_accounts.findFirst({
-          where: {
-            organization_id,
-            accounting_entity_id,
-            code: account.parent_code,
-          },
-          select: { id: true },
-        });
-        parent_id = parent?.id ?? null;
-      }
+  // Callers that asked for specific entities and matched none must not write
+  // anywhere else.
+  if (requested?.length && !entities.length) {
+    return { accounts_created: 0 };
+  }
 
-      const writeData = {
-        name: account.name,
-        account_type: account.account_type,
-        nature: account.nature,
-        parent_id,
-        level: account.level,
-        is_active: true,
-        accepts_entries: account.accepts_entries,
-      };
+  // One seeder call per distinct target. The service resolves the fiscal
+  // accounting entity itself (creating the organization entity when needed).
+  const targets = new Set<number | null>();
+  if (!entities.length) targets.add(null);
+  for (const entity of entities) {
+    targets.add(entity.scope === 'STORE' ? entity.store_id : null);
+  }
 
-      const existing = await client.chart_of_accounts.findFirst({
-        where: {
-          organization_id,
-          accounting_entity_id,
-          code: account.code,
-        },
-        select: { id: true },
-      });
-
-      if (existing) {
-        await client.chart_of_accounts.update({
-          where: { id: existing.id },
-          data: writeData,
-        });
-      } else {
-        try {
-          await client.chart_of_accounts.create({
-            data: {
-              organization_id,
-              accounting_entity_id,
-              code: account.code,
-              ...writeData,
-            },
-          });
-        } catch (error) {
-          // Fallback: another concurrent run (or a partial unique on
-          // (accounting_entity_id, code) when entity is NOT NULL) may have
-          // created the row between findFirst and create. Resolve to update.
-          if (
-            error instanceof Prisma.PrismaClientKnownRequestError &&
-            error.code === 'P2002'
-          ) {
-            const racy = await client.chart_of_accounts.findFirst({
-              where: {
-                organization_id,
-                accounting_entity_id,
-                code: account.code,
-              },
-              select: { id: true },
-            });
-            if (!racy) {
-              throw error;
-            }
-            await client.chart_of_accounts.update({
-              where: { id: racy.id },
-              data: writeData,
-            });
-          } else {
-            throw error;
-          }
-        }
-      }
-
-      accounts_created++;
-    }
+  let accounts_created = 0;
+  for (const store_id of targets) {
+    const result = await seeder.seed({
+      organization_id,
+      store_id: store_id ?? undefined,
+      force: true,
+    });
+    accounts_created += result.accounts_processed;
   }
 
   console.log(
-    `[PUC Seed] Created/updated ${accounts_created} accounts for organization ${organization_id}`,
+    `[PUC Seed] Processed ${accounts_created} accounts for organization ${organization_id}`,
   );
 
   return { accounts_created };
@@ -177,8 +119,18 @@ export async function seedDefaultPucForAllOrgs(
 
   for (const org of organizations) {
     console.log(`[PUC Seed] Seeding PUC for organization "${org.name}" (id=${org.id})...`);
-    const result = await seedDefaultPuc(org.id, client);
-    total_accounts += result.accounts_created;
+    try {
+      const result = await seedDefaultPuc(org.id, client);
+      total_accounts += result.accounts_created;
+    } catch (error) {
+      // The service refuses to guess a fiscal entity (e.g. STORE scope with
+      // several stores and no entity yet). Dev seeds report it and go on.
+      console.warn(
+        `[PUC Seed] Skipped organization ${org.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   console.log(

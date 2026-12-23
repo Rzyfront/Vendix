@@ -22,6 +22,7 @@ import { WorkflowLiveService } from '../../services/workflow-live.service';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
 import { dueText } from '../../utils/workflow-labels.util';
 import { ALL_OPTION, appendColumnPage, assigneeText, buildBoardQuery, roleName } from './board-all.utils';
+import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
 
 const toOptions = (all: string, rows: BoardFilterOption[]) => [
   { value: ALL_OPTION, label: all },
@@ -191,6 +192,15 @@ export class BoardAllPageComponent implements OnInit {
   readonly roleOptions = signal(toOptions('Todos los roles', []));
   readonly locationOptions = signal(toOptions('Todas las sedes', []));
 
+  constructor() {
+    rememberInHomePanel('filters', {
+      definition: this.definition,
+      role: this.role,
+      location: this.location,
+      overdue: this.overdue,
+    });
+  }
+
   ngOnInit(): void {
     this.api
       .getFilters()
@@ -202,6 +212,7 @@ export class BoardAllPageComponent implements OnInit {
             toOptions('Todos los roles', f.roles.map((r) => ({ ...r, name: roleName(r.name) }))),
           );
           this.locationOptions.set(toOptions('Todas las sedes', f.locations));
+          this.dropStaleFilters();
         },
         // Only the filter options: the board below reports its own load error.
         error: () => undefined,
@@ -212,6 +223,28 @@ export class BoardAllPageComponent implements OnInit {
       .changes()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.load(true));
+  }
+
+  /**
+   * Un filtro recordado del Panel principal puede apuntar a un flujo, rol o
+   * sede que ya no llega en las opciones (p. ej. desactivado): vuelve a «Todos»
+   * para no dejar el selector en blanco con el filtro aplicado.
+   */
+  private dropStaleFilters(): void {
+    const pairs = [
+      [this.definition, this.definitionOptions()],
+      [this.role, this.roleOptions()],
+      [this.location, this.locationOptions()],
+    ] as const;
+    let changed = false;
+    for (const [value, options] of pairs) {
+      if (value() !== ALL_OPTION && !options.some((o) => o.value === value())) {
+        value.set(ALL_OPTION);
+        changed = true;
+      }
+    }
+    // Si el tablero ya se pidió con el filtro viejo, se vuelve a pedir.
+    if (changed && this.requestSeq > 0) this.load();
   }
 
   onDefinition(value: unknown): void {

@@ -32,6 +32,6 @@ Modal de confirmacion con dos acciones: aceptar y cancelar. Encapsula `ModalComp
 
 ## Importante
 
-- Al confirmar o cancelar, el modal se cierra automaticamente (`isOpenChange.emit(false)`).
+- Al confirmar o cancelar, el modal se cierra automáticamente (`isOpenChange.emit(false)`).
 - El boton de confirmacion destruye por defecto con `confirmVariant="danger"`.
 - Depende de `ModalComponent` y `ButtonComponent`.

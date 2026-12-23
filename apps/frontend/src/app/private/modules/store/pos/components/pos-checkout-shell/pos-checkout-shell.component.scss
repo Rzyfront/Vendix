@@ -123,7 +123,7 @@
 .progress-total-value {
   font-size: 18px;
   font-weight: 700;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   white-space: nowrap;
 }
 
@@ -205,7 +205,7 @@
   border: 1px solid var(--color-primary);
   border-radius: 999px;
   background: transparent;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   cursor: pointer;
   transition: background 0.2s;
 }
@@ -387,7 +387,7 @@
 }
 
 .section-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .section-title {
@@ -478,6 +478,13 @@
   padding-top: 12px;
   margin-top: 12px;
   border-top: 1px solid var(--color-border);
+}
+
+.station-deposit-legends {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .summary-row {
@@ -649,7 +656,7 @@
 }
 
 .sale-type-btn.selected app-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .sale-type-info {
@@ -1044,6 +1051,14 @@
   animation: cs-glow 1s ease-out;
 }
 
+.cs--quick-edit {
+  display: block;
+  background: var(--color-surface);
+  border: 1.5px solid var(--color-primary);
+  padding: 14px 16px;
+  animation: none;
+}
+
 .cs--todo,
 .cs--optional {
   background: var(--color-surface-secondary);
@@ -1092,6 +1107,14 @@
   flex: none;
 }
 
+.cs-summary-stack {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
 .cs-summary {
   flex: 1;
   min-width: 0;
@@ -1100,6 +1123,23 @@
   white-space: nowrap;
   color: var(--color-text-primary);
   font-size: 14.5px;
+}
+
+.cs-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.cs-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-left: auto;
 }
 
 .cs-optional {
@@ -1116,14 +1156,37 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-weight: 600;
   font-size: 13.5px;
   cursor: pointer;
 }
 
+.cs-edit--primary {
+  background: rgba(var(--color-primary-rgb), 0.1);
+  border: 1px solid rgba(var(--color-primary-rgb), 0.25);
+}
+
 .cs-edit:hover:not(:disabled) {
   background: rgba(var(--color-primary-rgb), 0.1);
+}
+
+.cs-edit--primary:hover:not(:disabled) {
+  background: rgba(var(--color-primary-rgb), 0.16);
+}
+
+@media (max-width: 639px) {
+  .cs-row--cliente {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .cs-row--cliente .cs-actions {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid rgba(var(--color-primary-rgb), 0.15);
+  }
 }
 
 .cs-edit:focus-visible,
@@ -1228,7 +1291,7 @@
   padding: 4px 10px;
   border-radius: 999px;
   background: rgba(var(--color-primary-rgb), 0.1);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -1278,7 +1341,7 @@
   border: 1.5px solid var(--color-primary);
   border-radius: 12px;
   background: var(--color-surface);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -1347,7 +1410,7 @@
   background: none;
   border: none;
   padding: 0;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 13px;
   font-weight: 600;
   text-decoration: underline;

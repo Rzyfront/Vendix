@@ -102,3 +102,40 @@ describe('workflow-labels.util — datos de la solicitud (P6)', () => {
     expect(eventLabel('transitioned')).toBe('Avanzó de etapa');
   });
 });
+
+describe('workflow-labels.util — herramientas del paso de IA (QUI-1225)', () => {
+  it('cada llamada queda en el historial con el nombre de la función', () => {
+    expect(eventLabel('ai_tool_called')).toBe('La IA usó una herramienta');
+    expect(eventDescription('ai_tool_called', { capability: 'vendix.expense.create', mode: 'auto' })).toBe(
+      'La IA usó una herramienta: Crear gasto',
+    );
+    expect(eventDescription('ai_tool_called', { capability: 'vendix.expense.create', mode: 'ask' })).toBe(
+      'La IA usó una herramienta: Crear gasto (aprobada)',
+    );
+    expect(eventDescription('ai_tool_call_pending', { capability: 'vendix.crm_task.create' })).toBe(
+      'La IA pide permiso: Crear tarea CRM',
+    );
+    expect(eventDescription('ai_tool_call_failed', { capability: 'vendix.expense.create', error: 'Sin permiso' })).toBe(
+      'Herramienta de la IA fallida: Crear gasto — Sin permiso',
+    );
+    // H2 r2: a call that never ran (tool not offered) names the requested tool.
+    expect(
+      eventDescription('ai_tool_call_failed', {
+        capability: null,
+        tool_name: 'search_products',
+        reason: 'not_offered',
+        error: 'Esa herramienta no está disponible en este paso.',
+      }),
+    ).toBe('Herramienta de la IA fallida: search_products — Esa herramienta no está disponible en este paso.');
+    expect(eventDescription('ai_tool_call_rejected', { capability: 'vendix.nope' })).toBe(
+      'Permiso de la IA rechazado: vendix.nope',
+    );
+  });
+
+  it('QUI-1215: el turno de «Responder con IA» dice cómo terminó', () => {
+    expect(outcomeLabel('window_closed')).toBe('Ventana de 24 h cerrada');
+    expect(eventDescription('ai_agent_resolved', { outcome: 'handoff' })).toBe(
+      'La IA atendió el turno de WhatsApp: pasó a una persona',
+    );
+  });
+});

@@ -440,6 +440,15 @@ export class CashRegisterSettingsDto {
   @IsOptional()
   @IsBoolean()
   blind_close?: boolean;
+
+  /**
+   * QUI-1288 — «Incluir productos vendidos en el cierre»: el cierre impreso
+   * agrega producto, cantidad neta y monto neto. Apagado por defecto.
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  include_products_in_close?: boolean;
 }
 
 /**
@@ -746,6 +755,21 @@ export class PosSettingsDto {
       'alias_sales_as_default solo puede ser true cuando allow_alias_sales es true',
   })
   alias_sales_as_default?: boolean;
+
+  /** QUI-1284 — «Registrar ventas con código de vendedor». */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  seller_code_enabled?: boolean;
+
+  /**
+   * QUI-1284 — «Exigir el código para registrar ventas». Con la principal
+   * apagada no tiene efecto (`readSellerCodePolicy`).
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  seller_code_required?: boolean;
 
   @ApiProperty({
     example: {
@@ -1672,6 +1696,34 @@ export class HospitalitySettingsDto {
   guest_email_post_stay_review?: boolean;
 }
 
+/** QUI-1301 — impresión de comandas en cocina híbrida. */
+export class HybridPrintingSettingsDto {
+  @ApiProperty({
+    enum: ['manual', 'on_fire', 'on_preparation'],
+    example: 'manual',
+    required: false,
+    description:
+      '`manual` (default): the kitchen ticket only prints with «Imprimir comanda». `on_fire`: it prints by itself when the order is sent to the kitchen, on the device that sent it. `on_preparation`: it prints by itself once per ticket when the KDS moves it from «En espera» to «En preparación», on that KDS.',
+  })
+  @IsOptional()
+  @IsIn(['manual', 'on_fire', 'on_preparation'])
+  print_trigger?: 'manual' | 'on_fire' | 'on_preparation';
+
+  @ApiProperty({
+    type: [Number],
+    example: [],
+    required: false,
+    description:
+      'KDS stations (kds.id) that only show tickets on screen and never print by themselves. Default [] (every station prints).',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  screen_only_kds_ids?: number[];
+}
+
 export class RestaurantSettingsDto {
   @ApiProperty({
     example: false,
@@ -1705,15 +1757,77 @@ export class RestaurantSettingsDto {
   qr_auto_fire?: boolean;
 
   @ApiProperty({
-    enum: ['virtual', 'physical'],
+    example: false,
+    required: false,
+    description:
+      'When true, items added from the table session «Agregar a la cuenta» modal are fired to the KDS automatically.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  tables_auto_fire_on_add?: boolean;
+
+  @ApiProperty({
+    enum: ['virtual', 'physical', 'hybrid'],
     example: 'virtual',
     required: false,
     description:
-      'Kitchen mode. `virtual` (default) uses the KDS board; `physical` has no KDS screen: the ticket is printed on paper and dishes are marked delivered by hand.',
+      'Kitchen mode. `virtual` (default) uses the KDS board; `physical` has no KDS screen: the ticket is printed on paper and dishes are marked delivered by hand; `hybrid` (QUI-1301) uses the KDS board like `virtual` and also prints the kitchen ticket according to `hybrid_printing`.',
   })
   @IsOptional()
-  @IsIn(['virtual', 'physical'])
-  kitchen_mode?: 'virtual' | 'physical';
+  @IsIn(['virtual', 'physical', 'hybrid'])
+  kitchen_mode?: 'virtual' | 'physical' | 'hybrid';
+
+  @ApiProperty({
+    type: () => HybridPrintingSettingsDto,
+    required: false,
+    description:
+      'QUI-1301 — kitchen ticket printing in `hybrid` kitchen mode. Ignored in the other modes.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => HybridPrintingSettingsDto)
+  hybrid_printing?: HybridPrintingSettingsDto;
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1272 — spoken KDS announcements. Default false. The voice is generated with the system AI model and spends the AI quota of the store plan.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  kds_voice_enabled?: boolean;
+
+  @ApiProperty({
+    enum: ['off', 'selected', 'all'],
+    example: 'off',
+    required: false,
+    description:
+      'QUI-1278 — send products that are not prepared (water, soda, beer) to the KDS as «Por entregar». `off` (default): nothing changes; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Virtual kitchen only.',
+  })
+  @IsOptional()
+  @IsIn(['off', 'selected', 'all'])
+  kds_delivery_mode?: 'off' | 'selected' | 'all';
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1313 — «No permitir cerrar mesa sin pago». Default false. When true, closing a table session or freeing its table is rejected while its order has a balance to collect.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  block_close_without_payment?: boolean;
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1321 — «Buscar productos por categorías» en el modal de agregar productos de las mesas. Default false: el modal busca y lista productos como siempre. Cuando true, al abrir el modal (sin texto en el buscador) se ve la lista de categorías de la tienda; al tocar una categoría se listan sus productos y al agregar uno se sigue en los productos de esa categoría; la flecha atrás de la cabecera devuelve a la lista de categorías. Escribir en el buscador sigue buscando productos por texto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  table_search_by_categories?: boolean;
 }
 
 export class FingerprintDeviceConfigDto {

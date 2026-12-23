@@ -49,7 +49,7 @@ describe('AutoEntryService · platform transmissions', () => {
         withoutScope: jest.fn().mockReturnValue(unscoped),
       } as any,
       {
-        getMapping: jest.fn(async (_org: number, key: string) =>
+        resolveForPosting: jest.fn(async (_org: number, key: string) =>
           CODES[key] ? { account_code: CODES[key], source: 'default' } : null,
         ),
       } as any,
@@ -173,7 +173,7 @@ describe('AutoEntryService · platform transmissions', () => {
     const buildPoster = () => {
       const service = new AutoEntryService(
         { withoutScope: jest.fn() } as any,
-        { getMapping: jest.fn() } as any,
+        { resolveForPosting: jest.fn() } as any,
         { resolveAccountingEntityForFiscal: jest.fn() } as any,
         {
           isAreaEnabled: jest.fn().mockResolvedValue(true),

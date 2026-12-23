@@ -4,9 +4,11 @@ import {
   WorkflowStageDef,
   evaluateCondition,
   isAutoAiStage,
+  resolveAgentTransition,
   resolveTransition,
 } from '@common/workflows/contract';
 import { firedGuard } from './workflow-guards';
+import { agentResolutionKey } from './workflow-agent-step.logic';
 import { systemIdempotencyKey } from './workflow-idempotency';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { WorkflowAdvanceService } from './workflow-advance.service';
@@ -84,6 +86,9 @@ export class WorkflowTickService {
           payload: { automatic: true },
         });
       }
+      if (stage.type === 'ai_agent') {
+        return this.resolveAgent(tx, instance, definition, stage, now);
+      }
       if (stage.type === 'loop' && stage.loop) {
         return this.runLoop(tx, instance, definition, stage, now);
       }
@@ -138,7 +143,12 @@ export class WorkflowTickService {
     outcome: string,
     now: Date,
     event: { type: string; payload: Record<string, unknown> },
-    extra: { data?: Record<string, unknown>; runtime?: WorkflowInstanceRuntime } = {},
+    extra: {
+      data?: Record<string, unknown>;
+      runtime?: WorkflowInstanceRuntime;
+      /** QUI-1215: `ai_agent` falls back to its main path. */
+      resolve?: typeof resolveTransition;
+    } = {},
   ): Promise<TickResult> {
     const data = extra.data ?? instance.data ?? {};
     const guard = firedGuard(stage, outcome, data, definition.fields);
@@ -167,7 +177,7 @@ export class WorkflowTickService {
     }
     const transition = guard?.redirect_to
       ? { to: guard.redirect_to }
-      : resolveTransition(stage, outcome, data, definition.fields);
+      : (extra.resolve ?? resolveTransition)(stage, outcome, data, definition.fields);
     if (!transition) return this.fail(tx, instance, 'no_transition', now);
     await this.advancer.advance({
       tx,
@@ -189,6 +199,39 @@ export class WorkflowTickService {
         : { type: event.type, payload: { ...event.payload, outcome } },
     });
     return { action: 'advanced', reminded: false, escalated: false };
+  }
+
+  /**
+   * QUI-1215 · «Responder con IA» leaves once its turn resolved (the agent
+   * step records the outcome): the branch of that outcome, or the main path.
+   */
+  private async resolveAgent(
+    tx: WorkflowTx,
+    instance: WorkflowInstanceRow,
+    definition: WorkflowDefinitionV1,
+    stage: WorkflowStageDef,
+    now: Date,
+  ): Promise<TickResult> {
+    const resolved = await tx.workflow_instance_events.findFirst({
+      where: { store_id: instance.store_id, idempotency_key: agentResolutionKey(instance) },
+      select: { payload: true },
+    });
+    const payload = resolved?.payload as Record<string, unknown> | null | undefined;
+    const outcome = typeof payload?.outcome === 'string' ? payload.outcome : null;
+    if (!outcome) return NOOP; // the turn is still running
+    if (await this.exceededAutomaticHops(tx, instance)) {
+      return this.fail(tx, instance, 'automatic_loop', now);
+    }
+    return this.resolveSystem(
+      tx,
+      instance,
+      definition,
+      stage,
+      outcome,
+      now,
+      { type: 'transitioned', payload: { automatic: true, agent_reason: payload?.reason ?? null } },
+      { resolve: resolveAgentTransition },
+    );
   }
 
   /**

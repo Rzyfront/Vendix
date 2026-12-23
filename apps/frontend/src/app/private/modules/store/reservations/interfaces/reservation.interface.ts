@@ -92,6 +92,12 @@ export interface BookingDeposit {
     expires_at: string | null;
   } | null;
   decision_due_at: string | null;
+  /** QUI-1283: station rules that explain the deposit; absent when the station asks none. */
+  terms?: {
+    policy: 'optional' | 'required';
+    leftover_policy: 'refund_or_credit' | 'minimum_spend';
+    accumulates_consumption: boolean;
+  };
 }
 
 /** `prepay` block of the booking detail (mirrors `RentalPrepayService.summary` of the backend). */

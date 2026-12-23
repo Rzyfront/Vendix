@@ -1,3 +1,5 @@
+import { kitchenTicketStatusTimes } from './kitchen-ticket-times.util';
+
 /**
  * QUI-892 — Un reenvío/remake a cocina crea una NUEVA fila `kitchen_ticket_items`
  * (mayor id, otro ticket) para el mismo `order_item_id`; la fila vieja queda
@@ -110,6 +112,7 @@ export async function closeSupersededKitchenRows(
       where: { id: ticketId },
       data: {
         status: anyDelivered ? 'delivered' : 'cancelled',
+        ...kitchenTicketStatusTimes(anyDelivered ? 'delivered' : 'cancelled'),
         updated_at: new Date(),
       },
     });

@@ -43,6 +43,27 @@ describe('PosShippingQuoteNoticeComponent (pos-envio-flujo)', () => {
     expect(text()).toContain('intenta de nuevo');
   });
 
+  it('hotfix pos-direccion-cliente (P2): sin permiso no ofrece «Poner precio a mano»', () => {
+    fixture.componentRef.setInput('failure', 'no_rate');
+    fixture.componentRef.setInput('manualAllowed', false);
+    fixture.detectChanges();
+    expect(button('Corregir dirección')).toBeDefined();
+    expect(button('Poner precio a mano')).toBeUndefined();
+  });
+
+  it('hotfix pos-direccion-cliente: el precio a mano trae un «Motivo (opcional)» que emite lo escrito', () => {
+    fixture.componentRef.setInput('manual', true);
+    fixture.componentRef.setInput('manualReason', 'Antes');
+    fixture.detectChanges();
+    const input = fixture.nativeElement.querySelector('[data-testid="pos-notice-manual-reason"]') as HTMLInputElement;
+    expect(input.value).toBe('Antes');
+    const reasons: string[] = [];
+    component.manualReasonChange.subscribe((r) => reasons.push(r));
+    input.value = 'Cliente frecuente';
+    input.dispatchEvent(new Event('input'));
+    expect(reasons).toEqual(['Cliente frecuente']);
+  });
+
   it('emite «Corregir dirección» y «Poner precio a mano»', () => {
     fixture.componentRef.setInput('failure', 'no_rate');
     fixture.detectChanges();

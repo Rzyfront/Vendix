@@ -34,6 +34,8 @@ import {
   STATION_CHARGE_SELECT,
   stationBookingCharge,
   stationDepositMinimumCents,
+  stationDepositTerms,
+  type StationDepositTerms,
   type StationBookingCharge,
 } from '../service-stations/station-booking-charge.util';
 
@@ -76,6 +78,8 @@ export interface BookingDepositBlock {
   decision_due_at: Date | null;
   /** S4: `order` = the money was paid on the booking order (rental charge); absent = consumable deposit. */
   source?: 'order';
+  /** QUI-1283: station rules the detail needs to explain the deposit; absent when the station asks none. */
+  terms?: StationDepositTerms & { policy: 'optional' | 'required' };
 }
 
 /**
@@ -158,6 +162,7 @@ export class ReservationDepositsService {
             hold_minutes: true,
             cancel_refund_hours: true,
             leftover_policy: true,
+            accumulates_consumption: true,
             reservation_fee_tax_category_id: true,
             // QUI-1166: the charge rule reads the "cobro para reservar" too.
             booking_prepay_mode: true,
@@ -235,6 +240,7 @@ export class ReservationDepositsService {
             }
           : null,
       decision_due_at: decisionDueAt,
+      ...(policy !== 'none' ? { terms: { policy, ...stationDepositTerms(allocation?.station) } } : {}),
     };
   }
 

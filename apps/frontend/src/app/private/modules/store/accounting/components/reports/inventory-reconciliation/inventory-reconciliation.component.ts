@@ -19,14 +19,15 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 
 /**
- * Conciliación 1435 vs inventario (C5, Ola 3) — papel de trabajo de
+ * Conciliación de las cuentas de inventario (Mapeos) vs inventario (C5, Ola 3) — papel de trabajo de
  * auditoría READ-ONLY. Consume GET
  * /store/accounting/reports/inventory-reconciliation. No persiste nada, no
  * hay sesión de conciliación: compara el último snapshot de
  * inventory_valuation_snapshots (por location/product/variant, snapshot_at
- * <= period_end) contra el saldo de 1435 + descendientes agrupado por
- * accounting_entity_id, y ofrece drill-down de los asientos que tocan
- * 1435* en el período.
+ * <= period_end) contra el saldo de las cuentas que resuelven las llaves de
+ * inventario, agrupado por accounting_entity_id, y ofrece drill-down de los
+ * asientos que las tocan en el período. Si alguna llave no tiene cuenta
+ * válida, el backend manda `warning` y se muestra en rojo.
  */
 interface InventorySnapshotLine {
   location_id: number;
@@ -86,9 +87,14 @@ interface InventoryReconciliationResponse {
   accounting_side: {
     total_balance: number;
     accounts: AccountingSideAccount[];
+    /** Inventory mapping keys with no valid account in this chart. */
+    accounts_unresolved?: string[];
   };
-  difference: number;
+  /** `null` when no inventory key resolves: there is nothing to compare against. */
+  difference: number | null;
   is_reconciled: boolean;
+  /** Why the accounting side is incomplete or missing (points to Mapeos). */
+  warning?: string | null;
   entries_detail: EntryDetailLine[];
 }
 
@@ -123,7 +129,7 @@ interface ApiResponse<T> {
                 class="text-[13px] font-bold text-gray-600 tracking-wide
                          md:text-lg md:font-semibold md:text-text-primary"
               >
-                Conciliación Inventario vs 1435
+                Conciliación de inventario vs contabilidad
               </h2>
               <app-button variant="outline" size="sm" (clicked)="loadReport()">
                 <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
@@ -132,8 +138,8 @@ interface ApiResponse<T> {
 
             <p class="text-xs text-text-secondary">
               Papel de trabajo de auditoría (read-only): último snapshot de
-              inventario por bodega/producto vs saldo contable de la cuenta
-              1435 y sus subcuentas, a la fecha de cierre del período.
+              inventario por bodega/producto vs saldo contable de las cuentas
+              de inventario configuradas en Mapeos, a la fecha de cierre del período.
             </p>
 
             <!-- Filters -->
@@ -189,7 +195,7 @@ interface ApiResponse<T> {
                 <p class="text-[11px] text-text-secondary mt-1">{{ r.inventory_side.snapshot_count }} combinación(es) bodega/producto</p>
               </div>
               <div class="bg-[var(--color-surface)] rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] border border-border p-4">
-                <p class="text-xs text-text-secondary mb-1">Según cuenta 1435 (mayor)</p>
+                <p class="text-xs text-text-secondary mb-1">Según cuentas de inventario (mayor)</p>
                 <p class="text-lg font-bold font-mono">{{ r.accounting_side.total_balance | number: '1.2-2' }}</p>
                 <p class="text-[11px] text-text-secondary mt-1">{{ r.accounting_side.accounts.length }} cuenta(s)</p>
               </div>
@@ -206,13 +212,34 @@ interface ApiResponse<T> {
                   [class.text-success]="r.is_reconciled"
                   [class.text-error]="!r.is_reconciled"
                 >
-                  {{ r.difference | number: '1.2-2' }}
+                  @if (r.difference === null) {
+                    Sin dato
+                  } @else {
+                    {{ r.difference | number: '1.2-2' }}
+                  }
                 </p>
                 <p class="text-[11px] mt-1" [class.text-success]="r.is_reconciled" [class.text-error]="!r.is_reconciled">
-                  {{ r.is_reconciled ? 'Conciliado' : 'Descuadre — revisar drill-down' }}
+                  {{
+                    r.is_reconciled
+                      ? 'Conciliado'
+                      : r.difference === null
+                        ? 'Sin saldo contable para conciliar'
+                        : 'Descuadre — revisar drill-down'
+                  }}
                 </p>
               </div>
             </div>
+
+            @if (r.warning) {
+              <div
+                class="flex items-start gap-2 mb-4 p-3 rounded-lg border border-error bg-error-light text-error text-xs"
+                role="alert"
+                data-testid="reconciliation-mapping-warning"
+              >
+                <app-icon name="alert-triangle" [size]="16"></app-icon>
+                <span>{{ r.warning }}</span>
+              </div>
+            }
 
             <div class="text-xs text-text-secondary mb-4 flex flex-wrap gap-x-4 gap-y-1">
               <span>Entidad contable: <span class="font-mono font-bold text-text-primary">{{ r.accounting_entity_id }}</span></span>
@@ -234,27 +261,27 @@ interface ApiResponse<T> {
 
             <!-- Accounting accounts breakdown -->
             <div class="mb-6">
-              <h3 class="text-sm font-bold text-text-primary mb-2">Cuentas 1435 y descendientes</h3>
+              <h3 class="text-sm font-bold text-text-primary mb-2">Cuentas de inventario (según Mapeos)</h3>
               <app-responsive-data-view
                 [data]="r.accounting_side.accounts"
                 [columns]="accountColumns"
                 [cardConfig]="accountCardConfig"
                 [loading]="false"
-                emptyMessage="Sin cuentas 1435 configuradas para esta entidad"
+                emptyMessage="Sin cuentas de inventario configuradas para esta entidad"
               ></app-responsive-data-view>
             </div>
 
             <!-- Journal entries drill-down -->
             <div>
               <h3 class="text-sm font-bold text-text-primary mb-2">
-                Drill-down: asientos que tocan 1435* en el período ({{ r.entries_detail.length }})
+                Drill-down: asientos que tocan las cuentas de inventario en el período ({{ r.entries_detail.length }})
               </h3>
               <app-responsive-data-view
                 [data]="r.entries_detail"
                 [columns]="entryColumns"
                 [cardConfig]="entryCardConfig"
                 [loading]="false"
-                emptyMessage="Sin movimientos contables en 1435* para este período"
+                emptyMessage="Sin movimientos contables en las cuentas de inventario para este período"
               ></app-responsive-data-view>
             </div>
           } @else {

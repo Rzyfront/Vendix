@@ -6,7 +6,7 @@ import {
   CardComponent,
   EmptyStateComponent,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ModalComponent,
   SelectorComponent,
   StickyHeaderComponent,
@@ -33,7 +33,7 @@ import {
   imports: [
     StickyHeaderComponent,
     CardComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     SelectorComponent,
     EmptyStateComponent,
     ModalComponent,
@@ -50,28 +50,23 @@ import {
       />
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="sticky top-[52px] z-10 bg-background px-2 py-1.5 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          offset="header"
+          label="Plantillas"
+          [total]="visible().length"
+          itemsName="plantillas"
+          placeholder="Buscar plantilla..."
+          [debounceTime]="200"
+          (searchChange)="search.set($event)"
+          [showOptions]="false"
         >
-          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3 sm:items-end">
-            <app-inputsearch
-              class="sm:col-span-2 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              size="sm"
-              placeholder="Buscar plantilla..."
-              [debounceTime]="200"
-              (searchChange)="search.set($event)"
-            />
-            <app-selector
-              label="Categoría"
-              [options]="categoryOptions()"
-              [value]="category()"
-              (valueChange)="category.set('' + $event)"
-            />
-          </div>
-          <h2 class="mt-2 text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-            Plantillas ({{ visible().length }})
-          </h2>
-        </div>
+          <app-selector
+            class="w-36 md:w-56"
+            [options]="categoryOptions()"
+            [value]="category()"
+            (valueChange)="category.set('' + $event)"
+          />
+        </app-list-search-bar>
 
         @if (loading()) {
           <div class="p-4 md:p-6 text-center">

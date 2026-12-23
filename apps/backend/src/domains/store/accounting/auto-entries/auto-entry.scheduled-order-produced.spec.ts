@@ -8,7 +8,7 @@ import { AutoEntryService } from './auto-entry.service';
 describe('AutoEntryService.onScheduledOrderProduced', () => {
   const build = () => {
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) => ({ account_code: key, source: 'default' })),
+      resolveForPosting: jest.fn(async (_o: number, key: string) => ({ account_code: key, source: 'default' })),
     };
     const service = new AutoEntryService(
       { withoutScope: jest.fn() } as any,

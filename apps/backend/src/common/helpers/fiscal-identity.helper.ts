@@ -47,6 +47,7 @@ import {
   DianPartyTaxScheme,
   resolveDianPartyTaxScheme,
 } from '../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-codes';
+import { dian_nit_type_enum } from '@prisma/client';
 import { normalizeNit } from '../utils/nit.util';
 import { VendixHttpException } from '../errors/vendix-http.exception';
 import { ErrorCodes } from '../errors/error-codes';
@@ -118,6 +119,10 @@ export interface FiscalIdentitySource {
   config_name?: string | null;
   /** `organization_settings.settings.fiscal_data` o su equivalente de tienda. */
   fiscal_data?: Record<string, unknown> | null;
+  /** Columna `stores.ciiu_code` / `organizations.ciiu_code` — respaldo del CIIU. */
+  ciiu_code?: string | null;
+  /** Legado `settings.ica.ciiu_code` — último respaldo del CIIU. */
+  ica_ciiu_code?: unknown;
   /** Fila de la entidad contable (`accounting_entities`). */
   entity?: { legal_name?: string | null; name?: string | null } | null;
   /** Fila de `organizations` con campos de respaldo. */
@@ -147,6 +152,332 @@ export interface FiscalIdentitySource {
 function str(source: Record<string, unknown> | null | undefined, key: string) {
   const value = source?.[key];
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// C7 (Parte C) — UNA sola fuente de lectura para los pares nit/tax_id y
+// ciiu/ciiu_code (+ `settings.ica.ciiu_code`).
+//
+// Precedencia documentada: la clave PRINCIPAL de la identidad (`nit`, `ciiu`)
+// gana; la secundaria (`tax_id`, `ciiu_code`, y para el CIIU el legado
+// `settings.ica.ciiu_code`) solo es respaldo cuando la principal está vacía.
+// Es la misma precedencia que el emisor ya aplica al XML, así que toda lectura
+// que use estas funciones deja de divergir de él sin migrar datos: en prod hay
+// 2 tiendas con `tax_id` viejo y 1 con dos CIIU, y la lectura única los resuelve.
+// Los lectores usan `resolveCiiu` (CIIU) y `resolveIdentityNit` /
+// `readOwnerIdentityNit` (NIT); `pick*` son sus piezas internas.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** NIT crudo de la identidad: `nit` gana, `tax_id` es respaldo. */
+export function pickIdentityNit(
+  fiscalData: Record<string, unknown> | null | undefined,
+): string | undefined {
+  return str(fiscalData, 'nit') || str(fiscalData, 'tax_id');
+}
+
+/**
+ * CIIU de la identidad: `ciiu` gana, `ciiu_code` es respaldo y los `fallbacks`
+ * (p. ej. el legado `settings.ica.ciiu_code` o la columna proyectada) van al final.
+ */
+export function pickIdentityCiiu(
+  fiscalData: Record<string, unknown> | null | undefined,
+  ...fallbacks: Array<string | null | undefined>
+): string {
+  const fromFallbacks = fallbacks
+    .map((value) => (typeof value === 'string' ? value.trim() : ''))
+    .find(Boolean);
+  return (
+    str(fiscalData, 'ciiu') || str(fiscalData, 'ciiu_code') || fromFallbacks || ''
+  );
+}
+
+/**
+ * Lo que un dueño fiscal (tienda u organización) guarda sobre su CIIU, en los
+ * tres sitios donde ha vivido.
+ */
+export interface CiiuOwnerSource {
+  /** `settings.fiscal_data` del dueño (claves `ciiu` y `ciiu_code`). */
+  fiscal_data?: Record<string, unknown> | null;
+  /** Columna proyectada `stores.ciiu_code` / `organizations.ciiu_code`. */
+  ciiu_code?: string | null;
+  /** Legado `settings.ica.ciiu_code` del mismo dueño. */
+  ica_ciiu_code?: unknown;
+}
+
+/**
+ * LA lectura del CIIU (C7d, r1 H6). Toda superficie que lee el CIIU del emisor
+ * —XML, GET de identidad de tienda y de organización, tarifas ICA, declaración
+ * ICA y estado fiscal— pasa por aquí para que ninguna aplique su propio orden.
+ *
+ * Por dueño: `fiscal_data.ciiu` > `fiscal_data.ciiu_code` > columna >
+ * `settings.ica.ciiu_code`. Los dueños se recorren en orden (la tienda antes
+ * que su organización) y gana el primero que tenga algún CIIU.
+ *
+ * @returns el CIIU sin espacios, o `null` si ningún dueño lo tiene.
+ */
+export function resolveCiiu(
+  ...owners: Array<CiiuOwnerSource | null | undefined>
+): string | null {
+  for (const owner of owners) {
+    if (!owner) continue;
+    const value = pickIdentityCiiu(
+      owner.fiscal_data,
+      owner.ciiu_code,
+      typeof owner.ica_ciiu_code === 'string' ? owner.ica_ciiu_code : null,
+    );
+    if (value) return value;
+  }
+  return null;
+}
+
+/**
+ * NIT crudo para mostrar en un formulario: el par del JSON (`nit` > `tax_id`)
+ * gana y la columna proyectada (`stores.tax_id` / `organizations.tax_id`) es
+ * respaldo. Misma precedencia que `readOwnerIdentityNit` y el emisor.
+ */
+export function resolveIdentityNit(
+  fiscalData: Record<string, unknown> | null | undefined,
+  columnNit?: string | null,
+): string | undefined {
+  const column = typeof columnNit === 'string' ? columnNit.trim() : '';
+  return pickIdentityNit(fiscalData) || column || undefined;
+}
+
+/**
+ * DV that goes with the NIT chosen by `resolveIdentityNit`: derived (modulo 11)
+ * from that NIT, never the stored one, because a stored DV can belong to the
+ * other key of the pair. Non-NIT documents carry no DV, so the stored value
+ * (if any) is returned untouched for them and when there is no NIT.
+ */
+export function deriveIdentityNitDv(
+  nit: string | null | undefined,
+  nitType: string | null | undefined,
+  storedDv?: string | null,
+): string | null {
+  const type = (nitType ?? '').trim().toUpperCase();
+  if (nit && (!type || type === 'NIT')) {
+    return normalizeNit(nit).dv || null;
+  }
+  return storedDv ?? null;
+}
+
+/**
+ * NIT + DV of a fiscal owner for display: the NIT follows `resolveIdentityNit`
+ * (JSON pair first, projected column as fallback). The stored column DV only
+ * goes with the column NIT; when the rule picked another NIT, the DV is derived
+ * from it. Column reads live here so callers never read them directly.
+ */
+export function resolveIdentityNitWithDv(
+  fiscalData: Record<string, any> | null | undefined,
+  owner: {
+    tax_id?: string | null;
+    tax_id_dv?: string | null;
+    nit_type?: string | null;
+  },
+): { nit: string | null; dv: string | null } {
+  const nit = resolveIdentityNit(fiscalData, owner.tax_id) ?? null;
+  const storedDv = owner.tax_id_dv ?? null;
+  if (!nit || nit === owner.tax_id) return { nit, dv: storedDv };
+  return {
+    nit,
+    dv: deriveIdentityNitDv(
+      nit,
+      (fiscalData?.nit_type as string | undefined) ?? owner.nit_type,
+      storedDv,
+    ),
+  };
+}
+
+/** Identidad mínima del NIT del dueño fiscal (tienda u organización). */
+export interface OwnerIdentityNit {
+  /** NIT sin DV ni separadores; `''` si la identidad no tiene NIT. */
+  nit: string;
+  /** DV derivado (módulo 11), nunca el almacenado. */
+  nit_dv: string;
+  /** Tipo de documento (`NIT`, `CC`...), `NIT` si la identidad no lo declara o no es válido. */
+  nit_type: dian_nit_type_enum;
+}
+
+const DIAN_NIT_TYPES: readonly string[] = Object.values(dian_nit_type_enum);
+
+function toDianNitType(value: string | null | undefined): dian_nit_type_enum {
+  const v = (value ?? '').trim().toUpperCase();
+  return DIAN_NIT_TYPES.includes(v)
+    ? (v as dian_nit_type_enum)
+    : dian_nit_type_enum.NIT;
+}
+
+export interface OwnerIdentityScope {
+  organization_id: number;
+  /** Con valor: el dueño es la tienda; `null`: es la organización. */
+  store_id: number | null;
+}
+
+/**
+ * Lee NIT/DV/tipo de la identidad fiscal del dueño: `fiscal_data` (par
+ * `nit`/`tax_id`) y, si está vacío, la columna proyectada (`stores.tax_id` /
+ * `organizations.tax_id`). Las organizaciones de prod guardan su identidad solo
+ * en columnas, por eso el respaldo importa. `db` debe ignorar el scope del tenant.
+ */
+export async function readOwnerIdentityNit(
+  db: any,
+  owner: OwnerIdentityScope,
+): Promise<OwnerIdentityNit> {
+  let fiscalData: Record<string, unknown> | null = null;
+  let columnNit: string | null | undefined;
+  let columnType: string | null | undefined;
+
+  if (owner.store_id != null) {
+    const store = await db.stores.findFirst({
+      where: { id: owner.store_id, organization_id: owner.organization_id },
+      select: {
+        tax_id: true,
+        nit_type: true,
+        store_settings: { select: { settings: true } },
+      },
+    });
+    fiscalData = (store?.store_settings?.settings as any)?.fiscal_data ?? null;
+    columnNit = store?.tax_id;
+    columnType = store?.nit_type;
+  } else {
+    const organization = await db.organizations.findUnique({
+      where: { id: owner.organization_id },
+      select: {
+        tax_id: true,
+        organization_settings: { select: { settings: true } },
+      },
+    });
+    fiscalData =
+      (organization?.organization_settings?.settings as any)?.fiscal_data ??
+      null;
+    columnNit = organization?.tax_id;
+  }
+
+  const { number } = normalizeNit(pickIdentityNit(fiscalData) || columnNit);
+  const nit_type = toDianNitType(str(fiscalData, 'nit_type') || columnType);
+  return {
+    nit: number,
+    // Solo un NIT lleva DV (módulo 11); CC/CE/etc. no.
+    nit_dv: deriveIdentityNitDv(number, nit_type, null) ?? '',
+    nit_type,
+  };
+}
+
+/**
+ * C7a — la configuración DIAN toma NIT/DV/tipo de la identidad fiscal del dueño.
+ *
+ * - Payload sin NIT ⇒ se usa el de la identidad.
+ * - Payload con NIT distinto (normalizado: sin puntos, guiones ni DV) ⇒
+ *   `DIAN_CONFIG_NIT_MISMATCH_001` (400).
+ * - Identidad sin NIT ⇒ MISMO código con detalle que pide completar Identidad
+ *   fiscal (decisión conservadora: nunca se guarda un NIT que la identidad no
+ *   respalda, porque la guarda de emisión lo rechazaría al emitir).
+ *
+ * El DV y el tipo guardados son SIEMPRE los de la identidad: el DV del payload
+ * se ignora (se deriva por módulo 11) y el tipo del payload no puede divergir.
+ */
+export async function resolveDianConfigNitFromIdentity(
+  db: any,
+  owner: OwnerIdentityScope,
+  provided_nit: string | null | undefined,
+): Promise<OwnerIdentityNit> {
+  const identity = await readOwnerIdentityNit(db, owner);
+  const provided = normalizeNit(provided_nit).number;
+
+  if (!identity.nit) {
+    throw new VendixHttpException(
+      ErrorCodes.DIAN_CONFIG_NIT_MISMATCH_001,
+      'La identidad fiscal no tiene NIT. Complétalo en Identidad fiscal antes de configurar la DIAN.',
+      { identity_nit: null, provided_nit: provided || null },
+    );
+  }
+  if (
+    provided &&
+    provided !== identity.nit &&
+    provided !== `${identity.nit}${identity.nit_dv}`
+  ) {
+    throw new VendixHttpException(
+      ErrorCodes.DIAN_CONFIG_NIT_MISMATCH_001,
+      `El NIT ${provided} no coincide con el de la identidad fiscal (${identity.nit}). Cámbialo en Identidad fiscal; la configuración DIAN usa ese mismo NIT.`,
+      { identity_nit: identity.nit, provided_nit: provided },
+    );
+  }
+  return identity;
+}
+
+/**
+ * C7 (r4 H5): una configuración DIAN en producción y habilitada es del NIT de su
+ * certificado. Si la identidad ya tiene otro NIT (DV o tipo), editarla con NIT
+ * en el payload no la reescribe: 409 `DIAN_CONFIG_NIT_REENABLE_001`. Cualquier
+ * otra fila (pruebas, no habilitada) o el mismo NIT se dejan pasar.
+ */
+export function assertDianConfigNitNotRewritten(
+  config: {
+    environment?: string | null;
+    enablement_status?: string | null;
+    nit?: string | null;
+    nit_dv?: string | null;
+    nit_type?: string | null;
+  },
+  identity: OwnerIdentityNit | null,
+): void {
+  if (!identity) return;
+  if (config.environment !== 'production' || config.enablement_status !== 'enabled') {
+    return;
+  }
+  const digits = (v: unknown) => String(v ?? '').replace(/\D/g, '');
+  const differs =
+    digits(config.nit) !== digits(identity.nit) ||
+    (!!config.nit_dv && String(config.nit_dv) !== String(identity.nit_dv)) ||
+    (!!config.nit_type && config.nit_type !== identity.nit_type);
+  if (differs) {
+    throw new VendixHttpException(ErrorCodes.DIAN_CONFIG_NIT_REENABLE_001, undefined, {
+      stored_nit: digits(config.nit),
+      identity_nit: identity.nit,
+    });
+  }
+}
+
+/** Código del aviso aditivo que devuelve el guardado de la identidad (C7e). */
+export const DIAN_NIT_CHANGED_WARNING_CODE = 'DIAN_NIT_CHANGED_WITH_ACTIVE_DIAN';
+
+export interface FiscalDataSaveWarning {
+  code: string;
+  message: string;
+}
+
+/**
+ * C7e — aviso (NUNCA bloqueo) al cambiar el NIT de la identidad con la DIAN ya
+ * activa. «Activa» = misma definición que la compuerta de emisión: producción +
+ * `enablement_status = 'enabled'`. El certificado y la habilitación son del NIT
+ * anterior, y el cambio no se propaga solo a `dian_configurations`.
+ */
+export async function buildDianNitChangedWarning(
+  db: any,
+  owner: OwnerIdentityScope,
+  previous_nit: string | null | undefined,
+  next_nit: string | null | undefined,
+): Promise<FiscalDataSaveWarning | null> {
+  const previous = normalizeNit(previous_nit).number;
+  const next = normalizeNit(next_nit).number;
+  if (!previous || !next || previous === next) return null;
+
+  const active = await db.dian_configurations.findFirst({
+    where: {
+      organization_id: owner.organization_id,
+      store_id: owner.store_id,
+      environment: 'production',
+      enablement_status: 'enabled',
+    },
+    select: { id: true },
+  });
+  if (!active) return null;
+
+  return {
+    code: DIAN_NIT_CHANGED_WARNING_CODE,
+    message:
+      'Cambiaste el NIT con la facturación electrónica activa. El certificado y la habilitación DIAN son del NIT anterior: revisa Config DIAN.',
+  };
 }
 
 /** Une un código de responsabilidad singular con el array, deduplicando. */
@@ -208,7 +539,7 @@ function buildFiscalIdentity(
   const fiscalData = source.fiscal_data ?? null;
   const missing: MissingFiscalField[] = [];
 
-  const rawNit = str(fiscalData, 'nit') || str(fiscalData, 'tax_id') || source.nit;
+  const rawNit = pickIdentityNit(fiscalData) || source.nit;
   const { number: nit, dv } = normalizeNit(rawNit);
 
   const legal_name =
@@ -259,7 +590,12 @@ function buildFiscalIdentity(
         source.organization?.fiscal_responsibilities,
       ),
       tax_scheme: str(fiscalData, 'tax_scheme'),
-      ciiu_code: str(fiscalData, 'ciiu') || str(fiscalData, 'ciiu_code'),
+      ciiu_code:
+        resolveCiiu({
+          fiscal_data: fiscalData,
+          ciiu_code: source.ciiu_code,
+          ica_ciiu_code: source.ica_ciiu_code,
+        }) ?? '',
     },
   };
 }

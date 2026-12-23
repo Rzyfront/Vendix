@@ -20,8 +20,15 @@
 #                                         Si DEVELOPMENT cambió desde las pruebas, no publica. No toca la distribución.
 #   ./apply-spa-rewrite.sh verify-pages   confirma que LIVE es CODE, espera la propagación y exige varias pasadas
 #                                         seguidas con MARKETING_PAGES en 200 y la ruta inexistente en 404
-#                                         (solo el PoP del runner, sobre VERIFY_HOST=vendix.online).
+#                                         (solo el PoP del runner, sobre VERIFY_HOST=vendix.online). Con
+#                                         VERIFY_STORE_HOST también una tienda: rutas de la app en 200 y la
+#                                         inexistente en 404 si STORE_UNKNOWN_404 está encendido (SEO-TECH-03).
 #   ./apply-spa-rewrite.sh restore        republica el respaldo LIVE de prepare (o CODE=<archivo>) sin pruebas.
+#   ./apply-spa-rewrite.sh drill          ensayo de la vuelta atrás sin riesgo (.github/workflows/spa-rewrite-drill.yml):
+#                                         respalda LIVE, corre verify-pages con una página inexistente inyectada
+#                                         (DRILL_PAGE) que DEBE fallar, y entonces restore republica el MISMO código
+#                                         LIVE. El tráfico no cambia: la función queda idéntica. Falla si el fallo
+#                                         inyectado no se detecta o si LIVE no queda igual al respaldo.
 set -euo pipefail
 shopt -s inherit_errexit 2>/dev/null || true
 
@@ -86,6 +93,13 @@ verify_pages() {
   local host="${VERIFY_HOST:-vendix.online}" initial="${VERIFY_INITIAL_SLEEP:-60}" pause="${VERIFY_SLEEP:-30}"
   local need="${VERIFY_PASSES:-3}" deadline="${VERIFY_DEADLINE:-600}" pages i=0 passes=0 start bad code p
   pages=$(marketing_pages "$CODE")
+  local store_unknown=200
+  grep -q '^var STORE_UNKNOWN_404 = true;' "$CODE" && store_unknown=404
+  local STORE_VERIFY_PAGES="${STORE_VERIFY_PAGES:-/ /catalog /cart /checkout /account /auth/login}"
+  # Ensayo (drill): páginas extra que deben responder 200; una inexistente fuerza el fallo inyectado.
+  if [ -n "${VERIFY_EXTRA_PAGES:-}" ]; then
+    pages="$pages"$'\n'"$(printf '%s\n' $VERIFY_EXTRA_PAGES)"
+  fi
   fetch_live "$STATE_DIR/live-now.js"
   if ! cmp -s "$STATE_DIR/live-now.js" "$CODE"; then
     echo "✘ El código LIVE de $FN_NAME no es el que se publicó ($CODE)."
@@ -103,6 +117,16 @@ verify_pages() {
     done <<< "$pages"
     code=$(http_code "https://$host/ruta-que-no-existe-seo-smoke")
     [ "$code" = "404" ] || bad="$bad /ruta-que-no-existe-seo-smoke=$code(esperado 404)"
+    # SEO-TECH-03: con VERIFY_STORE_HOST también se vigila una tienda real: sus rutas de la app en 200 y,
+    # si el código publicado tiene STORE_UNKNOWN_404 encendido, la ruta inexistente en 404 (si no, en 200).
+    if [ -n "${VERIFY_STORE_HOST:-}" ]; then
+      for p in $STORE_VERIFY_PAGES; do
+        code=$(http_code "https://$VERIFY_STORE_HOST$p")
+        [ "$code" = "200" ] || bad="$bad $VERIFY_STORE_HOST$p=$code"
+      done
+      code=$(http_code "https://$VERIFY_STORE_HOST/ruta-que-no-existe-seo-smoke")
+      [ "$code" = "$store_unknown" ] || bad="$bad $VERIFY_STORE_HOST/ruta-que-no-existe-seo-smoke=$code(esperado $store_unknown)"
+    fi
     if [ -z "$bad" ]; then
       passes=$((passes + 1))
       echo "  Intento $i: OK ($passes/$need pasadas limpias seguidas)."
@@ -191,8 +215,8 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 /.well-known/apple-app-site-association /.well-known/apple-app-site-association
 /precios 301:https://vendix.online/pricing
 /pricing 301:https://vendix.online/pricing www.vendix.online
-/precios /index.html tienda-demo.vendix.online
-/precios /index.html midominio.com
+/precios /precios tienda-demo.vendix.online
+/precios /precios midominio.com
 / 301:https://mesura.beauty/ www.mesura.beauty
 /productos/labial-rojo 301:https://mesura.beauty/productos/labial-rojo www.mesura.beauty
 / /index.html mesura.beauty
@@ -202,7 +226,7 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 /auth/login /noindex/index.html
 /pqr/consultar/T-123 /noindex/index.html
 /super-admin/dashboard /noindex/index.html
-/ruta-que-no-existe-seo-smoke /index.html tienda-demo.vendix.online
+/ruta-que-no-existe-seo-smoke /ruta-que-no-existe-seo-smoke tienda-demo.vendix.online
 /cart /noindex/index.html tienda-demo.vendix.online
 /checkout /noindex/index.html mesura.beauty
 /pedido/0b6f5c1e-2d3a-4e5f-8a9b-1c2d3e4f5a6b /noindex/index.html tienda-demo.vendix.online
@@ -332,6 +356,7 @@ PY
     fi
     echo "→ spa-rewrite.js difiere del código LIVE (respaldo en $LIVE_BACKUP)."
     node "$DIR/spa-rewrite.test.cjs"
+    node "$DIR/store-routes-drift.test.cjs"
     is_associated || die "La función no está asociada a $DIST_ID. La primera asociación se hace a mano: baseline + apply."
     echo "→ Subiendo $CODE a DEVELOPMENT (no afecta tráfico)"
     etag=$(update_function)
@@ -367,6 +392,26 @@ PY
     fetch_live "$STATE_DIR/live-now.js"
     cmp -s "$STATE_DIR/live-now.js" "$CODE" || die "Se publicó $CODE pero LIVE no coincide; revisa la función a mano."
     echo "✔ Versión anterior publicada desde $CODE."
+    ;;
+
+  drill)
+    function_exists || die "La función $FN_NAME no existe; no hay nada que ensayar."
+    fetch_live "$LIVE_BACKUP"
+    echo "→ Ensayo: respaldo LIVE en $LIVE_BACKUP ($(wc -c < "$LIVE_BACKUP") bytes)."
+    drill_page="${DRILL_PAGE:-/ensayo-vuelta-atras-tech15}"
+    echo "→ Fallo inyectado: se exige 200 en $drill_page, que no existe."
+    if CODE="$LIVE_BACKUP" VERIFY_EXTRA_PAGES="$drill_page" VERIFY_INITIAL_SLEEP=0 VERIFY_PASSES=1 \
+      VERIFY_SLEEP=5 VERIFY_DEADLINE=20 verify_pages; then
+      die "El fallo inyectado NO se detectó: verify-pages pasó con $drill_page. La vuelta atrás no se ensayó."
+    fi
+    echo "✔ verify-pages detectó el fallo inyectado. Ejecutando la vuelta atrás (restore del mismo código LIVE)…"
+    CODE="$LIVE_BACKUP" "$0" restore
+    fetch_live "$STATE_DIR/live-after-drill.js"
+    cmp -s "$STATE_DIR/live-after-drill.js" "$LIVE_BACKUP" || die "Tras el ensayo LIVE no coincide con el respaldo; revisa la función a mano."
+    echo "→ Comprobando que las páginas reales siguen bien tras el ensayo…"
+    CODE="$LIVE_BACKUP" VERIFY_INITIAL_SLEEP=0 VERIFY_PASSES=1 verify_pages \
+      || die "Tras el ensayo las páginas comerciales no responden como antes."
+    echo "✔ Ensayo completo: fallo detectado, vuelta atrás ejecutada y LIVE idéntico al de antes."
     ;;
 
   *) echo "Uso: $0 {test|baseline|apply|verify|rollback|prepare|publish|verify-pages|restore}"; exit 1 ;;

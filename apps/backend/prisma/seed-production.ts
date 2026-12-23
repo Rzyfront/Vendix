@@ -10,23 +10,24 @@ import { getPrismaClient, disconnectPrisma } from './seeds/shared/client';
 import { seedDefaultTemplates } from './seeds/default-templates.seed';
 import { seedPermissionsAndRoles } from './seeds/permissions-roles.seed';
 import { seedPlatformCrmRole } from './seeds/platform-crm-role.seed';
-import { seedDefaultAccountMappings } from './seeds/default-account-mappings.seed';
 import { seedDefaultPayrollRules } from './seeds/default-payroll-rules.seed';
 import { seedAIEngineApps } from './seeds/ai-engine-apps.seed';
 import { seedAIAgents } from './seeds/ai-agents.seed';
 import { seedSystemPaymentMethods } from './seeds/system-payment-methods.seed';
 import { seedSubscriptionPlans } from './seeds/subscription-plans.seed';
+import { seedPqrAnonUser } from './seeds/pqr-anon-user.seed';
 
 const seeds = [
   { name: 'Default Templates', fn: seedDefaultTemplates },
   { name: 'Permissions & Roles', fn: seedPermissionsAndRoles },
   { name: 'Vendix Platform CRM Role', fn: seedPlatformCrmRole },
-  { name: 'Default Account Mappings', fn: seedDefaultAccountMappings },
   { name: 'Default Payroll Rules', fn: seedDefaultPayrollRules },
   { name: 'AI Engine Applications', fn: seedAIEngineApps },
   { name: 'AI Agents', fn: seedAIAgents },
   { name: 'System Payment Methods', fn: seedSystemPaymentMethods },
   { name: 'Subscription Plans (Default Trial)', fn: seedSubscriptionPlans },
+  // QUI-1202: sin este usuario, todo PQRS público falla con SUP_PQR_002.
+  { name: 'PQR Anonymous User', fn: seedPqrAnonUser },
 ];
 
 async function main() {

@@ -71,3 +71,43 @@ describe('pos-sale-ticket: customer name', () => {
     expect(out.customer.name).toBe('Ana Ruiz');
   });
 });
+
+describe('pos-sale-ticket: vendedor y cajero (QUI-1284)', () => {
+  const provider = new PosSaleTicketDataProvider({} as any);
+  const map = (order: any) =>
+    (provider as any).mapOrderToStandardModel(order) as any;
+  const ana = { id: 2, first_name: 'Ana', last_name: 'Ruiz' };
+  const juan = { id: 3, first_name: 'Juan', last_name: 'Pérez' };
+  const withPeople = (settings: any, collected_by: any) => {
+    const order = baseOrder({ id: 9, first_name: 'C', last_name: 'D', addresses: [] });
+    order.users_orders_seller = ana;
+    order.users_orders_created_by = ana;
+    order.channel = 'pos';
+    order.payments = [{ state: 'succeeded', collected_by, cash_register_movements: [] }];
+    order.stores.store_settings = { settings };
+    return order;
+  };
+
+  it('Juan cobra, vendedora Ana: cajero Juan y vendedor Ana', () => {
+    const out = map(withPeople({ pos: { seller_code_enabled: true } }, juan));
+    expect(out.document.cashier_name).toBe('Juan Pérez');
+    expect(out.document.seller_name).toBe('Ana Ruiz');
+  });
+
+  it('orden que creó un cliente en línea: el tiquete no lo imprime como vendedor', () => {
+    const order = withPeople({ pos: { seller_code_enabled: true } }, juan);
+    order.users_orders_seller = null;
+    order.users_orders_created_by = { ...ana, user_roles: [{ roles: { name: 'customer' } }] };
+    expect(map(order).document.seller_name).toBeUndefined();
+  });
+
+  it('función apagada: el tiquete no gana cajero (como hoy)', () => {
+    const out = map(withPeople({}, juan));
+    expect(out.document.cashier_name).toBeUndefined();
+  });
+
+  it('función encendida y pago sin cobrador: sin cajero', () => {
+    const out = map(withPeople({ pos: { seller_code_enabled: true } }, null));
+    expect(out.document.cashier_name).toBeUndefined();
+  });
+});

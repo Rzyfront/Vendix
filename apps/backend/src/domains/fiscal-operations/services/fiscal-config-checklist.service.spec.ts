@@ -22,7 +22,7 @@ describe('FiscalConfigChecklistService', () => {
     puc: { exists: true, total_accounts: 120, postable_accounts: 98 },
     accounting_period: { id: 1, name: 'FY2026' },
     default_taxes: { total_categories: 2, total_rates: 4, categories: [] },
-    accounting_mappings: { total: 12, mapped_keys: [] },
+    accounting_mappings: { total: 12, mapped_keys: [], suspense_keys: [], complete: true },
     initial_inventory: null,
     payroll_config: { enabled: false, has_minimal: true },
     satisfied_steps: ['dian_config'],
@@ -47,8 +47,12 @@ describe('FiscalConfigChecklistService', () => {
       invoice_resolutions: {
         count: jest.fn().mockResolvedValue(1),
       },
-      uvt_values: {
-        findFirst: jest.fn().mockResolvedValue({ id: 1, value_cop: '49799' }),
+      uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
+      official_uvt_values: {
+        findFirst: jest.fn().mockResolvedValue({
+          year: new Date().getFullYear(),
+          value_cop: '49799',
+        }),
       },
       ...overrides.unscoped,
     };
@@ -106,6 +110,57 @@ describe('FiscalConfigChecklistService', () => {
     }
   });
 
+  it('sin la UVT del año avisa que está usando la anterior (QUI-1207)', async () => {
+    const year = new Date().getFullYear();
+    const { service } = createService({
+      unscoped: {
+        official_uvt_values: {
+          findFirst: jest
+            .fn()
+            .mockResolvedValue({ year: year - 1, value_cop: '49799' }),
+        },
+      },
+    });
+
+    const result = await service.build(context as any);
+    const uvt = result.items.find((item) => item.key === 'uvt_current_year')!;
+
+    expect(uvt.complete).toBe(false);
+    expect(uvt.detail).toBe(
+      `Falta la UVT ${year}: se está usando la de ${year - 1} (49799). Vendix la carga para todas las tiendas; no tienes que registrarla.`,
+    );
+    // Solo aviso: sin botón que invite a crear un valor propio.
+    expect(uvt.action).toBeUndefined();
+    expect(uvt.link_hint).toBe('');
+  });
+
+  it('el 31 de diciembre de noche no pide todavía la UVT del año siguiente (QUI-1207)', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2027-01-01T01:00:00Z'));
+    try {
+      const { service } = createService({
+        unscoped: {
+          store_settings: {
+            findFirst: jest.fn().mockResolvedValue({
+              settings: {},
+              stores: { timezone: 'America/Bogota' },
+            }),
+          },
+          official_uvt_values: {
+            findFirst: jest
+              .fn()
+              .mockResolvedValue({ year: 2026, value_cop: '52374' }),
+          },
+        },
+      });
+      const result = await service.build(context as any);
+      expect(
+        result.items.find((item) => item.key === 'uvt_current_year')!.complete,
+      ).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('computes a partial percentage when sources are missing', async () => {
     const { service } = createService({
       prefill: {
@@ -113,10 +168,15 @@ describe('FiscalConfigChecklistService', () => {
         legal_data: { nit: '900123456', nit_dv: null, fiscal_regime: null },
         dian_config: null,
         satisfied_steps: [],
-        accounting_mappings: { total: 0, mapped_keys: [] },
+        accounting_mappings: {
+          total: 0,
+          mapped_keys: [],
+          suspense_keys: ['invoice.validated.revenue'],
+          complete: false,
+        },
       },
       unscoped: {
-        uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
+        official_uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
       },
     });
 
@@ -129,8 +189,43 @@ describe('FiscalConfigChecklistService', () => {
     expect(byKey.dian_config.complete).toBe(false);
     expect(byKey.accounting_mappings.complete).toBe(false);
     expect(byKey.uvt_current_year.complete).toBe(false);
+    expect(byKey.uvt_current_year.action?.label).toBe('Registrar UVT');
     // 6 of 10 complete
     expect(result.completion_pct).toBe(60);
+  });
+
+  // r5 H1 — the defaults live in code (D4): a new organization has no rows.
+  it('marks Mapeos complete without rows when the system accounts exist in the plan', async () => {
+    const { service } = createService({
+      prefill: {
+        ...completePrefill,
+        accounting_mappings: { total: 0, mapped_keys: [], suspense_keys: [], complete: true },
+      },
+    });
+    const result = await service.build(context as any);
+    const item = result.items.find((i) => i.key === 'accounting_mappings')!;
+    expect(item.complete).toBe(true);
+    expect(item.detail).toBe('Las cuentas del sistema existen en tu plan de cuentas');
+  });
+
+  it('names how many concepts would go to Partidas por Clasificar', async () => {
+    const { service } = createService({
+      prefill: {
+        ...completePrefill,
+        accounting_mappings: {
+          total: 0,
+          mapped_keys: [],
+          suspense_keys: ['a', 'b'],
+          complete: false,
+        },
+      },
+    });
+    const result = await service.build(context as any);
+    const item = result.items.find((i) => i.key === 'accounting_mappings')!;
+    expect(item.complete).toBe(false);
+    expect(item.detail).toBe(
+      '2 concepto(s) sin cuenta válida en tu plan: sus asientos van a Partidas por Clasificar',
+    );
   });
 
   it('marks payroll and withholding as not-applicable (complete) when their areas are INACTIVE', async () => {

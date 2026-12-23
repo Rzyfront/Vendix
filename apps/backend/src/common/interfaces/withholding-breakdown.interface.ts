@@ -45,7 +45,7 @@ export interface WithholdingLine {
   role: WithholdingRoleValue;
   /**
    * Mapping key (the `account_role` segment) Block C resolves via
-   * `AccountMappingService.getMapping(org, 'withholding.{role}.{type}_{suffix}')`.
+   * the mapping key `withholding.{role}.{type}_{suffix}` (resolver: validated by meaning when posting).
    * e.g. 'withholding.practiced.retefuente_payable',
    *      'withholding.suffered.reteiva_receivable'.
    */
@@ -84,4 +84,26 @@ export function buildWithholdingAccountRole(
 ): string {
   const is_liability = role === 'practiced' || role === 'self';
   return `withholding.${role}.${type}_${is_liability ? 'payable' : 'receivable'}`;
+}
+
+/**
+ * Splits a breakdown by the legal role of each line.
+ *
+ * `self` (autorretención) never settles a receivable or a payable: the customer
+ * pays 100 % of the document and the store books, on its own, DR advance of tax
+ * / CR liability with the DIAN. `practiced` and `suffered` do move the
+ * counterparty balance (CxP / CxC). Every accounting handler that subtracts
+ * the breakdown from a counterparty balance must use `others`; only the
+ * dedicated self-withholding entry uses `self`.
+ */
+export function splitWithholdingByRole(breakdown?: WithholdingLine[] | null): {
+  self: WithholdingLine[];
+  others: WithholdingLine[];
+} {
+  const self: WithholdingLine[] = [];
+  const others: WithholdingLine[] = [];
+  for (const line of breakdown ?? []) {
+    (line.role === 'self' ? self : others).push(line);
+  }
+  return { self, others };
 }

@@ -1,0 +1,141 @@
+<div class="kitchen-settings">
+  <div>
+    <p class="ks-label">Modo de cocina</p>
+    <p class="ks-hint">Cómo llegan los pedidos a cocina cuando tu equipo los envía.</p>
+  </div>
+
+  <div class="ks-mode-grid" role="radiogroup" aria-label="Modo de cocina">
+    @for (opt of modes; track opt.value) {
+      <button
+        type="button"
+        role="radio"
+        class="ks-mode-card"
+        [class.selected]="opt.value === mode()"
+        [attr.aria-checked]="opt.value === mode()"
+        [attr.data-testid]="'kitchen-mode-' + opt.value"
+        (click)="selectMode(opt.value)"
+      >
+        <span class="ks-mode-icon" aria-hidden="true">
+          <app-icon [name]="opt.icon" [size]="20" />
+        </span>
+        <span class="ks-mode-title">{{ opt.title }}</span>
+        @if (opt.badge) {
+          <app-badge variant="info" size="xs" badgeStyle="outline">{{ opt.badge }}</app-badge>
+        }
+        <span class="ks-mode-desc">{{ opt.description }}</span>
+        @if (opt.value === mode()) {
+          <span class="ks-mode-check" aria-hidden="true">
+            <app-icon name="check" [size]="14" />
+          </span>
+        }
+      </button>
+    }
+  </div>
+
+  <p class="ks-summary">
+    <app-icon name="info" [size]="13" />
+    <span>{{ selectedMode().onFire }}</span>
+  </p>
+
+  @if (isHybrid()) {
+    <div class="ks-panel" data-testid="hybrid-printing">
+      <div>
+        <p class="ks-label">
+          <app-icon name="printer" [size]="14" />
+          ¿Cuándo se imprime la comanda?
+        </p>
+        <p class="ks-hint">
+          El pedido siempre llega a la pantalla de cocina. Esto decide cuándo sale
+          además en papel. «Imprimir comanda» funciona siempre.
+        </p>
+      </div>
+
+      <div class="ks-choice-list" role="radiogroup" aria-label="Cuándo se imprime la comanda">
+        @for (opt of triggers; track opt.value) {
+          <button
+            type="button"
+            role="radio"
+            class="ks-choice"
+            [class.selected]="opt.value === trigger()"
+            [attr.aria-checked]="opt.value === trigger()"
+            [attr.data-testid]="'print-trigger-' + opt.value"
+            (click)="selectTrigger(opt.value)"
+          >
+            <span class="ks-radio" aria-hidden="true"></span>
+            <span class="ks-choice-icon" aria-hidden="true">
+              <app-icon [name]="opt.icon" [size]="16" />
+            </span>
+            <span class="ks-choice-copy">
+              <span class="ks-choice-title">
+                {{ opt.title }}
+                @if (opt.badge) {
+                  <app-badge variant="info" size="xs" badgeStyle="outline">{{ opt.badge }}</app-badge>
+                }
+              </span>
+              <span class="ks-choice-desc">{{ opt.description }}</span>
+            </span>
+          </button>
+        }
+      </div>
+
+      <div class="ks-divider"></div>
+
+      <div>
+        <p class="ks-label">
+          <app-icon name="chef-hat" [size]="14" />
+          Estaciones que imprimen
+          @if (stations().length > 0) {
+            <span class="ks-count">{{ printingCount() }} de {{ stations().length }}</span>
+          }
+        </p>
+        <p class="ks-hint">
+          Las estaciones apagadas solo muestran sus tickets en pantalla: nunca
+          imprimen solas.
+        </p>
+      </div>
+
+      @if (stationsLoading()) {
+        <div class="ks-loading"><app-spinner size="sm" /></div>
+      } @else if (stationsError()) {
+        <app-alert-banner variant="warning" icon="alert-triangle">
+          No se pudieron cargar las estaciones.
+          <button type="button" class="ks-link" (click)="retryStations()">Reintentar</button>
+        </app-alert-banner>
+      } @else if (stations().length === 0) {
+        <p class="ks-hint">Aún no hay estaciones activas. Créalas en Restaurante › KDS › Configuración.</p>
+      } @else {
+        <ul class="ks-station-list">
+          @for (s of stations(); track s.id) {
+            <li class="ks-station" [attr.data-testid]="'station-print-' + s.id">
+              <span class="ks-station-copy">
+                <span class="ks-station-name">
+                  {{ s.name }}
+                  @if (s.is_default) {
+                    <app-badge variant="primary" size="xs" badgeStyle="outline">Por defecto</app-badge>
+                  }
+                </span>
+                <span class="ks-station-mode">
+                  <app-icon [name]="stationPrints(s.id) ? 'printer' : 'monitor'" [size]="12" />
+                  {{ stationPrints(s.id) ? 'Pantalla y comanda impresa' : 'Solo pantalla' }}
+                </span>
+              </span>
+              <app-toggle
+                [checked]="stationPrints(s.id)"
+                [ariaLabel]="'Imprimir comandas de ' + s.name"
+                (toggled)="setStationPrints(s.id, $event)"
+              />
+            </li>
+          }
+        </ul>
+      }
+
+      <p class="ks-footnote">
+        <app-icon name="alert-circle" [size]="13" />
+        <span>
+          La comanda se imprime en la impresora del equipo que hace la acción. Si
+          la impresora falla, el pedido igual avanza en cocina y verás un aviso.
+        </span>
+      </p>
+    </div>
+  }
+</div>

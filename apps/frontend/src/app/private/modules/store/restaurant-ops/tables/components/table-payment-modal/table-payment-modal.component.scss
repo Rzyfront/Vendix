@@ -55,7 +55,7 @@
 
       &.amount {
         font-size: 1.05rem;
-        color: var(--color-primary, #2f6f4e);
+        color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
       }
     }
 
@@ -64,6 +64,24 @@
       font-size: 0.78rem;
       color: var(--color-text-primary, #111827);
       word-break: break-all;
+    }
+  }
+}
+
+.confirm-receipt {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+
+  h4 {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--color-text-primary, #111827);
+
+    span {
+      font-weight: 400;
+      color: var(--color-text-secondary, #6b7280);
     }
   }
 }
@@ -77,7 +95,7 @@
   margin: 0;
 
   app-icon {
-    color: var(--color-primary, #2f6f4e);
+    color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
     flex-shrink: 0;
   }
 }

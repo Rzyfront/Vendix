@@ -8,6 +8,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
   ValidateIf,
   ValidateNested,
@@ -91,6 +92,15 @@ export class StreamIntentDto {
   @IsOptional()
   @IsIn(['approved', 'rejected', 'resume'])
   continuation?: 'approved' | 'rejected' | 'resume';
+
+  /**
+   * Opaque id of the decided `ai_agent_write_batches` row for a batch
+   * continuation. The server loads the real outcome from DB; the client never
+   * dictates prompt text.
+   */
+  @IsOptional()
+  @IsUUID()
+  batch_id?: string;
 
   @IsOptional()
   @IsObject()

@@ -5,6 +5,10 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 
 import {
+  matchesEntityRule,
+  PRODUCT_CATEGORY_ACCOUNT_RULE,
+} from '../../accounting/shared/entity-account-code';
+import {
   AIU_BUCKETS,
   InvoiceProfileConfig,
 } from './invoice-profile-config.contract';
@@ -148,7 +152,7 @@ export class ProfileAccountingValidator {
       // la misma respuesta que daría el selector: no hay cuentas entre las que
       // elegir.
       return refs_by_config.map((refs) =>
-        refs.map((ref) => notInChart(ref, puc_label)),
+        refs.map((ref) => revenueClassIssue(ref) ?? notInChart(ref, puc_label)),
       );
     }
 
@@ -168,6 +172,8 @@ export class ProfileAccountingValidator {
     return refs_by_config.map((refs) =>
       refs
         .map((ref): ProfileAccountIssue | null => {
+          const class_issue = revenueClassIssue(ref);
+          if (class_issue) return class_issue;
           const accepts_entries = accepts_by_code.get(ref.code);
           if (accepts_entries === undefined) {
             return notInChart(ref, puc_label);
@@ -210,6 +216,22 @@ interface AccountRef {
   code: string;
 }
 
+/**
+ * r11 H12 — el ingreso del AIU (`revenue_account_by_bucket`) asienta como
+ * ingreso: la MISMA regla 41/42 (sin 4175 devoluciones) que la categoría de
+ * producto, reutilizada y no reescrita. Sin ella se guardaba un 1105 o un 4175
+ * que existe en el PUC y rompe el asiento al emitir.
+ */
+function revenueClassIssue(ref: AccountRef): ProfileAccountIssue | null {
+  if (!ref.field.startsWith('accounting.revenue_account_by_bucket.')) return null;
+  if (matchesEntityRule(ref.code, PRODUCT_CATEGORY_ACCOUNT_RULE)) return null;
+  return {
+    field: ref.field,
+    code: 'ACCOUNT_CLASS_NOT_ALLOWED',
+    message: `La cuenta «${ref.code}» no sirve como ingreso del AIU: debe ser ${PRODUCT_CATEGORY_ACCOUNT_RULE.allowed_label}.`,
+  };
+}
+
 function notInChart(ref: AccountRef, puc_label: string): ProfileAccountIssue {
   return {
     field: ref.field,
@@ -228,11 +250,11 @@ function collectAccountRefs(config: InvoiceProfileConfig): AccountRef[] {
   const refs: AccountRef[] = [];
   const accounting = config.accounting;
 
-  const vat = accounting?.vat_payable_account;
-  if (typeof vat === 'string' && vat.trim() !== '') {
-    refs.push({ field: 'accounting.vat_payable_account', code: vat.trim() });
-  }
-
+  // `vat_payable_account` y `mapping_key_overrides` siguen en el snapshot
+  // (hay perfiles guardados y los editores aún los envían) pero NINGÚN
+  // consumidor los lee al emitir ni asentar (r11 H12): no se validan aquí para
+  // no rechazar un perfil por un dato que no tiene efecto. Si algún día se
+  // conectan, vuelven a esta compuerta junto con su consumidor.
   const by_bucket = accounting?.revenue_account_by_bucket;
   if (by_bucket) {
     for (const bucket of AIU_BUCKETS) {
@@ -242,16 +264,6 @@ function collectAccountRefs(config: InvoiceProfileConfig): AccountRef[] {
           field: `accounting.revenue_account_by_bucket.${bucket}`,
           code: code.trim(),
         });
-      }
-    }
-  }
-
-  const overrides = accounting?.mapping_key_overrides;
-  if (overrides) {
-    for (const key of Object.keys(overrides)) {
-      const code = overrides[key];
-      if (typeof code === 'string' && code.trim() !== '') {
-        refs.push({ field: `accounting.mapping_key_overrides.${key}`, code: code.trim() });
       }
     }
   }

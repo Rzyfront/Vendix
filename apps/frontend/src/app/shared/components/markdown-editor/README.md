@@ -37,5 +37,5 @@ uploadImageFn = (file: File): Observable<{ key: string; url: string }> => {
 - Toolbar incluye: negrita, cursiva, H2, H3, lista, lista numerada, enlace, imagen
 - El boton de imagen solo aparece cuando `uploadFn` esta definido
 - La previsualizacion se renderiza con `markdownToHtml` de `shared/utils/markdown.util`
-- El cursor se posiciona automaticamente al insertar markdown o imagenes
+- El cursor se posiciona automáticamente al insertar markdown o imagenes
 - Usa `@ViewChild` para el textarea — requiere `ViewChild` en el selector del componente

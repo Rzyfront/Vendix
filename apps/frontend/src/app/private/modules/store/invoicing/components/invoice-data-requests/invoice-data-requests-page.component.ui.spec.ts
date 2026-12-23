@@ -8,7 +8,7 @@ const source = readFileSync(
 
 describe('invoice data requests UI source contract', () => {
   it('uses the standard dropdown with all six request statuses and refresh action', () => {
-    expect(source).toContain('OptionsDropdownComponent');
+    expect(source).toContain('ListSearchBarComponent');
     expect(source).toContain('[filters]="filterConfigs"');
     expect(source).toContain("action: 'reload'");
     for (const status of [
@@ -32,15 +32,14 @@ describe('invoice data requests UI source contract', () => {
     expect(source).toContain('readonly filterValues = computed<FilterValues>');
     expect(source).toContain('[currentPage]="filters().page"');
     expect(source).toContain('(pageChange)="onPageChange($event)"');
-    expect(source).toContain('[ngModel]="searchValue()"');
-    expect(source).toContain('(search)="onSearch($event)"');
-    expect(source).toContain('(clear)="onSearch(\'\')"');
+    expect(source).toContain('[searchValue]="searchValue()"');
+    expect(source).toContain('(searchChange)="onSearch($event)"');
+    expect(source).toContain('(searchClear)="onSearch(\'\')"');
     expect(source).toContain('this.searchValue.set(\'\')');
     expect(source).toContain('if (term !== this.searchValue()) return;');
     expect(source).toContain('<app-card [responsive]="true" [padding]="false" overflow="visible">');
-    expect(source).toContain('sticky top-[99px]');
-    expect(source).toContain('flex flex-wrap items-center gap-2 w-full min-w-0');
-    expect(source).toContain('min-w-0 flex-1 basis-40');
+    expect(source).toContain('<app-list-search-bar');
+    expect(source).toContain('label="Solicitudes de factura"');
     expect(source).not.toContain('rgba(');
     expect(source).not.toContain('app-sticky-header');
     expect(source.indexOf('</app-responsive-data-view>')).toBeLessThan(

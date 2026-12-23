@@ -4,6 +4,14 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateFixedAssetCategoryDto } from './dto/create-category.dto';
 import { UpdateFixedAssetCategoryDto } from './dto/update-category.dto';
+import {
+  assertChangedAccountCode,
+  assertEntityAccountCode,
+  FIXED_ASSET_COST_ACCOUNT_RULE,
+  assertOrganizationWideAccountCode,
+  FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+  FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+} from '../shared/entity-account-code';
 
 @Injectable()
 export class FixedAssetCategoriesService {
@@ -45,8 +53,65 @@ export class FixedAssetCategoriesService {
     return category;
   }
 
+  /**
+   * C5 — the category's own accounts must be active auxiliaries of the right
+   * class (accumulated depreciation 1592/1597, depreciation expense
+   * 5160/5165/5260/5265 or indirect costs 73);
+   * empty clears them and the depreciation goes to the mapping.
+   */
+  private async validateAccounts(
+    organization_id: number,
+    dto: Pick<
+      UpdateFixedAssetCategoryDto,
+      'depreciation_account_code' | 'expense_account_code' | 'asset_account_code'
+    >,
+    /** r7 H7: on edit, the stored accounts; an unchanged one is not re-validated. */
+    current: {
+      depreciation_account_code?: string | null;
+      expense_account_code?: string | null;
+      asset_account_code?: string | null;
+    } = {},
+  ) {
+    const out: {
+      depreciation_account_code?: string | null;
+      expense_account_code?: string | null;
+      asset_account_code?: string | null;
+    } = {};
+    const check = (
+      field: 'depreciation_account_code' | 'expense_account_code' | 'asset_account_code',
+      rule: Parameters<typeof assertEntityAccountCode>[3],
+    ) =>
+      assertChangedAccountCode(dto[field], current[field], async (code) => {
+        const checked = await assertEntityAccountCode(
+          this.prisma,
+          organization_id,
+          code,
+          rule,
+        );
+        // r3 H8: an organization-wide category posts in every chart.
+        await assertOrganizationWideAccountCode(
+          this.prisma,
+          organization_id,
+          checked,
+          rule,
+        );
+        return checked;
+      });
+    const depreciation = await check(
+      'depreciation_account_code',
+      FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+    );
+    if (depreciation !== undefined) out.depreciation_account_code = depreciation;
+    const expense = await check('expense_account_code', FIXED_ASSET_EXPENSE_ACCOUNT_RULE);
+    if (expense !== undefined) out.expense_account_code = expense;
+    const asset = await check('asset_account_code', FIXED_ASSET_COST_ACCOUNT_RULE);
+    if (asset !== undefined) out.asset_account_code = asset;
+    return out;
+  }
+
   async create(dto: CreateFixedAssetCategoryDto) {
     const context = this.getContext();
+    const accounts = await this.validateAccounts(context.organization_id!, dto);
 
     return this.prisma.fixed_asset_categories.create({
       data: {
@@ -56,19 +121,26 @@ export class FixedAssetCategoriesService {
         default_depreciation_method:
           (dto.default_depreciation_method as any) ?? 'straight_line',
         default_salvage_percentage: dto.default_salvage_percentage ?? 0,
-        depreciation_account_code: dto.depreciation_account_code || null,
-        expense_account_code: dto.expense_account_code || null,
+        depreciation_account_code: accounts.depreciation_account_code ?? null,
+        expense_account_code: accounts.expense_account_code ?? null,
+        asset_account_code: accounts.asset_account_code ?? null,
       },
     });
   }
 
   async update(id: number, dto: UpdateFixedAssetCategoryDto) {
-    await this.findOne(id);
+    const category = await this.findOne(id);
+    const accounts = await this.validateAccounts(
+      category.organization_id,
+      dto,
+      category,
+    );
 
     return this.prisma.fixed_asset_categories.update({
       where: { id },
       data: {
         ...dto,
+        ...accounts,
         ...(dto.default_depreciation_method && {
           default_depreciation_method: dto.default_depreciation_method as any,
         }),

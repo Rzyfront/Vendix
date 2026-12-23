@@ -9,6 +9,10 @@ import { S3Service } from '@common/services/s3.service';
 import { DefaultPanelUIService } from '@common/services/default-panel-ui.service';
 import { StaffProvisioningService } from '@common/services/staff-provisioning.service';
 import { UsernameService } from '@common/services/username.service';
+import {
+  ADMIN_UNLOCK_SELECT,
+  AdminPasswordUnlockService,
+} from '../../auth/services/admin-password-unlock.service';
 import { UserRoleAssignmentService } from '@common/services/user-role-assignment.service';
 import { EmailService } from '../../../email/email.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -102,6 +106,10 @@ describe('UsersService', () => {
           // misma regla la aplican el panel de organización y el de tienda.
           provide: StaffProvisioningService,
           useValue: mockStaffProvisioning,
+        },
+        {
+          provide: AdminPasswordUnlockService,
+          useValue: { afterPasswordSet: jest.fn() },
         },
         {
           provide: UsernameService,
@@ -497,11 +505,15 @@ describe('UsersService', () => {
 
       expect(prismaService.users.findUnique).toHaveBeenCalledWith({
         where: { id: userId },
+        select: ADMIN_UNLOCK_SELECT,
       });
 
       expect(prismaService.users.update).toHaveBeenCalledWith({
         where: { id: userId },
         data: {
+          // QUI-1264: la contraseña fijada por un administrador desbloquea.
+          failed_login_attempts: 0,
+          locked_until: null,
           // La columna es `password` (ver `schema.prisma`). Esta aserción decía
           // `password_hash` y por eso pasaba en verde con el servicio roto: el
           // mock de Prisma acepta cualquier `data`, así que el test sólo

@@ -22,7 +22,7 @@ describe('AccountingEventsListener.handlePaymentReceived — envío', () => {
       }),
     };
     service.account_mapping_service = {
-      getMapping: jest.fn().mockImplementation((_o: number, key: string) =>
+      resolveForPosting: jest.fn().mockImplementation((_o: number, key: string) =>
         Promise.resolve({ account_code: key }),
       ),
     };
@@ -34,7 +34,7 @@ describe('AccountingEventsListener.handlePaymentReceived — envío', () => {
     });
     const listener = new AccountingEventsListener(
       service,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       { isSubflowEnabled: jest.fn().mockResolvedValue(true) } as any,
       { getPlatformContext: jest.fn() } as any,
       { recordSkip: jest.fn(), recordFailure: jest.fn() } as any,

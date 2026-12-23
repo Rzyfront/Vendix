@@ -24,6 +24,8 @@ import {
 } from './cash-settlement.service';
 import { PdfExportService } from './pdf-export.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { assertCreditSaleTakesPayments } from '../../orders/order-flow/credit-sale-closed.util';
+import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   CloseDispatchRouteDto,
   ReleaseStopDto,
@@ -59,8 +61,22 @@ import {
 } from '../utils/carrier-route-guard';
 import { refreshDispatchRouteTotals } from '../utils/release-note-stops';
 import { activeStopWhere, isActiveStop } from '../utils/active-stop';
+import {
+  CARD_TERMINAL_DUE_ORDER_SELECT,
+  CardTerminalDueOrder,
+  resolveNoteCardTerminalDue,
+} from '../utils/card-terminal-due';
 import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
 import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
+
+/** Campos de la orden de una parada que deciden si todavía se le cobra. */
+type LinkedOrderRef =
+  | { state?: string | null; payment_form?: string | null; credit_type?: string | null }
+  | null
+  | undefined;
+
+const CLOSED_CREDIT_STOP_MESSAGE =
+  'Esta venta a crédito está cancelada o reembolsada: no se puede recaudar. Marca la parada como rechazada.';
 
 /**
  * Stop read used by the settle validation: the dispatch note with its live
@@ -97,7 +113,8 @@ const SETTLE_STOP_INCLUDE = {
       invoice: { select: { payment_date: true } },
       order: {
         select: {
-          remaining_balance: true,
+          // Datáfono still to be charged: only words the rejection message.
+          ...CARD_TERMINAL_DUE_ORDER_SELECT,
           // Credit rule at settle: only an installments plan may be
           // delivered with less than the total (see `prepareSettle`).
           payment_form: true,
@@ -268,7 +285,7 @@ const ROUTE_INCLUDE = {
           order: {
             select: {
               id: true,
-              remaining_balance: true,
+              ...CARD_TERMINAL_DUE_ORDER_SELECT,
               payment_form: true,
               credit_type: true,
               shipping_address_snapshot: true,
@@ -334,7 +351,7 @@ const ROUTE_PDF_INCLUDE = {
           order: {
             select: {
               id: true,
-              remaining_balance: true,
+              ...CARD_TERMINAL_DUE_ORDER_SELECT,
               payment_form: true,
               credit_type: true,
               shipping_address_snapshot: true,
@@ -505,7 +522,9 @@ export class RouteFlowService {
           } | null;
           needs_collection?: boolean | null;
           invoice?: { payment_date: Date | null } | null;
-          order?: { remaining_balance: Prisma.Decimal | null } | null;
+          order?:
+            | ({ remaining_balance: Prisma.Decimal | null } & CardTerminalDueOrder)
+            | null;
         } | null;
       }>;
     },
@@ -517,6 +536,8 @@ export class RouteFlowService {
         is_prepaid: deriveStopIsPrepaid(stop),
         // Live amount still to collect (see `derivePendingAmount`).
         pending_amount: derivePendingAmount(stop),
+        // «Por cobrar con datáfono»: informative, never collected on the route.
+        card_due_amount: resolveNoteCardTerminalDue(stop.dispatch_note),
         dispatch_note: stop.dispatch_note
           ? {
               ...stop.dispatch_note,
@@ -1052,12 +1073,33 @@ export class RouteFlowService {
     // (entregada, rechazada o liberada). Un recaudo o una retención > 0 se
     // rechaza: nada de pagos extra silenciosos ni de cobrar dos veces.
     if (stopIsPrepaid && toCents(total_paid + withholding) > 0) {
+      // Datáfono pendiente: la orden NO está pagada, pero su cobro se registra
+      // en la orden (confirma el pago pendiente), nunca como recaudo de ruta.
+      const cardDue = resolveNoteCardTerminalDue(stop.dispatch_note);
+      if (cardDue > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.DISPATCH_ROUTE_STOP_CARD_TERMINAL_DUE,
+          `Esta orden se cobra con datáfono (faltan ${cardDue}): registra el cobro con «Registrar pago» en la orden y deja el recaudo de la ruta en 0.`,
+        );
+      }
       throw new VendixHttpException(
         ErrorCodes.DISPATCH_ROUTE_STOP_ALREADY_PAID,
         dto.result === 'delivered' || dto.result === 'partial'
           ? `Esta orden ya está pagada: no hay nada que recaudar (recibiste ${total_paid + withholding}). Entrégala con recaudo 0.`
           : `Esta orden ya está pagada: no se registra cobro sobre ella (recibiste ${total_paid + withholding}).`,
       );
+    }
+
+    // QUI-1361 — una venta a crédito cancelada o reembolsada conserva su saldo en
+    // la orden, pero ya no se cobra: nada de recaudo en la ruta.
+    const linkedOrder = stop.dispatch_note.order as LinkedOrderRef;
+    if (
+      !stopOwesNothing &&
+      (toCents(total_paid + withholding) > 0 ||
+        ((dto.result === 'delivered' || dto.result === 'partial') &&
+          linkedOrder?.credit_type !== 'installments'))
+    ) {
+      assertCreditSaleTakesPayments(linkedOrder, CLOSED_CREDIT_STOP_MESSAGE);
     }
 
     if (dto.result === 'delivered' || dto.result === 'partial') {
@@ -1332,6 +1374,21 @@ export class RouteFlowService {
     plan: PreparedStopSettle,
   ): Promise<AppliedSettle> {
     const { dto, stop } = plan;
+
+    // QUI-1361 — con la orden bloqueada: si alguien canceló la venta a crédito
+    // mientras se liquidaba la parada, no se registra el recaudo.
+    const creditOrder = stop.dispatch_note as {
+      order_id?: number | null;
+      order?: LinkedOrderRef;
+    };
+    if (
+      plan.paymentInput &&
+      creditOrder.order_id != null &&
+      creditOrder.order?.payment_form === '2'
+    ) {
+      const { state } = await lockOrderLifecycle(tx, creditOrder.order_id, plan.store_id);
+      assertCreditSaleTakesPayments({ state, payment_form: '2' }, CLOSED_CREDIT_STOP_MESSAGE);
+    }
 
     // QUI-1127: a partial delivery creates its customer-return remisión in the
     // SAME transaction (and links it to the stop below), so a failure rolls the

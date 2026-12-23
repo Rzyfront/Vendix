@@ -78,7 +78,7 @@ describe('segment filter compiler', () => {
     it('matches the city of any billing or shipping address, case-insensitive', () => {
       const eq = compile(one('city', 'eq', '  Bogotá '));
       expect(eq.text).toContain(
-        `EXISTS (SELECT 1 FROM "addresses" a WHERE a."user_id" = su."user_id" AND a."type" IN ('billing', 'shipping') AND lower(btrim(a."city")) = lower($1::text))`,
+        `EXISTS (SELECT 1 FROM "addresses" a WHERE a."user_id" = su."user_id" AND a."type" IN ('billing', 'shipping') AND (a."store_id" = su."store_id" OR a."store_id" IS NULL) AND lower(btrim(a."city")) = lower($1::text))`,
       );
       expect(eq.values).toEqual(['Bogotá']);
       const list = compile(one('city', 'in', ['Riohacha', 'Maicao']));
@@ -114,6 +114,21 @@ describe('segment filter compiler', () => {
       expect(sql.text).toContain('EXISTS (SELECT 1 FROM "cart_items" ci WHERE ci."cart_id" = c."id")');
       expect(sql.values).toEqual(['2026-10-31T14:30:00.000Z', '2026-10-24T15:00:00.000Z']);
       expect(compile(one('abandoned_cart', 'exists', false)).text).toContain('NOT EXISTS (SELECT 1 FROM "carts" c');
+    });
+
+    it('QUI-1216: matches customers that arrived through a Meta ad or campaign label of the store', () => {
+      const byAd = compile(one('meta_ad', 'in', [3, 4]));
+      expect(byAd.text).toContain('FROM "crm_ad_chats" ch');
+      expect(byAd.text).toContain('ch."store_id" = su."store_id" AND cv."customer_id" = su."user_id"');
+      expect(byAd.text).toContain('ch."ad_id" = ANY($1::int[])');
+      expect(byAd.values).toEqual([[3, 4]]);
+      const byCampaign = compile(one('meta_ad_campaign', 'eq', 7));
+      expect(byCampaign.text).toContain('ad."campaign_id" = $1::int');
+      expect(byCampaign.values).toEqual([7]);
+      expect(compile(one('meta_ad', 'exists', false)).text).toContain('NOT EXISTS (SELECT 1 FROM "crm_ad_chats" ch');
+      expect(() => parseSegmentFilter(one('meta_ad_campaign', 'exists', true))).toThrow(
+        SegmentFilterError,
+      );
     });
 
     it('binds RFM membership from the shared scorer as an id list', () => {

@@ -1339,7 +1339,7 @@ interface SelectedResourcePreview {
         font-size: 0.7rem;
         font-weight: 600;
         line-height: 1;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: rgba(var(--color-primary-rgb), 0.14);
       }
 
@@ -1495,7 +1495,7 @@ interface SelectedResourcePreview {
         width: 72px;
         height: 72px;
         border-radius: 9999px;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: color-mix(in oklab, var(--color-primary) 12%, transparent);
         box-shadow:
           0 0 0 1px color-mix(in oklab, var(--color-primary) 25%, transparent),

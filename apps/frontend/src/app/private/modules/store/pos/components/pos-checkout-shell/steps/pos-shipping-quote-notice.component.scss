@@ -66,7 +66,7 @@
 
 .quote-notice__btn--primary {
   border-color: var(--color-primary);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .quote-notice__input {
@@ -78,4 +78,9 @@
   background: var(--color-surface);
   color: var(--color-text-primary);
   font-size: 16px;
+}
+
+.quote-notice__input--reason {
+  max-width: 320px;
+  font-size: 14px;
 }

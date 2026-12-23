@@ -73,6 +73,9 @@ export const CUSTOMER_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'state', label: 'Departamento', type: 'string', required: false, synonyms: syn('state') },
   { key: 'municipality_code', label: 'Código DANE del municipio', type: 'string', required: false, synonyms: syn('municipality_code') },
   { key: 'country', label: 'País', type: 'string', required: false, synonyms: syn('country') },
+  // QUI-1217: permissions captured with the customer (empty = no data).
+  { key: 'contact_consent', label: 'Permiso para comunicarnos', type: 'boolean', required: false, synonyms: syn('contact_consent'), examples: ['Sí', 'No'], description: 'El cliente acepta recibir novedades y promociones por WhatsApp, SMS y correo.' },
+  { key: 'smart_ads_consent', label: 'Publicidad inteligente', type: 'boolean', required: false, synonyms: syn('smart_ads_consent'), examples: ['Sí', 'No'], description: 'El cliente acepta que sistemas inteligentes personalicen la publicidad que recibe.' },
 ];
 
 /**
@@ -331,6 +334,15 @@ function withScopedUsers<T extends object>(client: T): T {
 const normalizedEmail = (value: unknown): string | null =>
   isEmptyValue(value) ? null : String(value).trim().toLowerCase();
 
+interface EmailOwner {
+  id: number;
+  email: string | null;
+  document_type: string | null;
+  document_number: string | null;
+  /** Only the `customer` role; empty for staff. */
+  user_roles: { id: number }[];
+}
+
 /**
  * Customers target of the universal importer (T0.4, S4 · S7) over the legacy
  * `CustomersBulkImportHandler` (writer untouched). The preview follows what
@@ -338,13 +350,15 @@ const normalizedEmail = (value: unknown): string | null =>
  *
  * - Movements: `create` and `upsert`. The writer never changes the data of an
  *   existing customer: a row whose document matches a customer of the
- *   organization only adds its address as a new location (reported as
+ *   store only adds its address as a new location (reported as
  *   `updated`); without an address the writer rejects it. `update` is not
  *   offered until a writer can update customers.
  * - Existing customer: document (type + number; NIT without its DV) among the
- *   non-archived customers of the organization (`findByDocumentInOrganization`).
+ *   non-archived customers of the store (`findByDocumentInOrganization`).
  * - Email: a new customer whose email already belongs to a non-archived user
- *   of the organization, of any role, is rejected (`CustomersService.create`).
+ *   of the organization, of any role, is rejected (`CustomersService.create`),
+ *   unless it is the same person (same document) coming from another store and
+ *   the row has an address: the writer adds that customer to this store.
  * - In-file duplicates: a repeated document or email is an error, like the
  *   writer's dry run.
  * - Undo: a created customer is archived (`state = archived`) unless the
@@ -380,7 +394,14 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
         document_type: 'document_type',
         document_number: 'document_number',
       },
-      matchWhere: { state: { not: 'archived' }, ...CUSTOMER_ROLE_WHERE },
+      matchWhere: {
+        state: { not: 'archived' },
+        ...CUSTOMER_ROLE_WHERE,
+        // Read per query (the adapter is a singleton): the request's store.
+        get store_users() {
+          return { some: { store_id: requestStoreId() } };
+        },
+      },
       archive: () => ({ state: 'archived' }),
       // Checked organization-wide by `orgWideDependents`.
       dependents: [],
@@ -419,6 +440,14 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
     const checked = validations.map((validation) => {
       const data = dataById.get(validation.row_id);
       if (validation.action === 'skip' || !data) return validation;
+      const samePerson = this.samePersonElsewhere(validation, data, takenEmails);
+      if (samePerson !== null && scope.movement !== 'create') {
+        return recomputeValidation(
+          { ...validation, existing_id: samePerson },
+          validation.issues,
+          scope.movement,
+        );
+      }
       const extra = this.writerConflicts(validation, data, takenEmails);
       return extra.length === 0
         ? validation
@@ -554,11 +583,37 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
       }));
   }
 
+  /**
+   * Customer of another store with the row's email AND document (QUI-1265):
+   * with an address, the writer adds it to this store instead of rejecting it.
+   */
+  private samePersonElsewhere(
+    validation: ImportRowValidation,
+    data: Record<string, unknown>,
+    takenEmails: ReadonlyMap<string, EmailOwner>,
+  ): number | null {
+    const email = normalizedEmail(data.email);
+    const owner = email === null ? undefined : takenEmails.get(email);
+    if (
+      !owner?.document_number ||
+      owner.user_roles.length === 0 ||
+      (validation.existing_id ?? null) !== null ||
+      isEmptyValue(data.address_line_1)
+    ) {
+      return null;
+    }
+    const doc = canonicalPartyDocument(data, DOCUMENT, 'by_person_type');
+    return doc.type === owner.document_type &&
+      doc.number === owner.document_number
+      ? owner.id
+      : null;
+  }
+
   /** Rows the writer rejects although their fields are valid. */
   private writerConflicts(
     validation: ImportRowValidation,
     data: Record<string, unknown>,
-    takenEmails: ReadonlySet<string>,
+    takenEmails: ReadonlyMap<string, EmailOwner>,
   ): ImportRowIssue[] {
     if ((validation.existing_id ?? null) !== null) {
       return isEmptyValue(data.address_line_1)
@@ -587,13 +642,15 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
   }
 
   /** Emails of non-archived users of the organization, any role. */
-  private async emailsInUse(emails: string[]): Promise<Set<string>> {
+  private async emailsInUse(
+    emails: string[],
+  ): Promise<Map<string, EmailOwner>> {
     const unique = [...new Set(emails)];
-    if (unique.length === 0) return new Set();
+    if (unique.length === 0) return new Map();
     const users = (
       this.prisma as unknown as {
         users: {
-          findMany(args: unknown): Promise<{ email: string | null }[]>;
+          findMany(args: unknown): Promise<EmailOwner[]>;
         };
       }
     ).users;
@@ -602,13 +659,23 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
         email: { in: unique, mode: 'insensitive' },
         state: { not: 'archived' },
       },
-      select: { email: true },
+      select: {
+        id: true,
+        email: true,
+        document_type: true,
+        document_number: true,
+        user_roles: {
+          where: { roles: { name: 'customer' } },
+          select: { id: true },
+        },
+      },
     });
-    return new Set(
-      found
-        .map((user) => normalizedEmail(user.email))
-        .filter((email): email is string => email !== null),
-    );
+    const owners = new Map<string, EmailOwner>();
+    for (const user of found) {
+      const email = normalizedEmail(user.email);
+      if (email !== null) owners.set(email, user);
+    }
+    return owners;
   }
 
   protected override validateRowData(

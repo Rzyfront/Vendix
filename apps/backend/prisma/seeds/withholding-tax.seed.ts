@@ -1,10 +1,12 @@
 import { PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './shared/client';
+import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../src/common/services/data/default-account-mappings.data';
+import { matchSystemAccount } from '../../src/common/services/data/system-account-meanings.data';
 
 /**
  * Withholding Tax (Retención en la Fuente) Seed
  *
- * Seeds UVT values and default withholding concepts for Colombian tax compliance.
+ * Seeds the official UVT values and default withholding concepts for Colombian tax compliance.
  * Keeps legacy organization defaults with accounting_entity_id=null.
  * Entity-specific records are managed at runtime by fiscal scope services.
  */
@@ -15,39 +17,33 @@ export async function seedWithholdingTax(
   const client = prisma || getPrismaClient();
   console.log('🌱 Seeding withholding tax data...');
 
-  // ===== UVT Values =====
-  // UVT oficial DIAN: 2025 = $49.799 (Resolución DIAN 000193 de dic-2024),
-  // 2026 = $52.374 (Resolución DIAN de dic-2025).
-  const uvt_values = [
-    { year: 2025, value_cop: 49799 },
-    { year: 2026, value_cop: 52374 },
+  // ===== UVT oficial (QUI-1207) =====
+  // La heredan todas las organizaciones; `uvt_values` queda para sobrescribir.
+  const official_uvt = [
+    {
+      year: 2024,
+      value_cop: 47065,
+      source_ref: 'Resolución DIAN 000187 del 28 de noviembre de 2023',
+    },
+    {
+      year: 2025,
+      value_cop: 49799,
+      source_ref: 'Resolución DIAN 000193 del 4 de diciembre de 2024',
+    },
+    {
+      year: 2026,
+      value_cop: 52374,
+      source_ref: 'Resolución DIAN 000238 del 15 de diciembre de 2025',
+    },
   ];
 
-  for (const uvt of uvt_values) {
-    const existing = await client.uvt_values.findFirst({
-      where: {
-        organization_id,
-        accounting_entity_id: null,
-        year: uvt.year,
-      },
-      select: { id: true },
+  for (const uvt of official_uvt) {
+    // `update: {}`: no pisa un valor corregido por el súper admin.
+    await client.official_uvt_values.upsert({
+      where: { year: uvt.year },
+      update: {},
+      create: { ...uvt, effective_from: new Date(Date.UTC(uvt.year, 0, 1)) },
     });
-
-    if (existing) {
-      await client.uvt_values.update({
-        where: { id: existing.id },
-        data: { value_cop: uvt.value_cop },
-      });
-    } else {
-      await client.uvt_values.create({
-        data: {
-          organization_id,
-          accounting_entity_id: null,
-          year: uvt.year,
-          value_cop: uvt.value_cop,
-        },
-      });
-    }
     console.log(`  ✅ UVT ${uvt.year}: $${uvt.value_cop.toLocaleString('es-CO')}`);
   }
 
@@ -142,8 +138,52 @@ export async function seedWithholdingTax(
         accounting_entity_id: null,
         code: concept.code,
       },
-      select: { id: true },
+      select: { id: true, account_code: true },
     });
+
+    // Each retefuente concept credits its own auxiliary of 2365 by
+    // `applies_to` (honorarios 236515, servicios 236520, arrendamientos
+    // 236530...), never the generic "Compras" one. An explicit account
+    // (RTE_SALARIOS -> 236505) wins. A re-run never overwrites an account the
+    // merchant already set on an existing concept.
+    const default_account_code =
+      concept.account_code ??
+      ((concept.withholding_type ?? 'retefuente') === 'retefuente'
+        ? RETEFUENTE_ACCOUNT_BY_APPLIES_TO[concept.applies_to]
+        : undefined);
+    // S7 — a system code is only stored when the organization's chart has it
+    // with the catalog meaning (an imported 2650 plan names 236520
+    // «Comisiones»): otherwise the concept keeps no account of its own and
+    // posts through the withholding mapping of its type (resolver).
+    // r3 H7: the concept has no accounting entity (organization-wide), so it
+    // posts in EVERY chart of the organization: the code must mean the concept
+    // in all of them that have it, not just in one.
+    const charts_with_code = default_account_code
+      ? await client.chart_of_accounts.findMany({
+            where: { organization_id, code: default_account_code },
+            select: {
+              code: true,
+              name: true,
+              account_type: true,
+              nature: true,
+              is_active: true,
+              accepts_entries: true,
+              parent: { select: { name: true } },
+            },
+          })
+      : [];
+    const meaning_ok =
+      !!default_account_code &&
+      charts_with_code.length > 0 &&
+      charts_with_code.every((a) =>
+        matchSystemAccount(default_account_code, { ...a, parent_name: a.parent?.name }).ok,
+      );
+    const account_code =
+      existing && existing.account_code
+        ? undefined
+        : meaning_ok
+          ? default_account_code
+          : undefined;
 
     const data = {
       name: concept.name,
@@ -154,7 +194,14 @@ export async function seedWithholdingTax(
       ...(concept.withholding_type
         ? { withholding_type: concept.withholding_type }
         : {}),
-      ...(concept.account_code ? { account_code: concept.account_code } : {}),
+      // Every account this seed assigns is the system's choice (also the
+      // RTE_SALARIOS catalog account): it is validated by meaning when posting.
+      ...(account_code
+        ? {
+            account_code,
+            account_origin: 'system',
+          }
+        : {}),
       is_active: true,
     };
 

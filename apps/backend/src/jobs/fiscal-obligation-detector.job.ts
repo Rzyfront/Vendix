@@ -1,3 +1,4 @@
+import { resolveUvt } from '../common/services/uvt-resolver';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import type Redis from 'ioredis';
@@ -6,8 +7,13 @@ import { REDIS_CLIENT } from '../common/redis/redis.module';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { FiscalStatusService } from '../common/services/fiscal-status.service';
 import type { FiscalDetectorSignals } from '../common/interfaces/fiscal-status.interface';
+import { COMPLETED_SALE_STATES } from '../domains/store/analytics/analytics-metrics.contract';
+import {
+  bogotaYear,
+  bogotaYearStart,
+  evaluateRevenueOverUvt,
+} from './fiscal-revenue-threshold.util';
 
-const UVT_REVENUE_THRESHOLD = 3500;
 const TRANSACTION_COUNT_THRESHOLD = 120;
 const B2B_INVOICE_SHARE_THRESHOLD = 0.25;
 const CACHE_TTL_SECONDS = 24 * 60 * 60;
@@ -111,14 +117,23 @@ export class FiscalObligationDetectorJob {
     organization_id: number,
     store_id: number | null,
   ): Promise<FiscalDetectorSignals> {
-    const currentYear = new Date().getFullYear();
+    const now = new Date();
+    const currentYear = bogotaYear(now);
+    const previousYear = currentYear - 1;
     const tenantWhere: Record<string, unknown> = { organization_id };
     if (store_id !== null) tenantWhere.store_id = store_id;
+    // Ventas de la tienda (alcance STORE) o de todas las tiendas de la
+    // organización (alcance ORGANIZATION).
+    const orderScope =
+      store_id === null ? { stores: { organization_id } } : { store_id };
 
     const [
       organization,
-      uvt,
-      revenue,
+      store,
+      currentUvt,
+      previousUvt,
+      currentRevenue,
+      previousRevenue,
       transactionCount,
       invoiceCount,
       b2bInvoiceCount,
@@ -126,25 +141,31 @@ export class FiscalObligationDetectorJob {
     ] = await Promise.all([
       this.prisma.organizations.findUnique({
         where: { id: organization_id },
-        select: { tax_id: true, account_type: true, legal_name: true },
+        select: {
+          tax_id: true,
+          account_type: true,
+          legal_name: true,
+          created_at: true,
+        },
       }),
-      this.prisma.uvt_values.findFirst({
-        where: { organization_id, year: currentYear },
-        select: { value_cop: true },
-      }),
-      this.prisma.invoices.aggregate({
-        where: {
-          ...tenantWhere,
-          invoice_type: 'sales_invoice',
-          status: { in: ['sent', 'accepted'] },
-        } as any,
-        _sum: { total_amount: true },
-      }),
+      store_id === null
+        ? Promise.resolve(null)
+        : this.prisma.stores.findFirst({
+            where: { id: store_id, organization_id },
+            select: { created_at: true },
+          }),
+      this.findUvt(organization_id, currentYear),
+      this.findUvt(organization_id, previousYear),
+      this.operatingRevenue(orderScope, bogotaYearStart(currentYear), now),
+      this.operatingRevenue(
+        orderScope,
+        bogotaYearStart(previousYear),
+        bogotaYearStart(currentYear),
+      ),
       this.prisma.orders.count({
         where: {
-          store_id: store_id ?? undefined,
-          stores: store_id === null ? { organization_id } : undefined,
-          state: { in: ['delivered', 'finished'] },
+          ...orderScope,
+          state: { in: [...COMPLETED_SALE_STATES] },
         } as any,
       }),
       this.prisma.invoices.count({
@@ -167,21 +188,72 @@ export class FiscalObligationDetectorJob {
       }),
     ]);
 
-    const uvtValue = uvt ? Number(uvt.value_cop) : 0;
-    const revenueCop = Number(revenue._sum.total_amount || 0);
     const b2bShare =
       invoiceCount > 0 ? Number(b2bInvoiceCount) / Number(invoiceCount) : 0;
 
+    // QUI-1286: ingresos operativos sin IVA (no facturas con IVA de toda la
+    // historia), del año en curso proyectado y del año anterior, contra
+    // 3.500 UVT de cada año. Regla y fuentes en fiscal-revenue-threshold.util.
+    const observedFrom =
+      store?.created_at ?? organization?.created_at ?? bogotaYearStart(currentYear);
+    const revenueCheck = evaluateRevenueOverUvt({
+      now,
+      currentYearRevenue: currentRevenue,
+      previousYearRevenue: previousRevenue,
+      observedFrom,
+      currentUvt,
+      previousUvt,
+    });
+
     return {
-      revenue_over_uvt:
-        uvtValue > 0 && revenueCop >= uvtValue * UVT_REVENUE_THRESHOLD,
+      revenue_over_uvt: revenueCheck.over,
       transaction_volume: transactionCount >= TRANSACTION_COUNT_THRESHOLD,
       b2b_invoices:
         invoiceCount >= 3 && b2bShare >= B2B_INVOICE_SHARE_THRESHOLD,
       legal_person: Boolean(organization?.tax_id || organization?.legal_name),
       active_employees: activeEmployees > 0,
-      evaluated_at: new Date().toISOString(),
+      evaluated_at: now.toISOString(),
     };
+  }
+
+  /** UVT que usa la organización en el año (misma regla que los cálculos). */
+  private async findUvt(
+    organization_id: number,
+    year: number,
+  ): Promise<number | null> {
+    const uvt = await resolveUvt(this.prisma, { organization_id, year });
+    return uvt?.value ?? null;
+  }
+
+  /**
+   * Ingreso operativo (contrato de analítica: subtotal − descuentos + envío
+   * sin su impuesto; el IVA no es ingreso) de las ventas completadas en
+   * [from, to).
+   */
+  private async operatingRevenue(
+    orderScope: Record<string, unknown>,
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    const sums = await this.prisma.orders.aggregate({
+      where: {
+        ...orderScope,
+        state: { in: [...COMPLETED_SALE_STATES] },
+        created_at: { gte: from, lt: to },
+      } as any,
+      _sum: {
+        subtotal_amount: true,
+        discount_amount: true,
+        shipping_cost: true,
+        shipping_tax_amount: true,
+      },
+    });
+    const sum = sums._sum;
+    return (
+      Number(sum.subtotal_amount ?? 0) -
+      Number(sum.discount_amount ?? 0) +
+      (Number(sum.shipping_cost ?? 0) - Number(sum.shipping_tax_amount ?? 0))
+    );
   }
 
   private cacheKey(organization_id: number): string {

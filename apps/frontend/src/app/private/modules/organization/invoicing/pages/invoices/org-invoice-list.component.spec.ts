@@ -6,6 +6,7 @@ import { BehaviorSubject, of, throwError } from 'rxjs';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
+import { ListSearchBarComponent } from '../../../../../../shared/components/list-search-bar/list-search-bar.component';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { OrgInvoicingService } from '../../services/org-invoicing.service';
 import { OrgInvoiceListComponent } from './org-invoice-list.component';
@@ -88,7 +89,7 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
       ],
     });
     TestBed.overrideComponent(OrgInvoiceListComponent, {
-      set: { imports: [InputsearchComponent], schemas: [NO_ERRORS_SCHEMA] },
+      set: { imports: [ListSearchBarComponent], schemas: [NO_ERRORS_SCHEMA] },
     });
     const fixture = TestBed.createComponent(OrgInvoiceListComponent);
     fixture.detectChanges();

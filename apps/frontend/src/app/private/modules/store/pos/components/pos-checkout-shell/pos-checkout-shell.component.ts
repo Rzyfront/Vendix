@@ -22,6 +22,7 @@ import {
   ModalComponent,
   IconComponent,
   SpinnerComponent,
+  StationDepositLegendComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type { StepsLineItem, PaymentSubmit } from '../../../../../../shared/components';
@@ -29,6 +30,7 @@ import {
   consumableDepositOffCounterBlocker,
   linesMissingStationCharge,
   STATION_QUOTE_RETRY_MESSAGE,
+  stationChargeLegend,
   stationChargeOf,
 } from '../../utils/pos-station-deposit.util';
 import {
@@ -39,6 +41,8 @@ import {
 } from '../../utils/pos-checkout-keys.util';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-customer-selector.component';
+import { PosCustomerQuickEditComponent } from '../pos-customer-quick-edit/pos-customer-quick-edit.component';
+import { isSharedFinalConsumerCustomer } from '../../utils/customer-quick-edit.util';
 import {
   PosEntregaStepComponent,
   EntregaChoice,
@@ -61,6 +65,7 @@ import {
   CartItem,
   hasShipmentContext,
   isServiceReservationSale,
+  tableLineOptionIds,
 } from '../../models/cart.model';
 import { PosCustomer } from '../../models/customer.model';
 import { PosShippingSaleData, type PosShippingMethod } from '../../models/shipping.model';
@@ -118,6 +123,8 @@ export type { EntregaChoice };
  */
 import { PosScheduledOrderPickerComponent } from '../pos-scheduled-order-picker/pos-scheduled-order-picker.component';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
+import { PosSellerCodeService } from '../../services/pos-seller-code.service';
+import { PosSellerCodeFieldComponent } from '../pos-seller-code-field/pos-seller-code-field.component';
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 
 /**
@@ -135,6 +142,9 @@ const MAIN_SPINNER_DELAY_MS = 150;
 const MAIN_REVEAL_MS = 220;
 const MAIN_LOADER_MAX_MS = 10_000;
 
+/** QUI-1255 — pista del pie mientras «Editar datos del cliente» sigue abierto. */
+export const CUSTOMER_QUICK_EDIT_PENDING_HINT = 'Guarda o cancela la edición del cliente';
+
 /** Fase del cuadro de carga de la columna principal del cobro. */
 export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'ready';
 
@@ -147,7 +157,9 @@ export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'read
     IconComponent,
     CurrencyPipe,
     PosCustomerSelectorComponent,
+    PosCustomerQuickEditComponent,
     PosEntregaStepComponent,
+    PosSellerCodeFieldComponent,
     PosPaymentStepComponent,
     PosShippingStepComponent,
     NgTemplateOutlet,
@@ -158,6 +170,7 @@ export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'read
     FiscalModuleNoticeComponent,
     PosShippingQuoteNoticeComponent,
     SpinnerComponent,
+    StationDepositLegendComponent,
   ],
   templateUrl: './pos-checkout-shell.component.html',
   styleUrl: './pos-checkout-shell.component.scss',
@@ -209,6 +222,17 @@ export class PosCheckoutShellComponent {
   readonly shippingCompleted = output<any>();
   readonly requestCustomer = output<void>();
   readonly customerSelected = output<PosCustomer>();
+  /**
+   * QUI-1255 — el cajero guardó «Editar» sobre el cliente en curso: actualiza el
+   * cliente del carrito sin reiniciar el checkout ni cambiar el paso actual.
+   */
+  readonly customerUpdated = output<PosCustomer>();
+  /**
+   * QUI-1255 — guardado parcial: los datos principales quedaron en la base y la
+   * dirección de facturación no. El padre refresca la venta igual, pero sin el
+   * aviso de éxito: el formulario sigue abierto explicando qué faltó.
+   */
+  readonly customerPartiallyUpdated = output<PosCustomer>();
   /** CP-pos-customer-stale (F-006) — el cajero quitó el cliente: el padre debe desvincular el carro. */
   readonly customerCleared = output<void>();
   readonly tableSessionOpened = output<OpenTableSessionResult>();
@@ -235,6 +259,7 @@ export class PosCheckoutShellComponent {
   private readonly cartService = inject(PosCartService);
   private readonly paymentService = inject(PosPaymentService);
   private readonly scheduledOrders = inject(PosScheduledOrderService);
+  private readonly sellerCode = inject(PosSellerCodeService);
   private readonly integration = inject(PosRestaurantIntegrationService);
   private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   // CP-POS-MODAL-SCOPE-001 / Phase A.2 — orderService for PUT /editor
@@ -259,6 +284,8 @@ export class PosCheckoutShellComponent {
    * attemptNextStep delegates to resolveIfNeeded() which works from either tab via unified find-or-create.
    */
   private readonly customerSelector = viewChild(PosCustomerSelectorComponent);
+  private readonly customerQuickEditForm =
+    viewChild<PosCustomerQuickEditComponent>('customerQuickEditForm');
 
   // ── Entrega / Intent state (owned by shell) ──────────────────────────────
   /**
@@ -467,6 +494,99 @@ export class PosCheckoutShellComponent {
     return [customerDisplayName(c, 'Cliente sin nombre'), place, address].filter(Boolean).join(' · ');
   });
 
+  /**
+   * Hotfix pos-direccion-cliente (P2): solo quien tiene
+   * `store:pos:shipping_price_override` ve los controles de precio de envío a
+   * mano (el backend también lo exige).
+   */
+  readonly canOverrideShippingPrice = computed<boolean>(() =>
+    this.hasPermissions('store:pos:shipping_price_override'),
+  );
+
+  /**
+   * QUI-1255 — permiso real del endpoint `PATCH /store/customers/:id/quick-edit`.
+   * Sin `store:customers:update` (p. ej. cajero), «Editar» se oculta y solo
+   * queda «Cambiar».
+   */
+  readonly canEditCustomers = computed<boolean>(() =>
+    this.hasPermissions('store:customers:update'),
+  );
+
+  /**
+   * QUI-1255 — la dirección de facturación se guarda por `/store/addresses`
+   * (crear o actualizar). Sin ambos permisos el editor no ofrece ese
+   * desplegable: guardar daría 403 con los datos principales ya escritos.
+   */
+  readonly canEditCustomerBillingAddress = computed<boolean>(() =>
+    this.hasPermissions('store:addresses:create', 'store:addresses:update'),
+  );
+
+  /** `super_admin` pasa siempre; el resto necesita todos los permisos pedidos. */
+  private hasPermissions(...required: string[]): boolean {
+    const permissions = this.authFacade.userPermissions?.() ?? [];
+    const roles = this.authFacade.userRoles?.() ?? [];
+    if (roles.includes('super_admin') || roles.includes('SUPER_ADMIN')) return true;
+    return required.every((name) => permissions.includes(name));
+  }
+
+  /**
+   * QUI-1255 — «Editar» en la fila Cliente hecha solo aplica a un cliente
+   * registrado editable: se oculta en venta anónima, en Alias, en el registro
+   * compartido «Consumidor final» (222222222222) y si falta `store:customers:update`.
+   */
+  readonly canQuickEditCurrentCustomer = computed<boolean>(() => {
+    if (this.isAnonymousSale() || this.saleMode() === 'alias') return false;
+    const customer = this.cartState()?.customer;
+    if (!customer?.id) return false;
+    if (isSharedFinalConsumerCustomer(customer)) return false;
+    return this.canEditCustomers();
+  });
+
+  /** QUI-1255 — cliente cuya edición pidió el cajero con «Editar»; `null` = ninguna. */
+  private readonly quickEditCustomerId = signal<number | null>(null);
+
+  /**
+   * QUI-1255 — «Editar datos del cliente» está EN PANTALLA. La plantilla y todos
+   * los candados (cobro, borrador, «Editar» de otras secciones, teclado) leen
+   * esto y no la petición: cerrar el checkout conserva el estado (QUI-482), y al
+   * volver la venta puede no tener cliente, tener otro o abrir en otra sección.
+   * Un candado sin formulario a la vista dejaría la venta sin poder cobrarse.
+   */
+  readonly customerQuickEditOpen = computed<boolean>(() => {
+    const id = this.quickEditCustomerId();
+    return (
+      id != null &&
+      this.cartState()?.customer?.id === id &&
+      this.canQuickEditCurrentCustomer() &&
+      this.panelSections().some((sec) => sec.key === 'cliente' && sec.state === 'done')
+    );
+  });
+
+  /**
+   * QUI-1255 — detalle compacto en la fila Cliente hecha (documento, teléfono,
+   * correo) para que cualquier cambio guardado se vea al instante en la venta.
+   */
+  readonly clienteRowMeta = computed<string>(() => {
+    if (this.isAnonymousSale() || this.saleMode() === 'alias') return '';
+    const c = this.cartState()?.customer;
+    if (!c) return '';
+    const doc = c.document_number
+      ? `${c.document_type || 'Doc'} ${c.document_number}`
+      : '';
+    const phone = c.phone?.trim() ?? '';
+    const email = c.email?.trim() ?? '';
+    return [doc, phone, email].filter(Boolean).join(' · ');
+  });
+
+  /**
+   * QUI-1255 — sello de revisión del cliente actual (ms de `updated_at`) para
+   * re-validar `app-pos-holder-warning` cuando se edita el mismo cliente.
+   */
+  readonly cartCustomerRevision = computed<number>(() => {
+    const updatedAt = this.cartState()?.customer?.updated_at;
+    return updatedAt ? new Date(updatedAt).getTime() || 0 : 0;
+  });
+
   /** Texto del envío bajo la línea del cliente y en el Resumen. */
   readonly shippingStatusText = computed<string | null>(() => {
     if (!this.unifiedDelivery()) return null;
@@ -631,6 +751,23 @@ export class PosCheckoutShellComponent {
     if (!session || session.table_id !== tableId) return null;
     return session.id ?? null;
   });
+
+  /** QUI-1284 — orden ya guardada que se cobra: muestra su vendedor. */
+  readonly sellerOrderId = computed<number | null>(
+    () =>
+      this.editingOrderId() ??
+      this.cartState()?.linkedOrderId ??
+      (this.checkoutSessionId() != null
+        ? (this.integration.currentTableSession()?.order_id ?? null)
+        : null),
+  );
+  /** Una cuenta de mesa abierta por el comensal no tiene vendedor: se pide el código. */
+  readonly askSellerWithoutOwner = computed<boolean>(
+    () =>
+      this.checkoutSessionId() != null &&
+      this.editingOrderId() == null &&
+      this.cartState()?.linkedOrderId == null,
+  );
 
   /**
    * POS 'Para llevar' a nivel de orden.
@@ -1088,6 +1225,36 @@ export class PosCheckoutShellComponent {
    * revisar dirección y cotización; mientras tanto no se da por respondido.
    */
   private readonly deliveryIdentityPending = signal<boolean>(false);
+  /**
+   * Hotfix pos-direccion-cliente (H3): id del cliente que el cajero acaba de
+   * elegir y que todavía no llegó al carrito. Mientras el carrito tenga otro,
+   * «Pedido» no se da por respondido con los datos del cliente anterior.
+   */
+  private readonly pendingDeliveryCustomerId = signal<number | null>(null);
+  /**
+   * Hotfix pos-cliente — el cliente elegido/creado para el domicilio vuelve a
+   * «Pedido»: en cuanto llega al carrito, si falta la dirección el foco va al
+   * formulario de dirección (no a la lista de métodos).
+   */
+  private readonly deliveryAddressFocusPending = signal<boolean>(false);
+
+  /**
+   * Hotfix pos-cliente — venta a domicilio: el formulario de crear cliente
+   * trae la dirección de entrega (opcional) para guardarla en el mismo paso.
+   */
+  readonly newCustomerDeliveryAddress = computed<boolean>(
+    () => this.effectiveIntent() === 'delivery' && !(this.shippingStep()?.isPickupMethod() ?? false),
+  );
+  /** Único municipio que cubre la tienda: la ciudad de la dirección llega prellenada. */
+  readonly newCustomerDeliveryLock = computed(
+    () => this.shippingStep()?.addressScope()?.single_municipality ?? null,
+  );
+  /** Mapa y ubicación de la dirección solo si se cobra por distancia. */
+  readonly newCustomerDeliveryRequiresLocation = computed<boolean>(() => {
+    const ship = this.shippingStep();
+    if (!ship) return true;
+    return ship.selectedShippingMethod() ? ship.requiresMapPoint() : !ship.storeFixedRateOnly();
+  });
   /** Cliente elegido por el cajero (o ya puesto en el carrito antes de cobrar). */
   readonly clienteChosen = computed<boolean>(
     () => this.clientePicked() || !!this.cartState()?.customer,
@@ -1194,6 +1361,13 @@ export class PosCheckoutShellComponent {
     ),
   );
 
+  /** QUI-1283: one explanation per reserved service whose station asks a deposit. */
+  readonly stationDepositLegends = computed(() =>
+    this.reservationItems()
+      .map((item) => stationChargeLegend(item))
+      .filter((legend) => legend !== null),
+  );
+
   /** S8: Cobro is optional (muted) while a table is chosen and «Cobrar ahora» was not tapped. */
   readonly cobroOptional = computed<boolean>(
     () =>
@@ -1298,6 +1472,7 @@ export class PosCheckoutShellComponent {
     const ship = this.shippingStep();
     if (!this.pedidoMethodSynced()) return false;
     if (!ship?.selectedShippingMethod()) return false;
+    if (this.awaitingPickedCustomer()) return false;
     // AJUSTE 2 (un clic): sin cliente, el clic del método ya responde
     // «Pedido» y el cliente se elige en «Cliente»; la dirección y la
     // cotización se revisan aquí cuando el cliente llega (ver
@@ -1307,6 +1482,18 @@ export class PosCheckoutShellComponent {
     return !ship.isCalculatingShipping();
   }
 
+  /**
+   * H3 — el cliente elegido todavía no llegó al carrito (asíncrono), ni al
+   * motor de envío: su entrada se actualiza después de los efectos del shell,
+   * y hasta entonces todavía tiene la dirección y la cotización del anterior.
+   */
+  private awaitingPickedCustomer(): boolean {
+    const pending = this.pendingDeliveryCustomerId();
+    if (!this.deliveryIdentityPending() || pending == null) return false;
+    const engineCustomerId = this.shippingStep()?.cartState()?.customer?.id ?? null;
+    return (this.cartState()?.customer?.id ?? null) !== pending || engineCustomerId !== pending;
+  }
+
   /** Lo único que falta en «Pedido» es la cotización que va en camino. */
   private unifiedDeliveryAwaitingQuote(): boolean {
     const ship = this.shippingStep();
@@ -1314,6 +1501,7 @@ export class PosCheckoutShellComponent {
     // detection (and mounts it when the lane was «Para llevar»): until then
     // the section is waiting for it, never judged on the previous method.
     if (!this.pedidoMethodSynced()) return true;
+    if (this.awaitingPickedCustomer()) return true;
     if (!ship?.selectedShippingMethod() || !this.pedidoIdentityResolved()) return false;
     if (ship.requiresAddress() && !ship.deliveryDetailsComplete()) return false;
     return ship.isCalculatingShipping();
@@ -1375,6 +1563,7 @@ export class PosCheckoutShellComponent {
     if (key === 'entrega') {
       this.deliveryDetailsOpen.set(false);
       this.deliveryIdentityPending.set(false);
+      this.pendingDeliveryCustomerId.set(null);
     }
     const keys = this.stepKeys();
     let target = this.currentStep() + 1;
@@ -1441,6 +1630,9 @@ export class PosCheckoutShellComponent {
    */
   private readonly tapAdvancePending = signal<string | null>(null);
 
+  /** H4 — el cliente cambió estando en Cobro: revisar si falta la dirección. */
+  private readonly cobroAddressRecheck = signal(false);
+
   /** `performance.now()` of the last auto-advance (0 = none). */
   private autoAdvancedAt = 0;
 
@@ -1475,12 +1667,43 @@ export class PosCheckoutShellComponent {
     return Math.max(0, keys.length - 1);
   }
 
-  /** «Editar» on a collapsed row: reopen it; completing it collapses it again. */
+  /**
+   * «Editar» on a collapsed row: reopen it; completing it collapses it again.
+   *
+   * QUI-1255 — con «Editar datos del cliente» abierto no se cambia de sección:
+   * descartaría lo escrito sin avisar (mismo criterio que el pie bloqueado).
+   */
   editSection(index: number): void {
+    if (this.customerQuickEditOpen()) return;
     this.goToStep(index);
     if (this.stepKeys()[index] === 'cobro') this.cobroExpanded.set(true);
     if (this.stepKeys()[index] === 'cliente') this.openClienteForEdit();
     this.focusActiveStepSoon();
+  }
+
+  /** QUI-1255 — abre la edición inline sin cambiar el paso activo ni perder el carrito. */
+  openCustomerQuickEdit(): void {
+    if (!this.canQuickEditCurrentCustomer() || this.footerProcessing()) return;
+    this.quickEditCustomerId.set(this.cartState()?.customer?.id ?? null);
+  }
+
+  closeCustomerQuickEdit(): void {
+    this.quickEditCustomerId.set(null);
+  }
+
+  /** QUI-1255 — el cliente se guardó en DB: refresca la venta en curso y contrae la edición. */
+  onCustomerQuickEdited(customer: PosCustomer): void {
+    this.closeCustomerQuickEdit();
+    this.customerUpdated.emit(customer);
+  }
+
+  /**
+   * QUI-1255 — los datos principales ya están en la base pero la dirección
+   * falló: la venta se refresca igual (retención, titular, envío) y la edición
+   * sigue abierta para reintentar la dirección.
+   */
+  onCustomerQuickEditPartiallySaved(customer: PosCustomer): void {
+    this.customerPartiallyUpdated.emit(customer);
   }
 
   /**
@@ -1508,8 +1731,21 @@ export class PosCheckoutShellComponent {
     this.editReservation.emit(item);
   }
 
-  /** Footer primary action (one button for every section and mode). */
+  /**
+   * Footer primary action (one button for every section and mode).
+   *
+   * QUI-1255 — con «Editar datos del cliente» abierto, cobrar o continuar
+   * usaría el cliente anterior y descartaría la edición en silencio: el pie se
+   * bloquea con la pista hasta que se guarde o se cancele.
+   */
   readonly primaryCta = computed<PanelCta>(() => {
+    const cta = this.basePrimaryCta();
+    return this.customerQuickEditOpen()
+      ? { ...cta, disabled: true, hint: CUSTOMER_QUICK_EDIT_PENDING_HINT }
+      : cta;
+  });
+
+  private readonly basePrimaryCta = computed<PanelCta>(() => {
     const processing = this.footerProcessing();
     const mode = this.effectiveMode();
     if (!this.isLastStep() || this.cobroNeedsAdvance()) {
@@ -1545,8 +1781,13 @@ export class PosCheckoutShellComponent {
     return { kind: 'submit', label, disabled: this.confirmDisabled(), hint };
   });
 
-  /** Optional secondary button of the footer. */
+  /** Optional secondary button of the footer (blocked like the primary during a customer edit). */
   readonly secondaryCta = computed<PanelCta | null>(() => {
+    const cta = this.baseSecondaryCta();
+    return cta && this.customerQuickEditOpen() ? { ...cta, disabled: true } : cta;
+  });
+
+  private readonly baseSecondaryCta = computed<PanelCta | null>(() => {
     const processing = this.footerProcessing();
     if (this.cobroOptional() && this.isLastStep()) {
       return {
@@ -1643,6 +1884,7 @@ export class PosCheckoutShellComponent {
       canChargeDefault:
         this.currentStepKey() === 'cobro' &&
         !this.footerProcessing() &&
+        this.sellerCode.ready() &&
         (awaitingMethod || (cta?.kind === 'pay' && !cta.disabled)),
     };
   }
@@ -1653,6 +1895,15 @@ export class PosCheckoutShellComponent {
       this.submittingDraft() ||
       (this.paymentStep()?.isProcessing() ?? false) ||
       (this.shippingStep()?.isProcessing() ?? false),
+  );
+  /**
+   * QUI-1255 — «Guardar borrador» y «Cargo a habitación» guardan la venta con
+   * el cliente del carrito; el «Editar» de las otras secciones descartaría lo
+   * escrito y «Editar reserva» cierra el checkout: todos esperan a que se guarde
+   * o se cancele la edición.
+   */
+  readonly checkoutActionsLocked = computed<boolean>(
+    () => this.footerProcessing() || this.customerQuickEditOpen(),
   );
   readonly draftDeliveryBlocked = computed<boolean>(() =>
     this.effectiveIntent() === 'delivery' &&
@@ -1793,6 +2044,9 @@ export class PosCheckoutShellComponent {
     this.destroyRef.onDestroy(() => {
       if (this.shippingNoticeFlashTimer) clearTimeout(this.shippingNoticeFlashTimer);
       this.clearMainGateTimers();
+      // QUI-1284 — el servicio vive en `root`: salir del POS sin cobrar no deja
+      // el código de vendedor puesto para la siguiente venta.
+      this.sellerCode.clear();
     });
 
     // Capture phase, so it runs before any handler of the section that an
@@ -1820,6 +2074,63 @@ export class PosCheckoutShellComponent {
         return;
       }
       untracked(() => this.onSectionInteraction(key, { flashMissing: false, deferred: true }));
+    });
+
+    // Hotfix pos-cliente — foco en la dirección del domicilio cuando el
+    // cliente recién elegido/creado ya está en el carrito y en el motor.
+    effect(() => {
+      if (!this.deliveryAddressFocusPending()) return;
+      if (!this.isOpen() || !this.unifiedDelivery()) {
+        untracked(() => this.deliveryAddressFocusPending.set(false));
+        return;
+      }
+      const ship = this.shippingStep();
+      const customerId = this.cartState()?.customer?.id ?? null;
+      if (customerId == null || this.awaitingPickedCustomer()) return;
+      if (!ship || (ship.cartState()?.customer?.id ?? null) !== customerId ||
+        ship.addressBelongsToOtherCustomer()) return;
+      untracked(() => {
+        this.deliveryAddressFocusPending.set(false);
+        afterNextRender(() => queueMicrotask(() => this.focusDeliveryAddress()), { injector: this.injector });
+      });
+    });
+
+    // Hotfix pos-direccion-cliente (H4) — red de seguridad: si el cliente del
+    // carrito cambia estando en «Cobro» con envío a domicilio y el nuevo no
+    // trae dirección, se vuelve a «Pedido» con el formulario a la vista; nunca
+    // se queda en Cobro con «Sin dirección». Un fallo de cotización sigue
+    // siendo del aviso de Cobro (solo aplica a la dirección que falta).
+    let lastCobroCustomerId: number | null | undefined;
+    effect(() => {
+      const customerId = this.cartState()?.customer?.id ?? null;
+      untracked(() => {
+        const changed = lastCobroCustomerId !== undefined && customerId !== lastCobroCustomerId;
+        lastCobroCustomerId = customerId;
+        if (changed && this.isOpen() && this.unifiedDelivery() && this.currentStepKey() === 'cobro') {
+          this.cobroAddressRecheck.set(true);
+        }
+      });
+    });
+    effect(() => {
+      if (!this.cobroAddressRecheck()) return;
+      const ship = this.shippingStep();
+      const customerId = this.cartState()?.customer?.id ?? null;
+      if (!ship || !this.isOpen() || !this.unifiedDelivery() || this.currentStepKey() !== 'cobro') {
+        untracked(() => this.cobroAddressRecheck.set(false));
+        return;
+      }
+      // Espera a que el motor reciba el carrito nuevo y rehidrate la dirección.
+      if ((ship.cartState()?.customer?.id ?? null) !== customerId || ship.addressBelongsToOtherCustomer()) return;
+      const missing = ship.missingDeliveryDetail();
+      untracked(() => {
+        this.cobroAddressRecheck.set(false);
+        if (missing !== 'address') return;
+        this.tapAdvancePending.set(null);
+        this.deliveryDetailsOpen.set(true);
+        if (ship.addressId() == null) ship.addressEditing.set(true);
+        this.goToStepKey('entrega');
+        this.focusActiveStepSoon();
+      });
     });
 
     // Reactive sync: derive the anonymous flag from settings unless the user
@@ -2072,6 +2383,13 @@ export class PosCheckoutShellComponent {
       });
     });
 
+    // QUI-1255 — si el formulario dejó de mostrarse, la petición se olvida: no
+    // reaparece abierto más tarde sin que el cajero pulse «Editar» otra vez.
+    effect(() => {
+      if (this.quickEditCustomerId() == null || this.customerQuickEditOpen()) return;
+      untracked(() => this.closeCustomerQuickEdit());
+    });
+
     // Credit sales cannot be anonymous (or alias): when the collector enters
     // credito mode, clear both flags so the customer selector is shown. Fiarse
     // a "Mesa 5" en crédito no tiene sentido — el plan a crédito se ata a una
@@ -2171,6 +2489,7 @@ export class PosCheckoutShellComponent {
   /** Resets child/shell state after success or when a genuinely new checkout replaces the current one. */
   private resetState(): void {
     this.withholdingCertificate.clearPending();
+    this.sellerCode.clear();
     this.lastReservationLocation = null;
     this.cobroExpanded.set(false);
     this.autoAdvancePending.set(true);
@@ -2184,7 +2503,9 @@ export class PosCheckoutShellComponent {
     this.entregaTouched.set(false);
     this.entregaPicked.set(false);
     this.clientePicked.set(false);
+    this.closeCustomerQuickEdit();
     this.deliveryIdentityPending.set(false);
+    this.pendingDeliveryCustomerId.set(null);
     this.userOverrideAnonymous.set(null);
     this.saleBeforeForced = null;
     // QUI-737 (B.4) — limpiar el alias para la próxima venta.
@@ -2436,13 +2757,17 @@ export class PosCheckoutShellComponent {
    * sigue solo hasta Cobro; si falta la dirección, el formulario queda a la
    * vista en «Pedido».
    */
-  private returnToPedidoForDelivery(): boolean {
+  private returnToPedidoForDelivery(
+    customerId: number | null = this.cartState()?.customer?.id ?? null,
+  ): boolean {
     if (!this.unifiedDelivery() || this.currentStepKey() !== 'cliente') return false;
     const index = this.stepKeys().indexOf('entrega');
     if (index < 0) return false;
     this.showCustomerError.set(false);
     this.deliveryDetailsOpen.set(false);
     this.deliveryIdentityPending.set(true);
+    this.pendingDeliveryCustomerId.set(customerId);
+    this.deliveryAddressFocusPending.set(true);
     this.goToStep(index);
     this.tapAdvancePending.set('entrega');
     this.onSectionInteraction('entrega', { flashMissing: false, deferred: true });
@@ -2646,6 +2971,10 @@ export class PosCheckoutShellComponent {
         tax_rate: typeof it.taxRate === 'number' ? it.taxRate : undefined,
         tax_category_id: it.taxCategoryId ?? undefined,
         applied_price_tier_id: it.appliedPriceTierId ?? undefined,
+        // QUI-1357 — motivo del cambio de precio, igual que `pos.component.ts`.
+        ...(it.isPriceOverridden === true && it.priceOverrideReason
+          ? { price_override_reason: it.priceOverrideReason }
+          : {}),
         ...(booking ? { booking } : {}),
       };
     });
@@ -2796,6 +3125,9 @@ export class PosCheckoutShellComponent {
             shipping_cost: context.shippingCost,
             ...(context.manualCostOverride && context.manualShippingPrice != null
               ? { manual_shipping_price: context.manualShippingPrice }
+              : {}),
+            ...(context.manualCostOverride && context.manualShippingReason
+              ? { manual_shipping_reason: context.manualShippingReason }
               : {}),
           },
           warning: null,
@@ -3044,6 +3376,21 @@ export class PosCheckoutShellComponent {
       this.trapTabToVisible(event);
       return;
     }
+    // QUI-1255 — con la edición rápida abierta, Escape la cierra y el resto de
+    // teclas (Enter/flechas) se quedan dentro del formulario sin avanzar ni cobrar.
+    // `stopImmediatePropagation`: el Escape de `app-modal` también escucha en
+    // `document` (se registra después que este) y `stopPropagation` no lo frena;
+    // sin esto la misma tecla cerraba «Finalizar venta» con la edición a medias.
+    if (this.customerQuickEditOpen()) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        // Con el guardado en vuelo, igual que su «Cancelar»: cerrar destruiría
+        // el formulario y la venta no recibiría lo que ya quedó en la base.
+        if (!this.customerQuickEditForm()?.saving()) this.closeCustomerQuickEdit();
+      }
+      return;
+    }
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
     if (event.repeat && event.key === 'Enter' && tag !== 'TEXTAREA') {
@@ -3216,11 +3563,34 @@ export class PosCheckoutShellComponent {
     }
     const active = document.activeElement;
     if (active && active !== panel && panel.contains(active)) return;
+    if (this.currentStepKey() === 'cobro' && this.paymentStep()?.focusSellerCode()) return;
     const choice = this.currentStepKey() === 'cobro'
       ? null
       : panel.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([disabled])') ??
         panel.querySelector<HTMLElement>('[role="radio"]:not([disabled])');
     (choice ?? panel).focus({ preventScroll: true });
+  }
+
+  /**
+   * Hotfix pos-cliente — «Pedido» espera la dirección del domicilio: el foco
+   * va al primer campo vacío del formulario de dirección (la calle) y lo trae
+   * a la vista. Si la dirección ya está completa (p. ej. se guardó al crear
+   * el cliente) o el panel ya siguió a Cobro, no se toca nada.
+   */
+  private focusDeliveryAddress(): void {
+    if (this.currentStepKey() !== 'entrega') return;
+    const ship = this.shippingStep();
+    if (!ship?.requiresAddress() || ship.deliveryDetailsComplete()) return;
+    const root = this.host.nativeElement as HTMLElement | null;
+    const inputs = Array.from(
+      root?.querySelectorAll<HTMLInputElement>(
+        '[data-testid="pedido-delivery"] app-address-form-fields input:not([disabled]):not([type="hidden"])',
+      ) ?? [],
+    ).filter((el) => isRenderedVisible(el));
+    const target = inputs.find((el) => !el.value.trim()) ?? inputs[0];
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
   }
 
   private focusVisiblePrimaryCta(): void {
@@ -3429,6 +3799,10 @@ export class PosCheckoutShellComponent {
     this.shippingStep()?.onShippingCostChange(amount);
   }
 
+  onNoticeManualReason(reason: string): void {
+    this.shippingStep()?.manualShippingReason.set(reason);
+  }
+
   /** Intento de cobro con el envío sin resolver: resalta el aviso 3 s. */
   private flashShippingNotice(): void {
     this.shippingNoticeFlash.set(true);
@@ -3454,13 +3828,15 @@ export class PosCheckoutShellComponent {
       this.deliveryDetailsOpen.set(false);
       this.showCustomerError.set(false);
       // El cliente llega al carrito de forma asíncrona: hasta entonces
-      // «Pedido» no se da por respondido sin él.
+      // «Pedido» no se da por respondido sin él (ni con el anterior, H3).
       this.deliveryIdentityPending.set(true);
+      this.pendingDeliveryCustomerId.set(customer.id ?? null);
+      this.deliveryAddressFocusPending.set(true);
       this.tapAdvancePending.set('entrega');
       this.onSectionInteraction('entrega', { flashMissing: false });
       return;
     }
-    if (this.returnToPedidoForDelivery()) return;
+    if (this.returnToPedidoForDelivery(customer.id ?? null)) return;
     if (!this.addressInCliente()) {
       // El cliente recién elegido llega al carrito después: este avance lo da
       // por bueno (el pedido programado ya no exige un «Continuar» extra).
@@ -3486,6 +3862,7 @@ export class PosCheckoutShellComponent {
 
   /** Cliente elegido/creado en el selector inline. */
   selectCustomer(customer: PosCustomer): void {
+    this.closeCustomerQuickEdit();
     this.clientePicked.set(true);
     this.userOverrideAnonymous.set(false);
     this.saleMode.set('customer');
@@ -3512,6 +3889,7 @@ export class PosCheckoutShellComponent {
 
   /** "Quitar cliente / venta anónima" desde el selector inline. */
   onCustomerCleared(): void {
+    this.closeCustomerQuickEdit();
     this.customerPickerOpen.set(false);
     this.toggleAnonymousSale(true);
     this.customerCleared.emit();
@@ -3569,7 +3947,8 @@ export class PosCheckoutShellComponent {
    * the Cobro step here).
    */
   onSaveDraft(): void {
-    if (this.submittingDraft()) return;
+    // QUI-1255 — nunca guarda con «Editar datos del cliente» a medias.
+    if (this.submittingDraft() || this.customerQuickEditOpen()) return;
 
     const state = this.cartState();
     if (!state || !(state.items?.length ?? 0)) return;
@@ -3743,6 +4122,7 @@ export class PosCheckoutShellComponent {
         ...(this.saleMode() === 'alias'
           ? { customer_alias: this.customerAlias() || undefined }
           : {}),
+        ...this.sellerCode.payload(),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -3792,6 +4172,9 @@ export class PosCheckoutShellComponent {
         }),
         // Nota del mesero por línea capturada en el carrito
         ...(it.notes?.trim() && { notes: it.notes.trim() }),
+        // QUI-1277 — adiciones: el servidor valida reglas y precio.
+        ...tableLineOptionIds(it),
+        ...(it.option_notes?.length && { option_notes: it.option_notes }),
       }));
     if (items.length === 0) {
       this.submittingDraft.set(false);
@@ -3806,16 +4189,9 @@ export class PosCheckoutShellComponent {
           const orderId = updated?.order?.id ?? session.order_id;
           // Solo los ítems recién agregados: la orden draft de la mesa puede
           // arrastrar líneas ya disparadas de una ronda anterior.
-          const justAdded = new Set<number>(
-            (updated?.order?.order_items ?? [])
-              .filter((it: any) =>
-                items.some(
-                  (i) =>
-                    i.product_id === it.product_id &&
-                    i.quantity === it.quantity,
-                ),
-              )
-              .map((it: any) => Number(it.id)),
+          const justAdded = this.justAddedItemIds(
+            updated?.order?.order_items ?? [],
+            items,
           );
           // …y de esos, solo los `prepared` que el cajero no marcó "usar
           // stock". Mandar un retail al KDS le pondría
@@ -4021,6 +4397,34 @@ export class PosCheckoutShellComponent {
   }
 
   // ─── Draft helpers (copied from the legacy modal) ────────────────────────
+  /**
+   * Ids de las líneas que creó este envío. El servidor crea una línea nueva
+   * por cada una enviada (nunca suma a una existente), así que cada línea
+   * enviada reclama la más reciente que coincide: una ronda anterior con el
+   * mismo plato y cantidad no vuelve a salir a cocina.
+   */
+  private justAddedItemIds(
+    orderItems: any[],
+    sent: { product_id: number; product_variant_id?: number; quantity: number }[],
+  ): Set<number> {
+    const pending = [...sent];
+    const ids = new Set<number>();
+    const newestFirst = [...orderItems].sort((a, b) => Number(b.id) - Number(a.id));
+    for (const line of newestFirst) {
+      if (line.inventory_consumed_at_fire === true || line.cancelled_at) continue;
+      const index = pending.findIndex(
+        (item) =>
+          item.product_id === Number(line.product_id) &&
+          Number(item.product_variant_id ?? 0) === Number(line.product_variant_id ?? 0) &&
+          Number(item.quantity) === Number(line.quantity),
+      );
+      if (index < 0) continue;
+      pending.splice(index, 1);
+      ids.add(Number(line.id));
+    }
+    return ids;
+  }
+
   private preparedItemIdsFromOrder(order: any): number[] {
     const items: any[] = order?.order_items ?? [];
     const cart = this.cartState()?.items ?? [];
@@ -4036,7 +4440,9 @@ export class PosCheckoutShellComponent {
       .filter(
         (it) =>
           it?.product?.product_type === 'prepared' ||
-          it?.product_type === 'prepared',
+          it?.product_type === 'prepared' ||
+          // La cuenta de mesa solo trae `item_type` (tipo al crear la línea).
+          it?.item_type === 'prepared',
       )
       .map((it) => {
         const pid = Number(it?.product_id);
@@ -4090,7 +4496,7 @@ export class PosCheckoutShellComponent {
   );
 
   openRoomCharge(): void {
-    if (!this.canChargeToRoom() || this.footerProcessing()) return;
+    if (!this.canChargeToRoom() || this.checkoutActionsLocked()) return;
     this.roomChargeOpen.set(true);
   }
 

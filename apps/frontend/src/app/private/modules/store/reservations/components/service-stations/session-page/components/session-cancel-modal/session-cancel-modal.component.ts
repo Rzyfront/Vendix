@@ -5,12 +5,14 @@ import {
   ButtonComponent,
   InputComponent,
   ModalComponent,
+  ReasonChipsComponent,
   SelectorComponent,
   SelectorOption,
   TextareaComponent,
   ToastService,
 } from '../../../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../../../shared/pipes/currency/currency.pipe';
+import { SERVICE_CANCEL_REASON_PRESETS } from '../../../../../../../../../shared/constants/cancel-reasons.constant';
 import { extractApiErrorMessage } from '../../../../../../../../../core/utils/api-error-handler';
 import { PaymentMethodsService } from '../../../../../../settings/payments/services/payment-methods.service';
 import { PaymentMethodState } from '../../../../../../settings/payments/interfaces/payment-methods.interface';
@@ -28,7 +30,7 @@ import {
 @Component({
   selector: 'app-session-cancel-modal',
   standalone: true,
-  imports: [FormsModule, CurrencyPipe, ButtonComponent, InputComponent, ModalComponent, SelectorComponent, TextareaComponent],
+  imports: [FormsModule, CurrencyPipe, ButtonComponent, InputComponent, ModalComponent, ReasonChipsComponent, SelectorComponent, TextareaComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-modal
@@ -43,6 +45,12 @@ import {
           La atención se cancela y no se cobra. Esta acción no se puede deshacer.
         </p>
 
+        <app-reason-chips
+          [reasons]="reasonPresets"
+          [selected]="reason()"
+          [disabled]="submitting()"
+          (picked)="reason.set($event)"
+        />
         <app-textarea
           label="Motivo (opcional)"
           [rows]="2"
@@ -108,6 +116,9 @@ export class SessionCancelModalComponent {
   readonly depositBalance = input(0);
   /** Fires after the session was cancelled so the page can leave. */
   readonly cancelled = output<void>();
+
+  /** QUI-1308 — motivos rápidos de una atención, no los de restaurante. */
+  readonly reasonPresets = SERVICE_CANCEL_REASON_PRESETS;
 
   readonly actionOptions: SelectorOption[] = [
     { value: 'refund', label: 'Devolver' },

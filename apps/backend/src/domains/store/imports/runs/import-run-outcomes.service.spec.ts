@@ -1,0 +1,247 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { importCancelKey } from '../contracts/imports-contract';
+import { FakeRedis } from '../apply/import-apply.fakes-spec';
+import { IMPORT_RUN_FINISHED_EVENT } from './import-run-events';
+import { importRunMoveFinishes, type ImportRunMove } from './import-run-hooks';
+import {
+  IMPORT_STAGING_DELETE_CHUNK,
+  ImportRunOutcomesService,
+  importCompletedText,
+  importNeedsReviewText,
+  importRunDetailUrl,
+} from './import-run-outcomes.service';
+
+/**
+ * u2-07 · the bell and the end event of a run (§13.1, §10.3).
+ *
+ * Como persona que inició una importación, quiero que la campana me avise
+ * cuando el análisis queda listo para revisar y cuando termina la carga —y
+ * que a nadie más de la tienda le llegue—, para poder salir de la pantalla
+ * sin perder mi borrador.
+ *
+ * Pasos: subir un archivo → salir → al terminar el análisis aparece
+ * «Importación #N lista para revisar» en mi campana (una sola vez) → confirmar
+ * → al terminar aparece «Importación #N terminada»; otra persona de la tienda
+ * no ve ninguno de los dos.
+ */
+
+const STORE = 7;
+const AUTHOR = 42;
+const PUBLIC_ID = '0b1e8a52-6a3c-4c7e-9d3a-2f1c7c1d9e01';
+
+function build(run: Record<string, any> = {}) {
+  const row = {
+    id: 500,
+    public_id: PUBLIC_ID,
+    number: 12,
+    user_id: AUTHOR,
+    store_id: STORE,
+    revision: 3,
+    completed_at: null as Date | null,
+    apply_job_id: null as string | null,
+    counters: { created: 8, updated: 2, errors: 1 },
+    vex_row_reservation: null as unknown,
+    ...run,
+  };
+  const db = {
+    // `DELETE … LIMIT chunk` of the staging of a cancelled load.
+    $executeRaw: jest.fn(async () => 0),
+    import_runs: {
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      findFirst: jest.fn(async ({ where }: any) => (where.id === row.id && where.store_id === row.store_id ? { ...row } : null)),
+    },
+    // `SET vex_row_reservation = NULL … RETURNING prev` of the real statement.
+    $queryRaw: jest.fn(async () => {
+      if (row.vex_row_reservation === null) return [];
+      const prev = row.vex_row_reservation;
+      row.vex_row_reservation = null;
+      return [{ vex_row_reservation: prev }];
+    }),
+  };
+  const prisma = { withoutScope: () => db };
+  const dispatcher = { notify: jest.fn(async () => []) };
+  const events = new EventEmitter2();
+  const finished: any[] = [];
+  events.on(IMPORT_RUN_FINISHED_EVENT, (e) => finished.push(e));
+  const redis = new FakeRedis();
+  const service = new ImportRunOutcomesService(prisma as any, dispatcher as any, events, redis as any);
+  return { service, dispatcher, finished, redis, row, db };
+}
+
+const move = (over: Partial<ImportRunMove>): ImportRunMove => ({
+  run_id: 500,
+  store_id: STORE,
+  from: { status: 'analyzing' },
+  to: { status: 'ready' },
+  sets_completion: false,
+  ...over,
+});
+
+describe('ImportRunOutcomesService (u2-07)', () => {
+  it('analyzing → ready: una notificación import_needs_review solo a quien inició; repetir la misma revisión no repite', async () => {
+    const { service, dispatcher } = build();
+    await service.afterMove(move({}));
+    await service.afterMove(move({}));
+    expect(dispatcher.notify).toHaveBeenCalledTimes(1);
+    expect(dispatcher.notify).toHaveBeenCalledWith({
+      store_id: STORE,
+      user_ids: [AUTHOR],
+      type: 'import_needs_review',
+      title: 'Importación #12 lista para revisar',
+      body: 'Tu importación está lista para revisar',
+      dedupe_key: `import_needs_review:${PUBLIC_ID}:3:review`,
+      data: expect.objectContaining({ public_id: PUBLIC_ID, icon: 'help-circle', url: importRunDetailUrl(PUBLIC_ID) }),
+    });
+  });
+
+  it('analyzing → needs_input: el texto sigue al motivo y cada motivo avisa una vez', async () => {
+    const { service, dispatcher } = build();
+    await service.afterMove(move({ to: { status: 'needs_input', needs_input_reason: 'ai_consent' } }));
+    await service.afterMove(move({ to: { status: 'needs_input', needs_input_reason: 'decisions' } }));
+    await service.afterMove(move({ to: { status: 'needs_input', needs_input_reason: 'decisions' } }));
+    const calls = dispatcher.notify.mock.calls.map((c: any[]) => c[0]);
+    expect(calls.map((c) => [c.title, c.body])).toEqual([
+      ['Importación #12 necesita tu permiso para usar IA', 'Tu importación necesita tu permiso para usar IA'],
+      ['Importación #12 lista para revisar', 'Tu importación está lista para revisar'],
+    ]);
+    expect(importNeedsReviewText(4, 'ai_quota').body).toBe('La lectura con IA de tu importación se pausó');
+    expect(importNeedsReviewText(4, 'subscription_state').body).toBe('La lectura con IA de tu importación se pausó');
+  });
+
+  it('salir de applying: una llamada a notify import_completed con user_ids = [created_by], ninguna a otro usuario', async () => {
+    const done = new Date('2026-12-14T10:00:00Z');
+    const { service, dispatcher } = build({ completed_at: done });
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
+    expect(dispatcher.notify).toHaveBeenCalledTimes(1);
+    const input = (dispatcher.notify.mock.calls[0] as any[])[0];
+    expect(input).toMatchObject({
+      store_id: STORE,
+      user_ids: [AUTHOR],
+      type: 'import_completed',
+      title: 'Importación #12 terminada',
+      body: 'Se cargaron 10 registros; 1 filas con error.',
+      dedupe_key: `import_completed:${PUBLIC_ID}:${done.toISOString()}`,
+    });
+    expect(input.data.url).toBe(`/admin/settings/imports/${PUBLIC_ID}`);
+  });
+
+  it('las transiciones que no terminan la carga no avisan: approval, ready por el reconciliador, queued → partial', async () => {
+    const { service, dispatcher } = build();
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'needs_input', needs_input_reason: 'approval' } }));
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'ready' } }));
+    await service.afterMove(move({ from: { status: 'queued' }, to: { status: 'partial' } }));
+    expect(dispatcher.notify).not.toHaveBeenCalled();
+  });
+
+  it('import.run.finished: sale en la primera salida y en failed/cancelled/expired, con la reserva de Vex tomada una sola vez', async () => {
+    const { service, finished, row } = build({ vex_row_reservation: { key: 'vex:rows:c1', reserved: 300 } });
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'failed' } }));
+    expect(finished).toEqual([
+      { run_id: 500, store_id: STORE, status: 'failed', applied_rows: 10, vex_row_reservation: { key: 'vex:rows:c1', reserved: 300 } },
+    ]);
+    expect(row.vex_row_reservation).toBeNull();
+  });
+
+  it('import.run.finished no sale en una continuación, un deshacer, ready ni approval', () => {
+    const never: Partial<ImportRunMove>[] = [
+      { from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: false },
+      { from: { status: 'applying' }, to: { status: 'partial' }, sets_completion: false },
+      { from: { status: 'applying' }, to: { status: 'ready' } },
+      { from: { status: 'applying' }, to: { status: 'needs_input', needs_input_reason: 'approval' } },
+      { from: { status: 'reverting' }, to: { status: 'reverted' } },
+      { from: { status: 'partial' }, to: { status: 'completed' } },
+    ];
+    for (const m of never) expect([m, importRunMoveFinishes(move(m))]).toEqual([m, false]);
+    const always: Partial<ImportRunMove>[] = [
+      { from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true },
+      { from: { status: 'analyzing' }, to: { status: 'failed' } },
+      { from: { status: 'ready' }, to: { status: 'cancelled' } },
+      { from: { status: 'ready' }, to: { status: 'expired' } },
+    ];
+    for (const m of always) expect([m, importRunMoveFinishes(move(m))]).toEqual([m, true]);
+  });
+
+  it('al salir de la carga borra la clave de cancelación (un «Continuar» posterior no se detiene)', async () => {
+    const { service, redis } = build();
+    await redis.set(importCancelKey(PUBLIC_ID), '1', 'EX', 60);
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' } }));
+    expect(await redis.get(importCancelKey(PUBLIC_ID))).toBeNull();
+  });
+
+  it('nunca lanza: un fallo del despachador no rompe la transición', async () => {
+    const { service, dispatcher } = build();
+    dispatcher.notify.mockRejectedValueOnce(new Error('boom'));
+    await expect(service.afterMove(move({}))).resolves.toBeUndefined();
+  });
+
+  it('«lista para revisar» que falló al enviarse se puede volver a enviar (la guarda solo marca lo enviado)', async () => {
+    const { service, dispatcher } = build();
+    dispatcher.notify.mockRejectedValueOnce(new Error('boom'));
+    await service.afterMove(move({}));
+    await service.afterMove(move({}));
+    await service.afterMove(move({}));
+    // One failed try, then exactly one delivered notice.
+    expect(dispatcher.notify).toHaveBeenCalledTimes(2);
+  });
+
+  it('cada fin de carga tiene su aviso: la primera salida y el fin de una continuación no comparten dedupe_key', async () => {
+    const done = new Date('2026-12-14T10:00:00Z');
+    const first = build({ completed_at: done, apply_job_id: 'import-apply-x-l1' });
+    await first.service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' }, sets_completion: true }));
+    const second = build({ completed_at: done, apply_job_id: 'import-apply-x-r2' });
+    await second.service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' } }));
+    const keyOf = (d: { notify: jest.Mock }) => (d.notify.mock.calls[0] as any[])[0].dedupe_key;
+    expect(keyOf(first.dispatcher)).toBe(`import_completed:${PUBLIC_ID}:import-apply-x-l1`);
+    expect(keyOf(second.dispatcher)).toBe(`import_completed:${PUBLIC_ID}:import-apply-x-r2`);
+  });
+
+  it('una carga que termina cancelled borra su staging en el acto y por trozos (§13.3, §4.3); un borrador no lo hace aquí', async () => {
+    const { service, db } = build();
+    // Two full chunks and a last short one: three statements, never one of 50.000 rows.
+    db.$executeRaw
+      .mockResolvedValueOnce(IMPORT_STAGING_DELETE_CHUNK)
+      .mockResolvedValueOnce(IMPORT_STAGING_DELETE_CHUNK)
+      .mockResolvedValueOnce(12);
+    await service.afterMove(move({ from: { status: 'queued' }, to: { status: 'cancelled' } }));
+    expect(db.$executeRaw).toHaveBeenCalledTimes(3);
+    const sql = (db.$executeRaw.mock.calls[0] as any[])[0];
+    expect(sql.strings.join('?')).toMatch(/DELETE FROM "import_staging_rows"[\s\S]*LIMIT/);
+    expect(sql.values).toEqual(expect.arrayContaining([500, STORE, IMPORT_STAGING_DELETE_CHUNK]));
+    db.$executeRaw.mockClear();
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' } }));
+    await service.afterMove(move({ from: { status: 'ready' }, to: { status: 'cancelled' } }));
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('un paso que falla no se lleva los demás: si el borrado del staging falla igual salen la campana y import.run.finished', async () => {
+    const { service, db, dispatcher, finished } = build({ vex_row_reservation: { key: 'vex:import-rows:7:2026-12-14', reserved: 40 } });
+    db.$executeRaw.mockRejectedValueOnce(new Error('statement timeout'));
+    await expect(
+      service.afterMove(move({ from: { status: 'applying' }, to: { status: 'cancelled' } })),
+    ).resolves.toBeUndefined();
+    expect(dispatcher.notify).toHaveBeenCalledTimes(1);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject({ status: 'cancelled', vex_row_reservation: { reserved: 40 } });
+  });
+
+  it('una carga que vuelve a ready (cola agotada, deadline_at, worker caído) renueva su vida de borrador; un análisis no', async () => {
+    const { service, db } = build();
+    await service.afterMove(move({ from: { status: 'queued' }, to: { status: 'ready' } }));
+    expect(db.import_runs.updateMany).toHaveBeenCalledTimes(1);
+    const arg = (db.import_runs.updateMany.mock.calls[0] as any[])[0];
+    expect(arg.where).toMatchObject({ id: 500, store_id: STORE, status: 'ready' });
+    expect(arg.data.expires_at.getTime()).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+    db.import_runs.updateMany.mockClear();
+    await service.afterMove(move({ from: { status: 'analyzing' }, to: { status: 'ready' } }));
+    expect(db.import_runs.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('textos del fin de la carga por estado', () => {
+    const c = { created: 3, updated: 0, errors: 0 };
+    expect(importCompletedText(5, 'completed', c).body).toBe('Se cargaron 3 registros.');
+    expect(importCompletedText(5, 'partial', c).body).toMatch(/^La carga quedó a medias/);
+    expect(importCompletedText(5, 'cancelled', c).body).toBe('Descartaste la carga antes de escribir datos.');
+    expect(importCompletedText(5, 'failed', c).body).toBe('La carga no pudo escribir ningún dato.');
+  });
+});

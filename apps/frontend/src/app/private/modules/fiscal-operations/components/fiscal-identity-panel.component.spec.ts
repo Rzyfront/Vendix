@@ -284,8 +284,10 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
 
   let getSpy: jasmine.Spy;
   let patchSpy: jasmine.Spy;
+  let toastWarningSpy: jasmine.Spy;
 
   function configure(scope: 'store' | 'organization', getImpl: () => unknown) {
+    toastWarningSpy = jasmine.createSpy('warning');
     getSpy = jasmine.createSpy('get').and.callFake(getImpl);
     patchSpy = jasmine.createSpy('patch').and.returnValue(of({ fiscal_data: {} }));
     TestBed.configureTestingModule({
@@ -315,7 +317,7 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
         },
         {
           provide: ToastService,
-          useValue: { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') },
+          useValue: { success: jasmine.createSpy('success'), error: jasmine.createSpy('error'), warning: toastWarningSpy },
         },
         {
           provide: CountryService,
@@ -423,6 +425,40 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(getSpy).toHaveBeenCalledTimes(2);
     expect(chipCodes(el)).toEqual(['O-14', 'R-99-PN', 'O-42']);
     expect(panel.dirty()).toBe(false);
+  });
+
+  it('C7: si el guardado devuelve warnings (NIT cambiado con DIAN activa) los muestra como aviso no bloqueante', async () => {
+    configure('store', () => of({ success: true, data: { fiscal_data: { ...SAVED } } }));
+    const message = 'Cambiaste el NIT con la DIAN activa: el certificado es del NIT anterior.';
+    patchSpy.and.returnValue(
+      of({
+        success: true,
+        data: { fiscal_data: { ...SAVED } },
+        warnings: [{ code: 'DIAN_NIT_CHANGED_WITH_ACTIVE_DIAN', message }],
+      }),
+    );
+    const { fixture, panel, form } = await mount();
+    form!.form.controls.city.setValue('Bogotá');
+    form!.onSecondarySelect('O-42');
+    fixture.detectChanges();
+    panel.save();
+    await fixture.whenStable();
+
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(toastWarningSpy).toHaveBeenCalledOnceWith(message);
+  });
+
+  it('C7: sin warnings en la respuesta no muestra ningún aviso', async () => {
+    configure('store', () => of({ success: true, data: { fiscal_data: { ...SAVED } } }));
+    const { fixture, panel, form } = await mount();
+    form!.form.controls.city.setValue('Bogotá');
+    form!.onSecondarySelect('O-42');
+    fixture.detectChanges();
+    panel.save();
+    await fixture.whenStable();
+
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(toastWarningSpy).not.toHaveBeenCalled();
   });
 
   it('«Descartar» vuelve a lo guardado, incluido lo escrito después de abrir', async () => {
@@ -624,6 +660,13 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(el.querySelector('[data-testid="fiscal-identity-empty"]')).not.toBeNull();
     expect(el.textContent).toContain('Escanear RUT');
     expect(el.textContent).not.toContain('Volver a escanear RUT');
+    // Hotfix iconos: el ícono va por el slot del botón, no dentro del texto.
+    const scan = Array.from(el.querySelectorAll('app-button')).find((b) =>
+      b.textContent?.includes('Escanear RUT'),
+    )!;
+    expect(scan.querySelector('.btn-icon app-icon')).not.toBeNull();
+    expect(scan.querySelector('.btn-text app-icon')).toBeNull();
+    expect(scan.querySelector('.btn-text')!.textContent!.trim()).toBe('Escanear RUT');
   });
 
   it('si la carga falla muestra el error con «Reintentar» y reintenta', async () => {
@@ -635,6 +678,11 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     );
     const { fixture, panel, el } = await mount();
     expect(el.querySelector('[data-testid="fiscal-identity-error"]')).not.toBeNull();
+    const retry = Array.from(el.querySelectorAll('app-button')).find((b) =>
+      b.textContent?.includes('Reintentar'),
+    )!;
+    expect(retry.querySelector('.btn-icon app-icon')).not.toBeNull();
+    expect(retry.querySelector('.btn-text app-icon')).toBeNull();
 
     fail = false;
     panel.load();

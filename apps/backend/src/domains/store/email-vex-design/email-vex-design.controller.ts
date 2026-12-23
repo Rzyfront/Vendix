@@ -41,9 +41,15 @@ import {
   emailDesignKind,
 } from './email-vex-design.types';
 
-/** Herramientas permitidas en los turnos de «Diseñar con Vex» del diseñador de correos. */
+/**
+ * Herramientas permitidas en los turnos de «Diseñar con Vex» del diseñador de correos.
+ * QUI-1294: incluye `get_store_settings` (solo lectura, gated por permisos del
+ * usuario) para que Vex pueda consultar el `branding`/colores de la tienda
+ * antes de afirmar que no los conoce.
+ */
 export const EMAIL_DESIGN_TURN_TOOLS: string[] = [
   ...VEX_EMAIL_DESIGN_TOOL_NAMES,
+  'get_store_settings',
   FINISH_TURN_TOOL,
 ];
 

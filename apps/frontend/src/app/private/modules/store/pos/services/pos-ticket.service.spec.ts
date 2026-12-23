@@ -564,6 +564,26 @@ describe('PosTicketService — sección Crédito legacy (QUI-979)', () => {
     expect(html).toContain('TOTAL:');
   });
 
+  it('QUI-1324: escapa las fechas del historial, del calendario y del último abono', async () => {
+    const html = await createRenderService().generateTicketHTML(
+      baseTicket({
+        credit: {
+          ...creditSection,
+          last_payment: { amount: 20000, date_formatted: '<b>10/09/2026</b>' },
+          payments: [{ ...creditSection.payments[0], date_formatted: '<i>27/08/2026</i>' }],
+          pending_installments: [{ ...creditSection.pending_installments[0], due_date_formatted: '<u>15/10/2026</u>' }],
+        },
+      }),
+    );
+
+    expect(html).toContain('&lt;b&gt;10/09/2026&lt;/b&gt;');
+    expect(html).toContain('&lt;i&gt;27/08/2026&lt;/i&gt;');
+    expect(html).toContain('&lt;u&gt;15/10/2026&lt;/u&gt;');
+    expect(html).not.toContain('<b>10/09/2026');
+    expect(html).not.toContain('<i>27/08/2026');
+    expect(html).not.toContain('<u>15/10/2026');
+  });
+
   it('payload malformado: sin sección en vez de romper el papel', async () => {
     const html = await createRenderService().generateTicketHTML(
       baseTicket({ credit: { total: NaN, payments: 'x' } }),
@@ -701,5 +721,267 @@ describe('PosTicketService — S7 abono: ABONO / SALDO / ABONADA en el tiquete',
     expect(html).not.toContain('SALDO:');
     expect(html).not.toContain('ABONADA');
     expect(html).toContain('TOTAL:');
+  });
+});
+
+/**
+ * QUI-1324 — «Imprimir ticket» de POS, mesa y detalle de la orden.
+ */
+describe('PosTicketService — Imprimir ticket (QUI-1324)', () => {
+  it('orden guardada: pasa por resolveAndPrint de pos_order con el rótulo de pre-cuenta habilitado', async () => {
+    const service = Object.create(PosTicketService.prototype) as any;
+    const result = { documents: 1, pages: 1, copies: 1, format: 'pos_sale_ticket' };
+    service.documentPrint = { resolveAndPrint: jasmine.createSpy('resolveAndPrint').and.resolveTo(result) };
+
+    await expectAsync(service.printOrderTicket(4312)).toBeResolvedTo(result);
+
+    expect(service.documentPrint.resolveAndPrint).toHaveBeenCalledOnceWith({
+      documentType: 'pos_order',
+      documentId: 4312,
+      trigger: 'explicit',
+      markPreBill: true,
+    });
+  });
+
+  it('orden guardada: el error del gateway sube al llamador', async () => {
+    const service = Object.create(PosTicketService.prototype) as any;
+    service.documentPrint = { resolveAndPrint: jasmine.createSpy().and.rejectWith(new Error('gateway caído')) };
+    await expectAsync(service.printOrderTicket(1)).toBeRejectedWithError('gateway caído');
+  });
+
+  describe('carrito sin orden: tiquete POS «Pre-cuenta»', () => {
+    const createService = () => {
+      const service = Object.create(PosTicketService.prototype) as any;
+      service.currencyService = {
+        currentCurrency: () => ({ code: 'COP' }),
+        loadCurrency: async () => undefined,
+        loading: () => false,
+        format: (n: number) => `$${n}`,
+      };
+      service.authFacade = { printsVatBreakdown: () => false, fiscalData: () => ({}), userOrganization: () => null };
+      service.documentPrint = {
+        resolveConfig: () => ({ format: 'thermal_80', widthMm: 80, contentWidthMm: 72, isRoll: true, copies: 2 }),
+        print: jasmine.createSpy('print').and.resolveTo({ documents: 1, pages: 2, copies: 2, format: 'thermal_80' }),
+        resolveAndPrint: jasmine.createSpy('resolveAndPrint'),
+      };
+      service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
+      return service;
+    };
+
+    const cartTicket = (over: Partial<TicketData> = {}): TicketData => ({
+      id: '',
+      date: new Date('2026-12-19T20:00:00'),
+      items: [
+        {
+          id: 'a', name: 'Hamburguesa', sku: '', quantity: 2, unitPrice: 25000, totalPrice: 50000,
+          addons: ['Sin cebolla', 'Queso extra · doble'],
+        },
+      ],
+      subtotal: 50000,
+      tax: 0,
+      discount: 0,
+      total: 50000,
+      paymentMethod: '',
+      cashier: 'Ana Pérez',
+      customer: { name: 'Consumidor Final' },
+      ...over,
+    });
+
+    const printedBody = async (ticket: TicketData): Promise<{ body: string; request: any; service: any }> => {
+      const service = createService();
+      await service.printPreBillTicket(ticket);
+      const request = service.documentPrint.print.calls.mostRecent().args[0];
+      return { body: String(request.body), request, service };
+    };
+
+    it('va al papel del tiquete POS con sus copias, sin llamar al backend', async () => {
+      const { request, service } = await printedBody(cartTicket());
+      expect(request.document).toBe('pos_ticket');
+      expect(request.overrides).toEqual({ copies: 2 });
+      expect(service.documentPrint.resolveAndPrint).not.toHaveBeenCalled();
+    });
+
+    it('lleva «Pre-cuenta» pequeño y no imprime método de pago ni número de ticket', async () => {
+      const { body } = await printedBody(cartTicket());
+      expect(body).toContain('class="vx-pre-bill-notice"');
+      expect(body).toContain('>Pre-cuenta<');
+      expect(body).not.toContain('Método de pago');
+      expect(body).not.toContain('<strong>Ticket:</strong>');
+      expect(body).toContain('Ana Pérez');
+      expect(body).toContain('TOTAL:');
+      expect(body).toContain('$50000');
+    });
+
+    it('imprime las adiciones bajo su producto, escapadas', async () => {
+      const { body } = await printedBody(
+        cartTicket({
+          items: [{ id: 'a', name: 'Perro', sku: '', quantity: 1, unitPrice: 9000, totalPrice: 9000, addons: ['<b>Salsa</b>'] }],
+        }),
+      );
+      expect(body).toContain('+ &lt;b&gt;Salsa&lt;/b&gt;');
+      expect(body).not.toContain('<b>Salsa</b>');
+    });
+
+    it('mantiene la propina sugerida y el total con propina bajo el TOTAL', async () => {
+      const { body } = await printedBody(
+        cartTicket({ suggestedTip: { label: 'Propina sugerida (10%)', amount: 5000 } }),
+      );
+      expect(body).toContain('Propina sugerida (10%):');
+      expect(body).toContain('$5000');
+      expect(body).toContain('Total con propina:');
+      expect(body).toContain('$55000');
+      expect(body.indexOf('TOTAL:')).toBeLessThan(body.indexOf('Propina sugerida'));
+    });
+
+    it('imprime la retención antes del TOTAL neto', async () => {
+      const { body } = await printedBody(cartTicket({ withholding: 1250, total: 48750 }));
+      expect(body).toContain('Retención:');
+      expect(body).toContain('-$1250');
+      expect(body).toContain('$48750');
+      expect(body.indexOf('Retención:')).toBeLessThan(body.indexOf('TOTAL:'));
+    });
+
+    // Revisión c1 — un cliente registrado en la tienda online controla su
+    // nombre y su documento: el tiquete sale en un iframe del mismo origen.
+    it('escapa el nombre, el documento y la dirección del cliente', async () => {
+      const payload = '<img src=x onerror=alert(1)>';
+      const { body } = await printedBody(
+        cartTicket({ customer: { name: payload, taxId: payload, shippingAddress: payload } }),
+      );
+      expect(body).toContain('<strong>Cliente:</strong> &lt;img src=x onerror=alert(1)&gt;');
+      expect(body).toContain('<strong>Cédula:</strong> &lt;img');
+      expect(body).toContain('<strong>Dirección de entrega:</strong> &lt;img');
+      expect(body).not.toContain('<img src=x');
+    });
+
+    it('escapa el alias del cliente sin perder el distintivo «Consumidor Final»', async () => {
+      const { body } = await printedBody(
+        cartTicket({ customer: { customerAlias: '<b>Mesa 5</b>', name: '' } }),
+      );
+      expect(body).toContain('<strong>Cliente:</strong> &lt;b&gt;Mesa 5&lt;/b&gt;');
+      expect(body).not.toContain('<b>Mesa 5</b>');
+
+      const { body: finalBody } = await printedBody(
+        cartTicket({ customer: { customerAlias: 'Consumidor Final', name: '' } }),
+      );
+      expect(finalBody).toContain('Consumidor Final <span');
+      expect(finalBody).toContain('>(Consumidor Final)</span>');
+    });
+
+    it('escapa la descripción del ítem en el desglose de impuestos', async () => {
+      const payload = '<img src=x onerror=alert(1)>';
+      const service = createService();
+      service.authFacade.printsVatBreakdown = () => true;
+      await service.printPreBillTicket(
+        cartTicket({
+          items: [{ id: 'a', name: payload, sku: '', quantity: 1, unitPrice: 10000, totalPrice: 11900, tax: 1900 }],
+          tax: 1900,
+          total: 11900,
+        }),
+      );
+      const body = String(service.documentPrint.print.calls.mostRecent().args[0].body);
+      expect(body).toContain('A1. &lt;img src=x onerror=alert(1)&gt; - Imp:');
+      expect(body).not.toContain('<img src=x');
+    });
+
+    it('escapa el cajero', async () => {
+      const { body } = await printedBody(cartTicket({ cashier: '<script>x()</script>' }));
+      expect(body).toContain('<strong>Cajero:</strong> &lt;script&gt;x()&lt;/script&gt;');
+      expect(body).not.toContain('<script>');
+    });
+
+    // Revisión c2 — la unidad de venta, la del precio y la del peso también
+    // son texto interpolado en la columna de cantidad y en el precio.
+    it('escapa la unidad de venta, la unidad del precio y la unidad del peso', async () => {
+      const { body } = await printedBody(
+        cartTicket({
+          items: [
+            {
+              id: 'u', name: 'Queso', sku: '', quantity: 1, unitPrice: 25000, totalPrice: 7500,
+              saleUnitCode: '<b>g</b>', saleQuantity: 300, priceUnitCode: '<i>kg</i>',
+            },
+            {
+              id: 'w', name: 'Carne', sku: '', quantity: 1, unitPrice: 20000, totalPrice: 10000,
+              weight: 0.5, weight_unit: '<u>lb</u>',
+            } as unknown as TicketData['items'][number],
+          ],
+        }),
+      );
+      expect(body).toContain('300 &lt;b&gt;g&lt;/b&gt;');
+      expect(body).toContain('/&lt;i&gt;kg&lt;/i&gt;');
+      expect(body).toContain('0.5 &lt;u&gt;lb&lt;/u&gt;');
+      expect(body).toContain('/&lt;u&gt;lb&lt;/u&gt;');
+      expect(body).not.toContain('<b>g</b>');
+      expect(body).not.toContain('<i>kg</i>');
+      expect(body).not.toContain('<u>lb</u>');
+    });
+  });
+
+  it('escapa el número de ticket y la transacción', async () => {
+    const service = Object.create(PosTicketService.prototype) as any;
+    service.authFacade = { printsVatBreakdown: () => false };
+    service.currencyService = { format: (n: number) => `$${n}` };
+    service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
+    const printer = { name: 'x', type: 'thermal', paperWidth: 80, printHeader: false, printFooter: false, printBarcode: false, copies: 1, autoPrint: false, format: 'thermal_80' };
+    const html: string = await service.renderTicketBody(
+      {
+        id: '<i>1</i>', transactionId: '<i>tx</i>', date: new Date(), items: [],
+        subtotal: 100, tax: 0, discount: 0, total: 100, paymentMethod: 'Efectivo',
+      } as TicketData,
+      printer,
+      {},
+    );
+    expect(html).toContain('<strong>Ticket:</strong> #&lt;i&gt;1&lt;/i&gt;');
+    expect(html).toContain('<strong>Transacción:</strong> &lt;i&gt;tx&lt;/i&gt;');
+    expect(html).not.toContain('<i>');
+  });
+
+  it('no regresión: un tiquete normal sigue con número, método de pago y sin «Pre-cuenta»', async () => {
+    const service = Object.create(PosTicketService.prototype) as any;
+    service.authFacade = { printsVatBreakdown: () => false };
+    service.currencyService = { format: (n: number) => `$${n}` };
+    service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
+    const printer = { name: 'x', type: 'thermal', paperWidth: 80, printHeader: false, printFooter: false, printBarcode: false, copies: 1, autoPrint: false, format: 'thermal_80' };
+    const html: string = await service.renderTicketBody(
+      { id: 'POS-1', date: new Date(), items: [], subtotal: 100, tax: 0, discount: 0, total: 100, paymentMethod: 'Efectivo' } as TicketData,
+      printer,
+      {},
+    );
+    expect(html).toContain('<strong>Ticket:</strong> #POS-1');
+    expect(html).toContain('Método de pago:</strong> Efectivo');
+    expect(html).not.toContain('Pre-cuenta');
+    expect(html).not.toContain('Propina sugerida');
+    expect(html).not.toContain('Retención:');
+  });
+
+  // QUI-1324 c3 — la pre-cuenta todavía no es una compra: sin despedida.
+  describe('pie del tiquete', () => {
+    const renderWithFooter = async (over: Partial<TicketData>): Promise<string> => {
+      const service = Object.create(PosTicketService.prototype) as any;
+      service.authFacade = { printsVatBreakdown: () => false };
+      service.currencyService = { format: (n: number) => `$${n}` };
+      service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
+      const printer = { name: 'x', type: 'thermal', paperWidth: 80, printHeader: false, printFooter: true, printBarcode: false, copies: 1, autoPrint: false, format: 'thermal_80' };
+      return service.renderTicketBody(
+        { id: 'POS-1', date: new Date(), items: [], subtotal: 100, tax: 0, discount: 0, total: 100, paymentMethod: 'Efectivo', ...over } as TicketData,
+        printer,
+        {},
+      );
+    };
+
+    it('la pre-cuenta no dice «¡Gracias por su compra!» y conserva el aviso de que no es factura', async () => {
+      const html = await renderWithFooter({ id: '', paymentMethod: '', preBill: true });
+      expect(html).toContain('>Pre-cuenta<');
+      expect(html).toContain('Este documento no es una factura electrónica');
+      expect(html).not.toContain('¡Gracias por su compra!');
+      expect(html).not.toContain('Vuelva pronto');
+    });
+
+    it('no regresión: el tiquete de una venta sigue despidiéndose', async () => {
+      const html = await renderWithFooter({});
+      expect(html).toContain('Este documento no es una factura electrónica');
+      expect(html).toContain('¡Gracias por su compra!');
+      expect(html).toContain('Vuelva pronto');
+    });
   });
 });

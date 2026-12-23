@@ -276,6 +276,37 @@ export class WorkflowAccessPolicy {
   }
 
   /**
+   * QUI-1215 r1 H14: which of these flows (already visible to the caller) the
+   * caller may design, in one query: the `store:workflows:design` permission
+   * (or a bypass) and a place in `design` when the flow has one. Same rule as
+   * `assertCanDesign`, for a whole list page.
+   */
+  async designableIds(definitionIds: number[]): Promise<Set<number>> {
+    const ids = [...new Set(definitionIds)];
+    const out = new Set<number>();
+    if (ids.length === 0) return out;
+    const permissions = RequestContextService.getContext()?.permissions ?? [];
+    if (!accessBypass() && !permissions.includes('store:workflows:design')) return out;
+    const c = this.caller();
+    if (c.free || c.user_id === null) return new Set(ids);
+    const rows: Array<{ id: number; access: unknown }> = await this.prisma.workflow_definitions.findMany({
+      where: { id: { in: ids }, store_id: c.store_id },
+      select: { id: true, access: true },
+    });
+    let roles: string[] | null = null;
+    for (const r of rows) {
+      const design = readWorkflowAccess(r.access)?.design;
+      if (!design) {
+        out.add(r.id);
+        continue;
+      }
+      roles ??= await heldRoleNames(this.prisma, c.user_id, c.store_id, c.organization_id);
+      if (isInGroup(design, c.user_id, roles)) out.add(r.id);
+    }
+    return out;
+  }
+
+  /**
    * Write access: 404 when the flow is not visible, 403 `WORKFLOW_DESIGN_FORBIDDEN`
    * when `access.design` is set and the caller is not in it. The
    * `store:workflows:design` permission itself is checked by the controller.

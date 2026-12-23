@@ -97,6 +97,6 @@ export class BadgeComponent {
   get outlineStyles(): Record<string, string> | null {
     const v = OUTLINE_COLORS[this.variant()];
     if (!v) return null;
-    return { color: v.text, background: v.bg, 'border-color': v.border };
+    return { color: v.text, background: v.bg, 'border-color': v.border, '--vx-badge-ink': v.text };
   }
 }

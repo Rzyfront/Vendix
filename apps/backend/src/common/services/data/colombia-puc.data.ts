@@ -79,6 +79,8 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('130510', 'Clientes del Exterior', 'asset', 'debit', '1305'),
     a('1310', 'Cuentas Corrientes Comerciales', 'asset', 'debit', '13'),
     a('131005', 'Cuentas Corrientes Comerciales', 'asset', 'debit', '1310'),
+    a('1320', 'Cuentas por Cobrar a Vinculados Económicos', 'asset', 'debit', '13'),
+    a('132005', 'Vinculados Económicos Nacionales', 'asset', 'debit', '1320'),
     a('1325', 'Cuentas por Cobrar a Socios y Accionistas', 'asset', 'debit', '13'),
     a('132505', 'A Socios', 'asset', 'debit', '1325'),
     a('1330', 'Anticipos y Avances', 'asset', 'debit', '13'),
@@ -98,8 +100,10 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('136005', 'A Compañías Aseguradoras', 'asset', 'debit', '1360'),
     a('1365', 'Cuentas por Cobrar a Trabajadores', 'asset', 'debit', '13'),
     a('136505', 'Préstamos a Empleados', 'asset', 'debit', '1365'),
+    a('136595', 'Otras Cuentas por Cobrar a Trabajadores', 'asset', 'debit', '1365'),
     a('1380', 'Deudores Varios', 'asset', 'debit', '13'),
     a('138005', 'Deudores Varios', 'asset', 'debit', '1380'),
+    a('138095', 'Otros Deudores Varios', 'asset', 'debit', '1380'),
     a('1390', 'Deudas de Difícil Cobro', 'asset', 'debit', '13'),
     a('139005', 'Deudas de Difícil Cobro', 'asset', 'debit', '1390'),
     a('1399', 'Provisiones (CR)', 'asset', 'credit', '13'),
@@ -223,6 +227,7 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('2335', 'Costos y Gastos por Pagar', 'liability', 'credit', '23'),
     a('233505', 'Gastos Financieros por Pagar', 'liability', 'credit', '2335'),
     a('233510', 'Gastos Legales por Pagar', 'liability', 'credit', '2335'),
+    a('233520', 'Comisiones por Pagar', 'liability', 'credit', '2335'),
     a('233525', 'Servicios Públicos por Pagar', 'liability', 'credit', '2335'),
     a('233530', 'Arrendamientos por Pagar', 'liability', 'credit', '2335'),
     a('2340', 'Instalamentos por Pagar', 'liability', 'credit', '23'),
@@ -248,6 +253,14 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('2370', 'Retenciones y Aportes de Nómina', 'liability', 'credit', '23'),
     a('237005', 'Aportes EPS', 'liability', 'credit', '2370'),
     a('237006', 'Aportes ARL', 'liability', 'credit', '2370'),
+    // L17: two pension accounts coexist on purpose. 238030 «Fondos de
+    // Cesantías y/o Pensiones» is the one the DEFAULT mappings use
+    // (`payroll.approved.pension_payable`, `settlement.paid.pension_deduction`):
+    // it is where the PUC the migrations seeded already held the pension payable.
+    // 237010 «Aportes Pensión» is the 2370 «Retenciones y Aportes de Nómina»
+    // auxiliary of the standard PUC; no default points to it, it stays for
+    // charts and merchants that book the contribution there, and a merchant
+    // may remap the pension keys to it. No data is moved or deleted.
     a('237010', 'Aportes Pensión', 'liability', 'credit', '2370'),
     a('237025', 'Aportes Caja de Compensación', 'liability', 'credit', '2370'),
     a('237030', 'Aportes ICBF', 'liability', 'credit', '2370'),
@@ -256,8 +269,10 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('237045', 'Sindicatos', 'liability', 'credit', '2370'),
     a('237050', 'Cooperativas', 'liability', 'credit', '2370'),
     a('237055', 'Embargos Judiciales', 'liability', 'credit', '2370'),
+    a('237095', 'Otras Deducciones de Nómina', 'liability', 'credit', '2370'),
     a('2380', 'Acreedores Varios', 'liability', 'credit', '23'),
     a('238005', 'Acreedores Varios', 'liability', 'credit', '2380'),
+    a('238030', 'Fondos de Cesantías y/o Pensiones', 'liability', 'credit', '2380'),
 
     // ── Grupo 24: Impuestos, Gravámenes y Tasas ──
     a('24', 'Impuestos, Gravámenes y Tasas', 'liability', 'credit', '2'),
@@ -328,6 +343,10 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('281505', 'Remanentes', 'liability', 'credit', '2815'),
     a('2895', 'Diversos', 'liability', 'credit', '28'),
     a('289505', 'Otros Pasivos Diversos', 'liability', 'credit', '2895'),
+    // Transitoria del motor contable (decisión P1 = B): asientos automáticos
+    // cuya cuenta del sistema no corresponde en el plan. Ver
+    // `system-account-meanings.data.ts` (SUSPENSE_ACCOUNT).
+    a('289590', 'Partidas por Clasificar', 'liability', 'credit', '2895'),
 
     // ╔══════════════════════════════════════════════════════════════╗
     // ║  CLASE 3 — PATRIMONIO                                       ║
@@ -413,6 +432,7 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('412010', 'Elaboración de Bebidas', 'revenue', 'credit', '4120'),
     a('412015', 'Fabricación de Prendas de Vestir', 'revenue', 'credit', '4120'),
     a('412020', 'Fabricación de Productos Químicos', 'revenue', 'credit', '4120'),
+    a('412095', 'Otras Industrias Manufactureras', 'revenue', 'credit', '4120'),
     a('4125', 'Suministro de Electricidad, Gas y Agua', 'revenue', 'credit', '41'),
     a('412505', 'Suministro de Electricidad', 'revenue', 'credit', '4125'),
     a('4130', 'Construcción', 'revenue', 'credit', '41'),
@@ -494,12 +514,14 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('510545', 'Auxilios', 'expense', 'debit', '5105'),
     a('510548', 'Bonificaciones', 'expense', 'debit', '5105'),
     a('510551', 'Dotación y Suministro a Trabajadores', 'expense', 'debit', '5105'),
+    a('510560', 'Indemnizaciones Laborales', 'expense', 'debit', '5105'),
     a('510568', 'Aportes a EPS', 'expense', 'debit', '5105'),
     a('510569', 'Aportes a Pensión', 'expense', 'debit', '5105'),
     a('510570', 'Aportes a ARL', 'expense', 'debit', '5105'),
     a('510572', 'Aportes a Caja de Compensación', 'expense', 'debit', '5105'),
     a('510575', 'Aportes ICBF', 'expense', 'debit', '5105'),
     a('510578', 'Aportes SENA', 'expense', 'debit', '5105'),
+    a('510595', 'Otros Gastos de Personal', 'expense', 'debit', '5105'),
     a('5110', 'Honorarios', 'expense', 'debit', '51'),
     a('511005', 'Junta Directiva', 'expense', 'debit', '5110'),
     a('511010', 'Revisoría Fiscal', 'expense', 'debit', '5110'),
@@ -599,6 +621,8 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('520569', 'Aportes a Pensión', 'expense', 'debit', '5205'),
     a('520570', 'Aportes a ARL', 'expense', 'debit', '5205'),
     a('520572', 'Aportes a Caja de Compensación', 'expense', 'debit', '5205'),
+    a('520575', 'Aportes ICBF', 'expense', 'debit', '5205'),
+    a('520578', 'Aportes SENA', 'expense', 'debit', '5205'),
     a('5210', 'Honorarios', 'expense', 'debit', '52'),
     a('521005', 'Asesoría Comercial', 'expense', 'debit', '5210'),
     a('5215', 'Impuestos', 'expense', 'debit', '52'),
@@ -683,6 +707,7 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('612005', 'Elaboración de Alimentos', 'expense', 'debit', '6120'),
     a('612010', 'Elaboración de Bebidas', 'expense', 'debit', '6120'),
     a('612015', 'Fabricación de Prendas de Vestir', 'expense', 'debit', '6120'),
+    a('612095', 'Otras Industrias Manufactureras', 'expense', 'debit', '6120'),
     a('6125', 'Suministro de Electricidad, Gas y Agua', 'expense', 'debit', '61'),
     a('612505', 'Suministro de Electricidad', 'expense', 'debit', '6125'),
     a('6130', 'Construcción', 'expense', 'debit', '61'),
@@ -736,6 +761,9 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('720568', 'Aportes a EPS', 'expense', 'debit', '7205'),
     a('720569', 'Aportes a Pensión', 'expense', 'debit', '7205'),
     a('720570', 'Aportes a ARL', 'expense', 'debit', '7205'),
+    a('720572', 'Aportes a Caja de Compensación', 'expense', 'debit', '7205'),
+    a('720575', 'Aportes ICBF', 'expense', 'debit', '7205'),
+    a('720578', 'Aportes SENA', 'expense', 'debit', '7205'),
 
     // ── Grupo 73: Costos Indirectos de Fabricación ──
     a('73', 'Costos Indirectos', 'expense', 'debit', '7'),

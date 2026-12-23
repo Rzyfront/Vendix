@@ -33,7 +33,7 @@ describe('AutoEntryService — retención tardía en compras (R9 · DT-76)', () 
       chart_of_accounts: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
     };
     const mapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         MAPPINGS[key] ? { account_code: MAPPINGS[key], source: 'default' } : null,
       ),
     };

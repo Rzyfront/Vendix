@@ -64,7 +64,7 @@
 
 .open-table-cta:hover {
   border-color: var(--color-primary);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .table-pill {
@@ -75,7 +75,7 @@
   border-radius: 999px;
   background: rgba(var(--color-primary-rgb), 0.08);
   border: 1px solid rgba(var(--color-primary-rgb), 0.3);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 13px;
   font-weight: 600;
 }
@@ -153,7 +153,7 @@
     white-space: nowrap;
   }
   .is-paid {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
   .is-balance {
     color: var(--color-warning);

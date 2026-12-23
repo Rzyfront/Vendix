@@ -134,12 +134,12 @@ export interface InheritedAccountHint {
               @if (!account.accepts_entries) {
                 <span
                   class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--color-surface-hover)] text-[var(--color-text-secondary)]"
-                  title="Cuenta de agrupación: no acepta movimientos"
+                  title="Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos. Elige una subcuenta que acepte movimientos"
                   >Agrupación</span
                 >
               }
             </div>
-            @if (!isDisabled()) {
+            @if (!isDisabled() && clearable()) {
               <button
                 type="button"
                 (click)="clear($event)"
@@ -268,6 +268,16 @@ export interface InheritedAccountHint {
               </button>
             }
 
+            @if (acceptsEntriesOnly()) {
+              <p
+                class="px-3 py-2 text-xs text-[var(--color-text-secondary)] border-t border-border"
+              >
+                Solo se listan subcuentas que aceptan movimientos. Las cuentas de
+                agrupación@if (groupingExample(); as example) {, como {{ example }},}
+                solo suman a sus subcuentas y no reciben asientos.
+              </p>
+            }
+
             @if (hasMore()) {
               <p
                 class="px-3 py-2 text-xs text-center text-[var(--color-text-secondary)] border-t border-border"
@@ -331,6 +341,8 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
   readonly placeholder = input<string>('Seleccione cuenta');
   readonly searchPlaceholder = input<string>('Buscar por código o nombre...');
   readonly disabled = input<boolean>(false);
+  /** Muestra la X «Quitar cuenta». Falso donde vaciar el control no tiene efecto. */
+  readonly clearable = input<boolean>(true);
   /**
    * El default vigente que el sistema aplicará si este control queda vacío.
    *
@@ -354,6 +366,23 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
   readonly storeId = input<number | null>(null);
   /** Hide grouping accounts (the ledger cannot post to them). Default `true`. */
   readonly acceptsEntriesOnly = input<boolean>(true);
+  /**
+   * Only offer accounts whose code starts with one of these prefixes (e.g.
+   * `['5', '6', '7']` for an expense category); `!NN` excludes a branch
+   * (`'!59'`). Empty = no restriction.
+   * It mirrors the backend rule of the field, so the merchant is not offered
+   * an account that saving would reject.
+   */
+  readonly allowedPrefixes = input<readonly string[]>([]);
+
+  /**
+   * Example of a grouping account for the footer, taken from the allowed
+   * prefixes (first 4-digit one, the PUC grouping level). None = no example.
+   */
+  readonly groupingExample = computed(
+    () =>
+      this.allowedPrefixes().find((p) => /^\d{4}$/.test(p.trim()))?.trim() ?? null,
+  );
 
   // Signal UI state (zoneless-safe: every field the template reads is a signal)
   readonly query = signal<string>('');
@@ -526,6 +555,9 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
       scope: this.scope(),
       storeId: this.storeId(),
       acceptsEntriesOnly: this.acceptsEntriesOnly(),
+      // Filtered on the server: a client-side filter over a 5-row page left
+      // the selector empty and the «Mostrando X de Y» footer wrong.
+      codePrefixes: this.allowedPrefixes(),
       limit: MAX_RESULTS,
     };
   }

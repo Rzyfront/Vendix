@@ -26,7 +26,7 @@ function build() {
   const fiscalScope: any = {
     resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
   };
-  return { service: new ChartOfAccountsService(prisma, fiscalScope), prisma };
+  return { service: new ChartOfAccountsService(prisma, fiscalScope, { getMappings: jest.fn().mockResolvedValue([]) } as any), prisma };
 }
 
 describe('ChartOfAccountsService.findAllPaginated · with_movements', () => {

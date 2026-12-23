@@ -176,6 +176,10 @@ function harness() {
           id: Number(code),
           code,
           accounting_entity_id: 77,
+          // Active auxiliaries: postAutoEntry's structural check (S4) sends
+          // inactive or grouping accounts to the suspense account.
+          is_active: true,
+          accepts_entries: true,
         })),
       ),
     },
@@ -219,8 +223,15 @@ function harness() {
     }
   });
   const mapping = {
-    getMapping: jest.fn(async (_org, key) =>
-      codes[key] ? { account_code: codes[key] } : null,
+    // origin 'user': this suite pins the split arithmetic with its own short
+    // codes; the system-meaning check (S4) has its own spec.
+    resolveForPosting: jest.fn(async (_org, key) =>
+      codes[key] ? { account_code: codes[key], origin: 'user' } : null,
+    ),
+    resolve: jest.fn(async ({ mapping_key }: { mapping_key: string }) =>
+      codes[mapping_key]
+        ? { account_code: codes[mapping_key], configured_code: codes[mapping_key] }
+        : null,
     ),
   };
   const failure = {
@@ -772,6 +783,118 @@ describe('Financial event failure delivery — actual Nest event wrappers', () =
       expect(h.amountFor('4175', 'debit_amount')).toBe('0.00');
       expect(h.amountFor('2408', 'credit_amount')).toBe('19000.00');
       expect(h.amountFor('2436', 'credit_amount')).toBe('8000.00');
+    });
+  });
+
+  describe('revenue cascade: variant > product > category > mapping', () => {
+    // Two item lines: 60 of a product whose category declares 414010 and 40
+    // of a product without account. No discount, shipping or tip.
+    const declared = (h: ReturnType<typeof harness>, categoryCode = '414010') => {
+      h.payments[0].amount = new Prisma.Decimal(59.5);
+      h.payments[1].amount = new Prisma.Decimal(59.5);
+      Object.assign(h.account, {
+        subtotal_amount: '100.00',
+        discount_amount: '0.00',
+        tax_amount: '19.00',
+        shipping_cost: '0.00',
+        tip_amount: '0.00',
+        grand_total: '119.00',
+        lines: [
+          {
+            id: 1,
+            kind: 'item',
+            subtotal_amount: '60.00',
+            discount_amount: '0.00',
+            tax_amount: '11.40',
+            taxes: [{ id: 1, tax_type: 'iva', tax_amount: '11.40', is_compound: false }],
+            source_order_item: {
+              product_variants: null,
+              products: {
+                account_code: null,
+                product_categories: [
+                  { categories: { account_code: categoryCode, state: 'active' } },
+                ],
+              },
+            },
+          },
+          {
+            id: 2,
+            kind: 'item',
+            subtotal_amount: '40.00',
+            discount_amount: '0.00',
+            tax_amount: '7.60',
+            taxes: [{ id: 2, tax_type: 'iva', tax_amount: '7.60', is_compound: false }],
+            source_order_item: {
+              product_variants: null,
+              products: { account_code: null, product_categories: [] },
+            },
+          },
+        ],
+      });
+      const chart = [...new Set([...Object.values(codes), '414010'])].map((code) => ({
+        id: Number(code),
+        code,
+        name: code === '414010' ? 'Comercio al por menor' : code,
+        accounting_entity_id: 77,
+        is_active: true,
+        accepts_entries: true,
+      }));
+      h.prisma.chart_of_accounts.findMany.mockImplementation(async () => chart);
+      h.prisma.chart_of_accounts.findFirst = jest.fn(
+        async ({ where }: { where: { code: string } }) =>
+          chart.find((row) => row.code === where.code) ?? null,
+      );
+      return h;
+    };
+    const balanced = (h: ReturnType<typeof harness>) => {
+      const debit = h.journalLines.reduce(
+        (sum, row) => sum.plus(row.debit_amount),
+        new Prisma.Decimal(0),
+      );
+      const credit = h.journalLines.reduce(
+        (sum, row) => sum.plus(row.credit_amount),
+        new Prisma.Decimal(0),
+      );
+      expect(debit.toFixed(2)).toBe(credit.toFixed(2));
+    };
+
+    it('split account payments credit the 414010 category account, prorated against each payment', async () => {
+      const h = declared(harness());
+      await h.service.onPaymentReceived(paymentEvent(100));
+      balanced(h);
+      expect(h.amountFor('414010', 'credit_amount')).toBe('30.00');
+      expect(h.amountFor('4135', 'credit_amount')).toBe('20.00');
+      await h.service.onPaymentReceived(paymentEvent(101));
+      balanced(h);
+      expect(h.amountFor('414010', 'credit_amount')).toBe('60.00');
+      expect(h.amountFor('4135', 'credit_amount')).toBe('40.00');
+      expect(h.amountFor('2408', 'credit_amount')).toBe('19.00');
+      expect(h.amountFor('1105', 'debit_amount')).toBe('119.00');
+      expect(h.failure.recordSkip).not.toHaveBeenCalled();
+    });
+
+    it('split account invoice credits 414010 too; total revenue is unchanged', async () => {
+      const h = declared(harness());
+      h.addInvoice();
+      await h.service.onInvoiceValidated(invoiceEvent());
+      balanced(h);
+      expect(h.amountFor('414010', 'credit_amount')).toBe('60.00');
+      expect(h.amountFor('4135', 'credit_amount')).toBe('40.00');
+      expect(h.amountFor('1305', 'debit_amount')).toBe('119.00');
+    });
+
+    it('a declared account outside 41/42 falls back to the mapping with a notice', async () => {
+      const h = declared(harness(), '1105');
+      await h.service.onPaymentReceived(paymentEvent(100));
+      balanced(h);
+      expect(h.amountFor('4135', 'credit_amount')).toBe('50.00');
+      expect(h.failure.recordSkip).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source_type: 'payment.received.revenue.fallback',
+          source_id: 100,
+          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+        }),
+      );
     });
   });
 });

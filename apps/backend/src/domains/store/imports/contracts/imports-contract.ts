@@ -212,7 +212,9 @@ export const IMPORT_RUN_NODE_TRANSITIONS: Readonly<
     'expired',
   ],
   'needs_input:approval': ['queued', 'partial', 'cancelled', 'expired'],
-  ready: ['queued', 'analyzing', 'needs_input:decisions', 'cancelled', 'expired'],
+  // `completed` only with `close_reason = 'handed_off'`: a run of document
+  // lines handed to POP or dispatch notes, 0 writes (u3-16).
+  ready: ['queued', 'analyzing', 'needs_input:decisions', 'cancelled', 'expired', 'completed'],
   queued: ['applying', 'ready', 'cancelled', 'partial'],
   applying: [
     'completed',
@@ -268,7 +270,7 @@ export interface ImportRunTransitionContext {
   pages_done: number;
   /** Not null = the run already wrote data: it is a continuation. */
   completed_at: Date | string | null;
-  /** Required by `partial → completed`. */
+  /** Required by `partial → completed` and `ready → completed` (`handed_off`). */
   close_reason?: ImportRunCloseReason | null;
   /** Required by the atomic «Reemplazar» edge. */
   revert_reason?: ImportRevertTransitionReason | null;
@@ -361,6 +363,13 @@ export function checkImportRunTransition(
   if (b === 'partial' && CONTINUATION_SOURCES.includes(a)) {
     if (!applied && !continuation) {
       return { ok: false, rejection: 'nothing_applied' };
+    }
+  }
+  // Document lines handed to an assistant (u3-16): the draft ends without
+  // a load, so only `handed_off` closes it.
+  if (a === 'ready' && b === 'completed') {
+    if (ctx.close_reason !== 'handed_off') {
+      return { ok: false, rejection: 'close_reason_required' };
     }
   }
   if (a === 'partial' && b === 'completed') {
@@ -1460,6 +1469,11 @@ export interface ImportAiEstimatePage {
   n: number;
   mode: string;
   tokens: number;
+  /**
+   * Photos only (`mode: 'strip'`): strips measured when estimating (§8.3).
+   * The store's calibration divides a photo's real tokens by it.
+   */
+  strips?: number;
 }
 
 /** Stable estimate, computed ONCE when entering `needs_input/ai_consent`. */
@@ -1497,10 +1511,17 @@ export type ImportAiAvailableState = 'ok' | 'exhausted' | 'unknown';
 /** `ai_consent` as the run view serves it (computed on read, §8.3). */
 export type ImportAiConsentView = ImportAiConsent & {
   available_state: ImportAiAvailableState;
-  /** Only with `available_state = 'ok'`. */
-  available?: number;
+  /**
+   * Live balance (§8.3): a number with `ok` (and `0` with `exhausted`);
+   * `null` only with `unknown` (pool unreadable).
+   */
+  available?: number | null;
   percent_of_available: number | null;
   resets_at?: string;
+  /** Deferred-kinds note of the card (§7.2); `null` without deferred kinds. */
+  deferred_note?: string | null;
+  /** N of `read_range` (§8.4); `null` when everything fits within the limits. */
+  read_range_pages?: number | null;
 };
 
 /** One AI attempt that got a response (the engine only charges successes). */
@@ -1554,7 +1575,27 @@ export interface ImportAiBatch {
   reason?: ImportAiBatchReason;
   accepted_by?: number;
   accepted_at?: string;
+  /**
+   * u4-02: a batch cut by `truncated` and replaced by its halves (2 pages →
+   * 1 + 1, strips 10 → 5 + 5). Kept as `excluded`/`skipped` only to record
+   * its charge and so a resume does not ask it again; its pages were NOT
+   * excluded (the halves read them). Whoever counts excluded pages from
+   * `ai_batches` skips entries with `split: true` ({@link isSplitAiBatch}).
+   */
+  split?: true;
+  /** u4-02: saved batch whose single page was still cut (rows in doubt). */
+  truncated?: true;
+  /**
+   * u4-02: while `in_flight`, where each staged table of the batch was before
+   * writing it, so an orphan's half-written rows are dropped on resume.
+   * Removed once the batch is `saved`.
+   */
+  staged_from?: { table_key: string; after: number }[];
 }
+
+/** A batch replaced by its halves (see {@link ImportAiBatch.split}): not an exclusion. */
+export const isSplitAiBatch = (batch: Pick<ImportAiBatch, 'split'> | null | undefined): boolean =>
+  batch?.split === true;
 
 /** Ids of `ImportRunView.available_actions` (labels in copy/common.ts, §14.9). */
 export const IMPORT_RUN_ACTION_IDS = [
@@ -1789,6 +1830,16 @@ export interface StageProgress {
   done: number;
   /** `null` while the total is unknown. */
   total: number | null;
+  /** Source in progress (AI lane page by page, u2-09); never its file name. */
+  source_id?: number;
+  /**
+   * AI lane: pages of `source_id` read (`0..pages_total`) and to read in THIS
+   * job («página N de M»). On a continuation (`retry_pages`), `pages_total` is
+   * the remaining pages of that source; full source totals stay in
+   * `ImportRunView.sources[].pages_done/pages_total`.
+   */
+  pages_done?: number;
+  pages_total?: number;
   target?: ImportTargetKey;
   counts?: ImportRowCounts;
   eta_seconds?: number | null;
@@ -1819,6 +1870,15 @@ export interface ImportProgressEvent {
   message_key: string;
   source_id?: number;
   target?: ImportTargetKey;
+  /**
+   * AI lane (`imports.progress.reading_ai`): pages of `source_id` already read
+   * (`0..pages_total`) and planned in THIS job («Leyendo la página N de M»).
+   * On continuations (`retry_pages`) `pages_total` is the remaining batch of
+   * that source; the UI decides whether to label `pages_done` or
+   * `Math.min(pages_done + 1, pages_total)` as «página N».
+   */
+  pages_done?: number;
+  pages_total?: number;
 }
 
 /** New `notification_type_enum` values (u1-01), only to the run's author. */

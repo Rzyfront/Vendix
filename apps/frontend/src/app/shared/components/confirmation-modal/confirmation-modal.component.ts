@@ -22,6 +22,11 @@ export class ConfirmationModalComponent {
 
   readonly confirm = output<void>();
   readonly cancel = output<void>();
+  /**
+   * Cerrada sin elegir (X, Escape o fondo si está activo): no es «cancelar».
+   * Solo `DialogService.confirmChoice()` la escucha; `confirm()` sigue igual.
+   */
+  readonly dismissed = output<void>();
 
   readonly isOpen = model(true);
 

@@ -430,7 +430,7 @@ interface OrderWorkflowStep {
                         (change)="confirmDelivery.set($any($event.target).checked)"
                         aria-label="Confirmar que el cliente recibió el pedido"
                       />
-                      <span class="relative h-5 w-9 rounded-full bg-gray-300 transition peer-checked:bg-[var(--color-primary)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--color-primary)] peer-focus-visible:ring-offset-2 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow after:transition peer-checked:after:translate-x-4"></span>
+                      <span class="vx-track-before vx-track--sm relative h-5 w-9 rounded-full bg-gray-300 transition peer-checked:bg-[var(--color-primary)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--color-primary)] peer-focus-visible:ring-offset-2 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow after:transition peer-checked:after:translate-x-4"></span>
                     </label>
                   </div>
                   @if (confirmDelivery()) {

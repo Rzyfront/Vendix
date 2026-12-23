@@ -27,13 +27,16 @@ describe('ButtonComponent keyboard focus source guards', () => {
   });
 
   it('uses the original primary color for standard outline foreground and preserves its branded border and focus ring', () => {
-    expect(outlineVariant).toContain("'text-[var(--color-primary)]'");
+    // QUI-1340: tono legible de la marca; sin la hoja de volumen, el primario original.
+    expect(outlineVariant).toContain("'text-[color:var(--btn-outline-text)]'");
+    expect(source).toContain('--btn-outline-text: var(--vx-primary-text, var(--color-primary));');
     expect(outlineVariant).toContain("'btn-outline-border'");
     expect(outlineVariant).toContain("'focus:ring-[var(--color-primary)]/50'");
     expect(outlineVariant).not.toContain("'text-[var(--color-text-primary)]'");
 
     const secondaryOutline = variants.match(/'outline-secondary':\s*\[([\s\S]*?)\],/)?.[1] ?? '';
-    expect(secondaryOutline).toContain("'text-[var(--color-secondary)]'");
+    expect(secondaryOutline).toContain("'text-[color:var(--btn-outline-text)]'");
+    expect(source).toContain('--btn-outline-text: var(--vx-secondary-text, var(--color-secondary));');
     expect(secondaryOutline).toContain("'btn-outline-secondary-border'");
   });
 });

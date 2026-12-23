@@ -216,7 +216,7 @@ export type MultiSelectorSize = 'sm' | 'md' | 'lg';
     }
 
     .help-icon:hover {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   `],
 })
@@ -360,6 +360,7 @@ export class MultiSelectorComponent implements ControlValueAccessor {
 
   get triggerClasses(): string {
     const baseClasses = [
+      'vx-field',
       'w-full',
       'px-3',
       'py-2',

@@ -1,3 +1,4 @@
+import { creditUnappliedAmount } from '../../../payments/utils/credit-payment-legs.util';
 import {
   Injectable,
   NotFoundException,
@@ -17,6 +18,9 @@ import {
   paymentWithheldDecimal,
   settledPaymentDecimal,
 } from '../../../payments/utils/payment-settled-amount.util';
+import { totalRefundedTipCents } from '../utils/refund-tip.util';
+import { splitRefundByPending } from '../../shared/cancellation-refund-split.util';
+import type { RefundTipMode } from '../dto/create-refund.dto';
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
  * caller opts into a pending-aware ceiling. `failed` never reserves;
@@ -189,6 +193,25 @@ export interface RefundCalculationResult {
   shipping_tax_refund: number;
   /** Tipo fiscal de la copia del envío (null sin copia). */
   shipping_tax_type: string | null;
+  /**
+   * QUI-1293 / QUI-1300 — propina que devuelve ESTE reembolso (0 si el modo es
+   * `none` o la orden no tiene propina). Va dentro de `total_refund` pero NO
+   * en `subtotal_refund`: en la fila del reembolso queda como el residuo
+   * `amount − subtotal − impuesto − envío`, igual que la cancelación.
+   */
+  tip_refund: number;
+  /**
+   * QUI-1293 / QUI-1300 — propina máxima que puede devolver este reembolso
+   * (la propina pendiente completa acotada al saldo cobrado disponible):
+   * corresponde a la opción «Devolver completa». 0 sin propina pendiente.
+   */
+  tip_refundable: number;
+  /** QUI-1300 — propina cobrada en la orden (`orders.tip_amount`). */
+  tip_total: number;
+  /** QUI-1300 — propina ya devuelta en reembolsos previos del techo. */
+  tip_already_refunded: number;
+  /** QUI-1300 — propina que falta por devolver en la orden (`tip_total − tip_already_refunded`). */
+  tip_pending: number;
   total_refund: number;
   is_full_refund: boolean;
   already_refunded: number;
@@ -214,6 +237,12 @@ export interface RefundCalculationResult {
    * centavo). `[]` sin retención.
    */
   withholding_reversal_lines: WithholdingLine[];
+  /**
+   * QUI-1359 — solo con `whole_payment`: esta devolución deshace la venta entera
+   * (todas las líneas, el envío y la propina, sin reembolsos previos) y lo que la
+   * separa de lo pagado es solo redondeo.
+   */
+  returns_whole_payment?: boolean;
 }
 
 const toCents = (value: Prisma.Decimal | number) =>
@@ -257,6 +286,30 @@ export interface CalculateRefundParams {
    * que desactiva el tope por pagos (los pagos pueden estar ya anulados).
    */
   skip_paid_cap?: boolean;
+  /**
+   * QUI-1293 / QUI-1300 — compatibilidad con clientes anteriores: si llega
+   * `include_tip: true` sin `tip_mode`, devuelve la propina pendiente completa
+   * (nunca proporcional). Ausente y sin `tip_mode` = sin propina.
+   */
+  include_tip?: boolean;
+  /**
+   * QUI-1300 — modo de propina (`full` = toda la pendiente acotada a lo
+   * cobrado, `amount` = valor exacto en pesos enteros, `none` = $0).
+   */
+  tip_mode?: RefundTipMode;
+  /**
+   * QUI-1300 — valor de propina a devolver cuando `tip_mode === 'amount'`.
+   * Validado como entero > 0, <= propina pendiente y dentro de lo cobrado.
+   */
+  tip_amount?: number;
+  /**
+   * QUI-1359 — para una pasarela que solo anula el pago completo. `check` informa
+   * en `returns_whole_payment` si esta devolución lo es; `settle`, además, deja el
+   * reembolso por lo pagado de verdad: el redondeo de la calculadora queda en la
+   * base de productos, igual que en el asiento (impuesto, envío y propina no
+   * cambian, y las líneas siguen siendo las que recalcula la nota crédito).
+   */
+  whole_payment?: 'check' | 'settle';
 }
 
 @Injectable()
@@ -281,6 +334,7 @@ export class RefundCalculationService {
         id: number;
         amount: Prisma.Decimal | number;
         withheld_amount?: Prisma.Decimal | number | null;
+        gateway_response?: unknown;
       }[];
     },
     client: Prisma.TransactionClient | StorePrismaService,
@@ -293,7 +347,9 @@ export class RefundCalculationService {
       payments.map((p) => [p.id, settledPaymentDecimal(p)]),
     );
     let paid = payments.reduce(
-      (sum, p) => sum.plus(settledPaymentDecimal(p)),
+      // QUI-1287: el sobrante «Por conciliar» de un abono en línea es del
+      // cliente, no de la venta: no sube el tope del reembolso.
+      (sum, p) => sum.plus(settledPaymentDecimal(p)).minus(creditUnappliedAmount(p)),
       new Prisma.Decimal(0),
     );
 
@@ -326,7 +382,17 @@ export class RefundCalculationService {
     params: CalculateRefundParams,
     client: Prisma.TransactionClient | StorePrismaService = this.prisma,
   ): Promise<RefundCalculationResult> {
-    const { order_id, items, include_shipping, include_pending_states, skip_paid_cap } = params;
+    const {
+      order_id,
+      items,
+      include_shipping,
+      include_pending_states,
+      skip_paid_cap,
+      include_tip,
+      tip_mode,
+      tip_amount,
+      whole_payment,
+    } = params;
 
     // Load order with items, taxes, and previous refunds
     const order = await client.orders.findFirst({
@@ -360,7 +426,7 @@ export class RefundCalculationService {
               in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
             },
           },
-          select: { id: true, amount: true, withheld_amount: true },
+          select: { id: true, amount: true, withheld_amount: true, gateway_response: true },
         },
         refunds: {
           where: include_pending_states
@@ -413,9 +479,10 @@ export class RefundCalculationService {
       .filter((cov) => !activeLineIds.has(cov.order_item_id))
       .reduce((sum, cov) => sum + Number(cov.refunded_amount), 0);
     const ceiling_total = grand_total + refundedOnCancelledLines;
-    const refund_base = skip_paid_cap
+    const paid_total = skip_paid_cap
       ? ceiling_total
-      : Math.min(ceiling_total, await this.paidTotal(order, client));
+      : await this.paidTotal(order, client);
+    const refund_base = Math.min(ceiling_total, paid_total);
     const max_refundable = refund_base - already_refunded;
     const subtotal_amount = Number(order.subtotal_amount) || 0;
     const discount_amount = Number(order.discount_amount) || 0;
@@ -437,6 +504,9 @@ export class RefundCalculationService {
       : invoiceProjection.lines;
 
     const calculatedItems: RefundItemCalculation[] = [];
+    // QUI-1359 — centavos que el redondeo puede separar de lo pagado: por línea,
+    // lo cobrado por esas unidades menos lo calculado, y 1 ¢ del total de la orden.
+    let rounding_room_cents = 1;
 
     for (const reqItem of items) {
       const orderItem = order.order_items.find(
@@ -571,6 +641,12 @@ export class RefundCalculationService {
       const refund_amount = projected
         ? Math.round((net_amount + tax_amount) * 100) / 100
         : net_amount + tax_amount;
+      rounding_room_cents += 1;
+      if (projected && reqItem.quantity >= orderItem.quantity) {
+        rounding_room_cents += Math.abs(
+          toCents(projected.base.plus(projected.tax_total)) - toCents(refund_amount),
+        );
+      }
 
       calculatedItems.push({
         order_item_id: orderItem.id,
@@ -621,7 +697,86 @@ export class RefundCalculationService {
         shipping_cost * Math.min(1, shipping_base_refund / subtotal_amount);
     }
 
-    const total_refund = subtotal_refund + tax_refund + shipping_refund;
+    const products_refund = subtotal_refund + tax_refund + shipping_refund;
+
+    // QUI-1300 — propina: nunca proporcional. Opciones:
+    //   - `full` (o cliente viejo con `include_tip: true`): toda la propina
+    //     pendiente exacta (cierra cualquier saldo de centavos), acotada a lo
+    //     que el cliente realmente pagó (crédito / abonos parciales).
+    //   - `amount`: valor escrito en pesos enteros, > 0, <= propina pendiente
+    //     y que no supere lo pagado por el cliente.
+    //   - `none` (o sin campos): $0.
+    const tip_total_cents = toCents(new Prisma.Decimal(order.tip_amount ?? 0));
+    const prior_tip_cents = totalRefundedTipCents(
+      order.refunds,
+      order.tip_amount,
+    );
+    const pending_tip_cents = Math.max(0, tip_total_cents - prior_tip_cents);
+    const room_cents =
+      Math.round(max_refundable * 100) - Math.round(products_refund * 100);
+    const tip_refundable_cents =
+      pending_tip_cents > 0
+        ? Math.max(0, Math.min(pending_tip_cents, room_cents))
+        : 0;
+
+    const resolvedTipMode: RefundTipMode =
+      tip_mode ??
+      (tip_amount !== undefined && tip_amount !== null
+        ? 'amount'
+        : include_tip === true
+          ? 'full'
+          : 'none');
+
+    let tip_refund_cents = 0;
+    if (resolvedTipMode === 'full') {
+      tip_refund_cents = tip_refundable_cents;
+    } else if (resolvedTipMode === 'amount') {
+      if (
+        tip_amount === undefined ||
+        tip_amount === null ||
+        typeof tip_amount !== 'number' ||
+        !Number.isFinite(tip_amount)
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          'Debes indicar el valor de la propina a devolver.',
+        );
+      }
+      if (!Number.isInteger(tip_amount)) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          'La propina a devolver debe ser un valor en pesos enteros, sin centavos.',
+        );
+      }
+      if (tip_amount <= 0) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          'La propina a devolver debe ser mayor que cero.',
+        );
+      }
+      if (pending_tip_cents <= 0) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          'Esta orden no tiene propina pendiente por devolver.',
+        );
+      }
+      const requested_tip_cents = tip_amount * 100;
+      if (requested_tip_cents > pending_tip_cents) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          `La propina a devolver ($${tip_amount.toLocaleString('es-CO')}) supera la propina pendiente ($${(pending_tip_cents / 100).toLocaleString('es-CO')}).`,
+        );
+      }
+      const available_room_cents = Math.max(0, room_cents);
+      if (requested_tip_cents > available_room_cents) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          `La propina a devolver ($${tip_amount.toLocaleString('es-CO')}) supera el saldo pagado disponible ($${(available_room_cents / 100).toLocaleString('es-CO')}).`,
+        );
+      }
+      tip_refund_cents = requested_tip_cents;
+    }
+    let total_refund = products_refund + tip_refund_cents / 100;
 
     // Impuesto del envío: proporcional a lo devuelto del envío BRUTO, sobre
     // la copia congelada de la orden (nunca la tarifa actual), en centavos.
@@ -646,7 +801,70 @@ export class RefundCalculationService {
       shipping_refund_cents,
     );
 
-    if (total_refund > max_refundable + 0.01) {
+    // Coverage is per original line. Excess historical units of one product
+    // must never stand in for units still outstanding on another product.
+    // The non-empty guard closes the vacuous-truth promotion: once cancelled
+    // lines are excluded, the set can be empty, and an empty request must not
+    // read as a full refund.
+    //
+    // Release-853 (paso 7): el historial que cubre es SÓLO `completed` —
+    // la guarda por línea de arriba sigue pendiente-aware (un parcial en
+    // vuelo reserva su parte del techo), pero la PROMOCIÓN a `refunded`
+    // exige dinero completado: un `pending_approval`/`processing` previo no
+    // puede completar la orden junto con este request. `state` ausente
+    // conserva el include legacy (misma convención del builder M2): en
+    // prod la columna es NOT NULL y siempre viaja.
+    const completedQtyMap = new Map<number, number>(
+      [...buildRefundCoverageLedger(
+        order.refunds.filter((r) => r.state == null || r.state === 'completed'),
+      )].map(([id, cov]) => [id, cov.refunded_qty]),
+    );
+    // QUI-1293 / QUI-1300 — con propina, la orden sólo queda reembolsada por
+    // completo si la propina también se devolvió (completada + la de este
+    // request), usando la misma atribución que el tiquete y el reporte.
+    const completed_tip_cents = totalRefundedTipCents(
+      order.refunds.filter((r) => r.state == null || r.state === 'completed'),
+      order.tip_amount,
+    );
+    // QUI-1300 — en una orden antes de la entrega, un reembolso previo
+    // completado pudo cancelar todas las líneas originales (`order_items`
+    // llega vacío mientras aún falta devolver propina). Si el libro completado
+    // ya cubrió líneas, la devolución del saldo de propina sí cierra la orden;
+    // la guarda anti-vacío se mantiene cuando no hubo ninguna línea cubierta.
+    const has_covered_lines =
+      order.order_items.length > 0 || completedQtyMap.size > 0;
+    const is_full_refund =
+      has_covered_lines &&
+      order.order_items.every(
+        (item) =>
+          (completedQtyMap.get(item.id) || 0) +
+            (requestedQtyMap.get(item.id) || 0) >=
+          item.quantity,
+      ) &&
+      completed_tip_cents + tip_refund_cents >= tip_total_cents;
+
+    // QUI-1359 — ¿se devuelve el pago entero? Lo decide QUÉ se devuelve, nunca lo
+    // cerca que quede el monto: una parte de 1 centavo menos no es el total.
+    let settled_subtotal_cents: number | null = null;
+    let returns_whole_payment = false;
+    if (whole_payment) {
+      const paid_cents = Math.round(paid_total * 100);
+      returns_whole_payment =
+        is_full_refund &&
+        order.refunds.length === 0 &&
+        shipping_refund_cents === shipping_cost_cents &&
+        Math.abs(paid_cents - Math.round(total_refund * 100)) <= rounding_room_cents;
+      if (returns_whole_payment && whole_payment === 'settle') {
+        total_refund = paid_cents / 100;
+        settled_subtotal_cents =
+          paid_cents -
+          Math.round(tax_refund * 100) -
+          shipping_refund_cents -
+          tip_refund_cents;
+      }
+    }
+
+    if (settled_subtotal_cents === null && total_refund > max_refundable + 0.01) {
       throw new BadRequestException(
         `Total refund (${total_refund.toFixed(2)}) exceeds max refundable amount (${max_refundable.toFixed(2)})`,
       );
@@ -712,36 +930,10 @@ export class RefundCalculationService {
           )
         : [];
 
-    // Coverage is per original line. Excess historical units of one product
-    // must never stand in for units still outstanding on another product.
-    // The non-empty guard closes the vacuous-truth promotion: once cancelled
-    // lines are excluded, the set can be empty, and an empty request must not
-    // read as a full refund.
-    //
-    // Release-853 (paso 7): el historial que cubre es SÓLO `completed` —
-    // la guarda por línea de arriba sigue pendiente-aware (un parcial en
-    // vuelo reserva su parte del techo), pero la PROMOCIÓN a `refunded`
-    // exige dinero completado: un `pending_approval`/`processing` previo no
-    // puede completar la orden junto con este request. `state` ausente
-    // conserva el include legacy (misma convención del builder M2): en
-    // prod la columna es NOT NULL y siempre viaja.
-    const completedQtyMap = new Map<number, number>(
-      [...buildRefundCoverageLedger(
-        order.refunds.filter((r) => r.state == null || r.state === 'completed'),
-      )].map(([id, cov]) => [id, cov.refunded_qty]),
-    );
-    const is_full_refund =
-      order.order_items.length > 0 &&
-      order.order_items.every(
-        (item) =>
-          (completedQtyMap.get(item.id) || 0) +
-            (requestedQtyMap.get(item.id) || 0) >=
-          item.quantity,
-      );
-
     return {
       items: calculatedItems,
-      subtotal_refund: Math.round(subtotal_refund * 100) / 100,
+      subtotal_refund:
+        (settled_subtotal_cents ?? Math.round(subtotal_refund * 100)) / 100,
       tax_refund: Math.round(tax_refund * 100) / 100,
       shipping_refund: Math.round(shipping_refund * 100) / 100,
       shipping_tax_refund: shipping_tax_refund_cents / 100,
@@ -749,6 +941,11 @@ export class RefundCalculationService {
         shipping_tax_refund_cents > 0
           ? (order.shipping_tax_type ?? null)
           : null,
+      tip_refund: tip_refund_cents / 100,
+      tip_refundable: tip_refundable_cents / 100,
+      tip_total: tip_total_cents / 100,
+      tip_already_refunded: prior_tip_cents / 100,
+      tip_pending: pending_tip_cents / 100,
       total_refund: Math.round(total_refund * 100) / 100,
       is_full_refund,
       already_refunded,
@@ -756,6 +953,7 @@ export class RefundCalculationService {
       withholding_reversal: withholding_reversal_cents / 100,
       cash_refund: (total_refund_cents - withholding_reversal_cents) / 100,
       withholding_reversal_lines,
+      ...(whole_payment ? { returns_whole_payment } : {}),
     };
   }
 
@@ -806,6 +1004,7 @@ export class RefundCalculationService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      retained_remainder?: Prisma.Decimal;
     },
     withheldAmount: Prisma.Decimal.Value = 0,
   ) {
@@ -837,14 +1036,22 @@ export class RefundCalculationService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      /** QUI-1311 — orden sin ítems activos: lo cobrado que no se ha devuelto
+       * es el techo exacto (sus totales ya no lo reflejan). */
+      retained_remainder?: Prisma.Decimal;
     },
     kindLabel = 'Cancellation refund',
     withheldAmount: Prisma.Decimal.Value = 0,
+    /** QUI-1311 — parte de `paidAmount` que nunca se asentó como venta: no lleva
+     * impuesto, envío ni propina. */
+    unbookedAmount: Prisma.Decimal.Value = 0,
   ) {
-    const ceiling = await this.calculate(
-      { order_id: orderId, items: [], include_shipping: false, skip_paid_cap: true },
-      client,
-    );
+    const ceiling = totals.retained_remainder
+      ? { max_refundable: totals.retained_remainder.toNumber() }
+      : await this.calculate(
+          { order_id: orderId, items: [], include_shipping: false, skip_paid_cap: true },
+          client,
+        );
     const cash = new Prisma.Decimal(paidAmount);
     const withheldRaw = new Prisma.Decimal(withheldAmount ?? 0);
     const withholdingReversal = withheldRaw.greaterThan(0)
@@ -857,11 +1064,35 @@ export class RefundCalculationService {
         `${kindLabel} ${amount.toString()} exceeds the remaining refundable total ${ceiling.max_refundable.toFixed(2)}`,
       );
     }
-    const ratio = amount.div(totals.grand_total);
-    const tax = new Prisma.Decimal(totals.tax_amount).mul(ratio).toDecimalPlaces(2);
-    const shipping = new Prisma.Decimal(totals.shipping_cost).mul(ratio).toDecimalPlaces(2);
-    const shippingTax = new Prisma.Decimal(totals.shipping_tax_amount).mul(ratio).toDecimalPlaces(2);
-    const tip = new Prisma.Decimal(totals.tip_amount ?? 0).mul(ratio).toDecimalPlaces(2);
+    const booked = amount.minus(unbookedAmount);
+    const ratio =
+      booked.isZero() || totals.retained_remainder ? new Prisma.Decimal(0) : booked.div(totals.grand_total);
+    const concepts = {
+      tax: new Prisma.Decimal(totals.tax_amount),
+      shipping: new Prisma.Decimal(totals.shipping_cost),
+      tip: new Prisma.Decimal(totals.tip_amount ?? 0),
+    };
+    // Sin ítems activos, `totals` es lo pendiente de cada concepto: el reparto
+    // cierra al centavo y ninguno queda negativo.
+    const { tax, shipping, tip } = totals.retained_remainder
+      ? splitRefundByPending(booked, {
+          ...concepts,
+          goods: new Prisma.Decimal(totals.grand_total)
+            .minus(concepts.tax)
+            .minus(concepts.shipping)
+            .minus(concepts.tip),
+        })
+      : {
+          tax: concepts.tax.mul(ratio).toDecimalPlaces(2),
+          shipping: concepts.shipping.mul(ratio).toDecimalPlaces(2),
+          tip: concepts.tip.mul(ratio).toDecimalPlaces(2),
+        };
+    // El impuesto del envío sigue al envío devuelto, así nunca lo supera.
+    const shippingRatio =
+      totals.retained_remainder && concepts.shipping.gt(0) ? shipping.div(concepts.shipping) : ratio;
+    const shippingTax = new Prisma.Decimal(totals.shipping_tax_amount)
+      .mul(shippingRatio)
+      .toDecimalPlaces(2);
     let withholdingReversalLines: WithholdingLine[] = [];
     if (withholdingReversal.greaterThan(0)) {
       // Lo ya reversado: reembolsos vivos de la orden (incluidas las piernas

@@ -51,7 +51,46 @@ describe('RentalQuoteService', () => {
   it('QUI-1166: bookingCharge answers the minimum and the cap of the station for that quote', async () => {
     prisma.service_stations.findFirst.mockResolvedValue({ deposit_policy: 'required', deposit_amount: 200000, booking_prepay_mode: 'none' });
     await expect(run(() => service.bookingCharge(5, 400000))).resolves.toEqual({ mode: 'rental', min_amount: 200000, max_amount: 400000 });
-    await expect(run(() => service.bookingCharge(5, 0))).resolves.toEqual({ mode: 'consumable', min_amount: 200000, max_amount: null });
+    await expect(run(() => service.bookingCharge(5, 0))).resolves.toEqual({
+      mode: 'consumable',
+      min_amount: 200000,
+      max_amount: null,
+      leftover_policy: 'refund_or_credit',
+      accumulates_consumption: true,
+    });
+  });
+
+  it('QUI-1283: a consumable deposit says what happens with the leftover and whether the station takes consumption, nothing else', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({
+      deposit_policy: 'required',
+      deposit_amount: 50000,
+      leftover_policy: 'minimum_spend',
+      accumulates_consumption: false,
+      cancel_refund_hours: 24,
+    });
+    await expect(run(() => service.bookingCharge(5, 0))).resolves.toEqual({
+      mode: 'consumable',
+      min_amount: 50000,
+      max_amount: null,
+      leftover_policy: 'minimum_spend',
+      accumulates_consumption: false,
+    });
+  });
+
+  it('QUI-1283: an optional deposit asks nothing to reserve, but its minimum in pesos is informed', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({
+      deposit_policy: 'optional',
+      deposit_amount: null,
+      deposit_amount_mode: 'percent',
+      deposit_percent: 30,
+    });
+    await expect(run(() => service.bookingCharge(5, 100000))).resolves.toEqual({ mode: 'none', min_amount: 0, max_amount: null });
+    await expect(run(() => service.optionalDepositMinimum(5, 100000))).resolves.toBe(30000);
+    await expect(run(() => service.optionalDepositMinimum(5, 0))).resolves.toBe(0);
+    expect(prisma.service_stations.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({ where: { id: 5, store_id: 10 } }));
+
+    prisma.service_stations.findFirst.mockResolvedValue({ deposit_policy: 'required', deposit_amount: 200000 });
+    await expect(run(() => service.optionalDepositMinimum(5, 100000))).resolves.toBeNull();
   });
 
   it('fixed_price returns the catalog price and ignores windows (A15)', async () => {

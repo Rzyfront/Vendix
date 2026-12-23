@@ -1,7 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { Component, input, output, signal } from '@angular/core';
-import { BehaviorSubject, NEVER, Subject, of } from 'rxjs';
+import { Component, computed, input, output, signal } from '@angular/core';
+import { BehaviorSubject, NEVER, Subject, of, throwError } from 'rxjs';
 import { Store } from '@ngrx/store';
 
 import { PosOrderConfirmationComponent } from './pos-order-confirmation.component';
@@ -14,6 +14,7 @@ import { StoreSettingsFacade } from '../../../../../core/store/store-settings/st
 import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { StoreOrdersService } from '../../orders/services/store-orders.service';
+import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { PosFiscalStatus } from '../services/pos-fiscal.service';
 import {
   selectDianConfigStatus,
@@ -41,6 +42,7 @@ class ButtonStub {
   readonly fullWidth = input(false);
   readonly disabled = input(false);
   readonly loading = input(false);
+  readonly showTextWhileLoading = input(false);
   readonly title = input('');
   readonly clicked = output<void>();
 }
@@ -114,6 +116,13 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
   let mockStoreSettingsFacade: any;
   let mockStore: any;
   let mockDispatchTicketPrint: any;
+  const isRestaurantSignal = signal(false);
+  const kitchenModeSignal = signal<'virtual' | 'physical' | 'hybrid'>('virtual');
+  let mockKitchenPrint: {
+    canPrintTickets: () => boolean;
+    isPhysicalKitchen: () => boolean;
+    printTickets: jasmine.Spy;
+  };
 
   const activeFiscalAreasSignal = signal<string[]>(['invoicing']);
   const storeSettingsSignal = signal<any>({
@@ -133,6 +142,14 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       hasPermission: jasmine.createSpy('hasPermission').and.returnValue(true),
       fiscalData: signal(null),
       userOrganization: signal(null),
+      isRestaurant: isRestaurantSignal,
+    };
+    isRestaurantSignal.set(false);
+    kitchenModeSignal.set('virtual');
+    mockKitchenPrint = {
+      canPrintTickets: computed(() => kitchenModeSignal() !== 'virtual'),
+      isPhysicalKitchen: computed(() => kitchenModeSignal() === 'physical'),
+      printTickets: jasmine.createSpy('printTickets').and.resolveTo(undefined),
     };
 
     mockToastService = {
@@ -199,6 +216,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
         { provide: StoreSettingsFacade, useValue: mockStoreSettingsFacade },
         { provide: Store, useValue: mockStore },
         { provide: DispatchTicketPrintService, useValue: mockDispatchTicketPrint },
+        { provide: KitchenTicketPrintService, useValue: mockKitchenPrint },
         {
           provide: DispatchNotesService,
           useValue: {
@@ -1717,6 +1735,173 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
 
       expect(indicator.emitNow).toHaveBeenCalledTimes(1);
       expect(component.creatingInvoice()).toBe(true);
+    });
+  });
+
+  describe('QUI-1358 — «Imprimir comanda»', () => {
+    const row = (ticketId: number, extra: Record<string, unknown> = {}) => ({
+      id: ticketId * 10,
+      status: 'pending',
+      kitchen_ticket_id: ticketId,
+      kitchen_ticket: { id: ticketId, status: 'pending' },
+      ...extra,
+    });
+    const orderWith = (...rows: unknown[]) => ({
+      id: 1001,
+      order_items: rows.map((r) => ({ kitchen_ticket_items: [r] })),
+    });
+    const sale = { ...sampleOrder, kitchenExpected: true };
+    let getOrder: jasmine.Spy;
+
+    const button = (): ButtonStub | null =>
+      fixture.debugElement.query(By.css('app-button[data-testid="confirm-kitchen-print"]'))
+        ?.componentInstance ?? null;
+    const settle = async () => {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+    const open = async (order: unknown = sale) => {
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.componentRef.setInput('orderData', order);
+      fixture.detectChanges();
+      await settle();
+    };
+
+    beforeEach(() => {
+      activeFiscalAreasSignal.set([]);
+      isRestaurantSignal.set(true);
+      kitchenModeSignal.set('physical');
+      getOrder = TestBed.inject(StoreOrdersService).getOrderById as jasmine.Spy;
+      getOrder.and.returnValue(of(orderWith(row(7), row(8), row(7))));
+    });
+
+    for (const mode of ['physical', 'hybrid'] as const) {
+      it(`cocina ${mode}: el botón sale e imprime todas las comandas de la venta`, async () => {
+        kitchenModeSignal.set(mode);
+        await open();
+        expect(getOrder).toHaveBeenCalledOnceWith('1001');
+        button()!.clicked.emit();
+        expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([7, 8]);
+      });
+    }
+
+    it('no sale (ni consulta la orden) con cocina digital ni en otra industria', async () => {
+      kitchenModeSignal.set('virtual');
+      await open();
+      expect(button()).toBeNull();
+
+      kitchenModeSignal.set('physical');
+      isRestaurantSignal.set(false);
+      await settle();
+      expect(button()).toBeNull();
+      expect(getOrder).not.toHaveBeenCalled();
+    });
+
+    it('no sale si la venta no lleva platos: sin tickets, cancelados o solo «Por entregar»', async () => {
+      kitchenModeSignal.set('hybrid');
+      const cases = [
+        orderWith(),
+        orderWith(row(7, { status: 'cancelled' })),
+        orderWith(row(7, { is_delivery_only: true })),
+      ];
+      for (const [i, order] of cases.entries()) {
+        getOrder.and.returnValue(of(order));
+        await open({ ...sale, id: 2000 + i });
+        expect(button()).withContext(`caso ${i}`).toBeNull();
+      }
+    });
+
+    it('cocina física: con todo entregado no ofrece una hoja vacía; híbrida sí reimprime', async () => {
+      getOrder.and.returnValue(of(orderWith(row(7, { status: 'delivered' }))));
+      await open();
+      expect(button()).toBeNull();
+
+      kitchenModeSignal.set('hybrid');
+      await open({ ...sale, id: 1002 });
+      expect(button()).not.toBeNull();
+    });
+
+    it('espera los tickets y se activa solo; sin platos esperados no aparece mientras lee', async () => {
+      const reading = new Subject<unknown>();
+      getOrder.and.returnValue(reading);
+      await open();
+      expect(button()!.loading()).toBeTrue();
+      component.printKitchenTickets();
+      expect(mockKitchenPrint.printTickets).not.toHaveBeenCalled();
+
+      reading.next(orderWith(row(7)));
+      await settle();
+      expect(button()!.loading()).toBeFalse();
+
+      getOrder.and.returnValue(NEVER);
+      await open({ ...sampleOrder, id: 1002 });
+      expect(button()).toBeNull();
+    });
+
+    it('un doble toque imprime una vez; al terminar se puede reimprimir', async () => {
+      let done!: () => void;
+      mockKitchenPrint.printTickets.and.returnValue(new Promise<void>((r) => (done = r)));
+      await open();
+      component.printKitchenTickets();
+      component.printKitchenTickets();
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(mockKitchenPrint.printTickets).toHaveBeenCalledTimes(1);
+      expect(button()!.loading()).toBeTrue();
+
+      done();
+      await settle();
+      expect(button()!.loading()).toBeFalse();
+      component.printKitchenTickets();
+      expect(mockKitchenPrint.printTickets).toHaveBeenCalledTimes(2);
+    });
+
+    it('si no se pudo leer la orden, el botón queda y el toque reintenta e imprime', async () => {
+      spyOn(console, 'error');
+      getOrder.and.returnValue(throwError(() => new Error('red')));
+      await open();
+      expect(button()!.loading()).toBeFalse();
+
+      component.printKitchenTickets();
+      expect(mockToastService.error).toHaveBeenCalledWith('No se pudo cargar la comanda. Intenta de nuevo.');
+
+      getOrder.and.returnValue(of(orderWith(row(7))));
+      component.printKitchenTickets();
+      expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([7]);
+    });
+
+    it('si la lectura no responde, a los 30 s se libera y el toque reintenta', async () => {
+      spyOn(console, 'error');
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date());
+      try {
+        getOrder.and.returnValue(NEVER);
+        fixture.componentRef.setInput('isOpen', true);
+        fixture.componentRef.setInput('orderData', sale);
+        fixture.detectChanges();
+        expect(component.kitchenPrintBusy()).toBeTrue();
+
+        jasmine.clock().tick(PosOrderConfirmationComponent.PRINT_ACTION_TIMEOUT_MS);
+        expect(component.kitchenPrintBusy()).toBeFalse();
+        expect(component.showKitchenPrint()).toBeTrue();
+
+        getOrder.and.returnValue(of(orderWith(row(7))));
+        component.printKitchenTickets();
+        expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([7]);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
+    it('la respuesta tardía de la venta anterior no pone su comanda en la nueva', async () => {
+      const first = new Subject<unknown>();
+      getOrder.and.returnValue(first);
+      await open();
+      getOrder.and.returnValue(of(orderWith(row(9))));
+      await open({ ...sale, id: 1002 });
+      first.next(orderWith(row(7)));
+      component.printKitchenTickets();
+      expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([9]);
     });
   });
 });

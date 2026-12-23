@@ -9,7 +9,7 @@ import {
   CrmTaskMoveSkipReason,
   CrmTaskStatus,
   CrmTimelineItem,
-  CrmTimelineType,
+  CrmTimelineFilter,
   personName,
 } from './crm.interface';
 
@@ -35,16 +35,17 @@ export const CRM_SOURCE_LABELS: Record<CrmCustomerSource, string> = {
   import: 'Importación',
   manual: 'Manual',
   referral: 'Referido',
+  meta_ad: 'Anuncio de Meta',
 };
 
 export const CRM_CONSENT_LABELS: Record<CrmConsent, string> = {
-  unknown: 'Sin definir',
+  unknown: 'Sin dato (cuenta como aceptado)',
   opted_in: 'Acepta',
   opted_out: 'No acepta',
 };
 
 export const CRM_TIMELINE_META: Record<
-  CrmTimelineType,
+  CrmTimelineFilter,
   { label: string; icon: string }
 > = {
   order: { label: 'Pedidos', icon: 'shopping-cart' },
@@ -55,6 +56,11 @@ export const CRM_TIMELINE_META: Record<
   task: { label: 'Tareas', icon: 'check-square' },
   note: { label: 'Notas', icon: 'sticky-note' },
   segment: { label: 'Segmentos', icon: 'users' },
+  email: { label: 'Correos', icon: 'mail' },
+  whatsapp: { label: 'WhatsApp', icon: 'message-circle' },
+  other_message: { label: 'Otros mensajes', icon: 'message-square' },
+  invoice: { label: 'Facturas', icon: 'receipt' },
+  activity: { label: 'Llamadas y actividades', icon: 'phone' },
 };
 
 /** `datetime-local` value (browser local time) of an ISO instant. */
@@ -82,6 +88,17 @@ export function formatDateTime(iso: string | null | undefined): string {
     minute: '2-digit',
   });
 }
+
+/**
+ * The look of `formatDateTime` (day, short month, time) for
+ * `formatStoreDateTime`: same text, in the store time zone (QUI-1219 r5 H6).
+ */
+export const CRM_SHORT_DATE_TIME: Intl.DateTimeFormatOptions = {
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+};
 
 /** Date-only (`YYYY-MM-DD`) shown without a timezone shift. */
 export function formatDateOnly(value: string | null | undefined): string {
@@ -198,4 +215,66 @@ export const NEXT_TASK_DUE_SHORTCUTS = [
 export function dueInDays(days: number, from: Date = new Date()): string {
   const date = new Date(from.getFullYear(), from.getMonth(), from.getDate() + days, 9, 0, 0, 0);
   return toLocalInput(date.toISOString());
+}
+
+/** Name shown for a Meta ad: its headline or «Anuncio <source_id>». */
+export function adLabel(ad: { headline: string | null; source_id: string }): string {
+  return ad.headline?.trim() || `Anuncio ${ad.source_id}`;
+}
+
+/** The ad link only when it is an http(s) URL; anything else gets no link. */
+export function safeAdUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Investment typed by the owner: empty -> null (no investment), a number of 0
+ * or more -> that number, anything else -> NaN (invalid; the UI blocks saving
+ * it instead of silently clearing the stored amount).
+ */
+export function parseInvestmentInput(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : Number.NaN;
+}
+
+export function isInvalidAmount(value: number | null): boolean {
+  return value !== null && Number.isNaN(value);
+}
+
+/** `3.25` -> «3,25x»; `null` (no investment) -> «—», never 0. */
+export function formatRoas(roas: string | number | null | undefined): string {
+  if (roas === null || roas === undefined || roas === '') return '—';
+  const n = Number(roas);
+  if (!Number.isFinite(n)) return '—';
+  return `${n.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}x`;
+}
+
+/** The confirmation modal renders its message as HTML: escape user text. */
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Color of a pipeline stage: its own color, else the one of its kind (won,
+ * lost, open). One rule for the board, the detail and the pipeline manager.
+ */
+export function stageDisplayColor(stage: {
+  color?: string | null;
+  kind?: string | null;
+}): string {
+  if (stage.color) return stage.color;
+  if (stage.kind === 'won') return 'var(--color-success)';
+  if (stage.kind === 'lost') return 'var(--color-error)';
+  return 'var(--color-primary)';
 }

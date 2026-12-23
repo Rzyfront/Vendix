@@ -133,6 +133,8 @@ export interface FiscalCloseCheck {
   result_summary?: string | null;
   blocking: boolean;
   override_reason?: string | null;
+  /** C1 (Parte C): clave de la pantalla donde se arregla el control. */
+  fix_link_hint?: string;
 }
 
 export interface FiscalCloseSession {
@@ -272,6 +274,8 @@ export interface FiscalDataResponse {
   fiscal_data: FiscalDataSettings | null;
   /** Resumen del calendario tributario generado al guardar (F1). */
   fiscal_calendar?: FiscalCalendarSummary | null;
+  /** C7 (Parte C): avisos no bloqueantes (p. ej. NIT cambiado con la DIAN activa). */
+  warnings?: { code: string; message: string }[];
 }
 
 /** Resultado de generar obligaciones + recordatorios del calendario tributario. */

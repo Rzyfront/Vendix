@@ -5,6 +5,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { QueryBankTransactionDto } from './dto/query-bank-transaction.dto';
 import { BankAccountsService } from './bank-accounts.service';
 import { StatementParserFactory } from './parsers/statement-parser.factory';
+import type { ParsedTransaction } from './parsers/interfaces/parsed-transaction.interface';
 import { Prisma } from '@prisma/client';
 
 @Injectable()
@@ -131,8 +132,56 @@ export class BankTransactionsService {
     const origin_store_id =
       RequestContextService.getContext()?.store_id ?? account.store_id ?? null;
 
+    const result = await this.insertParsedTransactions(
+      bank_account_id,
+      parse_result.transactions,
+      { origin_store_id },
+    );
+
+    this.logger.log(
+      `Imported ${result.count} transactions for bank account ${bank_account_id} (${parse_result.transactions.length - result.count} duplicates skipped)`,
+    );
+
+    return {
+      imported: result.count,
+      total_parsed: parse_result.transactions.length,
+      duplicates_skipped: parse_result.transactions.length - result.count,
+      errors: parse_result.errors,
+    };
+  }
+
+  /**
+   * Shared writer of a parsed statement (C1: the legacy «Importar extracto»
+   * and the universal importer, u3-14). Inserts with `skipDuplicates`
+   * (deduplication by `bank_account_id + external_id`) and recalculates the
+   * account balance.
+   *
+   * - Without `tx` (legacy path, unchanged): `createMany` on the scoped
+   *   client and `updateBalance(bank_account_id)`; returns `{ count }`.
+   * - With `tx` (importer page transaction): `createManyAndReturn`, which
+   *   returns ONLY the rows it created (`created`: one per id), and the
+   *   balance is recalculated inside the same `tx`.
+   *
+   * `origin_store_id` defaults to the store of the request context.
+   */
+  async insertParsedTransactions(
+    bank_account_id: number,
+    rows: ParsedTransaction[],
+    options: {
+      tx?: Prisma.TransactionClient;
+      origin_store_id?: number | null;
+    } = {},
+  ): Promise<{
+    count: number;
+    created?: { id: number; external_id: string | null }[];
+  }> {
+    const origin_store_id =
+      options.origin_store_id !== undefined
+        ? options.origin_store_id
+        : (RequestContextService.getContext()?.store_id ?? null);
+
     // Prepare records for insert
-    const records = parse_result.transactions.map((tx) => ({
+    const records = rows.map((tx) => ({
       bank_account_id,
       store_id: origin_store_id,
       transaction_date: tx.date,
@@ -145,6 +194,19 @@ export class BankTransactionsService {
       counterparty: tx.counterparty || null,
     }));
 
+    if (options.tx) {
+      const created = await options.tx.bank_transactions.createManyAndReturn({
+        data: records,
+        skipDuplicates: true,
+        select: { id: true, external_id: true },
+      });
+      await this.bank_accounts_service.updateBalance(
+        bank_account_id,
+        options.tx,
+      );
+      return { count: created.length, created };
+    }
+
     // Use createMany with skipDuplicates (deduplication by bank_account_id + external_id)
     const result = await this.prisma.bank_transactions.createMany({
       data: records,
@@ -154,16 +216,7 @@ export class BankTransactionsService {
     // Recalculate balance
     await this.bank_accounts_service.updateBalance(bank_account_id);
 
-    this.logger.log(
-      `Imported ${result.count} transactions for bank account ${bank_account_id} (${parse_result.transactions.length - result.count} duplicates skipped)`,
-    );
-
-    return {
-      imported: result.count,
-      total_parsed: parse_result.transactions.length,
-      duplicates_skipped: parse_result.transactions.length - result.count,
-      errors: parse_result.errors,
-    };
+    return { count: result.count };
   }
 
   async previewImport(bank_account_id: number, file: Buffer, filename: string) {

@@ -403,28 +403,70 @@ export class ProductsService {
    * responsabilidad del guard/ALS, y fallar aquí convertiría un contexto
    * incompleto en un error de "cuenta contable" que no le dice nada al usuario.
    */
-  private async assertAccountCodesArePostable(payload: {
-    account_code?: string | null;
-    variants?: Array<{ account_code?: string | null } | undefined> | null;
-  }): Promise<void> {
+  private async assertAccountCodesArePostable(
+    payload: {
+      account_code?: string | null;
+      variants?: Array<
+        { id?: number; account_code?: string | null } | undefined
+      > | null;
+    },
+    /**
+     * r5 H2 — al editar, el producto guardado: sus códigos (y los de sus
+     * variantes) no se vuelven a juzgar. El formulario reenvía siempre
+     * `account_code`, así que la regla solo aplica a un código que cambia.
+     */
+    existing?: { id: number; account_code?: string | null },
+  ): Promise<void> {
     const organization_id = RequestContextService.getOrganizationId();
     if (!organization_id) return;
 
-    const codes: Array<string | null | undefined> = [];
+    // r11 H14 — la exención de «ya guardado» es POR POSICIÓN: el código del
+    // producto solo se exime contra el código guardado del producto, y el de
+    // una variante solo contra el guardado de ESA variante (por `id`). Un
+    // código heredado inutilizable no se puede copiar a otra variante o a una
+    // variante nueva sin que se juzgue.
+    const checks: Array<{
+      code: string | null | undefined;
+      stored: Array<string | null | undefined>;
+    }> = [];
     if ('account_code' in payload && payload.account_code !== undefined) {
-      codes.push(payload.account_code);
+      checks.push({
+        code: payload.account_code,
+        stored: existing ? [existing.account_code] : [],
+      });
     }
-    for (const variant of payload.variants ?? []) {
-      if (variant && variant.account_code !== undefined) {
-        codes.push(variant.account_code);
+
+    const variant_payloads = (payload.variants ?? []).filter(
+      (v): v is NonNullable<typeof v> =>
+        !!v && v.account_code !== undefined,
+    );
+    const stored_by_variant_id = new Map<number, string | null>();
+    if (existing && variant_payloads.some((v) => v.id != null && v.account_code)) {
+      const stored_variants = await this.prisma.product_variants.findMany({
+        where: { product_id: existing.id },
+        select: { id: true, account_code: true },
+      });
+      for (const row of stored_variants) {
+        stored_by_variant_id.set(row.id, row.account_code);
       }
     }
-    if (codes.length === 0) return;
+    for (const variant of variant_payloads) {
+      checks.push({
+        code: variant.account_code,
+        stored:
+          variant.id != null && stored_by_variant_id.has(variant.id)
+            ? [stored_by_variant_id.get(variant.id)]
+            : [],
+      });
+    }
 
-    await this.autoEntryService.validateProductAccountCodes(
-      organization_id,
-      codes,
-    );
+    for (const { code, stored } of checks) {
+      await this.autoEntryService.validateProductAccountCodes(
+        organization_id,
+        [code],
+        { already_stored: stored, store_id: RequestContextService.getStoreId() },
+      );
+    }
   }
 
   /**
@@ -1990,7 +2032,7 @@ export class ProductsService {
       barcode,
       scale_code,
       category_id,
-      without_category,
+      category_ids,
       without_brand,
       track_inventory,
       product_type,
@@ -2002,6 +2044,10 @@ export class ProductsService {
       exclude_plans,
     } = query;
     const isLodging = this.resolveIsLodging(query);
+    // QUI-1364 — con `category_ids`, «Sin categoría» se une a ellas (abajo) en
+    // vez de exigirse a la vez, que dejaría el conjunto vacío.
+    const hasCategoryIds = !!category_ids?.length;
+    const without_category = query.without_category && !hasCategoryIds;
 
     // Estado: el query param `state` (vía UI o API) tiene prioridad sobre
     // el default. Si el usuario filtra explícitamente por "Archivado",
@@ -2103,14 +2149,26 @@ export class ProductsService {
       // not collide with the OR/NOT keys above.
       ...(exclude_plans === true && { AND: [PRODUCT_NOT_PLAN_WHERE] }),
     } as Prisma.productsWhereInput;
-    // Pestañas Venta · Insumos · Uso interno (naturaleza efectiva). Va en AND
-    // para no chocar con las claves OR/NOT de los filtros de arriba.
-    if (!pos_optimized && query.usage_nature) {
-      return {
-        AND: [where, usageNatureListWhere(query.usage_nature)],
-      } as Prisma.productsWhereInput;
+    // Van en AND para no chocar con las claves AND/OR/NOT de los filtros de
+    // arriba: varias categorías (QUI-1364) y pestañas Venta · Insumos · Uso
+    // interno (naturaleza efectiva).
+    const extra: Prisma.productsWhereInput[] = [];
+    if (hasCategoryIds) {
+      const inCategories: Prisma.productsWhereInput = {
+        product_categories: { some: { category_id: { in: category_ids } } },
+      };
+      extra.push(
+        query.without_category
+          ? { OR: [inCategories, { product_categories: { none: {} } }] }
+          : inCategories,
+      );
     }
-    return where;
+    if (!pos_optimized && query.usage_nature) {
+      extra.push(
+        usageNatureListWhere(query.usage_nature) as Prisma.productsWhereInput,
+      );
+    }
+    return extra.length ? { AND: [where, ...extra] } : where;
   }
 
   /**
@@ -2533,6 +2591,9 @@ export class ProductsService {
     // Solo se anexa si están activos: sin estos filtros la clave queda idéntica.
     const unassigned =
       (query.without_category === true ? '|wc' : '') +
+      (query.category_ids?.length
+        ? `|cs:${[...query.category_ids].sort((a, b) => a - b).join(',')}`
+        : '') +
       (query.without_brand === true ? '|wb' : '') +
       (query.usage_nature ? `|un:${query.usage_nature}` : '') +
       (query.exclude_plans === true ? '|np' : '') +
@@ -2749,6 +2810,7 @@ export class ProductsService {
       posOptimized: query.pos_optimized ?? null,
       brandId: query.brand_id ?? null,
       categoryId: query.category_id ?? null,
+      categoryIds: query.category_ids?.length ? query.category_ids : null,
       withoutBrand: query.without_brand === true ? true : null,
       withoutCategory: query.without_category === true ? true : null,
       trackInventory: query.track_inventory ?? null,
@@ -4200,6 +4262,8 @@ export class ProductsService {
       preparation_time_minutes: product.preparation_time_minutes,
       kds_id: product.kds_id,
       kds: product.kds,
+      // QUI-1278 — el formulario lee «Entrega por KDS» de este mapeo.
+      kds_delivery: product.kds_delivery ?? null,
       lodging_unit_type: product.lodging_unit_type ?? null,
       // UoM (Modelo B): el form de edición y el panel de inventario los leen
       // de ESTE mapeo. Sin exponerlos aquí, el detalle del producto pierde la
@@ -4828,7 +4892,9 @@ export class ProductsService {
       // `account_code` histórico quedó inválido (cuenta borrada o desactivada
       // después) se sigue pudiendo editar en precio, nombre o stock; sólo se le
       // exige una cuenta contabilizable a quien la está escribiendo ahora.
-      await this.assertAccountCodesArePostable(sanitizedDto);
+      // r5 H2: el formulario reenvía siempre el código; el ya guardado no se
+      // vuelve a juzgar.
+      await this.assertAccountCodesArePostable(sanitizedDto, existingProduct);
 
       sanitizedDto = await this.applyProductionSite(
         sanitizedDto,
@@ -5119,8 +5185,16 @@ export class ProductsService {
             }
             // P1-4 — misma regla de combinación que el create, ANTES de tocar
             // las asignaciones (ids vacíos = limpiar, siempre válido).
+            // C3 (Parte C): las asignaciones actuales se leen ANTES del
+            // validador para que una ICA legada que el producto ya tenía no
+            // falle al editar (solo se rechazan las ICA nuevas; D6).
+            const previous = await prisma.product_tax_assignments.findMany({
+              where: { product_id: id },
+              select: { tax_category_id: true, is_inclusive: true },
+            });
             assertProductTaxComboValid(tax_categories, {
               storeId: existingProduct.store_id,
+              existingTaxCategoryIds: previous.map((a) => a.tax_category_id),
             });
             // F4 — resolver tax_type de las categorías para bloquear IVA en
             // comercios no responsables antes de escribir las asignaciones.
@@ -5132,10 +5206,6 @@ export class ProductsService {
                 tc,
               ]),
             );
-            const previous = await prisma.product_tax_assignments.findMany({
-              where: { product_id: id },
-              select: { tax_category_id: true, is_inclusive: true },
-            });
             const previousById = new Map<number, boolean>(
               previous.map(
                 (a): [number, boolean] => [a.tax_category_id, a.is_inclusive],
@@ -8080,6 +8150,21 @@ export class ProductsService {
         : Promise.resolve(null),
     ]);
     return { slug, sku, barcodeProduct, barcodeVariant };
+  }
+
+  /**
+   * Catálogo activo de unidades de medida (`units_of_measure`, global) para
+   * validar `stock_unit` en `create_product`. Devuelve solo los campos
+   * necesarios para resolver el código/nombre y verificar elegibilidad de stock.
+   */
+  async listActiveStockUomsForAgent(): Promise<
+    Array<{ id: number; code: string; name: string; is_stock_eligible: boolean }>
+  > {
+    return this.prisma.units_of_measure.findMany({
+      where: { is_active: true },
+      select: { id: true, code: true, name: true, is_stock_eligible: true },
+      orderBy: [{ dimension: 'asc' }, { factor_to_base: 'asc' }],
+    });
   }
 
   private async resolvePosScope(

@@ -7,6 +7,48 @@
   [title]="title()"
   [subtitle]="subtitle()"
 >
+  @if (mode() === 'assign') {
+    <div class="assign-summary">
+      @if (isLoadingPreview()) {
+        <p class="assign-note">
+          <app-spinner size="sm"></app-spinner>
+          Revisando el envío y el total de la orden…
+        </p>
+      } @else if (previewError(); as error) {
+        <p class="assign-note assign-note--danger">
+          <app-icon name="alert-triangle" [size]="14"></app-icon>
+          {{ error }}
+        </p>
+      } @else if (assignBlockMessage(); as blocked) {
+        <p class="assign-note assign-note--danger">
+          <app-icon name="alert-triangle" [size]="14"></app-icon>
+          {{ blocked }}
+        </p>
+      } @else if (assignPlan(); as plan) {
+        @if (plan.remove_shipping) {
+          <p class="assign-note assign-note--warning">
+            <app-icon name="truck" [size]="14"></app-icon>
+            Se quitará el envío de {{ plan.shipping_cost | currency }}; nuevo total {{ plan.new_grand_total | currency }}.
+          </p>
+        } @else {
+          <p class="assign-note">
+            <app-icon name="check" [size]="14"></app-icon>
+            El total de la orden no cambia ({{ plan.current_grand_total | currency }}).
+          </p>
+        }
+      }
+    </div>
+    <app-inputsearch
+      class="assign-search"
+      size="sm"
+      placeholder="Buscar mesa o zona"
+      ariaLabel="Buscar mesa"
+      [debounceTime]="150"
+      [ngModel]="search()"
+      (searchChange)="search.set($event)"
+    />
+  }
+
   @if (isLoadingTables()) {
     <div class="loading">
       <app-spinner size="md"></app-spinner>
@@ -20,7 +62,7 @@
   } @else if (visibleTables().length === 0) {
     <div class="empty text-center text-text-secondary py-6">
       <app-icon name="table" [size]="32"></app-icon>
-      <p class="mt-2 text-sm">{{ mode() === 'reassign' ? 'No hay mesas disponibles para reasignar.' : 'No hay mesas para elegir destino.' }}</p>
+      <p class="mt-2 text-sm">{{ mode() === 'assign' ? (search() ? 'Ninguna mesa disponible coincide con la búsqueda.' : 'No hay mesas disponibles para asignar.') : mode() === 'reassign' ? 'No hay mesas disponibles para reasignar.' : 'No hay mesas para elegir destino.' }}</p>
     </div>
   } @else {
     <ul class="transfer-list">
@@ -48,7 +90,7 @@
             </span>
             <span class="row-badges">
               @if (isOrigin(t)) {
-                <span class="origin-pill">{{ mode() === 'reassign' ? 'Anterior' : 'Origen' }}</span>
+                <span class="origin-pill">{{ mode() === 'transfer' ? 'Origen' : mode() === 'assign' ? 'Actual' : 'Anterior' }}</span>
               }
               <span
                 class="status-pill"
@@ -81,8 +123,8 @@
       [disabled]="!canConfirm()"
       (clicked)="confirm()"
     >
-      <app-icon slot="icon" name="arrow-right-left" [size]="16"></app-icon>
-      {{ mode() === 'reassign' ? 'Reasignar mesa' : 'Confirmar' }}
+      <app-icon slot="icon" [name]="mode() === 'assign' ? 'utensils' : 'arrow-right-left'" [size]="16"></app-icon>
+      {{ mode() === 'assign' ? (source() ? 'Cambiar mesa' : 'Asignar mesa') : mode() === 'reassign' ? 'Reasignar mesa' : 'Confirmar' }}
     </app-button>
   </div>
 </app-modal>

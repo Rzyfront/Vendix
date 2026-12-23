@@ -30,10 +30,16 @@ export class CreateFixedAssetCategoryDto {
   @IsOptional()
   @IsString()
   @MaxLength(20)
-  depreciation_account_code?: string;
+  depreciation_account_code?: string | null;
 
   @IsOptional()
   @IsString()
   @MaxLength(20)
-  expense_account_code?: string;
+  expense_account_code?: string | null;
+
+  /** S12: asset cost account (auxiliary 15xx, not 1592/1597); empty = mapping. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  asset_account_code?: string | null;
 }

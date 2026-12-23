@@ -3,6 +3,10 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
+  CreatePqrPublicDto,
+  PqrCreateResponse,
+} from '../../../../../shared/services/pqr.service';
+import {
   Pqr,
   PqrDetail,
   PqrStats,
@@ -24,6 +28,14 @@ import {
 export class PqrAdminService {
   private readonly http = inject(HttpClient);
   private readonly apiUrl = `${environment.apiUrl}/store/support/pqr`;
+
+  /**
+   * Creates a PQR from the authenticated store admin panel.
+   * Tenant scope and `store_panel` origin are stamped server-side.
+   */
+  create(dto: CreatePqrPublicDto): Observable<PqrCreateResponse> {
+    return this.http.post<PqrCreateResponse>(this.apiUrl, dto);
+  }
 
   list(query: PqrQuery): Observable<PaginatedPqr> {
     let params = new HttpParams();

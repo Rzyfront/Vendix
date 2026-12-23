@@ -66,7 +66,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       },
       accountMappingService: {
         getMappings: jest.fn(),
-        getMapping: jest.fn(),
+        resolve: jest.fn(),
         bulkUpsertMappings: jest.fn(),
         resetToDefaults: jest.fn(),
       },
@@ -1280,7 +1280,8 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       const answer = await run(tools, 'close_fiscal_period', {
         fiscal_period_id: 5,
       });
-      expect(deps.fiscalPeriodsService.close).toHaveBeenCalledWith(5);
+      // C1 (r2 H13): a close approved through Vex is audited with source `vex`.
+      expect(deps.fiscalPeriodsService.close).toHaveBeenCalledWith(5, 'vex');
       expect(answer.closed.status).toBe('closed');
       expect(answer.closed.entries_count).toBe(42);
     });
@@ -1453,8 +1454,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
     it('F-10 preview + handler happy: solo override, defaults intactos', async () => {
       const { deps, tools } = buildTools();
       deps.chartOfAccountsService.findByCode.mockResolvedValue(ACCOUNT);
-      deps.accountMappingService.getMapping.mockResolvedValue({
+      deps.accountMappingService.resolve.mockResolvedValue({
         account_code: '2408',
+        configured_code: '2408',
         source: 'default',
       });
       deps.accountMappingService.bulkUpsertMappings.mockResolvedValue([{}]);
@@ -1495,7 +1497,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
     it('F-10 clave desconocida → preview error con F-9', async () => {
       const { deps, tools } = buildTools();
       deps.chartOfAccountsService.findByCode.mockResolvedValue(ACCOUNT);
-      deps.accountMappingService.getMapping.mockResolvedValue(null);
+      deps.accountMappingService.resolve.mockResolvedValue(null);
 
       const result = await preview(tools, 'update_account_mapping', {
         mapping_key: 'inventada.clave',
@@ -1509,14 +1511,17 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       ).not.toHaveBeenCalled();
     });
 
-    it('F-10 cuenta no-hoja → warning (aprobable, pero avisa)', async () => {
+    // r7 H16: the save rejects a grouping account (D6), so the preview says
+    // it cannot be saved instead of «la contabilización fallará».
+    it('F-10 cuenta no-hoja → error: no se puede guardar', async () => {
       const { deps, tools } = buildTools();
       deps.chartOfAccountsService.findByCode.mockResolvedValue({
         ...ACCOUNT,
         accepts_entries: false,
       });
-      deps.accountMappingService.getMapping.mockResolvedValue({
+      deps.accountMappingService.resolve.mockResolvedValue({
         account_code: '2408',
+        configured_code: '2408',
         source: 'default',
       });
 
@@ -1525,8 +1530,85 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         account_code: '240802',
       });
 
-      expect(result.status).toBe('warning');
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('No se puede guardar');
       expect(result.message).toContain('no acepta movimientos');
+      expect(result.message).not.toContain('fallará');
+    });
+
+    it('r7 H16: F-10 cuenta de otro tipo → error con el motivo del guardado', async () => {
+      const { deps, tools } = buildTools();
+      deps.chartOfAccountsService.findByCode.mockResolvedValue({
+        ...ACCOUNT,
+        code: '519595',
+        name: 'Otros gastos diversos',
+        account_type: 'expense',
+        accepts_entries: true,
+      });
+      deps.accountMappingService.resolve.mockResolvedValue({
+        account_code: '240802',
+        configured_code: '240802',
+        source: 'default',
+      });
+
+      const result = await preview(tools, 'update_account_mapping', {
+        mapping_key: 'invoice.validated.vat_payable',
+        account_code: '519595',
+      });
+
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('es de tipo gasto o costo');
+    });
+
+    // r14 H3 (L32): the preview rejects by NATURE a contra account for a
+    // concept of the opposite nature and accepts the concept's own contra.
+    it('r14 H3: F-10 «Cobro en efectivo» con 159210 se rechaza por naturaleza', async () => {
+      const { deps, tools } = buildTools();
+      deps.chartOfAccountsService.findByCode.mockResolvedValue({
+        ...ACCOUNT,
+        code: '159210',
+        name: 'Depreciación acumulada',
+        account_type: 'asset',
+        nature: 'credit',
+        accepts_entries: true,
+      });
+      deps.accountMappingService.resolve.mockResolvedValue({
+        account_code: '110505',
+        configured_code: '110505',
+        source: 'default',
+      });
+
+      const result = await preview(tools, 'update_account_mapping', {
+        mapping_key: 'payment.received.cash',
+        account_code: '159210',
+      });
+
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('tiene naturaleza crédito');
+    });
+
+    it('r14 H3: F-10 una correctora en su propio concepto se acepta', async () => {
+      const { deps, tools } = buildTools();
+      deps.chartOfAccountsService.findByCode.mockResolvedValue({
+        ...ACCOUNT,
+        code: '159210',
+        name: 'Depreciación acumulada',
+        account_type: 'asset',
+        nature: 'credit',
+        accepts_entries: true,
+      });
+      deps.accountMappingService.resolve.mockResolvedValue({
+        account_code: '159210',
+        configured_code: '159210',
+        source: 'default',
+      });
+
+      const result = await preview(tools, 'update_account_mapping', {
+        mapping_key: 'depreciation.monthly.accumulated_depreciation',
+        account_code: '159210',
+      });
+
+      expect(result.status).toBe('ok');
     });
 
     it('F-11 preview + handler happy: borra overrides, cita claves', async () => {
@@ -1723,6 +1805,106 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       expect(answer.next_step).toContain('F-12');
       expect(deps.entryFailureService.findOneForCurrentTenant).not.toHaveBeenCalled();
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
+    });
+  });
+  /**
+   * r6 H5 — Como contador con el IVA mapeado a otra auxiliar (o un plan
+   * importado), quiero que la IA rotule «IVA generado/descontable» con la
+   * cuenta que usa el motor, no con el número 240802/240804.
+   */
+  describe('get_vat_summary (r6 H5)', () => {
+    const acc = (code: string, credit: number) => ({
+      account_code: code,
+      account_name: code,
+      total_debit: 0,
+      total_credit: credit,
+      closing_balance: credit,
+      lines: [],
+    });
+    const ledger = {
+      getSubsidiaryLedgerByAccountRange: jest.fn().mockResolvedValue({
+        accounts: [acc('240801', 1900), acc('240802', 50), acc('240805', 700)],
+        grand_total: { total_debit: 0, total_credit: 2650, closing_balance: 2650 },
+      }),
+    };
+
+    it('rotula con la cuenta resuelta de cada concepto', async () => {
+      const { tools, deps } = buildTools({ reportsService: ledger });
+      deps.accountMappingService.resolve.mockImplementation(
+        async ({ mapping_key }: { mapping_key: string }) =>
+          ({
+            'vat.declaration.settled.iva_generated': { account_code: '240801' },
+            'vat.declaration.settled.iva_deductible': { account_code: '240805' },
+            'vat.declaration.settled.vat_payable': null,
+          })[mapping_key] ?? null,
+      );
+
+      const out = await run(tools, 'get_vat_summary', {});
+
+      expect(out.iva_generado_ventas.code).toBe('240801');
+      expect(out.iva_descontable_compras.code).toBe('240805');
+      expect(out.iva_por_pagar_liquidado).toBeNull();
+      expect(out.other_vat_accounts.map((a: any) => a.code)).toEqual(['240802']);
+      expect(deps.accountMappingService.resolve).toHaveBeenCalledWith({
+        organization_id: 3,
+        mapping_key: 'vat.declaration.settled.iva_generated',
+        store_id: 7,
+      });
+    });
+
+    // L30: the ledger range comes from the RESOLVED VAT accounts, not 2408.
+    it('L30: con el IVA mapeado fuera de 2408 consulta el grupo de las cuentas resueltas', async () => {
+      const reports = {
+        getSubsidiaryLedgerByAccountRange: jest
+          .fn()
+          .mockImplementation(async ({ account_code }: { account_code: string }) => ({
+            accounts: [
+              account_code === '2367'
+                ? acc('236701', 900)
+                : acc('246801', 300),
+            ],
+            grand_total: {
+              total_debit: 0,
+              total_credit: 0,
+              closing_balance: account_code === '2367' ? 900 : 300,
+            },
+          })),
+      };
+      const { tools, deps } = buildTools({ reportsService: reports });
+      deps.accountMappingService.resolve.mockImplementation(
+        async ({ mapping_key }: { mapping_key: string }) =>
+          ({
+            'vat.declaration.settled.iva_generated': { account_code: '236701' },
+            'vat.declaration.settled.iva_deductible': { account_code: '246801' },
+            'vat.declaration.settled.vat_payable': null,
+          })[mapping_key] ?? null,
+      );
+
+      const out = await run(tools, 'get_vat_summary', {});
+
+      const groups = reports.getSubsidiaryLedgerByAccountRange.mock.calls
+        .map(([q]: any[]) => q.account_code)
+        .sort();
+      expect(groups).toEqual(['2367', '2468']);
+      expect(out.iva_generado_ventas.code).toBe('236701');
+      expect(out.iva_descontable_compras.code).toBe('246801');
+      // Net payable = generated (credit) minus deductible (debit): 900 - 300.
+      expect(out.net_vat_payable).toBe(600);
+      expect(out).not.toHaveProperty('net_balance_2408');
+    });
+
+    // r7 H16: without a valid account for the concept the row is not
+    // labelled with the literal 240802 (it may mean something else here).
+    it('sin cuenta válida no rotula por número: lo dice y remite a Mapeos', async () => {
+      const { tools, deps } = buildTools({ reportsService: ledger });
+      deps.accountMappingService.resolve.mockResolvedValue(null);
+
+      const out = await run(tools, 'get_vat_summary', {});
+
+      expect(out.iva_generado_ventas).toBeNull();
+      expect(out.iva_descontable_compras).toBeNull();
+      expect(out.other_vat_accounts.map((a: any) => a.code)).toContain('240802');
+      expect(out.notes).toContain('sin cuenta válida (revisa Mapeos)');
     });
   });
 });

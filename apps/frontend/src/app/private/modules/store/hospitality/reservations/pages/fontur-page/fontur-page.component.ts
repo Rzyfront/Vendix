@@ -8,7 +8,6 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import {
   CardComponent,
@@ -17,9 +16,8 @@ import {
   FilterConfig,
   FilterValues,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   ResponsiveDataViewComponent,
   SpinnerComponent,
   StatsComponent,
@@ -82,15 +80,13 @@ const HELP = {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    FormsModule,
     RouterLink,
     SpinnerComponent,
     StatsComponent,
     CardComponent,
     IconComponent,
     TooltipComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
     HospitalityLoadErrorComponent,
@@ -143,51 +139,33 @@ const HELP = {
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Sticky search header -->
-        <div
-          class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          offset="header-tabs"
+          label="Base de la contribución a Fontur"
+          [total]="rows().length"
+          itemsName="líneas"
+          placeholder="Buscar tipo de habitación..."
+          [searchValue]="search()"
+          (termChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions()"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="onFilterChange({})"
+          (actionClick)="onActionClick($event)"
         >
-          <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
+          <app-tooltip [content]="help.contribution" position="bottom" size="lg">
+            <button
+              type="button"
+              class="inline-flex items-center justify-center w-11 h-11 -my-3 align-middle text-text-secondary hover:text-text-primary"
+              aria-label="¿Qué es esto?"
+              data-testid="fontur-help"
             >
-              Base de la contribución a Fontur
-              <span class="text-text-secondary font-normal">({{ rows().length }})</span>
-              <app-tooltip [content]="help.contribution" position="bottom" size="lg">
-                <button
-                  type="button"
-                  class="inline-flex items-center justify-center w-11 h-11 -my-3 align-middle text-text-secondary hover:text-text-primary"
-                  aria-label="¿Qué es esto?"
-                  data-testid="fontur-help"
-                >
-                  <app-icon name="help-circle" [size]="16" />
-                </button>
-              </app-tooltip>
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar tipo de habitación..."
-                [debounceTime]="300"
-                [ngModel]="search()"
-                (ngModelChange)="onSearch($event)"
-              />
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions()"
-                [isLoading]="loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="onFilterChange({})"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+              <app-icon name="help-circle" [size]="16" />
+            </button>
+          </app-tooltip>
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @if (loadError(); as message) {

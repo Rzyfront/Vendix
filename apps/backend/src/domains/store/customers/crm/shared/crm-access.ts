@@ -46,6 +46,65 @@ export function canSeeAllCrmTasks(context: CrmAccessContext): boolean {
   );
 }
 
+/**
+ * Opportunities a viewer reaches (QUI-1220): see-all reaches every one; a
+ * seller reaches the ones they own or help with as auxiliary owner. One rule
+ * for the board, the tasks and the customer profile.
+ */
+export function opportunityVisibility(
+  viewer: CrmViewer,
+): Prisma.crm_opportunitiesWhereInput {
+  return viewer.can_see_all ? {} : opportunityOwnedBy(viewer.user_id);
+}
+
+/**
+ * QUI-1254 · Profile notes a viewer reaches. See-all reaches every one; a
+ * seller or cashier reaches the notes written in the profile and, of the ones
+ * written as an internal note in the inbox, only those whose conversation is
+ * assigned to them: the same rule the inbox applies to the message.
+ */
+export function crmNoteVisibility(
+  viewer: Pick<CrmViewer, 'user_id' | 'can_see_all'>,
+): Prisma.crm_notesWhereInput {
+  return viewer.can_see_all
+    ? {}
+    : {
+        OR: [
+          { source_conversation_id: null },
+          { source_conversation: { assigned_user_id: viewer.user_id } },
+        ],
+      };
+}
+
+/**
+ * Tasks a viewer reaches: `can_see_all_tasks` reaches every one; anyone else
+ * the ones assigned to them, created by them or where they give support. One
+ * rule for the Tareas screen, the Agenda and the board's next task.
+ */
+export function crmTaskVisibility(viewer: CrmViewer): Prisma.crm_tasksWhereInput {
+  return viewer.can_see_all_tasks
+    ? {}
+    : {
+        OR: [
+          { assigned_user_id: viewer.user_id },
+          { created_by_user_id: viewer.user_id },
+          { supporters: { some: { user_id: viewer.user_id } } },
+        ],
+      };
+}
+
+/** Main owner or auxiliary owner of the opportunity. */
+export function opportunityOwnedBy(
+  userId: number,
+): Prisma.crm_opportunitiesWhereInput {
+  return {
+    OR: [
+      { owner_user_id: userId },
+      { assignees: { some: { user_id: userId } } },
+    ],
+  };
+}
+
 /** Store and user of the request; `missing` is thrown when there is none. */
 export function resolveCrmViewer(missing: ErrorCodeEntry): CrmViewer {
   const context = RequestContextService.getContext();

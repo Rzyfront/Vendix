@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   ConflictException,
 } from '@nestjs/common';
@@ -9,6 +10,14 @@ import { RequestContextService } from '../../../common/context/request-context.s
 import { CreateExpenseDto } from './dto/create-expense.dto';
 import { UpdateExpenseDto } from './dto/update-expense.dto';
 import { QueryExpenseDto } from './dto/query-expense.dto';
+import { CreateExpenseCategoryDto } from './dto/create-category.dto';
+import { UpdateExpenseCategoryDto } from './dto/update-category.dto';
+import {
+  assertChangedAccountCode,
+  assertEntityAccountCode,
+  assertOrganizationWideAccountCode,
+  EXPENSE_CATEGORY_ACCOUNT_RULE,
+} from '../accounting/shared/entity-account-code';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -19,8 +28,71 @@ import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox'
 import { requestApproval } from '../workflows/gates/approval-gate';
 import { expenseApprovalGateInput } from './expense-approval-gate';
 
+/** Options of the shared expense writers (universal importer u3-15). */
+export interface ExpenseWriteOptions {
+  /** Caller's transaction (unscoped client): write in it, never open another. */
+  tx?: Prisma.TransactionClient;
+}
+
+/**
+ * `requestApproval` takes a root client and opens its own `$transaction` for
+ * the new gate and its outbox row. Inside the caller's transaction that
+ * becomes a SAVEPOINT of it: the gate commits or rolls back with the
+ * expense, and a unique violation of a concurrent opener (the gate retries
+ * on it) rolls back only the savepoint, leaving the caller's transaction
+ * usable.
+ *
+ * Only the interactive (callback) form is supported: the array form, or any
+ * transaction option (isolation, timeout), cannot be honoured inside the
+ * caller's transaction, so it fails loudly instead of being ignored. If the
+ * ROLLBACK TO SAVEPOINT itself fails (the caller's transaction is already
+ * aborted), the original error is the one that propagates.
+ *
+ * Exported for its unit spec (u3-15).
+ */
+export function transactionGateRoot(tx: Prisma.TransactionClient) {
+  // Savepoint names only need to be unique inside this transaction.
+  let savepoints = 0;
+  const nested = async <T>(
+    fn: (db: Prisma.TransactionClient) => Promise<T>,
+    ...rest: unknown[]
+  ): Promise<T> => {
+    if (typeof fn !== 'function' || rest.some((arg) => arg !== undefined)) {
+      throw new Error(
+        'transactionGateRoot only supports $transaction(callback) without options inside the caller transaction',
+      );
+    }
+    savepoints += 1;
+    const savepoint = `expense_gate_${savepoints}`;
+    await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
+    try {
+      const result = await fn(tx);
+      await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
+      return result;
+    } catch (error) {
+      try {
+        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+      } catch {
+        // The original failure is the meaningful one.
+      }
+      throw error;
+    }
+  };
+  const client = new Proxy(tx, {
+    get: (target, prop) => {
+      if (prop === '$transaction') return nested;
+      const value: unknown = Reflect.get(target, prop);
+      // Methods keep the real client as `this`.
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { withoutScope: () => client };
+}
+
 @Injectable()
 export class ExpensesService {
+  private readonly logger = new Logger(ExpensesService.name);
+
   constructor(private readonly prisma: StorePrismaService) {}
 
   private getContext() {
@@ -146,25 +218,48 @@ export class ExpensesService {
     return expense;
   }
 
-  async create(createExpenseDto: CreateExpenseDto) {
+  /**
+   * Creates a `pending` expense with its items and the `expense.created`
+   * trigger; when a flow governs expenses, asks its approval.
+   *
+   * `options.tx` (optional, universal importer u3-15, §5.3.3): the caller's
+   * transaction. The expense, its items and the trigger are written in it
+   * (no transaction of its own: Prisma does not nest), and the approval
+   * request opens in the SAME transaction, so a rollback of the caller
+   * leaves neither the expense nor its request. That client has no store
+   * scope: the store and organization come from the request context and go
+   * explicit. Without `tx`, it behaves exactly as before.
+   */
+  async create(createExpenseDto: CreateExpenseDto, options: ExpenseWriteOptions = {}) {
     const { category_id, items, ...data } = createExpenseDto;
     const context = this.getContext();
+    const { tx } = options;
+    if (tx && (!context.store_id || !context.organization_id)) {
+      throw new Error('ExpensesService.create with tx needs a store and an organization in the request context');
+    }
 
     if (category_id) {
-      const category = await this.prisma.expense_categories.findFirst({
-        where: {
-          id: category_id,
-          ...this.prisma.organizationWhere,
-        },
-      });
+      const category = tx
+        ? await tx.expense_categories.findFirst({
+            where: { id: category_id, organization_id: context.organization_id },
+          })
+        : await this.prisma.expense_categories.findFirst({
+            where: {
+              id: category_id,
+              ...this.prisma.organizationWhere,
+            },
+          });
 
       if (!category) {
-        throw new VendixHttpException(ErrorCodes.INV_FIND_001);
+        throw new VendixHttpException(
+          ErrorCodes.INV_FIND_001,
+          'La categoría elegida ya no existe. Elige otra o deja el gasto sin categoría.',
+        );
       }
     }
 
-    const expense = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.expenses.create({
+    const write = async (db: Prisma.TransactionClient) => {
+      const created = await db.expenses.create({
         data: {
           ...data,
           amount: new Prisma.Decimal(data.amount),
@@ -184,7 +279,7 @@ export class ExpensesService {
                 })),
               }
             : undefined,
-        },
+        } as Prisma.expensesUncheckedCreateInput,
         include: {
           expense_categories: true,
           expense_items: { orderBy: { line_index: 'asc' } },
@@ -194,7 +289,7 @@ export class ExpensesService {
         },
       });
       // Flujos P1.1: expense.created in the same transaction
-      await recordTriggerEvent(tx, 'expense.created', {
+      await recordTriggerEvent(db, 'expense.created', {
         store_id: created.store_id,
         expense_id: created.id,
         amount: created.amount,
@@ -202,12 +297,34 @@ export class ExpensesService {
         description: created.description,
       });
       return created;
-    });
+    };
+
+    if (tx) {
+      const expense = await write(tx);
+      // Same gate as below, read and opened inside the caller's transaction.
+      const gateInput = await expenseApprovalGateInput(this.prisma, expense.id, tx);
+      if (gateInput) await requestApproval(transactionGateRoot(tx), gateInput);
+      return expense;
+    }
+
+    const expense = await this.prisma.$transaction(write);
 
     // Flujos P1.3: an expense a flow governs is born held until its request
     // is approved; `ExpenseFlowService.approve` enforces it.
-    const gateInput = await expenseApprovalGateInput(this.prisma, expense.id);
-    if (gateInput) await requestApproval(this.prisma, gateInput);
+    // QUI-1270: the expense is already committed here. Failing the response
+    // would tell the person it was not saved and make them save it twice; the
+    // hold does not depend on this call, `approve` opens the request itself.
+    try {
+      const gateInput = await expenseApprovalGateInput(this.prisma, expense.id);
+      if (gateInput) await requestApproval(this.prisma, gateInput);
+    } catch (error) {
+      this.logger.error(
+        `Expense #${expense.id} was saved but its approval request failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
 
     return expense;
   }
@@ -412,23 +529,76 @@ export class ExpensesService {
   // --- Categories Management ---
 
   async findAllCategories() {
-    return this.prisma.expense_categories.findMany({
+    const categories = await this.prisma.expense_categories.findMany({
       where: this.prisma.organizationWhere,
       orderBy: { name: 'asc' },
     });
+    return this.withAccountNames(categories);
   }
 
-  async createCategory(data: any) {
-    const context = this.getContext();
-    return this.prisma.expense_categories.create({
+  /**
+   * r6 H9 — show «513530 · Arrendamientos», not the bare code. The store
+   * scoped `chart_of_accounts` is the PUC this store posts to (its fiscal
+   * entity plus legacy rows), the same one the save validates against.
+   */
+  private async withAccountNames<T extends { account_code: string | null }>(
+    categories: T[],
+  ): Promise<Array<T & { account_name: string | null }>> {
+    const codes = [
+      ...new Set(
+        categories
+          .map((c) => c.account_code)
+          .filter((code): code is string => !!code),
+      ),
+    ];
+    const names = new Map<string, string>();
+    if (codes.length > 0) {
+      const accounts = await this.prisma.chart_of_accounts.findMany({
+        where: { code: { in: codes } },
+        select: { code: true, name: true },
+        orderBy: [{ accepts_entries: 'desc' }, { is_active: 'desc' }],
+      });
+      for (const account of accounts) {
+        if (!names.has(account.code)) names.set(account.code, account.name);
+      }
+    }
+    return categories.map((c) => ({
+      ...c,
+      account_name: c.account_code ? (names.get(c.account_code) ?? null) : null,
+    }));
+  }
+
+  async createCategory(data: CreateExpenseCategoryDto) {
+    const organization_id = this.getContext().organization_id;
+    if (!organization_id) {
+      throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
+    }
+    const account_code = await assertEntityAccountCode(
+      this.prisma,
+      organization_id,
+      data.account_code,
+      EXPENSE_CATEGORY_ACCOUNT_RULE,
+    );
+    // r3 H8: expense categories are organization-wide: the account posts in
+    // the chart of every store, so it must be the same account in all.
+    await assertOrganizationWideAccountCode(
+      this.prisma,
+      organization_id,
+      account_code,
+      EXPENSE_CATEGORY_ACCOUNT_RULE,
+    );
+    const created = await this.prisma.expense_categories.create({
       data: {
         ...data,
-        organization_id: context.organization_id,
+        account_code,
+        organization_id,
       },
     });
+    const [row] = await this.withAccountNames([created]);
+    return row;
   }
 
-  async updateCategory(id: number, data: any) {
+  async updateCategory(id: number, data: UpdateExpenseCategoryDto) {
     const category = await this.prisma.expense_categories.findFirst({
       where: {
         id,
@@ -440,10 +610,36 @@ export class ExpensesService {
       throw new VendixHttpException(ErrorCodes.INV_FIND_001);
     }
 
-    return this.prisma.expense_categories.update({
+    const update: UpdateExpenseCategoryDto = { ...data };
+    // r7 H7: only a CHANGED account is validated (a store renaming a shared
+    // category does not need the account in its own plan).
+    const account_code = await assertChangedAccountCode(
+      data.account_code,
+      (category as { account_code?: string | null }).account_code,
+      async (code) => {
+        const checked = await assertEntityAccountCode(
+          this.prisma,
+          category.organization_id,
+          code,
+          EXPENSE_CATEGORY_ACCOUNT_RULE,
+        );
+        await assertOrganizationWideAccountCode(
+          this.prisma,
+          category.organization_id,
+          checked,
+          EXPENSE_CATEGORY_ACCOUNT_RULE,
+        );
+        return checked;
+      },
+    );
+    if (account_code !== undefined) update.account_code = account_code;
+
+    const updated = await this.prisma.expense_categories.update({
       where: { id },
-      data,
+      data: update,
     });
+    const [row] = await this.withAccountNames([updated]);
+    return row;
   }
 
   async removeCategory(id: number) {

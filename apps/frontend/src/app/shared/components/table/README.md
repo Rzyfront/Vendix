@@ -81,7 +81,7 @@ interface TableAction {
 
 ### Action Variants
 
-Los botones de accion usan un estilo glassmorphism pastel con gradientes suaves basados en variables CSS del tema. Si el tema cambia, los colores se adaptan automaticamente.
+Los botones de accion usan un estilo glassmorphism pastel con gradientes suaves basados en variables CSS del tema. Si el tema cambia, los colores se adaptan automáticamente.
 
 | Variant     | Color base                | Estilo                                        |
 | ----------- | ------------------------- | --------------------------------------------- |
@@ -121,8 +121,8 @@ providerActions: TableAction[] = [
 
 ## Importante
 
-- Oculta automaticamente columnas en mobile segun prioridad (default: primeras 3 visibles)
-- Para badges de estado, usa `badgeConfig.type = 'status'` y el componente mapa automaticamente valores comunes
+- Oculta automáticamente columnas en mobile segun prioridad (default: primeras 3 visibles)
+- Para badges de estado, usa `badgeConfig.type = 'status'` y el componente mapa automáticamente valores comunes
 - Para badges custom con colores hex, usa `badgeConfig.type = 'custom'` con `colorMap`
 - Soporta valores anidados con dot notation (`user.address.city`) via `getNestedValue`
 - El `emptyMessage` se muestra cuando `data` esta vacio (no depende de un componente externo)

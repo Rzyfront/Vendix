@@ -645,6 +645,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.uvt_values;
   }
 
+  // QUI-1207: UVT oficial de la plataforma (global, sin alcance de tienda)
+  get official_uvt_values() {
+    return this.baseClient.official_uvt_values;
+  }
+
   get fiscal_status_audit_log() {
     return (this.baseClient as any).fiscal_status_audit_log;
   }
@@ -905,6 +910,22 @@ export class GlobalPrismaService extends BasePrismaService {
 
   get crm_campaigns() {
     return this.baseClient.crm_campaigns;
+  }
+
+  get crm_ads() {
+    return this.baseClient.crm_ads;
+  }
+
+  get crm_ad_chats() {
+    return this.baseClient.crm_ad_chats;
+  }
+
+  get crm_consent_events() {
+    return this.baseClient.crm_consent_events;
+  }
+
+  get crm_conversation_agent_state() {
+    return this.baseClient.crm_conversation_agent_state;
   }
 
   // QUI-1131: the campaign email renderer (outbound worker, no request) reads
