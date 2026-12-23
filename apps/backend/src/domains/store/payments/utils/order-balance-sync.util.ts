@@ -18,16 +18,66 @@ export function creditSettledCents(payments: readonly SalePayment[]): number {
     );
 }
 
-/** Credit sale whose stored balance says how much it owes. */
-export function tracksCreditDebt(order: {
+/** What a credit sale paid and owes in Cuentas por cobrar. */
+export interface CreditReceivable {
+  total_paid: number;
+  remaining_balance: number;
+}
+
+interface CreditOrderBalance {
   payment_form?: string | null;
+  grand_total?: unknown;
   total_paid?: unknown;
   remaining_balance?: unknown;
-}): boolean {
-  return (
-    order.payment_form === '2' &&
-    toCents(order.total_paid) + toCents(order.remaining_balance) > 0
-  );
+  /** Set by `withCreditReceivable`; `null` when the sale has no account there. */
+  receivable?: CreditReceivable | null;
+}
+
+/**
+ * QUI-1360 — a credit order with 0 paid and 0 pending either has no balance
+ * stored yet or really owes nothing (paid, cancelled with its money returned and
+ * reactivated). Its account in Cuentas por cobrar tells them apart: every screen
+ * and charge reads it here before asking for the total of the sale.
+ */
+export async function withCreditReceivable<
+  T extends CreditOrderBalance & { id: number; store_id: number },
+>(
+  client: Pick<Prisma.TransactionClient, 'accounts_receivable'>,
+  order: T,
+): Promise<T & { receivable: CreditReceivable | null }> {
+  if (order.payment_form !== '2' || hasStoredBalance(order)) {
+    return { ...order, receivable: null };
+  }
+  const rows = await client.accounts_receivable.findMany({
+    where: {
+      store_id: order.store_id,
+      source_type: { in: ['credit_sale', 'order'] },
+      source_id: order.id,
+    },
+    select: { paid_amount: true, balance: true },
+  });
+  const sum = (key: 'paid_amount' | 'balance') =>
+    fromCents(rows.reduce((total, row) => total + toCents(row[key]), 0));
+  return {
+    ...order,
+    receivable: rows.length
+      ? { total_paid: sum('paid_amount'), remaining_balance: sum('balance') }
+      : null,
+  };
+}
+
+function hasStoredBalance(order: CreditOrderBalance): boolean {
+  return toCents(order.total_paid) + toCents(order.remaining_balance) > 0;
+}
+
+/** Balance a credit sale has on record: in the order or in Cuentas por cobrar. */
+function recordedBalance(order: CreditOrderBalance) {
+  return hasStoredBalance(order) ? order : (order.receivable ?? null);
+}
+
+/** Credit sale whose balance on record says how much it owes, even if it is 0. */
+export function tracksCreditDebt(order: CreditOrderBalance): boolean {
+  return order.payment_form === '2' && recordedBalance(order) !== null;
 }
 
 /**
@@ -44,12 +94,16 @@ export function creditBalanceDue(
   return fromCents(Math.max(Math.min(remaining, debt - creditSettledCents(payments)), 0));
 }
 
-/** What a credit order owes; its total counts while no balance is stored yet. */
+/**
+ * What a credit order owes; its total counts only while there is no balance on
+ * record. `receivable` is required: without it a real 0 reads as the total.
+ */
 export function creditOrderBalanceDue(
-  order: { grand_total?: unknown; total_paid?: unknown; remaining_balance?: unknown },
+  order: CreditOrderBalance & { receivable: CreditReceivable | null },
   payments: readonly SalePayment[],
 ): number {
-  if (tracksCreditDebt({ ...order, payment_form: '2' })) return creditBalanceDue(order, payments);
+  const recorded = recordedBalance(order);
+  if (recorded) return creditBalanceDue(recorded, payments);
   return fromCents(Math.max(toCents(order.grand_total) - creditSettledCents(payments), 0));
 }
 
@@ -58,7 +112,7 @@ export function creditOrderBalanceDue(
  * owes: Cuentas por cobrar rejects it and the order would count it anyway.
  */
 export function assertWithinCreditBalance(
-  order: Parameters<typeof creditOrderBalanceDue>[0] & { payment_form?: string | null },
+  order: Parameters<typeof creditOrderBalanceDue>[0],
   payments: readonly SalePayment[],
   amount: number,
 ): void {
@@ -91,6 +145,7 @@ export async function syncOrderBalanceFromPayments(
   const order = await tx.orders.findUnique({
     where: { id: orderId },
     select: {
+      id: true,
       grand_total: true,
       payment_form: true,
       store_id: true,
@@ -136,8 +191,14 @@ export async function syncOrderBalanceFromPayments(
       creditSettledCents(payments) +
         abonos.reduce((sum, row) => sum + toCents(row.amount), 0),
     );
-    const debt = Number(order.total_paid ?? 0) + Number(order.remaining_balance ?? 0);
-    if (debt > 0) owed = debt;
+    const { receivable } = await withCreditReceivable(tx, order);
+    if (hasStoredBalance(order)) {
+      owed = Number(order.total_paid ?? 0) + Number(order.remaining_balance ?? 0);
+    } else if (receivable) {
+      // Nothing pending there: what it once received may have been returned.
+      const pending = receivable.remaining_balance;
+      owed = pending > 0 ? pending + receivable.total_paid : 0;
+    }
   }
   const remaining = Math.round(Math.max(owed - totalPaid, 0) * 100) / 100;
   await tx.orders.update({

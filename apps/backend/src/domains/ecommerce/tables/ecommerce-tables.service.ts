@@ -24,7 +24,12 @@ import { NotificationsService } from '../../store/notifications/notifications.se
 import { StorePaymentMethodsService } from '../../store/payments/services/store-payment-methods.service';
 import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
 import { getSettledOrderAmount } from '../../store/payments/services/payment-validator.service';
-import { creditOrderBalanceDue, creditSettledCents } from '../../store/payments/utils/order-balance-sync.util';
+import {
+  creditOrderBalanceDue,
+  creditSettledCents,
+  withCreditReceivable,
+  type CreditReceivable,
+} from '../../store/payments/utils/order-balance-sync.util';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
@@ -249,6 +254,8 @@ const DINER_RECEIPT_WINDOW_SECONDS = 60 * 60;
 
 /** QUI-1343 — what `dinerPaidAmount` reads from the order. */
 const DINER_PAID_SELECT = {
+  id: true,
+  store_id: true,
   grand_total: true,
   total_paid: true,
   remaining_balance: true,
@@ -284,7 +291,11 @@ function dinerPaidAmount(
 
 /** QUI-1360 — what the diner owes, with the same rule as the staff screen. */
 function dinerBalanceDue(
-  order: Prisma.ordersGetPayload<{ select: typeof DINER_PAID_SELECT }> | null,
+  order:
+    | (Prisma.ordersGetPayload<{ select: typeof DINER_PAID_SELECT }> & {
+        receivable: CreditReceivable | null;
+      })
+    | null,
   grandTotal: number,
 ): number {
   if (order?.payment_form === '2' && order.active_financial_split_id == null) {
@@ -1176,7 +1187,10 @@ export class EcommerceTablesService {
 
     const grandTotal = Number(orderRow?.grand_total ?? order?.grand_total ?? 0);
     const totalPaid = dinerPaidAmount(orderRow);
-    const balanceDue = dinerBalanceDue(orderRow, grandTotal);
+    const balanceDue = dinerBalanceDue(
+      orderRow && (await withCreditReceivable(this.prisma, orderRow)),
+      grandTotal,
+    );
 
     // Propina sugerida (informativa). Base = productos brutos del bill.
     let suggestedTip: BillView['suggested_tip'] = null;
@@ -1516,7 +1530,6 @@ export class EcommerceTablesService {
     const order = await this.prisma.orders.findFirst({
       where: { id: session.order_id },
       select: {
-        id: true,
         currency: true,
         ...DINER_PAID_SELECT,
       },
@@ -1530,7 +1543,10 @@ export class EcommerceTablesService {
     // Outstanding balance, same as getBill. `remaining_balance` stays 0 on an
     // unpaid draft tab, so only a credit order uses it.
     const currencyCode = order.currency ?? 'COP';
-    const balanceDue = dinerBalanceDue(order, Number(order.grand_total));
+    const balanceDue = dinerBalanceDue(
+      await withCreditReceivable(this.prisma, order),
+      Number(order.grand_total),
+    );
 
     // Default to the full outstanding balance when the diner does not pass
     // an explicit amount (full-bill pay). A client-supplied amount is

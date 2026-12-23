@@ -7602,6 +7602,18 @@ describe('PaymentsService', () => {
     });
 
     it.each([
+      ['con abonos solo en Cartera', { total_paid: 40000, remaining_balance: 60000 }, []],
+      ['pagada, devuelta y reactivada', { total_paid: 0, remaining_balance: 0 }, [{ paid_amount: 100000, balance: 0 }]],
+    ])('QUI-1361: una mesa a crédito %s no se cobra por el total', async (_case, balance, receivables) => {
+      const { tx } = arrangeTableWithPrior(0, { payment_form: '2', ...balance });
+      tx.accounts_receivable = { findMany: jest.fn().mockResolvedValue(receivables) };
+      await expect(
+        service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+      ).rejects.toMatchObject({ errorCode: 'ORD_PAY_CREDIT_ORDER_001' });
+      expect(tx.payments.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
       ['mostraba el total viejo', { expected_amount_due: 100000 }],
       ['no dice qué mostraba', {}],
     ])('QUI-1343: con 60.000 ya pagados, un cobro de un solo método que %s se rechaza con lo que falta', async (_case, seen) => {

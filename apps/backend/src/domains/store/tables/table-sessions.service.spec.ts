@@ -36,6 +36,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     };
 
     prismaMock = {
+      accounts_receivable: { findMany: jest.fn().mockResolvedValue([]) },
       tables: {
         findFirst: jest.fn(),
         findUniqueOrThrow: jest.fn().mockResolvedValue({ status: 'available' }),
@@ -4017,6 +4018,18 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
           },
         });
         expect(((await service.findOne(83)).order as any).balance_due).toBe(30000);
+      });
+
+      it.each([
+        ['pagada, devuelta y reactivada: no debe nada', [{ paid_amount: 50000, balance: 0 }], 0],
+        ['sin saldo guardado todavía: debe el total, como en el celular del comensal', [], 50000],
+      ])('QUI-1361: a crédito %s', async (_case, receivables, due) => {
+        prismaMock.accounts_receivable.findMany.mockResolvedValue(receivables);
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+          ...findOneRow(),
+          order: { ...findOneRow().order, grand_total: 50000, payment_form: '2', total_paid: 0, remaining_balance: 0, payments: [] },
+        });
+        expect(((await service.findOne(83)).order as any).balance_due).toBe(due);
       });
 
       it('QUI-1362: expone la propina incluida en el total', async () => {

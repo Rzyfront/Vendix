@@ -8,7 +8,7 @@ import { GATEWAY_TABLE_PAYMENT_EVENT } from '../../tables/gateway-table-payment.
  */
 const SETTLED = ['succeeded', 'captured', 'partially_refunded', 'refunded'];
 
-function build(input: { amount: number; order?: Record<string, any>; abono?: number; payment?: Record<string, any>; others?: Array<Record<string, any>> }) {
+function build(input: { amount: number; order?: Record<string, any>; abono?: number; payment?: Record<string, any>; others?: Array<Record<string, any>>; receivables?: Array<Record<string, any>> }) {
   const abono = input.abono ?? 40000;
   const others = input.others ?? [];
   const order: Record<string, any> = {
@@ -41,6 +41,7 @@ function build(input: { amount: number; order?: Record<string, any>; abono?: num
         return { count: 1 };
       }),
     },
+    accounts_receivable: { findMany: jest.fn(async () => input.receivables ?? []) },
     ar_payments: { findMany: jest.fn(async () => (abono ? [{ amount: abono }] : [])) },
     order_installments: { findMany: jest.fn(async () => []), update: jest.fn() },
     order_items: { findMany: jest.fn(async () => []) },
@@ -114,6 +115,18 @@ describe('Pago en línea en una mesa a crédito con abono en Cartera (QUI-1360)'
     expect(h.order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
     expect(h.events('payment.received')).toEqual([]);
     expect(h.events('credit.online_payment_unapplied')).toEqual([expect.objectContaining({ unapplied_amount: 50000 })]);
+  });
+
+  it('pagada, devuelta al cancelar y reactivada: no debe nada y un pago en línea queda entero a su favor', async () => {
+    const h = build({
+      amount: 100000, abono: 0, order: { total_paid: 0, remaining_balance: 0 },
+      receivables: [{ paid_amount: 100000, balance: 0 }],
+    });
+    await h.approve();
+    expect(h.order).toMatchObject({ total_paid: 0, remaining_balance: 0 });
+    expect(h.payment.gateway_response).toMatchObject({ reconciliation_required: true, applied_amount: 0 });
+    expect(h.events('payment.received')).toEqual([]);
+    expect(h.events('credit.online_payment_unapplied')).toEqual([expect.objectContaining({ unapplied_amount: 100000 })]);
   });
 
   describe('un cobro anulado que Wompi aprueba después', () => {

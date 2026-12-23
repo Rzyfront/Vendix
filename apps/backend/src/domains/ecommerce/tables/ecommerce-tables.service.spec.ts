@@ -40,6 +40,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     };
 
     prismaMock = {
+      accounts_receivable: { findMany: jest.fn().mockResolvedValue([]) },
       tables: {
         findFirst: jest.fn(),
       },
@@ -610,6 +611,14 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         }],
       });
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 0, balance_due: TOTAL });
+    });
+
+    it('QUI-1361: a crédito pagada, devuelta y reactivada, el comensal no debe nada y no puede pagar', async () => {
+      arrange({ payment_form: '2', total_paid: 0, remaining_balance: 0 });
+      prismaMock.accounts_receivable.findMany.mockResolvedValue([{ paid_amount: TOTAL, balance: 0 }]);
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: 0 });
+      await expect(pay()).rejects.toMatchObject({ errorCode: 'PAY_INVALID_AMOUNT_001' });
+      expect(prismaMock.payments.create).not.toHaveBeenCalled();
     });
 
     it('QUI-1360: a crédito sin saldo guardado todavía, se le cobra el total', async () => {

@@ -47,9 +47,10 @@ import {
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { getSettledOrderAmount } from './payment-validator.service';
 import {
-  creditBalanceDue,
+  creditOrderBalanceDue,
   syncOrderBalanceFromPayments,
   tracksCreditDebt,
+  withCreditReceivable,
 } from '../utils/order-balance-sync.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
@@ -582,11 +583,15 @@ export class WebhookHandlerService {
     payment: { id: number; order_id: number },
     amount: number,
   ): Promise<number | null> {
-    const order = await tx.orders.findUnique({
+    const row = await tx.orders.findUnique({
       where: { id: payment.order_id },
-      select: { grand_total: true, payment_form: true, total_paid: true, remaining_balance: true },
+      select: {
+        id: true, store_id: true, grand_total: true, payment_form: true,
+        total_paid: true, remaining_balance: true,
+      },
     });
-    if (!order) return null;
+    if (!row) return null;
+    const order = await withCreditReceivable(tx, row);
     const others = await tx.payments.findMany({
       where: {
         order_id: payment.order_id,
@@ -596,7 +601,7 @@ export class WebhookHandlerService {
       select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
     });
     const owed = tracksCreditDebt(order)
-      ? creditBalanceDue(order, others)
+      ? creditOrderBalanceDue(order, others)
       : Math.max(
           Number(order.grand_total ?? 0) - getSettledOrderAmount({ payments: others }).toNumber(),
           0,
@@ -896,10 +901,11 @@ export class WebhookHandlerService {
   }
 
   private async isOrderFullyPaid(tx: Prisma.TransactionClient, orderId: number): Promise<boolean> {
-    const order = await tx.orders.findUnique({ where: { id: orderId }, include: { payments: true } });
-    if (!order || order.active_financial_split_id) return false;
+    const row = await tx.orders.findUnique({ where: { id: orderId }, include: { payments: true } });
+    if (!row || row.active_financial_split_id) return false;
+    const order = await withCreditReceivable(tx, row);
     // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
-    if (tracksCreditDebt(order)) return creditBalanceDue(order, order.payments) <= 0.01;
+    if (tracksCreditDebt(order)) return creditOrderBalanceDue(order, order.payments) <= 0.01;
     const paid = order.payments.filter((p) => ['succeeded', 'captured'].includes(p.state))
       // QUI-576 — lo SALDADO (neto + retención sufrida).
       .reduce((total, p) => total.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));

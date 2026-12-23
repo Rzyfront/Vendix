@@ -1,5 +1,7 @@
 import type { Prisma } from '@prisma/client';
-import { assertWithinCreditBalance, creditBalanceDue, syncOrderBalanceFromPayments } from './order-balance-sync.util';
+import {
+  assertWithinCreditBalance, creditBalanceDue, creditOrderBalanceDue, syncOrderBalanceFromPayments, withCreditReceivable,
+} from './order-balance-sync.util';
 
 /** QUI-1360 — el saldo de una venta a crédito cuenta los abonos de Cuentas por cobrar. */
 function ledger(input: {
@@ -7,9 +9,10 @@ function ledger(input: {
   payments?: Array<Record<string, unknown>>;
   abonos?: number[];
   installments?: number[];
+  receivables?: Array<{ paid_amount: number; balance: number }>;
 }) {
   const db = {
-    order: { grand_total: 100000, store_id: 4, payment_form: '2', ...input.order } as Record<string, any>,
+    order: { id: 1, grand_total: 100000, store_id: 4, payment_form: '2', ...input.order } as Record<string, any>,
     installments: (input.installments ?? []).map((remaining_balance, i) => ({
       id: i + 1, installment_number: i + 1, amount_paid: 0, remaining_balance, state: 'pending',
     })) as Array<Record<string, any>>,
@@ -20,6 +23,7 @@ function ledger(input: {
       update: jest.fn(async ({ data }: any) => Object.assign(db.order, data)),
     },
     payments: { findMany: jest.fn(async () => input.payments ?? []) },
+    accounts_receivable: { findMany: jest.fn(async () => input.receivables ?? []) },
     ar_payments: { findMany: jest.fn(async () => (input.abonos ?? []).map((amount) => ({ amount }))) },
     order_installments: {
       findMany: jest.fn(async ({ where }: any) =>
@@ -139,9 +143,61 @@ describe('creditBalanceDue (QUI-1360)', () => {
 });
 
 describe('assertWithinCreditBalance (QUI-1360)', () => {
-  const order = { payment_form: '2', grand_total: 100000, total_paid: 0, remaining_balance: 100000 };
+  const order = { payment_form: '2', grand_total: 100000, total_paid: 0, remaining_balance: 100000, receivable: null };
   it('Pagos recibe una transferencia por todo el saldo aunque haya un pago tardío sin aplicar', () => {
     expect(() => assertWithinCreditBalance(order, [late(60000)], 100000)).not.toThrow();
     expect(() => assertWithinCreditBalance(order, [late(60000)], 100001)).toThrow();
+  });
+});
+
+describe('saldo cero real y venta sin saldo guardado (QUI-1361)', () => {
+  const zero = { id: 1, store_id: 4, payment_form: '2', grand_total: 119000, total_paid: 0, remaining_balance: 0 };
+  const load = async (receivables: Array<{ paid_amount: number; balance: number }>, order: typeof zero = zero) => {
+    const findMany = jest.fn(async () => receivables);
+    const loaded = await withCreditReceivable(
+      { accounts_receivable: { findMany } } as unknown as Prisma.TransactionClient, order,
+    );
+    return { loaded, findMany };
+  };
+
+  it.each([
+    ['pagada, devuelta al cancelar y reactivada: no debe nada', [{ paid_amount: 119000, balance: 0 }], 0],
+    ['sin cuenta en Cartera: todavía no hay saldo guardado, debe el total', [], 119000],
+    ['con cuenta abierta en Cartera: debe lo que dice Cartera', [{ paid_amount: 40000, balance: 79000 }], 79000],
+  ])('%s', async (_case, receivables, due) => {
+    const { loaded, findMany } = await load(receivables);
+    expect(creditOrderBalanceDue(loaded, [])).toBe(due);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { store_id: 4, source_type: { in: ['credit_sale', 'order'] }, source_id: 1 },
+    }));
+  });
+
+  it('una transferencia pedida sobre un saldo cero real se rechaza', async () => {
+    const { loaded } = await load([{ paid_amount: 119000, balance: 0 }]);
+    expect(() => assertWithinCreditBalance(loaded, [], 119000)).toThrow(/ya está pagada/);
+  });
+
+  it('con saldo en la orden, o de contado, no consulta Cartera', async () => {
+    expect((await load([], { ...zero, remaining_balance: 79000 })).findMany).not.toHaveBeenCalled();
+    expect((await load([], { ...zero, payment_form: '1' })).findMany).not.toHaveBeenCalled();
+  });
+
+  it('un pago que no se aplicó no revive el total de la venta', async () => {
+    const h = ledger({
+      order: { total_paid: 0, remaining_balance: 0 },
+      payments: [paid(100000, { gateway_response: { reconciliation_required: true, applied_amount: 0 } })],
+      receivables: [{ paid_amount: 100000, balance: 0 }],
+    });
+    await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 0, remaining_balance: 0 });
+  });
+
+  it('con el saldo solo en Cartera, el pago lo baja una vez', async () => {
+    const h = ledger({
+      order: { total_paid: 0, remaining_balance: 0 }, payments: [paid(30000)], abonos: [40000],
+      receivables: [{ paid_amount: 40000, balance: 60000 }],
+    });
+    await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
   });
 });

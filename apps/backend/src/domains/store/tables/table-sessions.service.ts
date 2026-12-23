@@ -55,9 +55,10 @@ import {
   withRecognizedSale,
 } from '../payments/utils/payment-sale-share.util';
 import {
-  creditBalanceDue,
   creditOrderBalanceDue,
   syncOrderBalanceFromPayments,
+  withCreditReceivable,
+  type CreditReceivable,
 } from '../payments/utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
@@ -123,11 +124,12 @@ function tableOrderBalanceDue(
     payment_form?: string | null;
     total_paid?: unknown;
     remaining_balance?: unknown;
+    receivable: CreditReceivable | null;
   },
-  payments: Parameters<typeof creditBalanceDue>[1],
+  payments: Parameters<typeof creditOrderBalanceDue>[1],
 ): number {
   return order.payment_form === '2'
-    ? creditBalanceDue(order, payments)
+    ? creditOrderBalanceDue(order, payments)
     : orderBalanceDue(order.grand_total, payments);
 }
 
@@ -3046,6 +3048,8 @@ export class TableSessionsService {
     const order = await client.orders.findUnique({
       where: { id: orderId },
       select: {
+        id: true,
+        store_id: true,
         grand_total: true,
         payment_form: true,
         total_paid: true,
@@ -3060,7 +3064,9 @@ export class TableSessionsService {
       },
       select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
     });
-    if (!order || tableOrderBalanceDue(order, settled) > 0.01) return 0;
+    if (!order || tableOrderBalanceDue(await withCreditReceivable(client, order), settled) > 0.01) {
+      return 0;
+    }
 
     let cancelled = 0;
     for (const payment of pending) {
@@ -3099,7 +3105,14 @@ export class TableSessionsService {
     const [order, received] = await Promise.all([
       client.orders.findUnique({
         where: { id: orderId },
-        select: { grand_total: true, payment_form: true, total_paid: true, remaining_balance: true },
+        select: {
+          id: true,
+          store_id: true,
+          grand_total: true,
+          payment_form: true,
+          total_paid: true,
+          remaining_balance: true,
+        },
       }),
       client.payments.findMany({
         where: { order_id: orderId, state: { in: ['succeeded', 'captured'] } },
@@ -3115,7 +3128,9 @@ export class TableSessionsService {
     ]);
     if (!order || !received?.some((p) => p.id === paymentId)) return false;
     // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
-    if (order.payment_form === '2') return creditOrderBalanceDue(order, received) <= 0.01;
+    if (order.payment_form === '2') {
+      return creditOrderBalanceDue(await withCreditReceivable(client, order), received) <= 0.01;
+    }
     const paid = received.reduce(
       (sum, p) => sum.plus(p.amount ?? 0),
       new Prisma.Decimal(0),
@@ -3511,6 +3526,7 @@ export class TableSessionsService {
               select: { discount_amount: true },
             },
             // QUI-1210 / QUI-1343: para saber si la cuenta está cobrada y cuánto falta. Los pagos no salen en la vista.
+            store_id: true,
             payment_form: true,
             total_paid: true,
             remaining_balance: true,
@@ -3795,7 +3811,10 @@ export class TableSessionsService {
             ...(this.isKitchenRole()
               ? {}
               : {
-                  balance_due: tableOrderBalanceDue(order, order.payments),
+                  balance_due: tableOrderBalanceDue(
+                    await withCreditReceivable(this.prisma, order),
+                    order.payments,
+                  ),
                   // QUI-1362: propina ya incluida en el total (también la de un cobro anulado).
                   tip_amount: order.tip_amount,
                 }),
@@ -4427,7 +4446,10 @@ export class TableSessionsService {
         },
         select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
       });
-      const balanceDue = tableOrderBalanceDue(payment.orders, settledPayments);
+      const balanceDue = tableOrderBalanceDue(
+        await withCreditReceivable(tx, payment.orders),
+        settledPayments,
+      );
       if (Number(payment.amount) > balanceDue + 0.01) {
         if (balanceDue <= 0.01) rejectTableAlreadyCharged();
         rejectTableBalanceChanged(

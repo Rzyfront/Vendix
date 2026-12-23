@@ -41,6 +41,7 @@ import {
   isBlockedLegacyFormat,
 } from '../../store/exogenous/exogenous-generator.service';
 import { ExogenousLineData } from '../../store/exogenous/interfaces/exogenous.interface';
+import { prorateShippingTaxRefundCents } from '../../store/shipping/utils/shipping-tax.util';
 import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
 
 interface DeclarationCalculation {
@@ -151,6 +152,41 @@ const SALE_LINE_TAXES = {
 } satisfies Prisma.order_itemsSelect;
 type SaleLineTaxes = Prisma.order_itemsGetPayload<{ select: typeof SALE_LINE_TAXES }>;
 
+/** Refunds that return money, already completed or still in progress. */
+const LIVE_REFUND = {
+  state: { notIn: ['failed', 'cancelled'] },
+} satisfies Prisma.refundsWhereInput;
+
+/** Shipping of a sale and what its refunds returned of it, both gross. */
+const SALE_SHIPPING = {
+  shipping_cost: true,
+  shipping_tax_type: true,
+  shipping_tax_rate: true,
+  shipping_tax_amount: true,
+  refunds: {
+    where: LIVE_REFUND,
+    select: { id: true, shipping_refund: true },
+    orderBy: { id: 'asc' },
+  },
+} satisfies Prisma.ordersSelect;
+type SaleShipping = Partial<Prisma.ordersGetPayload<{ select: typeof SALE_SHIPPING }>>;
+
+/** What a refund says about the taxes it returns. */
+const REFUND_TAXES = {
+  id: true,
+  subtotal_refund: true,
+  tax_refund: true,
+  shipping_refund: true,
+  refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
+} satisfies Prisma.refundsSelect;
+type RefundTaxes = Prisma.refundsGetPayload<{ select: typeof REFUND_TAXES }>;
+
+/** States of a sale still waiting for its payment: no draft counts it yet. */
+const UNPAID_ORDER_STATES = ['draft', 'created', 'pending_payment'];
+
+const toCents = (value: Prisma.Decimal | number | null | undefined): number =>
+  Math.round(Number(value ?? 0) * 100);
+
 /** Evidence of a cancelled sale's life before the cancellation. */
 const SALE_RECOGNITION = {
   state: true,
@@ -168,8 +204,8 @@ const SALE_RECOGNITION = {
 } satisfies Prisma.ordersSelect;
 
 /**
- * QUI-1361 — a sale cancelled while still waiting for its payment was never in a
- * recognized state, so no draft added its VAT and its return takes none back.
+ * QUI-1361 — a sale waiting for its payment, or cancelled while waiting, was never
+ * in a recognized state: no draft added its VAT and its return takes none back.
  * Without proof of that, the sale counts as declared.
  */
 function wasNeverRecognized(order: {
@@ -177,10 +213,12 @@ function wasNeverRecognized(order: {
   internal_notes?: string | null;
   order_events?: unknown[];
 }): boolean {
-  if (order.state !== 'cancelled' || order.order_events?.length) return false;
+  if (order.order_events?.length) return false;
+  if (UNPAID_ORDER_STATES.includes(order.state)) return true;
+  if (order.state !== 'cancelled') return false;
   try {
     const previous = JSON.parse(order.internal_notes ?? '')?._flow_metadata?.previous_state;
-    return ['draft', 'created', 'pending_payment'].includes(previous);
+    return UNPAID_ORDER_STATES.includes(previous);
   } catch {
     return false;
   }
@@ -190,7 +228,7 @@ const isRecognizedState = (state: string | null): boolean =>
   state != null && (RECOGNIZED_ORDER_STATES as readonly string[]).includes(state);
 
 /**
- * QUI-1361 — when the uncollected part of a credit sale left the VAT (each
+ * QUI-1361 — when the uncollected part of a sale left the VAT (each
  * cancellation, −1) and came back to it (+1: reactivated and again in a
  * recognized state), oldest first. Both sides of a pair share `until`, the date
  * it came back: the refunds after it subtract by themselves. `out`: the last
@@ -199,7 +237,7 @@ const isRecognizedState = (state: string | null): boolean =>
  * `writtenOffAt`: what was written off is not reversed in the books either.
  * `null` = written off on an unknown date.
  */
-function creditVatSteps(
+function cancelledVatSteps(
   order: {
     state: string;
     internal_notes: string | null;
@@ -226,7 +264,7 @@ function creditVatSteps(
       !recognized &&
       (standing
         ? wasNeverRecognized({ ...order, order_events: [] })
-        : ['draft', 'created', 'pending_payment'].includes(event.from_state ?? ''));
+        : UNPAID_ORDER_STATES.includes(event.from_state ?? ''));
     if (neverCounted) return;
     if (
       writtenOffAt !== undefined &&
@@ -1537,14 +1575,12 @@ export class TaxDeclarationDraftService {
         orders: orderWhere,
       },
       select: {
-        id: true,
-        subtotal_refund: true,
-        tax_refund: true,
-        refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
+        ...REFUND_TAXES,
         orders: {
           select: {
             order_items: { select: SALE_LINE_TAXES },
             order_number: true,
+            ...SALE_SHIPPING,
             ...SALE_RECOGNITION,
             completed_at: true,
             placed_at: true,
@@ -1579,12 +1615,16 @@ export class TaxDeclarationDraftService {
         metadata: { without_electronic_document: true },
       });
     }
-    // The other side of the same rule: a sale of this period returned in a later
-    // one still causes its VAT here, because its return is subtracted there.
-    const laterRefunds = await this.prisma.refunds.findMany({
+    // The other side of the same rule: a sale of this period returned in another
+    // one still causes its VAT here, because its return is subtracted there. A
+    // refund in progress is not subtracted anywhere yet, so its part stays too.
+    const refundsElsewhere = await this.prisma.refunds.findMany({
       where: {
-        state: 'completed',
-        processed_at: { gte: periodRange.lt },
+        OR: [
+          { state: 'completed', processed_at: { gte: periodRange.lt } },
+          { state: 'completed', processed_at: { lt: periodRange.gte } },
+          { state: { notIn: ['completed', ...LIVE_REFUND.state.notIn] } },
+        ],
         orders: {
           ...orderWhere,
           state: { notIn: [...RECOGNIZED_ORDER_STATES] },
@@ -1592,22 +1632,21 @@ export class TaxDeclarationDraftService {
         },
       },
       select: {
-        id: true,
+        ...REFUND_TAXES,
+        state: true,
         order_id: true,
-        subtotal_refund: true,
-        tax_refund: true,
-        refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
         orders: {
           select: {
             order_number: true,
             order_items: { select: SALE_LINE_TAXES },
+            ...SALE_SHIPPING,
             ...SALE_RECOGNITION,
           },
         },
       },
       orderBy: { id: 'asc' },
     });
-    for (const refund of laterRefunds) {
+    for (const refund of refundsElsewhere) {
       if (wasNeverRecognized(refund.orders)) continue;
       const { tax: saleTax, base: saleBase } = this.refundVat(refund);
       if (saleTax.isZero()) continue;
@@ -1618,22 +1657,72 @@ export class TaxDeclarationDraftService {
         line_type: 'vat_generated',
         source_type: 'order',
         source_id: refund.order_id,
-        description: `Venta sin documento electrónico ${refund.orders.order_number}, devuelta en un período posterior`,
+        description: `Venta sin documento electrónico ${refund.orders.order_number}, ${
+          refund.state === 'completed' ? 'devuelta en otro período' : 'con devolución en proceso'
+        }`,
         base_amount: this.moneyNumber(saleBase),
         tax_amount: this.moneyNumber(saleTax),
         metadata: { without_electronic_document: true, later_refund_id: refund.id },
       });
     }
-
-    // QUI-1361 — a credit sale cancelled in a later period also takes back the
-    // part the customer never paid, which has no refund: it is subtracted where
-    // the sale was cancelled and, for that reason, still counts where it was
-    // made. If it is reactivated, it is added back where it counts again.
-    const cancelledCredits = await this.prisma.orders.findMany({
+    // Returning every product closes the sale as refunded even if the store kept
+    // the shipping: the IVA of that part was charged and stays in its period.
+    const refundedWithShipping = await this.prisma.orders.findMany({
       where: {
         ...orderWhere,
-        payment_form: '2',
-        AND: [{ order_events: { some: { to_state: 'cancelled' } } }],
+        state: 'refunded',
+        shipping_tax_amount: { gt: 0 },
+        OR: saleDateInPeriod,
+      },
+      select: {
+        id: true,
+        order_number: true,
+        customer_alias: true,
+        grand_total: true,
+        ...SALE_SHIPPING,
+        refunds: { ...SALE_SHIPPING.refunds, select: { id: true, shipping_refund: true, amount: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const order of refundedWithShipping) {
+      const returned = order.refunds.reduce((sum, row) => sum + toCents(row.amount), 0);
+      const shippingReturned = order.refunds.reduce(
+        (sum, row) => sum + toCents(row.shipping_refund),
+        0,
+      );
+      const kept = Math.min(
+        toCents(order.shipping_cost) - shippingReturned,
+        toCents(order.grand_total) - returned,
+      );
+      const { tax, base } = this.shippingVat(order, order.refunds, kept);
+      if (tax.isZero()) continue;
+      generated = generated.plus(tax);
+      taxableBase = taxableBase.plus(base);
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_generated',
+        source_type: 'order',
+        source_id: order.id,
+        third_party_name: order.customer_alias ?? undefined,
+        description: `Envío no devuelto de venta sin documento electrónico ${order.order_number}`,
+        base_amount: this.moneyNumber(base),
+        tax_amount: this.moneyNumber(tax),
+        metadata: { without_electronic_document: true, kept_shipping: true },
+      });
+    }
+
+    // QUI-1361 — a sale cancelled in a later period also takes back the part the
+    // customer never paid, which has no refund: it is subtracted where the sale
+    // was cancelled and, for that reason, still counts where it was made. If it
+    // is reactivated, it is added back where it counts again. A cash sale needs
+    // its history to say that it once counted.
+    const cancelledSales = await this.prisma.orders.findMany({
+      where: {
+        ...orderWhere,
+        AND: [
+          { order_events: { some: { to_state: 'cancelled' } } },
+          { OR: [{ payment_form: '2' }, { order_events: { some: SALE_RECOGNITION.order_events.where } }] },
+        ],
         OR: [
           {
             order_events: {
@@ -1653,9 +1742,8 @@ export class TaxDeclarationDraftService {
         completed_at: true,
         placed_at: true,
         created_at: true,
-        shipping_tax_type: true,
-        shipping_tax_amount: true,
-        shipping_tax_rate: true,
+        payment_form: true,
+        ...SALE_SHIPPING,
         ...SALE_RECOGNITION,
         order_events: {
           where: { OR: [...SALE_RECOGNITION.order_events.where.OR, { to_state: 'cancelled' }] },
@@ -1664,19 +1752,14 @@ export class TaxDeclarationDraftService {
         },
         order_items: { select: SALE_LINE_TAXES },
         refunds: {
-          where: { state: { notIn: ['failed', 'cancelled'] } },
-          select: {
-            created_at: true,
-            subtotal_refund: true,
-            tax_refund: true,
-            refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
-          },
+          ...SALE_SHIPPING.refunds,
+          select: { ...REFUND_TAXES, created_at: true },
         },
       },
       orderBy: { id: 'asc' },
     });
-    const writtenOff = await this.creditWriteOffDates(cancelledCredits.map((order) => order.id));
-    for (const order of cancelledCredits) {
+    const writtenOff = await this.creditWriteOffDates(cancelledSales.map((order) => order.id));
+    for (const order of cancelledSales) {
       const soldAt = resolveSaleDocumentDate(order);
       if (!soldAt) continue;
       const sale = this.saleVat(order);
@@ -1693,16 +1776,16 @@ export class TaxDeclarationDraftService {
           ? { tax, base: Prisma.Decimal.max(base, 0) }
           : { tax: new Prisma.Decimal(0), base: new Prisma.Decimal(0) };
       };
-      const { steps, out } = creditVatSteps(order, soldAt, writtenOff.get(order.id));
-      const sold = `sin documento electrónico ${order.order_number}`;
+      const { steps, out } = cancelledVatSteps(order, soldAt, writtenOff.get(order.id));
+      const sold = `${order.payment_form === '2' ? 'a crédito ' : ''}sin documento electrónico ${order.order_number}`;
       const movements = steps.map((step) => ({
         at: step.at,
         sign: step.sign,
         ...uncollected(step.until),
         description:
           step.sign < 0
-            ? `Cancelación de venta a crédito ${sold}`
-            : `Reactivación de venta a crédito ${sold}`,
+            ? `Cancelación de venta ${sold}`
+            : `Reactivación de venta ${sold}`,
       }));
       if (out) {
         // The recognized sales above already count theirs.
@@ -1711,7 +1794,7 @@ export class TaxDeclarationDraftService {
           at: soldAt,
           sign: 1,
           ...uncollected(),
-          description: `Venta a crédito ${sold}, cancelada en un período posterior`,
+          description: `Venta ${sold}, cancelada en un período posterior`,
         });
       }
       const here = movements.filter(({ at }) => at >= periodRange.gte && at < periodRange.lt);
@@ -1730,7 +1813,10 @@ export class TaxDeclarationDraftService {
           description: row.description,
           base_amount: this.moneyNumber(row.base.mul(row.sign)),
           tax_amount: this.moneyNumber(row.tax.mul(row.sign)),
-          metadata: { without_electronic_document: true, uncollected_credit: true },
+          metadata: {
+            without_electronic_document: true,
+            uncollected_credit: order.payment_form === '2',
+          },
         });
       }
     }
@@ -1938,14 +2024,55 @@ export class TaxDeclarationDraftService {
   /**
    * IVA that a refund takes back. `refunds.tax_refund` adds up every tax of the
    * sale (IVA, INC, ICA): each returned line counts by the share of IVA in its
-   * own taxes, and a refund without lines by the share in the whole sale.
+   * own taxes, and a refund without lines by the share in the whole sale. The
+   * IVA of the shipping is not in `tax_refund`: it goes inside `shipping_refund`.
    */
-  private refundVat(refund: {
-    tax_refund: Prisma.Decimal | null;
-    subtotal_refund: Prisma.Decimal | null;
-    refund_items?: Array<{ tax_amount: Prisma.Decimal | null; order_items: SaleLineTaxes | null }>;
-    orders: { order_items?: SaleLineTaxes[] };
-  }): { tax: Prisma.Decimal; base: Prisma.Decimal } {
+  private refundVat(
+    refund: RefundTaxes & { orders: SaleShipping & { order_items?: SaleLineTaxes[] } },
+  ): { tax: Prisma.Decimal; base: Prisma.Decimal } {
+    const products = this.refundProductsVat(refund);
+    const shipping = this.shippingVat(
+      refund.orders,
+      (refund.orders.refunds ?? []).filter((row) => row.id < refund.id),
+      toCents(refund.shipping_refund),
+    );
+    return {
+      tax: products.tax.plus(shipping.tax),
+      base: products.base.plus(shipping.base),
+    };
+  }
+
+  /**
+   * IVA inside `cents` of the shipping of a sale, prorated as the refund and its
+   * accounting entry do: the last part takes what the `prior` ones left.
+   */
+  private shippingVat(
+    order: SaleShipping,
+    prior: Array<{ shipping_refund: Prisma.Decimal | null }>,
+    cents: number,
+  ): { tax: Prisma.Decimal; base: Prisma.Decimal } {
+    // Untyped rows mean IVA, as in `saleVat`.
+    const isVat = order.shipping_tax_type == null || order.shipping_tax_type === 'iva';
+    const tax = new Prisma.Decimal(
+      isVat
+        ? prorateShippingTaxRefundCents(
+            toCents(order.shipping_cost),
+            toCents(order.shipping_tax_amount),
+            prior.map((row) => toCents(row.shipping_refund)),
+            cents,
+          )
+        : 0,
+    ).div(100);
+    const rate = this.parseFiniteMoney(order.shipping_tax_rate);
+    return {
+      tax,
+      base: rate?.gt(0) ? tax.div(rate).toDecimalPlaces(2) : new Prisma.Decimal(0),
+    };
+  }
+
+  private refundProductsVat(
+    refund: RefundTaxes & { orders: { order_items?: SaleLineTaxes[] } },
+  ): { tax: Prisma.Decimal; base: Prisma.Decimal } {
     const zero = new Prisma.Decimal(0);
     const tax = this.parseFiniteMoney(refund.tax_refund) ?? zero;
     const base = this.parseFiniteMoney(refund.subtotal_refund) ?? zero;

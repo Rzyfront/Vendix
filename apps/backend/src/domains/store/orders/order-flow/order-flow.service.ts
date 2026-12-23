@@ -215,6 +215,7 @@ import {
 import {
   assertWithinCreditBalance,
   syncOrderBalanceFromPayments,
+  withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
 import type { PaymentResult } from '../../payments/interfaces';
 import type { TableSessionsService } from '../../tables/table-sessions.service';
@@ -4394,7 +4395,7 @@ export class OrderFlowService {
       // QUI-1360: Cartera pudo recibir abonos después de pedirse este pago.
       if (pendingPayment) {
         assertWithinCreditBalance(
-          order,
+          await withCreditReceivable(tx, order),
           order.payments,
           settledPaymentDecimal(pendingPayment).toNumber(),
         );
