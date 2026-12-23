@@ -9,12 +9,14 @@ import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { parseKitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
-
-/** Estados de ítem que ya no van en la hoja de comanda (QUI-761: `expired` incluido). */
-const DEAD_ITEM_STATES = ['delivered', 'cancelled', 'expired'] as const;
+import {
+  DEAD_KITCHEN_ITEM_STATES as DEAD_ITEM_STATES,
+  kitchenItemStationId,
+  parseKitchenStationDocumentId,
+} from '../../kitchen-fire/kitchen-station-document.util';
 
 const ITEM_INCLUDE = {
-  product: { select: { id: true, name: true, sku: true } },
+  product: { select: { id: true, name: true, sku: true, kds_id: true } },
   // Marca por plato "para llevar" (misma fuente que la tarjeta virtual).
   // Adiciones de la línea: van impresas debajo del plato, como en la pantalla.
   order_item: {
@@ -65,7 +67,9 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     // ese formato, la comanda se imprime como siempre con la cantidad vigente.
     const correction = parseKitchenCorrectionDocumentId(documentId);
     const isCorrection = correction != null;
-    const id = correction ? correction.ticketId : Number(documentId);
+    // Vendix Print — hoja de UNA estación (`"<ticketId>:station:<kdsId>"`).
+    const stationSheet = correction ? null : parseKitchenStationDocumentId(documentId);
+    const id = correction?.ticketId ?? stationSheet?.ticketId ?? Number(documentId);
     if (!Number.isInteger(id) || id <= 0) {
       throw new VendixHttpException(
         ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001,
@@ -197,6 +201,19 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       });
       sheetItems = siblings.flatMap((t) => t.items || []);
     }
+    // Física guarda todo en la estación por defecto: el área sale del producto.
+    // En virtual e híbrida el ticket ya es de una sola estación.
+    let sheetStation: { name: string; code: string } | null = null;
+    if (stationSheet && isPhysical) {
+      sheetItems = sheetItems.filter(
+        (it: any) =>
+          kitchenItemStationId(it, ticket.kds_id) === stationSheet.kdsId,
+      );
+      sheetStation = await this.prisma.kds.findFirst({
+        where: { id: stationSheet.kdsId },
+        select: { name: true, code: true },
+      });
+    }
     if (correction) {
       sheetItems = sheetItems.filter(
         (it: any) =>
@@ -302,7 +319,12 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       custom_variables: {
         // En físico la hoja mezcla estaciones: no se declara una sola.
         ...(isPhysical
-          ? {}
+          ? sheetStation
+            ? {
+                kds_name: sheetStation.name,
+                kds_station_type: sheetStation.code,
+              }
+            : {}
           : {
               kds_name: ticket.kds?.name || '',
               kds_station_type: ticket.kds?.code || '',

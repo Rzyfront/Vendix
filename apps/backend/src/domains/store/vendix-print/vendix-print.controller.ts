@@ -1,0 +1,156 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { ResponseService } from '@common/responses/response.service';
+import { PermissionsGuard } from '../../auth/guards/permissions.guard';
+import { Permissions } from '../../auth/decorators/permissions.decorator';
+import {
+  CreatePrintJobDto,
+  ListPrintJobsQueryDto,
+  PrintTestDto,
+  RetryPrintJobDto,
+  SavePrintRouteDto,
+  UpdatePrintAgentDto,
+  UpdatePrintPrinterDto,
+} from './dto/vendix-print.dto';
+import { PrintAgentsService } from './services/print-agents.service';
+import { PrintJobsService } from './services/print-jobs.service';
+import { PrintRoutesService } from './services/print-routes.service';
+import { VENDIX_PRINT_PERMISSIONS } from './vendix-print.constants';
+
+/**
+ * Herramientas → Vendix Print. Configurar pide `manage`; enviar a imprimir y
+ * resolver una falla pide `print`, que tienen los roles que ya imprimen.
+ */
+@Controller('store/vendix-print')
+@UseGuards(PermissionsGuard)
+export class VendixPrintController {
+  constructor(
+    private readonly agents: PrintAgentsService,
+    private readonly routes: PrintRoutesService,
+    private readonly jobs: PrintJobsService,
+    private readonly responseService: ResponseService,
+  ) {}
+
+  // ------------------------------------------------------------- configuración
+
+  @Post('pairing-codes')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async createPairingCode() {
+    return this.responseService.success(await this.agents.createPairingCode());
+  }
+
+  @Get('agents')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.READ)
+  async listAgents() {
+    return this.responseService.success(await this.agents.listAgents());
+  }
+
+  @Patch('agents/:id')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async renameAgent(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePrintAgentDto) {
+    return this.responseService.updated(
+      await this.agents.renameAgent(id, dto.name),
+      'Equipo actualizado',
+    );
+  }
+
+  @Delete('agents/:id')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async revokeAgent(@Param('id', ParseIntPipe) id: number) {
+    return this.responseService.success(await this.agents.revokeAgent(id), 'Equipo desvinculado');
+  }
+
+  @Patch('printers/:id')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async updatePrinter(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePrintPrinterDto) {
+    return this.responseService.updated(
+      await this.agents.updatePrinter(id, dto),
+      'Impresora actualizada',
+    );
+  }
+
+  @Post('printers/:id/test')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async printTest(@Param('id', ParseIntPipe) id: number, @Body() dto: PrintTestDto) {
+    return this.responseService.success(
+      await this.jobs.printTest(id, dto.request_id),
+      'Prueba enviada a la impresora',
+    );
+  }
+
+  @Get('routes')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.READ)
+  async listRoutes() {
+    return this.responseService.success(await this.routes.list());
+  }
+
+  @Put('routes')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async saveRoute(@Body() dto: SavePrintRouteDto) {
+    return this.responseService.updated(await this.routes.save(dto), 'Regla guardada');
+  }
+
+  @Delete('routes/:id')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async removeRoute(@Param('id', ParseIntPipe) id: number) {
+    return this.responseService.success(await this.routes.remove(id), 'Regla eliminada');
+  }
+
+  // --------------------------------------------------------------- impresiones
+
+  @Get('summary')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async summary() {
+    return this.responseService.success(await this.jobs.summary());
+  }
+
+  @Get('jobs')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async listJobs(@Query() query: ListPrintJobsQueryDto) {
+    const { data, total, page, limit } = await this.jobs.list(query);
+    return this.responseService.paginated(data, total, page, limit);
+  }
+
+  @Post('jobs')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async createJob(@Body() dto: CreatePrintJobDto) {
+    return this.responseService.success(await this.jobs.enqueue(dto));
+  }
+
+  @Post('jobs/:id/retry')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async retryJob(@Param('id', ParseIntPipe) id: number, @Body() dto: RetryPrintJobDto) {
+    return this.responseService.success(
+      await this.jobs.retry(id, dto.printer_id),
+      'Enviado de nuevo a la impresora',
+    );
+  }
+
+  @Post('jobs/:id/cancel')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async cancelJob(@Param('id', ParseIntPipe) id: number) {
+    return this.responseService.success(await this.jobs.cancel(id), 'Impresión descartada');
+  }
+
+  @Post('jobs/:id/confirm-printed')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async confirmPrinted(@Param('id', ParseIntPipe) id: number) {
+    return this.responseService.success(await this.jobs.confirmPrinted(id), 'Impresión confirmada');
+  }
+}

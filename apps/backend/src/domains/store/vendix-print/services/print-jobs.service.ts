@@ -1,0 +1,406 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { RequestContextService } from '@common/context/request-context.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { NotificationsSseService } from '../../notifications/notifications-sse.service';
+import { PrintGatewayService } from '../../print-formats/services/print-gateway.service';
+import {
+  AGENT_OFFLINE_AFTER_MS,
+  JOB_TTL_MS,
+  PRINT_JOB_REASONS,
+} from '../vendix-print.constants';
+import { CreatePrintJobDto, ListPrintJobsQueryDto } from '../dto/vendix-print.dto';
+import { PrintAgentHubService } from './print-agent-hub.service';
+import { PrintDestination, PrintDestinationsService, PrintTarget } from './print-destinations.service';
+import { USABLE_PRINTER } from './print-routes.service';
+
+/** Nunca incluye el documento ni la reserva: el panel no los necesita. */
+export const JOB_VIEW = {
+  id: true,
+  format_type: true,
+  document_id: true,
+  title: true,
+  copies: true,
+  status: true,
+  attempts: true,
+  error_code: true,
+  error_message: true,
+  created_at: true,
+  printed_at: true,
+  printer: { select: { id: true, name: true, agent_id: true } },
+} as const satisfies Prisma.print_jobsSelect;
+
+export type PrintJobView = Prisma.print_jobsGetPayload<{ select: typeof JOB_VIEW }>;
+
+type RoutedDestination = PrintDestination & { target: PrintTarget };
+
+/** Estados en los que una persona puede decidir qué hacer con el trabajo. */
+const OPEN_FOR_DECISION = ['pending', 'failed', 'needs_review'] as const;
+
+/** Cola de impresión de la tienda: enviar, consultar y resolver fallas. */
+@Injectable()
+export class PrintJobsService {
+  private readonly logger = new Logger(PrintJobsService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly gateway: PrintGatewayService,
+    private readonly destinations: PrintDestinationsService,
+    private readonly hub: PrintAgentHubService,
+    private readonly sse: NotificationsSseService,
+  ) {}
+
+  /**
+   * Manda un documento a la impresora que le toca según las reglas.
+   *
+   * `browser_documents` son las hojas SIN destino: quien llama las imprime como
+   * siempre, con el cuadro del navegador. Una tienda sin equipos o sin reglas
+   * recibe ahí el mismo documento que pidió y nada se guarda.
+   */
+  async enqueue(dto: CreatePrintJobDto): Promise<{
+    jobs: PrintJobView[];
+    browser_documents: string[];
+  }> {
+    const storeId = this.requireStoreId();
+    const sheets = await this.destinations.resolve(dto);
+    if (sheets.every((s) => s.target === null)) {
+      return { jobs: [], browser_documents: [dto.document_id] };
+    }
+
+    const keyOf = (sheet: PrintDestination) =>
+      [dto.trigger, dto.format_type, sheet.document_id, dto.request_id].filter(Boolean).join('|');
+    const routed = sheets.filter((s): s is RoutedDestination => s.target !== null);
+    const keys = routed.map(keyOf);
+    const existing = await this.prisma.print_jobs.findMany({
+      where: { dedupe_key: { in: keys } },
+      select: { dedupe_key: true },
+    });
+    const known = new Set(existing.map((job) => job.dedupe_key));
+
+    // Se arma todo antes de guardar: si una hoja falla no queda media comanda.
+    const rows: Prisma.print_jobsCreateManyInput[] = [];
+    for (const sheet of routed) {
+      const dedupe_key = keyOf(sheet);
+      if (known.has(dedupe_key)) continue;
+      const { html, width_mm, printable_width_mm, content_width_mm, is_roll } =
+        await this.gateway.renderDocument(storeId, dto.format_type, sheet.document_id);
+      rows.push({
+        store_id: storeId,
+        ...sheet.target,
+        format_type: dto.format_type,
+        document_id: sheet.document_id,
+        source_id: sheet.source_id,
+        kds_id: sheet.kds_id,
+        cash_register_id: sheet.cash_register_id,
+        title: sheet.title,
+        dedupe_key,
+        content_html: html,
+        content_meta: { width_mm, printable_width_mm, content_width_mm, is_roll },
+        expires_at: new Date(Date.now() + JOB_TTL_MS),
+        created_by: RequestContextService.getUserId() ?? null,
+      });
+    }
+    await this.insert(rows);
+
+    return {
+      jobs: await this.prisma.print_jobs.findMany({
+        where: { dedupe_key: { in: keys } },
+        orderBy: { id: 'asc' },
+        select: JOB_VIEW,
+      }),
+      browser_documents: sheets.filter((s) => !s.target).map((s) => s.document_id),
+    };
+  }
+
+  /** «Imprimir prueba»: hoja con tildes y el ancho configurado. */
+  async printTest(printerId: number, requestId: string): Promise<PrintJobView> {
+    const storeId = this.requireStoreId();
+    const printer = await this.usablePrinter(printerId);
+    const dedupe_key = `test|${printer.id}|${requestId}`;
+    await this.insert([
+      {
+        store_id: storeId,
+        printer_id: printer.id,
+        agent_id: printer.agent_id,
+        document_id: 'test',
+        title: 'Hoja de prueba',
+        dedupe_key,
+        content_html: testSheetHtml(printer.paper_width_mm),
+        content_meta: { width_mm: printer.paper_width_mm, is_roll: true },
+        expires_at: new Date(Date.now() + JOB_TTL_MS),
+        created_by: RequestContextService.getUserId() ?? null,
+      },
+    ]);
+    return (await this.prisma.print_jobs.findFirst({
+      where: { dedupe_key },
+      select: JOB_VIEW,
+    }))!;
+  }
+
+  /** Dos pedidos simultáneos con la misma clave dejan una sola fila. */
+  private async insert(rows: Prisma.print_jobsCreateManyInput[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.prisma.print_jobs.createMany({ data: rows, skipDuplicates: true });
+    for (const agentId of new Set(rows.map((r) => r.agent_id))) this.hub.notify(agentId, 'jobs');
+  }
+
+  // ------------------------------------------------------------------ consulta
+
+  async list(query: ListPrintJobsQueryDto) {
+    await this.settleOverdue();
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const where: Prisma.print_jobsWhereInput = query.status?.length
+      ? { status: { in: query.status } }
+      : {};
+    const [data, total] = await Promise.all([
+      this.prisma.print_jobs.findMany({
+        where,
+        orderBy: { id: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        select: JOB_VIEW,
+      }),
+      this.prisma.print_jobs.count({ where }),
+    ]);
+    return { data, total, page, limit };
+  }
+
+  /**
+   * Lo que cualquier pantalla que imprime necesita saber: qué documentos salen
+   * directo, a qué impresoras se puede mandar y cuántas fallas hay sin resolver.
+   */
+  async summary() {
+    await this.settleOverdue();
+    const onlineSince = new Date(Date.now() - AGENT_OFFLINE_AFTER_MS);
+    const [printers, routes, needsAttention] = await Promise.all([
+      this.prisma.print_printers.findMany({
+        where: USABLE_PRINTER,
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          name: true,
+          is_available: true,
+          agent: { select: { name: true, last_seen_at: true } },
+        },
+      }),
+      this.prisma.print_routes.findMany({
+        where: { printer: USABLE_PRINTER },
+        select: { format_type: true },
+      }),
+      this.prisma.print_jobs.count({ where: { status: { in: ['failed', 'needs_review'] } } }),
+    ]);
+    return {
+      direct_formats: [...new Set(routes.map((r) => r.format_type))],
+      needs_attention: needsAttention,
+      printers: printers.map((p) => ({
+        id: p.id,
+        name: p.name,
+        agent_name: p.agent.name,
+        is_available: p.is_available,
+        is_online: p.agent.last_seen_at !== null && p.agent.last_seen_at > onlineSince,
+      })),
+    };
+  }
+
+  // ---------------------------------------------------------------- decisiones
+
+  /** «Reintentar» o «Usar otra impresora». Vuelve a la cola con otros 30 min. */
+  async retry(id: number, printerId?: number): Promise<PrintJobView> {
+    await this.settleOverdue();
+    const job = await this.prisma.print_jobs.findFirst({
+      where: { id },
+      select: { printer_id: true, content_html: true },
+    });
+    if (!job) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_JOB_NOT_FOUND_001);
+    if (job.content_html === null) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_JOB_STATE_001);
+    }
+    const printer = await this.usablePrinter(printerId ?? job.printer_id);
+    await this.decide(id, {
+      status: 'pending',
+      printer_id: printer.id,
+      agent_id: printer.agent_id,
+      claim_id: null,
+      lease_expires_at: null,
+      printing_started_at: null,
+      error_code: null,
+      error_message: null,
+      expires_at: new Date(Date.now() + JOB_TTL_MS),
+    });
+    this.hub.notify(printer.agent_id, 'jobs');
+    return this.publish(id);
+  }
+
+  /** «Descartar»: no se imprime. */
+  async cancel(id: number): Promise<PrintJobView> {
+    await this.decide(id, { status: 'cancelled', claim_id: null, content_html: null });
+    return this.publish(id);
+  }
+
+  /** «Sí salió»: respuesta a un trabajo por verificar. */
+  async confirmPrinted(id: number): Promise<PrintJobView> {
+    await this.decide(
+      id,
+      {
+        status: 'printed',
+        printed_at: new Date(),
+        content_html: null,
+        error_code: null,
+        error_message: null,
+      },
+      ['needs_review'],
+    );
+    return this.publish(id);
+  }
+
+  /** Cambia el trabajo solo si nadie lo movió antes (la app o otra pantalla). */
+  private async decide(
+    id: number,
+    data: Prisma.print_jobsUncheckedUpdateManyInput,
+    from: readonly (typeof OPEN_FOR_DECISION)[number][] = OPEN_FOR_DECISION,
+  ): Promise<void> {
+    const { count } = await this.prisma.print_jobs.updateMany({
+      where: { id, status: { in: [...from] } },
+      data,
+    });
+    if (count === 1) return;
+    const exists = await this.prisma.print_jobs.findFirst({ where: { id }, select: { id: true } });
+    throw new VendixHttpException(
+      exists
+        ? ErrorCodes.VENDIX_PRINT_JOB_STATE_001
+        : ErrorCodes.VENDIX_PRINT_JOB_NOT_FOUND_001,
+    );
+  }
+
+  private async usablePrinter(id: number) {
+    const printer = await this.prisma.print_printers.findFirst({
+      where: { id },
+      select: {
+        id: true,
+        agent_id: true,
+        paper_width_mm: true,
+        is_active: true,
+        agent: { select: { revoked_at: true } },
+      },
+    });
+    if (!printer) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PRINTER_NOT_FOUND_001);
+    if (!printer.is_active || printer.agent.revoked_at !== null) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PRINTER_UNUSABLE_001);
+    }
+    return printer;
+  }
+
+  // -------------------------------------------------------------- vencimientos
+
+  /**
+   * Pone al día los trabajos de la tienda cuya hora pasó:
+   *  - reservado y nunca empezó: la app no lo recibió, vuelve a la cola;
+   *  - empezó y no confirmó: pudo salir o no, así que pregunta. Nunca reimprime;
+   *  - pendiente de hace más de 30 min: pregunta antes de salir por sorpresa.
+   */
+  async settleOverdue(now = new Date()): Promise<void> {
+    const overdue = await this.prisma.print_jobs.findMany({
+      where: {
+        OR: [
+          { status: 'sent', lease_expires_at: { lte: now } },
+          { status: 'pending', expires_at: { lte: now } },
+        ],
+      },
+      orderBy: { id: 'asc' },
+      take: 200,
+      select: { id: true, status: true, agent_id: true, claim_id: true, printing_started_at: true },
+    });
+    for (const job of overdue) {
+      const unconfirmed = job.status === 'sent' && job.printing_started_at !== null;
+      const requeue = job.status === 'sent' && !unconfirmed;
+      const { count } = await this.prisma.print_jobs.updateMany({
+        // Repite la condición: la app pudo empezar o confirmar entre medias.
+        where: {
+          id: job.id,
+          status: job.status,
+          claim_id: job.claim_id,
+          printing_started_at: job.printing_started_at,
+          ...(job.status === 'sent'
+            ? { lease_expires_at: { lte: now } }
+            : { expires_at: { lte: now } }),
+        },
+        data: requeue
+          ? { status: 'pending', claim_id: null, lease_expires_at: null }
+          : {
+              status: 'needs_review',
+              error_code: unconfirmed ? PRINT_JOB_REASONS.UNCONFIRMED : PRINT_JOB_REASONS.STALE,
+              error_message: unconfirmed
+                ? 'No sabemos si alcanzó a salir. Mira la impresora antes de reintentar.'
+                : 'Pasaron más de 30 minutos sin poder imprimir.',
+            },
+      });
+      if (count === 0) continue;
+      if (requeue) this.hub.notify(job.agent_id, 'jobs');
+      else await this.publish(job.id);
+    }
+  }
+
+  /** Su equipo o impresora dejó de servir: lo que esperaba queda como falla visible. */
+  async failWaiting(
+    where: { agent_id: number } | { printer_id: number },
+    error_code: string,
+    error_message: string,
+  ): Promise<void> {
+    const waiting = await this.prisma.print_jobs.findMany({
+      where: {
+        ...where,
+        OR: [{ status: 'pending' }, { status: 'sent', printing_started_at: null }],
+      },
+      select: { id: true },
+    });
+    for (const { id } of waiting) {
+      const { count } = await this.prisma.print_jobs.updateMany({
+        where: { id, status: { in: ['pending', 'sent'] }, printing_started_at: null },
+        data: { status: 'failed', claim_id: null, error_code, error_message },
+      });
+      if (count === 1) await this.publish(id);
+    }
+  }
+
+  // -------------------------------------------------------------------- avisos
+
+  /** Lee el trabajo y avisa el cambio a las pantallas abiertas de la tienda. */
+  async publish(id: number): Promise<PrintJobView> {
+    const job = await this.prisma.print_jobs.findFirst({ where: { id }, select: JOB_VIEW });
+    if (!job) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_JOB_NOT_FOUND_001);
+    this.pushToPanel(this.requireStoreId(), 'print_job.updated', job);
+    return job;
+  }
+
+  /** Comparte el canal en vivo de la tienda. `id: 0` = no es un aviso de la campana. */
+  pushToPanel(storeId: number, type: 'print_job.updated' | 'print_agent.updated', data: unknown) {
+    try {
+      this.sse.push(storeId, {
+        id: 0,
+        type,
+        title: '',
+        body: '',
+        data,
+        created_at: new Date().toISOString(),
+      });
+    } catch (error) {
+      this.logger.warn(`No se pudo avisar ${type}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+
+  private requireStoreId(): number {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    return storeId;
+  }
+}
+
+function testSheetHtml(widthMm: number): string {
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Hoja de prueba</title><style>
+@page{size:${widthMm}mm auto;margin:0}
+body{margin:0 auto;padding:2mm 4mm;width:${widthMm - 8}mm;box-sizing:border-box;font:12px Arial,sans-serif;color:#000;text-align:center}
+h1{font-size:16px;margin:0 0 2mm}p{margin:0 0 2mm}
+</style></head><body><h1>Vendix Print</h1><p>La impresora funciona.</p><p>áéíóú ÁÉÍÓÚ ñ Ñ ü ¿? ¡! $ 12.500</p><p>Papel de ${widthMm} mm</p></body></html>`;
+}

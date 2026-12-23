@@ -1,0 +1,241 @@
+import { buildVendixPrint, inStore } from '../../../testing/vendix-print.fixture';
+import { kitchenCorrectionDocumentId } from '../kitchen-fire/kitchen-correction-document.util';
+
+/**
+ * Como dueño de un restaurante, quiero que cada comanda salga en la impresora
+ * de su área y cada factura en la de su caja; sin reglas, todo como hoy.
+ */
+const STORE = 1;
+const COCINA = 11;
+const BARRA = 12;
+const TICKET = 70;
+
+describe('Vendix Print — reglas de destino', () => {
+  let t: ReturnType<typeof buildVendixPrint>;
+  let cocina: any;
+  let barra: any;
+  let caja: any;
+
+  beforeEach(() => {
+    t = buildVendixPrint();
+    [cocina, barra, caja] = t.linkAgent(STORE, 'Cocina', 'Barra', 'Caja').printers;
+    t.db.add('kds', { id: COCINA, store_id: STORE, name: 'Cocina' });
+    t.db.add('kds', { id: BARRA, store_id: STORE, name: 'Barra' });
+    setMode('physical');
+    // Física: el ticket queda en la estación por defecto (Cocina).
+    ticket(TICKET, [item(1, null), item(2, BARRA)]);
+    t.db.add('cash_registers', { id: 31, store_id: STORE, name: 'Principal' });
+    t.db.add('cash_registers', { id: 32, store_id: STORE, name: 'Terraza' });
+    t.db.add('orders', { id: 50, store_id: STORE, order_number: 'ORD-50' });
+  });
+
+  const item = (id: number, kds_id: number | null, status = 'in_preparation') => ({
+    id, status, product: { kds_id },
+  });
+  const ticket = (id: number, items: any[], kds_id = COCINA) =>
+    t.db.add('kitchen_tickets', { id, store_id: STORE, order_id: 50, kds_id, daily_number: 7, items });
+  const setMode = (kitchen_mode: string) => {
+    t.db.tables.store_settings = [{ id: 1, store_id: STORE, settings: { restaurant: { kitchen_mode } } }];
+  };
+  const send = (over: any = {}, userId?: number) =>
+    inStore(
+      STORE,
+      () =>
+        t.jobs.enqueue({
+          format_type: 'kitchen_ticket', document_id: String(TICKET), trigger: 'auto', ...over,
+        }),
+      userId,
+    );
+  const sent = () =>
+    t.db.rows('print_jobs').map((j) => [
+      j.document_id,
+      t.db.rows('print_printers').find((p) => p.id === j.printer_id)!.name,
+    ]);
+  const TODAY = (id: string) => ({ jobs: [], browser_documents: [id] });
+
+  describe('sin configurar, todo como hoy', () => {
+    it('sin equipo ni reglas devuelve el mismo documento y no arma ni guarda nada', async () => {
+      expect(await send()).toEqual(TODAY('70'));
+      expect(t.render).not.toHaveBeenCalled();
+      expect(t.db.rows('print_jobs')).toEqual([]);
+    });
+
+    it('con regla solo para tickets, la comanda sigue en el navegador', async () => {
+      t.route(STORE, 'pos_sale_ticket', caja);
+      expect(await send()).toEqual(TODAY('70'));
+    });
+
+    it('con regla de otra área solamente, la hoja vuelve entera al navegador', async () => {
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+      ticket(71, [item(5, null)]);
+      expect(await send({ document_id: '71' })).toEqual(TODAY('71'));
+    });
+  });
+
+  describe('comandas', () => {
+    it('física con reglas por estación: cada área recibe solo su hoja', async () => {
+      t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+      const { jobs, browser_documents } = await send();
+      expect(sent()).toEqual([
+        ['70:station:11', 'Cocina'],
+        ['70:station:12', 'Barra'],
+      ]);
+      expect(jobs.map((j) => j.title)).toEqual(['Comanda #7 · Cocina', 'Comanda #7 · Barra']);
+      expect(browser_documents).toEqual([]);
+    });
+
+    it('física con regla general: una sola hoja, como hoy', async () => {
+      t.route(STORE, 'kitchen_ticket', cocina);
+      await send();
+      expect(sent()).toEqual([['70', 'Cocina']]);
+    });
+
+    it('el área sin impresora vuelve al navegador, solo con su parte', async () => {
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+      const { browser_documents } = await send();
+      expect(sent()).toEqual([['70:station:12', 'Barra']]);
+      expect(browser_documents).toEqual(['70:station:11']);
+    });
+
+    it('segunda ronda: automática solo al área con platos nuevos; manual, a todas', async () => {
+      t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+      ticket(71, [item(3, BARRA), item(4, COCINA, 'cancelled')]);
+      await send({ document_id: '71' });
+      expect(sent()).toEqual([['71:station:12', 'Barra']]);
+      await send({
+        document_id: '71', trigger: 'manual', request_id: '7b1f3c1e-6a53-4c0e-9a51-0f4d1a3f6f10',
+      });
+      expect(sent().slice(1).map(([, name]) => name)).toEqual(['Cocina', 'Barra']);
+    });
+
+    it.each(['virtual', 'hybrid'])('%s: la comanda va entera a la impresora de su estación', async (mode) => {
+      setMode(mode);
+      ticket(72, [item(6, null), item(7, COCINA)], BARRA);
+      t.route(STORE, 'kitchen_ticket', cocina);
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+      await send({ document_id: '72' });
+      expect(sent()).toEqual([['72', 'Barra']]);
+    });
+
+    it('la corrección va al área del plato, aunque ya no queden unidades vivas', async () => {
+      t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+      const id = kitchenCorrectionDocumentId(TICKET, 2, 1, 3);
+      const { jobs } = await send({ document_id: id });
+      expect(sent()).toEqual([[id, 'Barra']]);
+      expect(jobs[0].title).toBe('Corrección de comanda #7 · Barra');
+    });
+
+    it('la corrección sigue a la original si alguien la pasó a otra impresora', async () => {
+      t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+      const { jobs } = await send();
+      await inStore(STORE, () => t.jobs.retry(jobs[1].id, caja.id));
+      const id = kitchenCorrectionDocumentId(TICKET, 2, 1, 3);
+      await send({ document_id: id });
+      expect(sent()).toContainEqual([id, 'Caja']);
+    });
+  });
+
+  describe('ticket y factura POS', () => {
+    let terraza: any;
+    beforeEach(() => {
+      [terraza] = t.linkAgent(STORE, 'Terraza').printers;
+      t.route(STORE, 'pos_sale_ticket', caja, { cash_register_id: 31 });
+      t.route(STORE, 'pos_sale_ticket', terraza, { cash_register_id: 32 });
+    });
+    const pos = (over: any = {}, userId?: number) =>
+      send({ format_type: 'pos_sale_ticket', document_id: '50', ...over }, userId);
+
+    it('la caja que indica la pantalla', async () => {
+      await pos({ cash_register_id: 32 });
+      expect(sent()).toEqual([['50', 'Terraza']]);
+    });
+
+    it('sin indicarla, la que cobró; no la que tenga abierta quien imprime', async () => {
+      t.db.add('cash_register_movements', {
+        store_id: STORE, order_id: 50, type: 'sale', session: { cash_register_id: 32 },
+      });
+      t.db.add('cash_register_sessions', {
+        store_id: STORE, opened_by: 9, status: 'open', cash_register_id: 31,
+      });
+      await pos({}, 9);
+      expect(sent()).toEqual([['50', 'Terraza']]);
+    });
+
+    it('sin cobro todavía, la caja abierta por quien imprime', async () => {
+      t.db.add('cash_register_sessions', {
+        store_id: STORE, opened_by: 9, status: 'open', cash_register_id: 31,
+      });
+      await pos({}, 9);
+      expect(sent()).toEqual([['50', 'Caja']]);
+    });
+
+    it('sin caja conocida ni regla general: navegador', async () => {
+      expect(await pos({}, 9)).toEqual(TODAY('50'));
+    });
+
+    it('la factura usa la caja que cobró su orden', async () => {
+      t.route(STORE, 'pos_electronic_invoice', terraza, { cash_register_id: 32 });
+      t.db.add('invoices', { id: 900, store_id: STORE, order_id: 50, invoice_number: 'FE-9' });
+      t.db.add('cash_register_movements', {
+        store_id: STORE, order_id: 50, type: 'sale', session: { cash_register_id: 32 },
+      });
+      const { jobs } = await pos({ format_type: 'pos_electronic_invoice', document_id: '900' });
+      expect(jobs[0].title).toBe('Factura FE-9');
+      expect(sent()).toEqual([['900', 'Terraza']]);
+    });
+
+    it('un documento o una caja de otra tienda no se imprime', async () => {
+      t.db.add('orders', { id: 51, store_id: 2, order_number: 'AJENA' });
+      t.db.add('cash_registers', { id: 41, store_id: 2, name: 'Ajena' });
+      await expect(pos({ document_id: '51' })).rejects.toMatchObject({
+        errorCode: 'PRINT_DOCUMENT_NOT_FOUND_001',
+      });
+      await expect(pos({ cash_register_id: 41 })).rejects.toMatchObject({
+        errorCode: 'VENDIX_PRINT_ROUTE_INVALID_001',
+      });
+      expect(t.db.rows('print_jobs')).toEqual([]);
+    });
+  });
+
+  describe('guardar reglas', () => {
+    const save = (dto: any) => inStore(STORE, () => t.routes.save(dto));
+    const invalid = { errorCode: 'VENDIX_PRINT_ROUTE_INVALID_001' };
+
+    it('guardar dos veces el mismo destino cambia la regla, no la duplica', async () => {
+      await save({ format_type: 'kitchen_ticket', kds_id: BARRA, printer_id: cocina.id });
+      await save({ format_type: 'kitchen_ticket', kds_id: BARRA, printer_id: barra.id, copies: 2 });
+      expect(t.db.rows('print_routes')).toHaveLength(1);
+      expect(t.db.rows('print_routes')[0]).toMatchObject({ printer_id: barra.id, copies: 2 });
+    });
+
+    it('caja en una comanda o estación en un ticket: rechazado', async () => {
+      await expect(
+        save({ format_type: 'kitchen_ticket', cash_register_id: 31, printer_id: cocina.id }),
+      ).rejects.toMatchObject(invalid);
+      await expect(
+        save({ format_type: 'pos_sale_ticket', kds_id: COCINA, printer_id: caja.id }),
+      ).rejects.toMatchObject(invalid);
+    });
+
+    it('estación o impresora de otra tienda: rechazado', async () => {
+      t.db.add('kds', { id: 99, store_id: 2, name: 'Ajena' });
+      const [foreign] = t.linkAgent(2, 'Ajena').printers;
+      await expect(
+        save({ format_type: 'kitchen_ticket', kds_id: 99, printer_id: cocina.id }),
+      ).rejects.toMatchObject(invalid);
+      await expect(
+        save({ format_type: 'kitchen_ticket', printer_id: foreign.id }),
+      ).rejects.toMatchObject({ errorCode: 'VENDIX_PRINT_PRINTER_NOT_FOUND_001' });
+    });
+
+    it('una estación borrada: su regla ya no se lista', async () => {
+      await save({ format_type: 'kitchen_ticket', kds_id: BARRA, printer_id: barra.id });
+      t.db.tables.kds = t.db.rows('kds').filter((k) => k.id !== BARRA);
+      expect(await inStore(STORE, () => t.routes.list())).toEqual([]);
+    });
+  });
+});

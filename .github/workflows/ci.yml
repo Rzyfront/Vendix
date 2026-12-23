@@ -332,6 +332,10 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/testing/permission-decorator-scan.spec.ts
+          src/domains/auth/vendix-print-permissions.spec.ts
+          src/domains/store/vendix-print/vendix-print.delivery.spec.ts
+          src/domains/store/vendix-print/vendix-print.routing.spec.ts
+          src/domains/store/vendix-print/vendix-print.pairing.spec.ts
           src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
           src/domains/auth/waiter-address-permissions.spec.ts
           src/domains/auth/cashier-kitchen-print-mark.spec.ts
