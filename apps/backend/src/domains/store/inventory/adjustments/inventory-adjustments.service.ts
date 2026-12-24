@@ -192,6 +192,11 @@ interface AdjustmentCreationOptions {
   /** Solo importadores: una carga inicial obsoleta se convierte en conteo. */
   initialLoadFallback?: boolean;
   /**
+   * Existencias que vio quien aprobó. Si el saldo ya es otro (leído con la fila
+   * bloqueada), el ajuste se rechaza en vez de borrar esa venta o entrada.
+   */
+  expectedQuantityBefore?: number;
+  /**
    * Flujos P1.3: the approval decision the caller already asked for BEFORE
    * opening its transaction. Without it, the adjustment asks for it itself.
    */
@@ -851,6 +856,12 @@ export class InventoryAdjustmentsService {
       // `initial_load` sobre un producto sin fila de stock en la bodega: la
       // fila la crea `updateStock` (getOrCreateStockLevel); antes era 0.
       quantityBefore = currentStockLevel?.quantity_on_hand ?? 0;
+      if (
+        options.expectedQuantityBefore !== undefined &&
+        Number(quantityBefore) !== options.expectedQuantityBefore
+      ) {
+        throw new VendixHttpException(ErrorCodes.INV_ADJ_STOCK_CHANGED_001);
+      }
       quantityChange = quantityAfter - quantityBefore;
     }
 

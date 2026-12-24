@@ -775,6 +775,53 @@ describe('G registry proposal and preview fences', () => {
     });
     return { registry, confirmations, handler, preview };
   }
+  it('lo que mostró la tarjeta viaja firmado con los argumentos hasta el handler', () =>
+    scope(async () => {
+      const f = fixture();
+      const state = (before: number) => ({
+        status: 'ok',
+        target: 'Registro',
+        changes: [],
+        approvedState: { before },
+      });
+      f.preview.mockResolvedValueOnce(state(24));
+      // Lo que mande el modelo en ese campo no vale.
+      const args: any = { quantity: 2, _approved_state: { before: 999 } };
+      const error: any = await f.registry
+        .executeTool('change_record', args)
+        .catch((e: any) => e);
+      const { details } = error.getResponse();
+      const signed = { quantity: 2, _approved_state: { before: 24 } };
+      expect(details.arguments).toEqual(signed);
+      expect(details.preview).not.toHaveProperty('approvedState');
+      expect(f.confirmations.issue.mock.calls[0][1]).toEqual(signed);
+
+      await f.registry.executeTool('change_record', details.arguments, {
+        confirmationToken: 'token',
+      });
+      expect(f.confirmations.redeem.mock.calls[0][2]).toEqual(signed);
+      expect(f.handler.mock.calls[0][0]).toEqual(signed);
+
+      // Lote y voz proponen por aquí: misma firma.
+      f.preview.mockResolvedValueOnce(state(20));
+      const fresh = await f.registry.previewForConsent('change_record', {
+        quantity: 2,
+      });
+      expect(fresh.arguments).toEqual({
+        quantity: 2,
+        _approved_state: { before: 20 },
+      });
+      expect(fresh.preview).not.toHaveProperty('approvedState');
+    }));
+  it('sin estado aprobado, el campo se descarta', () =>
+    scope(async () => {
+      const f = fixture();
+      const fresh = await f.registry.previewForConsent('change_record', {
+        quantity: 2,
+        _approved_state: { before: 999 },
+      });
+      expect(fresh.arguments).toEqual({ quantity: 2 });
+    }));
   it('proposalOnly never redeems even if a caller supplies a valid token', () =>
     scope(async () => {
       const f = fixture();

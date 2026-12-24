@@ -1,4 +1,9 @@
-import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
+import {
+  APPROVED_STATE_ARG,
+  RegisteredTool,
+  ToolPreview,
+} from '../interfaces/tool.interface';
+import { normalizeSearchText } from '@common/utils/search-text.util';
 import {
   cleanString,
   describeError,
@@ -147,7 +152,7 @@ interface StockPlan {
   lines: StockLine[];
   aside: SetAside[];
   /** Ya tenían esa cantidad: no hay nada que cambiar. */
-  same: string[];
+  same: StockLine[];
   allowOversell: boolean;
   discrepancies: StockLine[];
 }
@@ -156,6 +161,47 @@ type PlanResult = { ok: true; plan: StockPlan } | ({ ok: false } & SetAside);
 
 const key = (productId: number, variantId: number | null) =>
   `${productId}:${variantId ?? 0}`;
+
+/** Una fila de la tarjeta: producto, bodega y si le enciende el control. */
+const approvalKey = (line: StockLine) =>
+  `${key(line.product.id, line.variant?.id ?? null)}:${line.location.id}${line.enable ? ':on' : ''}`;
+
+/** Existencias que muestra la tarjeta, también las que «ya coincidían». */
+function approvedStock(plan: StockPlan): Record<string, number> {
+  return Object.fromEntries(
+    [...plan.lines, ...plan.same].map((line) => [
+      approvalKey(line),
+      line.before,
+    ]),
+  );
+}
+
+/**
+ * Aparta lo que ya no está como lo mostró la tarjeta, haya o no motivo: aplicar
+ * la cantidad contada borraría la venta o la entrada que lo cambió.
+ */
+function setAsideChanged(
+  plan: StockPlan,
+  approved: Record<string, number>,
+): void {
+  const unchanged = (line: StockLine) => {
+    const shown = approved[approvalKey(line)];
+    if (shown === line.before) return true;
+    plan.aside.push({
+      label: line.label,
+      message:
+        shown === undefined
+          ? `"${line.label}" cambió después de aprobar: su bodega o su control de inventario ya no son los de la tarjeta.`
+          : `"${line.label}" cambió después de aprobar: la tarjeta mostraba ${shown} y ahora hay ${line.before}. Confirma cuántas quedan.`,
+    });
+    return false;
+  };
+  plan.lines = plan.lines.filter(unchanged);
+  plan.same = plan.same.filter(unchanged);
+  plan.discrepancies = plan.discrepancies.filter((line) =>
+    plan.lines.includes(line),
+  );
+}
 
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
@@ -473,7 +519,7 @@ export function createInventoryWriteTools(
         continue;
       }
       if (outcome.delta === 0 && !outcome.enable) {
-        plan.same.push(outcome.label);
+        plan.same.push(outcome);
         if (!isList) {
           return fail(
             `"${outcome.label}" ya tiene ${outcome.before} unidades en ${outcome.location.name}: el ajuste no cambiaría nada.`,
@@ -760,7 +806,7 @@ export function createInventoryWriteTools(
       `${plural(plan.lines.length, 'producto', 'productos')} en ${[...places].join(', ')}`,
       initial ? `${plural(initial, 'carga inicial', 'cargas iniciales')}` : '',
       plan.same.length
-        ? `${plural(plan.same.length, 'ya coincidía', 'ya coincidían')} y no ${plan.same.length === 1 ? 'cambia' : 'cambian'}`
+        ? `${plural(plan.same.length, 'ya coincidía', 'ya coincidían')} y no ${plan.same.length === 1 ? 'cambia' : 'cambian'}: ${plan.same.map((line) => `${line.label} (${line.before})`).join(', ')}`
         : '',
     ]
       .filter(Boolean)
@@ -972,6 +1018,7 @@ export function createInventoryWriteTools(
           changes,
           message: [typeSummary(plan), ...warnings].join(' '),
           domain: 'inventory',
+          approvedState: approvedStock(plan),
         };
       },
       handler: async (args, context) => {
@@ -988,21 +1035,17 @@ export function createInventoryWriteTools(
             return toolError(resolved.message, resolved.nextStep);
           }
           const { plan } = resolved;
+          const approved = args[APPROVED_STATE_ARG];
+          if (approved) setAsideChanged(plan, approved);
+          if (!plan.lines.length) {
+            return toolError(
+              `No se cambió nada: ${plan.aside.map((row) => row.message).join(' ')}`,
+              'Pregunta en un solo mensaje cuántas quedan y propón de nuevo SOLO esos productos.',
+            );
+          }
           const ack = readDiscrepancyAck(args);
           const missing = missingReason(plan, ack);
-          if (missing && plan.discrepancies.length < plan.lines.length) {
-            // Dejaron de coincidir después de aprobar (por una venta, por
-            // ejemplo): se apartan esas y se aplica el resto de la lista.
-            const changed = new Set(plan.discrepancies);
-            plan.lines = plan.lines.filter((line) => !changed.has(line));
-            plan.aside.push(
-              ...plan.discrepancies.map((line) => ({
-                label: line.label,
-                message: `"${line.label}" cambió después de aprobar: el sistema tiene ${line.before} y se contaron ${line.after}. Falta el motivo de la diferencia.`,
-              })),
-            );
-            plan.discrepancies = [];
-          } else if (missing) {
+          if (missing) {
             return JSON.stringify({
               error: missing.message,
               ...(missing.discrepancy && { discrepancy: missing.discrepancy }),
@@ -1099,7 +1142,10 @@ export function createInventoryWriteTools(
         ...(line.enable ? { enable_inventory_control: true } : {}),
       });
       if (!checked.ok) throw new Error(checked.message);
-      const adjustment = await adjustmentsService.createAdjustment(checked.dto);
+      const adjustment = await adjustmentsService.createAdjustment(
+        checked.dto,
+        { expectedQuantityBefore: line.before },
+      );
       return {
         adjustment_id: adjustment.id,
         product_id: adjustment.product_id,
@@ -1161,7 +1207,9 @@ export function createInventoryWriteTools(
         ),
         ...(pending.length && { pending: list(pending) }),
         ...(failed.length && { failed: list(failed) }),
-        ...(plan.same.length && { unchanged: plan.same }),
+        ...(plan.same.length && {
+          unchanged: plan.same.map((line) => line.label),
+        }),
         ...(plan.aside.length && {
           set_aside: plan.aside.map((row) => row.message),
         }),
@@ -1172,6 +1220,32 @@ export function createInventoryWriteTools(
       }),
     });
   }
+}
+
+/** Saca de las filas las columnas que valen lo mismo en todas. */
+function compactTable(columns: string[], rows: unknown[][]) {
+  const same = columns.map(
+    (_, index) =>
+      rows.length > 1 && rows.every((row) => row[index] === rows[0][index]),
+  );
+  return {
+    ...(same.includes(true) && {
+      same_for_all: Object.fromEntries(
+        columns.flatMap((column, index) =>
+          same[index] ? [[column, rows[0][index]]] : [],
+        ),
+      ),
+    }),
+    columns: columns.filter((_, index) => !same[index]),
+    found: rows.map((row) => row.filter((_, index) => !same[index])),
+  };
+}
+
+function sharesWord(input: string, label: string): boolean {
+  const words = new Set(normalizeSearchText(label).split(' '));
+  return normalizeSearchText(input)
+    .split(' ')
+    .some((word) => words.has(word));
 }
 
 /** Cruza una lista dictada contra el catálogo y junta todas las dudas. */
@@ -1305,11 +1379,9 @@ function findProductsTool(
         const spread = rows.filter((row) =>
           row.target.locationOptions.some((option) => option.onHand !== null),
         );
-        const open = doubtful.length + notFound.length + questions.length;
-        return {
-          summary: `${rows.length} de ${items.length} encontrados; ${doubtful.length} dudosos; ${notFound.length} no existen; ${off.length} encontrados no manejan inventario.`,
-          columns: [
-            'pedido',
+        // Lo que es igual en toda la lista se dice una vez, no en cada fila.
+        const table = compactTable(
+          [
             'product_id',
             'product_variant_id',
             'nombre',
@@ -1319,8 +1391,7 @@ function findProductsTool(
             'maneja_inventario',
             'cantidad',
           ],
-          found: rows.map((row) => [
-            row.input,
+          rows.map((row) => [
             ...describe(row.match),
             // Sin bodega elegida, el total de todas (detalle en stock_by_location).
             row.target.location
@@ -1333,12 +1404,32 @@ function findProductsTool(
             row.problem ? 'no_puede' : row.target.manages,
             row.quantity,
           ]),
+        );
+        // Solo si el nombre no lo deja claro (por ejemplo, un código de barras).
+        const matchedAs = rows
+          .filter((row) => !sharesWord(row.input, row.target.label))
+          .map((row) => `${row.input} → ${row.target.label}`);
+        const open = doubtful.length + notFound.length + questions.length;
+        return {
+          summary: `${rows.length} de ${items.length} encontrados; ${doubtful.length} dudosos; ${notFound.length} no existen; ${off.length} encontrados no manejan inventario.`,
+          ...table,
+          ...(matchedAs.length && { matched_as: matchedAs }),
           ...(spread.length && {
-            stock_by_location: spread.map(
-              ({ target }) =>
-                `${target.label}: ${target.locationOptions
-                  .map((row) => `${row.name} (id ${row.id}) ${row.onHand}`)
-                  .join('; ')}`,
+            locations: Object.fromEntries(
+              spread.flatMap(({ target }) =>
+                target.locationOptions.map((row) => [row.id, row.name]),
+              ),
+            ),
+            // product_id (o product_id/variante): existencias por location_id.
+            stock_by_location: Object.fromEntries(
+              spread.map(({ target }) => [
+                [target.product.id, target.variant?.id]
+                  .filter(Boolean)
+                  .join('/'),
+                Object.fromEntries(
+                  target.locationOptions.map((row) => [row.id, row.onHand]),
+                ),
+              ]),
             ),
           }),
           ...(doubtful.length && {

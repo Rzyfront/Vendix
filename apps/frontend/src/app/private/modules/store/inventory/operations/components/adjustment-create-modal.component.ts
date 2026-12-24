@@ -178,8 +178,7 @@ import {
                   <p class="text-xs text-warning flex items-start gap-1.5">
                     <app-icon name="alert-triangle" [size]="14" class="shrink-0 mt-0.5"></app-icon>
                     <span>
-                      No maneja inventario. Al guardar te preguntaremos si quieres encenderlo: cada venta
-                      descontará existencias y se podrá agotar.
+                      No maneja inventario. Para guardar su cantidad hay que encenderlo, si el producto lo permite.
                     </span>
                   </p>
                 }
@@ -281,8 +280,7 @@ import {
                   <p class="text-xs text-warning flex items-start gap-1.5">
                     <app-icon name="alert-triangle" [size]="14" class="shrink-0 mt-0.5"></app-icon>
                     <span>
-                      No maneja inventario. Al guardar te preguntaremos si quieres encenderlo: cada venta
-                      descontará existencias y se podrá agotar.
+                      No maneja inventario. Para guardar su cantidad hay que encenderlo, si el producto lo permite.
                     </span>
                   </p>
                 }

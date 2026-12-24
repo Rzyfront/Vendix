@@ -1,6 +1,7 @@
 import { createInventoryTools } from './inventory.tools';
 import { createInventoryTransferTools } from './inventory-transfers.tools';
 import { createProductionTools } from './menus.tools';
+import { createOrdersTools } from './orders.tools';
 import { createPurchasingTools } from './purchasing.tools';
 import { createReturnTools } from './returns.tools';
 import { createVariantTools } from './variants.tools';
@@ -432,5 +433,98 @@ describe('procesar una devolución a proveedor', () => {
     expect(answer.resumen).toContain('Café 500g');
     expect(answer.manages_inventory).toBe(false);
     expect(service.enableInventoryControl).not.toHaveBeenCalled();
+  });
+});
+
+describe('reembolsos', () => {
+  const setup = (adjustmentsService: any) => {
+    const line = (id: number, product_id: number, product_type: string) => ({
+      id,
+      product_id,
+      product_variant_id: null,
+      products: { product_type },
+    });
+    const refundFlowService = {
+      previewRefund: jest.fn(async (_id: number, dto: any) => ({
+        total_refund: 1000,
+        max_refundable: 9000,
+        already_refunded: 0,
+        items: dto.items.map((item: any) => ({
+          ...item,
+          product_name: 'X',
+          refund_amount: 500,
+        })),
+      })),
+      createRefund: jest.fn(async () => ({ id: 5, state: 'completed' })),
+    };
+    const tools = createOrdersTools({
+      ordersService: {
+        findOne: jest.fn(async () => ({
+          id: 301,
+          order_number: 'ORD-1',
+          state: 'finished',
+          payments: [{ state: 'succeeded' }],
+          order_items: [
+            line(1, 9, 'physical'),
+            line(2, 20, 'prepared'),
+            line(3, 21, 'service'),
+          ],
+        })),
+      },
+      refundFlowService,
+      adjustmentsService,
+    } as any);
+    return {
+      refundFlowService,
+      quote: pick(tools, 'preview_refund'),
+      refund: pick(tools, 'refund_order'),
+    };
+  };
+  const args = (inventory_action: string) => ({
+    order_id: 301,
+    items: [1, 2, 3].map((order_item_id) => ({
+      order_item_id,
+      quantity: 1,
+      inventory_action,
+    })),
+    refund_method: 'cash',
+    reason: 'Producto dañado',
+    techo_preview: 9000,
+  });
+
+  it('dice qué producto no vuelve al inventario antes y después de aprobar', async () => {
+    const service = control(state());
+    const { quote, refund, refundFlowService } = setup(service);
+    const quoted = JSON.parse(await quote.handler(args('restock'), ctx));
+    expect(quoted.manages_inventory).toBe(false);
+    expect(quoted.aviso).toContain('Café 500g');
+
+    const preview = await refund.preview(args('restock'), ctx);
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain('NO cambian: Café 500g');
+
+    const out = JSON.parse(await refund.handler(args('restock'), ctx));
+    expect(refundFlowService.createRefund).toHaveBeenCalledTimes(1);
+    expect(out.reembolso.refund_id).toBe(5);
+    expect(out.manages_inventory).toBe(false);
+    expect(out.next_step).toContain('adjust_stock');
+    expect(service.enableInventoryControl).not.toHaveBeenCalled();
+    // El plato de cocina mueve sus insumos y el servicio no devuelve nada.
+    for (const [targets] of service.loadStockControlForAgent.mock.calls as any[])
+      expect(targets.map((row: any) => row.product_id)).toEqual([9]);
+  });
+
+  it('si nada vuelve al inventario, o todo lo maneja, no agrega avisos', async () => {
+    const none = control(state());
+    const noReturn = await setup(none).refund.preview(args('no_return'), ctx);
+    expect(noReturn).toMatchObject({ status: 'ok' });
+    expect(none.loadStockControlForAgent).not.toHaveBeenCalled();
+    const on = setup(control(state({ manages_inventory: true })));
+    expect(await on.refund.preview(args('restock'), ctx)).toMatchObject({
+      status: 'ok',
+    });
+    expect(
+      JSON.parse(await on.quote.handler(args('restock'), ctx)),
+    ).not.toHaveProperty('manages_inventory');
   });
 });

@@ -239,6 +239,39 @@ describe('ajustar un producto con el control apagado', () => {
   });
 });
 
+describe('una venta mientras se aplica lo aprobado', () => {
+  const run = async (onHand: number) => {
+    const { service, prisma, applied } = setup(
+      [product(1, { track_inventory: true })],
+      { level: { id: 9, quantity_on_hand: onHand } },
+    );
+    applied.mockRestore();
+    prisma.$queryRaw = jest.fn(async () => []);
+    // Hasta aquí llega solo si el saldo sigue siendo el aprobado.
+    prisma.inventory_adjustments = {
+      create: jest.fn(async () => {
+        throw new Error('llegó a escribir');
+      }),
+    };
+    const error: any = await editor(() =>
+      service.createAdjustment(count(1), { expectedQuantityBefore: 24 }),
+    ).catch((e: any) => e);
+    return { error, create: prisma.inventory_adjustments.create };
+  };
+
+  it('no pisa el saldo nuevo', async () => {
+    const { error, create } = await run(20);
+    expect(error.errorCode).toBe('INV_ADJ_STOCK_CHANGED_001');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('con el saldo aprobado sí ajusta', async () => {
+    const { error, create } = await run(24);
+    expect(error.message).toBe('llegó a escribir');
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('dueño del producto', () => {
   it('no enciende un producto de otra tienda: la transacción no trae alcance', async () => {
     const { service, prisma, applied } = setup([product(1, { store_id: 99 })]);

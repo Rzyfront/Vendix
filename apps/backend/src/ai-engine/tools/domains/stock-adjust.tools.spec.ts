@@ -1,4 +1,6 @@
 import { RequestContextService } from '@common/context/request-context.service';
+import { APPROVED_STATE_ARG } from '../interfaces/tool.interface';
+import { WHOLE_LIST_MAX_CHARS, isWholeListRead } from '../surface-tools';
 import { createInventoryWriteTools } from './stock-adjust.tools';
 
 /**
@@ -15,6 +17,15 @@ const withPermissions = <T>(permissions: string[], run: () => Promise<T>) =>
   );
 const asOwner = <T>(run: () => Promise<T>) =>
   withPermissions(['store:products:update'], run);
+
+/** Lo que hace el registro: firmar con los argumentos lo que mostró la tarjeta. */
+async function approve(adjust: any, args: object) {
+  const preview = await asOwner<any>(() => adjust.preview!(args, ctx));
+  return {
+    preview,
+    signed: { ...args, [APPROVED_STATE_ARG]: preview.approvedState },
+  };
+}
 
 const product = (id: number, name: string, over: object = {}) => ({
   id,
@@ -119,7 +130,14 @@ describe('conteo de 34 bebidas: una búsqueda, una ronda y una aprobación', () 
     const raw = await asOwner(() => find.handler!({ items: dictated }, ctx));
     const out = JSON.parse(raw);
     expect(out.found).toHaveLength(34);
-    expect(out.found.map((row: any[]) => row[1])).toEqual(
+    expect(out.columns).toEqual([
+      'product_id',
+      'nombre',
+      'maneja_inventario',
+      'cantidad',
+    ]);
+    expect(out.same_for_all).toMatchObject({ location_id: 4, existencias: 0 });
+    expect(out.found.map((row: any[]) => row[0])).toEqual(
       catalog.map((row) => row.id),
     );
     expect(out.doubtful).toBeUndefined();
@@ -293,9 +311,60 @@ describe('find_products · junta todas las dudas', () => {
       await asOwner(() => find.handler!({ items: [{ name: 'pepsi' }] }, ctx)),
     );
     expect(out.found[0]).toContain(27);
-    expect(out.stock_by_location).toEqual([
-      'Pepsi: Central (id 4) 20; Barra (id 5) 7',
+    expect(out.locations).toEqual({ 4: 'Central', 5: 'Barra' });
+    expect(out.stock_by_location).toEqual({ 1: { 4: 20, 5: 7 } });
+  });
+
+  it('un código de barras dice a cuál producto corresponde', async () => {
+    const { find } = setup([
+      product(1, 'Pepsi 400 ml', { barcode: '7702004' }),
+      product(2, 'Sprite 400 ml'),
     ]);
+    const out = await ask(find, [{ name: '7702004' }, { name: 'sprite 400' }]);
+    expect(out.matched_as).toEqual(['7702004 → Pepsi 400 ml']);
+  });
+
+  // Por encima del tope, Vex recibe un resumen y tiene que leer por trozos.
+  it.each([
+    ['34 con diferencias', 34, 1, 6000],
+    ['100 con diferencias', 100, 1, WHOLE_LIST_MAX_CHARS],
+    ['100 con diferencias en dos bodegas', 100, 2, WHOLE_LIST_MAX_CHARS],
+  ])('%s llegan completos en la primera respuesta', async (_n, n, places, max) => {
+    const word = (i: number) =>
+      String.fromCharCode(97 + Math.floor(i / 26), 97 + (i % 26)).repeat(3);
+    const catalog = Array.from({ length: n }, (_, i) =>
+      product(1000 + i, `Bebida ${word(i)} botella retornable`, {
+        track_inventory: true,
+        sku: `SKU-${1000 + i}`,
+        base_price: 3000 + i * 50,
+      }),
+    );
+    const { find } = setup(catalog, {
+      locations: [
+        { id: 4, name: 'Bodega central', is_active: true },
+        { id: 5, name: 'Barra', is_active: true },
+      ].slice(0, places),
+      levels: catalog.flatMap((row, i) =>
+        [level(row.id, 20 + i), level(row.id, 7, { location_id: 5 })].slice(
+          0,
+          places,
+        ),
+      ),
+      movements: catalog.map((row) => ({
+        product_id: row.id,
+        product_variant_id: null,
+      })),
+    });
+    const raw = await asOwner(() =>
+      find.handler!(
+        { items: catalog.map((row) => ({ name: row.name, quantity: 3 })) },
+        ctx,
+      ),
+    );
+    expect(JSON.parse(raw).found).toHaveLength(n);
+    expect(JSON.parse(raw).questions.join()).toContain('coincid');
+    expect(raw.length).toBeLessThan(max);
+    expect(isWholeListRead('find_products', raw)).toBe(true);
   });
 
   it('dos nombres para el mismo producto se preguntan, no se pisan', async () => {
@@ -431,6 +500,7 @@ describe('adjust_stock · cada tipo de producto con su regla', () => {
     );
     expect(service.createAdjustment).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'damage', quantity_after: 7 }),
+      { expectedQuantityBefore: 10 },
     );
   });
 
@@ -540,17 +610,111 @@ describe('adjust_stock · listas con problemas', () => {
         { product_id: 3, quantity_after: 5 },
       ],
     };
-    expect((await asOwner(() => adjust.preview!(args, ctx))).status).toBe(
-      'warning',
-    );
+    const { preview, signed } = await approve(adjust, args);
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain('2 ya coincidían y no cambian: A (10), B (8)');
     over.levels[0].quantity_on_hand = 9;
-    const out = JSON.parse(await asOwner(() => adjust.handler!(args, ctx)));
+    const out = JSON.parse(await asOwner(() => adjust.handler!(signed, ctx)));
     expect(out.error).toBeUndefined();
     expect(
       service.createAdjustment.mock.calls.map(([dto]) => dto.product_id),
     ).toEqual([3]);
     expect(out.data.set_aside.join()).toContain('"A" cambió después');
     expect(out.summary).toContain('NO cambi');
+  });
+
+  describe('con motivo general, una venta antes de aprobar no se borra', () => {
+    const open = () => {
+      const over = {
+        levels: [level(1, 24), level(2, 10), level(3, 6)],
+        movements: [1, 2, 3].map((product_id) => ({
+          product_id,
+          product_variant_id: null,
+        })),
+      };
+      return {
+        over,
+        ...setup(
+          [tracked(1, 'Agua'), tracked(2, 'Pepsi'), tracked(3, 'Sprite')],
+          over,
+        ),
+      };
+    };
+    const reason = {
+      discrepancy_reviewed: true,
+      discrepancy_reason: 'Ventas sin registrar',
+    };
+    const args = {
+      items: [
+        { product_id: 1, quantity_after: 24 },
+        { product_id: 2, quantity_after: 8 },
+        { product_id: 3, quantity_after: 5 },
+      ],
+      ...reason,
+    };
+
+    it('aparta el que «ya coincidía» y el que cambiaba; aplica el resto', async () => {
+      const { adjust, service, over } = open();
+      const { signed } = await approve(adjust, args);
+      over.levels[0].quantity_on_hand = 20;
+      over.levels[1].quantity_on_hand = 9;
+      const out = JSON.parse(await asOwner(() => adjust.handler!(signed, ctx)));
+      expect(
+        service.createAdjustment.mock.calls.map(([dto]) => dto.product_id),
+      ).toEqual([3]);
+      expect(out.data.set_aside).toEqual([
+        expect.stringContaining('mostraba 24 y ahora hay 20'),
+        expect.stringContaining('mostraba 10 y ahora hay 9'),
+      ]);
+      expect(out.summary).toContain('2 se apartaron y NO cambiaron');
+    });
+
+    it('si la venta lo dejó en lo contado, también se confirma', async () => {
+      const { adjust, over } = open();
+      const { signed } = await approve(adjust, args);
+      over.levels[1].quantity_on_hand = 8;
+      const out = JSON.parse(await asOwner(() => adjust.handler!(signed, ctx)));
+      expect(out.data.set_aside.join()).toContain('mostraba 10 y ahora hay 8');
+      expect(out.data.unchanged).toEqual(['Agua']);
+    });
+
+    it('un solo producto: no se toca y dice qué hacer', async () => {
+      const { adjust, service, over } = open();
+      const { signed } = await approve(adjust, {
+        product_id: 2,
+        quantity_after: 8,
+        ...reason,
+      });
+      over.levels[1].quantity_on_hand = 9;
+      const out = JSON.parse(await asOwner(() => adjust.handler!(signed, ctx)));
+      expect(out.error).toContain('mostraba 10 y ahora hay 9');
+      expect(out.next_step).toContain('SOLO esos productos');
+      expect(service.createAdjustment).not.toHaveBeenCalled();
+    });
+
+    it('no enciende un control que la tarjeta no mostraba apagado', async () => {
+      const row = tracked(1, 'Agua');
+      const { adjust, service } = setup([row], { levels: [level(1, 10)] });
+      const { signed } = await approve(adjust, {
+        product_id: 1,
+        quantity_after: 8,
+        ...reason,
+      });
+      row.track_inventory = false;
+      const out = JSON.parse(await asOwner(() => adjust.handler!(signed, ctx)));
+      expect(out.error).toContain('control de inventario');
+      expect(service.createAdjustment).not.toHaveBeenCalled();
+    });
+
+    it('sin ventas de por medio aplica y le pasa al servicio lo aprobado', async () => {
+      const { adjust, service } = open();
+      const { signed } = await approve(adjust, args);
+      const out = JSON.parse(await asOwner(() => adjust.handler!(signed, ctx)));
+      expect(out.data.set_aside).toBeUndefined();
+      expect(
+        (service.createAdjustment.mock.calls as any[]).map(([, o]) => o),
+      ).toEqual([{ expectedQuantityBefore: 10 }, { expectedQuantityBefore: 6 }]);
+    });
   });
 
   it('dice cuáles quedaron esperando aprobación o fallaron, nunca «listo» parejo', async () => {
@@ -782,6 +946,7 @@ describe('adjust_stock · pre-verificación guiada del conteo', () => {
         description:
           'Conteo del lunes — Motivo de la diferencia: Tres bolsas se vendieron sin registrar',
       }),
+      { expectedQuantityBefore: 20 },
     );
   });
 

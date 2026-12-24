@@ -549,6 +549,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INV_ADJ_001: 'Ajuste no encontrado.',
   INV_ADJ_CONTROL_OFF_001:
     'Este producto no maneja inventario. Enciende el control de inventario para ajustar sus existencias.',
+  INV_ADJ_STOCK_CHANGED_001:
+    'Las existencias cambiaron después de aprobar. Confirma la cantidad antes de ajustar.',
   INV_ADJ_CONTROL_NOT_ALLOWED_001:
     'Este producto no puede manejar existencias propias.',
   INV_BULK_001: 'El archivo está vacío o no contiene datos válidos.',

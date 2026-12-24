@@ -2578,6 +2578,13 @@ export const ErrorCodes = {
     devMessage:
       'El producto no maneja inventario: enciende el control para poder ajustar sus existencias.',
   },
+  /** Una venta o entrada movió el saldo que la persona aprobó cambiar. */
+  INV_ADJ_STOCK_CHANGED_001: {
+    code: 'INV_ADJ_STOCK_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Las existencias cambiaron después de aprobar: confirma la cantidad antes de ajustar.',
+  },
   /** Servicio, combo, preparado o archivado: no llevan existencias propias. */
   INV_ADJ_CONTROL_NOT_ALLOWED_001: {
     code: 'INV_ADJ_CONTROL_NOT_ALLOWED_001',
