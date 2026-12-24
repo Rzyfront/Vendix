@@ -255,7 +255,7 @@ describe('AddRateWizardModalComponent — impuesto del envío', () => {
     };
     const c = build(rate);
     expect(c.rate_form.controls.tax_category_id.value).toBe(11);
-    expect(c.fixed_zone()?.id).toBe(zone.id);
+    expect(c.selected_zone()?.id).toBe(zone.id);
 
     c.rate_form.patchValue({ tax_category_id: null });
     c.onSubmit();
@@ -263,6 +263,55 @@ describe('AddRateWizardModalComponent — impuesto del envío', () => {
     expect(id).toBe(90);
     expect(dto.tax_category_id).toBeNull();
     expect(dto.tax_is_inclusive).toBeTrue();
+  });
+
+  // QUI-1373 — causa del reporte: la ventana dejaba la zona fija al editar.
+  describe('editar una tarifa ya creada', () => {
+    const other: ShippingZone = { ...zone, id: 6, name: 'Maicao', source_type: 'custom' };
+    const rate = {
+      id: 90,
+      shipping_zone_id: zone.id,
+      shipping_method_id: 7,
+      type: 'flat',
+      base_cost: '15000' as unknown as number,
+      is_active: true,
+    } as ShippingRate;
+
+    it('ofrece todas las zonas y guarda la nueva', () => {
+      const c = build(rate);
+      c.zones_list.set([zone, other]);
+      c.goToStep(0);
+      c.selectZone(other.id);
+      c.onSubmit();
+      const [id, dto] = service.updateRate.calls.mostRecent().args;
+      expect(id).toBe(90);
+      expect(dto.shipping_zone_id).toBe(6);
+      expect(dto.base_cost).toBe(15000);
+    });
+
+    it('conserva el método de la tarifa aunque se edite desde «Gestionar zonas»', () => {
+      const c = build(rate);
+      Object.assign(c, { method_id: signal(null) });
+      expect(c.needs_method()).toBeFalse();
+    });
+  });
+
+  it('sin zona elegida no guarda y lo dice', () => {
+    const c = build();
+    c.selected_zone_id.set(null);
+    c.onSubmit();
+    expect(service.createRate).not.toHaveBeenCalled();
+    expect(toast.show).toHaveBeenCalled();
+    expect(c.current_step()).toBe(0);
+  });
+
+  it('una zona creada desde la ventana queda elegida y avisa al padre', () => {
+    const c = build();
+    let changed = 0;
+    c.zones_changed.subscribe(() => changed++);
+    c.onZoneCreated({ ...zone, id: 40, name: 'Nueva' });
+    expect(c.selected_zone_id()).toBe(40);
+    expect(changed).toBe(1);
   });
 
   it('editar zona avisa si es compartida o copia del sistema y recarga conservando la zona', () => {

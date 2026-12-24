@@ -166,8 +166,9 @@ export class AddressMapPickerComponent implements AfterViewInit, OnDestroy {
    * 2026-09-27) so the hint sits in the same "map column" rhythm as the
    * warning/loading-chip/precision-badge indicators that live ABOVE the map
    * in the parent template — aviso → hint → mapa, one flex column, one gap.
+   * `'none'`: the shipping origin (QUI-1373), where the pin IS the saved value.
    */
-  readonly hintPosition = input<'top' | 'bottom'>('bottom');
+  readonly hintPosition = input<'top' | 'bottom' | 'none'>('bottom');
   /** Emitted with the new coordinate whenever the marker is moved. */
   readonly located = output<LatLng>();
   /**

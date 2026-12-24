@@ -22,13 +22,7 @@
   <!-- Step 1: Seleccionar Zona -->
   @if (current_step() === 0) {
     <div class="wizard-content">
-      <p class="wizard-hint">
-        @if (is_edit_mode()) {
-          La zona de una tarifa existente no se cambia. Puedes editar su cobertura.
-        } @else {
-          Selecciona una zona existente o crea una nueva
-        }
-      </p>
+      <p class="wizard-hint">Elige la zona o crea una nueva</p>
 
       @if (is_loading_zones()) {
         <div class="flex items-center justify-center gap-2 py-8 text-sm text-secondary">
@@ -37,17 +31,16 @@
         </div>
       }
 
-      @for (zone of visible_zones(); track zone.id) {
+      @for (zone of zones_list(); track zone.id) {
         <div
           role="button"
           tabindex="0"
           class="zone-card"
           [class.zone-card--selected]="selected_zone_id() === zone.id"
-          [class.zone-card--fixed]="is_edit_mode()"
           [attr.aria-pressed]="selected_zone_id() === zone.id"
-          (click)="!is_edit_mode() && selectZone(zone.id)"
-          (keydown.enter)="!is_edit_mode() && selectZone(zone.id)"
-          (keydown.space)="$event.preventDefault(); !is_edit_mode() && selectZone(zone.id)"
+          (click)="selectZone(zone.id)"
+          (keydown.enter)="selectZone(zone.id)"
+          (keydown.space)="$event.preventDefault(); selectZone(zone.id)"
         >
           <app-icon
             name="map-pin"
@@ -56,9 +49,15 @@
           />
           <div class="zone-card__info">
             <span class="zone-card__name">{{ zone.name }}</span>
-            <span class="zone-card__detail">{{ formatCountries(zone.countries) }}</span>
-            @if ((zone._count?.shipping_rates ?? 0) > 1 || zone.source_type === 'system_copy') {
+            <span class="zone-card__detail">{{ coverageLabel(zone) }}</span>
+            @if (zoneHasMethodRate(zone) || !zone.is_active || (zone._count?.shipping_rates ?? 0) > 1 || zone.source_type === 'system_copy') {
               <span class="zone-card__meta">
+                @if (!zone.is_active) {
+                  <span>Inactiva</span>
+                }
+                @if (zoneHasMethodRate(zone)) {
+                  <span>Ya tiene tarifa de este método</span>
+                }
                 @if ((zone._count?.shipping_rates ?? 0) > 1) {
                   <span>Usada por {{ zone._count?.shipping_rates }} tarifas</span>
                 }
@@ -90,23 +89,34 @@
         </div>
       }
 
-      @if (is_edit_mode() && !fixed_zone() && !is_loading_zones()) {
-        <p class="wizard-hint">No se encontró la zona de esta tarifa.</p>
-      }
-
-      <!-- Crear zona nueva -->
-      @if (!is_edit_mode()) {
-        <button type="button" class="zone-card zone-card--create" (click)="show_zone_creation.set(true)">
-          <app-icon name="plus-circle" [size]="18" class="text-primary" />
-          <span class="text-primary font-medium text-sm">Crear zona nueva</span>
-        </button>
-      }
+      <button type="button" class="zone-card zone-card--create" (click)="show_zone_creation.set(true)">
+        <app-icon name="plus-circle" [size]="18" class="text-primary" />
+        <span class="text-primary font-medium text-sm">Crear zona nueva</span>
+      </button>
     </div>
   }
 
   <!-- Step 2: Configurar Tarifa -->
   @if (current_step() === 1) {
     <div class="wizard-content">
+      <div class="flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-2">
+        <app-icon name="map-pin" [size]="16" class="text-text-secondary" />
+        <span class="min-w-0 flex-1 truncate text-sm text-text-primary">
+          Zona: <strong>{{ selected_zone()?.name ?? 'Sin elegir' }}</strong>
+        </span>
+        <app-button size="sm" variant="ghost" (clicked)="goToStep(0)">Cambiar zona</app-button>
+      </div>
+
+      @if (needs_method()) {
+        <app-selector
+          label="Método de envío"
+          placeholder="Elige un método"
+          [options]="method_options()"
+          [value]="selected_method_id()"
+          (valueChange)="selectMethod($event)"
+        />
+      }
+
       <p class="wizard-hint">Tipo de tarifa</p>
       <div class="rate-types-grid">
         @for (rt of rate_types; track rt.value) {
@@ -262,7 +272,7 @@
           </section>
         }
 
-        @if (method_distance_enabled() && !is_free_type()) {
+        @if (distance_enabled() && !is_free_type()) {
           <section class="tax-section" aria-labelledby="distance-tiers-title">
             <div class="tax-section__header">
               <app-icon name="map-pin" [size]="16" class="text-primary" />
@@ -354,7 +364,7 @@
 
 <!-- Sub-modales de zona (FUERA del modal principal, evitar anidamiento) -->
 @if (show_zone_creation()) {
-  <app-zone-modal mode="create" (close)="show_zone_creation.set(false)" (saved)="onZoneCreated()" />
+  <app-zone-modal mode="create" (close)="show_zone_creation.set(false)" (saved)="onZoneCreated($event)" />
 }
 @if (editing_zone()) {
   <app-zone-modal

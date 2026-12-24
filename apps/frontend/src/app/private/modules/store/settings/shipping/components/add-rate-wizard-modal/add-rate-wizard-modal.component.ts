@@ -13,12 +13,15 @@ import {
 import {
   DistanceTier,
   ShippingZone,
+  ShippingZoneWithRates,
   ShippingRate,
   ShippingRateType,
   CreateRateDto,
   UpdateRateDto,
   ShippingRateTaxOptions,
 } from '../../interfaces/shipping-zones.interface';
+import { StoreShippingMethod } from '../../interfaces/shipping-methods.interface';
+import { coverageLabel } from '../../utils/shipping-zones.util';
 import { ShippingMethodsService } from '../../services/shipping-methods.service';
 import { ZoneModalComponent } from '../zone-modal/zone-modal.component';
 import {
@@ -242,7 +245,12 @@ export class AddRateWizardModalComponent implements OnInit {
 
   // ─── Inputs ───
 
-  method_id = input.required<number>();
+  /** Método fijo de la tarifa. `null` ⇒ se elige entre `methods`. */
+  method_id = input<number | null>(null);
+  /** Métodos de la tienda, para elegir uno y saber si cobra por distancia. */
+  methods = input<StoreShippingMethod[]>([]);
+  /** Zona ya elegida al agregar una tarifa desde esa zona. */
+  preselected_zone_id = input<number | null>(null);
   existing_zones = input<ShippingZone[]>([]);
   edit_rate = input<ShippingRate | null>(null);
   /** El editor de tiers solo se muestra si el método cobra por distancia. */
@@ -259,6 +267,7 @@ export class AddRateWizardModalComponent implements OnInit {
 
   current_step = signal<number>(0);
   selected_zone_id = signal<number | null>(null);
+  selected_method_id = signal<number | null>(null);
   show_zone_creation = signal<boolean>(false);
   is_saving = signal<boolean>(false);
   is_loading_zones = signal<boolean>(false);
@@ -324,18 +333,41 @@ export class AddRateWizardModalComponent implements OnInit {
   can_proceed_step1 = computed(() => this.selected_zone_id() !== null);
   is_edit_mode = computed(() => this.edit_rate() !== null);
 
-  /** En edición la zona de la tarifa no se cambia; solo se puede editar. */
-  fixed_zone = computed<ShippingZone | null>(() => {
-    if (!this.is_edit_mode()) return null;
-    const id = this.selected_zone_id();
-    return this.zones_list().find((z) => z.id === id) ?? null;
-  });
+  selected_zone = computed<ShippingZone | null>(
+    () => this.zones_list().find((z) => z.id === this.selected_zone_id()) ?? null,
+  );
 
-  visible_zones = computed<ShippingZone[]>(() => {
-    const fixed = this.fixed_zone();
-    if (this.is_edit_mode()) return fixed ? [fixed] : [];
-    return this.zones_list();
-  });
+  /** Método al que pertenece (o pertenecerá) la tarifa. */
+  target_method_id = computed<number | null>(
+    () => this.edit_rate()?.shipping_method_id ?? this.method_id() ?? this.selected_method_id(),
+  );
+
+  needs_method = computed(() => !this.is_edit_mode() && this.method_id() === null);
+
+  method_options = computed<SelectorOption[]>(() =>
+    this.methods().map((m) => ({
+      value: m.id,
+      label: m.is_active ? m.name : `${m.name} (apagado)`,
+    })),
+  );
+
+  /** La escala de km solo aplica si el método cobra por distancia. */
+  distance_enabled = computed(
+    () =>
+      this.method_distance_enabled() ||
+      (this.methods().find((m) => m.id === this.target_method_id())
+        ?.distance_pricing_enabled ??
+        false),
+  );
+
+  /** La zona ya tiene otra tarifa de este método. */
+  zoneHasMethodRate(zone: ShippingZone): boolean {
+    const method_id = this.target_method_id();
+    const rates = (zone as Partial<ShippingZoneWithRates>).shipping_rates ?? [];
+    return rates.some(
+      (r) => r.shipping_method_id === method_id && r.id !== this.edit_rate()?.id,
+    );
+  }
 
   is_free_type = computed(() => this.form_value().type === 'free');
 
@@ -438,7 +470,7 @@ export class AddRateWizardModalComponent implements OnInit {
 
   /** Error vivo de la escala (null = válida o vacía). Gratis no usa escala. */
   tiers_error = computed<string | null>(() => {
-    if (!this.method_distance_enabled() || this.is_free_type()) return null;
+    if (!this.distance_enabled() || this.is_free_type()) return null;
     const rows = (this.form_value().tiers ??
       []) as unknown as DistanceTierRowInput[];
     return validateDistanceTiers(rows);
@@ -508,7 +540,7 @@ export class AddRateWizardModalComponent implements OnInit {
     }
 
     if (
-      this.method_distance_enabled() &&
+      this.distance_enabled() &&
       type !== 'free' &&
       this.tiersArray.length > 0 &&
       !this.tiers_error()
@@ -524,6 +556,11 @@ export class AddRateWizardModalComponent implements OnInit {
 
   ngOnInit(): void {
     this.zones_list.set(this.existing_zones());
+    const preselected = this.preselected_zone_id();
+    if (preselected !== null) {
+      this.selected_zone_id.set(preselected);
+      this.current_step.set(1);
+    }
     this.loadTaxOptions();
 
     // Paso 15a — en tarifas NUEVAS el modo se preselecciona desde la
@@ -547,7 +584,7 @@ export class AddRateWizardModalComponent implements OnInit {
       this.selected_zone_id.set(rate.shipping_zone_id);
       this.rate_form.patchValue({
         type: rate.type,
-        base_cost: rate.base_cost,
+        base_cost: Number(rate.base_cost),
         per_unit_cost: rate.per_unit_cost != null ? Number(rate.per_unit_cost) : null,
         min_val: rate.min_val != null ? Number(rate.min_val) : null,
         max_val: rate.max_val != null ? Number(rate.max_val) : null,
@@ -593,6 +630,10 @@ export class AddRateWizardModalComponent implements OnInit {
   }
 
   // ─── Actions ───
+
+  selectMethod(value: string | number | null): void {
+    this.selected_method_id.set(value === null || value === '' ? null : Number(value));
+  }
 
   selectZone(zoneId: number): void {
     this.selected_zone_id.set(zoneId);
@@ -679,25 +720,7 @@ export class AddRateWizardModalComponent implements OnInit {
     return {};
   }
 
-  formatCountries(countries: string[] | undefined): string {
-    if (!countries || countries.length === 0) return 'Sin países asignados';
-    const countryNames: Record<string, string> = {
-      CO: 'Colombia',
-      DO: 'Rep. Dominicana',
-      MX: 'México',
-      US: 'Estados Unidos',
-      PR: 'Puerto Rico',
-      PA: 'Panamá',
-      VE: 'Venezuela',
-      AR: 'Argentina',
-      CL: 'Chile',
-      PE: 'Perú',
-      ES: 'España',
-    };
-    const mapped = countries.map((c) => countryNames[c] || c);
-    if (mapped.length <= 3) return mapped.join(', ');
-    return `${mapped.slice(0, 3).join(', ')} +${mapped.length - 3}`;
-  }
+  readonly coverageLabel = coverageLabel;
 
   // ─── Editar zona desde el wizard ───
 
@@ -743,28 +766,28 @@ export class AddRateWizardModalComponent implements OnInit {
     });
   }
 
-  onZoneCreated(): void {
+  /** La zona nueva queda elegida y el padre se entera: ya existe aunque se cancele la tarifa. */
+  onZoneCreated(zone: ShippingZone): void {
     this.show_zone_creation.set(false);
-    this.is_loading_zones.set(true);
-
-    this.shippingService.getStoreZones().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (zones) => {
-        this.zones_list.set(zones);
-        // Auto-select the newest zone (highest ID)
-        const newest = zones.reduce((max, z) => (z.id > max.id ? z : max), zones[0]);
-        if (newest) {
-          this.selected_zone_id.set(newest.id);
-        }
-        this.is_loading_zones.set(false);
-      },
-      error: () => {
-        this.is_loading_zones.set(false);
-      },
-    });
+    this.zones_list.update((zones) => [...zones.filter((z) => z.id !== zone.id), zone]);
+    this.selected_zone_id.set(zone.id);
+    this.reloadZones();
+    this.zones_changed.emit();
   }
 
   onSubmit(): void {
-    if (this.rate_form.invalid || !this.selected_zone_id()) return;
+    // Nunca en silencio: cada motivo por el que no se guarda se dice.
+    const zone_id = this.selected_zone_id();
+    if (!zone_id) {
+      this.current_step.set(0);
+      this.toastService.show({ variant: 'error', description: 'Elige la zona de la tarifa' });
+      return;
+    }
+    const method_id = this.target_method_id();
+    if (!method_id) {
+      this.toastService.show({ variant: 'error', description: 'Elige el método de envío' });
+      return;
+    }
 
     this.is_saving.set(true);
 
@@ -815,7 +838,7 @@ export class AddRateWizardModalComponent implements OnInit {
     // Escala por distancia: rangos crecientes, sin huecos ni traslapes.
     // Gratis no cobra envío: no lleva escala (igual que el impuesto).
     const useTiers =
-      this.method_distance_enabled() && values.type !== 'free';
+      this.distance_enabled() && values.type !== 'free';
     // Validación directa del FormArray (no del computed) para no depender
     // del timing del puente `form_value` en el momento del submit.
     const tiersError = useTiers
@@ -830,8 +853,8 @@ export class AddRateWizardModalComponent implements OnInit {
     }
 
     const dto: CreateRateDto = {
-      shipping_zone_id: this.selected_zone_id()!,
-      shipping_method_id: this.method_id(),
+      shipping_zone_id: zone_id,
+      shipping_method_id: method_id,
       name: nameVal,
       type: (values.type as ShippingRateType) || 'flat',
       base_cost: baseCost,
