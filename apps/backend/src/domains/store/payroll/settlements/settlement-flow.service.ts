@@ -234,6 +234,7 @@ export class SettlementFlowService {
       pending_salary_days: input.pending_salary_days,
       vacation_days_taken:
         input.vacation_days_taken ?? countVacationDaysTaken(settled_vacations),
+      vacation_days_confirmed: input.vacation_days_taken !== null,
       // Art. 64 CST: la indemnización de contrato a término fijo / obra-labor
       // necesita la fecha de fin de contrato para liquidar el tiempo faltante.
       contract_end_date: input.contract_end_date

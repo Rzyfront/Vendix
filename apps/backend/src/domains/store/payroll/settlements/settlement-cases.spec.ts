@@ -35,6 +35,12 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
       ...extra,
     });
 
+  /** Los avisos por datos, sin el de la prima que sale en junio y diciembre. */
+  const dataWarnings = (calc: ReturnType<typeof settle>) =>
+    calc.detail.warnings.filter(
+      (warning) => !warning.startsWith('La prima de este semestre'),
+    );
+
   const month = (
     year: number,
     index: number,
@@ -383,7 +389,7 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
   it('22. un bono con un solo mes de nómina: avisa y no lo llama anual', () => {
     const calc = fired_after_two_years([bonus_in_june]);
     expect(calc.net_settlement).toBe(15_983_333.33);
-    expect(calc.detail.warnings).toHaveLength(1);
+    expect(dataWarnings(calc)).toHaveLength(1);
     expect(calc.detail.warnings[0]).toContain(
       'usa solo 30 de los 360 días del período',
     );
@@ -403,7 +409,7 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
       bonus_in_june,
     ]);
     expect(calc.net_settlement).toBe(7_706_567.85);
-    expect(calc.detail.warnings).toEqual([]);
+    expect(dataWarnings(calc)).toEqual([]);
     expect(explanations(calc)).toContain(
       'promedio variable del último año $250.000',
     );
@@ -422,18 +428,18 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
       salary_history: [...months(1, 4, 2_000_000), month(2026, 4, 2_600_000)],
     });
     expect(last_month.detail.severance_base).toBe(2_449_095);
-    expect(last_month.detail.warnings).toEqual([]);
+    expect(dataWarnings(last_month)).toEqual([]);
   });
 
   it('22d. pocas nóminas con salario fijo: avisa que lo que falta pudo ser variable', () => {
     // Revisión r3: las otras once traían 1.000.000 de comisión.
     const calc = fired_after_two_years([month(2026, 5, 2_000_000)]);
     expect(calc.gross_settlement).toBe(6_649_901.18); // el valor no cambia
-    expect(calc.detail.warnings).toHaveLength(1);
+    expect(dataWarnings(calc)).toHaveLength(1);
     expect(calc.detail.warnings[0]).toContain('Solo 0 de los 330 días');
 
     const none = fired_after_two_years([]);
-    expect(none.detail.warnings).toHaveLength(1);
+    expect(dataWarnings(none)).toHaveLength(1);
     expect(none.detail.warnings[0]).toContain('Solo 0 de los 330 días');
 
     const half = fired_after_two_years(months(1, 6, 2_000_000));
@@ -445,10 +451,10 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
       ...Array.from({ length: 6 }, (_, i) => month(2025, i + 6, 2_000_000)),
       ...months(1, 5, 2_000_000),
     ]);
-    expect(only_last_missing.detail.warnings).toEqual([]);
-    expect(
-      settle('2026-06-10', '2026-06-25', 2_000_000).detail.warnings,
-    ).toEqual([]);
+    expect(dataWarnings(only_last_missing)).toEqual([]);
+    expect(dataWarnings(settle('2026-06-10', '2026-06-25', 2_000_000))).toEqual(
+      [],
+    );
   });
 
   it.each([
@@ -467,6 +473,67 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     },
   );
 
+  it.each([
+    ['2026-06-01', 'ordinary', true],
+    ['2026-12-31', 'ordinary', true],
+    ['2026-05-31', 'ordinary', false],
+    ['2026-07-01', 'ordinary', false],
+    ['2026-11-30', 'ordinary', false],
+    ['2026-12-31', 'integral', false], // no causa prima
+  ])(
+    '24. retiro el %s (%s): aviso de que la prima pudo pagarse ya = %s',
+    (end, salary_type, expected) => {
+      const calc = settle('2024-01-01', end, 25_000_000, { salary_type });
+      expect(
+        calc.detail.warnings.join(' ').includes('La prima de este semestre'),
+      ).toBe(expected);
+      expect(explanations(calc).includes('no se ha pagado')).toBe(
+        salary_type === 'ordinary',
+      );
+    },
+  );
+
+  it('25. bonificaciones en el promedio: avisa cuánto suman sin cambiar valores', () => {
+    const history = (extra: Partial<SalaryPeriod>) => [
+      ...months(1, 5, 2_000_000),
+      month(2026, 5, 2_000_000, { commissions: 1_100_000, ...extra }),
+    ];
+    const with_bonus = fired_after_two_years(history({ bonuses: 1_000_000 }));
+    const commission_only = fired_after_two_years(history({}));
+    expect(with_bonus.detail.warnings.join(' ')).toContain(
+      'incluye $1.000.000 pagados como bonificación',
+    );
+    expect(commission_only.detail.warnings.join(' ')).not.toContain(
+      'bonificación',
+    );
+    expect(with_bonus.net_settlement).toBe(commission_only.net_settlement);
+  });
+
+  it('25b. un bono anterior al último año no se promedia ni se avisa', () => {
+    const calc = fired_after_two_years([
+      month(2025, 4, 2_000_000, { commissions: 900_000, bonuses: 900_000 }),
+      ...months(1, 6, 2_000_000),
+    ]);
+    expect(calc.detail.warnings.join(' ')).not.toContain('bonificación');
+  });
+
+  it.each([
+    ['2026-07-30', '2026-07-31', 'terminaba el día 31', 'se renovó'],
+    ['2026-07-31', '2026-07-31', 'se renovó', 'terminaba el día 31'],
+  ])(
+    '26. término fijo, retiro el %s y fin el %s: cero días con su motivo',
+    (end, contract_end, expected, unexpected) => {
+      const calc = settle('2026-01-01', end, 2_500_000, {
+        contract_type: 'fixed_term',
+        contract_end_date: date(contract_end),
+        termination_reason: 'without_just_cause',
+      });
+      expect(calc.indemnification).toBe(0);
+      expect(calc.detail.warnings.join(' ')).toContain(expected);
+      expect(calc.detail.warnings.join(' ')).not.toContain(unexpected);
+    },
+  );
+
   it('año sin decreto cargado: usa la última cifra oficial y lo advierte', () => {
     const calc = settle('2027-01-01', '2027-03-31', SMMLV);
     expect(calc.detail.minimum_wage).toBe(SMMLV);
@@ -474,7 +541,7 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     const known_year = settle('2026-01-01', '2026-06-30', SMMLV, {
       salary_history: months(1, 6, SMMLV),
     });
-    expect(known_year.detail.warnings).toEqual([]);
+    expect(dataWarnings(known_year)).toEqual([]);
   });
 
   it('un decreto publicado en súper admin quita el aviso y es el piso', () => {
@@ -489,7 +556,7 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
         month(2027, i, 1_900_000),
       ),
     });
-    expect(calc.detail.warnings).toEqual([]);
+    expect(dataWarnings(calc)).toEqual([]);
     expect(calc.detail.legal_values_source).toBe('Decreto de prueba');
     expect(calc.severance).toBe(1_085_000); // 2.170.000 × 180 ÷ 360
 

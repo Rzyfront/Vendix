@@ -63,7 +63,7 @@ interface BreakdownRow {
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      [title]="settlement()?.settlement_number || 'Detalle de Liquidacion'"
+      [title]="settlement()?.settlement_number || 'Detalle de Liquidación'"
       [subtitle]="settlement()?.employee ? (settlement()!.employee.first_name + ' ' + settlement()!.employee.last_name) : ''"
       size="xl"
       >
@@ -181,10 +181,10 @@ interface BreakdownRow {
               </ul>
             } @else {
               <div class="mt-2 space-y-1.5 text-xs text-text-secondary">
-                <p><span class="font-semibold text-text-primary">Cesantías:</span> Salario &times; Dias trabajados &divide; 360</p>
-                <p><span class="font-semibold text-text-primary">Intereses Cesantías:</span> Cesantias &times; Dias trabajados &times; 12% &divide; 360</p>
-                <p><span class="font-semibold text-text-primary">Prima:</span> Salario &times; Dias trabajados en semestre &divide; 360</p>
-                <p><span class="font-semibold text-text-primary">Vacaciones:</span> Salario &times; Dias trabajados &divide; 720</p>
+                <p><span class="font-semibold text-text-primary">Cesantías:</span> Salario &times; Días trabajados &divide; 360</p>
+                <p><span class="font-semibold text-text-primary">Intereses Cesantías:</span> Cesantías &times; Días trabajados &times; 12% &divide; 360</p>
+                <p><span class="font-semibold text-text-primary">Prima:</span> Salario &times; Días trabajados en semestre &divide; 360</p>
+                <p><span class="font-semibold text-text-primary">Vacaciones:</span> Salario &times; Días trabajados &divide; 720</p>
                 @if (s.indemnification > 0) {
                   <p><span class="font-semibold text-text-primary">Indemnización:</span> Aplica por despido sin justa causa según tipo de contrato</p>
                 }
@@ -243,7 +243,7 @@ interface BreakdownRow {
                   <p class="text-xs text-text-secondary mt-1">Esta acción no se puede deshacer.</p>
                   <div class="flex items-center gap-2 mt-3">
                     <app-button variant="danger" size="sm" (clicked)="cancelConfirmStep = 2">
-                      Si, quiero cancelar
+                      Sí, quiero cancelar
                     </app-button>
                     <app-button variant="ghost" size="sm" (clicked)="cancelConfirmStep = 0">
                       No, volver
@@ -255,7 +255,7 @@ interface BreakdownRow {
                 <div class="p-3 bg-[var(--color-error-light)] rounded-xl border-2 border-[var(--color-error)]">
                   <p class="text-sm font-bold text-[var(--color-error)]">Confirmación final</p>
                   <p class="text-xs text-text-secondary mt-1">
-                    Presione "Confirmar cancelacion" para cancelar definitivamente la liquidacion {{ s.settlement_number }}.
+                    Presione "Confirmar cancelación" para cancelar definitivamente la liquidación {{ s.settlement_number }}.
                   </p>
                   <div class="flex items-center gap-2 mt-3">
                     <app-button variant="danger" size="sm" (clicked)="onCancel(); cancelConfirmStep = 0" [loading]="actionLoading()">
@@ -367,14 +367,14 @@ export class SettlementDetailComponent {
     const s = this.settlement();
     if (!s) return [];
     const rows: BreakdownRow[] = [
-      { concept: 'Cesantias', amount: Number(s.severance) || 0 },
-      { concept: 'Intereses sobre Cesantias', amount: Number(s.severance_interest) || 0 },
+      { concept: 'Cesantías', amount: Number(s.severance) || 0 },
+      { concept: 'Intereses sobre Cesantías', amount: Number(s.severance_interest) || 0 },
       { concept: 'Prima de Servicios', amount: Number(s.bonus) || 0 },
       { concept: 'Vacaciones', amount: Number(s.vacation) || 0 },
       { concept: 'Salario Pendiente', amount: Number(s.pending_salary) || 0 },
     ];
     if (Number(s.indemnification) > 0) {
-      rows.push({ concept: 'Indemnizacion', amount: Number(s.indemnification) });
+      rows.push({ concept: 'Indemnización', amount: Number(s.indemnification) });
     }
     return rows;
   });
@@ -384,7 +384,7 @@ export class SettlementDetailComponent {
     if (!s) return [];
     const rows: BreakdownRow[] = [
       { concept: 'Salud', amount: Number(s.health_deduction) || 0 },
-      { concept: 'Pension', amount: Number(s.pension_deduction) || 0 },
+      { concept: 'Pensión', amount: Number(s.pension_deduction) || 0 },
     ];
     if (Number(s.other_deductions) > 0) {
       rows.push({ concept: 'Otras Deducciones', amount: Number(s.other_deductions) });
@@ -428,7 +428,7 @@ export class SettlementDetailComponent {
       .subscribe({
         next: () => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'success', description: 'Liquidacion recalculada' });
+          this.toastService.show({ variant: 'success', description: 'Liquidación recalculada' });
           this.updated.emit();
         },
         error: () => {
@@ -445,7 +445,7 @@ export class SettlementDetailComponent {
       .subscribe({
         next: () => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'success', description: 'Liquidacion aprobada' });
+          this.toastService.show({ variant: 'success', description: 'Liquidación aprobada' });
           this.updated.emit();
         },
         error: (error: unknown) => {
@@ -465,7 +465,7 @@ export class SettlementDetailComponent {
       .subscribe({
         next: () => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'success', description: 'Liquidacion pagada y contrato terminado' });
+          this.toastService.show({ variant: 'success', description: 'Liquidación pagada y contrato terminado' });
           this.updated.emit();
         },
         error: () => {
@@ -482,7 +482,7 @@ export class SettlementDetailComponent {
       .subscribe({
         next: () => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'success', description: 'Liquidacion cancelada' });
+          this.toastService.show({ variant: 'success', description: 'Liquidación cancelada' });
           this.updated.emit();
         },
         error: () => {

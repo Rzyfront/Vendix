@@ -46,6 +46,8 @@ interface SettlementCalculationParams {
   enjoyed_vacation_days?: number;
   /** Business days of vacation already enjoyed or paid during the contract. */
   vacation_days_taken?: number;
+  /** True when the user typed those days, zero included. */
+  vacation_days_confirmed?: boolean;
   contract_end_date?: Date;
   /** Payrolls of the last year, used when the salary varied. */
   salary_history?: SalaryPeriod[];
@@ -102,6 +104,7 @@ export class SettlementCalculationService {
       pending_salary_days = 0,
       enjoyed_vacation_days = 0,
       vacation_days_taken = 0,
+      vacation_days_confirmed = false,
       contract_end_date,
     } = params;
     const salary_history = withinContract(
@@ -205,6 +208,14 @@ export class SettlementCalculationService {
       }
     }
 
+    // Payroll has no "prima" novelty: one paid as a bonus would be averaged.
+    const averaged_bonuses = this.round(last_year?.bonuses_total ?? 0);
+    if (averaged_bonuses > 0) {
+      warnings.push(
+        `El promedio salarial incluye ${money(averaged_bonuses)} pagados como bonificación en la nómina. Confirma que son salario: la prima de servicios no lo es (CST art. 307) y no debe promediarse.`,
+      );
+    }
+
     const subsidy_limit =
       legal.minimum_wage * rules.transport_subsidy_threshold;
     const subsidyFor = (salary: number): number =>
@@ -261,10 +272,16 @@ export class SettlementCalculationService {
         {
           concept: 'bonus',
           amount: bonus,
-          explanation: `(${this.describeBase(bonus_salary, bonus_subsidy)}) × ${days_in_semester} días del semestre ÷ 360`,
+          explanation: `(${this.describeBase(bonus_salary, bonus_subsidy)}) × ${days_in_semester} días del semestre ÷ 360. Se supone que la prima de este semestre no se ha pagado.`,
           legal_basis: 'CST art. 306; Ley 1 de 1963 art. 7',
         },
       );
+      // CST art. 306: prima is paid in June and December, maybe before this.
+      if ([5, 11].includes(termination_date.getUTCMonth())) {
+        warnings.push(
+          `La prima de este semestre (${money(bonus)}) se sumó completa porque se supone que no se ha pagado. Si ya se le pagó al empleado, ese valor está de más.`,
+        );
+      }
       // Ley 50 de 1990 art. 99: last year's cesantías are due by February 14.
       const consignment_deadline = new Date(Date.UTC(year, 1, 15));
       if (hire_date < year_start && termination_date < consignment_deadline) {
@@ -292,7 +309,11 @@ export class SettlementCalculationService {
       warnings.push(
         `Hay más vacaciones disfrutadas (${num(vacation_days_taken)} días) que causadas (${num(vacation_days_accrued)}): no se pagan vacaciones y el exceso no se descuenta.`,
       );
-    } else if (vacation_days_taken === 0 && days_worked > 360) {
+    } else if (
+      vacation_days_taken === 0 &&
+      !vacation_days_confirmed &&
+      days_worked > 360
+    ) {
       warnings.push(
         'No hay vacaciones disfrutadas registradas, así que se pagan las de todo el contrato. Confirma si el empleado ya disfrutó días.',
       );
@@ -576,8 +597,12 @@ export class SettlementCalculationService {
           return none('Falta la fecha de fin del contrato en la ficha.');
         }
         if (remaining_days === 0) {
+          // Leaving on the 30th of a contract that ends on the 31st.
+          const ends_later = contract_end_date > params.termination_date;
           warnings.push(
-            'Según la fecha de fin del contrato, no quedaban días por indemnizar después del retiro: la indemnización quedó en $0. Revisa si el contrato se renovó.',
+            ends_later
+              ? 'El contrato terminaba el día 31 y el retiro fue el 30: como el mes se cuenta de 30 días, no quedaron días por indemnizar y la indemnización quedó en $0. Confírmalo con tu contador.'
+              : 'Según la fecha de fin del contrato, no quedaban días por indemnizar después del retiro: la indemnización quedó en $0. Revisa si el contrato se renovó.',
           );
           return none(
             'No quedaban días de contrato después de la fecha de retiro.',

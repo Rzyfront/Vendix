@@ -261,8 +261,9 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     });
     await service.createAndCalculate(dto);
     const { warnings } = saved(write).calculation_detail;
-    // Vacaciones sin aprobar, otra tienda, licencia, cruce y nóminas faltantes.
-    expect(warnings).toHaveLength(5);
+    // Vacaciones sin aprobar, otra tienda, licencia, cruce, nóminas faltantes
+    // y la prima de junio.
+    expect(warnings).toHaveLength(6);
     expect(warnings.join(' ')).not.toMatch(/cancela|recalcul/i);
   });
 
@@ -318,6 +319,15 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     const zero = build({ novelties });
     await zero.service.createAndCalculate({ ...dto, vacation_days_taken: 0 });
     expect(Number(saved(zero.write).vacation)).toBe(6_375_000);
+
+    // Escribir cero ya es confirmar: solo el campo vacío pide revisarlo.
+    const empty = build();
+    await empty.service.createAndCalculate(dto);
+    const asks = (write: jest.Mock) =>
+      saved(write)
+        .calculation_detail.warnings.join(' ')
+        .includes('No hay vacaciones disfrutadas registradas');
+    expect([asks(empty.write), asks(zero.write)]).toEqual([true, false]);
   });
 
   it('pasa el tipo de salario: el integral no recibe cesantías ni prima', async () => {
@@ -346,6 +356,9 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     });
     await service.createAndCalculate(dto);
     expect(Number(saved(write).severance)).toBe(1_424_547.5);
+    expect(saved(write).calculation_detail.warnings.join(' ')).toContain(
+      'incluye $600.000 pagados como bonificación',
+    );
     expect(
       prisma.payroll_items.findMany.mock.calls[0][0].where.payroll_run.status,
     ).toEqual({ in: ['approved', 'sent', 'accepted', 'paid'] });

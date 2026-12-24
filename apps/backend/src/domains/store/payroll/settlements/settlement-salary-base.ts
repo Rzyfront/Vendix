@@ -12,6 +12,8 @@ export interface SalaryPeriod {
   overtime: number;
   /** Commissions and salary bonuses paid in the period. */
   commissions: number;
+  /** Part of `commissions` that was registered as a bonus. */
+  bonuses?: number;
 }
 
 export interface SalaryAverage {
@@ -21,6 +23,8 @@ export interface SalaryAverage {
   overtime: number;
   /** Average monthly commissions and salary bonuses. */
   commissions: number;
+  /** Total of the window (not monthly) registered as a bonus. */
+  bonuses_total: number;
   /** Days of the window the average rests on. */
   days_used: number;
   /** Days of the whole window. When above `days_used`, the average is partial. */
@@ -85,6 +89,7 @@ export function averageSalary(
       (salary_days + tail_days),
     overtime,
     commissions,
+    bonuses_total: sum((period) => (period.bonuses ?? 0) * period.share),
     days_used: Math.min(
       overtime + commissions > 0 ? covered_days : covered_days + tail_days,
       window_days,
@@ -224,6 +229,10 @@ export function salaryPeriodFromPayrollItem(item: {
   };
   const list = <T>(value: T[] | undefined): T[] =>
     Array.isArray(value) ? value : [];
+  const bonuses = list(earnings.bonuses).reduce(
+    (total, entry) => total + (Number(entry.taxable) || 0),
+    0,
+  );
   return {
     start: item.payroll_run.period_start,
     end: item.payroll_run.period_end,
@@ -232,11 +241,7 @@ export function salaryPeriodFromPayrollItem(item: {
       (total, entry) => total + (Number(entry.amount) || 0),
       0,
     ),
-    commissions:
-      (Number(earnings.commissions) || 0) +
-      list(earnings.bonuses).reduce(
-        (total, entry) => total + (Number(entry.taxable) || 0),
-        0,
-      ),
+    commissions: (Number(earnings.commissions) || 0) + bonuses,
+    bonuses,
   };
 }
