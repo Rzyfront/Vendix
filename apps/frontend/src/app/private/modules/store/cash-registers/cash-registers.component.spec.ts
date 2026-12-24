@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
+import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 
 import { CashRegistersComponent } from './cash-registers.component';
@@ -31,6 +32,7 @@ describe('CashRegistersComponent — Cajas, Sesiones y Cierres', () => {
     TestBed.configureTestingModule({
       imports: [CashRegistersComponent],
       providers: [
+        provideRouter([]),
         {
           provide: PosCashRegisterService,
           useValue: { getCashRegisters: () => of([]), getSessionHistory },
