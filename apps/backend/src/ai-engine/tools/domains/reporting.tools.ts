@@ -26,19 +26,23 @@ const DEFAULT_ANALYZE_LIMIT = 50;
 const logger = new Logger('vexi-reporting');
 
 /**
- * Catálogo de reportes para A-1/A-2: 53 con lectura (`data`) y 41 con descarga
+ * Catálogo de reportes para A-1/A-2: 53 con lectura (`data`) y 37 con descarga
  * (`export`). 51 son espejo del registro del frontend (`report-registry.ts`);
  * los dos de «Devoluciones y cancelaciones» viven solo en Analíticas.
  * `reporting.tools.spec.ts` amarra los contables, fiscales y de nómina al
  * registro.
  *
  * Los que no tienen `export` devuelven `{error, next_step}` guiado en A-1: no
- * se inventa ningún archivo.
+ * se inventa ningún archivo. Los contables sí se descargan en el módulo de
+ * Reportes, pero su endpoint exige el período fiscal y esta tool solo conoce
+ * fechas (`exportFromReports`).
  */
 export interface ReportCatalogEntry {
   label: string;
   data: string;
   export?: string;
+  /** Downloads only in Reportes: what the person has to pick there first. */
+  exportFromReports?: string;
 }
 
 export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
@@ -198,22 +202,22 @@ export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   'trial-balance': {
     label: 'Balance de prueba',
     data: 'store/accounting/reports/trial-balance',
-    export: 'store/accounting/reports/trial-balance/export',
+    exportFromReports: 'el período fiscal',
   },
   'balance-sheet': {
     label: 'Balance general',
     data: 'store/accounting/reports/balance-sheet',
-    export: 'store/accounting/reports/balance-sheet/export',
+    exportFromReports: 'el período fiscal',
   },
   'income-statement': {
     label: 'Estado de resultados',
     data: 'store/accounting/reports/income-statement',
-    export: 'store/accounting/reports/income-statement/export',
+    exportFromReports: 'el período fiscal',
   },
   'general-ledger': {
     label: 'Libro mayor',
     data: 'store/accounting/reports/general-ledger',
-    export: 'store/accounting/reports/general-ledger/export',
+    exportFromReports: 'el período fiscal y la cuenta',
   },
   'tax-summary': {
     label: 'Resumen de impuestos',
@@ -512,7 +516,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
       domain: 'reporting',
       readOnly: true,
       description:
-        'Genera el XLSX de un reporte y devuelve un enlace de descarga. Úsala SOLO cuando la persona pide explícitamente descargar o exportar el archivo ("descarga el XLSX", "expórtame las ventas"); para conversar sobre cifras o validar antes de actuar usa analyze_report. El archivo lo construye el propio endpoint de export, con las mismas columnas, totales y fechas en la zona horaria de la tienda que el módulo de Reportes. El enlace vence en 15 minutos: dilo al entregarlo. En turnos Vex, encadena con vex_render_file pasando s3_key (nunca download_url) para mostrar el archivo como bloque descargable: una URL firmada vence y jamás se persiste en un bloque. Descarga los reportes que tienen exportación en el módulo de Reportes, incluidos los contables (balance de prueba, balance general y estado de resultados), los fiscales (resumen de impuestos) y los de nómina (resumen, por empleado y provisiones). El libro mayor es de una sola cuenta, que se elige en el módulo de Reportes: envía a la persona allá. Los asientos y el libro auxiliar se exportan con export_journal_entries y export_subsidiary_ledger.',
+        'Genera el XLSX de un reporte y devuelve un enlace de descarga. Úsala SOLO cuando la persona pide explícitamente descargar o exportar el archivo ("descarga el XLSX", "expórtame las ventas"); para conversar sobre cifras o validar antes de actuar usa analyze_report. El archivo lo construye el propio endpoint de export, con las mismas columnas, totales y fechas en la zona horaria de la tienda que el módulo de Reportes. El enlace vence en 15 minutos: dilo al entregarlo. En turnos Vex, encadena con vex_render_file pasando s3_key (nunca download_url) para mostrar el archivo como bloque descargable: una URL firmada vence y jamás se persiste en un bloque. Descarga los reportes que tienen exportación en el módulo de Reportes, incluidos los fiscales (resumen de impuestos) y los de nómina (resumen, por empleado y provisiones). El balance de prueba, el balance general, el estado de resultados y el libro mayor no se descargan con esta herramienta: necesitan que la persona elija el período fiscal en el módulo de Reportes, envíala allá. Los asientos y el libro auxiliar se exportan con export_journal_entries y export_subsidiary_ledger.',
       parameters: {
         type: 'object',
         properties: {
@@ -537,6 +541,13 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
         const reportId = String(args.report_id);
         const entry = REPORT_CATALOG[reportId];
         if (!entry) return unknownReport(args.report_id);
+
+        if (entry.exportFromReports) {
+          return guidedError(
+            `El reporte de ${entry.label} no se puede descargar desde aquí: primero hay que elegir ${entry.exportFromReports}.`,
+            'Dile a la persona que lo descargue en el módulo de Reportes, donde se elige. No reintentes con otras fechas.',
+          );
+        }
 
         if (!entry.export) {
           return guidedError(

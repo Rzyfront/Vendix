@@ -8,6 +8,9 @@ import {
 } from './reporting.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
 
+/** Su descarga exige `fiscal_period_id` (`ReportQueryDto`); la tool solo tiene fechas. */
+const BY_FISCAL_PERIOD = ['trial-balance', 'balance-sheet', 'income-statement', 'general-ledger'];
+
 /**
  * Paso 8 track A — contrato A-1 `export_report` / A-2 `analyze_report`.
  *
@@ -403,14 +406,13 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       );
     });
 
-    it('descarga los contables con la exportación del módulo de Reportes', async () => {
-      fetchMock.mockResolvedValueOnce(binaryResponse(Buffer.alloc(1024, 7)));
-      const { tools } = buildTools();
-      const answer = await run(tools, 'export_report', { report_id: 'trial-balance' });
-      expect(answer.report).toBe('Balance de prueba');
-      expect(String(fetchMock.mock.calls[0][0])).toContain(
-        'store/accounting/reports/trial-balance/export',
-      );
+    it.each(BY_FISCAL_PERIOD)('%s: envía al módulo de Reportes, sin pedir un archivo que siempre falla', async (report_id) => {
+      const { deps, tools } = buildTools();
+      const answer = await run(tools, 'export_report', { report_id, date_from: '2026-12-01' });
+      expect(answer.error).toContain('elegir el período fiscal');
+      expect(answer.next_step).toContain('módulo de Reportes');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(deps.s3.uploadFile).not.toHaveBeenCalled();
     });
 
     it('(a) sad: report_id desconocido → error y cero fetch', async () => {
@@ -443,7 +445,8 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
  * FV2 · TV2: `export_report` reusa el registro del frontend
  * (`report-registry.ts`), no lo reinventa. Para los reportes contables,
  * fiscales y de nómina, el catálogo del backend exporta exactamente lo que el
- * registro declara: mismo endpoint cuando hay botón, ninguno cuando no.
+ * registro declara: mismo endpoint cuando hay botón, ninguno cuando no. La
+ * excepción son los que exigen un período fiscal, que la tool no puede elegir.
  */
 describe('reporting.tools · catálogo = report-registry (contable, fiscal y nómina)', () => {
   const REGISTRY = join(
@@ -475,8 +478,13 @@ describe('reporting.tools · catálogo = report-registry (contable, fiscal y nó
       expect.arrayContaining(['trial-balance', 'tax-summary', 'payroll-summary', 'payroll-by-employee', 'payroll-provisions']),
     );
     const mismatches = checked
+      .filter(([id]) => !BY_FISCAL_PERIOD.includes(id))
       .filter(([id, e]) => (REPORT_CATALOG[id].export ?? null) !== e.exportEndpoint)
       .map(([id, e]) => `${id}: registro=${e.exportEndpoint} catálogo=${REPORT_CATALOG[id].export ?? null}`);
     expect(mismatches).toEqual([]);
+    for (const id of BY_FISCAL_PERIOD) {
+      expect(REPORT_CATALOG[id].export).toBeUndefined();
+      expect(REPORT_CATALOG[id].exportFromReports).toContain('período fiscal');
+    }
   });
 });
