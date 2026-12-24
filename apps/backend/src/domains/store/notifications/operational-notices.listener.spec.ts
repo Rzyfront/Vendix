@@ -110,6 +110,18 @@ describe('OperationalNoticesListener', () => {
     }));
   });
 
+  it('refund.cancellation_unreturned of an abono paid with customer credit does not blame the gateway', async () => {
+    const n = make();
+    await n.listener.handleCancellationUnreturned({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', refund_id: 9, amount: 20000,
+      awaiting_gateway: false, customer_credit: true,
+    });
+    const [, , title, body] = call(n);
+    expect(title).toBe('Falta devolver un pago');
+    expect(body).toContain('falta devolverle al cliente $20.000');
+    expect(body).not.toContain('pasarela');
+  });
+
   it('stock.out -> out_of_stock naming the product and the location of the same store', async () => {
     const n = make();
     await n.listener.handleStockOut({ store_id: 3, location_id: 9, product_id: 40, product_name: 'Cable HDMI' });

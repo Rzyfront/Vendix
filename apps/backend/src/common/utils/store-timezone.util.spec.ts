@@ -5,6 +5,10 @@ import {
   resolveOrganizationTimezone,
   resolveLocalDateRange,
   resolveLocalDateOnlyRange,
+  resolveOrganizationTimezoneOrDefault,
+  localInstantFilter,
+  dateOnlyFilter,
+  fiscalDayFilter,
   isInvertedRange,
   localPeriodKey,
   enumerateLocalPeriodKeys,
@@ -17,6 +21,7 @@ import {
   localTimeString,
   fiscalIssueDate,
   fiscalIssueTime,
+  mixedDateFilter,
 } from './store-timezone.util';
 
 const BOGOTA = 'America/Bogota'; // UTC-5, no DST
@@ -546,5 +551,145 @@ describe('QUI-1354 range with hours', () => {
     ['2026-12-01T20:00:00Z', '2026-12-01', false],
   ])('isInvertedRange(%s, %s) = %s', (from, to, expected) => {
     expect(isInvertedRange(from, to)).toBe(expected);
+  });
+});
+
+describe('list filters (Desde/Hasta)', () => {
+  it('localInstantFilter includes the whole last local day', () => {
+    expect(localInstantFilter('2026-12-01', '2026-12-12', BOGOTA)).toEqual({
+      gte: new Date('2026-12-01T05:00:00.000Z'),
+      lte: new Date('2026-12-13T04:59:59.999Z'),
+    });
+  });
+
+  it('localInstantFilter narrows to the hour, last minute included', () => {
+    expect(
+      localInstantFilter('2026-12-01T08:00', '2026-12-01T18:30', BOGOTA),
+    ).toEqual({
+      gte: new Date('2026-12-01T13:00:00.000Z'),
+      lte: new Date('2026-12-01T23:30:59.999Z'),
+    });
+  });
+
+  it('localInstantFilter applies one end alone and nothing without ends', () => {
+    expect(localInstantFilter('2026-12-01', undefined, BOGOTA)).toEqual({
+      gte: new Date('2026-12-01T05:00:00.000Z'),
+    });
+    expect(localInstantFilter('', '2026-12-01T09:15', BOGOTA)).toEqual({
+      lte: new Date('2026-12-01T14:15:59.999Z'),
+    });
+    expect(localInstantFilter('', undefined, BOGOTA)).toBeUndefined();
+  });
+
+  it('localInstantFilter keeps a full ISO instant as sent by other clients', () => {
+    expect(
+      localInstantFilter(
+        '2026-12-01T05:00:00.000Z',
+        '2026-12-02T04:59:59.999Z',
+        BOGOTA,
+      ),
+    ).toEqual({
+      gte: new Date('2026-12-01T05:00:00.000Z'),
+      lte: new Date('2026-12-02T04:59:59.999Z'),
+    });
+  });
+
+  it('dateOnlyFilter covers whole days and ignores the hour', () => {
+    expect(dateOnlyFilter('2026-12-01T08:00', '2026-12-02')).toEqual({
+      gte: new Date('2026-12-01T00:00:00.000Z'),
+      lte: new Date('2026-12-02T23:59:59.999Z'),
+    });
+    expect(dateOnlyFilter(undefined, null)).toBeUndefined();
+  });
+
+  it('fiscalDayFilter finds a document on the day it declares', () => {
+    const matches = (value: string) => {
+      const at = new Date(value).getTime();
+      const filter = fiscalDayFilter('2026-12-01', '2026-12-02', BOGOTA)!;
+      return filter.OR.some(({ issue_date: c }: any) =>
+        c.equals
+          ? at === c.equals.getTime()
+          : at >= c.gte.getTime() &&
+            at <= c.lte.getTime() &&
+            at !== c.not.getTime(),
+      );
+    };
+    for (const value of [
+      '2026-12-01T00:00:00.000Z',
+      '2026-12-02T00:00:00.000Z',
+      '2026-12-03T00:00:00.000Z',
+      '2026-12-01T04:30:00.000Z',
+      '2026-12-01T05:00:00.000Z',
+      '2026-12-03T04:30:00.000Z',
+    ]) {
+      const day = fiscalIssueDate(new Date(value), BOGOTA);
+      expect([value, matches(value)]).toEqual([
+        value,
+        day >= '2026-12-01' && day <= '2026-12-02',
+      ]);
+    }
+    expect(fiscalDayFilter(undefined, undefined, BOGOTA)).toBeUndefined();
+  });
+
+  describe('mixedDateFilter', () => {
+    const found = (
+      value: string,
+      from: string | undefined,
+      to: string | undefined,
+      tz = BOGOTA,
+    ) => {
+      const at = new Date(value).getTime();
+      return mixedDateFilter('order_date', from, to, tz)!.OR.some(
+        ({ order_date: c }: any) =>
+          c.equals
+            ? at === c.equals.getTime()
+            : (!c.gte || at >= c.gte.getTime()) &&
+              (!c.lte || at <= c.lte.getTime()) &&
+              at !== c.not?.getTime(),
+      );
+    };
+    const day = (n: number) => `2026-08-0${n}T00:00:00.000Z`;
+
+    it('a bare date counts on its day when the range starts late in the evening', () => {
+      const range = ['2026-08-03T20:00', '2026-08-05'] as const;
+      expect([2, 3, 4, 5, 6].map((n) => found(day(n), ...range))).toEqual([
+        false, true, true, true, false,
+      ]);
+      // Instants still follow the hour: 19:59 out, 20:00 in.
+      expect(found('2026-08-04T00:59:00.000Z', ...range)).toBe(false);
+      expect(found('2026-08-04T01:00:00.000Z', ...range)).toBe(true);
+    });
+
+    it('only one end: the other side has no limit', () => {
+      expect([2, 3, 4, 5].map((n) => found(day(n), '2026-08-03T20:00', undefined))).toEqual([
+        false, true, true, true,
+      ]);
+      expect([1, 2, 3, 4].map((n) => found(day(n), undefined, '2026-08-03T20:00'))).toEqual([
+        true, true, true, false,
+      ]);
+    });
+
+    it('an evening range of one day does not bring the next day', () => {
+      const range = ['2026-08-03T20:00', '2026-08-03T23:00'] as const;
+      expect([3, 4].map((n) => found(day(n), ...range))).toEqual([true, false]);
+    });
+
+    it('east of UTC the last day counts even when the range ends early', () => {
+      const range = ['2026-08-03', '2026-08-05T05:00', 'Asia/Tokyo'] as const;
+      expect([2, 3, 4, 5, 6].map((n) => found(day(n), ...range))).toEqual([
+        false, true, true, true, false,
+      ]);
+    });
+  });
+
+  it('a failed organization settings read falls back to the default timezone', async () => {
+    const prisma = {
+      withoutScope: () => ({
+        store_settings: { findFirst: () => Promise.reject(new Error('down')) },
+      }),
+    };
+    await expect(resolveOrganizationTimezoneOrDefault(prisma, 1)).resolves.toBe(
+      DEFAULT_STORE_TIMEZONE,
+    );
   });
 });

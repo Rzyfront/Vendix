@@ -4776,19 +4776,26 @@ export class TableSessionsService {
       });
       if (!event.overpaid && !event.late) return;
       const order = event.order_number ? `la orden ${event.order_number}` : `la orden #${event.order_id}`;
-      const surplus = event.overpaid
+      // QUI-1360 — already in the books: only what to do with it is missing.
+      const credited = (event.customer_balance ?? 0) > 0;
+      const surplus = event.overpaid && !credited
         ? ` y sobran ${formatTableMoney(event.overpaid_amount)}. Revisa los pagos y devuelve lo que sobra.`
         : '.';
       const detail = event.late === 'order_closed'
-        ? ', que ya estaba cancelada o reembolsada. Revisa si hay que devolverlo.'
+        ? `, que ya estaba cancelada o reembolsada.${credited ? '' : ' Revisa si hay que devolverlo.'}`
         : event.late
           ? `, después de anularse o rechazarse ese cobro${surplus}`
           : surplus;
+      const books = credited
+        ? ' Quedó como saldo a favor del cliente: devuélvelo o abónalo desde la orden.'
+        : event.unbooked_amount > 0
+          ? ` En contabilidad faltan ${formatTableMoney(event.unbooked_amount)} por registrar.`
+          : '';
       await this.notificationsService.createAndBroadcast(
         event.store_id,
         'table_payment_confirmed',
         event.late ? 'Pago en línea tardío en una mesa' : 'Pago en línea de más en una mesa',
-        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order}${detail} En contabilidad faltan ${formatTableMoney(event.unbooked_amount)} por registrar.`,
+        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order}${detail}${books}`,
         {
           route: `/admin/orders/sales/${event.order_id}`,
           order_id: event.order_id,

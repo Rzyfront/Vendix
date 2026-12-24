@@ -360,8 +360,16 @@ export class HospitalityReservationsListComponent implements OnInit {
         })),
       ],
     },
-    { key: 'date_from', label: 'Estadía desde', type: 'date' },
-    { key: 'date_to', label: 'Estadía hasta', type: 'date' },
+    {
+      key: 'stay',
+      label: 'Estadía',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      presetRange: 'fullPeriod',
+      emptyWhenUnset: true,
+    },
   ];
 
   private readonly filter = (key: string): string => {

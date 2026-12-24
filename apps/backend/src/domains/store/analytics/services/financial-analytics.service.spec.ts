@@ -1,3 +1,4 @@
+import { FinancialAnalyticsCacheInvalidationListener } from '../listeners/financial-analytics-cache-invalidation.listener';
 import {
   CASH_SESSIONS_EXPORT_CAP,
   FinancialAnalyticsService,
@@ -805,6 +806,86 @@ describe('FinancialAnalyticsService', () => {
           'LEAST(ri.quantity::numeric / NULLIF(oi.quantity, 0), 1)',
         );
       }
+    });
+  });
+
+  describe('getProfitLossSummary — sobrante devuelto al cliente (QUI-1360)', () => {
+    const sqlOf = (args: unknown[]): string => {
+      const [first, ...values] = args;
+      if (!Array.isArray(first)) return (first as { sql: string }).sql;
+      return Prisma.sql(
+        first as unknown as TemplateStringsArray,
+        ...(values as never[]),
+      ).sql;
+    };
+    const cashOutSql = () =>
+      prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((sql: string) => /cash_out\.amount/.test(sql));
+
+    beforeEach(() => {
+      prisma.orders.aggregate.mockResolvedValue({ _sum: {}, _count: { id: 0 } });
+      prisma.refunds.aggregate.mockResolvedValue({ _sum: {} });
+      prisma.expenses.aggregate.mockResolvedValue({ _sum: { amount: 0 } });
+      // El cliente pagó 30.000 en línea, sobraban 20.000 y se le devolvieron.
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) => {
+        const sql = sqlOf(args);
+        if (/paid_per_order/.test(sql)) {
+          return Promise.resolve([{ income: 30000, passthrough_tax: 0, cogs: 4000 }]);
+        }
+        if (/cash_out\.amount/.test(sql)) {
+          return Promise.resolve([
+            { amount: 20000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_count: 1 },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+    });
+
+    it('sale de la ganancia y del balance, también del acumulado', async () => {
+      const { cash } = await service.getProfitLossSummary(QUERY as any);
+
+      expect(cash.refunds).toBe(20000);
+      expect(cash.net_profit).toBe(6000);
+      expect(cash.balance).toBe(10000);
+      expect(cash.balance_accumulated).toBe(10000);
+    });
+
+    it('se busca en los pagos de la tienda, en su fecha, y sin lo abonado a otra venta', async () => {
+      await service.getProfitLossSummary(QUERY as any);
+
+      // período actual + anterior + acumulado
+      const sqls = cashOutSql();
+      expect(sqls).toHaveLength(3);
+      for (const sql of sqls) {
+        const surplus = sql.split('UNION ALL')[1];
+        expect(surplus).toContain("p.gateway_response -> 'surplus_resolutions'");
+        expect(surplus).toContain("sr.item ->> 'kind' = 'returned'");
+        expect(surplus).toContain('o.store_id = ');
+        expect(surplus).toContain('surplus.returned_at <= ');
+      }
+      // Solo el acumulado va sin fecha de inicio.
+      expect(sqls.filter((sql: string) => sql.includes('surplus.returned_at >= '))).toHaveLength(2);
+    });
+
+    it('lo devuelto no pagó la venta: no trae impuesto ni costo', async () => {
+      await service.getProfitLossSummary(QUERY as any);
+
+      const income = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((sql: string) => /paid_per_order/.test(sql));
+      expect(income).toHaveLength(3);
+      for (const sql of income) {
+        expect(sql).toContain('(ppo.paid_in_window - ppo.surplus_returned) / NULLIF(');
+        expect(sql).toContain('COALESCE(SUM(paid_in_window), 0) AS income');
+      }
+    });
+
+    it('al devolverlo se borra la caché de la tienda', async () => {
+      const invalidateCache = jest.fn();
+      const listener = new FinancialAnalyticsCacheInvalidationListener({ invalidateCache } as any);
+      await listener.handleSurplusResolved({ store_id: 1 } as any);
+      expect(invalidateCache).toHaveBeenCalledWith(1);
     });
   });
 

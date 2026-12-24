@@ -430,10 +430,19 @@ export class ReviewsComponent {
     { id: 'products', label: 'Productos', icon: 'package' },
     { id: 'experience', label: 'Experiencia de compra', icon: 'star' },
   ];
-  readonly activeTab = signal<'products' | 'experience'>('products');
+  readonly activeTab = signal<'products' | 'experience'>(
+    this.route.snapshot.queryParamMap.get('tab') === 'experience' ? 'experience' : 'products',
+  );
 
   onTabChange(id: string): void {
-    this.activeTab.set(id === 'experience' ? 'experience' : 'products');
+    const tab = id === 'experience' ? 'experience' : 'products';
+    this.activeTab.set(tab);
+    // Sin merge: los filtros de «Experiencia de compra» no pasan a «Productos».
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: tab === 'experience' ? { tab } : {},
+      replaceUrl: true,
+    });
   }
 
   // State signals

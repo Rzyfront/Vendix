@@ -1,3 +1,5 @@
+import type { CreditSurplusResolution, Order } from '../interfaces/order.interface';
+
 /** Mirrors getSettledOrderAmount in the backend payment validator. */
 export const SETTLED_PAYMENT_STATES_FE: ReadonlySet<string> = new Set([
   'succeeded',
@@ -243,6 +245,67 @@ export function onlineAbonoUnapplied(
   }
   const applied = toFiniteNumber(response.applied_amount) ?? 0;
   return Math.max(round2((toFiniteNumber(payment?.amount) ?? 0) - applied), 0);
+}
+
+/** Lo que ya se devolvió o se abonó del sobrante de un pago en línea (QUI-1360). */
+export function surplusResolutions(
+  payment: SettlementPaymentLike | null | undefined,
+): CreditSurplusResolution[] {
+  const rows = (payment?.gateway_response as { surplus_resolutions?: unknown } | null | undefined)
+    ?.surplus_resolutions;
+  return Array.isArray(rows) ? (rows as CreditSurplusResolution[]) : [];
+}
+
+/**
+ * El cliente ya recibió este pago completo, con lo que pagó de más. Espejo de
+ * `paymentFullyReturned` del servidor.
+ */
+function paymentFullyReturned(
+  payment: SettlementPaymentLike & { id?: unknown },
+  refunds: Order['refunds'],
+): boolean {
+  const response = payment.gateway_response as { void_noticed_at?: unknown } | null | undefined;
+  if (typeof response?.void_noticed_at === 'string') return true;
+  return (refunds ?? []).some(
+    (refund) =>
+      refund.payment_id != null &&
+      Number(refund.payment_id) === Number(payment.id) &&
+      refund.state === 'completed' &&
+      (refund.refund_method === 'original_payment' ||
+        refund.refund_method === 'gateway' ||
+        (!refund.refund_items?.length &&
+          round2(Number(refund.amount) - Number(refund.withholding_reversed ?? 0)) >=
+            (toFiniteNumber(payment.amount) ?? 0))),
+  );
+}
+
+/**
+ * Sobrante que todavía nadie devolvió ni abonó. Una mesa a crédito cuyo pago
+ * llegó tarde antes de QUI-1360 no guardó cuánto se aplicó: no se aplicó nada.
+ */
+export function pendingOnlineSurplus(
+  payment: (SettlementPaymentLike & { id?: unknown }) | null | undefined,
+  isCredit: boolean,
+  refunds: Order['refunds'],
+): number {
+  if (!payment || paymentFullyReturned(payment, refunds)) return 0;
+  const response = payment?.gateway_response as {
+    reconciliation_required?: unknown;
+    reconciliation_reason?: unknown;
+    applied_amount?: unknown;
+  } | null | undefined;
+  const late =
+    isCredit &&
+    payment?.state !== 'refunded' &&
+    response?.reconciliation_required === true &&
+    response.reconciliation_reason === 'approved_after_local_cancellation' &&
+    response.applied_amount == null;
+  const unapplied = late ? (toFiniteNumber(payment?.amount) ?? 0) : onlineAbonoUnapplied(payment);
+  const resolved = surplusResolutions(payment).reduce(
+    (sum, row) => sum + (toFiniteNumber(row.amount) ?? 0),
+    0,
+  );
+  return Math.max(round2(unapplied - resolved), 0);
 }
 
 /** Saldo apartado por abonos en línea sin confirmar (aún no baja la deuda). */

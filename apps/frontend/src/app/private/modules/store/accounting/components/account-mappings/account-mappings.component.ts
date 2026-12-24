@@ -6,14 +6,16 @@ import {
   effect,
   untracked,
   DestroyRef,
+  Injector,
 } from '@angular/core';
 import { NgClass } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
+import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
 
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { of, catchError } from 'rxjs';
+import { of, catchError, firstValueFrom } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { environment } from '../../../../../../../environments/environment';
@@ -23,6 +25,7 @@ import { PlanPaywallService } from '../../../../../../core/services/plan-paywall
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 
+import { registerEmbeddedDraft } from '../../../settings/center/settings-embedded-draft';
 import { AccountMapping } from '../../interfaces/accounting.interface';
 import {
   selectAccountMappings,
@@ -31,6 +34,8 @@ import {
 import {
   loadAccountMappings,
   saveAccountMappings,
+  saveAccountMappingsFailure,
+  saveAccountMappingsSuccess,
   resetAccountMappings,
 } from '../../state/actions/accounting.actions';
 import {
@@ -231,6 +236,22 @@ export class AccountMappingsComponent {
   readonly flow_toggles = signal<Record<string, boolean>>({});
   readonly flows_loaded = signal(false);
 
+  private readonly injector = inject(Injector);
+  /** The choices of the last save: the reloaded list already has them. */
+  private sentMappings: ReadonlyMap<string, number> | null = null;
+  /** Only for the common bar of Configuración: the list has its own loading. */
+  private readonly savingDraft = signal(false);
+  /** In Configuración the common bar saves; here, the button of the card. */
+  protected readonly embedded = registerEmbeddedDraft({
+    dirty: this.has_changes,
+    saving: this.savingDraft,
+    save: () => this.saveDraft(),
+    discard: () => {
+      this.changed_mappings.set(new Map());
+      this.has_changes.set(false);
+    },
+  });
+
   constructor() {
     this.store.dispatch(loadAccountMappings({}));
     // No `loadAccounts()` here any more — this screen no longer needs the whole
@@ -247,8 +268,7 @@ export class AccountMappingsComponent {
         // del sistema» (its dialog says it erases the accounts you chose);
         // rows stored by the wizard proposal or the backfill are the system's.
         this.has_custom_mappings.set(mappings.some((m) => m.origin === 'user'));
-        this.changed_mappings.set(new Map());
-        this.has_changes.set(false);
+        this.keepUnsent();
       });
 
     // Filters are remembered for the session, and a new search reopens every
@@ -469,7 +489,40 @@ export class AccountMappingsComponent {
         origin: 'user' as const,
       }),
     );
+    this.sentMappings = this.changed_mappings();
     this.store.dispatch(saveAccountMappings({ mappings }));
+  }
+
+  /** What was chosen while it was saving is still unsaved. */
+  private keepUnsent(): void {
+    const sent = this.sentMappings;
+    const pending = new Map(
+      [...this.changed_mappings()].filter(([key, account_id]) => sent && sent.get(key) !== account_id),
+    );
+    this.changed_mappings.set(pending);
+    this.has_changes.set(pending.size > 0);
+  }
+
+  /** The same save, waiting for the answer. */
+  private async saveDraft(): Promise<boolean> {
+    if (this.readOnlyOrganization()) return false;
+    this.savingDraft.set(true);
+    try {
+      const answer = firstValueFrom(
+        this.injector
+          .get(Actions)
+          .pipe(ofType(saveAccountMappingsSuccess, saveAccountMappingsFailure)),
+      );
+      this.saveMappings();
+      const saved = (await answer).type === saveAccountMappingsSuccess.type;
+      if (!saved) return false;
+      // The rows keep the choice on screen until the list comes back.
+      const sent = this.sentMappings;
+      this.has_changes.set([...this.changed_mappings()].some(([key, id]) => sent?.get(key) !== id));
+      return !this.has_changes();
+    } finally {
+      this.savingDraft.set(false);
+    }
   }
 
   async resetMappings(): Promise<void> {
@@ -483,6 +536,7 @@ export class AccountMappingsComponent {
       confirmVariant: 'danger',
     });
     if (confirmed) {
+      this.sentMappings = null;
       this.store.dispatch(resetAccountMappings({}));
     }
   }

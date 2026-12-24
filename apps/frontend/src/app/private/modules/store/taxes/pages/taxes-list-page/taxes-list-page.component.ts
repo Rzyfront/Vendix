@@ -24,6 +24,7 @@ import {
   TableColumn,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { EMBEDDED_FRAME } from '../../../../../../shared/components/sticky-header/embedded-frame.token';
 
 import {
   TaxCategory,
@@ -154,9 +155,12 @@ export class TaxesListPageComponent implements OnInit {
     return actions;
   });
 
+  /** Inside Facturación «Acciones» already creates; one button is enough. */
+  private readonly embedded = inject(EMBEDDED_FRAME, { optional: true }) === true;
+
   /** Header actions: none when the user cannot create. */
   readonly headerActions = computed(() =>
-    this.canCreate()
+    this.canCreate() && !this.embedded
       ? [{ id: 'create', label: 'Nuevo impuesto de venta', icon: 'plus', variant: 'primary' as const }]
       : [],
   );

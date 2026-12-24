@@ -32,6 +32,11 @@ import { PlanillasRutasService } from '../../services/planillas-rutas.service';
 import { AssignCarrierModalComponent } from '../assign-carrier-modal/assign-carrier-modal.component';
 import { canAssignCarrier } from '../../utils/carrier-assignment.util';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  urlOneOf,
+} from '../../../../../../shared/services/list-url-state.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
   DispatchRoute,
@@ -56,6 +61,15 @@ const STATUS_COLORS: Record<string, string> = {
   in_transit: '#4f46e5', // indigo-600 — en ruta
   closed: '#059669', // emerald-600 — cerrada
   voided: '#dc2626', // red-600 — anulada
+};
+
+/** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/orders/rutas',
+  rules: {
+    status: urlOneOf(['draft', 'dispatched', 'in_transit', 'closed', 'voided']),
+    pending_close: urlOneOf(['true']),
+  },
 };
 
 @Component({
@@ -206,6 +220,7 @@ export class PlanillasListComponent implements OnInit {
   private readonly service = inject(PlanillasRutasService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly listUrl = inject(ListUrlStateService);
 
   /** QUI-1124: rutas pendientes de cierre según `GET stats` (lo pasa el padre). */
   readonly pendingCloseCount = input<number>(0);
@@ -391,6 +406,13 @@ export class PlanillasListComponent implements OnInit {
   };
 
   ngOnInit() {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    const { pending_close, ...filterValues } = values;
+    this.search.set(search);
+    this.page.set(page);
+    this.filterValues.set(filterValues);
+    this.statusFilter.set((values['status'] as DispatchRouteStatus) || '');
+    this.pendingCloseOnly.set(pending_close === 'true');
     this.load();
   }
 
@@ -423,24 +445,37 @@ export class PlanillasListComponent implements OnInit {
       });
   }
 
+  /** Deja los filtros en la URL y recarga la lista. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.search(),
+      page: this.page(),
+      values: {
+        ...this.filterValues(),
+        pending_close: this.pendingCloseOnly() ? 'true' : null,
+      },
+    });
+    this.load();
+  }
+
   onSearchChange(term: string) {
     this.search.set(term);
     this.page.set(1);
-    this.load();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues) {
     this.filterValues.set(values);
     this.statusFilter.set((values['status'] as DispatchRouteStatus) || '');
     this.page.set(1);
-    this.load();
+    this.saveAndLoad();
   }
 
   /** QUI-1124: activa o quita el filtro de rutas pendientes de cierre. */
   togglePendingClose() {
     this.pendingCloseOnly.update((on) => !on);
     this.page.set(1);
-    this.load();
+    this.saveAndLoad();
   }
 
   clearFilters() {
@@ -449,7 +484,7 @@ export class PlanillasListComponent implements OnInit {
     this.pendingCloseOnly.set(false);
     this.filterValues.set({});
     this.page.set(1);
-    this.load();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string) {
@@ -466,13 +501,13 @@ export class PlanillasListComponent implements OnInit {
   onLimitChange(limit: number): void {
     this.limit.set(limit);
     this.page.set(1);
-    this.load();
+    this.saveAndLoad();
   }
 
   goToPage(p: number) {
     if (p < 1 || p > this.totalPages()) return;
     this.page.set(p);
-    this.load();
+    this.saveAndLoad();
   }
 
   hasFilters(): boolean {

@@ -5447,7 +5447,7 @@ export class InvoiceCreatePageComponent implements OnInit {
       return (
         'No hay ninguna resolución activa para ' +
         label +
-        '. Regístrala o actívala en Facturación → Resoluciones: sin rango autorizado el servidor no tiene de dónde tomar el consecutivo.'
+        '. Regístrala o actívala en Facturación → Impuestos y numeración: sin rango autorizado el servidor no tiene de dónde tomar el consecutivo.'
       );
     }
 
@@ -5476,7 +5476,7 @@ export class InvoiceCreatePageComponent implements OnInit {
       label +
       ' puede numerar hoy: ' +
       (reasons.length > 0 ? reasons.join(' y ') : 'ninguna cumple los requisitos') +
-      '. Solicita el rango nuevo a la DIAN y regístralo en Facturación → Resoluciones antes de emitir.'
+      '. Solicita el rango nuevo a la DIAN y regístralo en Facturación → Impuestos y numeración antes de emitir.'
     );
   });
 
@@ -5707,7 +5707,7 @@ export class InvoiceCreatePageComponent implements OnInit {
       this.eligibleResolutions().length > 0
     ) {
       return (
-        'Las únicas resoluciones disponibles son de habilitación (pruebas), así que no se preseleccionó ninguna. Registra la resolución de producción en Facturación → Resoluciones, o sincronízala desde la DIAN en la configuración del eje.'
+        'Las únicas resoluciones disponibles son de habilitación (pruebas), así que no se preseleccionó ninguna. Registra la resolución de producción en Facturación → Impuestos y numeración, o sincronízala desde la DIAN en la configuración del eje.'
       );
     }
     return null;
@@ -5750,7 +5750,7 @@ export class InvoiceCreatePageComponent implements OnInit {
       length +
       ' caracteres y la DIAN la emite de ' +
       DIAN_TECHNICAL_KEY_LENGTHS.join(' o ') +
-      '. Verifícala en Facturación → Resoluciones antes de emitir: con una clave equivocada la DIAN rechaza la factura por CUFE mal calculado y el consecutivo autorizado que gasta no se recupera.'
+      '. Verifícala en Facturación → Impuestos y numeración antes de emitir: con una clave equivocada la DIAN rechaza la factura por CUFE mal calculado y el consecutivo autorizado que gasta no se recupera.'
     );
   });
 
@@ -11058,7 +11058,7 @@ export class InvoiceCreatePageComponent implements OnInit {
               'Resolución de numeración',
               reason,
               RESOLUTIONS_ROUTE,
-              { kind: 'navigate', actionLabel: 'Ir a Resoluciones' },
+              { kind: 'navigate', actionLabel: 'Ir a Impuestos y numeración' },
             ),
       );
     }

@@ -125,8 +125,16 @@ export class OrdersListComponent implements OnInit {
         { value: 'partially_refunded', label: 'Partially Refunded' },
       ],
     },
-    { key: 'date_from', label: 'From', type: 'date' },
-    { key: 'date_to', label: 'To', type: 'date' },
+    {
+      key: 'date_range',
+      label: 'Date',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
+    },
   ];
 
   // Sin acción de crear: el panel de organización no tiene endpoint de escritura

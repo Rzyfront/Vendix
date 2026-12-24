@@ -1830,6 +1830,72 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     });
   });
 
+  /**
+   * QUI-1360 — Como administrador, quiero que Vendix me diga cuando falta devolverle
+   * al cliente lo que abonó con su saldo a favor, para no darlo por devuelto.
+   */
+  describe('cancelar una venta a crédito que se abonó con saldo a favor', () => {
+    const credit = (abono: Record<string, unknown> = {}) => {
+      const h = build();
+      Object.assign(h.db().order, { state: 'processing', payment_form: '2', total_paid: 20000, remaining_balance: TOTAL - 20000 });
+      Object.assign(h.db().items[0], { delivered_at: null, inventory_committed: false });
+      h.db().payments = [];
+      const receivable = {
+        id: 90, status: 'partial', balance: TOTAL - 20000, cancelled_amount: 0,
+        ar_payments: [{
+          id: 31, payment_id: null, amount: 20000, payment_method: null,
+          reference: 'Saldo a favor · pago en línea #77', refunds: null, ...abono,
+        }],
+      };
+      h.prisma.accounts_receivable.findMany = jest.fn(async () => [receivable]);
+      h.prisma.accounts_receivable.update = jest.fn(async ({ data }: any) => Object.assign(receivable, data));
+      return h;
+    };
+
+    it('queda pendiente y avisado, y se cierra una vez con el medio real', async () => {
+      const h = credit();
+      const result = await cancel(h);
+      expect(h.db().order.state).toBe('cancelled');
+      expect(h.db().refunds).toEqual([expect.objectContaining({
+        ar_payment_id: 31, amount: 20000, state: 'processing',
+        gateway_response: expect.objectContaining({ manual_payout_required: true, customer_credit: true }),
+      })]);
+      expect(h.events('refund.completed')).toHaveLength(0);
+      expect(h.events('refund.cancellation_unreturned').map((call) => call[1])).toEqual([
+        expect.objectContaining({ amount: 20000, awaiting_gateway: false, customer_credit: true }),
+      ]);
+      expect(result.warnings).toEqual([expect.stringContaining('falta devolverle al cliente $20.000')]);
+
+      await expect(h.resolve('failed')).rejects.toMatchObject({ errorCode: 'REFUND_CANCELLED_UNRETURNED_001' });
+      expect((await h.resolve('completed', 900, RefundPayoutChannel.BANK_TRANSFER)).state).toBe('completed');
+      expect(h.db().refunds[0].refund_method).toBe('bank_transfer');
+      expect(h.events('refund.completed')).toHaveLength(1);
+      await expect(h.resolve('completed', 900, RefundPayoutChannel.BANK_TRANSFER)).rejects.toBeDefined();
+    });
+
+    it('si la venta se reactivó y se volvió a cobrar, cerrarlo no la da por reembolsada', async () => {
+      const h = credit({ amount: TOTAL });
+      await cancel(h);
+      Object.assign(h.db().order, { state: 'finished', total_paid: TOTAL, remaining_balance: 0 });
+      h.db().payments = [{
+        id: 101, order_id: 1, store_id: 10, state: 'succeeded', amount: TOTAL, paid_at: new Date(), gateway_response: {},
+        store_payment_method: { system_payment_method: { type: 'bank_transfer' } },
+      }];
+      await h.resolve('completed', 900, RefundPayoutChannel.BANK_TRANSFER);
+      expect(h.db().refunds[0].state).toBe('completed');
+      expect(h.db().order.state).toBe('finished');
+      expect(h.db().payments[0].state).toBe('succeeded');
+    });
+
+    it('un abono recibido por un medio de pago se cierra como siempre', async () => {
+      const h = credit({ payment_method: 'bank_transfer', reference: 'TR-1' });
+      const result = await cancel(h);
+      expect(h.db().refunds[0].state).toBe('completed');
+      expect(h.events('refund.completed')).toHaveLength(1);
+      expect(result.warnings ?? []).toEqual([]);
+    });
+  });
+
   describe('cancelar antes de entregar una venta de contado pagada por Wompi', () => {
     /** Pagada en línea y todavía sin entregar. */
     const undelivered = () => {
@@ -2255,6 +2321,103 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       await h.resolve('completed', 900, RefundPayoutChannel.BANK_TRANSFER);
       expectReturnedOnce(h, before);
       await expectCancelsWithoutReturningAgain(h);
+    });
+
+    describe('QUI-1360: el pago devuelto traía dinero de más', () => {
+      const SOBRANTE = 20000;
+      /** Pagó $60.000 por Wompi y solo $40.000 cupieron en la deuda. */
+      const withSurplus = () => {
+        const h = credit();
+        Object.assign(h.db().payments[0], {
+          amount: ABONO + SOBRANTE, store_payment_method_id: 8,
+          gateway_response: { credit_payment_leg: true, reconciliation_required: true, applied_amount: ABONO },
+        });
+        return h;
+      };
+      const surplusOut = (h: ReturnType<typeof build>) =>
+        h.events('credit.surplus_resolved').map(([, event]: any) => [event.resolution.amount, event.resolution.method]);
+
+      it.each([
+        ['por la pasarela', RefundPayoutChannel.GATEWAY, 'original_payment'],
+        ['por transferencia', RefundPayoutChannel.BANK_TRANSFER, 'bank_transfer'],
+      ])('Wompi no confirma y se cierra a mano %s: el sobrante sale del saldo a favor una vez', async (_name, channel, method) => {
+        const h = withSurplus();
+        h.remote.onVoid = () => new TypeError('socket hang up');
+        await h.direct();
+        expect(surplusOut(h)).toEqual([]);
+        if (channel === RefundPayoutChannel.GATEWAY) h.remote.status = 'VOIDED';
+        await h.resolve('completed', 900, channel);
+        expect(surplusOut(h)).toEqual([[SOBRANTE, method]]);
+        expect(h.events('credit.surplus_resolved')[0][1]).toMatchObject({
+          payment_id: 100, order_id: 1, store_id: 10, organization_id: 1, store_payment_method_id: 8,
+          user_id: 3, surplus_amount: SOBRANTE,
+        });
+        await expect(h.resolve('completed', 900, channel)).rejects.toBeDefined();
+        expect(surplusOut(h)).toHaveLength(1);
+      });
+
+      it('si se cierra como «Fallido», el sobrante sigue siendo del cliente', async () => {
+        const h = withSurplus();
+        h.remote.onVoid = () => new TypeError('socket hang up');
+        await h.direct();
+        await h.resolve('failed');
+        expect(surplusOut(h)).toEqual([]);
+      });
+
+      it.each([
+        ['Wompi lo anuló', RefundPayoutChannel.GATEWAY, [[SOBRANTE, 'original_payment']]],
+        ['se le dio en efectivo solo lo que abonó', RefundPayoutChannel.CASH, []],
+      ])('venta cancelada con el abono por devolver: %s', async (_name, channel, expected) => {
+        const h = withSurplus();
+        await cancel(h);
+        expect(refunds(h)).toEqual([[ABONO, 'processing']]);
+        expect(surplusOut(h)).toEqual([]);
+        if (channel === RefundPayoutChannel.GATEWAY) h.remote.status = 'VOIDED';
+        await h.resolve('completed', 900, channel);
+        expect(surplusOut(h)).toEqual(expected);
+      });
+
+      it('anulado desde el panel de Wompi, sin reembolso en Vendix: el sobrante sale una vez y lo demás no cambia', async () => {
+        const h = withSurplus();
+        const before = books(h);
+        await h.notice();
+        await h.notice();
+        expect(surplusOut(h)).toEqual([[SOBRANTE, 'original_payment']]);
+        expect(h.events('credit.surplus_resolved')[0][1]).toMatchObject({
+          payment_id: 100, order_id: 1, store_id: 10, organization_id: 1, store_payment_method_id: 8,
+          user_id: null, surplus_amount: SOBRANTE,
+        });
+        expect(books(h)).toEqual(before);
+        expect(refunds(h)).toEqual([]);
+        expect(accounting(h)).toBe(0);
+      });
+
+      it('si ese sobrante ya se había devuelto en la tienda, el aviso no lo saca otra vez', async () => {
+        const h = withSurplus();
+        h.db().payments[0].gateway_response.surplus_resolutions = [{ kind: 'returned', amount: SOBRANTE, method: 'cash' }];
+        await h.notice();
+        expect(h.alerts()).toHaveLength(1);
+        expect(surplusOut(h)).toEqual([]);
+      });
+
+      it('con el reembolso todavía abierto, el aviso espera a que se cierre', async () => {
+        const h = withSurplus();
+        h.remote.onVoid = () => new TypeError('socket hang up');
+        await h.direct();
+        h.remote.status = 'VOIDED';
+        await h.notice();
+        expect(surplusOut(h)).toEqual([]);
+        await h.resolve('completed');
+        expect(surplusOut(h)).toEqual([[SOBRANTE, 'original_payment']]);
+      });
+
+      it('cancelar una venta cuyo pago Wompi ya anuló también saca el sobrante', async () => {
+        const h = withSurplus();
+        h.db().payments[0].gateway_response.void_noticed_at = new Date().toISOString();
+        await cancel(h);
+        expect(refunds(h)).toEqual([[ABONO, 'completed']]);
+        expect(surplusOut(h)).toEqual([[SOBRANTE, 'original_payment']]);
+      });
     });
 
     it('si Wompi la rechaza, o se cierra como «Fallido», todo queda como estaba y se puede reintentar', async () => {

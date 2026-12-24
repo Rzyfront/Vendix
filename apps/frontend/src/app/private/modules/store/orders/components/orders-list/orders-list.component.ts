@@ -51,7 +51,7 @@ import {
 } from '../../interfaces/order.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { orderStateColor } from '../../../../../../shared/utils/status-tone.util';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { currentStoreDay, formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPrintService } from '../../services/order-print.service';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';
@@ -69,6 +69,9 @@ import {
   readCancelCreditNoteRequired,
 } from '../../utils/cancel-credit-note.util';
 import { isEmptiedOrder } from '../../utils/emptied-order.util';
+import { formatOrderDateRange, parseOrderDateRange } from '../../utils/order-date-range.util';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
 import { environment } from '../../../../../../../environments/environment';
 import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
@@ -169,6 +172,9 @@ export class OrdersListComponent {
   private stationsService = inject(ServiceStationsService);
   private dialogService = inject(DialogService);
   private toastService = inject(ToastService);
+  private readonly downloads = inject(ReportDownloadService);
+  /** Descarga en curso: un segundo toque en «Exportar» no la repite. */
+  private readonly exporting = signal(false);
   private destroyRef = inject(DestroyRef);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -219,6 +225,7 @@ export class OrdersListComponent {
   readonly selectedPaymentMethod = signal('');
   readonly paymentMethods = signal<OrderPaymentMethodOption[]>([]);
   readonly selectedDateRange = signal('');
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
   readonly dispatchableFilter = signal(false);
   /** QUI-1314 — botón «Sin pagar»: solo órdenes con saldo por cobrar. */
   readonly pendingBalanceFilter = signal(false);
@@ -522,18 +529,10 @@ export class OrdersListComponent {
     {
       key: 'date_range',
       label: 'Período',
-      type: 'select',
-      options: [
-        { value: '', label: 'Todo el Período' },
-        { value: 'today', label: 'Hoy' },
-        { value: 'yesterday', label: 'Ayer' },
-        { value: 'thisWeek', label: 'Esta Semana' },
-        { value: 'lastWeek', label: 'Semana Pasada' },
-        { value: 'thisMonth', label: 'Este Mes' },
-        { value: 'lastMonth', label: 'Mes Pasado' },
-        { value: 'thisYear', label: 'Este Año' },
-        { value: 'lastYear', label: 'Año Pasado' },
-      ],
+      type: 'date-range',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
     ];
     const ts = this.tables();
@@ -1288,10 +1287,24 @@ export class OrdersListComponent {
       channel: toFilterArray(f.channel),
       payment_status: toFilterArray(f.payment_status),
       payment_method_id: f.payment_method_id != null ? String(f.payment_method_id) : null,
-      date_range: f.date_range ?? null,
+      ...this.dateRangeToFilterValues(f.date_range),
       table_id: f.table_id != null ? String(f.table_id) : null,
       [SALES_FILTERS_PIN_KEY]: this.isPinned() ? 'true' : null,
     };
+  }
+
+  /** Fechas del período para el calendario del dropdown. */
+  private dateRangeToFilterValues(dateRange: string | undefined): FilterValues {
+    const range = parseOrderDateRange(dateRange, this.today());
+    return {
+      date_range_start: range?.start_date ?? null,
+      date_range_end: range?.end_date ?? null,
+      date_range_preset: range?.preset ?? null,
+    };
+  }
+
+  private today(): string {
+    return currentStoreDay(this.storeTimezone());
   }
 
   /**
@@ -1409,6 +1422,12 @@ export class OrdersListComponent {
     // QUI-744: round-trip EXACTO — se devuelve la forma emitida tal cual
     // (incluida la key del pin) para que el sync effect del dropdown no pise
     // el estado local. Solo se DERIVA de ella; nunca se normaliza aquí.
+    // Vexi nombra el período (`date_range: 'today'`); el calendario emite sus fechas.
+    const named = values['date_range'];
+    if (typeof named === 'string') {
+      const { date_range: _named, ...rest } = values;
+      values = { ...rest, ...this.dateRangeToFilterValues(named) };
+    }
     this.filterValues.set(values);
     // Multi-select: array vacío = sin filtro (viaja `undefined` a `_filters`
     // para no mandar `[]` al backend ni a la URL).
@@ -1425,7 +1444,16 @@ export class OrdersListComponent {
     this.selectedChannel.set(channel);
     this.selectedPaymentStatus.set(paymentStatus);
     this.selectedPaymentMethod.set((values['payment_method_id'] as string) || '');
-    this.selectedDateRange.set((values['date_range'] as string) || '');
+    this.selectedDateRange.set(
+      formatOrderDateRange(
+        {
+          start: values['date_range_start'],
+          end: values['date_range_end'],
+          preset: values['date_range_preset'],
+        },
+        this.today(),
+      ) ?? '',
+    );
     // Carril B - B2: '' = sin filtro (viaja undefined al backend para no
     // romper el @IsInt() @Min(1) del DTO). Cualquier otro valor es el id
     // de la mesa como string.
@@ -2289,25 +2317,11 @@ export class OrdersListComponent {
   }
 
   exportOrders(): void {
-    this.ordersService
-      .exportOrders(this._filters)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response: any) => {
-          // Handle file download
-          const blob = new Blob([response], { type: 'text/csv' });
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `orders_${new Date().toISOString().split('T')[0]}.csv`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-        },
-        error: (error: any) => {
-          console.error('Error exporting orders:', error);
-          this.toastService.error('Failed to export orders. Please try again.');
-        },
-      });
+    this.downloads.download(
+      this.ordersService.exportOrders(this._filters),
+      { base: 'ordenes' },
+      this.exporting,
+    );
   }
 
   // Helper methods for formatting

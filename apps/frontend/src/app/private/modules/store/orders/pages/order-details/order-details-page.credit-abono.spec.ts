@@ -199,4 +199,21 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       expect(self.discardingPaymentId()).toBeNull();
     });
   });
+
+  it('QUI-1360: dice qué se hizo con lo que el cliente pagó de más', () => {
+    const self = page(of({}));
+    const text = (done: object) => self.surplusResolutionText({ amount: 20000, at: '', ...done });
+    expect(text({ kind: 'returned', method: 'cash' })).toBe(
+      '$20000 de este pago se le devolvieron al cliente en efectivo.',
+    );
+    expect(text({ kind: 'returned', method: 'bank_transfer', reference: 'T-1' })).toBe(
+      '$20000 de este pago se le devolvieron al cliente por transferencia (ref. T-1).',
+    );
+    expect(text({ kind: 'applied', order_id: 2, order_number: 'CR-2' })).toBe(
+      '$20000 de este pago se abonaron a la venta CR-2.',
+    );
+    expect(text({ kind: 'applied', order_id: 5 })).toBe(
+      '$20000 de este pago se abonaron después a esta venta.',
+    );
+  });
 });

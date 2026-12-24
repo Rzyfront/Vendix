@@ -673,6 +673,8 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
         ticket_id: 77,
         from: 'pending',
         action: 'start',
+        verificado: true,
+        quedo: { estado: 'pending' },
       });
       expect(deps.kitchenFireService.startPreparation).toHaveBeenCalledWith(
         77,
@@ -720,7 +722,58 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
         ticket_status_seen: 'pending',
       });
       expect(answer.error).toContain('KITCHEN_TICKET_NO_RECIPE');
-      expect(answer.next_step).toContain('delivered directo');
+      expect(answer.next_step).toContain('ready y después delivered');
+      expect(answer.next_step).toContain('manage_recipe');
+    });
+
+    describe('D8 · plato sin receta', () => {
+      const verificationOf = (has_active_recipe: boolean) => ({
+        order_id: 501,
+        items: [
+          {
+            order_item_id: 9001,
+            product_name: 'Ajiaco',
+            has_active_recipe,
+            components: [],
+          },
+        ],
+        skipped_item_ids: [],
+      });
+      const previewReady = (verification: any) =>
+        getTool(ticketTools('pending', verification).tools, 'transition_kitchen_ticket')
+          .preview!(
+            { ticket_id: 77, action: 'ready', ticket_status_seen: 'pending' },
+            CONTEXT as any,
+          );
+
+      it('el camino que se aconseja existe: de pendiente a listo', async () => {
+        expect((await previewReady(verificationOf(false))).status).toBe('ok');
+      });
+
+      it('con receta sigue pasando por preparación', async () => {
+        expect((await previewReady(verificationOf(true))).status).toBe('error');
+      });
+
+      it('una línea «Por entregar» no exige receta para empezar', async () => {
+        const { tools } = buildTools({
+          kitchenFireService: {
+            findTicketById: jest.fn().mockResolvedValue({
+              ...TICKET,
+              items: [
+                { id: 1, order_item_id: 9001, quantity: 1, is_delivery_only: true },
+              ],
+            }),
+            getTicketVerification: jest
+              .fn()
+              .mockResolvedValue(verificationOf(false)),
+          },
+        });
+        const preview = await getTool(tools, 'transition_kitchen_ticket').preview!(
+          { ticket_id: 77, action: 'start', ticket_status_seen: 'pending' },
+          CONTEXT as any,
+        );
+        expect(preview.status).toBe('ok');
+      });
     });
 
     it('(e) estado movido entre K-4 y el apply → no transiciona', async () => {

@@ -10,7 +10,8 @@ import { settingsLeaveGuard } from './settings-leave.guard';
  *
  * A section that gets its own editors declares its path before `:section`,
  * with `settingsCenterGuard`, `settingsLeaveGuard` and `data: { section: '<id>' }`.
- * An editor of one tab is a page of `:section` (`settings-hosted.routes.ts`).
+ * An editor that also lives in its module is a page of `:section`
+ * (`settings-hosted.routes.ts`).
  */
 export const SETTINGS_CENTER_ROUTES: Routes = [
   {

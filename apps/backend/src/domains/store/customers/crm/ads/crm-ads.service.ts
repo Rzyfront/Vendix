@@ -168,14 +168,17 @@ export class CrmAdsService {
     const timezone = await resolveStoreTimezone(this.prisma, storeId);
     const windowDays = query.window_days ?? DEFAULT_AD_WINDOW_DAYS;
     const dateTo = query.date_to ?? localDateString(new Date(), timezone);
+    // Only `Hasta` means no lower limit; without dates, the last 30 days.
     const dateFrom =
       query.date_from ??
-      new Date(Date.parse(`${dateTo}T00:00:00Z`) - (DEFAULT_RANGE_DAYS - 1) * DAY_MS)
-        .toISOString()
-        .slice(0, 10);
-    if (dateFrom > dateTo) throw new VendixHttpException(ErrorCodes.CRM_AD_004);
+      (query.date_to
+        ? null
+        : new Date(Date.parse(`${dateTo}T00:00:00Z`) - (DEFAULT_RANGE_DAYS - 1) * DAY_MS)
+            .toISOString()
+            .slice(0, 10));
+    if (dateFrom && dateFrom > dateTo) throw new VendixHttpException(ErrorCodes.CRM_AD_004);
     const { startDate, endDate } = resolveLocalDateRange(
-      { date_from: dateFrom, date_to: dateTo },
+      { date_from: dateFrom ?? '1970-01-01', date_to: dateTo },
       timezone,
     );
 
