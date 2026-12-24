@@ -31,6 +31,7 @@ import {
 import {
   clearWinner,
   createMatcher,
+  matchAddition,
   matchScore,
   MatchStatus,
   matchStatus,
@@ -39,6 +40,7 @@ import {
   OPTION_SCORE,
   rankCandidates,
   ScoredCandidate,
+  withoutAgreement,
 } from './chat-order-match.util';
 import { matchPaymentMethod, StorePaymentOption } from './chat-order-payment.util';
 import { CreateChatOrderDto, DraftChatOrderDto } from './dto/chat-orders.dto';
@@ -337,7 +339,10 @@ export class ChatOrdersService {
       );
       return {
         extraction: emptyExtraction(),
-        status: /^(AI_POOL|SUBSCRIPTION)_/.test(code) ? 'no_balance' : 'unavailable',
+        status:
+          /^(AI_POOL|SUBSCRIPTION)_/.test(code) && code !== 'SUBSCRIPTION_INTERNAL_ERROR'
+            ? 'no_balance'
+            : 'unavailable',
       };
     }
   }
@@ -371,10 +376,11 @@ export class ChatOrdersService {
     }> = [];
     for (const line of lines) {
       const wanted = line.variant ? `${line.product} ${line.variant}` : line.product;
+      const said = matchText(wanted);
       const whole = createMatcher(wanted);
       const alone = line.variant ? createMatcher(line.product) : null;
       const ranked = rankCandidates(catalog, (product) =>
-        alone && product.variants.length
+        alone && product.variants.length && withoutAgreement(said, product.words) !== 'opposite'
           ? Math.max(alone(product.words), whole(product.words))
           : whole(product.words),
       );
@@ -410,6 +416,7 @@ export class ChatOrdersService {
           variant_id: this.matchVariant(line, wanted, item),
           option_ids: additions.option_ids,
           unmatched_additions: additions.unmatched,
+          review_additions: additions.review,
         };
       }),
       additions: line.additions,
@@ -423,7 +430,12 @@ export class ChatOrdersService {
     product: CatalogProduct,
   ): number | null {
     if (!product.variants.length) return null;
-    if (product.variants.length === 1) return product.variants[0].id;
+    if (product.variants.length === 1) {
+      // Asked «sin gas» and the only one is «con gas»: the person decides.
+      const [only] = product.variants;
+      const name = matchText(`${product.name} ${only.name}`);
+      return withoutAgreement(matchText(wanted), name) === 'ok' ? only.id : null;
+    }
     if (line.variant) {
       const variantText = line.variant;
       const winner = clearWinner(
@@ -439,22 +451,23 @@ export class ChatOrdersService {
     return exact.length === 1 ? exact[0].id : null;
   }
 
+  /** `unmatched` goes to the note; `review`: the ones of it the store may have. */
   private matchAdditions(
     additions: string[],
     options: Array<{ id: number; name: string }>,
-  ): { option_ids: number[]; unmatched: string[] } {
+  ): { option_ids: number[]; unmatched: string[]; review: string[] } {
     const option_ids: number[] = [];
     const unmatched: string[] = [];
+    const review: string[] = [];
     for (const addition of additions) {
-      const winner = clearWinner(
-        rankCandidates(options, (option) => matchScore(addition, option.name), {
-          min: OPTION_SCORE,
-        }),
-      );
-      if (!winner) unmatched.push(addition);
-      else if (!option_ids.includes(winner.id)) option_ids.push(winner.id);
+      const match = matchAddition(addition, options);
+      // An option is charged once: asking for it twice is also for the person.
+      const repeated = match.option !== null && option_ids.includes(match.option.id);
+      if (match.option && !repeated) option_ids.push(match.option.id);
+      if (!match.option || match.review || repeated) unmatched.push(addition);
+      if (match.review || repeated) review.push(addition);
     }
-    return { option_ids, unmatched };
+    return { option_ids, unmatched, review };
   }
 
   private async optionsOf(storeId: number, productIds: number[]) {

@@ -49,6 +49,9 @@ export interface ChatOrderPricedLine {
   tier: string | null;
 }
 
+/** What the server accepts as the note of an item. */
+const MAX_ITEM_NOTE = 500;
+
 /** How the product is captured: by units, by its sale unit or by weight. */
 type Capture = 'unit' | 'measured' | 'weight';
 
@@ -80,6 +83,8 @@ export class ChatOrderCartService {
   private readonly captures = signal<ReadonlyMap<number, Capture>>(new Map());
   private readonly failedGroups = signal<ReadonlySet<number>>(new Set());
   private promotions: unknown[] | null = null;
+  /** The total on screen may be higher than the one the server saves. */
+  readonly promotionsFailed = signal(false);
   /** Each item of the cart with the lines of the screen it joins. */
   private readonly placed = signal<ReadonlyArray<{ item: CartItem; keys: string[] }>>([]);
 
@@ -178,8 +183,10 @@ export class ChatOrderCartService {
       const response = await firstValueFrom(this.api.getActivePromotions());
       const list = response?.data ?? response;
       this.promotions = Array.isArray(list) ? list : [];
+      this.promotionsFailed.set(false);
     } catch {
       this.promotions = null;
+      this.promotionsFailed.set(true);
     }
   }
 
@@ -218,9 +225,14 @@ export class ChatOrderCartService {
     };
     // The cart puts the newest line first: added backwards it reads in order.
     for (const { request, lines: twins } of groups.reverse()) {
+      const notes = joinedNote(twins);
+      if (notes && notes.length > MAX_ITEM_NOTE) {
+        block(twins, `Las notas de este producto pasan de ${MAX_ITEM_NOTE} caracteres: acórtalas.`);
+        continue;
+      }
       const before = new Set(this.state().items.map((item) => item.id));
       this.cart
-        .addToCart({ ...request, quantity: joinedQuantity(request, twins), notes: joinedNote(twins) })
+        .addToCart({ ...request, quantity: joinedQuantity(request, twins), notes })
         .subscribe({
           next: (state) => {
             const added = state.items.find((item) => !before.has(item.id));

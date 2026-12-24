@@ -1,5 +1,6 @@
 import {
   clearWinner,
+  matchAddition,
   matchScore,
   matchStatus,
   rankCandidates,
@@ -73,6 +74,69 @@ describe('QUI-1312 · coincidencia entre lo que escribe el cliente y el catálog
     ['agua cristal', 'Aguacate Cristal'],
   ])('«%s» nunca da «%s» como seguro, aunque sea lo único', (said, name) => {
     expect(matchStatus(rank(said, [name]))).not.toBe('sure');
+  });
+
+  it.each([
+    ['agua sin gas', ['Agua con gas', 'Agua sin gas'], 'Agua sin gas'],
+    ['agua con gas', ['Agua sin gas', 'Agua con gas'], 'Agua con gas'],
+    ['yogurt sin azúcar ni lactosa', ['Yogurt con azúcar y lactosa', 'Yogurt sin azúcar sin lactosa'], 'Yogurt sin azúcar sin lactosa'],
+  ])('«%s»: gana el que dice lo mismo, no el contrario', (said, names, expected) => {
+    const ranked = rank(said, names);
+    expect(ranked[0].item.name).toBe(expected);
+    expect(matchStatus(ranked)).toBe('sure');
+  });
+
+  it.each([
+    ['agua sin gas', 'Agua con gas'],
+    ['agua con gas', 'Agua sin gas'],
+    ['yogurt sin azúcar', 'Yogurt con azúcar'],
+    ['yogurt sin azúcar', 'Yogurt azúcar'],
+    ['pan sin gluten', 'Pan con gluten'],
+  ])('«%s» muestra «%s», pero no lo elige aunque sea lo único', (said, name) => {
+    const ranked = rank(said, [name]);
+    expect(matchStatus(ranked)).toBe('doubtful');
+    // La ventana elige sola desde 65.
+    expect(ranked[0].score).toBeLessThan(65);
+  });
+
+  it('si el nombre no dice el «sin» del cliente, nunca es seguro', () => {
+    expect(matchStatus(rank('yogurt griego natural alpina sin azúcar', ['Yogurt griego natural alpina']))).toBe('doubtful');
+    expect(matchStatus(rank('agua', ['Agua sin gas']))).toBe('sure');
+  });
+
+  describe('adiciones', () => {
+    const pick = (said: string, names: string[]) => {
+      const { option, review } = matchAddition(said, names.map((name, index) => ({ id: index + 1, name })));
+      return [option?.name ?? null, review];
+    };
+
+    it.each([
+      ['queso extra', ['Queso', 'Tocineta'], 'Queso'],
+      ['queso extra', ['Adición de queso'], 'Adición de queso'],
+      ['queso extra', ['Extra queso'], 'Extra queso'],
+      ['queso extra', ['Queso', 'Extra queso'], 'Extra queso'],
+      ['queso', ['Queso', 'Doble queso'], 'Queso'],
+      ['doble queso', ['Queso', 'Doble queso'], 'Doble queso'],
+      ['porción de papas', ['Papas'], 'Papas'],
+      ['papas', ['Porción adicional de papas'], 'Porción adicional de papas'],
+    ])('«%s» en %j elige «%s»', (said, names, expected) => {
+      expect(pick(said, names)).toEqual([expected, false]);
+    });
+
+    it('«doble» no pierde la cantidad: cobra una y queda por revisar', () => {
+      expect(pick('doble queso', ['Queso'])).toEqual(['Queso', true]);
+      expect(pick('dos porciones de papas', ['Papas'])).toEqual(['Papas', true]);
+    });
+
+    it('no cobra el doble a quien pidió uno, ni elige entre dos parecidas', () => {
+      expect(pick('queso', ['Doble queso'])).toEqual([null, true]);
+      expect(pick('queso', ['Queso azul', 'Queso crema'])).toEqual([null, true]);
+    });
+
+    it('lo que la tienda no tiene no pide revisión y «sin queso» no es queso', () => {
+      expect(pick('aguacate', ['Queso', 'Papas'])).toEqual([null, false]);
+      expect(pick('queso', ['Sin queso'])[0]).toBeNull();
+    });
   });
 
   it('una medida distinta no se confunde por parecido', () => {

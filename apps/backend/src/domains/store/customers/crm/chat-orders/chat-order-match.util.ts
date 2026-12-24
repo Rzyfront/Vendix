@@ -18,6 +18,10 @@ import {
  * «agua» is not «Aguacate»: a name that only resembles one of the customer's
  * words stays below any name that has them all (75 or more) and is never sure.
  *
+ * «sin gas» is not «con gas»: a name that says the opposite of the customer
+ * stays under the score the screen chooses alone (65), and one that does not
+ * say the «sin» of the customer is never sure.
+ *
  * Pure and deterministic: the same text and catalog always give the same
  * number. The AI never produces or changes it.
  */
@@ -30,6 +34,8 @@ const MIN_TYPO_SIMILARITY = 0.55;
 const CLEAR_WORD_SIMILARITY = 0.75;
 /** Under the 75 of a name with every word of the customer. */
 const MAX_WEAK_SCORE = 74;
+/** «con gas» for «sin gas»: shown as an option, never chosen. */
+const MAX_OPPOSITE_SCORE = 60;
 
 /** From here on a name is worth showing. */
 export const MIN_CANDIDATE_SCORE = 45;
@@ -110,11 +116,50 @@ export function wordSimilarity(a: string, b: string): number {
 export interface MatchText {
   tokens: string[];
   joined: string;
+  /** Words said with «sin» before them («sin gas ni azúcar»). */
+  without: string[];
 }
 
 export function matchText(text: unknown): MatchText {
   const tokens = matchTokens(text);
-  return { tokens, joined: tokens.join('') };
+  return { tokens, joined: tokens.join(''), without: wordsWithout(text, tokens) };
+}
+
+function wordsWithout(text: unknown, tokens: string[]): string[] {
+  const without = new Set<string>();
+  // Most names of a catalog do not have it: not normalized twice.
+  if (!/\bsin\b/i.test(String(text ?? ''))) return [];
+  let negated = false;
+  let last = false;
+  for (const word of normalizeSearchText(text).split(' ')) {
+    if (word === 'sin') negated = true;
+    else if (word === 'con') negated = false;
+    else if (word === 'ni') negated = last;
+    else if (tokens.includes(word) && !STOPWORDS_ES_SEARCH.has(word)) {
+      if (negated) without.add(word);
+      last = negated;
+      negated = false;
+    }
+  }
+  return [...without];
+}
+
+const isWord = (a: string, b: string) => wordSimilarity(a, b) >= CLEAR_WORD_SIMILARITY;
+
+/**
+ * `opposite`: one side says «sin» of a word the other one has. `missing`: the
+ * customer said «sin» of something the name does not mention.
+ */
+export function withoutAgreement(said: MatchText, name: MatchText): 'ok' | 'missing' | 'opposite' {
+  if (!said.without.length && !name.without.length) return 'ok';
+  const denies = (a: MatchText, b: MatchText) =>
+    a.without.some((word) =>
+      b.tokens.some((other) => !b.without.includes(other) && isWord(word, other)),
+    );
+  if (denies(said, name) || denies(name, said)) return 'opposite';
+  return said.without.every((word) => name.without.some((other) => isWord(word, other)))
+    ? 'ok'
+    : 'missing';
 }
 
 /**
@@ -129,7 +174,7 @@ export function createMatcher(customerText: string): (name: MatchText) => number
     if (!values) known.set(word, (values = said.tokens.map((own) => wordSimilarity(own, word))));
     return values;
   };
-  return (name) => {
+  const similarity = (name: MatchText): number => {
     if (!said.tokens.length || !name.tokens.length) return 0;
     if (said.joined === name.joined) return 100;
     const best = said.tokens.map(() => 0);
@@ -155,6 +200,12 @@ export function createMatcher(customerText: string): (name: MatchText) => number
     );
     const weak = best.some((value) => value > 0 && value < CLEAR_WORD_SIMILARITY);
     return weak ? Math.min(score, MAX_WEAK_SCORE) : score;
+  };
+  return (name) => {
+    const score = similarity(name);
+    const agreement = withoutAgreement(said, name);
+    if (agreement === 'opposite') return Math.min(score, MAX_OPPOSITE_SCORE);
+    return agreement === 'missing' ? Math.min(score, MAX_WEAK_SCORE) : score;
   };
 }
 
@@ -200,4 +251,53 @@ export function clearWinner<T>(ranked: ReadonlyArray<ScoredCandidate<T>>): T | n
   if (second && top.score !== 100 && top.score - second.score < SURE_LEAD) return null;
   if (second && second.score === top.score) return null;
   return top.item;
+}
+
+/** Words of an add-on that do not say which one it is («queso extra»). */
+const ADDITION_FILLER = new Set([
+  'extra', 'extras', 'adicion', 'adiciones', 'adicional', 'adicionales', 'porcion', 'porciones',
+]);
+const TIMES: Readonly<Record<string, number>> = { doble: 2, dobles: 2, triple: 3, triples: 3 };
+const LEADING_TIMES: Readonly<Record<string, number>> = { dos: 2, tres: 3, '2': 2, '3': 3 };
+
+/** «doble porción de papas» → «de papas», 2 times. */
+function additionCore(text: string): { core: string; times: number } {
+  let times = 1;
+  const words = normalizeSearchText(text).split(' ').filter(Boolean);
+  const rest = words.filter((word, index) => {
+    const said = TIMES[word] ?? (index === 0 ? LEADING_TIMES[word] : undefined);
+    if (said) times = said;
+    return !said && !ADDITION_FILLER.has(word);
+  });
+  return rest.some((word) => !STOPWORDS_ES_SEARCH.has(word))
+    ? { core: rest.join(' '), times }
+    : { core: words.join(' '), times: 1 };
+}
+
+/**
+ * The add-on of the store for what the customer asked. `review`: the store has
+ * something like it, but which one or how many is for the person to decide.
+ */
+export function matchAddition<T extends { id: number; name: string }>(
+  said: string,
+  options: readonly T[],
+): { option: T | null; review: boolean } {
+  const wanted = additionCore(said);
+  const score = createMatcher(wanted.core);
+  const cores = new Map(options.map((option) => [option, additionCore(option.name)]));
+  const ranked = rankCandidates(options, (option) => score(matchText(cores.get(option)?.core)), {
+    max: options.length,
+  });
+  const winnerOf = (times: number): T | null => {
+    const same = ranked.filter(({ item }) => cores.get(item)?.times === times);
+    // «Queso» and «Extra queso» tie: the one written like the customer did.
+    const literal = same.filter(({ item }) => matchScore(said, item.name) === 100);
+    return literal.length === 1 ? literal[0].item : clearWinner(same);
+  };
+  const exact = winnerOf(wanted.times);
+  if (exact) return { option: exact, review: false };
+  // «doble queso» in a store with «Queso»: it is charged once and the person
+  // sees that the double is still to be decided.
+  const single = wanted.times > 1 ? winnerOf(1) : null;
+  return { option: single, review: single !== null || ranked.length > 0 };
 }

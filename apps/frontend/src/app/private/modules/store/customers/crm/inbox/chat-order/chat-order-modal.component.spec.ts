@@ -2,6 +2,7 @@ import {
   CUSTOM_ELEMENTS_SCHEMA,
   Component,
   computed,
+  effect,
   input,
   provideZonelessChangeDetection,
   signal,
@@ -73,6 +74,17 @@ class ShippingStepStub {
   readonly showAddressErrors = signal(false);
   readonly clientDeliveryDetails = signal(null);
   readonly flashValidation = jasmine.createSpy('flashValidation');
+  /** As the real form: another customer starts it over with their saved address. */
+  private customer: number | null = null;
+  constructor() {
+    effect(() => {
+      const customer = (this.cartState() as { customer?: { id: number; addresses?: Array<Record<string, unknown>> } })?.customer;
+      const id = customer?.id ?? null;
+      if (id === this.customer) return;
+      this.customer = id;
+      this.address.set(customer?.addresses?.[0] ?? null);
+    });
+  }
   prefillTypedAddress(address: Record<string, unknown>): void {
     this.address.set(address);
   }
@@ -107,6 +119,7 @@ const candidate = (id: number, name: string, score: number) => ({
   variant_id: null,
   option_ids: [],
   unmatched_additions: [],
+  review_additions: [],
 });
 
 const draftOf = (extra: Partial<ChatOrderDraft> = {}): ChatOrderDraft => ({
@@ -184,6 +197,8 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let tiers: Record<number, { id: number; name: string } | null>;
   let activeTiers: Array<Record<string, unknown>>;
   let orderExtra: Record<string, unknown>;
+  let addresses: Array<Record<string, unknown>>;
+  let promotions: jasmine.Spy;
   const catalog = [
     product(101, 'Hamburguesa', 20000, { product_type: 'prepared', track_inventory: false }),
     product(102, 'Coca-Cola 400', 5000),
@@ -200,6 +215,8 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       { id: 7, name: 'Mayorista', adjustment_type: 'percent_discount', adjustment_value: 10, discount_percentage: 10, is_active: true },
     ];
     orderExtra = {};
+    addresses = [];
+    promotions = jasmine.createSpy('getActivePromotions').and.returnValue(of({ data: [] }));
     inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
     inbox.orderDraft.and.returnValue(of(draftOf()));
     inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: false }));
@@ -249,7 +266,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
               of({ products: catalog.filter((p) => !ids || ids.includes(Number(p.id))) }),
           },
         },
-        { provide: PosApiService, useValue: { getActivePromotions: () => of({ data: [] }) } },
+        { provide: PosApiService, useValue: { getActivePromotions: promotions } },
         {
           provide: PosSaleUnitService,
           useValue: {
@@ -286,7 +303,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         },
         {
           provide: PosCustomerService,
-          useValue: { fetchCustomerById: (id: number) => of({ id, first_name: 'Ana', last_name: 'Ruiz', phone: '300', addresses: [] }) },
+          useValue: { fetchCustomerById: (id: number) => of({ id, first_name: 'Ana', last_name: 'Ruiz', phone: '300', addresses }) },
         },
         { provide: CustomersService, useValue: { getCustomerPriceTier: (id: number) => of(tiers[id] ?? null) } },
         { provide: PosRestaurantIntegrationService, useValue: restaurant },
@@ -477,7 +494,8 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect(text('order-total')).toContain('55000');
       expect(all('read-again').length).toBe(1);
       await press('create-order');
-      expect(sent().message_ids).toEqual([1, 2, 3]);
+      // The order may have been completed by hand from the one it could not read.
+      expect(sent().message_ids).toEqual([1, 2, 3, 4]);
       expect(sent().agreed_payments).toEqual([{ store_payment_method_id: 7 }]);
       expect(sent().sale['delivery_type']).toBe('home_delivery');
     });
@@ -586,6 +604,74 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(inbox.createOrder).not.toHaveBeenCalled();
   });
 
+  describe('the customer arrives after the address', () => {
+    const step = () =>
+      fixture.debugElement.query(By.directive(ShippingStepStub)).componentInstance as ShippingStepStub;
+    const linkCustomer = async () => {
+      fixture.componentRef.setInput('conversation', conversation);
+      await settle();
+      expect(text('order-customer')).toBe('Ana Ruiz');
+    };
+    const SAVED = [{ id: 9, address_line1: 'Calle 10 # 5-20', city: 'Cali' }];
+
+    beforeEach(() => open({ ...conversation, customer: null }));
+
+    for (const saved of [[], SAVED]) {
+      it(`keeps the corrected address (${saved.length} saved)`, async () => {
+        addresses = saved;
+        step().address.update((address) => ({
+          ...address, address_line2: 'Apto 301', latitude: 3.4, longitude: -76.5, pin_confirmed: true,
+        }));
+        await settle();
+        await linkCustomer();
+        expect(step().address()).toEqual(
+          jasmine.objectContaining({
+            address_line1: 'calle 10 #5-20', address_line2: 'Apto 301', latitude: 3.4, longitude: -76.5, phone_number: '300',
+          }),
+        );
+        await press('create-order');
+        expect(sent().sale['customer_id']).toBe(5);
+      });
+    }
+
+    it('without corrections it uses the saved one that is the same', async () => {
+      addresses = SAVED;
+      await linkCustomer();
+      expect(step().address()?.['id']).toBe(9);
+    });
+  });
+
+  it('promotions that do not load are said and can be tried again', async () => {
+    promotions.and.returnValue(throwError(() => new Error('caído')));
+    await open();
+    expect(text('promotions-failed')).toContain('No se cargaron las promociones');
+    promotions.and.returnValue(of({ data: [] }));
+    await press('promotions-failed');
+    expect(all('promotions-failed').length).toBe(0);
+  });
+
+  it('equal products whose notes together are too long say it before creating', async () => {
+    const [burger] = draftOf().lines;
+    inbox.orderDraft.and.returnValue(
+      of(draftOf({ lines: ['a', 'b', 'c'].map((letter) => ({ ...burger, key: letter, note: letter.repeat(200) })) })),
+    );
+    await open();
+    expect(text('line-issue')).toContain('500 caracteres');
+    await press('create-order');
+    expect(inbox.createOrder).not.toHaveBeenCalled();
+  });
+
+  it('a retry with changes says that the order made before does not have them', async () => {
+    await open();
+    inbox.createOrder.and.returnValue(throwError(() => ({ status: 0 })));
+    await press('create-order');
+    inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: true }));
+    await press('line-candidate', 1);
+    await press('create-order');
+    expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('sin tus últimos cambios'));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('messages that already made an order warn and only continue with a new click', async () => {
     await open();
     inbox.createOrder.and.returnValue(
@@ -599,6 +685,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     );
     await press('create-order');
     expect(text('duplicate-order')).toContain('ORD70');
+    expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('ya generaron una orden'));
     expect(created).toEqual([]);
 
     inbox.createOrder.and.returnValue(of({ order_id: 91, order_number: 'ORD91', replayed: false }));

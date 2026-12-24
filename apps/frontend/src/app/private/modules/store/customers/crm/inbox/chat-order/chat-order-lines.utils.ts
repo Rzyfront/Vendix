@@ -125,6 +125,12 @@ export function unmatchedRequests(line: ChatOrderLine): string[] {
   ];
 }
 
+/** Of those, the add-ons the product may have: which one or how many is not clear. */
+export function reviewRequests(line: ChatOrderLine): string[] {
+  if (line.touched.includes('options')) return [];
+  return line.candidates.find((c) => c.product_id === line.product_id)?.review_additions ?? [];
+}
+
 /**
  * Note of the line: the one of the person as typed; otherwise what was read
  * plus what the product could not represent, so nothing asked gets lost.

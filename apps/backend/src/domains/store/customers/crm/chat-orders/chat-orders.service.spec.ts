@@ -146,6 +146,44 @@ describe('QUI-1312 · ChatOrdersService', () => {
       expect(payments.processPosPayment).not.toHaveBeenCalled();
     });
 
+    it('«sin gas» no elige la única variante «con gas» ni da el producto por seguro', async () => {
+      const { service, ai, prisma } = setup();
+      prisma.products.findMany.mockResolvedValue([
+        { id: 20, name: 'Agua', product_variants: [variant(5, 'Con gas')] },
+        { id: 21, name: 'Agua con gas', product_variants: [variant(6, '600ml'), variant(7, '1L')] },
+      ]);
+      ai.run.mockResolvedValue({
+        success: true,
+        content: JSON.stringify({
+          lines: [{ phrase: 'una coca', message_id: 1, product: 'agua', variant: 'sin gas', quantity: 1 }],
+        }),
+      });
+      const draft = await asUser(() => service.draft(5, { message_ids: [1] }, user));
+      const [water, sparkling] = [20, 21].map((id) =>
+        draft.lines[0].candidates.find(({ product_id }) => product_id === id),
+      );
+      expect(water?.variant_id).toBeNull();
+      expect(sparkling?.score).toBeLessThan(65);
+    });
+
+    it('«hielo extra» elige «Hielo»; «doble hielo» lo cobra una vez y pide revisar', async () => {
+      const { service, ai } = setup({
+        messages: [{ ...MESSAGES[0], body: 'una coca con hielo extra, doble hielo y limón' }],
+      });
+      const additionsOf = async (additions: string[]) => {
+        ai.run.mockResolvedValue({
+          success: true,
+          content: JSON.stringify({ lines: [{ ...ANSWER.lines[1], additions }] }),
+        });
+        const draft = await asUser(() => service.draft(5, { message_ids: [1] }, user));
+        const { option_ids, unmatched_additions, review_additions } = draft.lines[0].candidates[0];
+        return [option_ids, unmatched_additions, review_additions];
+      };
+      expect(await additionsOf(['hielo extra'])).toEqual([[90], [], []]);
+      expect(await additionsOf(['doble hielo'])).toEqual([[90], ['doble hielo'], ['doble hielo']]);
+      expect(await additionsOf(['limón'])).toEqual([[], ['limón'], []]);
+    });
+
     it('sin saldo o con la IA caída responde vacío, no error', async () => {
       const { service, ai } = setup();
       ai.run.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.AI_POOL_001));
@@ -154,6 +192,9 @@ describe('QUI-1312 · ChatOrdersService', () => {
       ai.run.mockResolvedValueOnce({ success: true, content: 'no es json' });
       const down = await asUser(() => service.draft(5, { message_ids: [1] }, user));
       expect(down).toMatchObject({ ai_status: 'unavailable', lines: [] });
+      ai.run.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.SUBSCRIPTION_INTERNAL_ERROR));
+      const failed = await asUser(() => service.draft(5, { message_ids: [1] }, user));
+      expect(failed.ai_status).toBe('unavailable');
     });
 
     it('avisa las notas de voz e imágenes que no se leyeron y no gasta IA sin texto', async () => {

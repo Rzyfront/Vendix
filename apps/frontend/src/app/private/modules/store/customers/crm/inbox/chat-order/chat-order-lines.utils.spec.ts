@@ -5,6 +5,7 @@ import {
   mergeLines,
   paymentAmounts,
   paymentsIssue,
+  reviewRequests,
   touch,
   withProduct,
 } from './chat-order-lines.utils';
@@ -21,8 +22,8 @@ const draftLine = (extra: Partial<ChatOrderDraftLine> = {}): ChatOrderDraftLine 
   status: 'doubtful',
   additions: [],
   candidates: [
-    { product_id: 1, name: 'Hamburguesa clásica', score: 86, variant_id: null, option_ids: [], unmatched_additions: [] },
-    { product_id: 2, name: 'Hamburguesa doble', score: 84, variant_id: 21, option_ids: [5], unmatched_additions: ['tocineta'] },
+    { product_id: 1, name: 'Hamburguesa clásica', score: 86, variant_id: null, option_ids: [], unmatched_additions: [], review_additions: [] },
+    { product_id: 2, name: 'Hamburguesa doble', score: 84, variant_id: 21, option_ids: [5], unmatched_additions: ['tocineta'], review_additions: [] },
   ],
   ...extra,
 });
@@ -40,6 +41,16 @@ describe('chat order lines (QUI-1312)', () => {
     const line = lineFromDraft(draftLine({ status: 'not_found', candidates: [], product_text: 'malteada' }));
     expect(line.product_id).toBeNull();
     expect(line.phrase).toBe('dos hamburguesas sin cebolla');
+  });
+
+  it('an add-on to review stays in the note until the person chooses', () => {
+    const [first] = draftLine().candidates;
+    const line = lineFromDraft(
+      draftLine({ candidates: [{ ...first, option_ids: [5], unmatched_additions: ['doble queso'], review_additions: ['doble queso'] }] }),
+    );
+    expect(reviewRequests(line)).toEqual(['doble queso']);
+    expect(lineNote(line)).toBe('sin cebolla, doble queso');
+    expect(reviewRequests({ ...line, touched: touch(line, 'options') })).toEqual([]);
   });
 
   it('a new reading keeps what the person changed and updates the rest', () => {

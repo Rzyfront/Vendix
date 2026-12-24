@@ -18,8 +18,10 @@ export interface ChatOrderCandidate {
   score: number;
   variant_id: number | null;
   option_ids: number[];
-  /** Add-ons the customer asked for and this product does not have. */
+  /** Add-ons the customer asked for that go to the note. */
   unmatched_additions: string[];
+  /** The ones of `unmatched_additions` the product may have: the person decides. */
+  review_additions: string[];
 }
 
 export interface ChatOrderDraftLine {

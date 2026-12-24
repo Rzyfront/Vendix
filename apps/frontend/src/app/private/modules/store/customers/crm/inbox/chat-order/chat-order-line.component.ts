@@ -9,7 +9,7 @@ import {
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import type { Product } from '../../../../pos/services/pos-product.service';
 import { ChatOrderCartService, ChatOrderPricedLine } from './chat-order-cart.service';
-import { ChatOrderLine, lineNote, touch, unmatchedRequests } from './chat-order-lines.utils';
+import { ChatOrderLine, lineNote, reviewRequests, touch, unmatchedRequests } from './chat-order-lines.utils';
 
 /** One product of the order of the chat: what was read, its options and price. */
 @Component({
@@ -79,6 +79,11 @@ import { ChatOrderLine, lineNote, touch, unmatchedRequests } from './chat-order-
           >
             Quitar
           </button>
+        </p>
+      }
+      @if (product() && toReview().length) {
+        <p class="mt-1 break-words text-xs text-warning" data-testid="line-review-additions">
+          Revisa las adiciones: {{ toReview().join(', ') }}
         </p>
       }
       @if (product() && missing().length) {
@@ -224,7 +229,10 @@ export class ChatOrderLineComponent {
   protected readonly variants = computed(() => this.cart.variants(this.line().product_id));
   protected readonly measured = computed(() => this.cart.isMeasured(this.line().product_id));
   protected readonly issue = computed(() => this.priced()?.issue ?? null);
-  protected readonly missing = computed(() => unmatchedRequests(this.line()));
+  protected readonly toReview = computed(() => reviewRequests(this.line()));
+  protected readonly missing = computed(() =>
+    unmatchedRequests(this.line()).filter((text) => !this.toReview().includes(text)),
+  );
   protected readonly note = computed(() => {
     const line = this.line();
     // As it is being typed: trimming here would eat the space between words.
