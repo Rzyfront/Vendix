@@ -19,9 +19,19 @@ const TYPE_WORDS: ReadonlyArray<[type: string, words: RegExp]> = [
   ],
 ];
 
+/** «Nequi» is not «Daviplata», although both are transfers. */
+const BRANDS = /\b(nequi|daviplata|bancolombia|davivienda|visa|mastercard)\b/g;
+
+function anotherBrand(said: string, method: string): boolean {
+  const asked: string[] = said.match(BRANDS) ?? [];
+  const own: string[] = normalizeSearchText(method).match(BRANDS) ?? [];
+  return asked.length > 0 && own.length > 0 && !own.some((brand) => asked.includes(brand));
+}
+
 /**
  * The store's method for what the customer said: first by name («Nequi»), then
- * by kind, only when a single method of that kind exists. Null = the store does
+ * by kind, only when a single method of that kind exists and it is not another
+ * brand («Daviplata» in a store that only has «Nequi»). Null = the store does
  * not have it or it is not clear; the person chooses.
  */
 export function matchPaymentMethod(
@@ -36,7 +46,7 @@ export function matchPaymentMethod(
   for (const [type, words] of TYPE_WORDS) {
     if (!words.test(text)) continue;
     const ofType = methods.filter((method) => method.type === type);
-    if (ofType.length === 1) return ofType[0];
+    if (ofType.length === 1 && !anotherBrand(text, ofType[0].name)) return ofType[0];
   }
   return null;
 }

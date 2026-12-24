@@ -42,6 +42,7 @@ import { PosCustomerSelectorComponent } from '../../../../pos/components/pos-cus
 import { PosOptionSelectorComponent } from '../../../../pos/components/pos-option-selector/pos-option-selector.component';
 import { PosVariantSelectorComponent } from '../../../../pos/components/pos-variant-selector/pos-variant-selector.component';
 import { PosShippingStepComponent } from '../../../../pos/components/pos-checkout-shell/steps/pos-shipping-step.component';
+import type { CartState } from '../../../../pos/models/cart.model';
 import type { PosCustomer } from '../../../../pos/models/customer.model';
 import type { PosShippingMethod } from '../../../../pos/models/shipping.model';
 import { POS_CART_ISOLATED, PosCartService } from '../../../../pos/services/pos-cart.service';
@@ -84,6 +85,7 @@ import {
   mergeLines,
   paymentAmounts,
   paymentsIssue,
+  returnedLines,
   touch,
   withProduct,
 } from './chat-order-lines.utils';
@@ -297,15 +299,20 @@ export class ChatOrderModalComponent implements OnInit {
   protected readonly canOverridePrice = computed(
     () => this.auth.hasPermission('store:pos:shipping_price_override') || this.auth.isOwner(),
   );
+  /** Cart for the delivery form: a note does not ask for the shipping again. */
+  protected readonly shippingCart = computed(() => this.cart.state(), { equal: sameShipment });
   /** Address of the message already placed in the form, and for whom. */
-  private placed: {
-    text: string;
-    customer: number | null;
-    line: string | null;
-    address: AddressPayload | null;
-  } | null = null;
-  /** Address on the form while the order had no customer yet. */
-  private typedAddress: AddressPayload | null = null;
+  private readonly placed = signal<{ text: string; customer: number | null } | null>(null);
+  /** Address the person typed, moved on the map or chose: nothing replaces it. */
+  private readonly handAddress = signal<HandAddress | null>(null);
+  /** Another address of the messages, offered instead of the one of the person. */
+  protected readonly offeredAddress = computed(() => {
+    const text = this.draft()?.delivery.address ?? null;
+    const hand = this.handAddress();
+    return text && hand && this.placed()?.text !== text && !sameText(hand.address.address_line1, text)
+      ? text
+      : null;
+  });
 
   // ── Payment ───────────────────────────────────────────────────────────────
   private readonly methods = signal<PaymentMethod[]>([]);
@@ -382,11 +389,14 @@ export class ChatOrderModalComponent implements OnInit {
       const id = this.customer()?.id ?? null;
       untracked(() => void this.loadCustomerTier(id));
     });
-    // The form starts over when a customer arrives: what was on it is kept here.
+    // The form starts over with another customer: what the person did is kept here.
     effect(() => {
-      const address = this.step()?.address() ?? null;
+      const step = this.step();
+      const address = step?.address() ?? null;
+      const byHand = step?.addressByHand() ?? false;
+      this.customer();
       untracked(() => {
-        if (address && !this.customer()) this.typedAddress = address;
+        if (step) this.keepHandAddress(step, address, byHand);
       });
     });
     // Address of the message into the delivery form. It waits a tick because
@@ -395,7 +405,7 @@ export class ChatOrderModalComponent implements OnInit {
       const step = this.step();
       const text = this.draft()?.delivery.address ?? null;
       const customer = this.customer()?.id ?? null;
-      if (!step || !text || this.customerLoading()) return;
+      if (!step || this.customerLoading() || (!text && !untracked(this.handAddress))) return;
       if (!step.selectedShippingMethod() || !step.methodsLoaded()) return;
       step.addressScope();
       const timer = setTimeout(() => this.placeAddress(step, text, customer));
@@ -466,7 +476,13 @@ export class ChatOrderModalComponent implements OnInit {
     }
     if (seq !== this.seq) return;
     // Edits made while it was reading are not lost.
-    this.lines.set(mergeLines(this.lines(), this.removedLines(), draft.lines));
+    const current = this.lines();
+    const removed = this.removedLines();
+    this.lines.set(mergeLines(current, removed, draft.lines));
+    const returned = returnedLines(current, removed, this.lines());
+    if (returned.length) {
+      this.toast.warning(`Habías quitado y otro mensaje lo pide: ${returned.join(', ')}.`);
+    }
     this.draft.set(draft);
     this.keptAfter.set(null);
     if (!failed) this.readOnce = true;
@@ -764,28 +780,69 @@ export class ChatOrderModalComponent implements OnInit {
     if (mode === 'delivery') this.deliveryUsed.set(true);
   }
 
-  private placeAddress(step: PosShippingStepComponent, text: string, customer: number | null): void {
-    const before = this.placed;
-    if (before?.text === text && before.customer === customer) return;
-    const current = step.address()?.address_line1 ?? null;
-    // Same customer and the address was corrected by hand: it is the good one.
-    if (before && before.customer === customer && current && current !== before.line) return;
-    // Corrected before there was a customer: it is the address of this order,
-    // also when the customer brings a saved one.
-    const typed = before?.customer === null && customer !== null ? this.typedAddress : null;
-    if (before && typed && corrected(typed, before.address)) {
-      this.placed = { ...before, text, customer, line: typed.address_line1 };
-      step.prefillTypedAddress({
-        ...typed,
-        phone_number: typed.phone_number || this.customer()?.phone || null,
-      });
+  private keepHandAddress(
+    step: PosShippingStepComponent,
+    address: AddressPayload | null,
+    byHand: boolean,
+  ): void {
+    const hand = this.handAddress();
+    const customer = this.customer();
+    if (!address) {
+      // «Usar otra dirección»: there is nothing of the person to keep.
+      if (hand && hand.customer === (customer?.id ?? null)) this.handAddress.set(null);
       return;
     }
-    this.placed = { text, customer, line: text, address: null };
+    // The same address with another customer on its way still belongs to the first.
+    if (!byHand || hand?.address === address) return;
+    this.handAddress.set({
+      address,
+      saved: step.addressId() !== null,
+      customer: customer?.id ?? null,
+      phone: customer?.phone ?? null,
+    });
+  }
+
+  /** The person prefers the address of the messages over their own. */
+  protected useMessageAddress(): void {
+    const step = this.step();
+    const text = this.offeredAddress();
+    if (!step || !text) return;
+    this.handAddress.set(null);
+    this.placed.set(null);
+    this.placeAddress(step, text, this.customer()?.id ?? null);
+  }
+
+  private placeAddress(
+    step: PosShippingStepComponent,
+    text: string | null,
+    customer: number | null,
+  ): void {
+    const hand = this.handAddress();
+    if (hand) {
+      if (hand.customer === customer) return;
+      const line = hand.address.address_line1;
+      // It is the address of this order, also with another customer. A saved
+      // one belongs to its customer, unless it is the one of the messages.
+      if (line && (!hand.saved || sameText(line, text ?? ''))) {
+        const phone = this.customer()?.phone || null;
+        const own = hand.address.phone_number;
+        const address: AddressPayload = {
+          ...hand.address,
+          phone_number: own && own !== hand.phone ? own : phone,
+        };
+        this.handAddress.set({ address, saved: false, customer, phone });
+        step.prefillTypedAddress(address);
+        return;
+      }
+      this.handAddress.set(null);
+    }
+    if (!text) return;
+    const before = this.placed();
+    if (before?.text === text && before.customer === customer) return;
+    this.placed.set({ text, customer });
     const saved = this.customer()?.addresses?.find((address) => sameText(address.address_line1, text));
     if (saved) {
       step.selectSavedAddress(saved.id);
-      this.placed.line = saved.address_line1;
       return;
     }
     const read = this.draft();
@@ -794,7 +851,7 @@ export class ChatOrderModalComponent implements OnInit {
     // The city the customer named is never replaced by the one of the store.
     const only = step.addressScope()?.single_municipality ?? null;
     const scope = !said || (only && sameText(only.city, said)) ? (only ?? area) : area;
-    const address: AddressPayload = {
+    step.prefillTypedAddress({
       address_line1: text,
       address_line2: null,
       city: scope?.city ?? said,
@@ -804,9 +861,7 @@ export class ChatOrderModalComponent implements OnInit {
       phone_number: this.customer()?.phone || read?.customer.phone || null,
       latitude: null,
       longitude: null,
-    };
-    this.placed.address = address;
-    step.prefillTypedAddress(address);
+    });
   }
 
   private async loadShipping(): Promise<void> {
@@ -1063,18 +1118,36 @@ function sameText(saved: string | null | undefined, text: string): boolean {
   return clean(saved) !== '' && clean(saved) === clean(text);
 }
 
-/** The person changed something of the address the message brought. */
-function corrected(typed: AddressPayload, placed: AddressPayload | null): boolean {
-  if (!typed.address_line1) return false;
-  if (!placed || typed.pin_confirmed) return true;
-  const same = (a: string | null, b: string | null) => (!a && !b) || sameText(a, b ?? '');
-  return !(
-    (typed.address_line1.trim() === placed.address_line1?.trim() &&
-      same(typed.address_line2, placed.address_line2) &&
-      same(typed.city, placed.city) &&
-      same(typed.state_province, placed.state_province) &&
-      same(typed.postal_code, placed.postal_code) &&
-      same(typed.phone_number, placed.phone_number))
+interface HandAddress {
+  address: AddressPayload;
+  /** It is one of the address book of its customer. */
+  saved: boolean;
+  customer: number | null;
+  phone: string | null;
+}
+
+/** The cart copies its customer every time it is made again. */
+function sameCustomer(a: PosCustomer | null, b: PosCustomer | null): boolean {
+  if (!a || !b) return a === b;
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])] as Array<keyof PosCustomer>;
+  return keys.every((key) => a[key] === b[key]);
+}
+
+/** Nothing the delivery form reads from the cart changed. */
+function sameShipment(a: CartState, b: CartState): boolean {
+  return (
+    sameCustomer(a.customer, b.customer) &&
+    a.summary.total === b.summary.total &&
+    a.items.length === b.items.length &&
+    a.items.every((item, index) => {
+      const other = b.items[index];
+      return (
+        item.itemType === other.itemType &&
+        item.product.id === other.product.id &&
+        item.quantity === other.quantity &&
+        item.totalPrice === other.totalPrice
+      );
+    })
   );
 }
 

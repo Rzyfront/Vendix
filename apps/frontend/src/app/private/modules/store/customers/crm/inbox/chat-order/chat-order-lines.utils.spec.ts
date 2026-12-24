@@ -5,6 +5,7 @@ import {
   mergeLines,
   paymentAmounts,
   paymentsIssue,
+  returnedLines,
   reviewRequests,
   touch,
   unmatchedRequests,
@@ -141,6 +142,15 @@ describe('chat order lines (QUI-1312)', () => {
     const manual = withProduct(manualLine('manual-1'), 9);
     const merged = mergeLines([lineFromDraft(draftLine()), manual], [], []);
     expect(merged.map((l) => l.key)).toEqual(['manual-1']);
+  });
+
+  it('a removed product that another message asks for again is named', () => {
+    const removed = [lineFromDraft(draftLine())];
+    const again = mergeLines([], removed, [draftLine(), draftLine({ key: '12-1', message_id: 12 })]);
+    expect(again.length).toBe(1);
+    expect(returnedLines([], removed, again)).toEqual(['hamburguesa']);
+    expect(returnedLines(again, removed, again)).toEqual([]);
+    expect(returnedLines([], [], again)).toEqual([]);
   });
 
   it('two equal requests stay as two lines with their own key', () => {

@@ -255,6 +255,23 @@ export function mergeLines(
   return uniqueKeys([...read, ...kept]);
 }
 
+/** Products the person had removed that another message asks for again. */
+export function returnedLines(
+  current: ChatOrderLine[],
+  removed: ChatOrderLine[],
+  merged: ChatOrderLine[],
+): string[] {
+  const has = (lines: ChatOrderLine[], text: string) =>
+    lines.some((line) => norm(line.product_text) === norm(text));
+  return [
+    ...new Set(
+      merged
+        .filter((line) => !line.manual && has(removed, line.product_text) && !has(current, line.product_text))
+        .map((line) => line.product_text),
+    ),
+  ];
+}
+
 function keepTouched(line: ChatOrderLine, before: ChatOrderLine): ChatOrderLine {
   const has = (field: ChatOrderField) => before.touched.includes(field);
   const keepsProduct = has('product') || has('options');

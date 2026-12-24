@@ -227,6 +227,41 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(customers.createCustomerAddress).not.toHaveBeenCalled();
   });
 
+  it('QUI-1312: only what the person does marks the address as made by hand', () => {
+    const state = cart();
+    mount({ ...state, linkedOrderId: null, shippingContext: null } as unknown as CartState);
+    const typed = {
+      address_line1: 'calle 10 #5-20', city: 'Cali', state_province: 'Valle del Cauca', country_code: 'CO',
+    } as never;
+    const form = () => {
+      const view = renderClientDeliveryDetails();
+      view.detectChanges();
+      const debug = view.rootNodes
+        .map((node) => getDebugNode(node))
+        .filter((node): node is DebugElement => node instanceof DebugElement)
+        .map((node) => node.query(By.directive(AddressFormFieldsComponent)))
+        .find((node) => !!node);
+      return debug!.componentInstance as AddressFormFieldsComponent;
+    };
+    expect(component.addressByHand()).toBeFalse();
+    component.onSavedAddressTap(33);
+    expect(component.addressByHand()).toBeTrue();
+    component.prefillTypedAddress(typed);
+    const fields = form();
+    fixture.detectChanges();
+    expect(component.addressByHand()).toBeFalse();
+    // Only the pin of the map, without typing anything.
+    fields.onLocated({ lat: 3.4, lng: -76.5 });
+    expect(component.address()).toEqual(
+      jasmine.objectContaining({ address_line1: 'calle 10 #5-20', latitude: 3.4, longitude: -76.5, pin_confirmed: true }),
+    );
+    expect(component.addressByHand()).toBeTrue();
+    // Placed again with its pin: it is not an edit.
+    component.prefillTypedAddress(component.address()!);
+    fixture.detectChanges();
+    expect(component.addressByHand()).toBeFalse();
+  });
+
   it('navigation and the real form initial country/municipality callbacks are not edits', () => {
     mount();
     component.goToShipSubStep(1);

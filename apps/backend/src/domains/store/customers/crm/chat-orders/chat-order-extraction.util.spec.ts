@@ -54,6 +54,21 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     expect(result.customer).toEqual({ name: null, document: null, phone: null, email: null, phrase: null });
   });
 
+  it('la nota y la variante de la línea también salen de los mensajes', () => {
+    const read = (line: Record<string, unknown>, ...said: string[]) =>
+      readExtraction({ lines: [line] }, sources(...said)).lines[0];
+    const burger = { phrase: 'Dos hamburguesas', product: 'hamburguesa' };
+    const said = 'Dos hamburguesas sin cebolla y una coca';
+    expect(read({ ...burger, note: 'alérgico al maní', variant: 'doble' }, said)).toMatchObject({
+      note: null, variant: null,
+    });
+    expect(read({ ...burger, note: 'sin cebolla, alérgico al maní' }, said).note).toBe('sin cebolla');
+    expect(read({ product: 'queso', note: 'bien curado, 1,5 libras' }, 'queso bien curado 1,5 libras').note)
+      .toBe('bien curado, 1,5 libras');
+    expect(read({ product: 'coca', variant: '1.5' }, 'una coca de litro y medio').variant).toBe('1.5');
+    expect(read({ product: 'camisa', variant: 'grande' }, 'dos camisas grandes').variant).toBe('grande');
+  });
+
   it('acepta los datos del cliente aunque cambien los separadores', () => {
     const result = readExtraction(
       { customer: { name: 'Ana Gómez', document: '1.020.304', phone: '300 123 4567', email: 'ANA@x.co' } },

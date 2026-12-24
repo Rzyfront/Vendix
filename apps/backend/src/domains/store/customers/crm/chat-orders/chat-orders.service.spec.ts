@@ -147,7 +147,9 @@ describe('QUI-1312 · ChatOrdersService', () => {
     });
 
     it('«sin gas» no elige la única variante «con gas» ni da el producto por seguro', async () => {
-      const { service, ai, prisma } = setup();
+      const { service, ai, prisma } = setup({
+        messages: [{ ...MESSAGES[0], body: 'una agua sin gas' }],
+      });
       prisma.products.findMany.mockResolvedValue([
         { id: 20, name: 'Agua', product_variants: [variant(5, 'Con gas')] },
         { id: 21, name: 'Agua con gas', product_variants: [variant(6, '600ml'), variant(7, '1L')] },
@@ -155,7 +157,7 @@ describe('QUI-1312 · ChatOrdersService', () => {
       ai.run.mockResolvedValue({
         success: true,
         content: JSON.stringify({
-          lines: [{ phrase: 'una coca', message_id: 1, product: 'agua', variant: 'sin gas', quantity: 1 }],
+          lines: [{ phrase: 'una agua sin gas', message_id: 1, product: 'agua', variant: 'sin gas', quantity: 1 }],
         }),
       });
       const draft = await asUser(() => service.draft(5, { message_ids: [1] }, user));
@@ -409,5 +411,11 @@ describe('QUI-1312 · forma de pago del mensaje', () => {
   it('no adivina si hay dos posibles o ninguna', () => {
     expect(matchPaymentMethod('Daviplata', [transfer, nequi])).toBeNull();
     expect(matchPaymentMethod('tarjeta', [cash, transfer])).toBeNull();
+  });
+
+  it('una marca distinta no es la que pidió', () => {
+    expect(matchPaymentMethod('Daviplata', [cash, nequi])).toBeNull();
+    expect(matchPaymentMethod('transferencia', [cash, nequi])).toBe(nequi);
+    expect(matchPaymentMethod('Daviplata', [cash, transfer])).toBe(transfer);
   });
 });

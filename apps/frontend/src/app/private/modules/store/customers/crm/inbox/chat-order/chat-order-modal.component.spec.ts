@@ -68,6 +68,8 @@ class ShippingStepStub {
   });
   readonly selectedShippingMethod = computed(() => ({ id: this.initialMethodId() }));
   readonly address = signal<Record<string, unknown> | null>(null);
+  readonly addressId = signal<number | null>(null);
+  readonly addressByHand = signal(false);
   readonly shippingCost = computed(() => (this.address() ? 6000 : 0));
   readonly quoteResolving = signal(false);
   readonly canConfirm = computed(() => !!this.address()?.['city']);
@@ -82,14 +84,31 @@ class ShippingStepStub {
       const id = customer?.id ?? null;
       if (id === this.customer) return;
       this.customer = id;
-      this.address.set(customer?.addresses?.[0] ?? null);
+      this.put(customer?.addresses?.[0] ?? null);
+    });
+    effect(() => {
+      this.cartState();
+      this.carts++;
     });
   }
-  prefillTypedAddress(address: Record<string, unknown>): void {
+  /** Times the cart changed: each one asks for the shipping again. */
+  carts = 0;
+  private put(address: Record<string, unknown> | null): void {
     this.address.set(address);
+    this.addressId.set((address?.['id'] as number | undefined) ?? null);
+    this.addressByHand.set(false);
+  }
+  prefillTypedAddress(address: Record<string, unknown>): void {
+    this.put(address);
   }
   selectSavedAddress(id: number): void {
-    this.address.set({ id, address_line1: 'Guardada', city: 'Cali' });
+    this.put({ id, address_line1: 'Guardada', city: 'Cali' });
+  }
+  /** What the person types, moves on the map or taps. */
+  byHand(address: Record<string, unknown>): void {
+    this.address.update((current) => ({ ...current, ...address }));
+    this.addressId.set((this.address()?.['id'] as number | undefined) ?? null);
+    this.addressByHand.set(true);
   }
   buildShippingContext() {
     return { shippingMethodId: 4, shippingCost: 6000, deliveryType: 'home_delivery', shippingAddress: this.address() };
@@ -200,6 +219,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let activeTiers: Array<Record<string, unknown>>;
   let orderExtra: Record<string, unknown>;
   let addresses: Array<Record<string, unknown>>;
+  let phone: string;
   let promotions: jasmine.Spy;
   let optionGroups: jasmine.Spy;
   const catalog = [
@@ -219,6 +239,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     ];
     orderExtra = {};
     addresses = [];
+    phone = '300';
     optionGroups = jasmine.createSpy('getGroupsForProduct').and.returnValue(of([]));
     promotions = jasmine.createSpy('getActivePromotions').and.returnValue(of({ data: [] }));
     inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
@@ -307,7 +328,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         },
         {
           provide: PosCustomerService,
-          useValue: { fetchCustomerById: (id: number) => of({ id, first_name: 'Ana', last_name: 'Ruiz', phone: '300', addresses }) },
+          useValue: { fetchCustomerById: (id: number) => of({ id, first_name: 'Ana', last_name: 'Ruiz', phone, addresses }) },
         },
         { provide: CustomersService, useValue: { getCustomerPriceTier: (id: number) => of(tiers[id] ?? null) } },
         { provide: PosRestaurantIntegrationService, useValue: restaurant },
@@ -623,9 +644,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     for (const saved of [[], SAVED]) {
       it(`keeps the corrected address (${saved.length} saved)`, async () => {
         addresses = saved;
-        step().address.update((address) => ({
-          ...address, address_line2: 'Apto 301', latitude: 3.4, longitude: -76.5, pin_confirmed: true,
-        }));
+        step().byHand({ address_line2: 'Apto 301', latitude: 3.4, longitude: -76.5, pin_confirmed: true });
         await settle();
         await linkCustomer();
         expect(step().address()).toEqual(
@@ -642,6 +661,93 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       addresses = SAVED;
       await linkCustomer();
       expect(step().address()?.['id']).toBe(9);
+    });
+  });
+
+  describe('the address the person made by hand', () => {
+    const step = () =>
+      fixture.debugElement.query(By.directive(ShippingStepStub)).componentInstance as ShippingStepStub;
+    const say = (address: string | null) =>
+      inbox.orderDraft.and.returnValue(of(draftOf({ delivery: { ...draftOf().delivery, address } })));
+    const readAgain = async () => {
+      await press('edit-messages');
+      document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+      await settle();
+      await press('read-again');
+    };
+    const TYPED: Record<string, unknown> = { address_line1: 'Carrera 8 #12-40', address_line2: 'Apto 5', city: 'Cali', latitude: 3.4, longitude: -76.5 };
+
+    for (const [how, address] of [['typed', TYPED], ['saved and tapped', { ...TYPED, id: 9 }]] as Array<[string, Record<string, unknown>]>) {
+      it(`${how} before any message had one stays, and the new one is offered`, async () => {
+        say(null);
+        await open();
+        step().byHand(address);
+        await settle();
+        say('calle 10 #5-20');
+        await readAgain();
+        expect(step().address()).toEqual(jasmine.objectContaining(address));
+        expect(text('offered-address')).toContain('calle 10 #5-20');
+        await press('create-order');
+        expect(inbox.createOrder).toHaveBeenCalledTimes(1);
+        await press('use-message-address');
+        expect(step().address()?.['address_line1']).toBe('calle 10 #5-20');
+        expect(all('offered-address').length).toBe(0);
+      });
+    }
+
+    it('with only the apartment and the pin corrected survives a different reading', async () => {
+      await open();
+      const fix = { address_line2: 'Apto 301', latitude: 3.4, longitude: -76.5, pin_confirmed: true };
+      step().byHand(fix);
+      await settle();
+      expect(all('offered-address').length).toBe(0);
+      say('calle 10 # 5-20 barrio Granada');
+      await readAgain();
+      expect(step().address()).toEqual(jasmine.objectContaining({ address_line1: 'calle 10 #5-20', ...fix }));
+    });
+
+    it('without changes of the person the new reading replaces it', async () => {
+      await open();
+      say('carrera 1 #2-3');
+      await readAgain();
+      expect(step().address()?.['address_line1']).toBe('carrera 1 #2-3');
+    });
+
+    it('goes with the order to another customer, with the phone of that one', async () => {
+      await open();
+      step().byHand({ address_line2: 'Apto 301', phone_number: '300' });
+      await settle();
+      addresses = [{ id: 12, address_line1: 'Otra casa', city: 'Cali' }];
+      phone = '311';
+      fixture.componentRef.setInput('conversation', { ...conversation, customer: { id: 6 } });
+      await settle();
+      expect(step().address()).toEqual(
+        jasmine.objectContaining({ address_line1: 'calle 10 #5-20', address_line2: 'Apto 301', phone_number: '311' }),
+      );
+    });
+
+    it('a saved one of the customer before never passes to another', async () => {
+      say(null);
+      await open();
+      step().byHand({ ...TYPED, id: 9 });
+      await settle();
+      addresses = [{ id: 12, address_line1: 'Otra casa', city: 'Cali' }];
+      fixture.componentRef.setInput('conversation', { ...conversation, customer: { id: 6 } });
+      await settle();
+      expect(step().address()?.['id']).toBe(12);
+    });
+
+    it('typing a note does not ask for the shipping again; another product does', async () => {
+      await open();
+      const before = step().carts;
+      const note = document.querySelector<HTMLInputElement>('#chat-order-products > app-input input')!;
+      note.value = 'tocar el timbre';
+      note.dispatchEvent(new Event('input'));
+      await settle();
+      expect((fixture.componentInstance as unknown as { orderNote(): string }).orderNote()).toBe('tocar el timbre');
+      expect(step().carts).toBe(before);
+      await press('line-candidate', 1);
+      expect(step().carts).toBeGreaterThan(before);
     });
   });
 

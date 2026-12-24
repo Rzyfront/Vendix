@@ -165,13 +165,28 @@ function readAmount(value: unknown): number | null {
   return Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) / 100 : null;
 }
 
+/** Measures said with words («litro y medio» → «1.5»). */
+const MEASURE_WORDS = 'medio media litro kilo libra cuarto docena';
+
+function readVariant(value: unknown, evidence: Evidence): string | null {
+  const variant = asText(value, 80);
+  if (!variant || evidence.share(variant) > 0) return variant;
+  return /\d/.test(variant) && evidence.share(MEASURE_WORDS) > 0 ? variant : null;
+}
+
+/** Only the parts of the note the customer wrote: it reaches the kitchen. */
+function readNote(value: unknown, evidence: Evidence): string | null {
+  const parts = (asText(value) ?? '').split(/;\s*|,\s+/);
+  return parts.filter((part) => evidence.share(part) >= 0.5).join(', ') || null;
+}
+
 function readLine(value: unknown, evidence: Evidence): ExtractedLine | null {
   const raw = asObject(value);
   const phrase = evidence.phrase(raw.phrase);
   const product = asText(raw.product, 120) ?? phrase;
   if (!product || (!phrase && evidence.share(product) === 0)) return null;
   const quantity = Number(raw.quantity);
-  const note = asText(raw.note);
+  const note = readNote(raw.note, evidence);
   // «media libra»: the unit count stays whole and the exact amount in sight.
   const fraction =
     Number.isFinite(quantity) && quantity > 0 && !Number.isInteger(quantity)
@@ -182,7 +197,7 @@ function readLine(value: unknown, evidence: Evidence): ExtractedLine | null {
     message_id: evidence.messageOf(phrase ?? product, raw.message_id),
     product,
     quantity: readQuantity(raw.quantity),
-    variant: asText(raw.variant, 80),
+    variant: readVariant(raw.variant, evidence),
     additions: asArray(raw.additions)
       .map((item) => asText(item, 80))
       .filter((item): item is string => !!item && evidence.share(item) > 0)

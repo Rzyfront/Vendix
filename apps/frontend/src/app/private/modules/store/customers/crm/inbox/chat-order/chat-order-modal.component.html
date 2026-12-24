@@ -257,11 +257,19 @@
                   (ngModelChange)="setShippingMethod($event)"
                 ></app-selector>
               }
+              @if (offeredAddress(); as address) {
+                <div class="flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-primary)]" role="status" data-testid="offered-address">
+                  <span class="min-w-0 flex-1 break-words">El mensaje dice: «{{ address }}»</span>
+                  <app-button variant="outline" size="sm" data-testid="use-message-address" (clicked)="useMessageAddress()">
+                    Usar esta
+                  </app-button>
+                </div>
+              }
               @if (step()?.clientDeliveryDetails(); as details) {
                 <ng-container [ngTemplateOutlet]="details"></ng-container>
               }
               <app-pos-shipping-step
-                [cartState]="cart.state()"
+                [cartState]="shippingCart()"
                 [detailsInCliente]="true"
                 [embedded]="true"
                 [initialMethodId]="methodId()"

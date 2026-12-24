@@ -241,6 +241,8 @@ export class PosShippingStepComponent {
   readonly addressScope = signal<AddressScope | null>(null);
   private readonly shippingEdited = signal(false);
   private readonly freeAddressEdited = signal(false);
+  /** QUI-1312 — la dirección en vista la escribió, ubicó o eligió la persona. */
+  readonly addressByHand = signal(false);
   private quoteGeneration = 0;
   /** Manual tax quotes depend on amount/rate, not on address requotes. */
   private manualQuoteGeneration = 0;
@@ -1126,6 +1128,7 @@ export class PosShippingStepComponent {
     this.typedAddressLocatePending = false;
     this.coordsLocationKey = this.hasCoords(address) ? this.locationKey(address) : null;
     this.savedAddressBackfillAllowed = false;
+    this.addressByHand.set(false);
     this.address.set(address);
     this.initialAddress.set(address);
     this.addressId.set(id);
@@ -1292,6 +1295,7 @@ export class PosShippingStepComponent {
   /** Tap on a saved address of the customer (programmatic selections do not emit). */
   onSavedAddressTap(id: number): void {
     this.selectSavedAddress(id);
+    this.addressByHand.set(true);
     this.selectionMade.emit();
   }
 
@@ -1303,12 +1307,17 @@ export class PosShippingStepComponent {
     // Preserve in-progress edits when the current saved address is already open.
     if (this.addressId() !== id || this.addressCustomerId() !== (customer.id ?? null)) {
       this.selectSavedAddress(id, { backfillCoordinates: false });
+      this.addressByHand.set(true);
     }
     this.addressEditing.set(true);
     if (!this.detailsInCliente()) this.goToShipSubStep(1);
   }
 
   onAddressChange(payload: AddressPayload, formDirty = this.addressForm()?.form.dirty ?? true): void {
+    // QUI-1312 — mover solo el punto de una dirección precargada no marca el
+    // formulario como editado: sin esto el punto corregido se perdía.
+    formDirty ||= !!payload.pin_confirmed && this.isNewTypedAddress() &&
+      this.hasCoords(payload) && !this.sameCoords(payload, this.address());
     // Country/municipality lookup and initial form hydration also emit. Only
     // a dirty form opened deliberately can author an existing order's address.
     if (this.originalShipping() &&
@@ -1330,6 +1339,7 @@ export class PosShippingStepComponent {
     if (!this.hasCoords(payload)) this.coordsLocationKey = null;
     else if (!this.sameCoords(payload, this.address())) this.coordsLocationKey = this.locationKey(payload);
     this.address.set(payload);
+    this.addressByHand.set(true);
     this.addressGeocodePrecision.set(payload.geocode_precision ?? null);
     this.addressPinConfirmed.set(!!payload.pin_confirmed);
     if (!this.manualCostOverride() && !this.isPickupMethod()) {
