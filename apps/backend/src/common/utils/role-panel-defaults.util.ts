@@ -144,6 +144,7 @@ export const ROLE_DEFAULT_PANEL_UI_KEYS: Record<
       'settings_print_formats',
       'settings_templates',
       'settings_imports',
+      'tools_vendix_print',
       'help',
       'help_support',
       'help_center',

@@ -86,6 +86,37 @@ describe('KitchenTicketDataProvider', () => {
     return { prisma, findMany, provider: new KitchenTicketDataProvider(prisma) };
   };
 
+  describe('Vendix Print: hoja de una estación', () => {
+    const siblings = [
+      {
+        ...ticketRow(),
+        items: [
+          item(1, 'pending', { product: { id: 10, name: 'Arroz', kds_id: null } }),
+          item(2, 'pending', { product: { id: 20, name: 'Limonada', kds_id: 12 } }),
+        ],
+      },
+    ];
+
+    it.each([
+      [12, 'Limonada'],
+      [11, 'Arroz'],
+    ])('física: la estación %s recibe solo lo suyo', async (kdsId, name) => {
+      const { provider, prisma } = build({
+        mode: 'physical', ticket: ticketRow({ kds_id: 11 }), siblings,
+      });
+      prisma.kds = { findFirst: jest.fn().mockResolvedValue({ name: 'Área', code: 'area' }) };
+      const data = await provider.fetchDocumentData(3, `1:station:${kdsId}`);
+      expect(data.items.map((i) => i.product_name)).toEqual([name]);
+      expect(data.custom_variables).toMatchObject({ kds_name: 'Área' });
+    });
+
+    it('virtual: el ticket ya es de una estación, sale completo', async () => {
+      const { provider } = build({ ticket: ticketRow({ kds_id: 11 }) });
+      const data = await provider.fetchDocumentData(3, '1:station:12');
+      expect(data.items).toHaveLength(2);
+    });
+  });
+
   it('físico: junta los ítems vivos de todos los tickets de la orden', async () => {
     const { provider, findMany } = build({ mode: 'physical' });
     const data = await provider.fetchDocumentData(3, 1);

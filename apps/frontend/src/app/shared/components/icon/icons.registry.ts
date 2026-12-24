@@ -315,6 +315,7 @@ import {
   UserRound,
   UtensilsCrossed,
   Wifi,
+  Wrench,
   // Alias-only imports (no canonical Lucide name for the legacy key):
   // 'close'      -> X        (already imported)
   // 'bank'       -> Building (already imported)
@@ -805,6 +806,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'user-round': UserRound,
   'utensils-crossed': UtensilsCrossed,
   'wifi': Wifi,
+  wrench: Wrench,
 
   // Aliases for renamed Lucide icons (legacy keys used by app code):
   'line-chart': ChartLine,

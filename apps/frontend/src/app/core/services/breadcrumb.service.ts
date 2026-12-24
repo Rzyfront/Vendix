@@ -1837,6 +1837,12 @@ export class BreadcrumbService {
       icon: 'ticket',
     },
     {
+      path: '/admin/tools/vendix-print',
+      title: 'Vendix Print',
+      parent: 'Herramientas',
+      icon: 'printer',
+    },
+    {
       path: '/admin/help/center',
       title: 'Centro de Ayuda',
       parent: 'Ayuda',

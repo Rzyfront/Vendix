@@ -9,6 +9,9 @@ import {
 } from '../../src/common/constants/lodging-roles.constant';
 import { IMPORT_PERMISSIONS } from '../../src/domains/store/imports/contracts/imports-contract';
 
+/** Vendix Print: enviar a imprimir y resolver una falla. */
+const VENDIX_PRINT_PRINT = 'store:vendix_print:print';
+
 /**
  * permisos-roles F2 (12-dic-2026): permisos de LECTURA u operación que cada
  * rol base ya debía tener por su propósito y por los módulos que su panel por
@@ -3609,6 +3612,28 @@ export async function seedPermissionsAndRoles(
       method: 'GET',
     },
 
+    // Vendix Print: configurar es de dueño/admin/gerente; `print` lo llevan los
+    // roles que ya imprimen; ticket y factura piden además poder abrirlos, así que
+    // cocina solo maneja comandas (migración 20270427091000_vendix_print_permissions).
+    {
+      name: 'store:vendix_print:read',
+      description: 'Ver equipos, impresoras y reglas de Vendix Print',
+      path: '/api/store/vendix-print/agents',
+      method: 'GET',
+    },
+    {
+      name: 'store:vendix_print:manage',
+      description: 'Vincular equipos y configurar impresoras y reglas de Vendix Print',
+      path: '/api/store/vendix-print/pairing-codes',
+      method: 'POST',
+    },
+    {
+      name: 'store:vendix_print:print',
+      description: 'Enviar a imprimir con Vendix Print y resolver fallas de impresión',
+      path: '/api/store/vendix-print/jobs',
+      method: 'POST',
+    },
+
     // Nómina - Empleados
     {
       name: 'store:payroll:employees:create',
@@ -6035,7 +6060,10 @@ export async function seedPermissionsAndRoles(
       // store:pos:access (incluye reembolsos), store:price-tiers:read (sin
       // apply_pricing_tier rompe el cobro) ni store:settings:read (abre pagos
       // y cuentas bancarias): «Para decidir».
-      SUPERVISOR_READ_GAPS_F2.includes(p.name),
+      SUPERVISOR_READ_GAPS_F2.includes(p.name) ||
+      // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+      p.name === VENDIX_PRINT_PRINT,
+
   );
 
   const supervisorSync = await syncRolePermissions(
@@ -6096,7 +6124,10 @@ export async function seedPermissionsAndRoles(
       // remisiones (mueven inventario), store:customers:create (abre la carga
       // masiva y la importación con IA de clientes) ni store:settings:read
       // (abre pagos y cuentas bancarias): «Para decidir».
-      EMPLOYEE_OPERATION_GAPS_F2.includes(p.name),
+      EMPLOYEE_OPERATION_GAPS_F2.includes(p.name) ||
+      // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+      p.name === VENDIX_PRINT_PRINT,
+
   );
 
   const employeeSync = await syncRolePermissions(
@@ -6287,6 +6318,8 @@ export async function seedPermissionsAndRoles(
       // listado respondía 403. Solo leer: crear, editar y convertir llevan
       // precios y quedan «Para decidir».
       CASHIER_READ_GAPS_F2.includes(p.name) ||
+      // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+      p.name === VENDIX_PRINT_PRINT ||
       // NO store:layaway:create (r1 H2): LayawayService.create acepta
       // unit_price/discount_amount del cliente sin exigir
       // store:pos:price_override, y sin store:layaway:read el POS cae en una
@@ -6470,6 +6503,8 @@ export async function seedPermissionsAndRoles(
     // promociones y KDS). Solo leer: abrir/cerrar turno de KDS,
     // cupones, listas de precios y crear/editar reservas quedan «Para decidir».
     ...WAITER_READ_GAPS_F2,
+    // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+    VENDIX_PRINT_PRINT,
   ];
 
   const waiterPermissions = allPermissions.filter((p) =>
@@ -6561,6 +6596,9 @@ export async function seedPermissionsAndRoles(
     'store:production_orders:read',
     'store:production_orders:create',
     'store:production_orders:update',
+    // Vendix Print: solo comandas. Ticket y factura llevan dinero y piden además
+    // un permiso que cocina no tiene (POS_DOCUMENT_PERMISSIONS, ADR-10).
+    VENDIX_PRINT_PRINT,
   ];
 
   const kitchenPermissions = allPermissions.filter((p) =>

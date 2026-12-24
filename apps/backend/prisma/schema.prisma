@@ -1464,6 +1464,10 @@ model stores {
   // Apps — catálogo de aplicaciones web por tienda
   store_apps store_apps[]
   store_app_media               store_app_media[]
+  print_agents                  print_agents[]
+  print_printers                print_printers[]
+  print_routes                  print_routes[]
+  print_jobs                    print_jobs[]
 
   service_stations_store_fkey service_stations[] @relation("service_stations_store_fkey")
   service_station_type_rules_store_fkey service_station_type_rules[] @relation("service_station_type_rules_store_fkey")
@@ -14283,6 +14287,149 @@ model store_print_format_configs {
   @@unique([store_id, format_type])
   @@index([store_id, is_active])
   @@index([organization_id, format_type])
+}
+
+// ============================================
+// VENDIX PRINT (impresión directa por área y caja)
+// ============================================
+
+enum print_job_status_enum {
+  pending
+  sent
+  printed
+  failed
+  cancelled
+  /// Pide decisión de una persona: `error_code` dice por qué (`unconfirmed` =
+  /// se cortó entre imprimir y confirmar; `stale` = venció sin salir).
+  needs_review
+}
+
+/// PC con la app Vendix Print vinculado a UNA tienda. Solo se guarda el hash
+/// del token; null = revocado.
+model print_agents {
+  id              Int       @id @default(autoincrement())
+  store_id        Int
+  name            String    @db.VarChar(100)
+  /// Identificador que genera la app al instalarse: volver a vincular el mismo
+  /// PC reutiliza la fila y conserva sus impresoras y reglas.
+  installation_id String    @db.VarChar(64)
+  token_hash      String?   @unique @db.VarChar(64)
+  app_version     String?   @db.VarChar(40)
+  os_version      String?   @db.VarChar(80)
+  last_seen_at    DateTime? @db.Timestamp(6)
+  revoked_at      DateTime? @db.Timestamp(6)
+  /// Usuario que generó el código con el que se vinculó (auditoría, sin FK).
+  linked_by       Int?
+  created_at      DateTime  @default(now()) @db.Timestamp(6)
+  updated_at      DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store    stores           @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  printers print_printers[]
+  jobs     print_jobs[]
+
+  @@unique([store_id, installation_id])
+  @@unique([id, store_id])
+}
+
+model print_printers {
+  id             Int       @id @default(autoincrement())
+  store_id       Int
+  agent_id       Int
+  /// Nombre estable con el que la app reconoce la impresora en ese PC.
+  printer_key    String    @db.VarChar(200)
+  /// Nombre visible, editable en Vendix. La app no lo pisa.
+  name           String    @db.VarChar(120)
+  connection     String    @default("windows") @db.VarChar(20)
+  paper_width_mm Int       @default(80)
+  /// La tienda la usa (interruptor en Vendix).
+  is_active      Boolean   @default(true)
+  /// El PC la ve hoy (lo reporta la app).
+  is_available   Boolean   @default(true)
+  status_message String?   @db.VarChar(255)
+  created_at     DateTime  @default(now()) @db.Timestamp(6)
+  updated_at     DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store  stores         @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  /// FK compuesta: una impresora nunca puede quedar en otra tienda que su equipo.
+  agent  print_agents   @relation(fields: [agent_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  routes print_routes[]
+  jobs   print_jobs[]
+
+  @@unique([agent_id, printer_key])
+  @@unique([id, store_id])
+  @@index([store_id])
+}
+
+/// Qué documento va a qué impresora. Sin `kds_id` ni `cash_register_id` es la
+/// regla general del documento. Una sola regla por destino: índice único
+/// `print_routes_scope_uq` con COALESCE, que solo existe en SQL (Prisma no
+/// modela índices por expresión).
+model print_routes {
+  id               Int                    @id @default(autoincrement())
+  store_id         Int
+  format_type      print_format_type_enum
+  /// Estación o caja. Sin FK a propósito: borrar una estación debe seguir
+  /// funcionando igual que antes; una regla huérfana no se aplica ni se lista.
+  kds_id           Int?
+  cash_register_id Int?
+  printer_id       Int
+  /// null = las copias de la plantilla.
+  copies           Int?
+  created_at       DateTime               @default(now()) @db.Timestamp(6)
+  updated_at       DateTime               @default(now()) @updatedAt @db.Timestamp(6)
+
+  store   stores         @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  printer print_printers @relation(fields: [printer_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, format_type])
+  @@index([printer_id])
+}
+
+/// Cola de impresión. El documento se guarda ya armado al pedirlo (así un
+/// reintento imprime lo mismo) y se borra al terminar.
+model print_jobs {
+  id                  Int                     @id @default(autoincrement())
+  store_id            Int
+  agent_id            Int
+  printer_id          Int
+  /// null = hoja de prueba.
+  format_type         print_format_type_enum?
+  document_id         String                  @db.VarChar(120)
+  /// Id numérico del documento de origen (comanda, orden o factura).
+  source_id           Int?
+  kds_id              Int?
+  cash_register_id    Int?
+  title               String                  @db.VarChar(160)
+  copies              Int                     @default(1)
+  status              print_job_status_enum   @default(pending)
+  /// Clave contra repetidos: el mismo pedido de impresión entra una sola vez.
+  dedupe_key          String                  @db.VarChar(200)
+  content_html        String?                 @db.Text
+  /// Medidas del papel con las que se armó (`width_mm`, `printable_width_mm`…).
+  content_meta        Json?
+  attempts            Int                     @default(0)
+  /// Identifica una entrega a la app; la confirmación debe traer la misma.
+  claim_id            String?                 @db.VarChar(36)
+  lease_expires_at    DateTime?               @db.Timestamp(6)
+  printing_started_at DateTime?               @db.Timestamp(6)
+  printed_at          DateTime?               @db.Timestamp(6)
+  /// Pasada esta hora no sale solo: pide confirmación.
+  expires_at          DateTime                @db.Timestamp(6)
+  error_code          String?                 @db.VarChar(40)
+  error_message       String?                 @db.VarChar(500)
+  created_by          Int?
+  created_at          DateTime                @default(now()) @db.Timestamp(6)
+  updated_at          DateTime                @default(now()) @updatedAt @db.Timestamp(6)
+
+  store   stores         @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  agent   print_agents   @relation(fields: [agent_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  printer print_printers @relation(fields: [printer_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, dedupe_key])
+  @@index([agent_id, status, id])
+  @@index([store_id, status, id])
+  @@index([store_id, format_type, source_id])
+  @@index([status, updated_at])
 }
 
 // ============================================

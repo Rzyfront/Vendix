@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Vendix Print</title>
+<style>
+  /* Mismos colores y formas que apps/frontend/src/styles.scss */
+  :root {
+    --primary: #2ecc71; --primary-dark: #15803d; --primary-soft: rgba(46, 204, 113, .12);
+    --bg: #f4f4f4; --surface: #fff; --soft: #f8fafc; --border: #e6edf3; --control: #8695a8;
+    --text: #0f172a; --muted: #526075; --error: #b91c1c; --error-soft: #fef2f2;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 Inter, "Segoe UI", system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  h1 { margin: 0; font-size: 17px; }
+  h2 { margin: 0; font-size: 15px; }
+  h3 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+  small, .muted { color: var(--muted); font-size: 12.5px; }
+  .grow { flex: 1; min-width: 0; }
+  main { max-width: 860px; margin: 0 auto; padding: 16px 20px 28px; display: grid; gap: 16px; }
+  [hidden] { display: none !important; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  #impresoras, #pruebas { margin-top: 12px; }
+  .item { border-top: 1px solid var(--border); padding: 14px 0; }
+  .item:last-child { padding-bottom: 0; }
+  .row { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 12px; }
+  .chip { border-radius: 999px; padding: 2px 10px; font-size: 12.5px; background: var(--primary-soft); color: var(--primary-dark); }
+  .chip.gris { background: var(--soft); color: var(--muted); }
+  .chip.mal { background: var(--error-soft); color: var(--error); }
+  button { min-height: 36px; padding: 6px 14px; border: 1px solid var(--control); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+  button:hover { background: var(--soft); }
+  button[aria-pressed="true"] { border-color: var(--primary-dark); background: var(--primary-soft); color: var(--primary-dark); font-weight: 600; }
+  button.main { border-color: var(--primary); background: var(--primary); color: #06281a; font-weight: 600; }
+  button.link { min-height: 0; padding: 2px 4px; border: 0; background: none; color: var(--muted); text-decoration: underline; }
+  button:disabled { opacity: .55; cursor: default; }
+  :focus-visible { outline: 2px solid var(--primary-dark); outline-offset: 2px; }
+  label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+  label.check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text); }
+  label.check input { width: 18px; height: 18px; accent-color: var(--primary-dark); }
+  input[type=text], select { min-height: 36px; padding: 6px 10px; border: 1px solid var(--control); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; }
+  summary { cursor: pointer; margin-top: 12px; color: var(--muted); font-size: 13px; }
+  #codigo { width: 12em; font: 600 18px/1 ui-monospace, Consolas, monospace; letter-spacing: .12em; text-transform: uppercase; }
+  #registro { margin: 12px 0 0; padding: 0; list-style: none; max-height: 260px; overflow: auto; }
+  #registro li { padding: 6px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+  .tests { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 12px; }
+  .tests > div { background: var(--soft); border-radius: 10px; padding: 10px; }
+  .tests p { margin: 0 0 8px; font-weight: 600; font-size: 13px; }
+  .tests button { margin: 0 6px 6px 0; }
+  #aviso { border-radius: 10px; padding: 10px 14px; background: var(--primary-soft); color: var(--primary-dark); overflow-wrap: anywhere; }
+  #aviso.mal { background: var(--error-soft); color: var(--error); }
+  #aviso:empty { display: none; }
+  .error { color: var(--error); }
+  p { margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="grow"><h1>Vendix Print</h1><small>Versión <span id="version"></span></small></div>
+  <span id="conexion" class="chip"></span>
+</header>
+<main>
+  <div id="aviso" role="status" aria-live="polite"></div>
+
+  <section class="card" id="sin-vincular" hidden>
+    <h2>Vincular con Vendix</h2>
+    <p class="muted">En Vendix abre Herramientas → Vendix Print → «Vincular equipo» y escribe aquí el código.</p>
+    <form class="row" id="vincular">
+      <label>Código<input type="text" id="codigo" placeholder="ABCD-2345" maxlength="12" autocomplete="off" spellcheck="false" required></label>
+      <button class="main" id="boton-vincular">Vincular</button>
+    </form>
+  </section>
+
+  <section class="card" id="vinculado" hidden>
+    <div class="head">
+      <div class="grow"><h2 id="tienda"></h2><small id="detalle-enlace"></small></div>
+      <button class="link" id="desvincular">Quitar vínculo</button>
+    </div>
+    <div class="row" id="confirmar" hidden>
+      <span class="grow">Este equipo dejará de imprimir lo de esta tienda. Quítalo también en Vendix para que no le siga mandando hojas.</span>
+      <button id="no-desvincular">Volver</button>
+      <button id="si-desvincular">Quitar vínculo</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Impresoras de este equipo</h2><button id="actualizar">Actualizar</button></div>
+    <p class="muted">Qué imprime cada una y su papel se eligen en Vendix.</p>
+    <div id="impresoras"></div>
+    <details>
+      <summary>Agregar una impresora de red</summary>
+      <form class="row" id="agregar">
+        <label>Dirección IP<input type="text" id="ip" placeholder="192.168.1.50" autocomplete="off" required></label>
+        <label>Puerto<input type="text" id="puerto" value="9100" size="6" inputmode="numeric" required></label>
+        <button>Agregar</button>
+      </form>
+    </details>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Registro</h2><button id="reporte">Guardar reporte</button></div>
+    <ul id="registro"></ul>
+  </section>
+
+  <section class="card" id="resultados" hidden>
+    <h2>Resultados de las pruebas</h2>
+    <div id="pruebas"></div>
+  </section>
+
+  <section class="card">
+    <label class="check"><input type="checkbox" id="inicio">Abrir Vendix Print al iniciar Windows</label>
+    <p class="muted">Al cerrar esta ventana, la app sigue junto al reloj. Para apagarla: clic derecho en el ícono → Salir.</p>
+  </section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const pedir = (tipo, datos = {}) => window.ipc.postMessage(JSON.stringify({ tipo, ...datos }));
+  const DOCS = { ticket: 'Ticket', comanda: 'Comanda' };
+  const VIAS = { diseno: 'Diseño de Vendix', rapida: 'Rápida' };
+  const ROLLOS = { 80: '80 mm', 58: '58 mm' };
+  const LETRAS = { pc850: 'Normal', wpc1252: 'Alternativa 1', pc858: 'Alternativa 2' };
+  let anterior = { impresoras: '', pruebas: '', registro: '' };
+  const abiertas = new Set(); // pruebas desplegadas, por impresora
+  const PASO = { false: 'Con su controlador', true: 'Directo, sin controlador' };
+  let ultimo = null;
+
+  // Todo entra como texto: un nombre de impresora nunca se interpreta como HTML.
+  function el(tag, props = {}, ...hijos) {
+    const e = Object.assign(document.createElement(tag), props);
+    e.append(...hijos.filter((h) => h !== null));
+    return e;
+  }
+
+  function lista(titulo, opciones, valor, cambiar) {
+    const s = el('select', { onchange: () => cambiar(s.value) });
+    for (const [v, t] of Object.entries(opciones)) s.append(el('option', { value: v, textContent: t }));
+    s.value = valor;
+    return el('label', {}, titulo, s);
+  }
+
+  function impresora(p, ocupado) {
+    const ajustar = (cambio) => pedir('ajustar', { id: p.id, ajuste: { roll: p.roll, charset: p.charset, direct: p.direct, ...cambio } });
+    const pruebas = el('div', { className: 'tests' });
+    for (const [doc, nombre] of Object.entries(DOCS)) {
+      const caja = el('div', {}, el('p', { textContent: `Imprimir ${nombre.toLowerCase()}` }));
+      for (const [via, texto] of Object.entries(VIAS)) {
+        const b = el('button', { textContent: texto, disabled: ocupado, onclick: () => pedir('imprimir', { id: p.id, doc, via }) });
+        b.setAttribute('aria-label', `${nombre}, ${texto}, en ${p.nombre}`);
+        caja.append(b);
+      }
+      pruebas.append(caja);
+    }
+    const detalles = el('details', { open: abiertas.has(p.id) },
+      el('summary', { textContent: 'Pruebas y ajustes' }),
+      el('div', { className: 'row' },
+        p.red ? null : lista('Cómo imprime', PASO, String(p.direct), (v) => ajustar({ direct: v === 'true' })),
+        lista('Rollo de la prueba', ROLLOS, p.roll, (roll) => ajustar({ roll })),
+        lista('Letras (solo Rápida)', LETRAS, p.charset, (charset) => ajustar({ charset }))),
+      p.red ? null : el('p', { className: 'muted', textContent: 'Usa «Directo» solo con impresoras de tickets, si no cortan o sacan papel de más.' }),
+      pruebas);
+    detalles.ontoggle = () => (detalles.open ? abiertas.add(p.id) : abiertas.delete(p.id));
+    return el('div', { className: 'item' },
+      el('div', { className: 'head' },
+        el('div', { className: 'grow' },
+          el('h3', { textContent: p.nombre }),
+          el('small', { textContent: p.vendix ? `En Vendix: ${p.vendix}` : p.detalle })),
+        p.red ? el('button', { className: 'link', textContent: 'Quitar', onclick: () => pedir('quitar', { id: p.id }) }) : null,
+        el('span', { className: p.lista ? 'chip' : 'chip mal', textContent: p.estado })),
+      detalles);
+  }
+
+  function prueba(r) {
+    const m = r.measures;
+    const nota = el('input', { type: 'text', value: r.comment, placeholder: 'Qué salió mal o qué te gustó', maxLength: 300 });
+    nota.setAttribute('aria-label', `Comentario de la prueba ${r.number}`);
+    const opinar = (opinion) => pedir('opinar', { numero: r.number, opinion, comentario: nota.value.trim() });
+    nota.onchange = () => opinar(r.opinion);
+    const boton = (valor, texto) => {
+      const b = el('button', { textContent: texto, onclick: () => opinar(r.opinion === valor ? 'pendiente' : valor) });
+      b.setAttribute('aria-pressed', r.opinion === valor);
+      return b;
+    };
+    const total = m.prepare_ms + m.send_ms + (m.queue_ms || 0);
+    const tiempo = `${(total / 1000).toLocaleString('es-CO', { maximumFractionDigits: 2 })} segundos`;
+    return el('div', { className: 'item' },
+      el('h3', { textContent: `Prueba ${r.number} · ${DOCS[r.doc]} · ${VIAS[r.via]} · ${r.roll} mm` }),
+      el('small', { textContent: `${r.printer} · ${r.date}` }),
+      r.error
+        ? el('p', { className: 'error', textContent: r.error })
+        : el('div', {},
+            el('p', { textContent: `Enviada en ${tiempo}` }),
+            ...m.notes.map((n) => el('div', { className: 'muted', textContent: n })),
+            el('div', { className: 'row' }, boton('bien', 'Salió bien'), boton('mal', 'Con problemas'), el('label', { className: 'grow' }, nota))));
+  }
+
+  function enlace(e) {
+    $('sin-vincular').hidden = e.vinculado;
+    $('vinculado').hidden = !e.vinculado;
+    if (!e.vinculado) $('confirmar').hidden = true;
+    $('boton-vincular').disabled = e.esperando;
+    $('boton-vincular').textContent = e.esperando ? 'Vinculando…' : 'Vincular';
+    $('tienda').textContent = e.tienda;
+    const pendientes = e.pendientes === 1 ? ' · 1 impresión en curso' : e.pendientes ? ` · ${e.pendientes} impresiones en curso` : '';
+    $('detalle-enlace').textContent = `Este equipo: ${e.equipo}${pendientes}`;
+    const c = $('conexion');
+    c.textContent = !e.vinculado ? 'Sin vincular' : e.conectado ? 'Conectado' : e.problema ? 'Sin conexión' : 'Conectando…';
+    c.className = !e.vinculado || (!e.conectado && !e.problema) ? 'chip gris' : e.conectado ? 'chip' : 'chip mal';
+    c.title = e.problema;
+  }
+
+  // Lo llama la app cada vez que algo cambia.
+  function pintar(v) {
+    ultimo = v;
+    const ocupado = v.ocupado > 0;
+    $('version').textContent = v.version;
+    $('aviso').textContent = ocupado ? 'Trabajando…' : v.aviso;
+    $('aviso').className = !ocupado && v.falla ? 'mal' : '';
+    $('inicio').checked = v.inicio;
+    $('actualizar').disabled = v.buscando;
+    enlace(v.enlace);
+
+    const impresoras = JSON.stringify([v.impresoras, ocupado, v.buscando && !v.impresoras.length]);
+    if (impresoras !== anterior.impresoras) {
+      anterior.impresoras = impresoras;
+      $('impresoras').replaceChildren(...(v.impresoras.length
+        ? v.impresoras.map((p) => impresora(p, ocupado))
+        : [el('p', { textContent: v.buscando ? 'Buscando…' : 'Windows no tiene impresoras de papel instaladas. Instala la tuya o agrégala por su dirección aquí abajo.' })]));
+    }
+    const registro = JSON.stringify(v.registro);
+    if (registro !== anterior.registro) {
+      anterior.registro = registro;
+      $('registro').replaceChildren(...(v.registro.length
+        ? v.registro.map((l) => el('li', {}, el('small', { textContent: l.fecha }), el('div', { className: l.mal ? 'error' : '', textContent: l.texto })))
+        : [el('li', { className: 'muted', textContent: 'Aquí queda cada impresión y cada falla.' })]));
+    }
+    // Guardar un comentario no redibuja: el clic que lo termina puede ser justo el
+    // de «Salió bien». Tampoco se redibuja mientras la persona escribe.
+    const pruebas = JSON.stringify(v.pruebas.map((r) => ({ ...r, comment: '' })));
+    if (pruebas !== anterior.pruebas && !(document.activeElement.type === 'text' && $('pruebas').contains(document.activeElement))) {
+      anterior.pruebas = pruebas;
+      $('resultados').hidden = !v.pruebas.length;
+      $('pruebas').replaceChildren(...v.pruebas.slice().reverse().map(prueba));
+    }
+  }
+
+  $('pruebas').addEventListener('focusout', () => setTimeout(() => ultimo && pintar(ultimo)));
+  $('vincular').onsubmit = (e) => {
+    e.preventDefault();
+    pedir('vincular', { codigo: $('codigo').value });
+    $('boton-vincular').disabled = true;
+  };
+  $('desvincular').onclick = () => { $('confirmar').hidden = false; $('no-desvincular').focus(); };
+  $('no-desvincular').onclick = () => { $('confirmar').hidden = true; $('desvincular').focus(); };
+  $('si-desvincular').onclick = () => { $('confirmar').hidden = true; $('codigo').value = ''; pedir('desvincular'); };
+  $('actualizar').onclick = () => pedir('actualizar');
+  $('reporte').onclick = () => pedir('reporte');
+  $('inicio').onchange = (e) => pedir('inicio', { activo: e.target.checked });
+  $('agregar').onsubmit = (e) => {
+    e.preventDefault();
+    pedir('agregar', { ip: $('ip').value, puerto: $('puerto').value });
+  };
+  pedir('listo');
+</script>
+</body>
+</html>
