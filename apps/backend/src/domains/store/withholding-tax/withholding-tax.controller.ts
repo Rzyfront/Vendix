@@ -17,6 +17,7 @@ import {
   UpdateWithholdingConceptDto,
   CalculateWithholdingDto,
   CreateUvtValueDto,
+  FollowOfficialConceptDto,
   PreviewWithholdingDto,
   CalculationsQueryDto,
   LateWithholdingsQueryDto,
@@ -100,8 +101,8 @@ export class WithholdingTaxController {
 
   @Get('concepts')
   @Permissions('withholding:read')
-  async findAllConcepts() {
-    const result = await this.withholding_tax_service.findAllConcepts();
+  async findAllConcepts(@Query('on_date') on_date?: string) {
+    const result = await this.withholding_tax_service.findAllConcepts(on_date);
     return this.response_service.success(result);
   }
 
@@ -144,6 +145,38 @@ export class WithholdingTaxController {
       result,
       'Withholding concept deactivated successfully',
     );
+  }
+
+  // ===== Tabla oficial (QUI-1208) =====
+
+  @Get('official-concepts')
+  @Permissions('withholding:read')
+  async findOfficialConcepts() {
+    const result = await this.withholding_tax_service.findOfficialConcepts();
+    return this.response_service.success(result);
+  }
+
+  /** Acepta seguir un concepto oficial, en uno propio o creando uno. */
+  @Post('official-concepts/:code/follow')
+  @Permissions('withholding:write')
+  async followOfficialConcept(
+    @Param('code') code: string,
+    @Body() dto: FollowOfficialConceptDto,
+  ) {
+    const result = await this.withholding_tax_service.followOfficialConcept(
+      code,
+      dto.concept_id,
+    );
+    return this.response_service.success(result);
+  }
+
+  /** Deja de seguir la tabla oficial y vuelve a los valores propios. */
+  @Delete('concepts/:id/official')
+  @Permissions('withholding:write')
+  async unfollowOfficialConcept(@Param('id', ParseIntPipe) id: number) {
+    const result =
+      await this.withholding_tax_service.unfollowOfficialConcept(id);
+    return this.response_service.success(result);
   }
 
   // ===== UVT Values =====

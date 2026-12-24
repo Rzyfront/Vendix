@@ -23,6 +23,8 @@ export interface InvoiceLinePricingSnapshotInput {
   price_unit_quantity?: number;
   unit_code?: string;
   account_code?: string;
+  /** Producto marcado «Excluido de IVA» al facturar (QUI-1208). */
+  iva_excluded?: boolean;
 }
 
 /** Recalculated line values are kept as captured by InvoiceCalculatorService. */
@@ -31,6 +33,7 @@ export interface CalculatedLinePersistenceInput {
   tax_amount: Prisma.Decimal.Value;
   is_inclusive: boolean;
   total_amount: Prisma.Decimal.Value;
+  taxes?: readonly unknown[];
 }
 
 export interface InvoiceTaxPersistenceInput {
@@ -47,6 +50,42 @@ export interface CalculatedLineTaxPersistenceInput {
   omit_tax_total?: boolean;
   taxable_amount: Prisma.Decimal.Value;
   line_extension_amount: Prisma.Decimal.Value;
+  /** Tributos propios de la línea; vacío = la línea no declara ninguno. */
+  taxes?: readonly unknown[];
+  iva_excluded?: boolean;
+}
+
+/**
+ * ¿El documento mezcla un tributo de tarifa 0 % (EXENTO) con líneas de
+ * productos marcados «Excluido de IVA»?
+ *
+ * Son figuras distintas: el exento informa su `TaxTotal` con `Percent 0.00` y
+ * el excluido no informa nada. Con una sola fila de cabecera la diferencia se
+ * pierde, porque la línea sin filas hereda el primer tributo del documento y
+ * saldría declarada exenta. En ese caso el documento guarda su desglose por
+ * línea. Una línea sin tributo que nadie marcó excluida (envío, ítem libre,
+ * producto sin configurar) sigue saliendo como siempre.
+ */
+export function mixesExemptAndExcludedLines(
+  header_taxes: readonly unknown[],
+  lines: readonly {
+    omit_tax_total?: boolean;
+    taxes?: readonly unknown[];
+    iva_excluded?: boolean;
+  }[],
+): boolean {
+  const has_zero_rate = header_taxes.some((tax) => {
+    const rate = (tax as { tax_rate?: Prisma.Decimal.Value | null } | null)
+      ?.tax_rate;
+    return rate != null && new Prisma.Decimal(rate).isZero();
+  });
+  if (!has_zero_rate) return false;
+  return lines.some(
+    (line) =>
+      line.iva_excluded === true &&
+      !line.omit_tax_total &&
+      line.taxes?.length === 0,
+  );
 }
 
 /**
@@ -72,6 +111,9 @@ export function buildInvoiceItemCreateInput(
     price_unit_quantity: snapshot.price_unit_quantity,
     unit_code: snapshot.unit_code,
     account_code: snapshot.account_code,
+    // Una línea con tributo propio (IVA 0 % = exento) no es excluida, aunque el
+    // producto se haya marcado después de venderla.
+    ...(snapshot.iva_excluded && !line.taxes?.length ? { iva_excluded: true } : {}),
     aiu_component: item.aiu_component as AiuComponentValue | undefined,
   };
 }
@@ -102,6 +144,7 @@ export function needsPersistedLineTaxes(
   lines: readonly CalculatedLineTaxPersistenceInput[],
 ): boolean {
   if (header_taxes.length >= 2) return true;
+  if (mixesExemptAndExcludedLines(header_taxes, lines)) return true;
 
   return lines.some(
     (line) =>

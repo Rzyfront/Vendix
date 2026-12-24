@@ -729,6 +729,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
   OFFICIAL_UVT_NOT_FOUND: 'La UVT de ese año no está registrada.',
   OFFICIAL_UVT_YEAR_INVALID:
     'Solo se puede registrar la UVT hasta el año siguiente.',
+  OFFICIAL_FISCAL_NOT_FOUND:
+    'Ese dato de la tabla oficial no existe o no está vigente.',
+  OFFICIAL_FISCAL_EXISTS:
+    'Ya hay una versión de ese código con la misma fecha de inicio.',
+  OFFICIAL_FISCAL_LOCKED:
+    'Esa versión ya está vigente: crea una versión nueva para cambiarla.',
+  OFFICIAL_DOCUMENT_NOT_FOUND:
+    'Ese documento no existe o ya no está publicado.',
+  OFFICIAL_DOCUMENT_FILE_INVALID:
+    'Sube un PDF, Excel (.xlsx o .xls) o CSV de máximo 20 MB.',
+  PROD_IVA_EXCLUDED_001:
+    'Un producto excluido no lleva IVA. Quita el IVA o desmarca «Excluido de IVA».',
+  PROD_FISCAL_CATEGORY_001:
+    'Esa categoría fiscal no está vigente en la tabla oficial.',
   WHT_CONCEPT_DUPLICATE: 'Ya existe un concepto con ese código.',
   WHT_CALCULATION_ERROR: 'Error al calcular la retención.',
   WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING:

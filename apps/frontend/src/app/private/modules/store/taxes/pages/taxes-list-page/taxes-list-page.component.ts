@@ -39,6 +39,7 @@ import { TaxesService } from '../../services';
 import { taxErrorView } from '../../services/tax-request-error';
 import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
+import { ReferenceDocumentsCardComponent } from '../../components/reference-documents-card/reference-documents-card.component';
 import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { OrgFiscalScopeSelectorComponent } from '../../../../organization/shared/components/org-fiscal-scope-selector.component';
@@ -68,6 +69,7 @@ type TaxesStats = TaxCategoryStats;
     PaginationComponent,
     EmptyStateComponent,
     TaxFormModalComponent,
+    ReferenceDocumentsCardComponent,
   ],
   templateUrl: './taxes-list-page.component.html',
   styleUrl: './taxes-list-page.component.scss',

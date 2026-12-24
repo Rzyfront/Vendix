@@ -494,6 +494,12 @@ export class BreadcrumbService {
       icon: 'calculator',
     },
     {
+      path: '/super-admin/fiscal/official-table',
+      title: 'Tabla oficial fiscal',
+      parent: 'Super Admin',
+      icon: 'landmark',
+    },
+    {
       path: '/super-admin/system/payroll-defaults',
       title: 'Parámetros de Nómina',
       parent: 'Super Admin',

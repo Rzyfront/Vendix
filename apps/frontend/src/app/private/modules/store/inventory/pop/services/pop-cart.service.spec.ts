@@ -817,3 +817,65 @@ describe('PopCartService — QUI-891 la última línea eliminada no resucita', (
     flushPersistence();
   });
 });
+
+describe('PopCartService — retención estimada por tipo de línea (QUI-1208)', () => {
+  it('envía las líneas para separar bienes de servicios, sin fecha: la orden se guarda con la de hoy', async () => {
+    const preview = jasmine
+      .createSpy('previewWithholding')
+      .and.returnValue(of({ lines: [], total_withholding: 25 }));
+    TestBed.configureTestingModule({
+      providers: [
+        PopCartService,
+        { provide: WithholdingTaxService, useValue: { previewWithholding: preview } },
+        {
+          provide: AuthFacade,
+          useValue: { activeFiscalAreas: () => ['accounting'], userStore: () => ({ id: 1 }) },
+        },
+      ],
+    });
+    const service = TestBed.inject(PopCartService);
+    const settle = async () => {
+      TestBed.tick();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    };
+    service.setSupplier(4);
+    service.setOrderDate(new Date(2027, 0, 2));
+    service
+      .addToCart({
+        product: { id: 1, name: 'P', code: 'P', price: 1000, cost: 1000, stock: 1, is_active: true } as unknown as PopProduct,
+        quantity: 1,
+        unit_cost: 1000,
+      })
+      .subscribe();
+    await settle();
+    const request = preview.calls.mostRecent().args[0];
+    expect(request.items).toEqual([
+      { product_id: 1, product_type: null, base: 1000, ivaAmount: 0 },
+    ]);
+    expect(request.on_date).toBeUndefined();
+    expect(service.currentState.summary.withholding_amount).toBe(25);
+
+    // Mismo valor con otro concepto y aviso: el resumen también cambia.
+    const lines = [{ concept_code: 'SERV', concept_name: 'Servicios', rate: 0.04, base: 625, amount: 25 }];
+    preview.and.returnValue(
+      of({ lines, total_withholding: 25, review_concepts: ['Honorarios'] }),
+    );
+    service.setSupplier(5);
+    await settle();
+    const honorarios = [{ ...lines[0], concept_code: 'HON', concept_name: 'Honorarios' }];
+    expect(service.currentState.summary.withholding_lines?.[0].concept_code).toBe('SERV');
+    expect(service.currentState.summary.withholding_review).toEqual(['Honorarios']);
+    preview.and.returnValue(of({ lines: honorarios, total_withholding: 25, review_concepts: [] }));
+    service.setSupplier(6);
+    await settle();
+    expect(service.currentState.summary.withholding_lines?.[0].concept_code).toBe('HON');
+    expect(service.currentState.summary.withholding_review).toEqual([]);
+    // Solo cambia el aviso de mercancía: también llega al resumen.
+    preview.and.returnValue(
+      of({ lines: honorarios, total_withholding: 25, review_concepts: [], missing_purchase_concept: true }),
+    );
+    service.setSupplier(7);
+    await settle();
+    expect(service.currentState.summary.withholding_missing_purchase).toBeTrue();
+  });
+});

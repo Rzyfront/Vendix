@@ -6,6 +6,11 @@ import { OrganizationSettings } from '../../../organization/settings/interfaces/
 import { RequestContextService } from '@common/context/request-context.service';
 import { resolveUvt } from '@common/services/uvt-resolver';
 import {
+  resolveOfficialFiscalTable,
+  SALARY_TABLE_CODE,
+} from '@common/services/official-fiscal-resolver';
+import type { Art383Bracket } from './retefuente-art383';
+import {
   PayrollRules,
   PayrollUpdateAvailable,
 } from './interfaces/payroll-rules.interface';
@@ -101,6 +106,19 @@ export class PayrollRulesService {
       accounting_entity_id,
     });
     return uvt?.value ?? null;
+  }
+
+  /**
+   * Tabla de retención sobre salarios vigente en la fecha del período
+   * (QUI-1208). `null` sin versión oficial activa: rige la del código.
+   */
+  async getSalaryTable(period_start: Date): Promise<Art383Bracket[] | null> {
+    const table = await resolveOfficialFiscalTable(this.global_prisma, {
+      kind: 'salary_table',
+      on_date: period_start.toISOString().slice(0, 10),
+      codes: [SALARY_TABLE_CODE],
+    });
+    return table.get(SALARY_TABLE_CODE)?.data.brackets ?? null;
   }
 
   private mergeRules(

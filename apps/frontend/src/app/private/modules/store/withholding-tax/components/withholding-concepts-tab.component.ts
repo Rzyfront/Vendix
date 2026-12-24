@@ -10,8 +10,12 @@ import {
   ToastService,
 } from '../../../../../shared/components';
 import { WithholdingConceptFormModalComponent } from './withholding-concept-form-modal.component';
+import {
+  OfficialConceptsApi,
+  OfficialConceptsModalComponent,
+} from './official-concepts-modal.component';
 import { ApiErrorService } from '../../../../../core/services/api-error.service';
-import { formatRatePercent } from '../utils/withholding-rate.util';
+import { followsLapsedOfficial, formatRatePercent } from '../utils/withholding-rate.util';
 
 /**
  * "Conceptos" tab — CRUD of withholding concepts. Extracted as-is from the
@@ -28,16 +32,23 @@ import { formatRatePercent } from '../utils/withholding-rate.util';
     IconComponent,
     ConfirmationModalComponent,
     WithholdingConceptFormModalComponent,
+    OfficialConceptsModalComponent,
   ],
   template: `
     <!-- Concepts Table -->
     <div class="bg-[var(--color-surface)] rounded-lg shadow">
       <div class="p-4 border-b border-border flex justify-between items-center gap-3">
         <h2 class="text-lg font-semibold text-text-primary">Conceptos de Retención</h2>
-        <app-button variant="primary" size="sm" (clicked)="openCreateModal()">
-          <app-icon name="plus" [size]="16" slot="icon"></app-icon>
-          Nuevo Concepto
-        </app-button>
+        <div class="flex flex-wrap justify-end gap-2">
+          <app-button variant="outline" size="sm" (clicked)="isOfficialOpen.set(true)">
+            <app-icon name="landmark" [size]="16" slot="icon"></app-icon>
+            Tabla oficial
+          </app-button>
+          <app-button variant="primary" size="sm" (clicked)="openCreateModal()">
+            <app-icon name="plus" [size]="16" slot="icon"></app-icon>
+            Nuevo Concepto
+          </app-button>
+        </div>
       </div>
       @if (loadError(); as msg) {
         <div class="p-4">
@@ -66,10 +77,17 @@ import { formatRatePercent } from '../utils/withholding-rate.util';
             @for (concept of concepts(); track concept.id) {
               <tr class="hover:bg-[var(--color-surface-secondary)]">
                 <td class="px-4 py-3 text-sm font-mono">{{ concept.code }}</td>
-                <td class="px-4 py-3 text-sm">{{ concept.name }}</td>
+                <td class="px-4 py-3 text-sm">
+                  {{ concept.name }}
+                  @if (concept.official; as official) {
+                    <span class="block text-xs text-text-secondary">Sigue la tabla oficial: {{ official.name }}</span>
+                  } @else if (followsLapsedOfficial(concept)) {
+                    <span class="block text-xs text-warning">El valor oficial ya no está vigente: se aplica tu tarifa. Revísala en «Tabla oficial».</span>
+                  }
+                </td>
                 <td class="px-4 py-3 text-sm hidden md:table-cell">{{ withholdingTypeLabel(concept.withholding_type) }}</td>
-                <td class="px-4 py-3 text-sm text-right">{{ formatRate(concept.rate) }}</td>
-                <td class="px-4 py-3 text-sm text-right hidden md:table-cell">{{ concept.min_uvt_threshold }}</td>
+                <td class="px-4 py-3 text-sm text-right">{{ formatRate(concept.official?.rate ?? concept.rate) }}</td>
+                <td class="px-4 py-3 text-sm text-right hidden md:table-cell">{{ concept.official?.min_uvt_threshold ?? concept.min_uvt_threshold }}</td>
                 <td class="px-4 py-3 text-sm hidden md:table-cell capitalize">{{ concept.applies_to }}</td>
                 <td class="px-4 py-3 text-sm font-mono hidden lg:table-cell">{{ concept.account_code || '—' }}</td>
                 <td class="px-4 py-3 text-sm text-center">
@@ -110,6 +128,15 @@ import { formatRatePercent } from '../utils/withholding-rate.util';
       ></app-withholding-concept-form-modal>
     }
 
+    @if (isOfficialOpen()) {
+      <app-official-concepts-modal
+        [concepts]="concepts()"
+        [api]="officialApi"
+        (changed)="onConceptSaved()"
+        (closed)="isOfficialOpen.set(false)"
+      ></app-official-concepts-modal>
+    }
+
     <!-- Delete Confirmation -->
     <app-confirmation-modal
       [(isOpen)]="isDeleteModalOpen"
@@ -140,6 +167,14 @@ export class WithholdingConceptsTabComponent {
 
   readonly isFormModalOpen = signal(false);
   readonly editingConcept = signal<WithholdingConcept | null>(null);
+
+  /** Tabla oficial de la plataforma (QUI-1208): se acepta concepto por concepto. */
+  readonly isOfficialOpen = signal(false);
+  readonly officialApi: OfficialConceptsApi = {
+    list: () => this.service.getOfficialConcepts(),
+    follow: (code, conceptId) => this.service.followOfficialConcept(code, conceptId),
+    unfollow: (conceptId) => this.service.unfollowOfficialConcept(conceptId),
+  };
 
   readonly isDeleteModalOpen = signal(false);
   readonly conceptToDelete = signal<WithholdingConcept | null>(null);
@@ -210,6 +245,8 @@ export class WithholdingConceptsTabComponent {
         },
       });
   }
+
+  readonly followsLapsedOfficial = followsLapsedOfficial;
 
   formatRate(rate: number): string {
     return formatRatePercent(rate);

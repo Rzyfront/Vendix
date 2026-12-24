@@ -276,6 +276,12 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
             placeholder="0"
           ></app-input>
         </div>
+        @if (!isPoMode() && form.controls['invoice_type'].value === 'support_document') {
+          <p class="text-xs text-text-secondary" role="note">
+            Si tu tienda es agente de retención, al emitir se calcula con tu concepto de «Compras», si lo tienes activo.
+            Si pagas honorarios o arriendo, revisa antes esa retención con tu contador.
+          </p>
+        }
 
         <!-- Ítems -->
         <div class="border border-border rounded-lg p-3 space-y-3">
