@@ -17,6 +17,8 @@ function memoryPrisma() {
   const decisions: Record<string, any>[] = [];
   let tableId = 0n;
   let decisionId = 0n;
+  /** `@updatedAt`: every write is later than the one before. */
+  let clock = 0;
   const match = (row: Record<string, any>, where: Record<string, any>) =>
     Object.entries(where).every(([k, v]) => {
       if (v && typeof v === 'object' && 'equals' in v) return JSON.stringify(row[k]) === JSON.stringify(v.equals);
@@ -45,13 +47,13 @@ function memoryPrisma() {
       findMany: jest.fn(async ({ where }) => tables.filter((r) => match(r, where))),
       updateMany: jest.fn(async ({ where, data }) => {
         const hit = tables.filter((r) => match(r, where));
-        hit.forEach((r) => Object.assign(r, data));
+        hit.forEach((r) => Object.assign(r, data, { updated_at: ++clock }));
         return { count: hit.length };
       }),
       create: jest.fn(async ({ data }) => {
         if (tables.some((r) => r.run_id === data.run_id && r.source_id === data.source_id && r.table_key === data.table_key))
           throw Object.assign(new Error('unique'), { code: 'P2002' });
-        const row = { id: ++tableId, is_manual: false, ...data };
+        const row = { id: ++tableId, is_manual: false, updated_at: ++clock, ...data };
         tables.push(row);
         return { id: row.id };
       }),
@@ -224,6 +226,13 @@ describe('ImportCascadePersistenceService', () => {
       expect.objectContaining({ kind: 'movement', status: 'open' }),
       expect.objectContaining({ kind: 'column', chosen: { value: 'sku' }, chosen_by: 'user', suggested: expect.objectContaining({ column_index: 0 }) }),
     ]);
+    // The person answered something else in the old table after a first try without room.
+    await prisma.import_tables.updateMany({ where: { id: prisma.tables[0].id }, data: { target_key: 'products' } });
+    await service.inheritCorrected(RUN, [fixed]);
+    expect(prisma.tables).toHaveLength(2);
+    expect(prisma.tables[1]).toMatchObject({ source_id: 2, target_key: 'products' });
+    const live = prisma.decisions.filter((d: any) => d.table_id === prisma.tables[1].id && d.status !== 'obsolete');
+    expect(live.map((d: any) => d.kind)).toEqual(['movement', 'column']);
     // Another store never reads it.
     await service.inheritCorrected({ ...RUN, store_id: 99 }, [{ ...fixed, table_key: 's9' }]);
     expect(prisma.tables).toHaveLength(2);

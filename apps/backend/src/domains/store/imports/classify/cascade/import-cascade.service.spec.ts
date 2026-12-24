@@ -1181,9 +1181,9 @@ describe('ImportCascadeService · columna Proveedor en productos (§18.4.1)', ()
     expect(notices(table(result, 's1'))).toEqual([]);
   });
 
-  it('«Precio proveedor» no es el proveedor ni el precio de venta: se pregunta', async () => {
+  it.each(['Precio proveedor', 'Marca / Proveedor', 'Código de barras proveedor'])('«%s» no es solo el proveedor: se pregunta', async (header) => {
     const h = harness({ paused: true });
-    const rows = [['Nombre', 'Sku', 'Valor', 'Precio proveedor'], ['Arroz', 'A1', '3000', '2000'], ['Frijol', 'F1', '5000', '4000']];
+    const rows = [['Nombre', 'Sku', 'Valor', header], ['Arroz', 'A1', '3000', '2000'], ['Frijol', 'F1', '5000', '4000']];
     const products = table(await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] }), 's1');
     expect(products.column_map.map((c) => c.field)).toEqual(['name', 'sku', 'base_price', null]);
     expect(products.decisions).toEqual([expect.objectContaining({ kind: 'column', column_index: 3, status: 'open' })]);

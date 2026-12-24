@@ -45,6 +45,7 @@ import {
   VENDIX_TEMPLATE_SYSTEM,
   defaultMovement,
   forcedTargetRule,
+  isProductTarget,
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
@@ -516,7 +517,7 @@ export class ImportCascadeService {
     // §18.4.1: the supplier of a product is not loaded from its column (no
     // suppliers table is derived from it). The columns stay unmapped, without
     // a card, and the table says how to load suppliers.
-    if (target === 'products') {
+    if (isProductTarget(target)) {
       for (const index of w.supplierColumns) {
         w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
       }
@@ -1058,8 +1059,10 @@ export class ImportCascadeService {
     }
     if (result.doubtful_columns.length) notices.push({ key: IMPORT_CASCADE_NOTICES.doubtfulFormat });
 
-    if (w.target === 'products' && w.supplierColumns.some((index) => w.dataColumns.includes(index))) {
+    const suppliers = w.target && isProductTarget(w.target) ? w.supplierColumns.filter((index) => w.dataColumns.includes(index)) : [];
+    if (suppliers.length) {
       notices.push({ key: IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded });
+      result.supplier_columns = suppliers;
     }
     result.notices = notices;
     return result;

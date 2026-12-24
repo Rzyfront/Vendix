@@ -124,7 +124,7 @@ function synonymsOf(spec: CascadeTargetSpec): Record<string, string[]> {
 }
 
 /** Products and the targets that specialize it: their supplier columns are not loaded (§18.4.1). */
-function isProductTarget(key: ImportTargetKey): boolean {
+export function isProductTarget(key: ImportTargetKey): boolean {
   return key === 'products' || IMPORT_TARGET_SPECIALIZES[key] === 'products';
 }
 

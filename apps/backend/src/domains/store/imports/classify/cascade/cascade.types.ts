@@ -234,6 +234,8 @@ export interface CascadeTableResult {
   unsupported_kind?: ImportUnsupportedKind;
   decisions: CascadeDecisionDraft[];
   notices: CascadeNotice[];
+  /** Columns with data the `supplier_column_not_loaded` notice is about. */
+  supplier_columns?: number[];
   cache_hit?: CascadeCacheHit;
   /** The masked payload sent to K for this table, if any (D8, §3.4 rule 12). */
   classifier_payload: ClassifierPayload | null;

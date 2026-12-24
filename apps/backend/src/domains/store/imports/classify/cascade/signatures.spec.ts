@@ -7,7 +7,7 @@ describe('firmas del nivel R', () => {
   it('columnas del proveedor de un producto, con cualquier redacción (§18.4.1)', () => {
     const supplier = ['Proveedor', 'PROVEEDORES', 'Nombre del proveedor', 'Razón social proveedor', 'NIT proveedor', 'N.I.T. del Proveedor', 'Código proveedor', 'Supplier name'];
     expect(supplier.filter((h) => !isSupplierDataHeader(h))).toEqual([]);
-    const other = ['Costo proveedor', 'Referencia del proveedor', 'Precio proveedor', 'Nombre', 'Vendedor', 'NIT'];
+    const other = ['Costo proveedor', 'Referencia del proveedor', 'Precio proveedor', 'Marca / Proveedor', 'Código de barras proveedor', 'EAN proveedor', 'Categoría proveedor', 'Nombre', 'Vendedor', 'NIT'];
     expect(other.filter(isSupplierDataHeader)).toEqual([]);
   });
 

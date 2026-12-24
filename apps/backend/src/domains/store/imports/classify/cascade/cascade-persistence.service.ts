@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from './classifier-level';
-import { IMPORT_IGNORE_COLUMN } from './target-labels';
+import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN } from './target-labels';
 import { cascadeTableRef } from './cascade.types';
 import type { CascadeFormatOp, CascadeRunResult, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import type { MovementKind } from '../../contracts/imports-contract';
@@ -223,7 +223,9 @@ export class ImportCascadePersistenceService {
         const uncarded = this.uncardedChoices(table, previous, kept, asked);
         if (uncarded.length) await this.answerCards(tx, run, id, uncarded);
         const choices = [...kept, ...uncarded];
-        if (choices.length) await this.followPerson(tx, run, id, table, choices, previous);
+        if (choices.length) {
+          await this.followPerson(tx, run, id, { ...table, notices: this.noticesLeft(table, choices) }, choices, previous);
+        }
         if (leftOutByPerson(previous)) await this.keepLeftOut(tx, run, id, previous!);
         return id;
       }) as Promise<bigint>;
@@ -242,14 +244,18 @@ export class ImportCascadePersistenceService {
    * row is born as that table was — with its cards, its columns found again
    * by header — so the analysis keeps those choices exactly as when it reads
    * the same file again. What the levels decided there is decided anew. A
-   * table that already exists (job retry) is left as it is.
+   * table that already exists (job retry, a first try without room in the
+   * staging) is left as it is, unless the person touched the old one later.
    */
   async inheritCorrected(run: CascadePersistRun, tables: readonly CascadeTableInput[]): Promise<void> {
     for (const table of tables) {
       if (table.corrects === undefined) continue;
       const where = { run_id: run.run_id, store_id: run.store_id };
       const key = { source_id: table.source_id, table_key: table.table_key };
-      if (await this.prisma.import_tables.findFirst({ where: { ...where, ...key }, select: { id: true } })) continue;
+      const mine = (await this.prisma.import_tables.findFirst({
+        where: { ...where, ...key },
+        select: { id: true, updated_at: true },
+      })) as { id: bigint; updated_at: Date } | null;
       const old = (await this.prisma.import_tables.findFirst({
         where: { ...where, id: table.corrects },
         select: {
@@ -260,9 +266,10 @@ export class ImportCascadePersistenceService {
           column_map: true,
           decided_by: true,
           layout_ops: true,
+          updated_at: true,
         },
-      })) as PreviousTable | null;
-      if (!old) continue;
+      })) as (PreviousTable & { updated_at: Date }) | null;
+      if (!old || (mine && mine.updated_at >= old.updated_at)) continue;
       const cards = await this.prisma.import_decisions.findMany({
         where: { ...where, table_id: old.id, status: { not: 'obsolete' } },
         select: {
@@ -293,22 +300,32 @@ export class ImportCascadePersistenceService {
         return next ? [next] : [];
       });
       await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-        const created = await tx.import_tables.create({
+        const inherited = {
+          status: old.status,
+          target_key: old.target_key,
+          movement: old.movement,
+          column_map: json(columns),
+          decided_by: old.decided_by === null ? Prisma.DbNull : json(old.decided_by),
+          layout_ops: layout.length ? json(layout) : Prisma.DbNull,
+        };
+        if (mine) {
+          await tx.import_tables.updateMany({ where: { ...where, id: mine.id }, data: inherited });
+          await tx.import_decisions.updateMany({
+            where: { ...where, table_id: mine.id, status: { not: 'obsolete' } },
+            data: { status: 'obsolete' },
+          });
+        }
+        const created = mine ?? (await tx.import_tables.create({
           data: {
             ...where,
             ...key,
+            ...inherited,
             organization_id: run.organization_id,
             locator: table.locator.slice(0, 120),
-            status: old.status,
-            target_key: old.target_key,
-            movement: old.movement,
-            column_map: json(columns),
-            decided_by: old.decided_by === null ? Prisma.DbNull : json(old.decided_by),
             layout: 'grid',
-            layout_ops: layout.length ? json(layout) : Prisma.DbNull,
           },
           select: { id: true },
-        });
+        }));
         const data = (cards as Record<string, unknown>[]).flatMap((card) => {
           const ref = suggestedColumnRef(card.suggested);
           const about = card.suggested as Record<string, unknown>;
@@ -457,6 +474,22 @@ export class ImportCascadePersistenceService {
     return out;
   }
 
+  /** The notices that still hold after what the person had answered: a doubt they settled is not one. */
+  private noticesLeft(table: CascadeTableResult, choices: readonly KeptChoice[]): CascadeTableResult['notices'] {
+    const answered = new Map(choices.map((c) => [decisionKey(c.kind, c.column), c.value]));
+    const given = (index: number) => {
+      const field = answered.get(decisionKey('column', columnRef(index)));
+      return field !== undefined && field !== IMPORT_IGNORE_COLUMN;
+    };
+    const doubts = table.decisions.filter((d) => d.kind === 'format' && d.status === 'open');
+    const settled = new Set<string>();
+    if (table.supplier_columns?.every(given)) settled.add(IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded);
+    if (doubts.length && doubts.every((d) => answered.has(decisionKey('format', columnRef(d.column_index, d.split_of))))) {
+      settled.add(IMPORT_CASCADE_NOTICES.doubtfulFormat);
+    }
+    return table.notices.filter((n) => !settled.has(n.key));
+  }
+
   /** Cards this analysis opened about something the person had already set. */
   private async answerCards(
     db: Prisma.TransactionClient,
@@ -505,12 +538,14 @@ export class ImportCascadePersistenceService {
     kept: readonly KeptChoice[],
     previous: PreviousTable | null,
   ): Promise<void> {
-    const data: Record<string, unknown> = {};
     const movement = kept.find((c) => c.kind === 'movement');
-    if (movement) {
-      data.movement = movement.value;
-      data.decided_by = json({ ...this.decidedBy(table), movement: { kind: movement.value, decided_by: 'user' } });
-    }
+    const data: Record<string, unknown> = {
+      ...(movement ? { movement: movement.value } : {}),
+      decided_by: json({
+        ...this.decidedBy(table),
+        ...(movement ? { movement: { kind: movement.value, decided_by: 'user' } } : {}),
+      }),
+    };
     const columns = new Map(kept.filter((c) => c.kind === 'column' && c.column).map((c) => [c.column, c.value]));
     const taken = new Set([...columns.values()].filter((field) => field !== IMPORT_IGNORE_COLUMN));
     // Stock column inside a non-inventory table (§5.3.2 b): the chosen movement
@@ -552,7 +587,6 @@ export class ImportCascadePersistenceService {
         }),
       );
     }
-    if (!Object.keys(data).length) return;
     await db.import_tables.updateMany({
       where: { id: tableId, run_id: run.run_id, store_id: run.store_id },
       data,

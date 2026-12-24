@@ -207,10 +207,15 @@ export function headerSignature(headers: readonly string[]): SignatureKind | nul
 }
 
 const SUPPLIER_WORDS = ['proveedor', 'proveedores', 'supplier', 'suppliers', 'vendor', 'vendors'];
-/** With one of these the column is about the product («Costo proveedor», «Referencia del proveedor»). */
+/**
+ * With one of these the column is (also) about the product («Costo proveedor»,
+ * «Marca / Proveedor», «Código de barras proveedor»): the person is asked.
+ */
 const PRODUCT_DATA_WORDS = [
   ...['costo', 'costos', 'coste', 'precio', 'precios', 'valor', 'tarifa', 'descuento', 'cost', 'price', 'discount'],
   ...['referencia', 'ref', 'sku', 'producto', 'articulo', 'item', 'product', 'reference'],
+  ...['barras', 'ean', 'upc', 'gtin', 'barcode', 'marca', 'marcas', 'brand', 'categoria', 'categorias', 'category', 'linea'],
+  ...['descripcion', 'description', 'cantidad', 'stock', 'existencia', 'existencias', 'unidad', 'unidades', 'iva', 'impuesto', 'peso'],
 ];
 
 /** The header names a supplier, in any wording. */
