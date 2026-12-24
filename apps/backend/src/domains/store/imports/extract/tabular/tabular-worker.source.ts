@@ -116,6 +116,23 @@ function fingerprintOf(XLSX, buffer, fileName) {
 // ── Workbooks ──────────────────────────────────────────────────────────────
 const BOMB_MESSAGE = 'Este archivo comprimido declara un contenido mucho mayor del que realmente trae (posible archivo malicioso). No lo podemos abrir.';
 
+/** The XML at «at» opens a row, and not «<rowBreaks>». */
+const isRowTag = (xml, at) => /^<row[\s\/>]/.test(xml.toString('latin1', at, at + 5));
+
+/** Last row any sheet of the ZIP writes, whatever size it declares; 0 when it cannot be told. */
+let lastRowWritten = 0;
+function noteLastRow(name, xml) {
+  if (!SHEET_PART.test(name)) return;
+  let at = xml.lastIndexOf('<row');
+  while (at > 0 && !isRowTag(xml, at)) at = xml.lastIndexOf('<row', at - 1);
+  if (at < 0) return;
+  const given = /\sr\s*=\s*["'](\d+)["']/.exec(xml.toString('latin1', at, xml.indexOf('>', at) + 1));
+  let last = given ? Number(given[1]) : 0;
+  // Without numbers the rows are consecutive.
+  if (!given) for (let i = xml.indexOf('<row'); i >= 0; i = xml.indexOf('<row', i + 4)) if (isRowTag(xml, i)) last++;
+  lastRowWritten = Math.max(lastRowWritten, last);
+}
+
 /**
  * ZIP workbooks (xlsx, ods): SheetJS inflates every part WITHOUT an output
  * cap (with native zlib it ignores the declared size) and the heap limit
@@ -125,19 +142,6 @@ const BOMB_MESSAGE = 'Este archivo comprimido declara un contenido mucho mayor d
  * one that expands past it, or to another size, is a bomb. One entry at a
  * time, its output dropped at once. Returns a failure or null.
  */
-/** Last row any sheet of the ZIP writes, whatever size it declares; 0 when it cannot be told. */
-let lastRowWritten = 0;
-function noteLastRow(name, xml) {
-  if (!SHEET_PART.test(name)) return;
-  const at = xml.lastIndexOf('<row');
-  if (at < 0) return;
-  const given = /\sr\s*=\s*["'](\d+)["']/.exec(xml.toString('latin1', at, xml.indexOf('>', at) + 1));
-  let last = given ? Number(given[1]) : 0;
-  // Without numbers the rows are consecutive.
-  if (!given) for (let i = xml.indexOf('<row'); i >= 0; i = xml.indexOf('<row', i + 4)) last++;
-  lastRowWritten = Math.max(lastRowWritten, last);
-}
-
 function zipWorkbookBomb() {
   if (!(bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04)) return null;
   const AdmZip = require(paths.admZip);
@@ -308,10 +312,10 @@ function countWorkbook(XLSX, wb) {
   return { tables, total, truncated, beyond };
 }
 
-/** Some of these sheets has a value past the read window. Reads them by parts, never whole. */
+/** Some of these sheets has a value past the read window. Reads them by parts, never whole, and all in one go over the file. */
 function hasRowsBeyond(XLSX, indexes) {
-  for (const index of indexes) {
-    for (const ws of longSheet(XLSX, index)) {
+  for (const sheets of longSheets(XLSX, indexes)) {
+    for (const ws of sheets) {
       const range = ws && ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : null;
       if (!range) continue;
       (ws['!data'] || []).forEach((row, r) => {
@@ -451,8 +455,8 @@ function cutSheetXml(xml, rows) {
   let count = 0;
   let last = 0;
   for (let at = xml.indexOf('<row', start); at >= 0 && at < end; at = xml.indexOf('<row', at + 4)) {
+    if (!isRowTag(xml, at)) continue;
     const tag = xml.toString('latin1', at, xml.indexOf('>', at) + 1);
-    if (!/^<row[\s\/>]/.test(tag)) continue;
     const given = /\sr\s*=\s*["'](\d+)["']/.exec(tag);
     const number = given ? Number(given[1]) : last + 1;
     if (number <= last) return null;
@@ -474,13 +478,14 @@ function sheetXmlPart(sheet, n) {
 }
 
 /**
- * The hidden sheet «index» whole, past the read window, as sheets with
- * consecutive rows: xlsx by parts of its XML, so a sheet of a million rows
- * never has more cells in memory than a window; the other formats at once.
+ * The sheets «indexes» whole, past the read window, each time a part of every
+ * one with consecutive rows: xlsx by parts of its XML, so a sheet of a million
+ * rows never has more cells in memory than a window; the other formats give
+ * one whole sheet at a time.
  */
-function* longSheet(XLSX, index) {
+function* longSheets(XLSX, indexes) {
   // Formulas and rich text are not used, and they take a third of the memory.
-  const read = { type: 'buffer', dense: true, cellNF: true, cellHTML: false, cellFormula: false, sheets: [index] };
+  const read = { type: 'buffer', dense: true, cellNF: true, cellHTML: false, cellFormula: false, sheets: indexes };
   let zip = null;
   let sheets = [];
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
@@ -491,15 +496,17 @@ function* longSheet(XLSX, index) {
   }
   if (!sheets.length || sheets.some((s) => !s.cut)) {
     zip = sheets = null;
-    const wb = XLSX.read(bytes, { ...read, sheetRows: SHEET_MAX_ROWS + 1 });
-    yield wb.Sheets[wb.SheetNames[index]];
+    for (const index of indexes) {
+      const wb = XLSX.read(bytes, { ...read, sheets: [index], sheetRows: SHEET_MAX_ROWS + 1 });
+      yield [wb.Sheets[wb.SheetNames[index]]];
+    }
     return;
   }
   const parts = Math.max(...sheets.map((s) => s.cut.cuts.length));
   for (let n = 0; n < parts; n++) {
     for (const s of sheets) s.file.content = sheetXmlPart(s.cut, n);
     const wb = XLSX.parse_zip(zip, { ...read });
-    yield wb.Sheets[wb.SheetNames[index]];
+    yield indexes.map((index) => wb.Sheets[wb.SheetNames[index]]);
   }
 }
 
@@ -507,7 +514,7 @@ function* longSheet(XLSX, index) {
 async function emitLongSheet(XLSX, s) {
   let next = 0;
   let valueRows = 0;
-  for (const ws of longSheet(XLSX, s.index)) {
+  for (const [ws] of longSheets(XLSX, [s.index])) {
     const range = rangeOf(XLSX, ws, s.name);
     if (!range) continue;
     range.s.c = 0;

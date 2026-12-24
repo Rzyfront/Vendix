@@ -475,6 +475,33 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
       await expect(read(zip.toBuffer())).rejects.toBeInstanceOf(ImportRowLimitError);
     });
 
+    it('with page breaks after the rows and a declared size that is not true it is found too', async () => {
+      // The blank rows are not written: only the number of the last row tells it goes on.
+      const zip = new AdmZip(bookOf([['sku', 'precio'], ...data(5), ...Array.from({ length: 40 }, () => []), ['tarde', 1]]));
+      const part = 'xl/worksheets/sheet1.xml';
+      const xml = zip.readAsText(part).replace(/<dimension[^>]*>/, '<dimension ref="A1:B2"/>');
+      zip.updateFile(part, Buffer.from(xml.replace('</sheetData>', '</sheetData><rowBreaks count="1" manualBreakCount="1"><brk id="4" max="16383" man="1"/></rowBreaks>')));
+      await expect(read(zip.toBuffer())).rejects.toBeInstanceOf(ImportRowLimitError);
+    });
+
+    it('next to a long hidden sheet: the short visible ones are read whole, and a cut one is found', async () => {
+      const short = [['sku', 'precio'], ...data(3)];
+      const book = (last: (string | number)[][]) =>
+        buildXlsx({ Costos: [['c'], ...data(40)], Uno: short, Dos: short, Tres: last } as never);
+      const hide = (bytes: Buffer) => {
+        const wb = XLSX.read(bytes);
+        wb.Workbook = { Sheets: wb.SheetNames.map((_, i) => ({ Hidden: i === 0 ? 1 : 0 })) } as never;
+        return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      };
+      const chunks = await read(hide(book(short)));
+      const visible = chunks.filter((c) => !c.hidden).map((c) => [c.locator, c.rows.length]);
+      expect(visible).toEqual([['Uno', 4], ['Dos', 4], ['Tres', 4]]);
+      const cut = [['sku', 'precio'], ...data(5), ...Array.from({ length: 20 }, () => []), ['tarde', 1]];
+      const error = await read(hide(book(cut))).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ImportRowLimitError);
+      expect(await count(hide(book(cut)))).toMatchObject({ truncated: true });
+    });
+
     it('has only blank rows with format: it is read', async () => {
       const bytes = bookOf(BLANK);
       expect(rowsOf(await read(bytes)).filter((r) => r.some(Boolean))).toHaveLength(9);
