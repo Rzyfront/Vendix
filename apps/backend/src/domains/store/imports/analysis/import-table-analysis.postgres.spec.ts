@@ -1460,14 +1460,16 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
   });
 
   it.each([
-    ['pierde', () => undefined],
-    ['repite', (emit: () => void) => (emit(), emit())],
-  ])('u6-21a · si el normalizador %s una fila, el análisis falla y se avisa a la plataforma, sin valores', async (_name, tamper) => {
+    ['pierde una fila', 4, () => undefined],
+    // No gap in the numbers: only the count of the reader can tell.
+    ['pierde la última fila', 7, () => undefined],
+    ['repite una fila', 4, (emit: () => void) => (emit(), emit())],
+  ])('u6-21a · si el normalizador %s, el análisis falla y se avisa a la plataforma, sin valores', async (_name, row, tamper) => {
     const session = TableNormalizerSession.prototype as any;
     const { emit } = session;
     jest.spyOn(session, 'emit').mockImplementation(function (this: unknown, ...args: any[]) {
       const real = () => emit.apply(this, args);
-      return args[1].row_number === 4 ? tamper(real) : real();
+      return args[1].row_number === row ? tamper(real) : real();
     });
     const service = app.get(ImportTableAnalysisService) as any;
     const { alerts } = service;
