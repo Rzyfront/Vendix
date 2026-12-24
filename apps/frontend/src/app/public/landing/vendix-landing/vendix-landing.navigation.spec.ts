@@ -1,9 +1,10 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
-import { By } from '@angular/platform-browser';
+import { By, Title } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { VendixLandingComponent } from './vendix-landing.component';
+import { VENDIX_DOCUMENT_TITLE } from '../../../core/utils/vendix-document-title.util';
 import { TenantFacade } from '../../../core/store/tenant/tenant.facade';
 import { PublicPlansService } from '../../pricing/services/public-plans.service';
 
@@ -13,6 +14,7 @@ import { PublicPlansService } from '../../pricing/services/public-plans.service'
  */
 describe('VendixLandingComponent menu links (SEO-TECH-09)', () => {
   let fixture: ComponentFixture<VendixLandingComponent>;
+  let originalTitle: string;
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
@@ -24,12 +26,21 @@ describe('VendixLandingComponent menu links (SEO-TECH-09)', () => {
         { provide: PublicPlansService, useValue: { list$: of({ success: true, data: [] }) } },
       ],
     }).compileComponents();
+    originalTitle = TestBed.inject(Title).getTitle();
+    TestBed.inject(Title).setTitle('Tienda en línea');
     fixture = TestBed.createComponent(VendixLandingComponent);
     fixture.detectChanges();
     await fixture.whenStable();
   });
 
-  afterEach(() => fixture.destroy());
+  afterEach(() => {
+    fixture.destroy();
+    TestBed.inject(Title).setTitle(originalTitle);
+  });
+
+  it('pone el título de Vendix aunque la pestaña traiga el de otra página', () => {
+    expect(TestBed.inject(Title).getTitle()).toBe(VENDIX_DOCUMENT_TITLE);
+  });
 
   function pricingLinks(): HTMLAnchorElement[] {
     return fixture.debugElement

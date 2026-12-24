@@ -12,8 +12,9 @@ import {
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { CommonModule, DecimalPipe, DOCUMENT, ViewportScroller } from '@angular/common';
-import { DomSanitizer, type SafeResourceUrl } from '@angular/platform-browser';
+import { DomSanitizer, Title, type SafeResourceUrl } from '@angular/platform-browser';
 import { isPlatformBrowser } from '@angular/common';
+import { VENDIX_DOCUMENT_TITLE } from '../../../core/utils/vendix-document-title.util';
 import {
   buildVendixStructuredData,
   VENDIX_JSONLD_IN_SERVER_RENDER,
@@ -835,6 +836,12 @@ export class VendixLandingComponent implements OnInit {
   readonly roiCardState = computed(() =>
     roiCardState(this.loadingPlans(), this.annualSavings()),
   );
+
+  constructor() {
+    // Al volver desde una página prerenderizada o desde el ingreso, la pestaña
+    // conservaba el título de esa página o el neutro de las tiendas.
+    if (this.isBrowser) inject(Title).setTitle(VENDIX_DOCUMENT_TITLE);
+  }
 
   ngOnInit(): void {
     // GA4 solo se carga tras «Aceptar» (SEO-TECH-06); fuera de la portada no mide.
