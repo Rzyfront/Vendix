@@ -2,13 +2,9 @@ import { Prisma } from '@prisma/client';
 
 import { ImportCleanupService } from './import-cleanup.service';
 import {
-  IMPORT_CLEANUP_ITEM_MAX_CHUNKS,
-  IMPORT_CLEANUP_STAGING_CHUNK,
-  IMPORT_CLEANUP_STAGING_MAX_CHUNKS,
   LEGACY_TEMP_PREFIXES,
   importChatAttachmentKeptText,
 } from './import-cleanup.constants';
-import { undoWindowCutoff } from '../contracts/import-decisions';
 import { RequestContextService } from '@common/context/request-context.service';
 import { buildWorld, TENANT_A, TENANT_B } from './testing/import-cleanup-world';
 import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter/dist/constants';
@@ -22,13 +18,10 @@ import { purgeS3Versions } from './import-s3-purge';
  */
 const NOW = new Date('2026-12-07T12:00:00.000Z');
 const H24_AGO = new Date('2026-12-06T12:00:00.000Z');
-const D7_AGO = new Date('2026-11-30T12:00:00.000Z');
 
 function build() {
   const db = {
-    import_runs: { updateMany: jest.fn(), findMany: jest.fn() },
-    import_staging_rows: { findMany: jest.fn(), deleteMany: jest.fn() },
-    import_run_items: { findMany: jest.fn(), updateMany: jest.fn() },
+    import_runs: { updateMany: jest.fn() },
   };
   const prisma = { withoutScope: () => db };
   const s3 = { deleteObjects: jest.fn(), listObjectsPage: jest.fn() };
@@ -86,139 +79,6 @@ describe('ImportCleanupService', () => {
     });
   });
 
-  describe('staging', () => {
-    it('elige expirados, cancelados de más de 24 h y terminados de más de 7 días; nunca applying ni reverting', async () => {
-      const { db, service } = build();
-      db.import_runs.findMany.mockResolvedValue([]);
-
-      await service.purgeStaging(NOW);
-
-      const where = db.import_runs.findMany.mock.calls[0][0].where;
-      expect(where.staging_rows).toEqual({ some: {} });
-      expect(where.OR).toEqual([
-        { status: 'expired' },
-        { status: { in: ['cancelled'] }, created_at: { lte: H24_AGO } },
-        {
-          status: { in: ['completed', 'partial', 'failed', 'reverted'] },
-          updated_at: { lte: D7_AGO },
-        },
-      ]);
-      const statuses = JSON.stringify(where);
-      expect(statuses).not.toContain('applying');
-      expect(statuses).not.toContain('reverting');
-    });
-
-    it('borra las filas por lotes y siempre con el store_id del run', async () => {
-      const { db, service } = build();
-      db.import_runs.findMany.mockResolvedValue([{ id: 10, store_id: 4 }]);
-      const full = Array.from({ length: IMPORT_CLEANUP_STAGING_CHUNK }, (_, i) => ({
-        id: BigInt(i + 1),
-      }));
-      db.import_staging_rows.findMany
-        .mockResolvedValueOnce(full)
-        .mockResolvedValueOnce([{ id: BigInt(9_999_999) }]);
-      db.import_staging_rows.deleteMany
-        .mockResolvedValueOnce({ count: IMPORT_CLEANUP_STAGING_CHUNK })
-        .mockResolvedValueOnce({ count: 1 });
-
-      await expect(service.purgeStaging(NOW)).resolves.toEqual({
-        runs: 1,
-        rows: IMPORT_CLEANUP_STAGING_CHUNK + 1,
-      });
-
-      expect(db.import_staging_rows.findMany).toHaveBeenCalledTimes(2);
-      for (const [args] of db.import_staging_rows.deleteMany.mock.calls) {
-        expect(args.where).toMatchObject({ run_id: 10, store_id: 4 });
-      }
-      expect(db.import_staging_rows.deleteMany.mock.calls[1][0].where.id).toEqual({
-        in: [BigInt(9_999_999)],
-      });
-    });
-
-    it('acota los lotes por pasada; la siguiente pasada continúa', async () => {
-      const { db, service } = build();
-      db.import_runs.findMany.mockResolvedValue([{ id: 10, store_id: 4 }]);
-      const full = Array.from({ length: IMPORT_CLEANUP_STAGING_CHUNK }, (_, i) => ({
-        id: BigInt(i + 1),
-      }));
-      db.import_staging_rows.findMany.mockResolvedValue(full);
-      db.import_staging_rows.deleteMany.mockResolvedValue({
-        count: IMPORT_CLEANUP_STAGING_CHUNK,
-      });
-
-      const res = await service.purgeStaging(NOW);
-
-      expect(db.import_staging_rows.deleteMany).toHaveBeenCalledTimes(
-        IMPORT_CLEANUP_STAGING_MAX_CHUNKS,
-      );
-      expect(res.rows).toBe(IMPORT_CLEANUP_STAGING_MAX_CHUNKS * IMPORT_CLEANUP_STAGING_CHUNK);
-    });
-  });
-
-  describe('retención de before y receipt (ventana de deshacer, 7 días)', () => {
-    const HAS_UNDO = {
-      OR: [
-        { before: { not: Prisma.AnyNull } },
-        { receipt: { not: Prisma.AnyNull } },
-      ],
-    };
-
-    it('el corte de la ventana es el del contrato compartido', () => {
-      expect(undoWindowCutoff(NOW)).toEqual(D7_AGO);
-    });
-
-    it('elige primero los runs vencidos y limpia sus ítems por run_id y store_id, sin borrar la fila', async () => {
-      const { db, service } = build();
-      db.import_runs.findMany.mockResolvedValue([{ id: 10, store_id: 4 }]);
-      db.import_run_items.findMany.mockResolvedValueOnce([{ id: 1n }, { id: 2n }]);
-      db.import_run_items.updateMany.mockResolvedValue({ count: 2 });
-
-      await expect(service.clearExpiredUndoData(NOW)).resolves.toBe(2);
-
-      expect(db.import_runs.findMany.mock.calls[0][0].where).toEqual({
-        status: { notIn: ['applying', 'reverting'] },
-        updated_at: { lte: D7_AGO },
-        items: { some: HAS_UNDO },
-      });
-      expect(db.import_run_items.findMany.mock.calls[0][0].where).toEqual({
-        run_id: 10,
-        store_id: 4,
-        created_at: { lte: D7_AGO },
-        ...HAS_UNDO,
-      });
-      expect(db.import_run_items.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: [1n, 2n] }, run_id: 10, store_id: 4 },
-        data: { before: Prisma.DbNull, receipt: Prisma.DbNull },
-      });
-      expect((db.import_run_items as any).deleteMany).toBeUndefined();
-    });
-
-    it('acota los lotes de ítems por pasada entre todos los runs', async () => {
-      const { db, service } = build();
-      db.import_runs.findMany.mockResolvedValue([
-        { id: 10, store_id: 4 },
-        { id: 11, store_id: 4 },
-      ]);
-      const full = Array.from({ length: 5_000 }, (_, i) => ({ id: BigInt(i + 1) }));
-      db.import_run_items.findMany.mockResolvedValue(full);
-      db.import_run_items.updateMany.mockResolvedValue({ count: 5_000 });
-
-      await service.clearExpiredUndoData(NOW);
-
-      expect(db.import_run_items.updateMany).toHaveBeenCalledTimes(
-        IMPORT_CLEANUP_ITEM_MAX_CHUNKS,
-      );
-    });
-
-    it('no escribe nada si no hay runs con datos de deshacer vencidos', async () => {
-      const { db, service } = build();
-      db.import_runs.findMany.mockResolvedValue([]);
-      await expect(service.clearExpiredUndoData(NOW)).resolves.toBe(0);
-      expect(db.import_run_items.findMany).not.toHaveBeenCalled();
-      expect(db.import_run_items.updateMany).not.toHaveBeenCalled();
-    });
-  });
-
   describe('sweep', () => {
     it('un paso que falla no detiene los demás y queda en el resumen', async () => {
       const { db, service, logger } = build();
@@ -235,11 +95,25 @@ describe('ImportCleanupService', () => {
       };
       (service as any).disposal = disposal;
       db.import_runs.updateMany.mockRejectedValue(new Error('db down'));
-      db.import_runs.findMany.mockResolvedValue([]);
+      const retention = {
+        sweep: jest.fn().mockResolvedValue({
+          runs_closed: 1,
+          runs_purged: 2,
+          staging_rows: 30,
+          items_cleared: 4,
+          tables_anonymized: 2,
+          cache_deleted: 0,
+          errors: ['purge run=x: lock'],
+        }),
+      };
+      (service as any).retention = retention;
 
       const summary = await service.sweep(NOW);
 
-      expect(summary.errors).toEqual(['expire: db down']);
+      expect(summary.errors).toEqual(['expire: db down', 'retention: purge run=x: lock']);
+      // u2-11: staging y datos de las filas, con la misma hora del barrido.
+      expect(retention.sweep).toHaveBeenCalledWith(NOW);
+      expect(summary).toMatchObject({ runs_closed: 1, runs_purged: 2, staging_rows: 30, undo_items_cleared: 4 });
       expect(disposal.sweep).toHaveBeenCalledWith(NOW);
       expect(summary.sources_deleted).toBe(1);
       expect(logger.error).toHaveBeenCalled();
@@ -1231,6 +1105,7 @@ describe('Borrado del original (D5, u2-06)', () => {
     (cleanup as any).logger = cleanupLogger;
     cleanup.onModuleInit();
     expect(cleanupLogger.warn).toHaveBeenCalledWith(expect.stringContaining('NOT deleted (D5)'));
+    expect(cleanupLogger.warn).toHaveBeenCalledWith(expect.stringContaining('NOT deleted (D15)'));
 
     w.disposal.onModuleInit();
     w.cleanup.onModuleInit();
