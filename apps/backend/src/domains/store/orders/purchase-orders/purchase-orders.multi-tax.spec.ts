@@ -780,6 +780,7 @@ describe('PurchaseOrdersService — multi-impuesto de compra (QUI-855)', () => {
 
   it('update() con items: el where de las filas de impuestos usa la relación purchase_order_items', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       purchase_orders: {
         findUnique: jest.fn().mockResolvedValue({
           id: PO_ID,

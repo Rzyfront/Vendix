@@ -49,6 +49,18 @@ export class AdjustmentPartDto {
   amount: number;
 }
 
+/** Quien practicó las retenciones: el banco o la pasarela. */
+export class WithheldByDto {
+  /** Con o sin puntos y dígito de verificación. */
+  @IsString()
+  @MaxLength(20)
+  tax_id: string;
+
+  @IsString()
+  @MaxLength(255)
+  name: string;
+}
+
 export class ApproveAdjustmentDto extends AdjustmentChoiceDto {
   /** Sin ella solo si el valor viene repartido. */
   @ValidateIf((item: ApproveAdjustmentDto) => !item.parts)
@@ -65,6 +77,12 @@ export class ApproveAdjustmentDto extends AdjustmentChoiceDto {
   @ValidateNested({ each: true })
   @Type(() => AdjustmentPartDto)
   parts?: AdjustmentPartDto[];
+
+  /** Obligatorio si alguna parte es una retención. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => WithheldByDto)
+  withheld_by?: WithheldByDto;
 
   /** El valor que la persona vio: si cambió, no se contabiliza. */
   @IsNumber({ maxDecimalPlaces: 2 })

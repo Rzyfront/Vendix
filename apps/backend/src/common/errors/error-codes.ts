@@ -2275,6 +2275,12 @@ export const ErrorCodes = {
     devMessage:
       'Solo una orden de compra en borrador puede editarse o eliminarse',
   },
+  PO_TAX_UNCONFIRMED_001: {
+    code: 'PO_TAX_UNCONFIRMED_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden de compra tiene líneas sin impuesto confirmado y no puede aprobarse',
+  },
   // Cancelar una OC con mercancía ya ingresada exigiría deshacer capas de costeo
   // FIFO, asientos automáticos e IVA descontable ya reconocido. Ese trabajo es
   // del módulo de devoluciones (`return_order_type_enum.purchase_return`), así
