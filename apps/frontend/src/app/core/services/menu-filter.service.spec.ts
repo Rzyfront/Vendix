@@ -2256,8 +2256,9 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
       selectedAppType: signal<string | null>('STORE_ADMIN'),
       isModuleVisible: (key: string) => panelUiState()[key] === true,
       // A store admin: may manage users and AI agents (role gates of the
-      // children), so only panel_ui decides what they see.
-      hasPermission: () => true,
+      // children), so only panel_ui decides what they see. Not the printers, which
+      // stay with their permission alone (`store-admin-tools-menu.spec.ts`).
+      hasPermission: (permission: string) => permission !== 'store:vendix_print:read',
       hasAnyRole: () => false, hasAnyPermission: () => false,
       isOwner: () => owner, isAdmin: () => true,
     };
