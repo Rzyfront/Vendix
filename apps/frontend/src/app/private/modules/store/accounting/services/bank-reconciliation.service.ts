@@ -1,6 +1,10 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
+import {
+  AiJobProgressListener,
+  AiScanJobService,
+} from '../../../../../core/services/ai-scan-job.service';
 import { environment } from '../../../../../../environments/environment';
 import {
   BankAccount,
@@ -13,6 +17,8 @@ import {
   ColumnMappingConfig,
   ReconciliationReview,
   ImportStatementResult,
+  StatementOptions,
+  BankStatementFile,
   AutoMatchResult,
   ApiResponse,
   AccountingListResponse,
@@ -27,6 +33,7 @@ import {
 })
 export class BankReconciliationService {
   private http = inject(HttpClient);
+  private aiScanJobs = inject(AiScanJobService);
 
   private getApiUrl(endpoint: string): string {
     return `${environment.apiUrl}/store/accounting/bank-reconciliation${endpoint ? '/' + endpoint : ''}`;
@@ -94,30 +101,71 @@ export class BankReconciliationService {
     );
   }
 
-  importStatement(bank_account_id: number, file: File, column_mapping?: ColumnMappingConfig): Observable<ApiResponse<ImportStatementResult>> {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('bank_account_id', bank_account_id.toString());
-    if (column_mapping) {
-      formData.append('column_mapping', JSON.stringify(column_mapping));
-    }
+  importStatement(bank_account_id: number, file: File, column_mapping?: ColumnMappingConfig, options?: StatementOptions): Observable<ApiResponse<ImportStatementResult>> {
+    const formData = this.statementForm(bank_account_id, file, column_mapping, options);
     return this.http.post<ApiResponse<ImportStatementResult>>(
       this.getApiUrl('transactions/import'),
       formData,
     );
   }
 
-  previewImport(bank_account_id: number, file: File, column_mapping?: ColumnMappingConfig): Observable<ApiResponse<any>> {
+  previewImport(bank_account_id: number, file: File, column_mapping?: ColumnMappingConfig, options?: StatementOptions): Observable<ApiResponse<any>> {
+    const formData = this.statementForm(bank_account_id, file, column_mapping, options);
+    return this.http.post<ApiResponse<any>>(
+      this.getApiUrl('transactions/import/preview'),
+      formData,
+    );
+  }
+
+  private statementForm(
+    bank_account_id: number,
+    file: File,
+    column_mapping?: ColumnMappingConfig,
+    options: StatementOptions = {},
+  ): FormData {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('bank_account_id', bank_account_id.toString());
     if (column_mapping) {
       formData.append('column_mapping', JSON.stringify(column_mapping));
     }
-    return this.http.post<ApiResponse<any>>(
-      this.getApiUrl('transactions/import/preview'),
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined) formData.append(key, String(value));
+    }
+    return formData;
+  }
+
+  /** QUI-1330: lee con IA un extracto de formato desconocido y espera. */
+  readStatementWithAi(
+    bank_account_id: number,
+    file: File,
+    options: StatementOptions,
+    progress: AiJobProgressListener,
+  ): Observable<unknown> {
+    const formData = this.statementForm(bank_account_id, file, undefined, options);
+    formData.append('read_with_ai', 'true');
+    return this.aiScanJobs.enqueueAndWait<unknown>(
+      this.getApiUrl('transactions/import'),
       formData,
+      { progress },
     );
+  }
+
+  getStatements(bank_account_id: number): Observable<ApiResponse<BankStatementFile[]>> {
+    return this.http.get<ApiResponse<BankStatementFile[]>>(
+      this.getApiUrl('statements'),
+      { params: { bank_account_id } },
+    );
+  }
+
+  getStatementFileUrl(id: number): Observable<ApiResponse<{ url: string }>> {
+    return this.http.get<ApiResponse<{ url: string }>>(
+      this.getApiUrl(`statements/${id}/file`),
+    );
+  }
+
+  deleteStatementFile(id: number): Observable<void> {
+    return this.http.delete<void>(this.getApiUrl(`statements/${id}/file`));
   }
 
   deleteTransaction(id: number): Observable<ApiResponse<null>> {

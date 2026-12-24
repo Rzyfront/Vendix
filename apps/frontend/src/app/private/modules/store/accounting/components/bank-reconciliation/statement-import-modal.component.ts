@@ -11,13 +11,33 @@ import {
   StepsLineComponent,
   ToastService,
   FileUploadDropzoneComponent,
+  InputComponent,
 } from '../../../../../../shared/components';
 import type { SelectorOption, StepsLineItem } from '../../../../../../shared/components';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
 import { BulkUploadFileInfo } from '../../../bulk-uploads/bulk-upload-log.interface';
 import { suggestColumnMapping } from './statement-columns.util';
-import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.interface';
+import {
+  BankAccount,
+  ColumnMappingConfig,
+  StatementOptions,
+  StatementPreview,
+} from '../../interfaces/accounting.interface';
+import { AiJobProgressComponent } from '../../../../../../shared/components/ai-job-progress/ai-job-progress.component';
+import { injectAiJobProgress } from '../../../../../../shared/utils/ai-job-progress';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { parseMoneyField } from './money-field.util';
+import { StatementFilesComponent } from './statement-files.component';
+import {
+  statementGap,
+  StatementReviewStepComponent,
+} from './statement-review-step.component';
+
+const OLD_EXTENSIONS = ['.csv', '.txt', '.ofx', '.qfx'];
+const NEW_EXTENSIONS = [
+  '.pdf', '.xls', '.xlsx', '.zip', ...OLD_EXTENSIONS, '.sta', '.mt940', '.940',
+];
 
 @Component({
   selector: 'vendix-statement-import-modal',
@@ -29,7 +49,11 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
     IconComponent,
     SelectorComponent,
     StepsLineComponent,
-    FileUploadDropzoneComponent
+    FileUploadDropzoneComponent,
+    InputComponent,
+    AiJobProgressComponent,
+    StatementFilesComponent,
+    StatementReviewStepComponent,
 ],
   template: `
     <app-modal
@@ -41,7 +65,7 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
     >
       <!-- Steps Line -->
       <div class="mb-6">
-        <app-steps-line [steps]="steps" [currentStep]="currentStep()" size="sm"></app-steps-line>
+        <app-steps-line [steps]="newFlow() ? newSteps() : steps" [currentStep]="shownStep()" size="sm"></app-steps-line>
       </div>
 
       <!-- Step 0: Seleccionar cuenta + Subir archivo -->
@@ -54,7 +78,8 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
               placeholder="Seleccionar cuenta bancaria..."
               [options]="bankAccountOptions()"
               [(ngModel)]="selectedAccountId"
-              (ngModelChange)="accountChosen.set($event)"
+              [disabled]="reading()"
+              (ngModelChange)="onAccountChosen($event)"
             ></app-selector>
           </div>
 
@@ -64,13 +89,30 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
             <app-file-upload-dropzone
               #dropzone
               label="Arrastra tu extracto aqui"
-              helperText="Formatos aceptados: .csv, .txt, .ofx, .qfx"
-              accept=".csv,.txt,.ofx,.qfx"
+              [helperText]="newFlow() ? 'PDF, Excel, CSV, OFX, MT940 o ZIP · máximo 10 MB' : 'Formatos aceptados: .csv, .txt, .ofx, .qfx'"
+              [accept]="accept()"
+              [disabled]="reading()"
               icon="upload-cloud"
               (fileSelected)="onFileSelected($event)"
               (fileRemoved)="onFileRemoved()"
             ></app-file-upload-dropzone>
           </div>
+
+          @if (passwordNeeded()) {
+            <app-input
+              label="Clave del PDF"
+              type="password"
+              helperText="Solo la usamos para leerlo; no se guarda."
+              [required]="true"
+              [disabled]="reading()"
+              [ngModel]="password()"
+              (ngModelChange)="password.set($event)"
+            ></app-input>
+          }
+
+          @if (aiReading() || aiProgress.error()) {
+            <app-ai-job-progress [progress]="aiProgress"></app-ai-job-progress>
+          }
 
           <!-- Error -->
           @if (error()) {
@@ -82,7 +124,29 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
               <p class="mt-1">{{ error() }}</p>
             </div>
           }
+
+          @if (aiOffered() && !reading()) {
+            <div>
+              <app-button variant="outline" (clicked)="readWithAi()">
+                <app-icon name="sparkles" [size]="16" slot="icon"></app-icon>
+                Leer con IA
+              </app-button>
+            </div>
+          }
+
+          @if (newFlow() && accountChosen(); as accountId) {
+            <vendix-statement-files [accountId]="accountId"></vendix-statement-files>
+          }
         </div>
+      }
+
+      @if (newFlow() && currentStep() > 0 && error()) {
+        <p
+          role="alert"
+          class="mb-4 rounded-xl border border-error/25 bg-error/10 px-3 py-2 text-sm text-error"
+        >
+          {{ error() }}
+        </p>
       }
 
       <!-- Step 1: Mapeo de columnas (solo CSV/TXT) -->
@@ -225,6 +289,14 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
                 </div>
               </div>
             }
+          } @else if (preview(); as read) {
+            <vendix-statement-review-step
+              [preview]="read"
+              [account]="chosenAccount()"
+              [(opening)]="openingBalance"
+              [(closing)]="closingBalance"
+              [(includeSimilar)]="includeSimilar"
+            ></vendix-statement-review-step>
           } @else {
             <!-- Pre-import preview -->
             <div class="bg-success-light p-4 rounded-lg border border-success">
@@ -246,16 +318,16 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
       <div slot="footer" class="flex justify-end gap-3 pt-4 border-t border-border mt-4">
         @if (currentStep() === 0) {
           <app-button variant="outline" (clicked)="onCancel()">Cancelar</app-button>
-          <app-button variant="primary" (clicked)="goToStep1()" [disabled]="!canAdvanceStep0()">
-            Siguiente
+          <app-button variant="primary" (clicked)="goToStep1()" [disabled]="!canAdvanceStep0() || reading()">
+            {{ reading() ? 'Leyendo…' : 'Siguiente' }}
           </app-button>
         }
 
         @if (currentStep() === 1) {
           <app-button variant="outline" (clicked)="currentStep.set(0)">Atrás</app-button>
           <app-button variant="outline" (clicked)="onCancel()">Cancelar</app-button>
-          <app-button variant="primary" (clicked)="goToStep2()" [disabled]="!canAdvanceStep1()">
-            Siguiente
+          <app-button variant="primary" (clicked)="goToStep2()" [disabled]="!canAdvanceStep1() || reading()">
+            {{ reading() ? 'Leyendo…' : 'Siguiente' }}
           </app-button>
         }
 
@@ -263,11 +335,13 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
           @if (importResult()) {
             <app-button variant="outline" (clicked)="onCancel()">Cerrar</app-button>
           } @else {
-            <app-button variant="outline" (clicked)="currentStep.set(isCSV() ? 1 : 0)">Atrás</app-button>
-            <app-button variant="outline" (clicked)="onCancel()">Cancelar</app-button>
-            <app-button variant="primary" (clicked)="executeImport()">
+            <app-button variant="outline" (clicked)="backFromReview()">Atrás</app-button>
+            @if (!newFlow()) {
+              <app-button variant="outline" (clicked)="onCancel()">Cancelar</app-button>
+            }
+            <app-button variant="primary" (clicked)="executeImport()" [disabled]="newFlow() && !canImport()">
               <app-icon name="upload" [size]="16" slot="icon" ></app-icon>
-              Importar
+              {{ newFlow() ? importLabel() : 'Importar' }}
             </app-button>
           }
         }
@@ -365,9 +439,68 @@ export class StatementImportModalComponent {
   accountChosen = signal<number | null>(null);
   private mappingChosen = signal<ColumnMappingConfig | null>(null);
 
+  // ── QUI-1330 · leer, confirmar y cargar ────────────────────────
+  readonly accept = computed(() =>
+    (this.newFlow() ? NEW_EXTENSIONS : OLD_EXTENSIONS).join(','),
+  );
+  /** Elegir columnas solo es un paso cuando el archivo es CSV. */
+  readonly newSteps = computed<StepsLineItem[]>(() => [
+    { label: 'Archivo' },
+    ...(this.isCSV() ? [{ label: 'Columnas' }] : []),
+    { label: 'Revisar' },
+  ]);
+  readonly shownStep = computed(() =>
+    this.newFlow() && !this.isCSV() && this.currentStep() === 2
+      ? 1
+      : this.currentStep(),
+  );
+  readonly preview = signal<StatementPreview | null>(null);
+  readonly reading = signal(false);
+  readonly aiReading = signal(false);
+  readonly aiOffered = signal(false);
+  readonly aiProgress = injectAiJobProgress({ kind: 'bank_statement' });
+  readonly passwordNeeded = signal(false);
+  readonly password = signal('');
+  readonly openingBalance = signal<number | string | null>(null);
+  readonly closingBalance = signal<number | string | null>(null);
+  readonly includeSimilar = signal(false);
+  /** Cambia al cerrar o cambiar de archivo: lo que llegue tarde se ignora. */
+  private attempt = 0;
+
+  readonly chosenAccount = computed(
+    () => this.bankAccounts().find((a) => a.id === this.accountChosen()) ?? null,
+  );
+  readonly movementsToImport = computed(() => {
+    const preview = this.preview();
+    if (!preview) return 0;
+    return (
+      preview.new_transactions +
+      (this.includeSimilar() ? preview.statement.similar : 0)
+    );
+  });
+  readonly importLabel = computed(() => {
+    const count = this.movementsToImport();
+    if (!count) return 'Nada nuevo por cargar';
+    return `Cargar ${count} ${count === 1 ? 'movimiento' : 'movimientos'}`;
+  });
+  readonly canImport = computed(() => {
+    const preview = this.preview();
+    if (!preview || !this.movementsToImport()) return false;
+    const { problem } = preview.statement;
+    return (
+      problem !== 'account_mismatch' &&
+      problem !== 'bank_mismatch' &&
+      statementGap(preview, this.openingBalance(), this.closingBalance()) === 0
+    );
+  });
+
   canAdvanceStep0 = computed(() => {
     if (this.newFlow()) {
-      return this.accountChosen() !== null && this.selectedFile() !== null;
+      return (
+        this.accountChosen() !== null &&
+        this.selectedFile() !== null &&
+        (!this.passwordNeeded() || !!this.password())
+      );
     }
     return this.selectedAccountId !== null && this.selectedFile() !== null;
   });
@@ -383,12 +516,18 @@ export class StatementImportModalComponent {
   });
 
   onFileSelected(file: File): void {
-    const allowedExtensions = ['.csv', '.txt', '.ofx', '.qfx'];
+    const allowedExtensions = this.newFlow() ? NEW_EXTENSIONS : OLD_EXTENSIONS;
     const ext = '.' + file.name.split('.').pop()?.toLowerCase();
     if (!allowedExtensions.includes(ext)) {
+      if (this.newFlow()) {
+        this.toastService.error('Sube el extracto en PDF, Excel, CSV, OFX, MT940 o ZIP.');
+        this.dropzoneRef?.clear();
+        return;
+      }
       this.toastService.error('Formato no soportado. Usa .csv, .txt, .ofx o .qfx');
       return;
     }
+    if (this.newFlow()) this.forgetReading();
     this.selectedFile.set(file);
     this.error.set(null);
 
@@ -398,7 +537,17 @@ export class StatementImportModalComponent {
     }
   }
 
+  onAccountChosen(id: number | null): void {
+    this.accountChosen.set(id);
+    // Lo leído y la oferta de IA eran para la otra cuenta; la clave es del archivo.
+    this.attempt++;
+    this.preview.set(null);
+    this.aiOffered.set(false);
+    this.error.set(null);
+  }
+
   onFileRemoved(): void {
+    if (this.newFlow()) this.forgetReading();
     this.selectedFile.set(null);
     this.previewHeaders.set([]);
     this.previewRows.set([]);
@@ -496,6 +645,8 @@ export class StatementImportModalComponent {
         this.syncMapping();
       }
       this.currentStep.set(1);
+    } else if (this.newFlow()) {
+      void this.readStatement();
     } else {
       // OFX/QFX — skip column mapping, go directly to import preview
       this.currentStep.set(2);
@@ -507,10 +658,174 @@ export class StatementImportModalComponent {
       this.toastService.error('Asigna al menos fecha, descripción y monto (o debito/credito)');
       return;
     }
+    if (this.newFlow()) {
+      void this.readStatement();
+      return;
+    }
     this.currentStep.set(2);
   }
 
+  backFromReview(): void {
+    this.error.set(null);
+    this.currentStep.set(this.isCSV() ? 1 : 0);
+  }
+
+  private chosenMapping(): ColumnMappingConfig | undefined {
+    return this.isCSV() ? { ...this.columnMapping } : undefined;
+  }
+
+  private passwordOption(): StatementOptions {
+    return this.password() ? { password: this.password() } : {};
+  }
+
+  /** Lee el extracto sin cargar nada y pasa a revisarlo. */
+  async readStatement(): Promise<void> {
+    const file = this.selectedFile();
+    const accountId = this.accountChosen();
+    if (!file || accountId === null || this.reading()) return;
+    const attempt = ++this.attempt;
+    this.reading.set(true);
+    this.error.set(null);
+    this.aiOffered.set(false);
+    try {
+      const { data } = await firstValueFrom(
+        this.reconciliationService.previewImport(
+          accountId,
+          file,
+          this.chosenMapping(),
+          this.passwordOption(),
+        ),
+      );
+      if (attempt !== this.attempt) return;
+      const preview = data as StatementPreview;
+      this.preview.set(preview);
+      this.openingBalance.set(preview.opening_balance);
+      this.closingBalance.set(preview.closing_balance);
+      this.includeSimilar.set(false);
+      this.currentStep.set(2);
+    } catch (err) {
+      if (attempt === this.attempt) this.onReadError(err);
+    } finally {
+      if (attempt === this.attempt) this.reading.set(false);
+    }
+  }
+
+  private onReadError(err: unknown): void {
+    const { errorCode, userMessage, details } = parseApiError(err);
+    if (errorCode === 'BANK_STATEMENT_PASSWORD_REQUIRED') {
+      this.passwordNeeded.set(true);
+      return;
+    }
+    if (errorCode === 'BANK_STATEMENT_PASSWORD_INCORRECT') {
+      this.passwordNeeded.set(true);
+      this.password.set('');
+    }
+    this.aiOffered.set(
+      errorCode === 'BANK_STATEMENT_NOT_RECOGNIZED' &&
+        details?.ai === 'available',
+    );
+    this.error.set(userMessage);
+  }
+
+  /** Solo si el formato es desconocido y la persona lo pide. */
+  async readWithAi(): Promise<void> {
+    const file = this.selectedFile();
+    const accountId = this.accountChosen();
+    if (!file || accountId === null || this.reading()) return;
+    const attempt = ++this.attempt;
+    this.reading.set(true);
+    this.aiReading.set(true);
+    this.aiOffered.set(false);
+    this.error.set(null);
+    this.aiProgress.start();
+    try {
+      await firstValueFrom(
+        this.reconciliationService
+          .readStatementWithAi(
+            accountId,
+            file,
+            this.passwordOption(),
+            this.aiProgress,
+          )
+          .pipe(takeUntilDestroyed(this.destroyRef)),
+      );
+      if (attempt !== this.attempt) return;
+      this.reading.set(false);
+      this.aiReading.set(false);
+      await this.readStatement();
+    } catch {
+      // La barra ya dice qué falló; queda la opción de intentarlo otra vez.
+      if (attempt === this.attempt) this.aiOffered.set(true);
+    } finally {
+      if (attempt === this.attempt) {
+        this.reading.set(false);
+        this.aiReading.set(false);
+      }
+    }
+  }
+
+  private forgetReading(): void {
+    this.attempt++;
+    this.reading.set(false);
+    this.aiReading.set(false);
+    this.aiOffered.set(false);
+    this.aiProgress.reset();
+    this.passwordNeeded.set(false);
+    this.password.set('');
+    this.preview.set(null);
+    this.openingBalance.set(null);
+    this.closingBalance.set(null);
+    this.includeSimilar.set(false);
+    this.error.set(null);
+  }
+
+  /** Carga lo que la persona acaba de confirmar. */
+  private async importConfirmed(): Promise<void> {
+    const file = this.selectedFile();
+    const accountId = this.accountChosen();
+    const preview = this.preview();
+    if (!file || accountId === null || !preview) return;
+    if (this.importing() || !this.canImport()) return;
+    const attempt = this.attempt;
+    this.importing.set(true);
+    this.error.set(null);
+    try {
+      const duplicate =
+        (preview as BulkUploadFileInfo & StatementPreview).duplicate_of ?? null;
+      if (!(await this.bulkUploadLog.confirmDuplicate(duplicate))) return;
+      const { data } = await firstValueFrom(
+        this.reconciliationService.importStatement(
+          accountId,
+          file,
+          this.chosenMapping(),
+          {
+            ...this.passwordOption(),
+            opening_balance: parseMoneyField(this.openingBalance()) ?? undefined,
+            closing_balance: parseMoneyField(this.closingBalance()) ?? undefined,
+            ...(this.includeSimilar() && { include_similar: true }),
+          },
+        ),
+      );
+      this.importComplete.emit();
+      this.toastService.success(
+        data.imported === 1
+          ? '1 movimiento cargado'
+          : `${data.imported} movimientos cargados`,
+      );
+      if (attempt !== this.attempt) return;
+      this.password.set('');
+      this.importResult.set(data);
+    } catch (err) {
+      if (attempt === this.attempt) {
+        this.error.set(parseApiError(err).userMessage);
+      }
+    } finally {
+      if (attempt === this.attempt) this.importing.set(false);
+    }
+  }
+
   async executeImport(): Promise<void> {
+    if (this.newFlow()) return this.importConfirmed();
     const file = this.selectedFile();
     if (!file || !this.selectedAccountId) return;
 
@@ -519,10 +834,8 @@ export class StatementImportModalComponent {
     if (this.importing()) return;
     this.importing.set(true);
     const accountId = this.selectedAccountId;
-    const mapping =
-      this.newFlow() && this.isCSV() ? { ...this.columnMapping } : undefined;
     const duplicate = await firstValueFrom(
-      this.reconciliationService.previewImport(accountId, file, mapping),
+      this.reconciliationService.previewImport(accountId, file),
     )
       .then((res) => (res.data as BulkUploadFileInfo | undefined)?.duplicate_of ?? null)
       .catch(() => null);
@@ -531,7 +844,7 @@ export class StatementImportModalComponent {
       return;
     }
 
-    this.reconciliationService.importStatement(this.selectedAccountId, file, mapping).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.reconciliationService.importStatement(this.selectedAccountId, file).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
         this.importing.set(false);
         this.importResult.set(res.data);
@@ -556,6 +869,7 @@ export class StatementImportModalComponent {
   }
 
   private resetState(): void {
+    this.forgetReading();
     this.accountChosen.set(null);
     this.mappingChosen.set(null);
     this.currentStep.set(0);
