@@ -589,6 +589,7 @@ describe('Venta en tabla (QUI-1224)', () => {
       const pos = Object.create(PosComponent.prototype);
       Object.assign(pos, {
         cartState: TestBed.inject(PosCartService).cartState,
+        cartService: TestBed.inject(PosCartService),
         hasAnyModalOpen: () => false,
         isQuotationMode: () => false,
         isLayawayMode: () => false,

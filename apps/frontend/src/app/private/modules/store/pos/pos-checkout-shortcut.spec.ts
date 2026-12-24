@@ -410,6 +410,27 @@ describe('POS con el selector de adiciones abierto (QUI-1325)', () => {
     press('F9');
     expect(handleShortcut).toHaveBeenCalledTimes(1);
   });
+
+  it('QUI-1224 — en la tabla, Enter llega a la orden mientras se guarda una línea, no con otra carga o ventana', () => {
+    const { pos, optionSelector, onCheckout, press } = setup();
+    const saving = signal(true);
+    const proceedToPayment = jasmine.createSpy('proceedToPayment');
+    Object.assign(pos, {
+      tableLayout: () => true,
+      loading: () => true,
+      cartService: { loading: saving },
+      documentView: () => ({ proceedToPayment }),
+    });
+    expect(press('Enter').defaultPrevented).toBeTrue();
+    expect(proceedToPayment).toHaveBeenCalledTimes(1);
+    optionSelector.set({ groups: [] });
+    press('Enter');
+    optionSelector.set(null);
+    saving.set(false);
+    press('Enter');
+    expect(proceedToPayment).toHaveBeenCalledTimes(1);
+    expect(onCheckout).not.toHaveBeenCalled();
+  });
 });
 
 describe('trackConsumedSearch', () => {
