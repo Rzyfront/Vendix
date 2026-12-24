@@ -80,11 +80,15 @@ const NOT_APPLIES: ImportStockEntryView = {
   debit_account: null,
   credit_account: null,
   without_cost: 0,
+  without_location: 0,
   block: null,
 };
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+const amountOf = (line: InitialStockLine): Prisma.Decimal =>
+  new Prisma.Decimal(line.unit_cost).times(line.quantity).toDecimalPlaces(2);
 
 function blockOf(keys: string[]): ImportStockEntryBlock | null {
   if (keys.length === 0) return null;
@@ -115,13 +119,11 @@ export class ImportStockEntryCheck {
 
   /** Before loading: the entries the run will make; `null` when it loads no stock. */
   async preview(run: StagingRunRecord): Promise<ImportStockEntryView | null> {
-    const target = this.registry.get('inventory_adjustments') as unknown as Partial<PlansInitialStock> | undefined;
-    const lines = (await target?.initialStockPlan?.(run.store_id, run.id)) ?? [];
+    const lines = await this.plan(run);
     if (lines.length === 0) return null;
-    if (!(await this.applies(run))) return { ...NOT_APPLIES };
-    const amounts = lines
-      .filter((line) => line.emits)
-      .map((line) => new Prisma.Decimal(line.unit_cost).times(line.quantity).toDecimalPlaces(2));
+    const without_location = lines.filter((line) => line.location_id === null).length;
+    if (!(await this.applies(run))) return { ...NOT_APPLIES, without_location };
+    const amounts = lines.filter((line) => line.emits && line.location_id !== null).map(amountOf);
     const posted = amounts.filter((amount) => amount.gt(0));
     const accounts = posted.length > 0 ? await this.accounts(run) : null;
     return {
@@ -131,6 +133,7 @@ export class ImportStockEntryCheck {
       debit_account: accounts?.debit ?? null,
       credit_account: accounts?.credit ?? null,
       without_cost: amounts.length - posted.length,
+      without_location,
       block: accounts?.block ?? null,
     };
   }
@@ -153,11 +156,13 @@ export class ImportStockEntryCheck {
       debit_account: confirmed?.debit_account ?? null,
       credit_account: confirmed?.credit_account ?? null,
       without_cost: loading ? Math.max(found.without_cost, confirmed?.without_cost ?? 0) : found.without_cost,
+      without_location: 0,
       block: null,
       created: found.created,
       in_process: entries - found.created - found.missing,
       missing: found.missing,
       missing_products: found.missing > 0 ? await this.missingProducts(run) : [],
+      unclassified: found.created > 0 ? await this.unclassified(run) : 0,
     };
   }
 
@@ -165,10 +170,30 @@ export class ImportStockEntryCheck {
   async blockOnContinue(run: StagingRunRecord): Promise<ImportStockEntryBlock | null> {
     const confirmed = this.snapshotOf(run);
     if (!confirmed?.applies || confirmed.entries_count === 0) return null;
-    const found = await this.totals(run);
-    if (found.created + found.in_process + found.missing >= confirmed.entries_count) return null;
-    if (!(await this.applies(run))) return null;
+    if (!(await this.stockLeft(run)) || !(await this.applies(run))) return null;
     return (await this.accounts(run)).block;
+  }
+
+  /** Some row with stock and a cost has not been written yet (a row that failed is not one of them). */
+  private async stockLeft(run: StagingRunRecord): Promise<boolean> {
+    const lines = (await this.plan(run)).filter((line) => line.emits && line.location_id !== null && amountOf(line).gt(0));
+    if (lines.length === 0) return false;
+    const written = await importScopedQueryRaw<{ id: bigint | number }[]>(
+      this.prisma.withoutScope() as never,
+      importScopedSql`
+        SELECT s."id" FROM "import_staging_rows" s
+        JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
+        JOIN "import_row_outcomes" o ON o."run_id" = s."run_id" AND o."source_id" = t."source_id"
+          AND o."table_key" = t."table_key" AND o."row_number" = s."row_number"
+        WHERE ${tenantSql({ store_id: run.store_id }, 's')} AND s."run_id" = ${run.id} AND o."outcome" IN ('created', 'updated')`,
+    );
+    const done = new Set(written.map((row) => Number(row.id)));
+    return lines.some((line) => !done.has(line.row_id));
+  }
+
+  private async plan(run: StagingRunRecord): Promise<InitialStockLine[]> {
+    const target = this.registry.get('inventory_adjustments') as unknown as Partial<PlansInitialStock> | undefined;
+    return (await target?.initialStockPlan?.(run.store_id, run.id)) ?? [];
   }
 
   /** The two gates of the engine: the subflow of the store and its plan. */
@@ -213,7 +238,7 @@ export class ImportStockEntryCheck {
   /** `accounting_entry` effects of the initial loads of the run, with their entry. */
   private effects(run: StagingRunRecord): Prisma.Sql {
     return Prisma.sql`
-      SELECT f."id", f."store_id", f."ref_status", f."product_id", f."variant_id", round(COALESCE(f."amount", 0), 2) AS amount,
+      SELECT f."id", f."store_id", f."ref_id", f."ref_status", f."product_id", f."variant_id", round(COALESCE(f."amount", 0), 2) AS amount,
         EXISTS (SELECT 1 FROM "accounting_entries" e
           WHERE e."organization_id" = ${run.organization_id} AND e."source_type" = ${INVENTORY_ADJUSTED_SOURCE_TYPE}
             AND e."source_id" = f."ref_id") AS posted
@@ -238,6 +263,31 @@ export class ImportStockEntryCheck {
         WHERE ${tenantSql({ store_id: run.store_id }, 'x')}`,
     );
     return found;
+  }
+
+  /** Entries of the run with a line in the suspense account of its books. */
+  private async unclassified(run: StagingRunRecord): Promise<number> {
+    const { organization_id, store_id } = run;
+    try {
+      const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id });
+      const suspense = await this.mappings.previewSuspenseAccount(organization_id, entity.id);
+      if (!suspense) return 0;
+      const [found] = await importScopedQueryRaw<{ n: number }[]>(
+        this.prisma.withoutScope() as never,
+        importScopedSql`
+          SELECT COUNT(*)::int AS n FROM (${this.effects(run)}) x
+          WHERE ${tenantSql({ store_id }, 'x')} AND x.posted AND EXISTS (
+            SELECT 1 FROM "accounting_entries" e
+            JOIN "accounting_entry_lines" l ON l."entry_id" = e."id"
+            JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+            WHERE e."organization_id" = ${organization_id} AND e."source_type" = ${INVENTORY_ADJUSTED_SOURCE_TYPE}
+              AND e."source_id" = x."ref_id" AND c."accounting_entity_id" = ${entity.id} AND c."code" = ${suspense.code})`,
+      );
+      return found.n;
+    } catch (error) {
+      this.logger.warn(`[ImportStockEntry] run=${run.public_id} suspense account not read: ${(error as Error)?.message}`);
+      return 0;
+    }
   }
 
   private async missingProducts(run: StagingRunRecord): Promise<ImportStockEntryProduct[]> {

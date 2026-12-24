@@ -1882,6 +1882,11 @@ export interface ImportStockEntryView {
   credit_account: ImportStockEntryAccount | null;
   /** Stock without a cost: it is loaded and makes no entry. */
   without_cost: number;
+  /**
+   * Rows with stock that nobody said to which warehouse it goes (card
+   * `location`): it is not loaded nor counted above. Always 0 once loaded.
+   */
+  without_location: number;
   /** An account that does not work: the tables with stock cannot be loaded. */
   block: { message: string; mapping_keys: string[]; path: string } | null;
   created?: number;
@@ -1890,6 +1895,11 @@ export interface ImportStockEntryView {
   /** The engine could not make them; `missing_products` says of what (the first 200). */
   missing?: number;
   missing_products?: ImportStockEntryProduct[];
+  /**
+   * Of `created`, the ones the engine posted to «Partidas por clasificar»: an
+   * account stopped working after «Cargar».
+   */
+  unclassified?: number;
 }
 
 /** A non-blocking notice of a table: copy key and its parameters (§14.9). */

@@ -15,6 +15,7 @@ import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../te
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import { InventoryCostingModule } from '../../inventory/shared/inventory-costing.module';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { bulkImportApp } from '../apply/import-apply.module.fakes-spec';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../apply/import-apply.providers';
@@ -22,6 +23,7 @@ import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
 import { ImportSourceArchiveService } from '../archive/import-source-archive.service';
 import type { MovementKind } from '../contracts/imports-contract';
+import { ImportSourceRemoveService } from '../ingest/import-source-remove.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
@@ -61,6 +63,8 @@ interface Sheet {
   movement: MovementKind;
   fields: string[];
   rows: Cells[];
+  /** File it comes in, when the import has several. */
+  file?: number;
 }
 
 const JOB = 'import-apply-u622';
@@ -112,11 +116,13 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
   const inStore = <T>(store: SpecStore, fn: () => Promise<T>): Promise<T> =>
     RequestContextService.runIsolated({ ...store, is_super_admin: false, is_owner: true, roles: ['owner'], permissions: PERMISSIONS } as any, fn);
 
-  async function createStore(label: string): Promise<SpecStore> {
+  async function createStore(label: string, options: { organization_id?: number; industries?: string[] } = {}): Promise<SpecStore> {
     const tag = `${label}-${uid()}`.toLowerCase();
-    const org = await db().organizations.create({ data: { name: `Org ${tag}`, slug: `org-${tag}`, email: `org-${tag}@harness.test` } });
+    const org = options.organization_id
+      ? { id: options.organization_id }
+      : await db().organizations.create({ data: { name: `Org ${tag}`, slug: `org-${tag}`, email: `org-${tag}@harness.test` } });
     const store = await db().stores.create({
-      data: { organization_id: org.id, name: `Store ${tag}`, slug: `store-${tag}`, tax_id: String(900_000_000 + (Date.now() % 9_000_000) + ++sequence) },
+      data: { organization_id: org.id, name: `Store ${tag}`, slug: `store-${tag}`, tax_id: String(900_000_000 + (Date.now() % 9_000_000) + ++sequence), ...(options.industries ? { industries: options.industries } : {}) },
     });
     const user = await db().users.create({
       data: { organization_id: org.id, username: `owner-${tag}`, email: `owner-${tag}@harness.test`, first_name: 'Dueño', last_name: label, password: 'not-a-real-hash' },
@@ -139,12 +145,19 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
   async function review(store: SpecStore, sheets: Sheet[]): Promise<{ id: number; public_id: string; tables: bigint[] }> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const run = await db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready' } });
-    const source = await db().import_sources.create({
-      data: { ...tenant, run_id: run.id, file_name: 'inventario.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
-    });
+    const sources = new Map<number, { id: number }>();
+    for (const file of new Set(sheets.map((s) => s.file ?? 0))) {
+      sources.set(
+        file,
+        await db().import_sources.create({
+          data: { ...tenant, run_id: run.id, file_name: `inventario-${file}.xlsx`, sha256: String(file).repeat(64), size_bytes: 1, storage_status: 'stored' },
+        }),
+      );
+    }
     const tables: bigint[] = [];
     for (const [index, sheet] of sheets.entries()) {
       const key = `s${index + 1}`;
+      const source = sources.get(sheet.file ?? 0) as { id: number };
       const table = await db().import_tables.create({
         data: {
           ...tenant,
@@ -309,6 +322,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       in_process: 0,
       missing: 0,
       missing_products: [],
+      unclassified: 0,
     });
     const entries = await entriesOf(a);
     expect(entries).toHaveLength(3);
@@ -515,6 +529,149 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect(await adjustmentsOf(a)).toBe(2);
     expect(await entriesOf(a)).toHaveLength(0);
     expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 0, without_cost: 2, created: 0, missing: 0 });
+  });
+
+  it('un plato preparado sin «Controla inventario» no lleva existencias: ni se cuenta ni se anuncia, y Revisar lo dice', async () => {
+    const a = await createStore('A', { industries: ['restaurant'] });
+    const [drink, dish, tracked] = [item(1_000, 5), item(1_000, 5), item(2_000, 1)];
+    const other = item(1_000, '');
+    const run = await review(a, [
+      {
+        target: 'products',
+        movement: 'create',
+        fields: [...PRODUCT_FIELDS, 'product_type', 'track_inventory'],
+        rows: [[...drink, 'físico', ''], [...dish, 'preparado', ''], [...tracked, 'preparado', 'sí'], [...other, 'preparado', '']],
+      },
+      stockSheet([[other[1], 4, '']]),
+    ]);
+    const before = (await see(a, run)).stock_entry;
+    expect(before).toMatchObject({ entries_count: 2, total: '7000.00' });
+    expect((await rowsOf(run)).map((r) => codes(r).includes('stock_not_tracked'))).toEqual([false, true, false, false]);
+    expect((await rowsOf(run, 1))[0]).toMatchObject({ action: 'error', errors: [{ field: 'sku', message: expect.stringContaining('seguimiento de inventario') }] });
+    await load(a, run);
+    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 2, total: '7000.00', created: 2, missing: 0 });
+    expect(await entriesOf(a)).toHaveLength(2);
+  });
+
+  it('varias bodegas y nadie dice cuál: pregunta antes de cargar, y con la respuesta cuenta y carga en esa', async () => {
+    const a = await createStore('A');
+    const tag = uid();
+    const north = await db().inventory_locations.create({
+      data: { organization_id: a.organization_id, store_id: a.store_id, name: `Norte ${tag}`, code: `NOR-${tag}`, type: 'warehouse', is_active: true },
+    });
+    const [column, sheet] = [item(1_000, 5), item(2_000, '')];
+    const run = await review(a, [productsSheet([column, sheet]), stockSheet([[sheet[1], 3, '']])]);
+    const before = await see(a, run);
+    expect(before).toMatchObject({ can_confirm: false, stock_entry: { entries_count: 0, total: '0.00', without_location: 2 } });
+    const cards = async () => (await inStore(a, async () => view.decisionsOf(await current(run)))).decisions.filter((d) => d.kind === 'location');
+    const open = await cards();
+    expect(open.map((d) => [d.table_id, d.impact, d.status])).toEqual(run.tables.map((id) => [String(id), 'high', 'open']));
+    expect(open[0].options).toContainEqual({ value: String(north.id), label: north.name, description: north.code });
+
+    for (const card of open) {
+      await inStore(a, async () => staging.decide(run.public_id, BigInt(card.id), { revision: (await current(run)).revision, value: String(north.id) }));
+    }
+    expect((await cards()).map((d) => [d.status, d.chosen])).toEqual([['resolved', String(north.id)], ['resolved', String(north.id)]]);
+    expect(codes((await rowsOf(run, 1))[0])).toEqual([]);
+    expect(await see(a, run)).toMatchObject({ can_confirm: true, stock_entry: { entries_count: 2, total: '11000.00', without_location: 0 } });
+    await load(a, run);
+    expect((await see(a, run)).stock_entry).toMatchObject({ created: 2, missing: 0, total: '11000.00' });
+    const moved = await db().inventory_adjustments.findMany({ where: { organization_id: a.organization_id } });
+    expect(moved.map((m: any) => m.location_id)).toEqual([north.id, north.id]);
+  });
+
+  it('varias bodegas sin existencias que cargar, o con su bodega en la hoja: no pregunta', async () => {
+    const a = await createStore('A');
+    const main = await db().inventory_locations.findFirstOrThrow({ where: { store_id: a.store_id } });
+    await db().inventory_locations.create({
+      data: { organization_id: a.organization_id, store_id: a.store_id, name: `Sur ${uid()}`, code: `SUR-${uid()}`, type: 'warehouse', is_active: true },
+    });
+    const row = item(1_000, '');
+    const run = await review(a, [
+      productsSheet([row]),
+      { target: 'inventory_adjustments', movement: 'initial_stock', fields: ['sku', 'quantity', 'location'], rows: [[row[1], 2, main.code]] },
+    ]);
+    expect(await see(a, run)).toMatchObject({ can_confirm: true, stock_entry: { entries_count: 1, without_location: 0 } });
+    expect(await db().import_decisions.count({ where: { run_id: run.id, kind: 'location' } })).toBe(0);
+  });
+
+  it('«Quitar archivo» de Productos: la hoja de existencias del otro archivo deja de prometer su carga', async () => {
+    const a = await createStore('A');
+    const row = item(1_000, '');
+    const run = await review(a, [
+      { ...productsSheet([row]), file: 1 },
+      { ...stockSheet([[row[1], 3, '']]), file: 2 },
+      { ...productsSheet([item(500, '')]), file: 3 },
+    ]);
+    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 1 });
+    const { source_id } = await db().import_tables.findUniqueOrThrow({ where: { id: run.tables[0] } });
+    const removed = await inStore(a, async () => app.get(ImportSourceRemoveService, { strict: false }).remove(await current(run), source_id));
+    const after = await inStore(a, () => staging.refreshStockSheets(run.public_id, removed.revision));
+    expect(after.revision).toBe((await current(run)).revision);
+    expect((await rowsOf(run, 1)).map((r) => [r.action, ...codes(r)])).toEqual([['error', 'not_found']]);
+    expect((await see(a, run)).stock_entry).toBeNull();
+  });
+
+  it('la cuenta se rompe después de «Cargar»: el asiento queda en «Partidas por clasificar» y el resultado lo dice', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    await confirm(a, run);
+    await breakMapping(a, DEBIT_KEY);
+    await execute(a, run);
+    expect((await see(a, run)).stock_entry).toMatchObject({ created: 1, missing: 0, unclassified: 1 });
+  });
+
+  it('«Continuar» sin inventario pendiente no se bloquea por la cuenta, aunque falten asientos de una fila que falló', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5), item(1_000, 5)])]);
+    await confirm(a, run);
+    const [, failed] = await rowsOf(run);
+    await db().import_staging_rows.update({ where: { id: failed.id }, data: { status: 'error', action: 'error', errors: [{ code: 'x', message: 'x', severity: 'error' }] } });
+    await execute(a, run);
+    expect((await see(a, run)).stock_entry).toMatchObject({ created: 1 });
+    await db().import_runs.update({ where: { id: run.id }, data: { status: 'partial', undo_until: new Date(Date.now() + 6 * 86_400_000), completed_at: new Date() } });
+    await breakMapping(a, CREDIT_KEY);
+    await expect(inStore(a, () => lifecycle.continuePartial(run.public_id))).resolves.toEqual({ status: 'queued' });
+  });
+
+  it('un producto que aparece entre Revisar y la carga conserva su inventario y su fila termina como «Ya existe»', async () => {
+    const a = await createStore('A');
+    const row = item(1_000, '');
+    const run = await review(a, [productsSheet([row]), stockSheet([[row[1], 3, '']])]);
+    await confirm(a, run);
+    const tag = uid();
+    const other = await db().products.create({
+      data: { store_id: a.store_id, name: `Otro ${tag}`, slug: `o-${tag}`.toLowerCase(), sku: row[1], base_price: 1_000, state: 'active' },
+    });
+    await execute(a, run);
+    const table = await db().import_tables.findUniqueOrThrow({ where: { id: run.tables[1] } });
+    const outcome = await db().import_row_outcomes.findFirstOrThrow({ where: { run_id: run.id, table_key: table.table_key } });
+    expect(outcome).toMatchObject({ outcome: 'existing', failure_code: 'stock_of_existing', entity_id: other.id });
+    expect(await adjustmentsOf(a)).toBe(0);
+  });
+
+  it('el plan de la tienda no trae contabilidad automática → sin asiento ni bloqueo', async () => {
+    const a = await createStore('A');
+    await breakMapping(a, DEBIT_KEY);
+    const plan = app.get(PlanFeatureGateService, { strict: false });
+    const real = plan.isEnabled.bind(plan);
+    jest.spyOn(plan, 'isEnabled').mockImplementation(async (feature, ...rest) => (feature === 'auto_accounting' ? false : real(feature, ...rest)));
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    expect(await see(a, run)).toMatchObject({ can_confirm: true, stock_entry: { applies: false, entries_count: 0, block: null } });
+  });
+
+  it('dos tiendas de la misma organización: la cuenta rota y los asientos de una no cuentan en la otra', async () => {
+    const a = await createStore('A');
+    const b = await createStore('B', { organization_id: a.organization_id });
+    await breakMapping(b, DEBIT_KEY);
+    const rows = [item(1_000, 5)];
+    expect((await see(b, await review(b, [productsSheet(rows)]))).can_confirm).toBe(false);
+    const run = await review(a, [productsSheet(rows)]);
+    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 1, total: '5000.00', block: null });
+    await load(a, run);
+    expect((await see(a, run)).stock_entry).toMatchObject({ created: 1, missing: 0 });
+    // The product A just created is not of B: there its stock still finds nobody.
+    expect(codes((await rowsOf(await review(b, [stockSheet([[rows[0][1], 3, '']])])))[0])).toEqual(['not_found']);
   });
 
   it('dos tiendas: la cuenta rota, los productos y los asientos de una no cuentan en la otra', async () => {

@@ -6,6 +6,7 @@ import {
   isImportTargetKey,
   type FieldSpec,
   type ImportDecisionKind,
+  type ImportDecisionOption,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportStagingRow,
@@ -19,6 +20,7 @@ import {
   type ImportExistingHooks,
   type ImportMatchRow,
 } from '../match/import-existing.types';
+import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import {
@@ -100,6 +102,15 @@ interface TableValidationContext {
 const PAGE = IMPORT_LIMITS.validatePageSize;
 
 const STOCK_TARGET = 'inventory_adjustments';
+
+/** The stock target says which warehouses a table has to choose from. */
+interface AsksLocation {
+  locationOptions(
+    storeId: number,
+    runId: number,
+    table: Pick<StagingTableRecord, 'id' | 'target_key'>,
+  ): Promise<ImportDecisionOption[] | null>;
+}
 const INITIAL_STOCK = 'initial_stock';
 const isInitialStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
   table.target_key === STOCK_TARGET && table.movement === INITIAL_STOCK;
@@ -231,6 +242,7 @@ export class ImportStagingValidationService {
     //    never at load. Also when the table is no longer of customers: the next
     //    sheets were compared with it.
     await this.revalidateHomonyms(run, ctx.table, checkpoint);
+    await this.syncLocationCard(ctx);
 
     const total = await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: tableId } });
     await this.prisma.import_tables.updateMany({
@@ -251,6 +263,7 @@ export class ImportStagingValidationService {
     const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
     const touched = await this.validateSubset(ctx, rowIds);
     if (ctx.existing?.homonymOf) await this.redecideHomonyms(ctx, before, touched);
+    await this.syncLocationCard(ctx);
     if (ctx.table.target_key === 'products' || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
   }
 
@@ -258,11 +271,11 @@ export class ImportStagingValidationService {
    * Stock sheets of the run after `table` changed or left the load (§18.4.2):
    * they only load the stock of what the run creates, whichever sheet comes
    * first, and never twice for one product. A stock sheet only decides about
-   * the ones after it.
+   * the ones after it. `null`: a whole file left the run.
    */
   async revalidateStockSheets(
     run: StagingRunRecord,
-    table: Pick<StagingTableRecord, 'id' | 'target_key' | 'movement'>,
+    table: Pick<StagingTableRecord, 'id' | 'target_key' | 'movement'> | null,
     checkpoint?: () => Promise<void>,
   ): Promise<void> {
     const sheets = (await this.prisma.import_tables.findMany({
@@ -271,10 +284,24 @@ export class ImportStagingValidationService {
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     for (const sheet of sheets) {
-      if (sheet.id === table.id || (isInitialStockSheet(table) && sheet.id < table.id)) continue;
+      if (table && (sheet.id === table.id || (isInitialStockSheet(table) && sheet.id < table.id))) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
     }
+  }
+
+  /**
+   * Card `location` (§5.3.2, §14.5): with several warehouses and rows with
+   * stock that do not say theirs, the person chooses one for the table. Until
+   * then the run cannot be loaded: that stock would be left out.
+   */
+  private async syncLocationCard({ run, table, handler }: TableValidationContext): Promise<void> {
+    if (!handler || (table.target_key !== STOCK_TARGET && table.target_key !== 'products')) return;
+    const asks = table.target_key === STOCK_TARGET || stockColumnMovement(table.column_map) !== null;
+    const target = this.registry.get(STOCK_TARGET) as unknown as Partial<AsksLocation> | undefined;
+    const options = asks ? await target?.locationOptions?.(run.store_id, run.id, table) : null;
+    if (options) await this.decisions.ensure(run, { kind: 'location', table_id: table.id, impact: 'high', options });
+    else await this.decisions.obsolete(run.id, table.id, 'location');
   }
 
   /** {@link revalidateRows} without the homonyms of the file; returns the ids it validated. */

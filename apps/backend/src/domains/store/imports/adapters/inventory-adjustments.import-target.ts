@@ -30,6 +30,7 @@ import {
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
 import {
+  type ImportDecisionOption,
   IMPORT_TARGET_PERMISSIONS,
   importRevertSourceModule,
   importSourceModule,
@@ -339,7 +340,8 @@ export interface InitialStockLine {
   table_id: string;
   row_id: number;
   sku: string;
-  location_id: number;
+  /** `null`: nobody said yet to which warehouse it goes (card `location`), so it is not loaded. */
+  location_id: number | null;
   quantity: number;
   /** Cost the writer will give the entry (0 = none). */
   unit_cost: number;
@@ -457,7 +459,6 @@ function chosenValue(chosen: unknown): string | null {
   return typeof chosen === 'object' ? null : String(chosen);
 }
 
-/** Lower-case, trimmed, accent-free key used to match locations by name or code. */
 /** Key of one stock position: (product, variant, location). */
 function stockKey(product: ProductRef, locationId: number): string {
   return `${product.product_id}:${product.variant_id ?? 'base'}:${locationId}`;
@@ -466,6 +467,7 @@ function stockKey(product: ProductRef, locationId: number): string {
 const variantSkuMessage = (name: string, skus: readonly string[]): string =>
   `El producto ${name} maneja variantes: usa el SKU de la variante (p. ej. ${skus.slice(0, 3).join(', ')})`;
 
+/** Lower-case, trimmed, accent-free key used to match locations by name or code. */
 function looseKey(value: string): string {
   return value
     .normalize('NFD')
@@ -1000,7 +1002,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const lines = await this.initialStockPlan(storeId, scope.run_id, { created, before_table: scope.table_id });
     const facts: RunStockFacts = {
       owners: created.owners,
-      taken: new Map(lines.map((line) => [stockLineKey(line.sku, line.location_id), line.quantity])),
+      taken: new Map(
+        lines.flatMap((line) => (line.location_id === null ? [] : [[stockLineKey(line.sku, line.location_id), line.quantity] as const])),
+      ),
     };
     scope.pass?.set('run_stock', facts);
     return facts;
@@ -1043,22 +1047,24 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const key = textKey(row.sku) ?? '';
       const owner = created.owners.get(key);
       const location = this.resolveLocation(at, where, decided('location', row.table_id)).location;
-      if (!owner || owner.variant_skus || !owner.tracks || !location) return;
-      const line = stockLineKey(row.sku, location.id);
+      if (!owner || owner.variant_skus || !owner.tracks) return;
+      const line = location ? stockLineKey(row.sku, location.id) : `${key}:`;
       if (taken.has(line)) return;
       taken.add(line);
       const before = received.get(key);
       const current = before ? money(before.value / before.units) : money(owner.cost);
       const unit_cost = row.unit_cost ?? (current > 0 ? current : money(owner.product_cost));
-      received.set(key, {
-        units: (before?.units ?? 0) + row.quantity,
-        value: (before?.value ?? 0) + row.quantity * unit_cost,
-      });
+      if (location) {
+        received.set(key, {
+          units: (before?.units ?? 0) + row.quantity,
+          value: (before?.value ?? 0) + row.quantity * unit_cost,
+        });
+      }
       out.push({
         table_id: row.table_id,
         row_id: row.row_id,
         sku: owner.sku,
-        location_id: location.id,
+        location_id: location?.id ?? null,
         quantity: row.quantity,
         unit_cost,
         emits: decided(INVENTORY_NO_ENTRY_DECISION.kind, row.table_id) !== INVENTORY_NO_ENTRY_DECISION.value,
@@ -1090,6 +1096,36 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       }
     }
     return out;
+  }
+
+  /**
+   * Options of the card `location` of a table (§5.3.2): the warehouses of the
+   * store, when it has several and some row with stock does not say its own.
+   * `null` = nothing to ask. The answer does not change it.
+   */
+  async locationOptions(
+    storeId: number,
+    runId: number,
+    table: { id: bigint; target_key: string | null },
+  ): Promise<ImportDecisionOption[] | null> {
+    const db = this.prisma.withoutScope() as unknown as Db;
+    const { locations } = await this.loadCatalog(db, storeId, [], null);
+    if (locations.length < 2) return null;
+    let asks: boolean;
+    if (table.target_key === this.key) {
+      const [found] = await rows<{ yes: boolean }>(
+        db,
+        importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_staging_rows" r
+          WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."run_id" = ${runId} AND r."table_id" = ${table.id}
+            AND r."excluded" = false AND r."action" NOT IN ('skip', 'error') AND r."status" IN ('valid', 'warning')
+            AND COALESCE(btrim(r."data" ->> 'location'), '') = '') AS yes`,
+      );
+      asks = !!found?.yes;
+    } else {
+      const created = await this.created?.read(storeId, runId);
+      asks = !!created?.column.some((row) => row.table_id === String(table.id));
+    }
+    return asks ? locations.map((l) => ({ value: String(l.id), label: l.name, description: l.code })) : null;
   }
 
   // ── Approval gate (SP21, §5.3.2) ───────────────────────────────────────────

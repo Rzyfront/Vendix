@@ -1706,7 +1706,14 @@ export class ImportApplyRunner {
         : new Map<number, ImportApplyRowResult>();
       for (const row of derived) {
         const result = outcome.get(row.row_id);
-        if (result?.status === 'skipped') continue;
+        if (result?.status === 'skipped') {
+          // The run did not create it (it brought it back): its stock stays as it was, and the row says so.
+          if (result.existing) {
+            const { code, message } = result.existing.issue;
+            notices.push({ row_id: row.row_id, reason: code, message });
+          }
+          continue;
+        }
         if (!handler || !result || result.status === 'error') {
           notices.push({
             row_id: row.row_id,
