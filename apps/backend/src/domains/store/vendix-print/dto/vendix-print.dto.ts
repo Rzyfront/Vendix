@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   ArrayUnique,
   IsArray,
   IsBoolean,
@@ -112,6 +113,7 @@ export class CreatePrintJobDto {
   /** Rótulos que el navegador pondría en este tiquete. Se ignoran en lo demás. */
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(2)
   @ArrayUnique()
   @IsIn(PRINT_NOTICES, { each: true })
   notices?: PrintNotice[];
