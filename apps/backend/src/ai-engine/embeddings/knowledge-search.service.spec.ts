@@ -245,7 +245,7 @@ describe('Recall léxico sobre el catálogo real (top-8)', () => {
     ['Crea un producto Prueba E2E a 5000', ['create_product']],
     [
       'Ajusta el stock de Coca-Cola a 0',
-      ['adjust_stock', 'create_stock_adjustment'],
+      ['adjust_stock'],
     ],
     ['Llévame a las órdenes pendientes', ['ui_navigate', 'list_orders']],
     ['¿Cuántos empleados tengo en nómina?', ['list_employees']],

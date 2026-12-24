@@ -32,6 +32,13 @@ import {
   CreateProductionOrderDto,
   UpdateProductionOrderDto,
 } from '../../../domains/store/production/dto/production-order.dto';
+import {
+  StockControlReader,
+  describeOff,
+  offNextStep,
+  planStockControl,
+  stockControlResult,
+} from './stock-control.helper';
 
 export interface RecipeToolDeps {
   recipesService: RecipesService;
@@ -47,6 +54,8 @@ export interface MenuToolDeps {
 
 export interface ProductionToolDeps {
   productionOrdersService: ProductionOrdersService;
+  /** Dice qué productos manejan inventario. */
+  adjustmentsService?: StockControlReader;
 }
 
 const RECIPE_ACTIONS = [
@@ -1379,7 +1388,26 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
 export function createProductionTools(
   deps: ProductionToolDeps,
 ): RegisteredTool[] {
-  const { productionOrdersService } = deps;
+  const { productionOrdersService, adjustmentsService } = deps;
+
+  /**
+   * Terminado e insumos que no manejan inventario. Solo se informa: encender
+   * el control aquí dejaría el producto agotado si la producción falla.
+   */
+  function productionControl(order: any) {
+    return planStockControl(
+      adjustmentsService,
+      [
+        {
+          product_id: order?.product_id,
+          product_variant_id: order?.product_variant_id,
+        },
+        ...(order?.recipe?.items ?? []).map((item: any) => ({
+          product_id: item.component_product_id,
+        })),
+      ],
+    );
+  }
 
   return [
     // ─── K-15: manage_production_order (WRITE) ───────────────────
@@ -1563,6 +1591,7 @@ export function createProductionTools(
               `Esa orden ya está ${status}: no se puede completar.`,
             );
           }
+          const { off } = await productionControl(order);
           return {
             status: 'warning',
             target: `Completar — ${label}: producir ${args.produced_qty}`,
@@ -1574,8 +1603,13 @@ export function createProductionTools(
                 to: Number(args.produced_qty),
               },
             ],
-            message:
+            message: [
+              off.length ? `${describeOff(off)} ${offNextStep(off)}`.trim() : '',
+              offNextStep(off) ? 'Conviene hacerlo antes de completar.' : '',
               'Al confirmar, consume los insumos de la receta y da de alta el producto terminado (asiento 1435/1435). Es irreversible.',
+            ]
+              .filter(Boolean)
+              .join(' '),
             domain: 'menus',
           };
         } catch (error) {
@@ -1687,14 +1721,21 @@ export function createProductionTools(
               ...(args.notes ? { notes: String(args.notes) } : {}),
             });
             if (!checked.ok) return guidedError(checked.message);
+            const control = await productionControl(order);
             const completed = await productionOrdersService.complete(
               orderId,
               checked.dto,
             );
             return JSON.stringify({
-              resumen: `${label}: completada con ${args.produced_qty} producidos (insumos consumidos + alta de terminado, asiento 1435/1435).`,
+              resumen: control.off.length
+                ? `${label}: completada con ${args.produced_qty} producidos. ${describeOff(control.off)}`
+                : `${label}: completada con ${args.produced_qty} producidos (insumos consumidos + alta de terminado, asiento 1435/1435).`,
               order_id: orderId,
               produced_qty: (completed as any)?.produced_qty ?? null,
+              ...(adjustmentsService && stockControlResult(control)),
+              ...(offNextStep(control.off) && {
+                next_step: offNextStep(control.off),
+              }),
             });
           }
 

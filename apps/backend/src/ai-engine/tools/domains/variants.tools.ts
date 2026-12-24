@@ -2,6 +2,11 @@ import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { VendixHttpException } from '../../../common/errors';
+import {
+  STOCK_CONTROL_ON_EFFECT,
+  managesInventory,
+  stockControlBlock,
+} from '../../../domains/store/inventory/adjustments/stock-control.policy';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import {
   DURATION_INTEGER_MESSAGE,
@@ -167,6 +172,48 @@ function productLabel(product: {
   return product.sku ? `${product.name} (${product.sku})` : String(product.name);
 }
 
+/**
+ * Cargar existencias en una variante que no maneja inventario no guarda nada:
+ * se le enciende el control propio en la misma aprobación, o se dice por qué no.
+ */
+function resolveVariantStockControl(input: {
+  product: { product_type?: string | null; track_inventory?: boolean | null };
+  currentOverride: boolean | null;
+  requestedOverride: unknown;
+  changesStock: boolean;
+}):
+  | { ok: true; manages: boolean; enable: boolean }
+  | { ok: false; message: string; nextStep: string } {
+  const { product, requestedOverride, changesStock } = input;
+  const override =
+    requestedOverride === null || typeof requestedOverride === 'boolean'
+      ? requestedOverride
+      : input.currentOverride;
+  const manages = managesInventory(product, {
+    track_inventory_override: override,
+  });
+  if (!changesStock || manages) return { ok: true, manages, enable: false };
+  const block = stockControlBlock(product);
+  if (block) {
+    return {
+      ok: false,
+      message: `El producto ${block.message}.`,
+      nextStep: 'Quita stock_quantity.',
+    };
+  }
+  if (requestedOverride === false) {
+    return {
+      ok: false,
+      message:
+        'Pide cargar existencias con el control de inventario apagado: esas unidades no quedarían guardadas.',
+      nextStep: 'Quita track_inventory_override o quita stock_quantity.',
+    };
+  }
+  return { ok: true, manages: true, enable: true };
+}
+
+const VARIANT_CONTROL_MESSAGE = `Esta variante no maneja inventario: al aprobar también se le enciende el control. ${STOCK_CONTROL_ON_EFFECT}`;
+
 /** Campos que `update_variant` sabe escribir, con su etiqueta para la propuesta. */
 const VARIANT_FIELD_LABELS: Record<string, string> = {
   sku: 'SKU',
@@ -264,6 +311,8 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
     productId: number;
     label: string;
     productName: string;
+    managesInventory: boolean;
+    enablesControl: boolean;
   }
 
   async function resolveNewVariant(
@@ -404,6 +453,16 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       );
     }
 
+    const control = resolveVariantStockControl({
+      product,
+      currentOverride: null,
+      requestedOverride: args.track_inventory_override,
+      changesStock: stockQuantity > 0,
+    });
+    if (!control.ok) {
+      return failure(parentLabel, control.message, control.nextStep);
+    }
+
     const dto: Record<string, unknown> = {
       sku,
       ...(cleanString(args.name) && { name: cleanString(args.name) }),
@@ -427,6 +486,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       ...(typeof args.track_inventory_override === 'boolean' && {
         track_inventory_override: args.track_inventory_override,
       }),
+      ...(control.enable && { track_inventory_override: true }),
       ...(duration.value ?? {}),
       ...(servicePricingType && { service_pricing_type: servicePricingType }),
       ...(toNumberOrNull(args.buffer_minutes) !== null && {
@@ -453,6 +513,8 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
         productId,
         label: `${displayName} (SKU ${sku})`,
         productName: String(product.name),
+        managesInventory: control.manages,
+        enablesControl: control.enable,
       },
     };
   }
@@ -464,6 +526,8 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
     productId: number;
     label: string;
     changes: ToolPreview['changes'];
+    managesInventory: boolean;
+    enablesControl: boolean;
   }
 
   async function resolveVariantEdit(
@@ -598,6 +662,16 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
     ) {
       dto.track_inventory_override = args.track_inventory_override;
     }
+    const control = resolveVariantStockControl({
+      product: product ?? {},
+      currentOverride: variant.track_inventory_override ?? null,
+      requestedOverride: args.track_inventory_override,
+      changesStock: dto.stock_quantity !== undefined,
+    });
+    if (!control.ok) {
+      return failure(targetLabel, control.message, control.nextStep);
+    }
+    if (control.enable) dto.track_inventory_override = true;
     if (duration.value) Object.assign(dto, duration.value);
     if (servicePricingType) dto.service_pricing_type = servicePricingType;
     if (toNumberOrNull(args.buffer_minutes) !== null)
@@ -657,6 +731,8 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
         productId: variant.product_id,
         label: targetLabel,
         changes,
+        managesInventory: control.manages,
+        enablesControl: control.enable,
       },
     };
   }
@@ -849,7 +925,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
           );
         }
 
-        const { dto, label, productName } = resolved.value;
+        const { dto, label, productName, enablesControl } = resolved.value;
         const changes: ToolPreview['changes'] = [
           { field: 'sku', label: 'SKU', from: null, to: dto.sku },
         ];
@@ -884,12 +960,20 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
             to: dto.stock_quantity,
           });
         }
+        if (enablesControl) {
+          changes.push({
+            field: 'track_inventory_override',
+            label: 'Control de inventario de la variante',
+            from: 'Apagado',
+            to: 'Encendido',
+          });
+        }
 
         return {
-          status: 'ok',
+          status: enablesControl ? 'warning' : 'ok',
           target: `${label} en ${productName}`,
           changes,
-          message: `Se crea la variante dentro del producto "${productName}".`,
+          message: `Se crea la variante dentro del producto "${productName}".${enablesControl ? ` ${VARIANT_CONTROL_MESSAGE}` : ''}`,
           domain: 'products',
         };
       },
@@ -914,6 +998,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
               product_variant_id: created?.id,
               sku: created?.sku ?? resolved.value.dto.sku,
               name: created?.name ?? null,
+              manages_inventory: resolved.value.managesInventory,
             },
             next_step:
               'Si la variante lleva stock en varias bodegas, muévelo con create_stock_transfer.',
@@ -1026,9 +1111,12 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
         }
 
         return {
-          status: 'ok',
+          status: resolved.value.enablesControl ? 'warning' : 'ok',
           target: resolved.value.label,
           changes: resolved.value.changes,
+          ...(resolved.value.enablesControl && {
+            message: VARIANT_CONTROL_MESSAGE,
+          }),
           domain: 'products',
         };
       },
@@ -1054,6 +1142,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
               updated_fields: resolved.value.changes.map(
                 (change) => change.field,
               ),
+              manages_inventory: resolved.value.managesInventory,
             },
           });
         } catch (error) {

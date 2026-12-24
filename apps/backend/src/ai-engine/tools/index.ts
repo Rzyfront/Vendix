@@ -61,14 +61,14 @@ export { ApiCatalogService } from './bridge/api-catalog.service';
 // Las SEIS escrituras curadas. Van repartidas en cuatro fábricas —una por
 // dominio dueño de los servicios— para que ningún módulo tenga que importar
 // otro solo para registrar una herramienta. Ver el docblock de writes.tools.ts.
+export { createInventoryWriteTools } from './domains/stock-adjust.tools';
+export type { InventoryWriteToolDeps } from './domains/stock-adjust.tools';
 export {
-  createInventoryWriteTools,
   createProductWriteTools,
   createCustomerWriteTools,
   createOrderWriteTools,
 } from './domains/writes.tools';
 export type {
-  InventoryWriteToolDeps,
   ProductWriteToolDeps,
   CustomerWriteToolDeps,
   OrderWriteToolDeps,

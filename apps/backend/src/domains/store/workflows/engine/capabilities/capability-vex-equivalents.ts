@@ -13,7 +13,7 @@ export const CAPABILITY_VEX_EQUIVALENTS: Partial<Record<WorkflowVendixActionName
   'vendix.customer.add_tag': 'tag_customers',
   'vendix.employee.create': 'create_employee',
   'vendix.crm_task.create': 'create_crm_task',
-  'vendix.inventory.adjust': 'create_stock_adjustment',
+  'vendix.inventory.adjust': 'adjust_stock',
   'vendix.inventory.transfer': 'create_stock_transfer',
   'vendix.order.register_payment': 'pay_order',
   'vendix.purchase_order.register_payment': 'record_po_payment',

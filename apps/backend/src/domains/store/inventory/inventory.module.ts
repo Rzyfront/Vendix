@@ -2,7 +2,7 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createInventoryTools } from '../../../ai-engine/tools/domains/inventory.tools';
-import { createInventoryWriteTools } from '../../../ai-engine/tools/domains/writes.tools';
+import { createInventoryWriteTools } from '../../../ai-engine/tools/domains/stock-adjust.tools';
 import { StockTransfersModule } from '../orders/stock-transfers/stock-transfers.module';
 import { StockTransfersService } from '../orders/stock-transfers/stock-transfers.service';
 import { StockLevelsService } from './stock-levels/stock-levels.service';
@@ -102,13 +102,15 @@ export class InventoryModule implements OnModuleInit {
       }),
     );
 
-    // `adjust_stock`: la única escritura de inventario que Vexi puede ejecutar,
-    // y vive aquí porque este módulo ya es dueño de `InventoryAdjustmentsService`
-    // (que a su vez encapsula el costeo y el evento `inventory.adjusted`).
+    // `adjust_stock` y `find_products`: viven aquí porque este módulo es dueño
+    // de `InventoryAdjustmentsService` (costeo y evento `inventory.adjusted`).
     this.toolRegistry.registerMany(
       createInventoryWriteTools({
         adjustmentsService: this.adjustmentsService,
       }),
     );
+    // Se unió a `adjust_stock` (mismos argumentos): los turnos guardados y los
+    // flujos que la nombran siguen funcionando.
+    this.toolRegistry.registerAlias('create_stock_adjustment', 'adjust_stock');
   }
 }
