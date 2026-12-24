@@ -214,8 +214,9 @@ export const PRODUCTS_IMPORT_FIELDS: readonly FieldSpec[] = PRODUCT_FIELD_DEFS.m
 /**
  * References of a product row (§2.2, §4.3). Categories and brands are created
  * after the preview shows «Se creará…» (`ask_create`); taxes must exist. The
- * supplier column forms the derived `suppliers` table (u2-04 / u3-04); the
- * product–supplier link itself arrives later (e2-07).
+ * supplier column is not loaded nor creates suppliers (§18.4.1): the table
+ * says so in `supplier_column_not_loaded`; the product–supplier link itself
+ * arrives later (e2-07).
  */
 export const PRODUCTS_IMPORT_RELATIONS: readonly RelationSpec[] = [
   { field: 'category_names', target: 'categories', target_field: 'name', cardinality: 'many_to_many', on_missing: 'ask_create' },
