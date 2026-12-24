@@ -20,8 +20,9 @@ export const OTHER_REASON_HINT = 'Cuenta brevemente qué pasó';
 
 /** El motivo está elegido, solo («Demora») o con comentario («Demora: esperó mucho»). */
 export function isReasonSelected(text: string | null | undefined, reason: string): boolean {
-  const value = (text ?? '').trim();
-  return value === reason || value.startsWith(`${reason}:`);
+  const value = (text ?? '').trim().toLowerCase();
+  const option = reason.toLowerCase();
+  return value === option || value.startsWith(`${option}:`);
 }
 
 /** Pone o cambia el motivo elegido sin perder el comentario ya escrito. */

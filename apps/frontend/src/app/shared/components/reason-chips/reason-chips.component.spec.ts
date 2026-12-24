@@ -81,7 +81,7 @@ describe('QUI-1349 · motivo de la lista con comentario', () => {
   });
 
   it('solo «Otro» exige explicación', () => {
-    for (const text of ['Otro', 'Otro: ', 'Otro: xy']) expect(reasonNeedsDetail(text)).toBeTrue();
+    for (const text of ['Otro', 'otro', 'OTRO:', 'Otro: ', 'Otro: xy']) expect(reasonNeedsDetail(text)).toBeTrue();
     for (const text of ['', null, 'Demora', 'Otro: se fue la luz', 'Otro cliente lo pidió']) {
       expect(reasonNeedsDetail(text)).toBeFalse();
     }

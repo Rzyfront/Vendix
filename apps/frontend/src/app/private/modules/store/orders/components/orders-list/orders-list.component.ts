@@ -70,6 +70,7 @@ import {
 } from '../../utils/cancel-credit-note.util';
 import { isEmptiedOrder } from '../../utils/emptied-order.util';
 import { environment } from '../../../../../../../environments/environment';
+import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
 
@@ -2201,7 +2202,7 @@ export class OrdersListComponent {
       );
       return;
     }
-    const confirmed = await this.dialogService.confirm({
+    const reasonInput = await this.dialogService.prompt({
       title: 'Cancelar Orden',
       message: `¿Estás seguro de que deseas cancelar la orden ${order.order_number}? Esta acción no se puede deshacer.${
         // QUI-1311 — lo cobrado que siga sin devolver nunca se pierde.
@@ -2215,17 +2216,21 @@ export class OrdersListComponent {
             ? ` Le pediremos a Wompi que devuelva ${this.currencyService.format(order.wompi_money ?? 0)} al cliente.`
             : ''
       }`,
+      placeholder: 'Describe el motivo (mínimo 3 caracteres)',
+      maxLength: 500,
       confirmText: 'Cancelar Orden',
       cancelText: 'Volver',
+      suggestions: CANCEL_REASON_PRESETS,
     });
 
-    if (confirmed) {
+    if (reasonInput !== undefined) {
+      const reason = reasonInput.trim();
+      if (reason.length < 3) {
+        this.toastService.error('El motivo debe tener al menos 3 caracteres');
+        return;
+      }
       this.ordersService
-        .updateOrderStatus(
-          order.id.toString(),
-          'cancelled',
-          'Cancelada desde el listado de órdenes',
-        )
+        .updateOrderStatus(order.id.toString(), 'cancelled', reason)
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: (res: unknown) => {
@@ -2243,7 +2248,7 @@ export class OrdersListComponent {
             // nota crédito total + cancelación en vez de un error sin salida.
             const creditNoteBlock = readCancelCreditNoteRequired(error);
             if (creditNoteBlock) {
-              void this.cancelOrderWithCreditNote(order, creditNoteBlock.invoiceNumber);
+              void this.cancelOrderWithCreditNote(order, creditNoteBlock.invoiceNumber, reason);
               return;
             }
             console.error('Error cancelling order:', error);
@@ -2256,6 +2261,7 @@ export class OrdersListComponent {
   private async cancelOrderWithCreditNote(
     order: Order,
     invoiceNumber: string | null,
+    reason: string,
   ): Promise<void> {
     const confirmed = await this.dialogService.confirm(
       cancelCreditNoteConfirm(invoiceNumber),
@@ -2263,7 +2269,7 @@ export class OrdersListComponent {
     if (!confirmed) return;
     this.ordersService
       .flowCancelOrder(order.id.toString(), {
-        reason: 'Cancelada desde el listado de órdenes',
+        reason,
         issueCreditNote: true,
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
