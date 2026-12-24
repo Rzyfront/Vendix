@@ -17,6 +17,7 @@ import {
   type FiscalCloseType,
 } from '../../../domains/fiscal-operations/services/fiscal-period.util';
 import { toolFailure } from '../tool-error-guide';
+import { readBack } from './read-back';
 
 /**
  * FV7 · TV7 (R1, R3, R13 · RV1.1) — Vex en el cierre de año, dentro de la
@@ -49,6 +50,7 @@ export interface YearEndCloseVexToolDeps {
     | 'close'
     | 'list'
     | 'reopen'
+    | 'findOne'
   >;
 }
 
@@ -431,6 +433,22 @@ export function createYearEndCloseVexTools(
     return { ok: true, fiscalCtx: resolved.fiscalCtx, session, label, reason };
   }
 
+  /** Lo que quedó guardado del cierre, leído de nuevo. */
+  const readSavedClose = (
+    fiscalCtx: FiscalOperationsContext,
+    session_id: number,
+  ) =>
+    readBack(
+      () => deps.closeService.findOne([fiscalCtx], session_id) as Promise<any>,
+      (saved) => ({
+        estado: sessionStatus(saved.status),
+        cerrado_el: day(saved.closed_at),
+        reabierto_el: day(saved.reopened_at),
+        motivo_de_reapertura: saved.reopen_reason ?? null,
+      }),
+      'Operación fiscal › Cierre',
+    );
+
   return [
     // ─── simulate_year_end_close (N0) ────────────────────────────────────
     {
@@ -613,6 +631,7 @@ export function createYearEndCloseVexTools(
             ? `Período contable «${sim.fiscal_period.name}» cerrado`
             : 'Ningún período contable cambió (no hay uno del año completo)',
           closing_entries_note: NO_CLOSING_ENTRY_NOTE,
+          ...(await readSavedClose(fiscalCtx, session.id)),
           next_step:
             'El año cerrado es irreversible (C. Comercio art. 57): los ajustes posteriores se hacen en el año siguiente.',
         };
@@ -719,6 +738,7 @@ export function createYearEndCloseVexTools(
           accounting_period: plan.session.fiscal_period_id
             ? 'Período contable vinculado abierto de nuevo'
             : 'No tenía período contable vinculado',
+          ...(await readSavedClose(plan.fiscalCtx, plan.session.id)),
           next_step:
             'Cuando terminen los ajustes, el cierre se repite con sus revisiones (en Operación fiscal, o execute_year_end_close si es el año).',
         };

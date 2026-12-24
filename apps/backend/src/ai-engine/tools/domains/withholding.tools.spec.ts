@@ -977,6 +977,8 @@ describe('withholding.tools · contrato canónico T4', () => {
         status: 'generated',
         total_records: 40,
         total_amount: 1200000,
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
       expect(deps.exogenousService.generateReport).toHaveBeenCalledWith(
         expect.objectContaining({ fiscal_year: 2025, format_code: '1001' }),
@@ -1037,6 +1039,8 @@ describe('withholding.tools · contrato canónico T4', () => {
         fiscal_year: 2025,
         status: 'submitted',
         submitted_at: '2026-09-29T00:00:00.000Z',
+        verificado: true,
+        quedo: expect.objectContaining({ formato: '1001', ano: 2025 }),
       });
       expect(deps.exogenousService.markAsSubmitted).toHaveBeenCalledWith(7);
     });
@@ -1154,7 +1158,8 @@ describe('withholding.tools · contrato canónico T4', () => {
         category_id: 9,
         name: 'IVA general 19%',
         tax_type: 'iva',
-        rates: [{ id: 9, rate: 0.19 }],
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
       expect(deps.taxesService.create).toHaveBeenCalledWith(
         expect.objectContaining({ tax_type: 'iva', rate: 19 }),
@@ -1173,6 +1178,45 @@ describe('withholding.tools · contrato canónico T4', () => {
       const answer = await run(tools, 'create_tax_category', withoutType);
       expect(answer.error).toContain('tax_type es obligatorio');
       expect(deps.taxesService.create).not.toHaveBeenCalled();
+    });
+
+    it('valor fijo: sin propuesta, error claro y el service no se llama', async () => {
+      const { deps, tools } = buildTools();
+      const args = { ...ARGS, type: 'fixed', rate: 50 };
+      const card = await preview(tools, 'create_tax_category', args);
+      expect(card.status).toBe('error');
+      expect(card.message).toContain('solo puede ser un porcentaje');
+      const answer = await run(tools, 'create_tax_category', args);
+      expect(answer.error).toContain('solo puede ser un porcentaje');
+      expect(answer.verificado).toBeUndefined();
+      expect(deps.taxesService.create).not.toHaveBeenCalled();
+    });
+
+    it('si la categoría ya existía responde la tarifa releída, no la anterior', async () => {
+      const { deps, tools } = buildTools();
+      deps.taxesService.create.mockResolvedValue({
+        id: 9,
+        name: 'IVA general 19%',
+        tax_type: 'iva',
+        tax_rates: [{ id: 9, rate: '0.05' }],
+      });
+      deps.taxesService.findOne.mockResolvedValue({
+        id: 9,
+        name: 'IVA general 19%',
+        tax_type: 'iva',
+        is_inclusive: true,
+        tax_rates: [
+          { id: 9, name: 'IVA', rate: '0.19', is_inclusive: true, is_compound: false, priority: 2 },
+        ],
+      });
+      const answer = await run(tools, 'create_tax_category', ARGS);
+      expect(answer.quedo).toMatchObject({
+        incluido_en_precio: true,
+        tarifas: [
+          { nombre: 'IVA', tarifa: '19 %', incluida_en_precio: true, compuesta: false, orden: 2 },
+        ],
+      });
+      expect(JSON.stringify(answer)).not.toContain('0.05');
     });
 
     // A5 (impuestos-venta): Vex no crea retenciones como impuesto de venta.
@@ -1257,6 +1301,8 @@ describe('withholding.tools · contrato canónico T4', () => {
         category_id: 9,
         name: 'IVA general 19%',
         tax_type: 'inc',
+        verificado: true,
+        quedo: expect.objectContaining({ nombre: 'IVA general 19%' }),
       });
       expect(deps.taxesService.update).toHaveBeenCalledWith(
         9,
@@ -1277,6 +1323,20 @@ describe('withholding.tools · contrato canónico T4', () => {
         tax_type: 'bitcoin',
       });
       expect(badType.error).toContain('tax_type inválido');
+      expect(deps.taxesService.update).not.toHaveBeenCalled();
+    });
+
+    it('valor fijo: ni se ofrece, ni se propone, ni se guarda la tasa que lo acompaña', async () => {
+      const { deps, tools } = buildTools();
+      deps.taxesService.findOne.mockResolvedValue(CURRENT);
+      const tool = tools.find((t: any) => t.name === 'update_tax_category');
+      expect(tool!.parameters.properties).not.toHaveProperty('type');
+      const args = { category_id: 9, type: 'fixed', rate: 50 };
+      const card = await preview(tools, 'update_tax_category', args);
+      expect(card.status).toBe('error');
+      expect(card.message).toContain('solo puede ser un porcentaje');
+      const answer = await run(tools, 'update_tax_category', args);
+      expect(answer.error).toContain('solo puede ser un porcentaje');
       expect(deps.taxesService.update).not.toHaveBeenCalled();
     });
 

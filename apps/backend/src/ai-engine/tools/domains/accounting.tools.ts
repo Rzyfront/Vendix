@@ -25,6 +25,7 @@ import { CreateAccountDto } from '../../../domains/store/accounting/chart-of-acc
 import { UpdateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/update-account.dto';
 import { refusedWrite, toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * Familia contable de Vexi: 11 reads + 10 writes (F-2..F-13).
@@ -385,6 +386,55 @@ export function createAccountingTools(
 
     return deps.fiscalScopeService.findAccountingEntityDescription(entity_id);
   }
+
+  /**
+   * Rótulo de la entidad DESPUÉS de escribir: es informativo, y si falla no
+   * puede convertir una escritura hecha en «no se creó».
+   */
+  const describeSavedEntity = (context: ToolExecutionContext) =>
+    describeFiscalEntity(context).catch(() => null);
+
+  /** Lo que quedó guardado del asiento, leído de nuevo. */
+  const readSavedEntry = (id: number) =>
+    readBack(
+      () => deps.journalEntriesService.findOne(id) as Promise<any>,
+      (saved) => ({
+        numero: saved.entry_number,
+        estado: entryStatusLabel(saved.status),
+        fecha: isoDate(saved.entry_date),
+        descripcion: saved.description,
+        debito: money(saved.total_debit),
+        credito: money(saved.total_credit),
+      }),
+      'get_journal_entry',
+    );
+
+  const readSavedPeriod = (id: number) =>
+    readBack(
+      () => deps.fiscalPeriodsService.findOne(id) as Promise<any>,
+      (saved) => ({
+        ...periodSummary(saved),
+        closed_at: isoDate(saved.closed_at),
+      }),
+      'list_fiscal_periods',
+    );
+
+  const readSavedAccount = (id: number) =>
+    readBack(
+      () => deps.chartOfAccountsService.findOne(id) as Promise<any>,
+      (saved) => ({
+        codigo: saved.code,
+        nombre: saved.name,
+        tipo: saved.account_type,
+        naturaleza: saved.nature,
+        activa: saved.is_active,
+        recibe_asientos: saved.accepts_entries,
+        cuenta_padre: saved.parent
+          ? `${saved.parent.code} ${saved.parent.name}`
+          : null,
+      }),
+      'find_puc_account',
+    );
 
   function parseAnchorDate(raw: unknown): Date | null {
     if (!raw) {
@@ -1863,7 +1913,7 @@ export function createAccountingTools(
           const created: any = await deps.journalEntriesService.create(
             resolved.value.dto,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             created: {
@@ -1875,6 +1925,7 @@ export function createAccountingTools(
               total_debit: money(created.total_debit),
               total_credit: money(created.total_credit),
             },
+            ...(await readSavedEntry(created.id)),
             next_step:
               'Asiento creado en borrador. Para contabilizarlo usa post_journal_entry citando este ID.',
           };
@@ -1972,7 +2023,7 @@ export function createAccountingTools(
         }
         try {
           const posted: any = await deps.entryFlowService.post(entry.id);
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             posted: {
@@ -1982,6 +2033,7 @@ export function createAccountingTools(
               total_debit: money(posted.total_debit),
               total_credit: money(posted.total_credit),
             },
+            ...(await readSavedEntry(entry.id)),
           };
         } catch (error: any) {
           return refusedWrite(
@@ -2076,7 +2128,7 @@ export function createAccountingTools(
           const result: any = await deps.entryFlowService.void(entry.id, {
             reason,
           });
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           let reversal_entry_number: string | null = null;
           try {
             // La reversión enlaza al original (FT1 · M4); se lee por la lista.
@@ -2101,6 +2153,7 @@ export function createAccountingTools(
               reason,
               reversal_entry_number,
             },
+            ...(await readSavedEntry(entry.id)),
           };
         } catch (error: any) {
           return refusedWrite(
@@ -2209,13 +2262,14 @@ export function createAccountingTools(
           const created: any = await deps.fiscalPeriodsService.create(
             validated.dto,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             created: {
               ...periodSummary(created),
               entries_count: created._count?.accounting_entries ?? 0,
             },
+            ...(await readSavedPeriod(created.id)),
           };
         } catch (error: any) {
           return refusedWrite(
@@ -2333,7 +2387,7 @@ export function createAccountingTools(
             fiscal_period_id,
             'vex',
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             closed: {
@@ -2341,6 +2395,7 @@ export function createAccountingTools(
               closed_at: isoDate(closed.closed_at),
               entries_count: closed._count?.accounting_entries ?? null,
             },
+            ...(await readSavedPeriod(fiscal_period_id)),
           };
         } catch (error: any) {
           return refusedWrite(
@@ -2489,7 +2544,7 @@ export function createAccountingTools(
           const created: any = await deps.chartOfAccountsService.create(
             validated.dto,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             created: {
@@ -2504,6 +2559,7 @@ export function createAccountingTools(
                 ? `${created.parent.code} ${created.parent.name}`
                 : null,
             },
+            ...(await readSavedAccount(created.id)),
           };
         } catch (error: any) {
           return refusedWrite(
@@ -2707,7 +2763,7 @@ export function createAccountingTools(
             account_id,
             validated.dto,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             updated: {
@@ -2718,6 +2774,7 @@ export function createAccountingTools(
               is_active: updated.is_active,
               accepts_entries: updated.accepts_entries,
             },
+            ...(await readSavedAccount(account_id)),
           };
         } catch (error: any) {
           return refusedWrite(
@@ -2885,7 +2942,7 @@ export function createAccountingTools(
             [{ mapping_key, account_id: account.id }],
             store_id,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             updated: {
@@ -2896,6 +2953,22 @@ export function createAccountingTools(
               account_name: account.name,
               scope: store_id !== undefined ? 'store' : 'organization',
             },
+            ...(await readBack(
+              async () =>
+                (
+                  await deps.accountMappingService.getMappings(
+                    context.organization_id!,
+                    mapping_key,
+                    store_id,
+                  )
+                ).find((saved) => saved.mapping_key === mapping_key),
+              (saved) => ({
+                clave: saved.mapping_key,
+                cuenta: saved.account_code,
+                origen: saved.source,
+              }),
+              'list_account_mappings',
+            )),
           };
         } catch (error: any) {
           return refusedWrite(
@@ -2998,7 +3071,7 @@ export function createAccountingTools(
             context.organization_id,
             store_id,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             reset: {
@@ -3009,6 +3082,24 @@ export function createAccountingTools(
                 keys_omitted: overrides.length - 50,
               }),
             },
+            ...(await readBack(
+              () =>
+                deps.accountMappingService.getMappings(
+                  context.organization_id!,
+                  undefined,
+                  store_id,
+                ),
+              (saved) => {
+                const left = saved.filter((m) => m.source !== 'default');
+                return {
+                  personalizaciones_restantes: left.length,
+                  ...(left.length > 0 && {
+                    claves: left.slice(0, 50).map((m) => m.mapping_key),
+                  }),
+                };
+              },
+              'list_account_mappings',
+            )),
           };
         } catch (error: any) {
           return refusedWrite(
@@ -3138,7 +3229,7 @@ export function createAccountingTools(
         }
         try {
           await deps.entryFailureService.enqueueRetry(failure_id);
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             // R4 · DT-68: lo que se confirma va con nombres, sin ids.
@@ -3148,6 +3239,17 @@ export function createAccountingTools(
               document: shown.document,
               store: shown.store,
             },
+            ...(await readBack(
+              () =>
+                deps.entryFailureService.findOneForCurrentTenant(
+                  failure_id,
+                ) as Promise<any>,
+              // Encolar no contabiliza: solo `resolved_at` dice que ya quedó.
+              (saved) => ({
+                estado: saved.resolved_at ? 'Registrado' : 'Pendiente',
+              }),
+              'list_entry_failures',
+            )),
             next_step:
               'Reintento encolado. Si vuelve a fallar, aparecerá de nuevo en list_entry_failures con el error actualizado.',
           };

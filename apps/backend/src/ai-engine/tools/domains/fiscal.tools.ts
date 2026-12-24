@@ -24,6 +24,7 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { refusedWrite, toolFailure } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
 import { givenArg } from '../tool-args.validator';
+import { readBack } from './read-back';
 
 /**
  * Familia fiscal de Vexi (fiscal-ops): 7 reads + 7 writes.
@@ -329,6 +330,40 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       : `${session.period_year}`;
     return `Cierre fiscal ${session.close_type} ${period} (#${session.id}, ${session.status})`;
   }
+
+  /** Importe guardado; ausente cuando la tienda no puede verlo (nunca «0»). */
+  const savedMoney = (value: unknown) =>
+    value === null || value === undefined ? null : money(value);
+
+  /** Lo que quedó guardado de la declaración, leído de nuevo. */
+  const readSavedDraft = (fiscalCtx: FiscalOperationsContext, id: number) =>
+    readBack(
+      () => deps.declarationsService.findOne([fiscalCtx], id) as Promise<any>,
+      (saved) => ({
+        draft_id: saved.id,
+        tipo: saved.declaration_type,
+        estado: saved.status,
+        total_a_pagar: savedMoney(saved.total_payable),
+        saldo_a_favor: savedMoney(saved.balance_favor),
+        presentada_el: isoDate(saved.submitted_at),
+        // El radicado se guarda dentro de las notas («Radicado: …»).
+        notas: saved.notes ?? null,
+      }),
+      'get_declaration_draft',
+    );
+
+  /** Lo que quedó guardado del cierre, leído de nuevo. */
+  const readSavedSession = (fiscalCtx: FiscalOperationsContext, id: number) =>
+    readBack(
+      () => deps.closeService.findOne([fiscalCtx], id) as Promise<any>,
+      (saved) => ({
+        session_id: saved.id,
+        estado: saved.status,
+        revisiones: summarizeChecks(saved),
+        cerrada_el: isoDate(saved.closed_at),
+      }),
+      'list_close_sessions',
+    );
 
   /** Lee un borrador o devuelve el fallo guiado (base de F-20/F-21/F-22). */
   async function resolveDraft(
@@ -899,6 +934,25 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               period_month: o.period_month ?? null,
               due_date: isoDate(o.due_date),
             })),
+            ...(await readBack(
+              () =>
+                Promise.all(
+                  created.map((o) =>
+                    deps.obligationsService.findOne([resolved.fiscalCtx], o.id),
+                  ),
+                ),
+              (saved) => ({
+                obligaciones: saved.map((o: any) => ({
+                  id: o.id,
+                  tipo: o.type,
+                  estado: o.status,
+                  periodo_ano: o.period_year,
+                  periodo_mes: o.period_month ?? null,
+                  vence: isoDate(o.due_date),
+                })),
+              }),
+              'list_fiscal_obligations',
+            )),
             next_step:
               'Revisa el detalle con list_fiscal_obligations.',
           };
@@ -1062,6 +1116,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               balance_favor: money(draft.balance_favor),
               lines_count: (draft.lines ?? []).length,
             },
+            ...(await readSavedDraft(resolved.fiscalCtx, draft.id)),
             next_step: `Revisa el borrador con get_declaration_draft citando draft_id=${draft.id} antes de aprobar.`,
           };
         } catch (error: any) {
@@ -1171,6 +1226,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               balance_favor: money(recalculated.balance_favor),
               lines_count: (recalculated.lines ?? []).length,
             },
+            ...(await readSavedDraft(resolved.fiscalCtx, draft.id)),
             next_step: `Revisa el recálculo con get_declaration_draft citando draft_id=${recalculated.id}.`,
           };
         } catch (error: any) {
@@ -1299,6 +1355,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               total_payable: money(approved.total_payable),
               balance_favor: money(approved.balance_favor),
             },
+            ...(await readSavedDraft(resolved.fiscalCtx, draft.id)),
             next_step:
               'Borrador aprobado y congelado. Para dejar constancia de su presentación usa mark_declaration_submitted.',
           };
@@ -1457,6 +1514,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               status: submitted.status,
               submitted_at: submitted.submitted_at,
             },
+            ...(await readSavedDraft(resolved.fiscalCtx, draft.id)),
           };
         } catch (error: any) {
           return refusedWrite(
@@ -1646,6 +1704,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
                 result_summary: c.result_summary ?? null,
               })),
             },
+            ...(await readSavedSession(resolved.fiscalCtx, found.session.id)),
             next_step:
               'Si no quedan fallos bloqueantes, la sesión puede aprobarse y cerrarse con close_fiscal_session.',
           };
@@ -1775,6 +1834,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               period_month: closed.period_month ?? null,
               closed_at: isoDate(closed.closed_at),
             },
+            ...(await readSavedSession(resolved.fiscalCtx, session.id)),
           };
         } catch (error: any) {
           return refusedWrite(
