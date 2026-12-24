@@ -138,10 +138,7 @@ describeDestructiveE2E(
       'cash',
       new CashPaymentProcessor(undefined as any),
     );
-    gateway.registerProcessor(
-      'bank_transfer',
-      new BankTransferProcessor(undefined as any),
-    );
+    gateway.registerProcessor('bank_transfer', new BankTransferProcessor());
     const payments: PaymentsService = Object.assign(
       Object.create(PaymentsService.prototype),
       {
