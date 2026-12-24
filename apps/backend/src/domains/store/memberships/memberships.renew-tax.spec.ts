@@ -83,7 +83,7 @@ describe('renovar un plan', () => {
       },
     ]);
     expect(t.plans.chargeFor).not.toHaveBeenCalled();
-    expect(t.payments.announceCounterPayment).not.toHaveBeenCalled();
+    expect(t.payments.announceCounterPayment.mock.calls).toEqual([[50, 2]]);
   });
 
   it.each([undefined, 119000])('con impuesto (monto %s) cobra precio + impuesto', async (amount) => {
@@ -121,8 +121,8 @@ describe('renovar un plan', () => {
     expect(payload.items[0]).toMatchObject({ totalPrice: 80000, taxAmountItem: 15200 });
   });
 
-  it('si el pago queda pendiente no se anuncia', async () => {
-    const t = setup({ tax_category_id: 7 }, 'pending');
+  it.each([{}, { tax_category_id: 7 }])('si el pago queda pendiente no se anuncia (%j)', async (plan) => {
+    const t = setup(plan, 'pending');
     expect(await renew(t)).toMatchObject({ renewed: false });
     expect(t.payments.announceCounterPayment).not.toHaveBeenCalled();
   });

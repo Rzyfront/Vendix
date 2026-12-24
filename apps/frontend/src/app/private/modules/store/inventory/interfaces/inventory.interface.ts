@@ -264,6 +264,8 @@ export interface PurchaseOrderItem {
 
 export interface PurchaseOrder {
   id: number;
+  /** Solo al crear: impuestos de productos que la compra no cambió. */
+  tax_warning?: string;
   organization_id: number;
   order_number?: string;
   supplier_id: number;

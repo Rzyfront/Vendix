@@ -68,6 +68,7 @@ import {
   cardTerminalDue,
   stopCardTerminalDue,
 } from '../../utils/card-terminal-due.util';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 /** Recaudo (collection) status surfaced per stop on the detail page. */
 type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_card' | 'none';
@@ -463,6 +464,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
 })
 export class PlanillaDetailPageComponent {
   private readonly service = inject(PlanillasRutasService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
   private readonly activatedRoute = inject(ActivatedRoute);
@@ -1122,7 +1124,9 @@ export class PlanillaDetailPageComponent {
   }
 
   backToList() {
-    this.router.navigate(['/admin/orders/rutas']);
+    this.router.navigate(['/admin/orders/rutas'], {
+      queryParams: this.listUrl.returnParams('/admin/orders/rutas'),
+    });
   }
 
   /**
@@ -1435,7 +1439,7 @@ export class PlanillaDetailPageComponent {
   }
 
   back() {
-    this.router.navigate(['/admin/orders/rutas']);
+    this.backToList();
   }
 
   onSettle(event: SettleStopDto) {

@@ -4434,6 +4434,22 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
   });
 
   describe('P1-4: combinación de impuestos del producto', () => {
+    /** Quien compra: por defecto aprueba impuestos (dueño o contador). */
+    const buyAs = (permissions: string[]) =>
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        organization_id: ORG_ID,
+        store_id: STORE_ID,
+        user_id: USER_ID,
+        is_super_admin: false,
+        is_owner: false,
+        permissions,
+      });
+    const CREATE_PO = 'store:orders:purchase_orders:create';
+    const APPROVE_TAXES = 'store:products:taxes:approve';
+    beforeEach(() => {
+      buyAs([CREATE_PO, APPROVE_TAXES]);
+    });
+
     const categories = [
       { id: 1, name: 'IVA 19%', tax_type: 'iva', tax_rates: [{ store_id: null }] },
       { id: 2, name: 'INC 8%', tax_type: 'inc', tax_rates: [{ store_id: null }] },
@@ -4626,6 +4642,84 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
         ['los impuestos sin mencionar', undefined],
       ])('con %s no anota nada', async (_name, ids) => {
         expect(await buy([1], ids)).toEqual([]);
+      });
+    });
+
+    /** T37.5: la compra no salta la regla de quién aprueba impuestos. */
+    describe('quién cambia el impuesto de un producto que ya existe', () => {
+      const buy = async (ids: number[], product = {}, lines = 1) => {
+        arrangeCategories();
+        const tx: any = mockCreateTx();
+        tx.products.findFirst = jest.fn(async ({ where }: any) => ({
+          id: 5,
+          name: `Producto ${where.sku.in[0]}`,
+          weight: 0,
+          iva_excluded: false,
+          ...product,
+        }));
+        tx.product_tax_assignments = {
+          findMany: jest.fn(async () => [
+            { tax_category_id: 1, is_inclusive: true, tax_categories: null },
+          ]),
+        };
+        tx.audit_logs = { create: jest.fn() };
+        tx.products.update = jest.fn().mockResolvedValue({ id: 5 });
+        prismaService.$transaction.mockImplementation((cb: any) => cb(tx));
+        const order: any = await service.create({
+          ...baseDto(),
+          items: Array.from({ length: lines }, (_, i) => ({
+            product_name: 'Arroz',
+            sku: `A${i + 1}`,
+            quantity: 1,
+            unit_price: 1000,
+            tax_category_ids: ids,
+          })),
+        } as any);
+        expect(tx.purchase_orders.create).toHaveBeenCalledTimes(1);
+        return { tx, order, saved: tx.products.update.mock.calls[0][0].data };
+      };
+
+      it('gerente: la compra se crea, el impuesto queda igual y se avisa', async () => {
+        buyAs([CREATE_PO]);
+        const { tx, order, saved } = await buy([2]);
+        expect(saved).not.toHaveProperty('product_tax_assignments');
+        expect(saved.cost_price).toBe(1000);
+        expect(tx.audit_logs.create).not.toHaveBeenCalled();
+        expect(order.tax_warning).toBe(
+          'La compra no cambió los impuestos de «Producto A1»: solo el dueño o el contador pueden aprobar ese cambio.',
+        );
+      });
+
+      it('gerente: tampoco quita «Excluido de IVA»', async () => {
+        buyAs([CREATE_PO]);
+        const { order, saved } = await buy([1], { iva_excluded: true });
+        expect(saved).not.toHaveProperty('iva_excluded');
+        expect(order.tax_warning).toContain('«Producto A1»');
+      });
+
+      it('gerente: con el mismo impuesto no hay aviso ni se reescribe', async () => {
+        buyAs([CREATE_PO]);
+        const { order, saved } = await buy([1]);
+        expect(saved).not.toHaveProperty('product_tax_assignments');
+        expect(order).not.toHaveProperty('tax_warning');
+      });
+
+      it('gerente: con muchos productos el aviso nombra tres y cuenta el resto', async () => {
+        buyAs([CREATE_PO]);
+        const { order } = await buy([2], {}, 5);
+        expect(order.tax_warning).toContain(
+          '«Producto A1», «Producto A2», «Producto A3» y 2 más:',
+        );
+      });
+
+      it.each(['dueño', 'contador'])('%s: lo cambia como hoy', async () => {
+        buyAs([CREATE_PO, APPROVE_TAXES]);
+        const { order, saved } = await buy([2]);
+        expect(saved.product_tax_assignments).toEqual({
+          deleteMany: {},
+          create: [{ tax_category_id: 2 }],
+        });
+        expect(order).not.toHaveProperty('tax_warning');
       });
     });
 

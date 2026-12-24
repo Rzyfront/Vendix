@@ -43,6 +43,7 @@
       label="Pagos por validar"
       placeholder="Cliente, orden, referencia o valor"
       searchLabel="Buscar pagos por validar"
+      [searchValue]="initialSearch"
       [debounceTime]="500"
       (searchChange)="onSearch($event)"
       [showOptions]="false"

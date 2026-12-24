@@ -1,7 +1,7 @@
 import { Controller, Get, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, Matches, Max, Min } from 'class-validator';
+import { IsDateString, IsIn, IsInt, IsOptional, Matches, Max, Min } from 'class-validator';
 import { ResponseService } from '../../../common/responses/response.service';
 import { sendXlsxReport } from '../../../common/reports/report-response.util';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -11,6 +11,11 @@ import {
   VEX_FISCAL_LOG_MAX_LIMIT,
   VexFiscalLogService,
 } from './services/vex-fiscal-log.service';
+
+/** `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`, store wall clock. */
+const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}(T([01]\d|2[0-3]):[0-5]\d)?$/;
+const DATE_MESSAGE = (field: string) =>
+  `${field} debe ser una fecha real con formato AAAA-MM-DD, con hora opcional (AAAA-MM-DDTHH:mm)`;
 
 export class VexFiscalLogQueryDto {
   @IsOptional()
@@ -24,11 +29,15 @@ export class VexFiscalLogQueryDto {
   user_id?: number;
 
   @IsOptional()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE('date_from') })
+  // `strict` rejects impossible days (2026-02-30) the regex lets through.
+  @IsDateString({ strict: true }, { message: DATE_MESSAGE('date_from') })
   date_from?: string;
 
   @IsOptional()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE('date_to') })
+  // `strict` rejects impossible days (2026-02-30) the regex lets through.
+  @IsDateString({ strict: true }, { message: DATE_MESSAGE('date_to') })
   date_to?: string;
 
   @IsOptional()
