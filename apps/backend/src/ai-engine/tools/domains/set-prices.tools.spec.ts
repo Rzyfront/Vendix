@@ -376,6 +376,104 @@ describe('set_prices', () => {
     expect(preview.message).toContain('unidades apartadas');
   });
 
+  describe('ofertas con variantes', () => {
+    const shirt = (over: any, ...variants: any[]) =>
+      product(3, {
+        name: 'Camisa',
+        base_price: 10000,
+        product_variants: variants.map((row, i) => ({
+          id: 31 + i,
+          name: 'ML'[i],
+          price_override: null,
+          sale_price: null,
+          is_on_sale: false,
+          cost_price: null,
+          ...row,
+        })),
+        ...over,
+      });
+    const offer = (sale_price: number) => ({ is_on_sale: true, sale_price });
+    const M = { product_id: 3, product_variant_id: 31 };
+
+    it('aparta el producto si una variante quedaría cobrando una oferta más cara', async () => {
+      catalog = [shirt({}, offer(9500), {})];
+      for (const new_price of [9000, 9500]) {
+        const { preview } = await propose({ items: [{ product_id: 3, new_price }] });
+        expect(preview.status).toBe('error');
+        expect(preview.message).toContain(
+          'variantes en oferta que el precio nuevo no supera (M a $9.500, id 31)',
+        );
+      }
+    });
+
+    it('si el precio nuevo supera esa oferta, avisa que la variante la sigue cobrando', async () => {
+      catalog = [shirt({}, offer(9500), {})];
+      for (const args of [
+        { items: [{ product_id: 3, new_price: 12000 }] },
+        { apply_to: 'sale', items: [{ product_id: 3, new_price: 9000 }] },
+      ]) {
+        const { preview } = await propose(args);
+        expect(preview.status).toBe('warning');
+        expect(preview.message).toContain(
+          'siguen cobrando esa oferta: Camisa (M a $9.500)',
+        );
+      }
+    });
+
+    it('un porcentaje no le quita a la variante la oferta del producto', async () => {
+      catalog = [shirt(offer(8000), {})];
+      for (const args of [
+        { percent_change: 8 },
+        { percent_change: -15, apply_to: 'sale' },
+      ]) {
+        const { preview } = await propose({ ...args, items: [M] });
+        expect(preview.status).toBe('error');
+        expect(preview.message).toContain(
+          'hoy cobra $8.000 por la oferta del producto y la perdería',
+        );
+      }
+    });
+
+    it('con precio exacto muestra lo que cobra hoy, y se aparta si la oferta cambió', async () => {
+      catalog = [shirt(offer(8000), {})];
+      const args = { items: [{ ...M, new_price: 10000 }] };
+      const { preview, signed } = await propose(args);
+      expect(preview.changes[0].from).toBe(
+        '$10.000 (hoy cobra $8.000 por la oferta del producto)',
+      );
+      expect(preview.message).toContain('Camisa — M (de $8.000 a $10.000)');
+
+      catalog[0].sale_price = 7000;
+      expect((await run(signed)).error).toContain('la oferta del producto cambió');
+      catalog[0].sale_price = 8000;
+      await run(signed);
+      expect(catalog[0].product_variants[0].price_override).toBe(10000);
+    });
+
+    it('la variante con precio propio no depende de la oferta del producto', async () => {
+      catalog = [shirt(offer(8000), { price_override: 9000 })];
+      const { preview } = await propose({ percent_change: 10, items: [M] });
+      expect(preview.status).toBe('ok');
+      expect(preview.changes[0]).toMatchObject({ from: '$9.000', to: '$9.900' });
+    });
+
+    it('el costo es el de la variante más cara que cobra ese precio', async () => {
+      const cheap = async (...variants: any[]) => {
+        catalog = [shirt({ cost_price: 100 }, ...variants)];
+        const { preview } = await propose({
+          items: [{ product_id: 3, new_price: 7000 }],
+        });
+        return preview.changes[0].to;
+      };
+      expect(await cheap({ cost_price: 9000 }, { cost_price: 5000 })).toBe(
+        '$7.000 ⚠ por debajo del costo ($9.000)',
+      );
+      expect(await cheap({ cost_price: 5000 }, {})).toBe('$7.000');
+      // La que tiene oferta propia no va a cobrar este precio.
+      expect(await cheap({ cost_price: 9000, ...offer(6000) }, {})).toBe('$7.000');
+    });
+  });
+
   it.each([
     [{ percent_change: 8 }, 'items'],
     [{ items: [{ product_id: 1 }], category_id: 7, percent_change: 8 }, 'uno de los dos'],

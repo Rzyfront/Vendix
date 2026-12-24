@@ -76,6 +76,10 @@ interface PriceLine {
   ownPriced: string[];
   /** Sigue cobrando su precio de oferta aunque cambie el normal. */
   onSale: boolean;
+  /** Variantes con oferta propia: siguen cobrándola aunque cambie el producto. */
+  ownOffers: string[];
+  /** Oferta del producto que la variante cobra hoy y deja de cobrar. */
+  lostOffer: number | null;
 }
 
 interface AsideRow extends SetAside {
@@ -93,8 +97,11 @@ type PlanResult =
   | { ok: true; plan: PricePlan }
   | { ok: false; message: string; nextStep?: string };
 
-/** Lo firmado: precio que mostró la tarjeta, precio nuevo y nombre. */
-type ApprovedPrices = Record<string, [number | null, number, string]>;
+/** Lo firmado: precio que mostró la tarjeta, precio nuevo, nombre y oferta que pierde. */
+type ApprovedPrices = Record<
+  string,
+  [number | null, number, string, number | null]
+>;
 
 /** Producto, variante, precio anterior (`null` = heredado) y precio puesto. */
 type UndoRow = [number, number | null, number | null, number];
@@ -103,6 +110,13 @@ const keyOf = (productId: number, variantId: number | null) =>
   `${productId}:${variantId ?? 0}`;
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/** Oferta que de verdad se cobra: una en cero es un campo sin llenar. */
+const activeOffer = (row: any): number | null =>
+  row?.is_on_sale === true ? toNumberOrNull(row.sale_price) || null : null;
+
+const variantName = (row: any): string =>
+  String(row.name ?? row.sku ?? `variante ${row.id}`);
 
 const includesTax = (line: PriceLine) =>
   line.rates.some((row) => row.is_inclusive && Number(row.rate) > 0);
@@ -120,9 +134,7 @@ function taxNote(line: PriceLine): string {
 
 function labelOf(product: any, variant: any): string {
   const base = product.sku ? `${product.name} (${product.sku})` : product.name;
-  return variant
-    ? `${base} — ${variant.name ?? variant.sku ?? `variante ${variant.id}`}`
-    : String(base);
+  return variant ? `${base} — ${variantName(variant)}` : String(base);
 }
 
 /** La regla común (porcentaje o monto), o por qué no sirve. */
@@ -210,6 +222,12 @@ function planItem(
   const sale = toNumberOrNull(source.sale_price);
   const onSale = source.is_on_sale === true;
   const from = applyTo === 'base' ? normal : onSale ? sale : null;
+  // La variante sin precio ni oferta propios cobra la oferta del producto, y
+  // cualquiera de los dos que se le ponga la reemplaza.
+  const lostOffer =
+    variant && !override && activeOffer(variant) === null
+      ? activeOffer(product)
+      : null;
 
   let to = item.exact;
   if (to === null) {
@@ -235,10 +253,51 @@ function planItem(
       `está en oferta a ${pesos(sale ?? 0)} y el precio nuevo no la supera`,
     );
   }
-  if (from === to) return aside(`ya cuesta ${pesos(to)}`);
+  // Calculado sobre el precio normal, el cliente pagaría otro cambio del que se
+  // pidió («sube 8 %» sería 35 %). Con un precio exacto sí se sabe qué quiere.
+  if (
+    lostOffer !== null &&
+    item.exact === null &&
+    (applyTo === 'base' || to >= lostOffer)
+  ) {
+    return aside(
+      `hoy cobra ${pesos(lostOffer)} por la oferta del producto y la perdería: di su precio exacto o cambia el producto`,
+    );
+  }
+  const offers = variant
+    ? []
+    : variants.flatMap((row) => {
+        const price = activeOffer(row);
+        return price === null ? [] : [{ row, price }];
+      });
+  const blocking = offers.filter(({ price }) => price >= to);
+  if (applyTo === 'base' && blocking.length) {
+    return aside(
+      `tiene variantes en oferta que el precio nuevo no supera (${blocking
+        .slice(0, 10)
+        .map(
+          ({ row, price }) =>
+            `${variantName(row)} a ${pesos(price)}, id ${row.id}`,
+        )
+        .join('; ')})`,
+    );
+  }
+  if (from === to && lostOffer === null) {
+    return aside(`ya cuesta ${pesos(to)}`);
+  }
 
-  const cost =
-    toNumberOrNull(variant?.cost_price) || toNumberOrNull(product.cost_price);
+  // Al recibir mercancía de una variante, el costo queda en ella y no en el
+  // producto: se compara con la más cara de las que van a cobrar este precio.
+  const followers = variants.filter((row) => activeOffer(row) === null);
+  const costed = variant ? [variant] : followers.length ? followers : [null];
+  const cost = Math.max(
+    ...costed.map(
+      (row) =>
+        toNumberOrNull(row?.cost_price) ||
+        toNumberOrNull(product.cost_price) ||
+        0,
+    ),
+  );
   // Precio de N unidades («$5.000 el metro» con existencias en milímetros).
   const scale = Math.max(Number(product.price_unit_quantity ?? 1), 1);
   const rates = extractTypedRates(product);
@@ -266,6 +325,10 @@ function planItem(
       )
       .map((row: any) => String(row.price_tier?.name ?? 'presentación')),
     onSale: applyTo === 'base' && onSale,
+    ownOffers: offers.map(
+      ({ row, price }) => `${variantName(row)} a ${pesos(price)}`,
+    ),
+    lostOffer,
   };
 }
 
@@ -275,16 +338,20 @@ function keepApproved(plan: PricePlan, approved: ApprovedPrices): void {
   plan.lines = plan.lines.filter((line) => {
     const shown = pending.get(line.key);
     pending.delete(line.key);
-    if (shown && shown[0] === line.from) {
+    const samePrice = shown?.[0] === line.from;
+    if (shown && samePrice && shown[3] === line.lostOffer) {
       line.to = shown[1];
       return true;
     }
     plan.aside.push({
       key: line.key,
       label: line.label,
-      reason: shown
-        ? `cambió de precio después de aprobar (la tarjeta mostraba ${shown[0] === null ? 'sin oferta' : pesos(shown[0])} y ahora es ${line.from === null ? 'sin oferta' : pesos(line.from)})`
-        : 'no estaba en la tarjeta aprobada',
+      reason:
+        shown && samePrice
+          ? 'la oferta del producto cambió después de aprobar'
+          : shown
+            ? `cambió de precio después de aprobar (la tarjeta mostraba ${shown[0] === null ? 'sin oferta' : pesos(shown[0])} y ahora es ${line.from === null ? 'sin oferta' : pesos(line.from)})`
+            : 'no estaba en la tarjeta aprobada',
     });
     return false;
   });
@@ -433,6 +500,8 @@ export function createSetPricesTools(
     const onSale = plan.lines.filter((line) => line.onSale);
     const free = plan.lines.filter((line) => line.to === 0);
     const ownPriced = plan.lines.filter((line) => line.ownPriced.length);
+    const ownOffers = plan.lines.filter((line) => line.ownOffers.length);
+    const lost = plan.lines.filter((line) => line.lostOffer !== null);
     return [
       below.length
         ? `⚠ ${plural(below.length, 'producto quedaría', 'productos quedarían')} por debajo de su costo: van de primeros en la lista.`
@@ -442,6 +511,12 @@ export function createSetPricesTools(
         : null,
       onSale.length
         ? `${plural(onSale.length, 'está en oferta y sigue', 'están en oferta y siguen')} cobrando su precio de oferta.`
+        : null,
+      ownOffers.length
+        ? `⚠ Tienen variantes con oferta propia, que siguen cobrando esa oferta: ${listLabels(ownOffers.map((line) => `${line.label} (${line.ownOffers.slice(0, 10).join(', ')}${line.ownOffers.length > 10 ? ` y ${line.ownOffers.length - 10} más` : ''})`))}.`
+        : null,
+      lost.length
+        ? `⚠ Hoy cobran la oferta del producto y dejarían de usarla: ${listLabels(lost.map((line) => `${line.label} (de ${pesos(line.lostOffer!)} a ${pesos(line.to)})`))}.`
         : null,
       ownPriced.length
         ? `⚠ Tienen presentaciones o tarifas con precio propio, que no cambian: ${listLabels(ownPriced.map((line) => `${line.label} (${[...new Set(line.ownPriced)].join(', ')})`))}.`
@@ -454,7 +529,14 @@ export function createSetPricesTools(
     return {
       field: `price:${line.key}`,
       label: line.label,
-      from: line.from === null ? 'Sin oferta' : pesos(line.from),
+      from: [
+        line.from === null ? 'Sin oferta' : pesos(line.from),
+        line.lostOffer !== null
+          ? `(hoy cobra ${pesos(line.lostOffer)} por la oferta del producto)`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
       to: [
         pesos(line.to),
         taxNote(line),
@@ -714,7 +796,7 @@ export function createSetPricesTools(
           approvedState: Object.fromEntries(
             plan.lines.map((line) => [
               line.key,
-              [line.from, line.to, line.label],
+              [line.from, line.to, line.label, line.lostOffer],
             ]),
           ) satisfies ApprovedPrices as Record<string, unknown>,
         };
