@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { RequestContextService } from '../../common/context/request-context.service';
 import { AIToolRegistry } from '../tools/ai-tool-registry';
 import { normalizeToolResult } from '../tools/tool-result.normalizer';
-import { collectToolCatalog } from '../tools/tool-catalog.test-helper';
+import { collectRegisteredTools } from '../tools/tool-catalog.test-helper';
 import { CodeModeBridgeService } from './codemode-bridge.service';
 import { CodeModePolicyService } from './codemode-policy.service';
 import { codeModeInvocation } from './codemode-invocation.context';
@@ -478,7 +478,7 @@ describe('CodeModeBridgeService (T64, channel A host bridge)', () => {
 
 describe('CodeModeBridgeService with the real Code Mode policy (T65)', () => {
   const REAL = 'get_stock_levels';
-  const real = collectToolCatalog().map((e) => e.tool);
+  const real = collectRegisteredTools().map((e) => e.tool);
   const def = (name: string) => real.find((t) => t.name === name)!;
   beforeEach(() => {
     for (const k of Object.keys(ENV)) saved[k] = process.env[k];
@@ -523,6 +523,72 @@ describe('CodeModeBridgeService with the real Code Mode policy (T65)', () => {
     expect(result).toMatchObject({ rows_seen: 2, calls: [{ tool: REAL, status: 'ok', rows: 2 }] });
     expect(handler).toHaveBeenCalledTimes(1);
     expect(base.authorize).toHaveBeenCalled();
+  });
+
+  /** The real `get_active_cash_session`, joined into `get_cash_session_status`. */
+  function withJoinedRead() {
+    const HOST = 'get_cash_session_status';
+    const f = fixture();
+    const host = jest.fn<any, any[]>(async () => JSON.stringify({ rows: [] }));
+    const joined = jest.fn<any, any[]>(async () => JSON.stringify({ rows: [{ id: 1 }] }));
+    const registry = new AIToolRegistry({} as never);
+    registry.register({ ...def(HOST), handler: host });
+    registry.register({ ...def('get_active_cash_session'), handler: joined });
+    const permissions = [
+      ...(def(HOST).requiredPermissions ?? []),
+      ...(def('get_active_cash_session').requiredPermissions ?? []),
+    ];
+    const authorized: string[][] = [];
+    const base = {
+      authorize: jest.fn(async (snapshot: any, _a: string, names: string[], _p: string[], cb: any, scope: any) => {
+        authorized.push(names);
+        if (names.some((n) => !scope.allowedName(n))) throw new ForbiddenException('SANDBOX_DENIED');
+        return RequestContextService.runIsolated({ ...snapshot, roles: [], permissions }, () => cb(snapshot, names));
+      }),
+    };
+    const onToolSuccess = jest.fn();
+    const run = (tools: string[], names = [HOST]) =>
+      RequestContextService.runIsolated(f.context as never, () =>
+        codeModeInvocation.run(
+          { agentKey: 'vex', initialNames: names, revalidate: async () => names, onToolSuccess } as never,
+          () =>
+            new CodeModeBridgeService(
+              registry,
+              new CodeModePolicyService(registry, base as never),
+              f.client,
+              f.audit as never,
+            ).run({ source: 'return 1;', tools, purpose: 'p' }),
+        ),
+      );
+    return { f, host, joined, authorized, onToolSuccess, run, HOST };
+  }
+
+  it('runs the old name of a joined read as itself, under the authority of its new name', async () => {
+    const { f, host, joined, authorized, onToolSuccess, run, HOST } = withJoinedRead();
+    f.state.script = [pendingBody(['get_active_cash_session', {}]), doneBody(1)];
+    // Both names in one script are one tool for the host.
+    const result = await run(['get_active_cash_session', HOST]);
+
+    expect(result.calls).toEqual([expect.objectContaining({ status: 'ok', rows: 1 })]);
+    expect(joined).toHaveBeenCalledTimes(1);
+    expect(host).not.toHaveBeenCalled();
+    expect(new Set(authorized.map((names) => names.join()))).toEqual(new Set([HOST]));
+    expect(onToolSuccess).toHaveBeenCalledWith(1, HOST);
+    // The runtime replays the script: it must find the name and args it sent.
+    expect(f.state.requests[0].manifest).toEqual(['get_active_cash_session', HOST]);
+    expect(f.state.requests[1].journal[0]).toMatchObject({
+      tool: 'get_active_cash_session',
+      args_hash: codeModeArgsHash({}),
+      outcome: { ok: true },
+    });
+  });
+
+  it('an old name grants nothing: denied when its new name is not authorized in the turn', async () => {
+    const { f, joined, run } = withJoinedRead();
+    f.state.script = [pendingBody(['get_active_cash_session', {}]), doneBody(1)];
+    await expect(run(['get_active_cash_session'], ['list_products'])).rejects.toMatchObject({ code: 'CODEMODE_DENIED' });
+    expect(f.transport.invoke).not.toHaveBeenCalled();
+    expect(joined).not.toHaveBeenCalled();
   });
 
   it('denies a script runner in the manifest before any Lambda round', async () => {

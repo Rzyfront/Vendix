@@ -289,7 +289,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       domain: 'dispatch',
       readOnly: true,
       description:
-        'Lista las planillas de reparto o muestra el detalle de una (paradas, cobros y cuadre) si pasas route_id. Úsala para «¿qué rutas hay hoy?» o «¿cómo va la planilla 12?», y siempre antes de transition_route_stop o manage_dispatch_route. No la uses para remisiones sueltas (list_dispatch_notes) ni para ver el mapa (get_route_map). No tiene requisitos. Devuelve hasta 10 planillas por página (máximo 50) con total y si hay más; el detalle trae hasta 50 paradas y dice cuántas quedan sin liquidar. Con include_stats agrega el conteo por estado y con include_monitor el recaudo, flete y margen por ruta.',
+        'Lista las planillas de reparto o muestra el detalle de una (paradas, cobros y cuadre) si pasas route_id. Úsala para «¿qué rutas hay hoy?» o «¿cómo va la planilla 12?», y siempre antes de transition_route_stop o manage_dispatch_route. No la uses para remisiones sueltas (list_dispatch_notes) ni para ver el mapa (get_route_map). No tiene requisitos. Devuelve hasta 10 planillas por página (máximo 50) con total y si hay más; el detalle trae todas las paradas y dice cuántas quedan sin liquidar. Con include_stats agrega el conteo por estado y con include_monitor el recaudo, flete y margen por ruta.',
       parameters: {
         type: 'object',
         properties: {
@@ -327,7 +327,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           limit: {
             type: 'number',
             description:
-              'Filas por página (por defecto 10, máximo 50). En el detalle, paradas a mostrar (por defecto y máximo 50).',
+              'Filas por página (por defecto 10, máximo 50). En el detalle, paradas a mostrar (por defecto todas, máximo 500 si lo envías).',
           },
           offset: {
             type: 'number',
@@ -384,8 +384,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             const { rows: shownStops, page: stopsPage } = pageRows(
               stops,
               args,
-              MAX_DETAIL_ROWS,
-              MAX_DETAIL_ROWS,
+              // Every stop by default: the server check of a route needs the
+              // whole read, and one stop per page would never certify it.
+              stops.length,
+              500,
             );
             return JSON.stringify({
               ...stopsPage,

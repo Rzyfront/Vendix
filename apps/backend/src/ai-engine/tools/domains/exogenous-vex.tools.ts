@@ -118,7 +118,7 @@ const FIX_KIND_LABELS: Record<string, string> = {
 };
 
 const DELIVERY_NOTE =
-  'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). No describas cifras que no leíste.';
+  'Muestra el archivo con vex_render_file pasando s3_key y filename, que es el file_name de aquí (nunca download_url: vence en 15 minutos). No describas cifras que no leíste.';
 
 /** Way out of an exogenous refusal: what is configured and where to fix it. */
 const EXOGENOUS_NEXT_STEP =

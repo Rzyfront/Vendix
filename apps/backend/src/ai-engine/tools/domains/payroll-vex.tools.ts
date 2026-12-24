@@ -91,7 +91,7 @@ const MIME = {
   pdf: 'application/pdf',
 } as const;
 const DELIVERY_NOTE =
-  'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
+  'Muestra el archivo con vex_render_file pasando s3_key y filename, que es el file_name de aquí (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
 
 /** Empleados listados uno a uno en la vista previa de la nómina. */
 const PREVIEW_EMPLOYEE_ROWS = 40;
