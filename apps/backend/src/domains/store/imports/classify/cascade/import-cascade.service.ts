@@ -48,7 +48,7 @@ import {
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
-import { SUPPLIER_DOCUMENT_HEADERS, SUPPLIER_NAME_HEADERS, findHeader } from './signatures';
+import { isSupplierDataHeader } from './signatures';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import { CascadeTargetCatalog, type CascadeTargetSpec } from './target-catalog';
@@ -127,7 +127,8 @@ interface WorkTable {
   forced?: CascadeTableResult['status'];
   forcedKind?: string;
   payload: ReturnType<typeof buildClassifierPayload> | null;
-  supplierColumns: { name: number; document: number };
+  /** Indexes of the columns that name a supplier (§18.4.1). */
+  supplierColumns: number[];
 }
 
 function hasData(index: number, rows: readonly NormalizedRow[]): boolean {
@@ -458,13 +459,7 @@ export class ImportCascadeService {
       if (!dataColumns.includes(column.index))
         state.set(column.index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
     }
-    const headers = columns.map((c) => c.header);
-    // `findHeader` returns the array position; the column keeps its own index.
-    const indexAt = (position: number) => (position >= 0 ? columns[position].index : -1);
-    const supplierColumns = {
-      name: indexAt(findHeader(headers, SUPPLIER_NAME_HEADERS)),
-      document: indexAt(findHeader(headers, SUPPLIER_DOCUMENT_HEADERS)),
-    };
+    const supplierColumns = columns.filter((c) => isSupplierDataHeader(c.header)).map((c) => c.index);
     const w: WorkTable = {
       input,
       columns,
@@ -521,9 +516,9 @@ export class ImportCascadeService {
     // §18.4.1: the supplier of a product is not loaded from its column (no
     // suppliers table is derived from it). The columns stay unmapped, without
     // a card, and the table says how to load suppliers.
-    if (target === 'products' && w.supplierColumns.name >= 0) {
-      for (const index of [w.supplierColumns.name, w.supplierColumns.document]) {
-        if (index >= 0) w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
+    if (target === 'products') {
+      for (const index of w.supplierColumns) {
+        w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
       }
     }
   }
@@ -1063,7 +1058,7 @@ export class ImportCascadeService {
     }
     if (result.doubtful_columns.length) notices.push({ key: IMPORT_CASCADE_NOTICES.doubtfulFormat });
 
-    if (w.target === 'products' && w.dataColumns.includes(w.supplierColumns.name)) {
+    if (w.target === 'products' && w.supplierColumns.some((index) => w.dataColumns.includes(index))) {
       notices.push({ key: IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded });
     }
     result.notices = notices;

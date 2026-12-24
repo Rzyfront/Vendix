@@ -206,12 +206,22 @@ export function headerSignature(headers: readonly string[]): SignatureKind | nul
   return null;
 }
 
-/** Headers that name the supplier of a product (never loaded from a products table, §18.4.1). */
-export const SUPPLIER_NAME_HEADERS = ['proveedor', 'nombre proveedor', 'proveedor nombre', 'supplier', 'vendor'];
-export const SUPPLIER_DOCUMENT_HEADERS = ['nit proveedor', 'proveedor nit', 'documento proveedor', 'supplier tax id'];
+const SUPPLIER_WORDS = ['proveedor', 'proveedores', 'supplier', 'suppliers', 'vendor', 'vendors'];
+/** With one of these the column is about the product («Costo proveedor», «Referencia del proveedor»). */
+const PRODUCT_DATA_WORDS = [
+  ...['costo', 'costos', 'coste', 'precio', 'precios', 'valor', 'tarifa', 'descuento', 'cost', 'price', 'discount'],
+  ...['referencia', 'ref', 'sku', 'producto', 'articulo', 'item', 'product', 'reference'],
+];
 
-/** Index of the first header equal (by `headerKey`) to one of the phrases. */
-export function findHeader(headers: readonly string[], phrases: readonly string[]): number {
-  const keys = new Set(phrases.map((p) => headerKey(p)));
-  return headers.findIndex((h) => keys.has(headerKey(h)));
+/** The header names a supplier, in any wording. */
+export function mentionsSupplier(header: string): boolean {
+  return new HeaderSet([header]).has(...SUPPLIER_WORDS);
+}
+
+/**
+ * A column of a products table that holds the supplier («Proveedor», «Nombre
+ * del proveedor», «NIT proveedor»…): never loaded from there (§18.4.1).
+ */
+export function isSupplierDataHeader(header: string): boolean {
+  return mentionsSupplier(header) && !new HeaderSet([header]).has(...PRODUCT_DATA_WORDS);
 }

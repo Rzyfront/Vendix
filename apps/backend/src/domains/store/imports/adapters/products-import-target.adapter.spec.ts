@@ -98,7 +98,9 @@ describe('ProductsImportTargetAdapter · contract', () => {
     const byKey = new Map(target.fields.map((f) => [f.key, f]));
     expect(byKey.get('stock_quantity')?.label).toBe('Cantidad');
     expect(byKey.get('name')?.required).toBe(true);
-    expect(byKey.get('supplier_name')?.synonyms).toEqual(expect.arrayContaining(['proveedor']));
+    // §18.4.1: the supplier column is not a field nor creates suppliers.
+    expect(target.fields.flatMap((f) => f.synonyms ?? []).filter((s) => /proveedor|supplier/.test(s))).toEqual([]);
+    expect(target.relations.map((r) => r.target)).not.toContain('suppliers');
     const relation = (field: string) => target.relations.find((r) => r.field === field);
     expect(relation('category_names')?.on_missing).toBe('ask_create');
     expect(relation('brand_name')?.on_missing).toBe('ask_create');

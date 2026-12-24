@@ -1152,6 +1152,10 @@ describe('ImportCascadeService · columna Proveedor en productos (§18.4.1)', ()
   it.each([
     ['con NIT', ['Proveedor', 'NIT proveedor'], ['Granos SAS', '900123456']],
     ['sin NIT', ['Proveedor'], ['Granos SAS']],
+    ['solo el NIT', ['NIT proveedor'], ['900123456']],
+    ...['Nombre del proveedor', 'Proveedores', 'Proveedor principal', 'Razón social proveedor', 'Código proveedor'].map(
+      (header): [string, string[], string[]] => [`«${header}»`, [header], ['Granos SAS']],
+    ),
   ])('%s: ninguna tabla de proveedores, la columna queda sin mapear y sin tarjeta, y la tabla lo avisa', async (_name, headers, cells) => {
     const h = harness({ paused: true });
     const rows = [
@@ -1177,12 +1181,13 @@ describe('ImportCascadeService · columna Proveedor en productos (§18.4.1)', ()
     expect(notices(table(result, 's1'))).toEqual([]);
   });
 
-  it('solo con el NIT la columna queda para elegir', async () => {
+  it('«Precio proveedor» no es el proveedor ni el precio de venta: se pregunta', async () => {
     const h = harness({ paused: true });
-    const rows = [['Nombre', 'Sku', 'Precio', 'NIT proveedor'], ['Arroz', 'A1', '3000', '900123456'], ['Frijol', 'F1', '5000', '900123456']];
-    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
-    expect(result.tables.map((t) => t.table_id)).toEqual(['s1']);
-    expect(table(result, 's1').decisions).toEqual([expect.objectContaining({ kind: 'column', status: 'open' })]);
+    const rows = [['Nombre', 'Sku', 'Valor', 'Precio proveedor'], ['Arroz', 'A1', '3000', '2000'], ['Frijol', 'F1', '5000', '4000']];
+    const products = table(await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] }), 's1');
+    expect(products.column_map.map((c) => c.field)).toEqual(['name', 'sku', 'base_price', null]);
+    expect(products.decisions).toEqual([expect.objectContaining({ kind: 'column', column_index: 3, status: 'open' })]);
+    expect(notices(products)).toEqual([]);
   });
 });
 

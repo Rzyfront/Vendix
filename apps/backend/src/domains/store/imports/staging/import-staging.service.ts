@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS } from '../classify/cascade/target-labels';
+import { isSupplierDataHeader } from '../classify/cascade/signatures';
+import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS } from '../classify/cascade/target-labels';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   IMPORT_LOOKUP_ENTITIES,
@@ -32,6 +33,7 @@ import {
   columnEntry,
   compileLayout,
   isStructuralOp,
+  layoutRow,
   readColumnMap,
   readLayoutOps,
   readRaw,
@@ -503,6 +505,13 @@ export class ImportStagingService {
         }
       }
       await this.saveColumns(run.id, tableId, columns);
+      if (structuralChanged) {
+        const notices = await this.noticesOf(run.id, table, table.target_key, columns, layout);
+        await this.prisma.import_tables.updateMany({
+          where: { id: tableId, run_id: run.id },
+          data: { decided_by: json({ ...record(table.decided_by), notices }) },
+        });
+      }
       await this.validation.revalidateTable(bumped, tableId);
       await this.decisions.settle(bumped);
       return { revision: bumped.revision, edits_lost };
@@ -979,6 +988,7 @@ export class ImportStagingService {
     const decidedBy = record(table.decided_by);
     const rest = { ...decidedBy };
     delete rest.ignored_reason;
+    const notices = await this.noticesOf(run.id, table, plan.target, mapped, compileLayout(readLayoutOps(table.layout_ops)));
     await this.prisma.import_tables.updateMany({
       where: { id: table.id, run_id: run.id },
       data: {
@@ -992,6 +1002,7 @@ export class ImportStagingService {
         column_map: json(mapped.map(columnEntry)),
         decided_by: json({
           ...rest,
+          notices,
           target: { key: plan.target, decided_by: 'user' },
           movement: { kind: plan.movement, decided_by: 'user' },
         }),
@@ -1012,6 +1023,33 @@ export class ImportStagingService {
       if (staged === 0) await this.markSourcePending(run, table.source_id);
     }
     await this.validation.revalidateTable(run, table.id);
+  }
+
+  /**
+   * Notices of a table whose module or columns changed by hand: the supplier
+   * column of a products table is not loaded (§18.4.1), whoever decided it is
+   * a products table. The rest stay as the analysis left them.
+   */
+  private async noticesOf(
+    runId: number,
+    table: StagingTableRecord,
+    target: string | null,
+    columns: readonly StagingColumn[],
+    layout: CompiledLayout,
+  ): Promise<unknown[]> {
+    const key = IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded;
+    const stored = record(table.decided_by).notices;
+    const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter((n) => record(n).key !== key);
+    const refs = target === 'products' ? columns.filter((c) => !c.field && isSupplierDataHeader(c.header)).map((c) => c.ref) : [];
+    if (!refs.length) return rest;
+    let found = false;
+    await this.forEachRow(runId, table.id, async (rows) => {
+      found ||= rows.some((row) => {
+        const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
+        return !!values && refs.some((ref) => !!values[ref]);
+      });
+    });
+    return found ? [...rest, { key }] : rest;
   }
 
   /** Adds a source to `context.pending_analysis_sources` (compare-and-set on the edit's revision; keeps the lease). */
