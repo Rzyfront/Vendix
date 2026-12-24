@@ -661,6 +661,12 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/product-options/product-options.controller.ts#ProductOptionsController.replace':
     SINGLE_RECORD,
+  // QUI-1209: el archivo solo se compara y no se guarda; se aplica después, con
+  // aprobación y de a 100. Corrige UN campo de productos que ya existen y Rafael
+  // pidió esta vía. El importador aún no carga (llega en O5): al llegar, decidir
+  // si pasa a ser destino suyo.
+  'domains/store/products/tax-review/product-taxes.controller.ts#ProductTaxesController.previewExcel':
+    READ_ONLY,
   'domains/store/products/products.controller.ts#ProductsController.create':
     SINGLE_RECORD,
   'domains/store/products/products.controller.ts#ProductsController.update':

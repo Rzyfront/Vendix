@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   NO_ERRORS_SCHEMA,
   provideZonelessChangeDetection,
@@ -73,7 +74,12 @@ describe('VexBatchCardComponent · aviso de responsabilidad (TV0.2)', () => {
     })
       .overrideComponent(VexBatchCardComponent, {
         set: {
-          imports: [IconComponent, ButtonComponent, VexResponsibilityNoticeComponent],
+          imports: [
+            IconComponent,
+            ButtonComponent,
+            NgTemplateOutlet,
+            VexResponsibilityNoticeComponent,
+          ],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })
@@ -114,6 +120,29 @@ describe('VexBatchCardComponent · aviso de responsabilidad (TV0.2)', () => {
   it('lote sin escrituras fiscales: sin aviso', async () => {
     const el = await render(batch([batchStep(1), batchStep(2)]));
     expect(notice(el)).toBeNull();
+  });
+
+  // QUI-1209: un paso con decenas de productos no puede tapar el resumen.
+  it('hasta 6 cambios se ven de una; con más, el detalle queda plegado', async () => {
+    const withChanges = (count: number) => {
+      const step = batchStep(1);
+      step.preview.changes = Array.from({ length: count }, (_, i) => ({
+        field: `p${i}`,
+        label: `Producto ${i}`,
+        from: 'IVA 19 %',
+        to: 'Exento',
+      }));
+      return batch([step]);
+    };
+    const short = await render(withChanges(6));
+    expect(short.querySelector('details')).toBeNull();
+    expect(short.textContent).toContain('Producto 5');
+
+    const long = await render(withChanges(7));
+    const details = long.querySelector('details');
+    expect(details?.open).toBeFalse();
+    expect(details?.querySelector('summary')?.textContent).toContain('Ver detalle (7)');
+    expect(details?.querySelectorAll('strong').length).toBe(7);
   });
 
   it('lote ya aplicado: el aviso no se repite', async () => {

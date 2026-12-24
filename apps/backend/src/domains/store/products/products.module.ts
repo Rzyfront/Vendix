@@ -7,8 +7,14 @@ import { createProductTools } from '../../../ai-engine/tools/domains/products.to
 import { createVariantTools } from '../../../ai-engine/tools/domains/variants.tools';
 import { createPricingTools } from '../../../ai-engine/tools/domains/pricing.tools';
 import { createProductWriteTools } from '../../../ai-engine/tools/domains/writes.tools';
+import { createProductTaxTools } from '../../../ai-engine/tools/domains/product-taxes.tools';
 import { createSetPricesTools } from '../../../ai-engine/tools/domains/set-prices.tools';
 import { SettingsService } from '../settings/settings.service';
+import { OfficialFiscalQueryService } from '../official-fiscal/official-fiscal-query.service';
+import { StoreOfficialFiscalModule } from '../official-fiscal/official-fiscal.module';
+import { ProductTaxExcelService } from './tax-review/product-tax-excel.service';
+import { ProductTaxReviewService } from './tax-review/product-tax-review.service';
+import { ProductTaxesController } from './tax-review/product-taxes.controller';
 import { ProductsService } from './products.service';
 import { ProductsController } from './products.controller';
 import { ProductsBulkController } from './products-bulk.controller';
@@ -62,6 +68,8 @@ import { RecipesModule } from '../recipes/recipes.module';
     // Exporta `AutoEntryService`: valida la subcuenta PUC del producto/variante.
     AccountingModule,
     RecipesModule,
+    // QUI-1209 — tabla oficial de impuestos (QUI-1208), solo lectura.
+    StoreOfficialFiscalModule,
   ],
   controllers: [
     ProductsController,
@@ -71,6 +79,7 @@ import { RecipesModule } from '../recipes/recipes.module';
     // (`/bulk-edit`, `/bulk-edit/preview`) no colisionan con los `@Post(':id/...')`
     // de aquel, y el `@Get(':id')` no aplica porque bulk-edit sólo expone POST.
     ProductsBulkEditController,
+    ProductTaxesController,
   ],
   providers: [
     ProductsService,
@@ -82,6 +91,8 @@ import { RecipesModule } from '../recipes/recipes.module';
     PriceResolverService,
     AccessValidationService,
     QrService,
+    ProductTaxReviewService,
+    ProductTaxExcelService,
   ],
   exports: [
     ProductsService,
@@ -103,6 +114,8 @@ export class ProductsModule implements OnModuleInit {
     private readonly aiScanRegistry: AiScanHandlerRegistry,
     private readonly bulkJobRegistry: BulkUploadHandlerRegistry,
     private readonly productsBulkJobHandler: ProductsBulkJobHandler,
+    private readonly taxReview: ProductTaxReviewService,
+    private readonly officialFiscal: OfficialFiscalQueryService,
   ) {}
 
   /**
@@ -162,6 +175,14 @@ export class ProductsModule implements OnModuleInit {
     this.toolRegistry.registerMany(
       createProductWriteTools({
         productsService: this.productsService,
+      }),
+    );
+
+    // QUI-1209 — revisar, asignar y deshacer impuestos con la tabla oficial.
+    this.toolRegistry.registerMany(
+      createProductTaxTools({
+        taxReview: this.taxReview,
+        officialFiscal: this.officialFiscal,
       }),
     );
 

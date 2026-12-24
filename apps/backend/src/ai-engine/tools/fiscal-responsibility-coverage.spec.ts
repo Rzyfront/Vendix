@@ -59,6 +59,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // Presupuestos y categorías de activos fijos.
   'ai-engine/tools/domains/accounting-lists.tools.ts': 'fiscal',
   'ai-engine/tools/domains/fiscal.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/product-taxes.tools.ts': 'fiscal',
   // FV1 · TV1: obligaciones, impuestos y asistente fiscal.
   'ai-engine/tools/domains/fiscal-vex.tools.ts': 'fiscal',
   // FV5 · TV5: formatos y exógena.
@@ -139,6 +140,9 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
  * spec y obliga a revisar el aviso.
  */
 const INVENTORY: Record<string, 'standard' | 'strict'> = {
+  // Impuestos de los productos (QUI-1209)
+  assign_product_taxes: 'strict',
+  revert_product_tax_changes: 'strict',
   // Contabilidad
   create_journal_entry: 'standard',
   post_journal_entry: 'standard',

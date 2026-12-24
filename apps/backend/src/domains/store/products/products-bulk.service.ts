@@ -4051,6 +4051,7 @@ export class ProductsBulkService {
       initialLoadLocationId = Number(defaultLocation.id);
     }
 
+    const taxBatchId = uuidv4();
     const results: BulkUploadItemResultDto[] = [];
     let successful = 0;
     let failed = 0;
@@ -4370,6 +4371,17 @@ export class ProductsBulkService {
           resultProduct = await this.productsService.update(
             existingProduct.id,
             updateProductDto,
+            // QUI-1209 — los impuestos del archivo se registran juntos.
+            ...(updateProductDto.tax_category_ids !== undefined
+              ? [
+                  {
+                    tax_change: {
+                      via: 'excel' as const,
+                      batch_id: taxBatchId,
+                    },
+                  },
+                ]
+              : []),
           );
 
           // Variantes del archivo: upsert por SKU, sin borrar las ausentes.

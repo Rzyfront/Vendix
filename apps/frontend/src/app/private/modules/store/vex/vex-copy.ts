@@ -374,6 +374,7 @@ export const VEX_COPY = {
       applying: 'Aplicando…',
       progress: (done: number, total: number) =>
         `Aplicando cambios: ${done} de ${total}`,
+      detail: (n: number) => `Ver detalle (${n})`,
       none_selected: 'Marca al menos un cambio para aprobar.',
       select_step: (label: string) => `Incluir: ${label}`,
       empty_value: '—',

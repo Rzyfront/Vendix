@@ -11,6 +11,7 @@ import {
 import { assertPlanDurationKeepsActivities } from '../reservations/service-plans/service-plan-duration.util';
 import { derivePlanDurationDays } from '../reservations/service-plans/service-plan-pricing.util';
 import { shouldDerivePlanDays } from '@common/utils/service-rules.util';
+import { randomUUID } from 'crypto';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 // El ranking de "más vendidos" NO define su propio criterio de venta: reutiliza
@@ -109,6 +110,15 @@ import {
   assertOptimisticPriceGuard,
   type OptimisticExpectedValues,
 } from './services/optimistic-price-guard';
+import {
+  PRODUCT_TAX_CHANGE_ACTION,
+  type ProductTaxAssignmentState,
+  type ProductTaxChangeOptions,
+  type ProductTaxState,
+  productTaxConflict,
+  productTaxStateJson,
+  sameProductTaxState,
+} from './services/product-tax-change.util';
 import { operationIsGoverned } from '../workflows/gates/approval-gate';
 import { ImageContext } from '@common/config/image-presets';
 import { AIEngineService } from '../../../ai-engine/ai-engine.service';
@@ -539,6 +549,27 @@ export class ProductsService {
       throw new VendixHttpException(ErrorCodes.PROD_IVA_EXCLUDED_001);
     }
     return false;
+  }
+
+  /** Impuestos asignados con su nombre, para el registro de cambios. */
+  private async readTaxAssignments(
+    tx: Pick<Prisma.TransactionClient, 'product_tax_assignments'>,
+    product_id: number,
+  ): Promise<ProductTaxAssignmentState[]> {
+    const rows = await tx.product_tax_assignments.findMany({
+      where: { product_id },
+      select: {
+        tax_category_id: true,
+        is_inclusive: true,
+        tax_categories: { select: { name: true } },
+      },
+      orderBy: { tax_category_id: 'asc' },
+    });
+    return rows.map((row) => ({
+      tax_category_id: row.tax_category_id,
+      is_inclusive: row.is_inclusive === true,
+      name: row.tax_categories?.name ?? null,
+    }));
   }
 
   /** La categoría fiscal elegida debe estar vigente en la tabla oficial. */
@@ -4601,6 +4632,11 @@ export class ProductsService {
        * Ignored when the DTO carries `category_ids` (full replace).
        */
       category_delta?: { add: number[]; remove: number[] };
+      /**
+       * QUI-1209 — vía y lote con que se registra un cambio de impuesto. Sin
+       * ella el cambio se registra igual, como `manual`.
+       */
+      tax_change?: ProductTaxChangeOptions;
     },
   ): Promise<any> {
     // Fase 1: pure-ingredient sanitization. Idempotent.
@@ -4992,7 +5028,9 @@ export class ProductsService {
         ...productData
       } = sanitizedDto as UpdateProductDto & { price?: number };
 
+      const restoringTax = options?.tax_change?.via === 'revert';
       if (
+        !restoringTax &&
         productData.fiscal_category_code &&
         productData.fiscal_category_code !== existingProduct.fiscal_category_code
       ) {
@@ -5109,6 +5147,50 @@ export class ProductsService {
             );
           }
 
+          // QUI-1209 — con `expected`, la fila del producto se bloquea antes de
+          // comparar: nadie puede cambiarle el impuesto entre medio.
+          const taxChange = options?.tax_change;
+          const fiscalFlagsChange =
+            (productData.iva_excluded !== undefined &&
+              productData.iva_excluded !==
+                (existingProduct.iva_excluded === true)) ||
+            (productData.fiscal_category_code !== undefined &&
+              (productData.fiscal_category_code ?? null) !==
+                (existingProduct.fiscal_category_code ?? null));
+          const touchesTax =
+            tax_category_ids !== undefined ||
+            fiscalFlagsChange ||
+            !!taxChange?.expected;
+          if (taxChange?.expected) {
+            const locked = await prisma.products.updateMany({
+              where: {
+                id,
+                store_id: existingProduct.store_id,
+                iva_excluded: taxChange.expected.iva_excluded,
+                fiscal_category_code: taxChange.expected.fiscal_category_code,
+              },
+              data: { updated_at: new Date() },
+            });
+            if (locked.count === 0) throw productTaxConflict();
+          }
+          // Sin `expected`, la fila también se bloquea antes de leer el «antes»:
+          // lo leído fuera de la transacción puede estar viejo.
+          let flagsBefore: {
+            iva_excluded: boolean | null;
+            fiscal_category_code: string | null;
+          } = existingProduct;
+          if (touchesTax && !taxChange?.expected) {
+            await prisma.products.updateMany({
+              where: { id, store_id: existingProduct.store_id },
+              data: { updated_at: new Date() },
+            });
+            flagsBefore =
+              (await prisma.products.findFirst({
+                where: { id, store_id: existingProduct.store_id },
+                select: { iva_excluded: true, fiscal_category_code: true },
+              })) ?? existingProduct;
+          }
+
           // La conversión va PRIMERO y en la misma transacción: si algo no
           // divide exacto, el producto no llega a cambiar de unidad.
           if (pendingUomConversion) {
@@ -5141,6 +5223,22 @@ export class ProductsService {
               updated_at: new Date(),
             } as any,
           });
+
+          // Impuesto antes del cambio, ya con la fila del producto bloqueada.
+          const taxBefore: ProductTaxState | null = touchesTax
+            ? {
+                assignments: await this.readTaxAssignments(prisma, id),
+                iva_excluded: flagsBefore.iva_excluded === true,
+                fiscal_category_code: flagsBefore.fiscal_category_code ?? null,
+              }
+            : null;
+          if (
+            taxBefore &&
+            taxChange?.expected &&
+            !sameProductTaxState(taxBefore, taxChange.expected)
+          ) {
+            throw productTaxConflict();
+          }
 
           // Actualizar categorías si se proporcionan
           if (category_ids !== undefined) {
@@ -5267,12 +5365,17 @@ export class ProductsService {
               where: { product_id: id },
               select: { tax_category_id: true, is_inclusive: true },
             });
-            assertProductTaxComboValid(tax_categories, {
-              storeId: existingProduct.store_id,
-              existingTaxCategoryIds: previous.map((a) => a.tax_category_id),
-            });
+            // Deshacer un lote (QUI-1209) devuelve el estado que ya existía,
+            // aunque sea un catálogo antiguo que hoy no se podría elegir.
+            if (!restoringTax) {
+              assertProductTaxComboValid(tax_categories, {
+                storeId: existingProduct.store_id,
+                existingTaxCategoryIds: previous.map((a) => a.tax_category_id),
+              });
+            }
             // F4 — resolver tax_type de las categorías para bloquear IVA en
             // comercios no responsables antes de escribir las asignaciones.
+            // También al deshacer: la responsabilidad pudo cambiar desde entonces.
             await this.assertProductVatAssignmentAllowed(tax_categories);
 
             const catalogById = new Map<number, (typeof tax_categories)[number]>(
@@ -5321,6 +5424,47 @@ export class ProductsService {
                   product_id: id,
                   tax_category_id,
                   ...(is_inclusive ? { is_inclusive: true } : {}),
+                },
+              });
+            }
+          }
+
+          // QUI-1209 — mismo registro para el formulario, el Excel y Vex.
+          if (taxBefore) {
+            const taxAfter: ProductTaxState = {
+              assignments:
+                tax_category_ids === undefined
+                  ? taxBefore.assignments
+                  : await this.readTaxAssignments(prisma, id),
+              iva_excluded:
+                productData.iva_excluded ?? taxBefore.iva_excluded,
+              fiscal_category_code:
+                productData.fiscal_category_code === undefined
+                  ? taxBefore.fiscal_category_code
+                  : (productData.fiscal_category_code ?? null),
+            };
+            if (!sameProductTaxState(taxBefore, taxAfter)) {
+              await prisma.audit_logs.create({
+                data: {
+                  user_id: user_id ?? null,
+                  store_id: existingProduct.store_id,
+                  organization_id: context?.organization_id ?? null,
+                  action: PRODUCT_TAX_CHANGE_ACTION,
+                  resource: 'products',
+                  resource_id: id,
+                  request_id: RequestContextService.getRequestId() ?? null,
+                  old_values: productTaxStateJson(taxBefore),
+                  new_values: productTaxStateJson(taxAfter),
+                  metadata: {
+                    via: taxChange?.via ?? 'manual',
+                    // Sin lote (un solo producto) lleva uno propio: así se deshace.
+                    batch_id: taxChange?.batch_id ?? randomUUID(),
+                    reason: taxChange?.reason?.slice(0, 500) ?? null,
+                    ...(taxChange?.reverts_batch_id && {
+                      reverts_batch_id: taxChange.reverts_batch_id,
+                    }),
+                    product_name: product.name ?? existingProduct.name,
+                  },
                 },
               });
             }
