@@ -113,6 +113,19 @@ const s3 = {
     objects.set(key, body);
     return { versionId: 'v1' };
   },
+  // «Importar» keeps the original first (D21, u6-01).
+  copyObjectEncrypted: async (from: string, to: string) => {
+    objects.set(to, objects.get(from) as Buffer);
+    return { versionId: 'v1' };
+  },
+  headObjectMeta: async (key: string) => {
+    const found = objects.get(key);
+    return found ? { contentLength: found.length, versionId: 'v1', serverSideEncryption: 'AES256' } : null;
+  },
+  hashObject: async (key: string) => {
+    const found = objects.get(key) as Buffer;
+    return { sha256: createHash('sha256').update(found).digest('hex'), size: found.length };
+  },
 };
 
 /** Every call that could reach the AI or spend its quota, by any method. */
@@ -1217,6 +1230,9 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     await expect(confirmRun(b, run)).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
     await confirmRun(a, run);
     expect(await runOf(run)).toMatchObject({ status: 'queued', context: { confirm: { mode: 'save_only' } } });
+    const [source] = await sourcesOf(run);
+    expect(source.archive_key).toBe(`imports-archive/${a.organization_id}/${a.store_id}/${run.public_id}/${source.id}`);
+    expect(objects.get(source.archive_key)).toEqual(objects.get(source.s3_key));
   });
 
   /** Why the table does not go to Productos by hand (the one module of this app with a stock column). */

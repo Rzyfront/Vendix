@@ -271,8 +271,8 @@ export class ImportRunControlService {
    * «Reintentar filas con error» (§13.5): a child run (`parent_run_id`, same
    * store by the composite FK) with the rows of the parent that ended in
    * `error`, their table definitions and their errors, in `ready` so its
-   * Revisar opens with them. The original was deleted at the end of the
-   * load (D5): the child's sources keep only the metadata. Retrying again
+   * Revisar opens with them. No file is copied: the child's sources keep the
+   * metadata and point at the parent's kept original (D21). Retrying again
    * answers the child that already took the rows (alive or loaded), so the
    * same rows are never applied twice.
    */
@@ -467,10 +467,18 @@ export class ImportRunControlService {
     childRunId: number,
     sourceId: number,
   ): Promise<number> {
+    // Waits for an «Eliminar archivo original» under way, so the child never
+    // inherits a copy that is being deleted (that one takes the same rows).
+    await importScopedQueryRaw(
+      tx,
+      importScopedSql`SELECT "id" FROM "import_sources"
+        WHERE "id" = ${sourceId} AND "run_id" = ${parent.id} AND ${tenantSql({ store_id: parent.store_id })} FOR SHARE`,
+    );
     const source = await tx.import_sources.findFirstOrThrow({
       where: tenantWhere({ store_id: parent.store_id }, { id: sourceId, run_id: parent.id }),
     });
-    // Metadata only: the child never reads (nor deletes) the original (D5).
+    // The working copy is gone; the kept original is the parent's (D21): the
+    // child points at it and never deletes it.
     const copy = await tx.import_sources.create({
       data: {
         run_id: childRunId,
@@ -486,6 +494,11 @@ export class ImportRunControlService {
         lane: source.lane,
         storage_status: 'deleted',
         deleted_at: source.deleted_at ?? new Date(),
+        archive_key: source.archived_at || source.archive_deleted_at ? source.archive_key : null,
+        archive_version_id: source.archive_version_id,
+        archived_at: source.archived_at,
+        archive_deleted_at: source.archive_deleted_at,
+        archive_deleted_by: source.archive_deleted_by,
       },
       select: { id: true },
     });

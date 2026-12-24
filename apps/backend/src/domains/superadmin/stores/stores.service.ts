@@ -13,7 +13,9 @@ import {
   releaseArchivedResolutions,
 } from '../../store/invoicing/utils/store-resolution-guard.util';
 import { assertStoreTemplatesDeletable, storeTemplatesCleanup } from '../../store/templates/core/store-deletion.util';
-import { Prisma } from '@prisma/client';
+import { purgeStoreImportFiles, storeHadImports, storeImportsCleanup } from '../../store/imports/cleanup/import-store-purge';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
+import { Prisma, type stores } from '@prisma/client';
 import slugify from 'slugify';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
@@ -63,6 +65,7 @@ export class StoresService {
     private readonly s3Service: S3Service,
     // QUI-1196: caches of the store settings (notice flows) drop their copy.
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly alerts?: PlatformAlertService,
   ) {}
 
   async create(createStoreDto: CreateStoreDto) {
@@ -622,14 +625,21 @@ export class StoresService {
 
     // QUI-1199 · one batch transaction with the delete: if it
     // fails nothing prepared is lost, and no interactive-transaction timeout.
-    const deleted = await client.$transaction([
+    const imports = storeImportsCleanup(client, id);
+    const batch = [
       // P2-3 · las asignaciones a resoluciones archivadas se sueltan.
       releaseArchivedResolutions(client, id),
       // D99 · its template versions and private print templates.
       ...storeTemplatesCleanup(client, id),
+      // D21 · its imports (every FK of theirs is RESTRICT).
+      ...imports,
       client.stores.delete({ where: { id } }),
-    ]);
-    return deleted[deleted.length - 1];
+    ];
+    const deleted = await client.$transaction(batch);
+    const store = deleted[deleted.length - 1] as stores;
+    // The files only once the store is gone: if the delete fails, they stay.
+    if (storeHadImports(imports, batch, deleted)) await purgeStoreImportFiles(this.s3Service, store, this.alerts);
+    return store;
   }
 
   async getDashboardStats() {

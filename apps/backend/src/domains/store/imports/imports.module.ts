@@ -8,6 +8,7 @@ import {
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
+import { ImportSourceArchiveController } from './archive/import-source-archive.controller';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
 import { ImportRunsService } from './runs/import-runs.service';
@@ -44,6 +45,7 @@ import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
 import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-adjustments.module';
 import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory-adjustments-import-targets.registrar';
+import { ImportCleanupModule } from './cleanup/import-cleanup.module';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 import { ImportApplyLauncher } from './staging/import-apply-launcher';
@@ -100,6 +102,8 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u6-01: the kept original (`archive/`): copied before «Importar», then
+ *   downloaded or deleted by `ImportSourceArchiveController`.
  * - u5-05: the one history of the store (`history/`): imports plus the
  *   legacy loads, read-only.
  * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
@@ -119,6 +123,8 @@ import { ImportReportsService } from './reports/import-reports.service';
     AiIngestModule,
     ImportIngestModule,
     ImportAiModule,
+    // Release of the kept originals (`ImportSourceArchiveService`, u6-01).
+    ImportCleanupModule,
     // Writer of the stock target (`InventoryAdjustmentsService`).
     InventoryAdjustmentsModule,
     BullModule.registerQueue(
@@ -129,7 +135,13 @@ import { ImportReportsService } from './reports/import-reports.service';
   ],
   // `ImportHistoryController` goes first: `GET store/imports/history` must win
   // over `GET store/imports/:public_id` (Express resolves in order).
-  controllers: [ImportHistoryController, ImportsController, ImportReportsController, ImportAiController],
+  controllers: [
+    ImportHistoryController,
+    ImportsController,
+    ImportReportsController,
+    ImportAiController,
+    ImportSourceArchiveController,
+  ],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,

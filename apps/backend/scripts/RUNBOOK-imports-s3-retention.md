@@ -1,7 +1,9 @@
 # Runbook: archivos S3 del Importador Universal (ingesta, cifrado y retención)
 
-ODD `importador-universal` §3.1 etapa 0, §11.2 y §11.3 (unidades u1-03 y u2-06;
-decisiones D5 y D6).
+ODD `importador-universal` §3.1 etapa 0, §11.2, §11.3 y §18.2 (unidades u1-03,
+u2-06 y u6-01; decisiones D6, D15 y D21, que reemplaza a D5: el original se
+conserva en `imports-archive/`; lo que se borra es la copia de trabajo de
+`imports/`).
 
 Este runbook **no aplica infraestructura por sí solo**: documenta los cambios de
 bucket e IAM que acompañan al importador y cómo verificarlos. Cada escritura en
@@ -21,9 +23,26 @@ de este documento es ítem 5 de alto riesgo (infraestructura) y es
 | Más de 5 MB | Presign **PUT** directo a S3, vigencia 10 min, con `Content-Type`, `Content-Length` y `x-amz-server-side-encryption: AES256` **firmados como cabeceras**: S3 rechaza un PUT con otro tipo, otro tamaño o sin cifrado. La URL no lleva parámetros de checksum |
 | Verificación | El worker llama a `S3Service.headObjectMeta` (existe, `AES256`, tamaño, `VersionId`) y recalcula el sha256 en streaming con `S3Service.hashObject` sobre esa versión; si no coincide, 422 `IMPORT_SOURCE_HASH_INVALID` |
 | Adjunto de Vex | Se resuelve solo con `VexiAttachmentsService` (tienda, usuario, registro) y se copia del lado de S3 (`CopyObject`, `AES256`) al prefijo del run. Uno ajeno responde 404 `IMPORT_ATTACHMENT_NOT_FOUND`. Nunca pasa por `ai-scans/` |
-| Descarga | **No hay presign GET del original** (D5) |
+| Descarga | **No hay presign GET del original**: lo lee y lo envía el backend (§18.2) |
 
-### Borrado del original (D5, u2-06, `src/domains/store/imports/cleanup/`)
+### Original conservado (D21, u6-01, `imports-archive/`)
+
+| Tema | Comportamiento |
+|---|---|
+| Clave | `imports-archive/<org>/<store>/<public_id>/<source_id>`, siempre la misma para una fuente. Fuera de `imports/`: la regla de 4 días nunca lo alcanza |
+| Cuándo se copia | Al pulsar «Importar» (o «Guardar archivo»), **antes** de pasar `ready → queued`: `CopyObject` con `AES256`, y luego se relee (tamaño, cifrado y sha256). Si algo falla: 503, no se carga nada, el run sigue en `ready` y sale la alerta crítica `IMPORT_SOURCE_ARCHIVE_FAILED` **al primer fallo** |
+| Doble clic y reintento | Un candado en Redis (`import:archive:<public_id>`, 10 min) deja una sola copia en curso; el reintento reutiliza la copia que encuentra verificada |
+| Estado | `import_sources.archive_key` (se escribe antes de copiar), `archive_version_id` y `archived_at` (solo tras verificar); `archive_deleted_at`/`archive_deleted_by` si lo eliminó el dueño |
+| Quién la conserva | `completed`, `partial`, los revertidos y `failed` por `apply_nothing_applied`. Sin purga por antigüedad |
+| Quién no | `cancelled`, `expired` y `failed` del análisis: `ImportSourceArchiveReleaseService` borra todas las versiones al terminar el run y, como red, en el barrido horario. Si sigue fallando 5 h después, alerta `IMPORT_SOURCE_ARCHIVE_DELETE_FAILED` |
+| Hijo de «Reintentar filas con error» | No copia: hereda la clave del padre y nunca la borra. Confirmar comprueba que siga ahí |
+| «Dividir» | Una copia por grupo; se borra cuando ninguna parte se cargó ni puede cargarse |
+| Descargar | `GET store/imports/:public_id/sources/:source_id/original` (`store:imports:archive:read`). El backend lee el objeto, comprueba el sha256 y lo envía como adjunto; sin URL firmada. Si el archivo tiene empleados o nómina exige además `store:payroll:employees:read` o `store:payroll:runs:read`. Auditoría: `import.original_downloaded` |
+| Eliminar | `DELETE` en la misma ruta (`store:imports:archive:delete`, cuerpo `{ "typed_confirmation": "ELIMINAR" }`). Borra todas las versiones y marca todas las fuentes de la tienda con esa clave. No se recupera. Auditoría: `import.original_deleted` |
+| Borrar la tienda | `StoresService.remove` (tienda y superadmin) borra las tablas `import_*` en la misma transacción que la tienda (`cleanup/import-store-purge.ts`; toda tabla `import_*` nueva se suma ahí). Después del commit borra `imports-archive/<org>/<store>/` e `imports/<org>/<store>/` con todas sus versiones. Si S3 falla, la tienda ya no existe y no hay reintento automático: la alerta crítica `IMPORT_STORE_FILES_DELETE_FAILED` trae el prefijo que hay que borrar a mano. Si el proceso muere justo entre el commit y S3 no sale alerta: esos prefijos los encuentra la revisión 8 del punto 7. Una tienda que nunca importó no consulta S3. Desactivarla no borra nada |
+| Alertas | `IMPORT_SOURCE_ARCHIVE_UNREADABLE`: falta o cambió un original guardado (S3, política del punto 1b o una regla de ciclo de vida que lo expiró, punto 4a) |
+
+### Borrado de la copia de trabajo (u2-06, `src/domains/store/imports/cleanup/`)
 
 | Tema | Comportamiento |
 |---|---|
@@ -43,10 +62,12 @@ temporales heredados (`LEGACY_TEMP_PREFIXES`: `ai-scans/`, `tmp/bulk-*/`).
 Logs del barrido (en `vendix_backend_worker`):
 
 ```
-Import retention: expired=… staging_runs=… staging_rows=… undo_cleared=… files_deleted=… files_failed=… chat_attachments=…
+Import retention: expired=… staging_runs=… staging_rows=… undo_cleared=… files_deleted=… files_failed=… chat_attachments=… copies_released=… copies_failed=…
 Import retention step "<paso>" failed: …
 Import original not deleted (store …, runs …): …
 Chat attachment objects of source … not deleted: …
+Kept copy … of import run … not deleted (the sweep retries): …
+Import run … not confirmed, its files could not be kept: …        (vendix_backend)
 Import sources … (store …) point outside their runs' prefix under imports/; left to the S3 lifecycle rule
 ```
 
@@ -140,6 +161,53 @@ quedan `delete_failed` y abren la alerta al 5.º intento).
 > el patrón real con `aws s3api list-objects-v2 --bucket <bucket> --prefix organizations/ --max-items 5`
 > (solo lectura) antes de aplicar la política.
 
+### 1b. Permisos sobre `imports-archive/*` (u6-01)
+
+> **Prerrequisito para publicar B1 en `main` (§18.4).** Sin esta política nadie
+> puede confirmar una importación: la copia falla, el run sigue en `ready` y
+> cada intento abre la alerta crítica.
+
+| Acción | Recurso | Para qué |
+|---|---|---|
+| `s3:PutObject` (**con condición AES256**) | `arn:aws:s3:::<bucket>/imports-archive/*` | Destino de la copia al confirmar |
+| `s3:GetObject`, `s3:GetObjectVersion` | `arn:aws:s3:::<bucket>/imports-archive/*` | Verificar la copia y descargar el original |
+| `s3:DeleteObject`, `s3:DeleteObjectVersion` | `arn:aws:s3:::<bucket>/imports-archive/*` | Borrar todas las versiones (cancelar, eliminar, borrar la tienda) |
+| `s3:ListBucketVersions` | `arn:aws:s3:::<bucket>` con `s3:prefix` = `imports-archive/*` | Listar las versiones que se borran |
+| `s3:ListBucket` | `arn:aws:s3:::<bucket>` con `s3:prefix` = `imports-archive/*` | Que un objeto ausente responda 404; sin él S3 responde 403 y la primera copia falla |
+
+Añadir a la política del rol (no reemplazarla):
+
+```json
+[
+  {
+    "Sid": "ImportsArchivePutEncryptedOnly",
+    "Effect": "Allow",
+    "Action": "s3:PutObject",
+    "Resource": "arn:aws:s3:::<bucket>/imports-archive/*",
+    "Condition": { "StringEquals": { "s3:x-amz-server-side-encryption": "AES256" } }
+  },
+  {
+    "Sid": "ImportsArchiveReadAndPurgeVersions",
+    "Effect": "Allow",
+    "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:DeleteObject", "s3:DeleteObjectVersion"],
+    "Resource": "arn:aws:s3:::<bucket>/imports-archive/*"
+  },
+  {
+    "Sid": "ImportsArchiveList",
+    "Effect": "Allow",
+    "Action": ["s3:ListBucket", "s3:ListBucketVersions"],
+    "Resource": "arn:aws:s3:::<bucket>",
+    "Condition": { "StringLike": { "s3:prefix": "imports-archive/*" } }
+  }
+]
+```
+
+La copia lee su origen en `imports/*` con el `s3:GetObject` del punto 1.
+
+Verificación (solo lectura): la misma simulación del punto 1 con
+`--resource-arns "arn:aws:s3:::<bucket>/imports-archive/x"`. Rollback: quitar las
+tres declaraciones (deja de poderse confirmar importaciones).
+
 ## 2. Cifrado por defecto del bucket (solo lectura)
 
 La app fija `ServerSideEncryption: AES256` en `PutObject`, `CopyObject` y en el
@@ -214,6 +282,29 @@ aws s3api get-bucket-lifecycle-configuration --bucket <bucket> \
   --query "Rules[?ID=='imports-retention-safety-net']"
 ```
 
+### 4a. `imports-archive/`: solo versiones no actuales
+
+El original se conserva mientras exista la tienda: **ninguna** regla puede tener
+`Expiration` en días sobre `imports-archive/`. Lo único que caduca son las
+versiones no actuales (una copia rehecha), a 1 día. La regla
+`imports-retention-safety-net` no lo alcanza: su filtro es `imports/`, con la
+barra. Se agrega en el mismo `lifecycle-new.json`:
+
+```json
+{ "ID": "imports-archive-noncurrent", "Filter": { "Prefix": "imports-archive/" }, "Status": "Enabled",
+  "Expiration": { "ExpiredObjectDeleteMarker": true },
+  "NoncurrentVersionExpiration": { "NoncurrentDays": 1 },
+  "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 1 } }
+```
+
+Comprobar además que ninguna regla existente sin prefijo (o con `imports`, sin
+barra) expire objetos:
+
+```bash
+aws s3api get-bucket-lifecycle-configuration --bucket <bucket> \
+  --query "Rules[?Expiration.Days].[ID,Filter,Expiration.Days]"
+```
+
 ### 4b. Temporales heredados: `tmp/bulk-*/` y `ai-scans/`
 
 Los escriben las cargas viejas y los escáneres de IA sin borrado propio. La app
@@ -241,7 +332,7 @@ La lista debe coincidir con `LEGACY_TEMP_PREFIXES`
 prefijo allí, se agrega su regla aquí.
 
 Verificación: `aws s3api get-bucket-lifecycle-configuration --bucket <bucket> --query "Rules[].ID"`
-lista `imports-retention-safety-net` y las seis `legacy-*`.
+lista `imports-retention-safety-net`, `imports-archive-noncurrent` y las seis `legacy-*`.
 
 Rollback: volver a aplicar `lifecycle-backup.json` (o `delete-bucket-lifecycle`
 si el bucket no tenía reglas antes).
@@ -326,3 +417,22 @@ u4-02 prueba en staging si el modelo sembrado acepta `provider.zdr = true`
    y `SELECT count(*), max((chat_attachment_s3_keys->>'attempts')::int) FROM import_sources WHERE chat_attachment_s3_keys IS NOT NULL;` → 0 o bajando.
    Un `delete_failed` con 5+ intentos tiene su alerta `IMPORT_SOURCE_DELETE_FAILED` en Superadmin: revisar
    los permisos del punto 1 (`AccessDenied` en `ListBucketVersions`/`DeleteObjectVersion` es la causa típica).
+7. **Prueba de humo de `imports-archive/` (u6-01; prerrequisito para publicar en `main`, §18.4)**, con una
+   importación pequeña de una tienda de prueba:
+   1. Confirmarla. `aws s3api head-object --bucket <bucket> --key imports-archive/<org>/<store>/<public_id>/<source_id>`
+      → `AES256` y el tamaño del archivo.
+   2. Al terminar, descargarla y comparar: `shasum -a 256` del archivo subido y del descargado → iguales.
+   3. Confirmar otra y cancelarla en cola:
+      `aws s3api list-object-versions --bucket <bucket> --prefix imports-archive/<org>/<store>/<public_id>/`
+      → sin `Versions` ni `DeleteMarkers`.
+   4. Eliminar el original de la primera (escribir ELIMINAR) → el mismo listado queda vacío y la descarga responde 404.
+   5. `aws s3api put-object` sin `--server-side-encryption AES256` sobre `imports-archive/x`, con las credenciales
+      del backend → `AccessDenied`.
+   6. Pasados 5 días, la descarga de una importación conservada sigue respondiendo el mismo archivo (la regla de
+      4 días no la alcanza).
+8. **Prefijos de tiendas que ya no existen** (u6-01; solo lectura, una vez al mes y tras cada borrado de tienda con
+   el backend reiniciándose): listar las tiendas con archivos,
+   `aws s3api list-object-versions --bucket <bucket> --prefix imports-archive/ --query '[Versions[].Key, DeleteMarkers[].Key][]' --output text | tr '\t' '\n' | cut -d/ -f2,3 | sort -u`
+   (igual con `--prefix imports/`), y compararlas con `SELECT organization_id || '/' || id FROM stores ORDER BY 1;`.
+   Un `<org>/<store>` sin fila en `stores` es de una tienda eliminada: borrar a mano ese prefijo con todas sus
+   versiones, **solo con aprobación** y tras comprobar dos veces que la tienda no existe.

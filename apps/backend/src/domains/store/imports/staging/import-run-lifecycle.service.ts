@@ -11,6 +11,7 @@ import {
   importAnalyzeJobId,
   type ImportAnalyzeJobData,
 } from '../analysis/import-analyze.types';
+import { ImportSourceArchiveService, type ImportArchiveNotice } from '../archive/import-source-archive.service';
 import { maskClassifierText } from '../classify/masker';
 import { assertDeclaredFormat, assertImportTablesInScope, declaredFormatRefusal } from '../common/import-scope';
 import {
@@ -70,6 +71,7 @@ export class ImportRunLifecycleService {
     private readonly decisions: ImportStagingDecisionsService,
     private readonly ingest: ImportIngestService,
     private readonly launcher: ImportApplyLauncher,
+    private readonly archive: ImportSourceArchiveService,
   ) {}
 
   /**
@@ -83,11 +85,16 @@ export class ImportRunLifecycleService {
    * «Guardar archivo» (`confirm_mode = save_only`, §18.2): with nothing to
    * load the run is confirmed the same way, asking for no module permission.
    * `context.confirm.mode` tells the load which of the two it is.
+   *
+   * D21 (§18.2): before the run moves, every file is kept in
+   * `imports-archive/` and verified. If that fails, confirming fails: nothing
+   * loads and the run stays `ready`. `notices` says when a retry loads
+   * without an original (its owner already deleted it).
    */
   async confirm(
     publicId: string,
     body: { revision: number; ai_review_ack?: boolean; skip_invalid?: boolean },
-  ): Promise<{ revision: number; confirmed_revision: number; status: 'queued' }> {
+  ): Promise<{ revision: number; confirmed_revision: number; status: 'queued'; notices?: ImportArchiveNotice[] }> {
     const run = await this.access.authored(publicId);
     if (run.status !== 'ready') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     this.assertRevision(run, body.revision);
@@ -122,6 +129,7 @@ export class ImportRunLifecycleService {
     if (this.view.hasAiTables(tables) && body.ai_review_ack !== true) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_AI_REVIEW_REQUIRED);
     }
+    const notices = await this.archive.secure(run);
     const ctx = this.access.context();
     const context = record(run.context);
     const moved = await this.prisma.import_runs.updateMany({
@@ -141,9 +149,17 @@ export class ImportRunLifecycleService {
         } as Prisma.InputJsonValue,
       },
     });
-    if ((moved?.count ?? 0) === 0) throw await this.conflict(run);
+    if ((moved?.count ?? 0) === 0) {
+      await this.archive.discardIfEnded(run);
+      throw await this.conflict(run);
+    }
     await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.revision }, 'confirm');
-    return { revision: run.revision, confirmed_revision: run.revision, status: 'queued' };
+    return {
+      revision: run.revision,
+      confirmed_revision: run.revision,
+      status: 'queued',
+      ...(notices.length > 0 ? { notices } : {}),
+    };
   }
 
   /** «Guardar 2 días más»: one manual extension per draft; the second answers 409. */

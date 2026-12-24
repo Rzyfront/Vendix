@@ -9,6 +9,11 @@ import {
 import { bulkJobLockKey } from '../../bulk-uploads/bulk-upload-job.types';
 import { importCancelKey, importLockValue } from '../contracts/imports-contract';
 import { IMPORT_LIMITS, importUndoUntil } from '../contracts/import-decisions';
+import { ImportSourceArchiveService } from '../archive/import-source-archive.service';
+import { ARCHIVE_FILE, confirmService, sha, versionedS3 } from '../archive/import-archive.world-spec';
+import { importSourceArchiveKey } from '../cleanup/import-archive-key';
+import { ImportSourceArchiveReleaseService } from '../cleanup/import-source-archive-release.service';
+import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { ImportStagingRepository } from '../staging/import-staging.repository';
 import {
   JOB,
@@ -55,7 +60,8 @@ const asAuthor = <T>(store: HarnessStore, fn: () => Promise<T>) =>
     fn,
   );
 
-const FIRST_DONE = new Date(Date.UTC(2026, 11, 12, 10, 0, 0));
+/** First end of the load: yesterday, so its undo window is still open whenever this runs. */
+const FIRST_DONE = new Date(Date.now() - 24 * 3_600_000);
 const continuation = { completed_at: FIRST_DONE, undo_until: importUndoUntil(FIRST_DONE) };
 
 const legacyFree = async (env: Env, storeId: number) => {
@@ -387,6 +393,184 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       // Another store never sees the parent.
       await expect(asAuthor(h.b, () => env.control.retryErrors(run.public_id))).rejects.toMatchObject({
         errorCode: 'IMPORT_RUN_NOT_FOUND',
+      });
+    });
+  });
+
+  // ─── u6-01 (D21): the retry works on the parent's kept original ─────────
+
+  /** The real confirmation, archive and release over the harness transaction. */
+  const archiveEnv = (h: TwoStoreHarness, env: Env) => {
+    const store = versionedS3();
+    const client = new Proxy(h.tx as any, {
+      get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => unknown) => fn(h.tx) : target[prop]),
+    });
+    const prisma = new Proxy(client, { get: (target, prop) => (prop === 'withoutScope' ? () => client : target[prop]) });
+    const alerts = { capture: jest.fn() };
+    const release = new ImportSourceArchiveReleaseService(prisma, store.s3, alerts as any);
+    const archive = new ImportSourceArchiveService(
+      prisma,
+      store.s3,
+      env.redis as any,
+      release,
+      new ImportRunAccessService(prisma),
+      env.audit as any,
+      alerts as any,
+    );
+    for (const s of [release, archive]) (s as any).logger = { warn: jest.fn(), error: jest.fn(), log: jest.fn() };
+    const lifecycle = confirmService(prisma, archive, { launch: jest.fn(async () => undefined) });
+    /** «Importar» and then the worker with the job it launched. */
+    const load = async (publicId: string, runId: number, base: any, jobId: string) => {
+      const res = await asAuthor(h.a, () => lifecycle.confirm(publicId, { revision: 0 }));
+      await h.tx.import_runs.updateMany({ where: { id: runId, store_id: h.a.store_id }, data: { apply_job_id: jobId } });
+      const outcome = await env.runner.execute({ ...base, run_id: runId, public_id: publicId, request_id: `import-run-${publicId}` }, jobId);
+      return { res, outcome };
+    };
+    const sourcesOf = (runId: number) =>
+      h.tx.import_sources.findMany({ where: { run_id: runId, store_id: h.a.store_id }, orderBy: { id: 'asc' } });
+    return { ...store, alerts, release, archive, lifecycle, load, sourcesOf };
+  };
+
+  /** A loaded parent with 3 rows in error, its original kept. */
+  const parentWithErrors = async (h: TwoStoreHarness) => {
+    const handler = widgetHandler('products');
+    const apply = handler.applyPage.bind(handler);
+    handler.applyPage = async (rows, ctx) => {
+      const bad = rows.filter((r) => (r.data as { price?: string }).price === '-1');
+      const good = rows.filter((r) => !bad.includes(r));
+      return [
+        ...(good.length ? await apply(good, ctx) : []),
+        ...bad.map((r) => ({
+          row_id: BigInt(r.id),
+          status: 'error' as const,
+          error: { code: 'IMPORT_ROW_INVALID' as const, message: 'Precio inválido' },
+        })),
+      ];
+    };
+    const env = await makeEnv(h, [handler]);
+    const w = archiveEnv(h, env);
+    const rows = [...skus('OK', 2), ...['R-1', 'R-2', 'R-3'].map((sku) => ({ sku, price: '-1' }))];
+    const { run, job, source } = await setupRun(h, h.a, rows, { status: 'ready', apply_job_id: null, confirmed_revision: null });
+    const working = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/${sha(ARCHIVE_FILE)}`;
+    w.bucket.seed(working, ARCHIVE_FILE, 'text/csv');
+    await h.tx.import_sources.updateMany({
+      where: { id: source, store_id: run.store_id },
+      data: { s3_key: working, sha256: sha(ARCHIVE_FILE), size_bytes: BigInt(ARCHIVE_FILE.length), mime: 'text/csv' },
+    });
+    expect((await w.load(run.public_id, run.id, job, JOB)).outcome).toBe('completed');
+    // The working copy goes at the end of the load (u2-06).
+    await h.tx.import_sources.updateMany({
+      where: { id: source, store_id: run.store_id },
+      data: { s3_key: null, storage_status: 'deleted', delete_reason: 'load_finished', deleted_at: new Date() },
+    });
+    const child = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+    const childRow = await h.tx.import_runs.findFirstOrThrow({ where: { public_id: child.public_id, store_id: h.a.store_id } });
+    const fix = () =>
+      h.tx.$executeRawUnsafe(
+        `UPDATE import_staging_rows SET status = 'valid', errors = '[]'::jsonb, data = data || '{"price":"900"}'::jsonb WHERE run_id = $1`,
+        childRow.id,
+      );
+    return { env, w, run, job, source, child: childRow, key: importSourceArchiveKey(run, source), fix };
+  };
+
+  it('u6-01 · 3 filas con error → corregir → confirmar → 3 creadas, sin volver a subir ni copiar el archivo', async () => {
+    await withTwoStores(async (h) => {
+      const { w, job, run, source, child, key, fix } = await parentWithErrors(h);
+      expect(await count(h, 'spec_widgets WHERE store_id = $1', h.a.store_id)).toBe(2);
+      const [inherited] = await w.sourcesOf(child.id);
+      expect(inherited).toMatchObject({ archive_key: key, archived_at: expect.any(Date), s3_key: null, storage_status: 'deleted' });
+      await fix();
+      const { res, outcome } = await w.load(child.public_id, child.id, job, 'import-apply-u601-child');
+      expect(res).toEqual({ revision: 0, confirmed_revision: 0, status: 'queued' });
+      expect(outcome).toBe('completed');
+      expect(await count(h, `spec_widgets WHERE store_id = $1 AND sku LIKE 'R-%'`, h.a.store_id)).toBe(3);
+      expect(w.bucket.sent.filter((c) => c.name === 'CopyObjectCommand')).toHaveLength(1);
+      expect(w.bucket.liveKeys().filter((k) => k.startsWith('imports-archive/'))).toEqual([key]);
+
+      // The original, from the import and from its retry; never from store B.
+      for (const [publicId, sourceId] of [[run.public_id, source], [child.public_id, inherited.id]] as const) {
+        const file = await asAuthor(h.a, () => w.archive.download(publicId, String(sourceId)));
+        expect(sha(file.body)).toBe(sha(ARCHIVE_FILE));
+        await expect(asAuthor(h.b, () => w.archive.download(publicId, String(sourceId)))).rejects.toMatchObject({
+          errorCode: 'IMPORT_RUN_NOT_FOUND',
+        });
+      }
+      // A row of store B with the same key is not this store's to mark.
+      const foreign = await setupRun(h, h.b, skus('B', 1), { status: 'completed' });
+      await h.tx.import_sources.updateMany({
+        where: { id: foreign.source, store_id: h.b.store_id },
+        data: { archive_key: key, archived_at: new Date() },
+      });
+      // Deleting it from the retry marks both, and takes it from both.
+      await asAuthor(h.a, () => w.archive.remove(child.public_id, String(inherited.id), 'ELIMINAR'));
+      expect(w.bucket.versionsOf(key)).toHaveLength(0);
+      const marked = await h.tx.import_sources.findMany({ where: { archive_key: key }, orderBy: { id: 'asc' } });
+      expect(marked.map((s) => [s.id, s.archive_deleted_by])).toEqual([
+        [source, h.a.user_id],
+        [inherited.id, h.a.user_id],
+        [foreign.source, null],
+      ]);
+      await expect(asAuthor(h.a, () => w.archive.download(run.public_id, String(source)))).rejects.toMatchObject({
+        errorCode: 'IMPORT_SOURCE_NOT_FOUND',
+      });
+      expect(await count(h, 'spec_widgets WHERE store_id = $1', h.a.store_id)).toBe(5);
+    });
+  });
+
+  it('u6-01 · cancelar, vencer o barrer el hijo no borra la copia del padre', async () => {
+    await withTwoStores(async (h) => {
+      const { w, child, run, key } = await parentWithErrors(h);
+      for (const status of ['cancelled', 'expired']) {
+        await h.tx.import_runs.updateMany({ where: { id: child.id, store_id: h.a.store_id }, data: { status } });
+        await w.release.onRunFinished({ run_id: child.id, store_id: h.a.store_id } as any);
+        await w.release.sweep(new Date(Date.now() + 48 * 3_600_000));
+        expect(w.bucket.versionsOf(key)).toHaveLength(1);
+      }
+      expect((await w.sourcesOf(run.id))[0].archive_key).toBe(key);
+    });
+  });
+
+  it('u6-01 · original del padre ya eliminado: el hijo se carga, con aviso; si la copia se perdió, no se carga', async () => {
+    await withTwoStores(async (h) => {
+      const { w, job, child, source, key, fix } = await parentWithErrors(h);
+      await fix();
+      const lost = w.bucket.versionsOf(key);
+      await w.s3.deleteFile(key, lost[0].versionId);
+      await expect(asAuthor(h.a, () => w.lifecycle.confirm(child.public_id, { revision: 0 }))).rejects.toMatchObject({
+        errorCode: 'IMPORT_INFRA_UNAVAILABLE',
+      });
+      expect((await runRow(h, child.id)).status).toBe('ready');
+      expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+
+      await h.tx.import_sources.updateMany({
+        where: { store_id: h.a.store_id, archive_key: key },
+        data: { archive_deleted_at: new Date(), archive_deleted_by: h.a.user_id },
+      });
+      const { res, outcome } = await w.load(child.public_id, child.id, job, 'import-apply-u601-child');
+      expect(res.notices).toEqual([
+        {
+          code: 'original_deleted',
+          message: 'El archivo original ya se eliminó. Puedes cargar estas filas, pero no quedará copia.',
+        },
+      ]);
+      expect(outcome).toBe('completed');
+      expect(source).toBeGreaterThan(0);
+    });
+  });
+
+  it('u6-01 · un reintento creado después de eliminar el original también lo sabe', async () => {
+    await withTwoStores(async (h) => {
+      const { env, w, child, run, source } = await parentWithErrors(h);
+      await h.tx.import_runs.updateMany({ where: { id: child.id, store_id: h.a.store_id }, data: { status: 'cancelled' } });
+      await h.tx.import_sources.updateMany({
+        where: { id: source, store_id: h.a.store_id },
+        data: { archive_deleted_at: new Date(), archive_deleted_by: h.a.user_id },
+      });
+      const again = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      const row = await h.tx.import_runs.findFirstOrThrow({ where: { public_id: again.public_id, store_id: h.a.store_id } });
+      expect((await w.sourcesOf(row.id))[0]).toMatchObject({
+        archive_deleted_at: expect.any(Date),
+        archive_deleted_by: h.a.user_id,
       });
     });
   });

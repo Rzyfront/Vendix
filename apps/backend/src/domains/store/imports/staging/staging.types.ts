@@ -213,6 +213,8 @@ export interface StagingRunRecord {
   failure_code: string | null;
   split_group_id: string | null;
   split_part: number | null;
+  /** «Reintentar filas con error»: the run whose rows this one retries. */
+  parent_run_id?: number | null;
   stage_progress: unknown;
   /** `{ sources: [{ source_id, code, message }] }` from the AI reader (u4-02). */
   error_detail?: unknown;

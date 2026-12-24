@@ -13,6 +13,15 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
       template_versions: ['deleteMany'],
       print_templates: ['findMany', 'deleteMany'],
       invoice_profile_versions: ['findMany'],
+      import_run_effects: ['deleteMany'],
+      import_run_items: ['deleteMany'],
+      import_reverts: ['deleteMany'],
+      import_staging_rows: ['deleteMany'],
+      import_decisions: ['deleteMany'],
+      import_tables: ['deleteMany'],
+      import_sources: ['deleteMany'],
+      import_runs: ['updateMany', 'deleteMany'],
+      import_mapping_cache: ['deleteMany'],
       stores: ['delete'],
     });
     const scoped = createPrismaMock({ stores: ['findUnique'] });
@@ -24,12 +33,16 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
     base.invoice_resolution_establishments.count.mockResolvedValue(assigned);
     base.print_templates.findMany.mockResolvedValue([]);
     base.invoice_profile_versions.findMany.mockResolvedValue([]);
-    base.stores.delete.mockResolvedValue({ id: 12 });
+    base.stores.delete.mockResolvedValue({ id: 12, organization_id: 3 });
     const service = new StoresService(
       global as never,
       {} as never,
       {} as never,
-      { signUrl: jest.fn() } as never,
+      {
+        listObjectVersions: jest.fn(async () => ({ versions: [], next_key_marker: null, next_version_id_marker: null })),
+        deleteFile: jest.fn(),
+        signUrl: jest.fn(),
+      } as never,
     );
     // Annotated: a spread drops the index signature of the mock models.
     const prisma: PrismaMock = base;
@@ -92,7 +105,7 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
     // r7 H9 · a batch: atomic and without an interactive-transaction timeout.
     const [batch, options] = prisma.$transaction.mock.calls[0];
     expect(Array.isArray(batch)).toBe(true);
-    expect(batch).toHaveLength(4);
+    expect(batch).toHaveLength(14);
     expect(options).toBeUndefined();
   });
 
