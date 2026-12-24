@@ -6,6 +6,7 @@ import {
 import { PromotionsService } from '../../../domains/store/promotions/promotions.service';
 import { CreatePromotionDto } from '../../../domains/store/promotions/dto/create-promotion.dto';
 import { CouponsService } from '../../../domains/store/coupons/coupons.service';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { readBack } from './read-back';
 
 /**
@@ -199,6 +200,9 @@ function buildPromotionDraft(
   return { dto: dto as unknown as CreatePromotionDto };
 }
 
+const PROMO_ENDED =
+  'Con esas fechas la promoción ya terminó y no aplicaría: revisa la fecha de fin.';
+
 type PromotionTargets = Awaited<ReturnType<PromotionsService['resolveDraftTargets']>>;
 
 /** Lo que impide crearla después de mirar la tienda, o `null`. */
@@ -241,6 +245,12 @@ function savedPromotion(row: Record<string, any>) {
 export function createMarketingTools(
   deps: MarketingToolDeps,
 ): RegisteredTool[] {
+  const activationOf = (dto: CreatePromotionDto) =>
+    deps.promotionsService.previewActivation({
+      start_date: String(dto.start_date),
+      ...(dto.end_date && { end_date: String(dto.end_date) }),
+    });
+
   return [
     // ─── list_promotions (READ) ──────────────────────────────────
     {
@@ -314,7 +324,7 @@ export function createMarketingTools(
       version: '1',
       domain: 'marketing',
       description:
-        'Crea una promoción plana (name, type percentage|fixed_amount, value, start_date YYYY-MM-DD; opcionales description, code, scope, product_ids, category_ids, end_date, min_purchase_amount, max_discount_amount, usage_limit, per_customer_limit, is_auto_apply). Para que valga solo en ciertos productos pasa product_ids (máx 100, de find_product o list_products); en ciertas categorías, category_ids (de list_categories); sin ninguno vale para toda la compra. Los que no sirvan se apartan con su razón y la promoción se crea con el resto. Nace sin activar; se activa con activate_promotion.',
+        'Crea una promoción plana (name, type percentage|fixed_amount, value, start_date YYYY-MM-DD; opcionales description, code, scope, product_ids, category_ids, end_date, min_purchase_amount, max_discount_amount, usage_limit, per_customer_limit, is_auto_apply). Para que valga solo en ciertos productos pasa product_ids (máx 100, de find_product o list_products); en ciertas categorías, category_ids (de list_categories); sin ninguno vale para toda la compra. Los que no sirvan se apartan con su razón y la promoción se crea con el resto. Con activate: true queda creada y activa en la misma aprobación: úsalo cuando la persona pida que empiece a valer. Sin él nace sin activar y se activa con activate_promotion.',
       parameters: {
         type: 'object',
         properties: {
@@ -372,6 +382,11 @@ export function createMarketingTools(
             type: 'boolean',
             description: 'Aplicación automática (opcional).',
           },
+          activate: {
+            type: 'boolean',
+            description:
+              'true: crear y activar de una vez. Por defecto queda sin activar.',
+          },
         },
         required: ['name', 'type', 'value', 'start_date'],
       },
@@ -396,9 +411,26 @@ export function createMarketingTools(
         if (problem) return previewError(`Nueva promoción — ${dto.name}`, problem);
 
         const deal = dto.type === 'percentage' ? `${dto.value}%` : `$${dto.value}`;
-        const message = 'La promoción nace sin activar; actívala después.';
+        let message = 'La promoción nace sin activar; actívala después.';
+        const activate = args?.activate === true;
+        if (activate) {
+          const state = await activationOf(dto);
+          if (state === 'expired') {
+            return previewError(`Nueva promoción — ${dto.name}`, PROMO_ENDED);
+          }
+          message = [
+            state === 'scheduled'
+              ? `Queda programada: empieza a aplicar el ${dto.start_date}.`
+              : 'Desde que la apruebes aplica descuentos en ventas.',
+            dto.is_auto_apply
+              ? ''
+              : 'No se aplica sola: se elige en cada venta. Si debe aplicarse sola, dilo antes de aprobar.',
+          ]
+            .filter(Boolean)
+            .join(' ');
+        }
         return {
-          status: resolved.skipped.length ? 'warning' : 'ok',
+          status: resolved.skipped.length || activate ? 'warning' : 'ok',
           target: `Nueva promoción — ${dto.name} (${deal})`,
           changes: [
             { field: 'name', label: 'Nombre', from: null, to: dto.name },
@@ -434,6 +466,9 @@ export function createMarketingTools(
                 },
               ];
             }),
+            ...(activate
+              ? [{ field: 'state', label: 'Activar', from: null, to: 'Sí' }]
+              : []),
           ],
           message: resolved.skipped.length
             ? `Se apartan y no entran: ${describeSkippedTargets(resolved)}. ${message}`
@@ -461,10 +496,35 @@ export function createMarketingTools(
         const targetIds = resolved.targets.map((target) => target.id);
         if (dto.scope === 'product') dto.product_ids = targetIds;
         if (dto.scope === 'category') dto.category_ids = targetIds;
+        const activate = args.activate === true;
+        if (activate && (await activationOf(dto)) === 'expired') {
+          return {
+            error: PROMO_ENDED,
+            error_code: 'NOT_APPLIED',
+            next_step: 'Corrige las fechas y vuelve a proponer la promoción.',
+          };
+        }
         const created = await deps.promotionsService.create(dto);
+        const name = created.name ?? dto.name;
+        let resumen = `Promoción "${name}" creada, sin activar.`;
+        let pending: string | null = null;
+        if (activate) {
+          // Crear y activar son dos escrituras: si la segunda falla, la
+          // promoción ya existe y repetir todo la duplicaría.
+          try {
+            const { state } = await deps.promotionsService.activate(created.id);
+            resumen =
+              state === 'scheduled'
+                ? `Promoción "${name}" creada y programada: empieza a aplicar en su fecha de inicio.`
+                : `Promoción "${name}" creada y activa.`;
+          } catch (error) {
+            pending = `Quedó creada pero NO se pudo activar: ${describeError(error)}. No la crees otra vez; actívala con activate_promotion.`;
+          }
+        }
         return {
-          resumen: `Promoción "${created.name ?? dto.name}" creada, sin activar.`,
           promotion_id: created.id,
+          resumen,
+          ...(pending ? { next_step: pending } : {}),
           ...(resolved.skipped.length ? { apartados: resolved.skipped } : {}),
           ...(await readBack(
             () => deps.promotionsService.findOne(created.id),
@@ -473,6 +533,29 @@ export function createMarketingTools(
           )),
         };
       }),
+      // Un borrador no cambia nada en ventas; solo se deshace lo ya activado.
+      compensate: {
+        label: 'Pausar la promoción',
+        capture: async (args) =>
+          args?.activate === true ? { pause_created: true } : null,
+        undo: async ({ handlerOutput }) => {
+          const id = Number(/"promotion_id":(\d+)/.exec(handlerOutput)?.[1]);
+          const promotion = id
+            ? await deps.promotionsService.findOne(id)
+            : null;
+          if (
+            !promotion ||
+            !['active', 'scheduled'].includes(String(promotion.state))
+          ) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              'La promoción ya no está activa; no hay nada que deshacer.',
+            );
+          }
+          await deps.promotionsService.pause(id);
+          return `Promoción "${promotion.name}" pausada: ya no aplica en ventas.`;
+        },
+      },
     },
 
     // ─── activate_promotion (WRITE) ──────────────────────────────
