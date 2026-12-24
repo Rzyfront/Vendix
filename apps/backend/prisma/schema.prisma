@@ -11941,6 +11941,7 @@ model bank_accounts {
   chart_account        chart_of_accounts?     @relation(fields: [chart_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   bank_transactions    bank_transactions[]
   bank_reconciliations bank_reconciliations[]
+  bank_statements      bank_statements[]
   refund_items         refund_items[]
   // CP-POLLO-ARABE-727 A.3 — pagos asociados a esta cuenta (FK Restrict)
   payments             payments[]
@@ -11993,6 +11994,8 @@ model bank_transactions {
   reference        String?                    @db.VarChar(255)
   external_id      String?                    @db.VarChar(255)
   counterparty     String?                    @db.VarChar(255)
+  /// QUI-1330: extracto del que salió (nulo en lo importado antes).
+  bank_statement_id Int?
   is_reconciled    Boolean                    @default(false)
   imported_at      DateTime?                  @default(now()) @db.Timestamp(6)
   created_at       DateTime?                  @default(now()) @db.Timestamp(6)
@@ -12001,11 +12004,51 @@ model bank_transactions {
   bank_account                bank_accounts                 @relation(fields: [bank_account_id], references: [id], onDelete: Cascade)
   store                       stores?                       @relation(fields: [store_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   bank_reconciliation_matches bank_reconciliation_matches[]
+  bank_statement              bank_statements?              @relation(fields: [bank_statement_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([bank_account_id, external_id])
   @@index([bank_account_id, transaction_date])
   @@index([bank_account_id, is_reconciled])
   @@index([bank_account_id, store_id])
+  @@index([bank_statement_id])
+}
+
+/// QUI-1330 — extracto subido: el archivo original vive en S3, privado y
+/// cifrado. La clave de un PDF no se guarda nunca.
+model bank_statements {
+  id                 Int       @id @default(autoincrement())
+  organization_id    Int
+  bank_account_id    Int
+  store_id           Int?
+  created_by_user_id Int?
+  file_name          String    @db.VarChar(255)
+  file_size          Int
+  /// SHA-256 del archivo: subirlo otra vez usa la misma fila.
+  file_sha256        String    @db.VarChar(64)
+  /// Nulo cuando alguien borró el archivo; lo importado se conserva.
+  s3_key             String?   @db.VarChar(512)
+  /// `reading` | `read` | `failed` (lectura con IA) | `imported`.
+  status             String    @db.VarChar(12)
+  /// `rules` | `ai`.
+  read_method        String    @default("rules") @db.VarChar(8)
+  bank_code          String?   @db.VarChar(20)
+  period_start       DateTime? @db.Date
+  period_end         DateTime? @db.Date
+  opening_balance    Decimal?  @db.Decimal(14, 2)
+  closing_balance    Decimal?  @db.Decimal(14, 2)
+  movements_count    Int       @default(0)
+  imported_count     Int       @default(0)
+  /// Tablas transcritas por la IA: volver a subir el archivo no cobra otra vez.
+  ai_tables          Json?
+  created_at         DateTime  @default(now()) @db.Timestamp(6)
+  updated_at         DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+  imported_at        DateTime? @db.Timestamp(6)
+
+  bank_account      bank_accounts       @relation(fields: [bank_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  bank_transactions bank_transactions[]
+
+  @@unique([bank_account_id, file_sha256])
+  @@index([bank_account_id, created_at])
 }
 
 model bank_reconciliations {

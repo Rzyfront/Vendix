@@ -113,7 +113,7 @@
       ></app-empty-state>
     }
   } @else {
-    <div class="product-list">
+    <div class="product-list" [class.product-list--table]="tableLayout()">
       @for (row of visibleProducts(); track trackById($index, row)) {
         <div
           class="product-row"
@@ -126,19 +126,23 @@
           (keydown.enter)="onRowBodyClick(row)"
           [attr.aria-label]="rowAriaLabel(row)"
         >
-          <div class="product-thumb">
-            @if (row.image_url) {
-              <img
-                [appImage]="row.image_url"
-                display="112px"
-                [alt]="row.name"
-                loading="lazy"
-                (error)="onThumbError($event)"
-              />
-            } @else {
-              <app-icon name="image" [size]="20"></app-icon>
-            }
-          </div>
+          @if (tableLayout()) {
+            <span class="product-code" data-testid="add-items-row-code">{{ row.sku || '—' }}</span>
+          } @else {
+            <div class="product-thumb">
+              @if (row.image_url) {
+                <img
+                  [appImage]="row.image_url"
+                  display="112px"
+                  [alt]="row.name"
+                  loading="lazy"
+                  (error)="onThumbError($event)"
+                />
+              } @else {
+                <app-icon name="image" [size]="20"></app-icon>
+              }
+            </div>
+          }
           <div class="info">
             <div class="name">{{ row.name }}</div>
             <div class="meta">

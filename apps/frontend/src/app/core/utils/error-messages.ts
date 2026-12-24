@@ -1951,6 +1951,19 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La fecha final debe ser igual o posterior a la inicial.',
   BANK_RECONCILIATION_PERIOD_OPEN:
     'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
+  BANK_RECONCILIATION_PERIOD_CLOSED:
+    'Esas fechas ya están conciliadas en esta cuenta. Elige otras.',
+  BANK_STATEMENT_PASSWORD_REQUIRED:
+    'El PDF tiene clave. Escríbela para leerlo; no la guardamos.',
+  BANK_STATEMENT_PASSWORD_INCORRECT:
+    'La clave no abre este PDF. Revísala e inténtalo otra vez.',
+  BANK_STATEMENT_NOT_RECOGNIZED:
+    'No reconocimos los movimientos de este extracto.',
+  BANK_STATEMENT_NOT_CONFIRMED:
+    'El extracto no se puede cargar todavía. Revisa la cuenta, las fechas y los saldos.',
+  BANK_STATEMENT_NOT_FOUND: 'No encontramos ese extracto.',
+  BANK_STATEMENT_AI_UNAVAILABLE:
+    'La lectura con IA no está disponible para este archivo.',
   BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED:
     'Esta cuenta bancaria no tiene cuenta contable. Asígnala en Contabilidad → Bancos para poder conciliar.',
   BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED:

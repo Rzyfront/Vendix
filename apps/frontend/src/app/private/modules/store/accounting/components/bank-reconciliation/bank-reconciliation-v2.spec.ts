@@ -2,27 +2,70 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { firstValueFrom, Observable, of, throwError } from 'rxjs';
+import { firstValueFrom, Observable, of, Subject, throwError } from 'rxjs';
 import { DialogService, ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
-import { ReconciliationReview } from '../../interfaces/accounting.interface';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import {
+  ReconciliationReview,
+  StatementPreview,
+} from '../../interfaces/accounting.interface';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import { newBankReconciliationMatch } from './bank-reconciliation-v2.guard';
 import { ReconciliationListComponent } from './reconciliation-list.component';
 import { ReconciliationReviewComponent } from './reconciliation-review.component';
 import { StatementImportModalComponent } from './statement-import-modal.component';
+import { StatementFilesComponent } from './statement-files.component';
 import { suggestColumnMapping } from './statement-columns.util';
 
 const ok = <T>(data: T) => of({ success: true, data }) as Observable<any>;
+
+/** Extracto inventado: 100 + 50 = 150. */
+const statementPreview = (
+  over: Partial<StatementPreview['statement']> = {},
+): StatementPreview => ({
+  transactions: [
+    {
+      date: '2026-11-10T00:00:00.000Z',
+      description: 'Pago inventado',
+      amount: 50,
+      type: 'credit',
+    },
+  ],
+  total_parsed: 1,
+  duplicates_found: 0,
+  new_transactions: 1,
+  errors: [],
+  account_number: '0000001234',
+  opening_balance: 100,
+  closing_balance: 150,
+  statement: {
+    bank: { code: 'nequi', name: 'Nequi', tested: true },
+    account_check: 'match',
+    period_start: '2026-11-01',
+    period_end: '2026-11-30',
+    period_source: 'header',
+    read_method: 'rules',
+    credits: 50,
+    debits: 0,
+    gap: 0,
+    break_at: null,
+    similar: 0,
+    problem: null,
+    ...over,
+  },
+});
 
 /** QUI-1330 — pantallas de la conciliación nueva y su interruptor. */
 describe('Conciliación bancaria nueva (QUI-1330)', () => {
   let service: jasmine.SpyObj<BankReconciliationService>;
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
+  let allowed = true;
 
   const setup = (enabled = true) => {
+    allowed = true;
     service = jasmine.createSpyObj<BankReconciliationService>(
       'BankReconciliationService',
       [
@@ -36,6 +79,10 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         'runAutoMatch',
         'unmatch',
         'updateStatementBalances',
+        'getStatements',
+        'getStatementFileUrl',
+        'deleteStatementFile',
+        'readStatementWithAi',
         'deleteTransaction',
         'deleteReconciliation',
         'completeReconciliation',
@@ -65,6 +112,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         { provide: BankReconciliationService, useValue: service },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
+        { provide: AuthFacade, useValue: { hasPermission: () => allowed } },
         {
           provide: BulkUploadLogService,
           useValue: { confirmDuplicate: () => Promise.resolve(true) },
@@ -74,6 +122,8 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
           useValue: {
             loadCurrency: () => Promise.resolve(),
             format: (value: number) => `$${value}`,
+            currencyFormatStyle: () => 'dot_comma',
+            currencyDecimals: () => 0,
           },
         },
         {
@@ -309,7 +359,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
 
     it('«Siguiente» se enciende y la elección viaja con el archivo', async () => {
       setup();
-      service.previewImport.and.returnValue(ok({}));
+      service.previewImport.and.returnValue(ok(statementPreview()));
       service.importStatement.and.returnValue(
         ok({ imported: 1, duplicates_skipped: 0, errors: [] }),
       );
@@ -327,7 +377,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
 
       modal.goToStep1();
       expect(modal.canAdvanceStep1()).toBeTrue();
-      modal.goToStep2();
+      await modal.readStatement();
       await modal.executeImport();
 
       expect(service.importStatement).toHaveBeenCalledOnceWith(
@@ -338,7 +388,227 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
           description_column: 'Concepto',
           amount_column: 'Valor',
         }),
+        { opening_balance: 100, closing_balance: 150 },
       );
+    });
+  });
+
+  describe('E1 · extracto en PDF o Excel', () => {
+    let fixture: ComponentFixture<StatementImportModalComponent>;
+    const pdf = new File(['x'], 'extracto-inventado.pdf');
+    const account = {
+      id: 100,
+      name: 'Principal',
+      bank_name: 'Nequi',
+      account_number: '0000001234',
+      status: 'active',
+    };
+    const failure = (error_code: string, details?: object) =>
+      throwError(() => ({ error: { error_code, details } }));
+
+    const open = (preview?: StatementPreview) => {
+      setup();
+      if (preview) service.previewImport.and.returnValue(ok(preview));
+      service.getStatements.and.returnValue(ok([]));
+      service.importStatement.and.returnValue(
+        ok({ imported: 1, duplicates_skipped: 0, errors: [] }),
+      );
+      fixture = TestBed.createComponent(StatementImportModalComponent);
+      fixture.componentRef.setInput('newFlow', true);
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.componentRef.setInput('bankAccounts', [account]);
+      const modal = fixture.componentInstance;
+      modal.selectedAccountId = 100;
+      modal.onAccountChosen(100);
+      modal.onFileSelected(pdf);
+      return modal;
+    };
+    const screen = () => {
+      fixture.detectChanges();
+      return document.body.textContent!.replace(/\s+/g, ' ');
+    };
+
+    it('apagado no acepta PDF; encendido sí', () => {
+      const modal = open();
+      expect(modal.selectedFile()).toBe(pdf);
+      fixture.componentRef.setInput('newFlow', false);
+      modal.selectedFile.set(null);
+      modal.onFileSelected(pdf);
+      expect(modal.selectedFile()).toBeNull();
+      expect(modal.accept()).toBe('.csv,.txt,.ofx,.qfx');
+    });
+
+    it('muestra banco, cuenta y periodo antes de cargar nada', async () => {
+      const modal = open(statementPreview());
+      await modal.readStatement();
+      const seen = screen();
+      expect(seen).toContain('Nequi');
+      expect(seen).toContain('Termina en 1234');
+      expect(seen).toContain('1/11/2026 – 30/11/2026');
+      expect(seen).toContain('Cargar 1 movimiento');
+      expect(service.importStatement).not.toHaveBeenCalled();
+    });
+
+    it('pide la clave, la manda y la olvida', async () => {
+      const modal = open();
+      service.previewImport.and.returnValue(
+        failure('BANK_STATEMENT_PASSWORD_REQUIRED'),
+      );
+      await modal.readStatement();
+      expect(screen()).toContain('Clave del PDF');
+      expect(modal.canAdvanceStep0()).toBeFalse();
+
+      modal.password.set('1234');
+      service.previewImport.and.returnValue(
+        failure('BANK_STATEMENT_PASSWORD_INCORRECT'),
+      );
+      await modal.readStatement();
+      expect(modal.password()).toBe('');
+      expect(modal.error()).toContain('clave');
+
+      modal.password.set('5678');
+      service.previewImport.and.returnValue(ok(statementPreview()));
+      await modal.readStatement();
+      expect(service.previewImport.calls.mostRecent().args[3]).toEqual({
+        password: '5678',
+      });
+      await modal.executeImport();
+      expect(service.importStatement.calls.mostRecent().args[3]).toEqual({
+        password: '5678',
+        opening_balance: 100,
+        closing_balance: 150,
+      });
+      expect(modal.password()).toBe('');
+    });
+
+    it('no deja cargar si los saldos no cuadran y sí al corregirlos', async () => {
+      const preview = statementPreview();
+      const modal = open({ ...preview, closing_balance: 170.5 });
+      await modal.readStatement();
+      expect(screen()).toContain('No cuadra por $20.5');
+      expect(modal.canImport()).toBeFalse();
+      await modal.executeImport();
+      expect(service.importStatement).not.toHaveBeenCalled();
+      modal.closingBalance.set(null);
+      expect(modal.canImport()).toBeFalse();
+      modal.closingBalance.set('150');
+      expect(modal.canImport()).toBeTrue();
+    });
+
+    it('no deja cargar el extracto de otra cuenta aunque cuadre', async () => {
+      const preview = statementPreview({ problem: 'account_mismatch' });
+      const modal = open(preview);
+      await modal.readStatement();
+      expect(screen()).toContain('El extracto es de otra cuenta');
+      expect(modal.canImport()).toBeFalse();
+    });
+
+    it('los parecidos solo entran si la persona lo marca', async () => {
+      const modal = open({
+        ...statementPreview({ similar: 2 }),
+        new_transactions: 0,
+      });
+      await modal.readStatement();
+      expect(modal.canImport()).toBeFalse();
+      expect(screen()).toContain('2 movimientos se parecen');
+      modal.includeSimilar.set(true);
+      expect(modal.importLabel()).toBe('Cargar 2 movimientos');
+      await modal.executeImport();
+      expect(service.importStatement.calls.mostRecent().args[3]).toEqual(
+        jasmine.objectContaining({ include_similar: true }),
+      );
+    });
+
+    it('ofrece la IA solo con formato desconocido y saldo disponible', async () => {
+      const modal = open();
+      for (const ai of ['off', 'no_quota']) {
+        service.previewImport.and.returnValue(
+          failure('BANK_STATEMENT_NOT_RECOGNIZED', { ai }),
+        );
+        await modal.readStatement();
+        expect(screen()).not.toContain('Leer con IA');
+      }
+      service.previewImport.and.returnValue(
+        failure('BANK_STATEMENT_NOT_RECOGNIZED', { ai: 'available' }),
+      );
+      await modal.readStatement();
+      expect(screen()).toContain('Leer con IA');
+      expect(service.readStatementWithAi).not.toHaveBeenCalled();
+
+      service.readStatementWithAi.and.returnValue(of({}));
+      service.previewImport.and.returnValue(
+        ok(statementPreview({ read_method: 'ai' })),
+      );
+      await modal.readWithAi();
+      expect(screen()).toContain('Lo leyó la IA');
+      expect(service.importStatement).not.toHaveBeenCalled();
+    });
+
+    it('ignora lo que llega después de cerrar', async () => {
+      const modal = open();
+      const late = new Subject<any>();
+      service.previewImport.and.returnValue(late);
+      const pending = modal.readStatement();
+      modal.onCancel();
+      late.next({ data: statementPreview() });
+      late.complete();
+      await pending;
+      expect(modal.preview()).toBeNull();
+      expect(modal.currentStep()).toBe(0);
+    });
+
+    it('un error al cargar se ve y no pierde lo revisado', async () => {
+      const modal = open(statementPreview());
+      await modal.readStatement();
+      service.importStatement.and.returnValue(
+        failure('BANK_STATEMENT_NOT_CONFIRMED'),
+      );
+      await modal.executeImport();
+      expect(screen()).toContain('no se puede cargar todavía');
+      expect(modal.preview()).not.toBeNull();
+      expect(modal.importing()).toBeFalse();
+    });
+
+    it('baja y borra el original; sin permiso no se puede borrar', async () => {
+      const file = {
+        id: 5,
+        file_name: 'noviembre-inventado.pdf',
+        period_start: '2026-11-01T00:00:00.000Z',
+        period_end: '2026-11-30T00:00:00.000Z',
+        has_file: true,
+      };
+      setup();
+      service.getStatements.and.returnValue(
+        ok([file, { ...file, id: 6, file_name: 'borrado.pdf', has_file: false }]),
+      );
+      service.getStatementFileUrl.and.returnValue(ok({ url: 'https://x.test/a' }));
+      service.deleteStatementFile.and.returnValue(of(undefined));
+      dialog.confirm.and.resolveTo(true);
+      const files = TestBed.createComponent(StatementFilesComponent);
+      files.componentRef.setInput('accountId', 100);
+      const opened = spyOn(files.componentInstance, 'openUrl');
+      files.detectChanges();
+      const host = files.nativeElement as HTMLElement;
+      expect(host.textContent).toContain('noviembre-inventado.pdf');
+      expect(host.textContent).not.toContain('borrado.pdf');
+
+      files.componentInstance.download(file);
+      expect(opened).toHaveBeenCalledOnceWith('https://x.test/a');
+      await files.componentInstance.remove(file);
+      files.detectChanges();
+      expect(service.deleteStatementFile).toHaveBeenCalledOnceWith(5);
+      expect(host.textContent).not.toContain('noviembre-inventado.pdf');
+
+      allowed = false;
+      const other = TestBed.createComponent(StatementFilesComponent);
+      other.componentRef.setInput('accountId', 100);
+      other.detectChanges();
+      expect(
+        other.nativeElement.querySelector('[aria-label^="Descargar"]'),
+      ).not.toBeNull();
+      expect(
+        other.nativeElement.querySelector('[aria-label^="Borrar"]'),
+      ).toBeNull();
     });
   });
 

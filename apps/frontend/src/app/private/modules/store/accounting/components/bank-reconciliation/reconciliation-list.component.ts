@@ -297,12 +297,14 @@ import {
             <app-input
               label="Saldo inicial del extracto (opcional)"
               [currency]="true"
+              [currencyDecimals]="2"
               [allowNegative]="true"
               [(ngModel)]="newRecForm.opening_balance"
             ></app-input>
             <app-input
               label="Saldo final del extracto"
               [currency]="true"
+              [currencyDecimals]="2"
               [allowNegative]="true"
               [required]="true"
               [(ngModel)]="newRecForm.statement_balance"
