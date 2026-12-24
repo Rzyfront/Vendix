@@ -15,6 +15,14 @@ describe('QUI-1214 · secciones de «Mi perfil»', () => {
     ]);
   });
 
+  it('QUI-1375: «Mi asistencia» aparece solo en la tienda que la lleva', () => {
+    const labels = (appType: string, on: boolean) =>
+      visibleMyProfileSections(appType, undefined, on).map((s) => s.label);
+    expect(labels('STORE_ADMIN', true)).toContain('Mi asistencia');
+    expect(labels('STORE_ADMIN', false)).not.toContain('Mi asistencia');
+    expect(labels('ORG_ADMIN', true)).not.toContain('Mi asistencia');
+  });
+
   it('en organización y super admin no aparece Notificaciones (es de la tienda)', () => {
     for (const appType of ['ORG_ADMIN', 'SUPER_ADMIN', null]) {
       expect(visibleMyProfileSections(appType).map((s) => s.id)).toEqual([

@@ -11,6 +11,7 @@ export const MY_PROFILE_QUERY_PARAM = 'mi-perfil';
 export type MyProfileSectionId =
   | 'perfil'
   | 'mis-modulos'
+  | 'asistencia'
   | 'notificaciones'
   | 'preferencias';
 
@@ -28,6 +29,8 @@ export interface MyProfileSection {
   enabled: boolean;
   /** When set, the section only shows in these app types (e.g. store-only pages). */
   appTypes?: readonly string[];
+  /** QUI-1375 · Only where the store keeps attendance. */
+  needsAttendance?: boolean;
 }
 
 export const DEFAULT_MY_PROFILE_SECTION: MyProfileSectionId = 'perfil';
@@ -39,6 +42,14 @@ export const MY_PROFILE_SECTIONS: readonly MyProfileSection[] = [
     label: 'Mis módulos',
     icon: 'layout-grid',
     enabled: MY_MODULES_SECTION_ENABLED,
+  },
+  {
+    id: 'asistencia',
+    label: 'Mi asistencia',
+    icon: 'calendar-check',
+    enabled: true,
+    appTypes: ['STORE_ADMIN'],
+    needsAttendance: true,
   },
   {
     id: 'notificaciones',
@@ -60,10 +71,12 @@ export const MY_PROFILE_SECTIONS: readonly MyProfileSection[] = [
 export function visibleMyProfileSections(
   appType: string | null | undefined,
   sections: readonly MyProfileSection[] = MY_PROFILE_SECTIONS,
+  attendance = false,
 ): MyProfileSection[] {
   return sections.filter(
     (section) =>
       section.enabled &&
+      (!section.needsAttendance || attendance) &&
       (!section.appTypes || (!!appType && section.appTypes.includes(appType))),
   );
 }

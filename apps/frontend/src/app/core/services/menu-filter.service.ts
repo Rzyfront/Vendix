@@ -329,7 +329,7 @@ export class MenuFilterService {
   private readonly authorizationGates$ = toObservable(
     computed(
       () =>
-        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.orgStoresFiscalSetupMarker()}`,
+        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.attendanceOn()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.orgStoresFiscalSetupMarker()}`,
     ),
   );
 
@@ -1785,6 +1785,9 @@ export class MenuFilterService {
     if (item.route === '/admin/scheduled-orders' && !this.scheduledOrdersEnabled()) {
       return false;
     }
+    if (item.route === '/admin/reports/attendance' && !this.attendanceOn()) {
+      return false;
+    }
     if (item.route === '/admin/settings/ai-agents' && !this.canConfigureAiAgents()) {
       return false;
     }
@@ -2322,6 +2325,11 @@ export class MenuFilterService {
     return (item.panelUiAnyOf ?? []).filter(
       (key) => key !== 'orders_scheduled' || this.scheduledOrdersOn(),
     );
+  }
+
+  /** QUI-1375 · A store that does not keep attendance has no attendance report. */
+  private attendanceOn(): boolean {
+    return this.authFacade.storeSettings()?.attendance?.enabled === true;
   }
 
   /**

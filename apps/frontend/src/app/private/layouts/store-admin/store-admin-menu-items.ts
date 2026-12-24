@@ -762,6 +762,15 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         permissionAnyOf: ['store:payroll:read'],
       },
       {
+        // QUI-1375 · Only with the feature on (`MenuFilterService`).
+        label: 'Asistencia',
+        icon: 'circle',
+        route: '/admin/reports/attendance',
+        panelUiKey: 'reports_attendance',
+        panelUiOptOut: true,
+        permissionAnyOf: ['store:attendance:read'],
+      },
+      {
         label: 'Despachos',
         icon: 'circle',
         route: '/admin/reports/dispatch',
