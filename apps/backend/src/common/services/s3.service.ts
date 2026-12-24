@@ -266,12 +266,19 @@ export class S3Service {
   }
 
   /**
-   * Guarda, sin publicarlo, un original de buena calidad de las imágenes que
-   * tienen tamaños públicos: derecho y sin datos ocultos (ubicación GPS). Si
-   * falla, la subida sigue: los tamaños salen de la imagen principal.
+   * Apagado por defecto (`KEEP_ORIGINAL_IMAGES=on` lo enciende). Guarda, sin
+   * publicarlo, un original de buena calidad de las imágenes que tienen tamaños
+   * públicos: derecho y sin datos ocultos (ubicación GPS). Si falla o está
+   * apagado, la subida sigue: los tamaños salen de la imagen principal.
    */
   private async keepOriginal(file: Buffer, mainKey: string): Promise<void> {
     if (!classifyPublicImage(mainKey)) return;
+    if (this.configService.get<string>('KEEP_ORIGINAL_IMAGES') !== 'on') {
+      // Si había uno en esta misma ruta, es de la foto que se está reemplazando
+      // y los tamaños saldrían de ella.
+      await this.deleteOriginal(mainKey);
+      return;
+    }
     try {
       const meta = await sharp(file).metadata();
       const clean =

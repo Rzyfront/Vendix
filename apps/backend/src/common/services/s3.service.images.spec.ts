@@ -6,9 +6,9 @@ const sharp: typeof import('sharp').default = require('sharp');
 
 const env: Record<string, string> = { AWS_ACCESS_KEY_ID: 'k', AWS_SECRET_ACCESS_KEY: 's', AWS_S3_BUCKET: 'test-bucket' };
 
-function setup() {
+function setup(extra: Record<string, string> = {}) {
   const events = { emit: jest.fn() };
-  const service = new S3Service({ get: (k: string) => env[k] } as any, new S3PathHelper(), events as any);
+  const service = new S3Service({ get: (k: string) => ({ ...env, ...extra })[k] } as any, new S3PathHelper(), events as any);
   const saved: Record<string, Buffer> = {};
   jest.spyOn(service as any, 'uploadToS3').mockImplementation(async (file: any, key: any) => { saved[key] = file; });
   const send = jest.spyOn((service as any).s3Client, 'send').mockResolvedValue({} as never);
@@ -45,12 +45,27 @@ describe('S3Service · imágenes', () => {
     expect(events.emit).toHaveBeenLastCalledWith(S3_FILE_DELETED, { key: 'a/products/x.webp' });
   });
 
-  describe('original privado de las imágenes públicas', () => {
+  it('por defecto no guarda copia privada: solo la foto liviana y su miniatura', async () => {
+    const { service, saved } = setup();
+    const phone = await photo(3000, 2400).jpeg().toBuffer();
+    const key = 'organizations/acme-1/stores/centro-94/products/pizza.webp';
+    await service.uploadImage(phone, key, { generateThumbnail: true, context: ImageContext.PRODUCT });
+    expect(Object.keys(saved).sort()).toEqual([key, key.replace('pizza', 'thumb_pizza')]);
+
+    // Volver a recortar parte de la foto guardada, que sigue siendo suficiente.
+    const again = await service.convertForPreview(saved[key]);
+    const crop = await sharp(again).extract({ left: 100, top: 100, width: 800, height: 800 }).jpeg().toBuffer();
+    await service.uploadImage(crop, key.replace('pizza', 'recorte'), { context: ImageContext.PRODUCT });
+    const edited = await sharp(saved[key.replace('pizza', 'recorte')]).metadata();
+    expect([edited.format, edited.width, edited.height]).toEqual(['webp', 800, 800]);
+  });
+
+  describe('original privado de las imágenes públicas (KEEP_ORIGINAL_IMAGES=on)', () => {
     const KEY = 'organizations/acme-1/stores/centro-94/products/pizza.webp';
     const ORIGINAL = KEY.replace('pizza', 'original_pizza');
 
     it('se guarda más grande que la foto de la tienda, derecho y sin datos ocultos', async () => {
-      const { service, saved } = setup();
+      const { service, saved } = setup({ KEEP_ORIGINAL_IMAGES: 'on' });
       const phone = await photo(3000, 2400).jpeg().withExif({ IFD0: { Make: 'Celular' } }).withMetadata({ orientation: 6 }).toBuffer();
       await service.uploadImage(phone, KEY, { context: ImageContext.PRODUCT });
       const original = await sharp(saved[ORIGINAL]).metadata();
@@ -59,14 +74,14 @@ describe('S3Service · imágenes', () => {
     });
 
     it('la foto que ya llegó comprimida del navegador se guarda tal cual', async () => {
-      const { service, saved } = setup();
+      const { service, saved } = setup({ KEEP_ORIGINAL_IMAGES: 'on' });
       const light = await photo(2000, 1500).webp().toBuffer();
       await service.uploadImage(light, KEY, { context: ImageContext.PRODUCT });
       expect(saved[ORIGINAL]).toBe(light);
     });
 
     it('no se guarda para comprobantes ni para un banner que ya quedó igual', async () => {
-      const { service, saved } = setup();
+      const { service, saved } = setup({ KEEP_ORIGINAL_IMAGES: 'on' });
       await service.uploadImage(await photo(900, 900).png().toBuffer(), 'organizations/acme-1/stores/centro-94/receipts/pago.png', { context: ImageContext.RECEIPT });
       const banner = KEY.replace('products/', 'ecommerce/slider/');
       await service.uploadImage(await photo(900, 400).webp().toBuffer(), banner, { context: ImageContext.SLIDER });
@@ -74,7 +89,7 @@ describe('S3Service · imágenes', () => {
     });
 
     it('si el original no se puede guardar, la subida sigue', async () => {
-      const { service, saved } = setup();
+      const { service, saved } = setup({ KEEP_ORIGINAL_IMAGES: 'on' });
       jest.spyOn(service as any, 'uploadToS3').mockImplementation(async (file: any, key: any) => {
         if (key === ORIGINAL) throw new Error('red');
         saved[key] = file;
