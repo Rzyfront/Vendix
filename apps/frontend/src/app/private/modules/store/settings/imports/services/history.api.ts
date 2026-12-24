@@ -78,6 +78,13 @@ export interface ImportHistoryPage {
   stats: ImportHistoryStats;
 }
 
+/** A module type an import keeps busy now; `public_id` only when this person may open it. */
+export interface ImportActiveLock {
+  lock_type: string;
+  status: Extract<ImportRunStatus, 'applying' | 'reverting'>;
+  public_id?: string;
+}
+
 /** HTTP client of the screen «Historial» (ODD §14.7, §14.11). */
 @Injectable({ providedIn: 'root' })
 export class ImportHistoryApi {
@@ -94,6 +101,15 @@ export class ImportHistoryApi {
         { params },
       )
       .pipe(map(({ data, meta }) => ({ rows: data, total: meta.total, page: meta.page, stats: meta.stats })));
+  }
+
+  /** Imports loading or being undone right now (line «importación en curso» of the lists, §14.2). */
+  active(): Observable<ImportActiveLock[]> {
+    return this.http
+      .get<{ data: ImportActiveLock[] }>(`${environment.apiUrl}/store/imports/history`, {
+        params: { active: 'true' },
+      })
+      .pipe(map((res) => res.data));
   }
 
   /** Detail of a template or Vex load, as today (needs `store:bulk_uploads:read`). */
