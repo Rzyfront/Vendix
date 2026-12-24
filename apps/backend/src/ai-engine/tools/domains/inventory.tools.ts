@@ -173,7 +173,7 @@ export function createInventoryTools(
           low_stock_only: {
             type: 'boolean',
             description:
-              'Solo los que están en su mínimo o por debajo (por defecto false).',
+              'Existencias, con lo físico y lo apartado, solo de los que están en su mínimo o por debajo (por defecto false). Para «qué se está acabando» o «qué debo pedir» usa view=to_reorder.',
           },
           untracked_with_stock: {
             type: 'boolean',

@@ -1552,7 +1552,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Vuelve a correr los controles de un cierre fiscal (asientos en borrador, documentos pendientes ante la DIAN, conciliaciones) y guarda el resultado. No cierra nada: solo evalúa. Úsala para «revisa si ya puedo cerrar el mes». No la uses para cerrar (close_fiscal_session) ni para la configuración fiscal (get_fiscal_overview (view=setup)). Requiere que la tienda tenga su identidad fiscal (NIT) configurada y un cierre que no esté cerrado ni cancelado (búscalo con list_close_sessions). Las excepciones manuales auditadas se conservan. Devuelve cada control y el resumen.',
+        'Vuelve a correr los controles de un cierre fiscal (asientos en borrador, documentos pendientes ante la DIAN, conciliaciones) y guarda el resultado. No cierra nada: solo evalúa. Úsala para «revisa si ya puedo cerrar el mes». No la uses para cerrar (close_fiscal_session) ni para la configuración fiscal (get_fiscal_overview con view=setup). Requiere que la tienda tenga su identidad fiscal (NIT) configurada y un cierre que no esté cerrado ni cancelado (búscalo con list_close_sessions). Las excepciones manuales auditadas se conservan. Devuelve cada control y el resumen.',
       parameters: {
         type: 'object',
         properties: {

@@ -568,6 +568,8 @@ describe('invoicing.tools · contrato canónico T4', () => {
       expect(deps.dianConfigService.getDashboard).toHaveBeenCalledWith();
       expect(deps.dianConfigService.getEmissionStatus).toHaveBeenCalledWith();
       expect(answer).toEqual({
+        alcance:
+          'Esto es de la tienda; no se revisó ninguna factura. Para una factura, envía invoice_id.',
         emission: {
           is_live: false,
           configuration_id: 1,

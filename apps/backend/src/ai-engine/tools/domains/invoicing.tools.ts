@@ -666,6 +666,8 @@ export function createInvoicingTools(
         }
 
         return JSON.stringify({
+          alcance:
+            'Esto es de la tienda; no se revisó ninguna factura. Para una factura, envía invoice_id.',
           emission: {
             is_live: emission?.is_live === true,
             configuration_id: emission?.configuration_id ?? null,

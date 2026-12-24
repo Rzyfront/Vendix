@@ -202,7 +202,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
         recalculate_declaration: ['get_declaration_draft'],
         approve_declaration: ['get_declaration_draft'],
         mark_declaration_submitted: ['get_declaration_draft'],
-        run_close_checks: ['list_close_sessions', 'get_fiscal_overview (view=setup)'],
+        run_close_checks: ['list_close_sessions', 'get_fiscal_overview con view=setup'],
         close_fiscal_session: ['list_close_sessions', 'get_fiscal_overview (view=setup)', 'run_close_checks'],
       };
       for (const [name, markers] of Object.entries(expected)) {

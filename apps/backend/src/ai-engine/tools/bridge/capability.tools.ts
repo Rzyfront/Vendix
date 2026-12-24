@@ -62,6 +62,14 @@ function summaryFields<T extends Capability>(
 /** Past this, one answer crowds the conversation out of the window. */
 const MAX_CAPABILITIES_PER_ANSWER = 60;
 
+const CAPABILITY_ACTIONS = [
+  'consultar',
+  'registrar',
+  'modificar',
+  'reemplazar',
+  'archivar',
+] as const;
+
 /**
  * The map of what this person can do, in business language.
  *
@@ -71,14 +79,6 @@ const MAX_CAPABILITIES_PER_ANSWER = 60;
  * means the model can say "puedo registrar, aprobar, pagar o reembolsar un
  * gasto" without ever putting a path in front of the user.
  */
-const CAPABILITY_ACTIONS = [
-  'consultar',
-  'registrar',
-  'modificar',
-  'reemplazar',
-  'archivar',
-] as const;
-
 export function createCapabilityTools({
   capabilities,
   nativeTools,
