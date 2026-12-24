@@ -275,6 +275,32 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
    * aviso `dispatch_route.carrier_route_updated` (`stops_added`) que con
    * `DispatchRoutesService.addStops`, y solo después del commit.
    */
+  it('QUI-1376: el descuento de la orden viaja en la remisión, prorrateado a lo despachado', async () => {
+    const discounted = {
+      ...orderWith([
+        orderItem({
+          unit_price: 100,
+          total_price: 500,
+          tax_amount_item: 19,
+          order_item_taxes: [{ tax_rate: 0.19, tax_amount: 95, is_inclusive: false }],
+        }),
+      ]),
+      discount_amount: 95,
+    };
+    const total_of = async (dispatched_quantity: number) => {
+      prismaMock.orders.findFirst.mockResolvedValue(discounted);
+      txCreate.mockClear();
+      await service.createFromOrder(ORDER_ID, {
+        items: [
+          { order_item_id: ORDER_ITEM_ID, dispatched_quantity, location_id: LOCATION_ID },
+        ],
+      } as any);
+      return Number(txCreate.mock.calls[0][0].data.grand_total);
+    };
+    expect(await total_of(5)).toBe(500);
+    expect(await total_of(2)).toBe(200);
+  });
+
   describe('route_assignment existing — aviso al repartidor (QUI-660 r4)', () => {
     const ROUTE_ID = 44;
     const DRIVER_ID = 77;
@@ -321,6 +347,7 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
             order: { remaining_balance: 297500 },
           }),
           findMany: jest.fn().mockResolvedValue([]),
+          count: jest.fn().mockResolvedValue(0),
         },
         dispatch_routes: {
           findFirst: jest.fn().mockImplementation(async () => routeRow),

@@ -1282,6 +1282,11 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
       dispatch_notes: { findFirst: jest.fn() },
       withoutScope: jest.fn(() => prismaMock),
       inventory_movements: { findMany: jest.fn().mockResolvedValue([]) },
+      stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+      products: { findMany: jest.fn().mockResolvedValue([]) },
+      recipes: { findMany: jest.fn().mockResolvedValue([]) },
+      order_items: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn(async (cb: any) => cb(prismaMock)),
     };
     stockLevelManagerMock = {
       updateStock: jest.fn().mockResolvedValue({ cost_snapshot: null }),
@@ -1312,6 +1317,75 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
       [72, 2, 'return'],
       [73, 1, 'return'],
     ]);
+  });
+
+  it('QUI-1376: un paquete devuelto vuelve en sus unidades', async () => {
+    const note = buildReturnNote([item({ return_disposition: 'restock' })], {
+      related_dispatch_id: 900,
+    });
+    prismaMock.dispatch_notes.findFirst
+      .mockResolvedValueOnce(note)
+      .mockResolvedValue({ order_id: 3000 });
+    prismaMock.order_items.findMany.mockResolvedValue([
+      { id: 1, product_id: 71, product_variant_id: null, quantity: 2, stock_units_consumed: 100 },
+    ]);
+
+    await listener.handleReceived(event(note));
+
+    expect(stockLevelManagerMock.updateStock.mock.calls[0][0]).toMatchObject({
+      product_id: 71,
+      quantity_change: 50,
+    });
+  });
+
+  it('QUI-1376: un combo devuelto repone sus componentes, no el combo', async () => {
+    const note = buildReturnNote([item({ return_disposition: 'restock' })]);
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+    prismaMock.products.findMany.mockResolvedValue([{ id: 71 }]);
+    prismaMock.recipes.findMany.mockImplementation(async ({ where }: any) =>
+      where.product_id.in.includes(71)
+        ? [
+            {
+              product_id: 71,
+              yield_quantity: 1,
+              waste_percent: 0,
+              items: [
+                {
+                  component_product_id: 80,
+                  quantity: 6,
+                  waste_percent: 0,
+                  waste_mode: 'percent',
+                  waste_absolute: 0,
+                  component_product: {
+                    id: 80,
+                    name: 'Componente',
+                    product_type: 'physical',
+                    track_inventory: true,
+                    is_combo: false,
+                  },
+                },
+              ],
+            },
+          ]
+        : [],
+    );
+
+    await listener.handleReceived(event(note));
+
+    expect(
+      stockLevelManagerMock.updateStock.mock.calls.map((c: any[]) => [
+        c[0].product_id,
+        c[0].quantity_change,
+      ]),
+    ).toEqual([[80, 6]]);
+  });
+
+  it('QUI-1376: si no se puede reponer, la recepción falla y se puede reintentar', async () => {
+    const note = buildReturnNote([item({ return_disposition: 'restock' })]);
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+    stockLevelManagerMock.updateStock.mockRejectedValue(new Error('sin bodega'));
+
+    await expect(listener.handleReceived(event(note))).rejects.toThrow('sin bodega');
   });
 
   it('a return whose lines are all discarded moves no stock', async () => {

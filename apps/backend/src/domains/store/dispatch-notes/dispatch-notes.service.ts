@@ -57,6 +57,7 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DispatchNumberGenerator } from './utils/dispatch-number-generator';
+import { projectOrderInvoiceLines } from '../invoicing/utils/order-invoice-lines.util';
 import { buildCustomerReturnNoteData } from './utils/customer-return-note.builder';
 import {
   NOT_ANNEXED_REPLACEMENT_WHERE,
@@ -1882,6 +1883,9 @@ export class DispatchNotesService {
             kitchen_ticket_items: {
               select: { status: true }, orderBy: { id: 'desc' }, take: 1,
             },
+            // Tarifa y cuota de la línea: el descuento de la orden se reparte
+            // con ellas (QUI-1376).
+            order_item_taxes: true,
           },
         },
         users: {
@@ -2062,6 +2066,26 @@ export class DispatchNotesService {
       }
     }
 
+    // QUI-1376 — el descuento de la orden viaja en la remisión, repartido entre
+    // sus líneas como en la factura: sin él, el conductor veía por cobrar más de
+    // lo que debe el cliente y una devolución descontaba el precio sin rebaja.
+    // Si no se puede repartir, la remisión sale como siempre.
+    const sold_lines = order.order_items.filter((oi: any) => !oi.cancelled_at);
+    const discounted =
+      Number(order.discount_amount || 0) > 0
+        ? projectOrderInvoiceLines(sold_lines, order.discount_amount)
+        : null;
+    const line_values = new Map<number, { discount: number; tax: number }>();
+    if (discounted && !discounted.error) {
+      sold_lines.forEach((oi: any, index: number) => {
+        const line = discounted.lines[index];
+        line_values.set(oi.id, {
+          discount: Number(line.discount),
+          tax: Number(line.tax_total),
+        });
+      });
+    }
+
     // Build items from order items
     const dispatch_items: any[] = [];
     for (const dto_item of effective_items) {
@@ -2090,7 +2114,9 @@ export class DispatchNotesService {
       // subdeclara el impuesto cuando la cantidad despachada supera 1. Se lee
       // el impuesto de la línea COMPLETA con el helper canónico y se prorratea
       // por lo despachado frente a lo ordenado.
-      const lineTaxTotal = resolveOrderLineTaxTotal(order_item);
+      const lineValue = line_values.get(order_item.id);
+      const lineTaxTotal =
+        lineValue?.tax ?? resolveOrderLineTaxTotal(order_item);
       const orderQuantity = Number(order_item.quantity) || 0;
       const dispatchedQuantity = Number(dto_item.dispatched_quantity) || 0;
       // Guarda de división por cero: si la cantidad ordenada es 0 o inválida,
@@ -2099,6 +2125,10 @@ export class DispatchNotesService {
         orderQuantity > 0
           ? roundMoney2((lineTaxTotal * dispatchedQuantity) / orderQuantity)
           : roundMoney2(lineTaxTotal);
+      const lineDiscount =
+        lineValue && orderQuantity > 0
+          ? roundMoney2((lineValue.discount * dispatchedQuantity) / orderQuantity)
+          : 0;
 
       dispatch_items.push({
         product_id: order_item.product_id,
@@ -2112,11 +2142,13 @@ export class DispatchNotesService {
         ordered_quantity: order_item.quantity,
         dispatched_quantity: dto_item.dispatched_quantity,
         unit_price: order_item.unit_price,
-        discount_amount: 0,
+        discount_amount: lineDiscount,
         tax_amount: proratedTax,
-        total_price:
-          Number(order_item.unit_price || 0) * dto_item.dispatched_quantity +
-          proratedTax,
+        total_price: roundMoney2(
+          Number(order_item.unit_price || 0) * dto_item.dispatched_quantity -
+            lineDiscount +
+            proratedTax,
+        ),
         lot_serial: dto_item.lot_serial,
       });
     }
