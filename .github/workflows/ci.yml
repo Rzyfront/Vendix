@@ -1655,6 +1655,7 @@ jobs:
           --include='**/products/bulk-edit/bulk-selection-panel.categories.spec.ts'
           --include='**/products/utils/product-list-url.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
+          --include='**/products/pages/product-create-page/product-create-page.retried-photo.spec.ts'
           --include='**/products/utils/reserved-inventory-change.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'
           --include='**/products/utils/variant-stock-requirements.util.spec.ts'

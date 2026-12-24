@@ -26,20 +26,20 @@ const UPLOAD_TIMEOUT_MS = 60_000;
 /** Fotos al tiempo: más no llegan antes y cargan de más la conexión. */
 const MAX_PARALLEL = 2;
 
-/** Sube una foto (data URL) a la carpeta de productos y entrega su clave. */
+/** Sube una foto (data URL) a la carpeta de productos: su clave y un enlace para verla. */
 export function uploadProductPhoto(
   uploader: ImageUploadService,
   image: string,
-): Observable<string> {
+): Observable<{ key: string; url: string }> {
   return uploader
     .uploadFile(dataUrlToFile(image, `producto-${randomUuid()}.jpg`), 'products', {
       isMainImage: true,
     })
     .pipe(
       timeout(UPLOAD_TIMEOUT_MS),
-      map(({ key }) => {
+      map(({ key, url }) => {
         if (!key) throw new Error('La subida no devolvió la foto');
-        return key;
+        return { key, url: url || key };
       }),
     );
 }
@@ -175,7 +175,7 @@ export class ProductImageUploads {
 
   private async upload(image: string): Promise<void> {
     try {
-      const key = await firstValueFrom(
+      const { key } = await firstValueFrom(
         uploadProductPhoto(this.uploader, image).pipe(
           takeUntil(this.cancelled),
         ),

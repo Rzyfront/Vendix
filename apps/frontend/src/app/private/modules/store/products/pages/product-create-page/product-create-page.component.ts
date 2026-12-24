@@ -98,8 +98,10 @@ import {
   ProductImageUploads,
 } from '../../services/product-image-uploads.service';
 import {
+  AttachedPhoto,
   MissingPhoto,
   ProductMissingPhotos,
+  isSamePhoto,
 } from '../../services/product-missing-photos.service';
 import { ProductImageAiEnhanceModalComponent } from '../../components/product-image-ai-enhance-modal.component';
 import { AdjustmentCreateModalComponent } from '../../../inventory/operations/components/adjustment-create-modal.component';
@@ -1842,6 +1844,8 @@ export class ProductCreatePageComponent {
   imageIds: (number | null)[] = []; // Parallel array: DB image ID (null for new/unsaved images)
   /** Paralelo a `imageUrls`: fotos que reemplazó cada una, la más reciente primero. */
   private replacedImages: (string[] | undefined)[] = [];
+  /** Fotos que «Reintentar» puso en este producto con el editor abierto. */
+  private readonly attachedPhotos: AttachedPhoto[] = [];
   activeImageIndex = 0;
   mainImageIndex = 0;
   readonly imageListVersion = signal(0);
@@ -2704,6 +2708,10 @@ export class ProductCreatePageComponent {
     }
 
     this.takeIntakeDraft();
+
+    this.missingPhotos.attached
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((photo) => this.onPhotoAttached(photo));
 
     // Check for ID in route to determine edit mode
     this.route.params.subscribe((params: Params) => {
@@ -3633,6 +3641,7 @@ export class ProductCreatePageComponent {
   private allTaxCategories: TaxCategory[] = [];
 
   private loadProduct(id: number): void {
+    const attachedBefore = this.attachedPhotos.length;
     this.productsService.getProductById(id).subscribe({
       next: (product: Product) => {
         // QUI-1097: an archived product is a deleted one; it never opens for editing.
@@ -3648,6 +3657,10 @@ export class ProductCreatePageComponent {
         this.productMinStockLevel.set(product?.min_stock_level ?? null);
         this.onlinePurchaseProduct.set(product);
         this.patchForm(product);
+        // Lo que se puso mientras cargaba puede no venir en esta respuesta.
+        this.attachedPhotos
+          .slice(attachedBefore)
+          .forEach((photo) => this.showAttachedPhoto(photo));
         // Volviendo del editor de plantillas: lo que el usuario llevaba va encima de lo cargado.
         this.applyIntakeDraft();
         // Hotelería (R5): the night's name and state follow its room type
@@ -5097,6 +5110,53 @@ export class ProductCreatePageComponent {
     this.activeImageIndex = index;
   }
 
+  private onPhotoAttached(photo: AttachedPhoto): void {
+    if (photo.productId !== this.productId) return;
+    this.attachedPhotos.push(photo);
+    this.showAttachedPhoto(photo);
+  }
+
+  /**
+   * Pone en pantalla la foto que «Reintentar» ya guardó, sin tocar lo demás del
+   * formulario ni marcar las fotos como cambiadas.
+   */
+  private showAttachedPhoto({ image, is_main, replaced, variant }: AttachedPhoto): void {
+    const isReplaced = (other: string | undefined) =>
+      !!other && !!replaced && isSamePhoto(other, replaced);
+    const swap = (previous: string[] = []) =>
+      previous.map((other) => (isReplaced(other) ? image : other));
+
+    if (variant) {
+      this.generatedVariants = this.generatedVariants.map((v) => {
+        if (v.id !== variant.id) return v;
+        // Ya eligió otra foto para esta variante: esa manda y la nueva queda de respaldo.
+        if (v.image_url?.startsWith('data:')) {
+          const previous = swap(v.previous_images);
+          return {
+            ...v,
+            previous_images: previous.includes(image) ? previous : [...previous, image],
+            saved_image_id: variant.image_id,
+          };
+        }
+        return { ...v, image_url: image, image_id: variant.image_id };
+      });
+    }
+
+    const index = this.imageUrls.findIndex(isReplaced);
+    if (index >= 0) {
+      this.imageUrls[index] = image;
+      this.imageIds[index] = variant?.image_id ?? null;
+    } else if (this.replacedImages.some((previous) => previous?.some(isReplaced))) {
+      // Ya la cambió otra vez aquí: su cambio manda y la nueva queda de respaldo.
+      this.replacedImages = this.replacedImages.map((previous) => previous && swap(previous));
+    } else if (!variant && !this.imageUrls.some((other) => isSamePhoto(other, image))) {
+      this.imageUrls.push(image);
+      this.imageIds.push(null);
+      if (is_main && !replaced) this.mainImageIndex = this.imageUrls.length - 1;
+    }
+    this.refreshImageList();
+  }
+
   onImageEdited(dataUrl: string): void {
     const index = this.editingImageIndex();
     if (index === null || !this.imageUrls[index]) return;
@@ -6089,8 +6149,7 @@ export class ProductCreatePageComponent {
     this.productForm.markAllAsTouched();
     const requirements = this.collectSaveRequirements();
     if (requirements.length > 0) {
-      this.saveRequirements.set(requirements);
-      this.isRequirementsModalOpen.set(true);
+      this.explainNotSaved(requirements);
       return; // NO se envía al backend, NO se muestra éxito
     }
 
@@ -6115,6 +6174,27 @@ export class ProductCreatePageComponent {
       return;
     }
     this.sendProduct(stockUomConversion);
+  }
+
+  /** Vuelve a la lista, salvo que la persona ya esté en otra pantalla. */
+  private leaveAfterSave(): void {
+    if (this.destroyRef.destroyed) return;
+    this.router.navigate(['/admin/products'], {
+      queryParams: this.listBackQueryParams ?? { page: 1 },
+    });
+  }
+
+  /** Dice por qué no se guardó; si la página ya se cerró, con un aviso global. */
+  private explainNotSaved(requirements: SaveRequirement[]): void {
+    if (this.destroyRef.destroyed) {
+      this.toastService.error(requirements.map((r) => r.reason).join(' '), {
+        title: 'El producto no se guardó',
+        duration: 0,
+      });
+      return;
+    }
+    this.saveRequirements.set(requirements);
+    this.isRequirementsModalOpen.set(true);
   }
 
   /** Fotos del producto. Las que no subieron se anotan en `missing`. */
@@ -6498,11 +6578,7 @@ export class ProductCreatePageComponent {
             this.syncIntakeTemplateLink(savedProduct?.id, isServiceType),
             this.syncProductStations(savedProduct?.id, isServiceType),
             this.syncTemplateAssignment(savedProduct?.id),
-          ]).then(() => {
-            this.router.navigate(['/admin/products'], {
-              queryParams: this.listBackQueryParams ?? { page: 1 },
-            });
-          });
+          ]).then(() => this.leaveAfterSave());
         };
 
         // Camino limpio: éxito real "creado/actualizado correctamente".
@@ -6569,7 +6645,10 @@ export class ProductCreatePageComponent {
         console.error('Error saving product:', err);
         // S9: no se muestra el texto técnico; se pide confirmar la conversión.
         const parsed = parseApiError(err);
-        if (parsed.errorCode === 'PROD_UOM_CONVERSION_REQUIRED') {
+        if (
+          parsed.errorCode === 'PROD_UOM_CONVERSION_REQUIRED' &&
+          !this.destroyRef.destroyed
+        ) {
           this.isSubmitting.set(false);
           void this.confirmStockConversion(parsed.details);
           return;
@@ -6578,7 +6657,7 @@ export class ProductCreatePageComponent {
         // mensaje curado en español + CTA cuando aplica. Nunca un toast genérico.
         // QUI-575 (24A): el 409 por reservas de un producto simple se explica
         // igual que la guarda local (qué reservas hay y qué hacer con ellas).
-        this.saveRequirements.set(
+        this.explainNotSaved(
           parsed.errorCode === 'PROD_HAS_RESERVATIONS_001' &&
             !this.originalHadVariants() &&
             this.reservedIndicatorTotal > 0
@@ -6591,7 +6670,6 @@ export class ProductCreatePageComponent {
                 mapBackendErrorToRequirements(err),
               ),
         );
-        this.isRequirementsModalOpen.set(true);
         this.isSubmitting.set(false);
       },
     });

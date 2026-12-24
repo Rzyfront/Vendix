@@ -4,7 +4,7 @@ import { of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { ImageUploadService } from '../../../../../shared/services/image-upload.service';
 import { Product } from '../interfaces';
-import { ProductMissingPhotos } from './product-missing-photos.service';
+import { AttachedPhoto, ProductMissingPhotos } from './product-missing-photos.service';
 import { PRODUCT_DELETED_MESSAGE, ProductsService } from './products.service';
 
 const image = `data:image/png;base64,${btoa('foto')}`;
@@ -24,7 +24,7 @@ describe('ProductMissingPhotos', () => {
   };
 
   beforeEach(() => {
-    uploadFile = jasmine.createSpy('uploadFile').and.returnValue(of({ key: 'org/nueva.webp', url: '' }));
+    uploadFile = jasmine.createSpy('uploadFile').and.returnValue(of({ key: 'org/nueva.webp', url: signed('nueva') }));
     products = jasmine.createSpyObj<ProductsService>('ProductsService', ['getProductById', 'updateProduct', 'setVariantImage']);
     products.getProductById.and.returnValue(of({
       id: 5,
@@ -36,7 +36,7 @@ describe('ProductMissingPhotos', () => {
       product_variants: [{ id: 7, sku: 'ROJA', name: 'Camisa Roja', image_id: 3 }],
     } as unknown as Product));
     products.updateProduct.and.returnValue(of({} as Product));
-    products.setVariantImage.and.returnValue(of(undefined));
+    products.setVariantImage.and.returnValue(of(9));
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -111,6 +111,58 @@ describe('ProductMissingPhotos', () => {
     expect(uploadFile).toHaveBeenCalledTimes(1);
     expect(products.updateProduct).toHaveBeenCalledTimes(2);
     expect(notice()).toBeUndefined();
+  });
+
+  describe('avisa al editor abierto qué foto cambió', () => {
+    let attached: AttachedPhoto[];
+    beforeEach(() => {
+      attached = [];
+      missing.attached.subscribe((photo) => attached.push(photo));
+    });
+
+    it('reemplazo: dice cuál salió', async () => {
+      missing.notify(5, [{ label: 'foto 1', image, replaces: signed('a', 1) }]);
+      await retry();
+      expect(attached).toEqual([
+        { productId: 5, image: signed('nueva'), is_main: true, replaced: signed('a', 1) },
+      ]);
+    });
+
+    it('agregada en lugar de la de una variante: esa sigue en el producto', async () => {
+      missing.notify(5, [{ label: 'foto 3', image, replaces: signed('de-variante', 1) }]);
+      await retry();
+      expect(attached).toEqual([
+        { productId: 5, image: signed('nueva'), is_main: false, replaced: undefined },
+      ]);
+    });
+
+    it('variante: dice su foto nueva y la que salió', async () => {
+      missing.notify(5, [{ label: 'foto de Camisa Roja', image, variant: { id: 7, sku: 'ROJA', name: 'Camisa Roja' } }]);
+      await retry();
+      expect(attached).toEqual([{
+        productId: 5, image: signed('nueva'), is_main: false,
+        replaced: signed('de-variante', 2), variant: { id: 7, image_id: 9 },
+      }]);
+    });
+
+    it('la que ya había quedado puesta también se avisa', async () => {
+      products.getProductById.and.returnValue(of({
+        id: 5, product_images: [{ id: 8, image_url: signed('nueva', 2), is_main: true }],
+      } as unknown as Product));
+      missing.notify(5, [{ label: 'foto 1', image, replaces: signed('a', 1) }]);
+      await retry();
+      expect(products.updateProduct).not.toHaveBeenCalled();
+      expect(attached).toEqual([
+        { productId: 5, image: signed('nueva'), is_main: true, replaced: signed('a', 1) },
+      ]);
+    });
+
+    it('si no se pudo poner, no avisa', async () => {
+      products.updateProduct.and.returnValue(throwError(() => 'Error del servidor'));
+      missing.notify(5, [{ label: 'foto 1', image }]);
+      await retry();
+      expect(attached).toEqual([]);
+    });
   });
 
   describe('si reintentar no lo resuelve, dice por qué y no lo ofrece de nuevo', () => {

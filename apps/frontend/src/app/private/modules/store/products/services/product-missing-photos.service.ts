@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
+import { Subject, firstValueFrom } from 'rxjs';
 import { ToastAction, ToastService } from '../../../../../shared/components/toast/toast.service';
 import { ImageUploadService } from '../../../../../shared/services/image-upload.service';
 import { Product } from '../interfaces';
@@ -17,7 +17,18 @@ export interface MissingPhoto {
   replaces?: string;
   variant?: { id?: number; sku: string; name: string };
   /** Ya subió pero no se pudo poner: al reintentar no sube otra vez. */
-  key?: string;
+  uploaded?: { key: string; url: string };
+}
+
+/** Una foto que «Reintentar» acaba de poner en un producto. */
+export interface AttachedPhoto {
+  productId: number;
+  /** Enlace de la foto guardada. */
+  image: string;
+  is_main: boolean;
+  /** La que salió del producto para darle lugar; su archivo ya no existe. */
+  replaced?: string;
+  variant?: { id: number; image_id?: number };
 }
 
 /** Reintentar no lo resuelve: se dice el motivo y no se ofrece de nuevo. */
@@ -26,7 +37,7 @@ class PhotoRejected extends Error {}
 const MAX_PHOTOS = 5;
 
 /** Misma foto aunque el enlace venga con otra firma o sea solo la clave. */
-function isSamePhoto(a: string, b: string): boolean {
+export function isSamePhoto(a: string, b: string): boolean {
   const path = (value: string) => {
     try {
       return decodeURIComponent(new URL(value, 'https://x').pathname);
@@ -46,6 +57,12 @@ export class ProductMissingPhotos {
   private readonly toast = inject(ToastService);
   private readonly products = inject(ProductsService);
   private readonly uploader = inject(ImageUploadService);
+
+  /**
+   * Avisa al editor abierto: si sigue con el enlace anterior, al guardar pondría
+   * una foto que ya no existe y quitaría la nueva.
+   */
+  readonly attached = new Subject<AttachedPhoto>();
 
   notify(productId: number, missing: MissingPhoto[]): void {
     if (missing.length === 0) return;
@@ -103,17 +120,29 @@ export class ProductMissingPhotos {
   }
 
   private async attach(productId: number, photo: MissingPhoto): Promise<void> {
-    photo.key ??= await firstValueFrom(uploadProductPhoto(this.uploader, photo.image));
-    const key = photo.key;
+    photo.uploaded ??= await firstValueFrom(uploadProductPhoto(this.uploader, photo.image));
+    const { key, url } = photo.uploaded;
     // Se lee después de subir: así incluye lo que haya cambiado mientras tanto.
     const product = await firstValueFrom(this.products.getProductById(productId));
     if (photo.variant) {
-      await this.attachToVariant(product, photo.variant, key);
+      await this.attachToVariant(product, photo.variant, photo.uploaded);
       return;
     }
     const images = this.ownPhotos(product);
     // El intento anterior sí la puso, aunque la respuesta no llegó.
-    if (images.some((image) => isSamePhoto(image.image_url, key))) return;
+    const already = images.find((image) => isSamePhoto(image.image_url, key));
+    if (already) {
+      const kept = product.product_images?.some(
+        (image) => !!photo.replaces && isSamePhoto(image.image_url, photo.replaces),
+      );
+      this.attached.next({
+        productId,
+        image: url,
+        is_main: already.is_main,
+        replaced: kept ? undefined : photo.replaces,
+      });
+      return;
+    }
     const replaced = photo.replaces
       ? images.findIndex((image) => isSamePhoto(image.image_url, photo.replaces as string))
       : -1;
@@ -123,12 +152,18 @@ export class ProductMissingPhotos {
     else if (images.length < MAX_PHOTOS) images.push({ image_url: key, is_main });
     else throw new PhotoRejected(`El producto ya tiene ${MAX_PHOTOS} fotos`);
     await firstValueFrom(this.products.updateProduct(productId, { images }));
+    this.attached.next({
+      productId,
+      image: url,
+      is_main,
+      replaced: replaced >= 0 ? photo.replaces : undefined,
+    });
   }
 
   private async attachToVariant(
     product: Product,
     wanted: { id?: number; sku: string; name: string },
-    key: string,
+    { key, url }: { key: string; url: string },
   ): Promise<void> {
     // Una variante recién creada no tiene id en la pantalla que la guardó.
     const variant = product.product_variants?.find((v) => {
@@ -136,7 +171,23 @@ export class ProductMissingPhotos {
       return wanted.sku ? v.sku === wanted.sku : v.name === wanted.name;
     });
     if (!variant) throw new PhotoRejected('La variante ya no existe');
-    await firstValueFrom(this.products.setVariantImage(product.id, variant.id, key));
+    const previous = product.product_images?.find((image) => image.id === variant.image_id);
+    const image_id = await firstValueFrom(
+      this.products.setVariantImage(product.id, variant.id, key),
+    );
+    // El servidor conserva la anterior si es la principal o la usa otra variante.
+    const kept =
+      !!previous?.is_main ||
+      !!product.product_variants?.some(
+        (v) => v.id !== variant.id && !!v.image_id && v.image_id === variant.image_id,
+      );
+    this.attached.next({
+      productId: product.id,
+      image: url,
+      is_main: false,
+      replaced: kept ? undefined : previous?.image_url,
+      variant: { id: variant.id, image_id: image_id ?? undefined },
+    });
   }
 
   /** Las del producto: el detalle también trae las de sus variantes. */
