@@ -39,15 +39,13 @@ export class OfxStatementParser {
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unknown error';
           result.errors.push(`Transaction ${i + 1}: ${message}`);
-          this.logger.warn(
-            `Error parsing OFX transaction ${i + 1}: ${message}`,
-          );
+          this.logger.warn(`Error parsing OFX transaction ${i + 1}`);
         }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
       result.errors.push(`Failed to parse OFX: ${message}`);
-      this.logger.error(`OFX parsing failed: ${message}`);
+      this.logger.error('OFX parsing failed');
     }
 
     return result;

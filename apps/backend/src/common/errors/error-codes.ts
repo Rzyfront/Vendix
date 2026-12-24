@@ -6078,6 +6078,51 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Cannot complete reconciliation: difference is not zero',
   },
+  // QUI-1330 — conciliación bancaria nueva (interruptor por tienda).
+  BANK_RECONCILIATION_INVALID_PERIOD: {
+    code: 'BANK_RECONCILIATION_INVALID_PERIOD',
+    httpStatus: 400,
+    devMessage: 'La fecha final debe ser igual o posterior a la inicial.',
+  },
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED: {
+    code: 'BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'Esta cuenta bancaria no tiene cuenta contable. Asígnala en Contabilidad → Bancos para poder conciliar.',
+  },
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED: {
+    code: 'BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED',
+    httpStatus: 409,
+    devMessage:
+      'Otra cuenta bancaria usa la misma cuenta contable. Asigna una distinta a cada banco para poder comparar los saldos.',
+  },
+  BANK_RECONCILIATION_SUPPORT_REQUIRED: {
+    code: 'BANK_RECONCILIATION_SUPPORT_REQUIRED',
+    httpStatus: 400,
+    devMessage: 'Elige con qué registro de Vendix se cruza este movimiento.',
+  },
+  BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE: {
+    code: 'BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Ese registro no se puede cruzar: ya se usó, se anuló o no es de esta cuenta y periodo.',
+  },
+  BANK_RECONCILIATION_AMOUNT_MISMATCH: {
+    code: 'BANK_RECONCILIATION_AMOUNT_MISMATCH',
+    httpStatus: 409,
+    devMessage: 'El valor del banco y el de Vendix no coinciden.',
+  },
+  BANK_RECONCILIATION_PENDING_ITEMS: {
+    code: 'BANK_RECONCILIATION_PENDING_ITEMS',
+    httpStatus: 409,
+    devMessage: 'Todavía hay movimientos sin cruzar.',
+  },
+  ACC_ENTRY_RECONCILED: {
+    code: 'ACC_ENTRY_RECONCILED',
+    httpStatus: 409,
+    devMessage:
+      'Este asiento hace parte de una conciliación bancaria completada y no se puede anular.',
+  },
   BANK_TRANSACTION_NOT_FOUND: {
     code: 'BANK_TRANSACTION_NOT_FOUND',
     httpStatus: 404,

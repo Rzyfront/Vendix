@@ -14,6 +14,7 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { ReconciliationService } from './reconciliation.service';
+import { StatementReconciliationService } from './statement-reconciliation.service';
 import { ReconciliationMatchingService } from './reconciliation-matching.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
@@ -26,6 +27,7 @@ export class ReconciliationController {
     private readonly reconciliation_service: ReconciliationService,
     private readonly reconciliation_matching_service: ReconciliationMatchingService,
     private readonly response_service: ResponseService,
+    private readonly statement_reconciliation: StatementReconciliationService,
   ) {}
 
   @Get()
@@ -39,6 +41,15 @@ export class ReconciliationController {
       status,
     });
     return this.response_service.success(result);
+  }
+
+  /** QUI-1330: ¿esta tienda usa la conciliación nueva y contra qué compara? */
+  @Get('capabilities')
+  @Permissions('store:accounting:bank_reconciliation:read')
+  async capabilities() {
+    return this.response_service.success(
+      await this.statement_reconciliation.capabilities(),
+    );
   }
 
   @Get(':id')

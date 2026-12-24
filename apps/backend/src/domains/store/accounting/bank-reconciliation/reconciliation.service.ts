@@ -18,6 +18,7 @@ import {
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
 import { BankAccountsService } from './bank-accounts.service';
+import { StatementReconciliationService } from './statement-reconciliation.service';
 
 @Injectable()
 export class ReconciliationService {
@@ -25,6 +26,8 @@ export class ReconciliationService {
     private readonly prisma: StorePrismaService,
     private readonly bank_accounts_service: BankAccountsService,
     private readonly fiscalScopeService: FiscalScopeService,
+    // QUI-1330: flujo nuevo, detrás del interruptor por tienda.
+    private readonly statementReconciliation: StatementReconciliationService,
   ) {}
 
   private getContext() {
@@ -121,6 +124,9 @@ export class ReconciliationService {
   }
 
   async findAll(query: { bank_account_id?: number; status?: string }) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.findAll(query);
+    }
     const policy = await this.resolvePolicy();
     const where: any = {
       ...(query.bank_account_id && { bank_account_id: query.bank_account_id }),
@@ -153,6 +159,9 @@ export class ReconciliationService {
   }
 
   async findOne(id: number) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.findOne(id);
+    }
     const policy = await this.resolvePolicy();
     const reconciliation = await this.prisma.bank_reconciliations.findFirst({
       where: {
@@ -250,6 +259,9 @@ export class ReconciliationService {
   }
 
   async create(create_dto: CreateReconciliationDto) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.create(create_dto);
+    }
     const context = this.getContext();
 
     // Validate bank account exists and is modifiable by the current context
@@ -294,6 +306,9 @@ export class ReconciliationService {
   }
 
   async complete(id: number) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.complete(id);
+    }
     const reconciliation = await this.assertCanModifyReconciliation(id);
 
     if (reconciliation.status === ('completed' as any)) {
@@ -334,6 +349,9 @@ export class ReconciliationService {
   }
 
   async remove(id: number) {
+    if (await this.statementReconciliation.isEnabled()) {
+      await this.statementReconciliation.assertCanOperate(id);
+    }
     const reconciliation = await this.assertCanModifyReconciliation(id);
 
     if (reconciliation.status === ('completed' as any)) {

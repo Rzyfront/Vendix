@@ -2758,6 +2758,18 @@ export class CrmSettingsDto {
   email_replies_to_inbox?: boolean;
 }
 
+/** Espejo de `store_settings.settings.bank_reconciliation` (QUI-1330). */
+export class BankReconciliationSettingsDto {
+  @ApiProperty({
+    example: false,
+    required: false,
+    description: 'Conciliación bancaria nueva. Apagada por defecto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+}
+
 /** Espejo de `store_settings.settings.product_options`. */
 export class ProductOptionsSettingsDto {
   @ApiProperty({ example: false, required: false })
