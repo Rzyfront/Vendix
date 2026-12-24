@@ -90,6 +90,25 @@ export interface PrintJob {
   printer: { id: number; name: string; agent_id: number };
 }
 
+/** Rótulos del tiquete: cuenta sin pagar y factura electrónica que aún no sale. */
+export type PrintNotice = 'pre_bill' | 'fe_pending';
+
+export interface SendPrint {
+  format_type: DirectPrintFormat;
+  document_id: string;
+  trigger: 'auto' | 'manual';
+  /** Uno por pulsación; un reenvío lo repite para no imprimir dos veces. */
+  request_id?: string;
+  notices?: PrintNotice[];
+}
+
+export interface SentPrint {
+  /** Salen directo en su impresora. */
+  jobs: PrintJob[];
+  /** Hojas sin impresora: van con el cuadro del navegador, como siempre. */
+  browser_documents: string[];
+}
+
 export interface PrintSummaryPrinter {
   id: number;
   name: string;

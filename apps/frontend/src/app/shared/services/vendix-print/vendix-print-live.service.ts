@@ -1,15 +1,19 @@
 import { DOCUMENT } from '@angular/common';
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, timeout } from 'rxjs';
 
 import { StreamTicketService } from '../../../core/services/stream-ticket.service';
 import { ToastService } from '../../components/toast/toast.service';
 import { VendixPrintApiService } from './vendix-print-api.service';
-import { PrintJob, PrintPanelEvent, PrintSummary } from './vendix-print.models';
+import { DirectPrintFormat, PrintJob, PrintPanelEvent, PrintSummary } from './vendix-print.models';
 
 const TICK_MS = 60_000;
 const DEBOUNCE_MS = 300;
 const MAX_BACKOFF_MS = 30_000;
+/** Imprimir espera esta consulta: nunca puede quedar colgada. */
+const SUMMARY_TIMEOUT_MS = 8_000;
+const FIRST_SUMMARY_WAIT_MS = 3_000;
+const RECHECK_MS = 5 * 60_000;
 
 /**
  * Estado vivo de Vendix Print en el panel: qué impresoras hay, qué no salió y qué
@@ -40,6 +44,8 @@ export class VendixPrintLiveService {
   });
 
   private started = false;
+  private firstLoad: Promise<void> = Promise.resolve();
+  private lastCheck = 0;
   private watchers = 0;
   /** Cambia al parar o reconectar: lo que llegue de antes se ignora. */
   private generation = 0;
@@ -55,7 +61,7 @@ export class VendixPrintLiveService {
     this.stop();
     this.started = true;
     this.syncConnection();
-    void this.refresh();
+    this.firstLoad = this.refresh();
   }
 
   stop(): void {
@@ -78,9 +84,10 @@ export class VendixPrintLiveService {
   async refresh(): Promise<void> {
     if (!this.started) return;
     const generation = this.generation;
+    this.lastCheck = Date.now();
     let summary: PrintSummary;
     try {
-      summary = await firstValueFrom(this.api.summary());
+      summary = await firstValueFrom(this.api.summary().pipe(timeout(SUMMARY_TIMEOUT_MS)));
     } catch {
       // Sin respuesta se queda lo último que se supo; nunca estorba al panel.
       return;
@@ -97,22 +104,56 @@ export class VendixPrintLiveService {
     }
   }
 
+  /**
+   * ¿Este documento sale directo? Una tienda sin Vendix Print contesta al instante
+   * y sin consultar. Recién abierta la pantalla espera un momento la primera respuesta.
+   */
+  async printsDirect(format: DirectPrintFormat): Promise<boolean> {
+    if (!this.started) return false;
+    if (!this._summary()) {
+      await Promise.race([
+        this.firstLoad,
+        new Promise((resolve) => setTimeout(resolve, FIRST_SUMMARY_WAIT_MS)),
+      ]);
+    }
+    if (this._summary()?.direct_formats.includes(format)) return true;
+    // Quien dejó la pantalla abierta desde antes de vincular el primer equipo se
+    // entera aquí, sin demorar esta impresión.
+    if (Date.now() - this.lastCheck > RECHECK_MS) void this.refresh();
+    return false;
+  }
+
   isOffline(printerId: number): boolean {
     return this._summary()?.printers.find((p) => p.id === printerId)?.is_online === false;
   }
 
-  /** Avisa que se envió o, si el equipo está desconectado, que todavía no va a salir. */
-  async announceSent(job: PrintJob, message = 'Enviado a la impresora.'): Promise<void> {
+  /**
+   * Avisa que se envió o, si algún equipo está desconectado, que todavía no va a
+   * salir. Con `message: null` calla si todo va bien. Devuelve si mostró algo.
+   */
+  async announceSent(
+    sent: PrintJob | PrintJob[],
+    message: string | null = 'Enviado a la impresora.',
+  ): Promise<boolean> {
     await this.refresh();
-    const printer = this._summary()?.printers.find((p) => p.id === job.printer.id);
-    if (printer?.is_online === false) {
+    const ids = new Set([sent].flat().map((job) => job.printer.id));
+    const offline = new Set(
+      (this._summary()?.printers ?? [])
+        .filter((p) => ids.has(p.id) && !p.is_online)
+        .map((p) => `«${p.agent_name}»`),
+    );
+    if (offline.size > 0) {
+      const names = [...offline].join(' y ');
       this.toast.warning(
-        `«${printer.agent_name}» está desconectado. Saldrá solo si vuelve a conectarse en los próximos 30 minutos.`,
+        offline.size === 1
+          ? `${names} está desconectado. Saldrá solo si vuelve a conectarse en los próximos 30 minutos.`
+          : `${names} están desconectados. Saldrá solo si vuelven a conectarse en los próximos 30 minutos.`,
         'Equipo desconectado',
       );
-    } else {
-      this.toast.success(message);
+      return true;
     }
+    if (message) this.toast.success(message);
+    return message !== null;
   }
 
   private announceIssues(): void {

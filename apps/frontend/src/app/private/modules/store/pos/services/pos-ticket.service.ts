@@ -514,6 +514,7 @@ export class PosTicketService {
               trigger: printOptions.trigger ?? 'explicit',
             });
             receiptPrinted = result.documents > 0;
+            if (result.announced) printOptions.onAnnounced?.();
           }
 
           // A central automatic-print gate may intentionally omit printing

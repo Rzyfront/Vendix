@@ -185,7 +185,7 @@ export class PrintJobsListComponent {
   private async run<T>(
     job: PrintJob,
     request: Observable<T>,
-    done: (result: T) => Promise<void> = () => this.live.refresh(),
+    done: (result: T) => Promise<unknown> = () => this.live.refresh(),
   ): Promise<void> {
     if (this.busy() !== null) return;
     this.busy.set(job.id);

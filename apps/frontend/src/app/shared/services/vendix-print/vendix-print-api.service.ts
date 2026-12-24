@@ -13,6 +13,8 @@ import {
   PrintRouteScopes,
   PrintSummary,
   SavePrintRoute,
+  SendPrint,
+  SentPrint,
 } from './vendix-print.models';
 
 const data = <T>() => map((response: { data: T }) => response.data);
@@ -84,6 +86,10 @@ export class VendixPrintApiService {
     let params = new HttpParams().set('limit', limit);
     if (status.length) params = params.set('status', status.join(','));
     return this.http.get<{ data: PrintJob[] }>(`${this.baseUrl}/jobs`, { params }).pipe(data());
+  }
+
+  send(print: SendPrint): Observable<SentPrint> {
+    return this.http.post<{ data: SentPrint }>(`${this.baseUrl}/jobs`, print).pipe(data());
   }
 
   /** «Reintentar» o, con `printerId`, «Usar otra impresora». */

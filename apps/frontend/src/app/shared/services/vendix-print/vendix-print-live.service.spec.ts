@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
 
 import { StreamTicketService } from '../../../core/services/stream-ticket.service';
 import { ToastService } from '../../components/toast/toast.service';
@@ -154,6 +154,73 @@ describe('VendixPrintLiveService', () => {
     expect(toast.show).not.toHaveBeenCalled();
     expect(live.issueCount()).toBe(1);
     expect(toast.warning.calls.mostRecent().args[0]).toContain('PC caja');
+  });
+
+  it('sin avisos de más: calla si salió, y nombra una vez cada equipo desconectado', async () => {
+    const jobs = [7, 8, 9].map((id) => ({ id, printer: { id } }) as PrintJob);
+    api.summary.and.returnValue(of(summary({ printers: [PRINTER, { ...PRINTER, id: 8 }] })));
+    live.start();
+    await settle();
+    expect(await live.announceSent(jobs, null)).toBeFalse();
+    expect(toast.success).not.toHaveBeenCalled();
+
+    api.summary.and.returnValue(
+      of(
+        summary({
+          printers: [
+            { ...PRINTER, is_online: false },
+            { ...PRINTER, id: 8, is_online: false },
+            { ...PRINTER, id: 9, agent_name: 'PC barra', is_online: false },
+          ],
+        }),
+      ),
+    );
+    expect(await live.announceSent(jobs, null)).toBeTrue();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(toast.warning.calls.mostRecent().args[0]).toContain('«PC caja» y «PC barra» están');
+  });
+
+  describe('qué sale directo', () => {
+    const direct = summary({ printers: [PRINTER], direct_formats: ['kitchen_ticket'] });
+
+    it('sin permiso o fuera del panel: no, y sin consultar', async () => {
+      expect(await live.printsDirect('kitchen_ticket')).toBeFalse();
+      expect(api.summary).not.toHaveBeenCalled();
+    });
+
+    it('solo los documentos con impresora', async () => {
+      api.summary.and.returnValue(of(direct));
+      live.start();
+      expect(await live.printsDirect('kitchen_ticket')).toBeTrue();
+      expect(await live.printsDirect('pos_sale_ticket')).toBeFalse();
+    });
+
+    it('recién abierta la pantalla espera un momento, nunca indefinidamente', async () => {
+      api.summary.and.returnValue(NEVER);
+      live.start();
+      let answer: boolean | undefined;
+      void live.printsDirect('kitchen_ticket').then((yes) => (answer = yes));
+      await settle();
+      expect(answer).toBeUndefined();
+      jasmine.clock().tick(3_000);
+      await settle();
+      expect(answer).toBeFalse();
+    });
+
+    it('una pantalla abierta desde antes de vincular se entera sin recargar', async () => {
+      jasmine.clock().mockDate(new Date('2026-12-24T15:00:00Z'));
+      live.start();
+      await settle();
+      expect(await live.printsDirect('kitchen_ticket')).toBeFalse();
+      expect(api.summary).toHaveBeenCalledTimes(1);
+
+      jasmine.clock().tick(6 * 60_000);
+      api.summary.and.returnValue(of(direct));
+      expect(await live.printsDirect('kitchen_ticket')).toBeFalse();
+      await settle();
+      expect(await live.printsDirect('kitchen_ticket')).toBeTrue();
+      expect(api.summary).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('si el servidor no responde, el panel sigue igual', async () => {

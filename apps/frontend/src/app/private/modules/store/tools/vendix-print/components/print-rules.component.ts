@@ -9,6 +9,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components/index';
 import { VendixPrintApiService } from '../../../../../../shared/services/vendix-print/vendix-print-api.service';
+import { VendixPrintLiveService } from '../../../../../../shared/services/vendix-print/vendix-print-live.service';
 import {
   DirectPrintFormat,
   PrintAgent,
@@ -103,6 +104,7 @@ const COPIES = [
 })
 export class PrintRulesComponent {
   private readonly api = inject(VendixPrintApiService);
+  private readonly live = inject(VendixPrintLiveService);
   private readonly toast = inject(ToastService);
 
   readonly agents = input.required<PrintAgent[]>();
@@ -244,6 +246,8 @@ export class PrintRulesComponent {
         }
       }
       this.toast.success('Guardado');
+      // Este equipo empieza a imprimir con la regla nueva de una vez.
+      void this.live.refresh();
     } catch (error) {
       this.toast.error(extractApiErrorMessage(error));
       this.attempt.update((n) => n + 1);
