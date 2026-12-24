@@ -7,7 +7,13 @@ import {
   SelectorOption,
 } from '../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
-import { ChatOrderPaymentRow, partialAmount, paymentAmounts, paymentsIssue } from './chat-order-lines.utils';
+import {
+  ChatOrderPaymentRow,
+  partialAmount,
+  paymentAmounts,
+  paymentMismatch,
+  paymentsIssue,
+} from './chat-order-lines.utils';
 
 /** How the customer will pay: one method, or several that add up to the total. */
 @Component({
@@ -67,6 +73,27 @@ import { ChatOrderPaymentRow, partialAmount, paymentAmounts, paymentsIssue } fro
           </button>
         </div>
       }
+      @if (mismatch(); as last) {
+        <div class="flex flex-wrap items-center gap-x-3 text-xs text-warning" role="status" data-testid="payment-mismatch">
+          <span class="min-w-0 break-words">
+            Los pagos no suman el total:
+            @if (last.rest > last.said) {
+              faltan {{ last.rest - last.said | currency }}.
+            } @else {
+              sobran {{ last.said - last.rest | currency }}.
+            }
+            El último era de {{ last.said | currency }} y quedaría en {{ last.rest | currency }}.
+          </span>
+          <button
+            type="button"
+            class="inline-flex min-h-10 items-center px-1 font-semibold text-primary hover:underline sm:min-h-8"
+            data-testid="payment-take-rest"
+            (click)="takeRest()"
+          >
+            Dejar en {{ last.rest | currency }}
+          </button>
+        </div>
+      }
       @if (issue(); as text) {
         <p class="text-xs font-semibold text-warning" role="alert" data-testid="payments-issue">{{ text }}</p>
       }
@@ -93,6 +120,7 @@ export class ChatOrderPaymentsComponent {
 
   protected readonly amounts = computed(() => paymentAmounts(this.rows(), this.total()));
   protected readonly partial = computed(() => partialAmount(this.rows(), this.total()));
+  protected readonly mismatch = computed(() => paymentMismatch(this.rows(), this.total()));
   protected readonly issue = computed(() => paymentsIssue(this.rows(), this.total()));
 
   protected setMethod(index: number, value: string | number | null): void {
@@ -117,6 +145,11 @@ export class ChatOrderPaymentsComponent {
 
   protected payWhole(): void {
     this.patch(0, { amount: null });
+  }
+
+  /** The last payment is, from now on, whatever is left of the total. */
+  protected takeRest(): void {
+    this.patch(this.rows().length - 1, { amount: null });
   }
 
   private patch(index: number, change: Partial<ChatOrderPaymentRow>): void {

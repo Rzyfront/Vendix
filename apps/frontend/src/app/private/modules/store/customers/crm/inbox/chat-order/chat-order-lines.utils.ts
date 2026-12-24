@@ -447,6 +447,20 @@ export function partialAmount(rows: ChatOrderPaymentRow[], total: number): numbe
   return amount !== null && amount > 0 && amount < total ? amount : null;
 }
 
+/**
+ * The last payment of a split had its own amount and it is not what is left of
+ * the total: `said` is that amount and `rest` the one that will be saved.
+ */
+export function paymentMismatch(
+  rows: ChatOrderPaymentRow[],
+  total: number,
+): { said: number; rest: number } | null {
+  const said = rows.length > 1 ? rows[rows.length - 1].amount : null;
+  if (said === null || paymentsIssue(rows, total)) return null;
+  const rest = paymentAmounts(rows, total)[rows.length - 1];
+  return Math.round(said * 100) === Math.round(rest * 100) ? null : { said, rest };
+}
+
 /** Why the split cannot be saved, or `null`. */
 export function paymentsIssue(rows: ChatOrderPaymentRow[], total: number): string | null {
   if (rows.length < 2) return null;

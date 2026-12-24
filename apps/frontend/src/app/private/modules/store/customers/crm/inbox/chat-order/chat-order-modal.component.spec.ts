@@ -321,9 +321,9 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         {
           provide: PosPaymentService,
           useValue: {
-            buildDraftPayload: (state: ReturnType<PosCartService['cartState']>, _user: number, _alias: undefined, shipping: { deliveryType: string } | null) => ({
+            buildDraftPayload: (state: ReturnType<PosCartService['cartState']>, _user: number, _alias: undefined, shipping: { deliveryType: string } | null, takeaway = false) => ({
               customer_id: state.customer?.id,
-              items: state.items.map((i) => ({ product_id: Number(i.product.id), quantity: i.quantity, notes: i.notes })),
+              items: state.items.map((i) => ({ product_id: Number(i.product.id), quantity: i.quantity, notes: i.notes, ...(takeaway ? { is_takeaway: true } : {}) })),
               tiers: state.items.map((i) => i.applied_price_tier_id ?? null),
               ...(shipping ? { delivery_type: shipping.deliveryType } : {}),
             }),
@@ -605,6 +605,32 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(sent().agreed_payments).toEqual([{ store_payment_method_id: 1 }]);
     expect(sent().sale['delivery_type']).toBe('pickup');
     expect(restaurant.fireOrderItems).toHaveBeenCalledOnceWith(90, [500]);
+  });
+
+  describe('«para llevar» in the dishes, so the kitchen can hand them over', () => {
+    const pickup = { delivery: { type: null, address: null, city: null, phrase: null } };
+    const marks = () => (sent().sale['items'] as Array<{ is_takeaway?: boolean }>).map((item) => item.is_takeaway);
+
+    it('goes in every line of a pickup in a restaurant', async () => {
+      restaurant.isRestaurantMode.and.returnValue(true);
+      inbox.orderDraft.and.returnValue(of(draftOf(pickup)));
+      await open();
+      await press('create-order');
+      expect(marks()).toEqual([true, true]);
+    });
+
+    it('does not go in a delivery nor in a store without kitchen', async () => {
+      restaurant.isRestaurantMode.and.returnValue(true);
+      await open();
+      await press('create-order');
+      expect(sent().sale['delivery_type']).toBe('home_delivery');
+      expect(marks()).toEqual([undefined, undefined]);
+      restaurant.isRestaurantMode.and.returnValue(false);
+      await press('delivery-pickup');
+      await press('create-order');
+      expect(sent().sale['delivery_type']).toBe('pickup');
+      expect(marks()).toEqual([undefined, undefined]);
+    });
   });
 
   for (const status of ['unavailable', 'no_balance'] as const) {
@@ -1158,6 +1184,25 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(all('payment-partial').length).toBe(0);
     await press('create-order');
     expect(sent().agreed_payments).toEqual([{ store_payment_method_id: 7 }]);
+  });
+
+  it('a split that does not add up is said until it is accepted', async () => {
+    const [nequi] = draftOf().payments;
+    inbox.orderDraft.and.returnValue(
+      of(draftOf({ payments: [{ ...nequi, method: 'Efectivo', amount: 20000, store_payment_method_id: 1 }, { ...nequi, amount: 30000 }] })),
+    );
+    await open();
+    // The order is for 51000: 20000 + 30000 leave 1000 without agreeing.
+    expect(text('payment-mismatch')).toMatch(/faltan \D*1000\D/);
+    expect(text('payment-mismatch')).toContain('30000');
+    expect(text('payment-rest')).toContain('31000');
+    await press('payment-take-rest');
+    expect(all('payment-mismatch').length).toBe(0);
+    await press('create-order');
+    expect(sent().agreed_payments).toEqual([
+      { store_payment_method_id: 1, amount: 20000 },
+      { store_payment_method_id: 7, amount: 31000 },
+    ]);
   });
 
   it('payment methods that do not load are said and can be tried again', async () => {

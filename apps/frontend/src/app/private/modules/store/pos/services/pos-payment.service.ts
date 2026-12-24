@@ -1261,6 +1261,7 @@ export class PosPaymentService {
     user_id: ReturnType<StoreContextService['getUserId']>,
     customerAlias?: string,
     shipping?: PosShippingSaleData | null,
+    takeawayOrder = false,
   ): Record<string, any> {
     const register_id = this.getRegisterId(); // Optional for drafts
 
@@ -1278,7 +1279,7 @@ export class PosPaymentService {
       ...(effectiveAlias && !customer?.id ? { customer_alias: effectiveAlias } : {}),
       ...(customer?.email ? { customer_email: customer.email } : {}),
       store_id: this.getStoreId(),
-      items: this.mapCartItemsForPos(cartState),
+      items: this.mapCartItemsForPos(cartState, takeawayOrder),
       subtotal: Number(cartState.summary.subtotal.toFixed(2)),
       tax_amount: Number(cartState.summary.taxAmount.toFixed(2)),
       promotion_ids: this.getAppliedPromotionIds(cartState),

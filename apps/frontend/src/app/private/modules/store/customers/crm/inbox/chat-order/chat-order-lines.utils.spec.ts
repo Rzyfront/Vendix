@@ -6,6 +6,7 @@ import {
   noteSays,
   partialAmount,
   paymentAmounts,
+  paymentMismatch,
   paymentsIssue,
   returnedLines,
   reviewRequests,
@@ -253,6 +254,20 @@ describe('chat order lines (QUI-1312)', () => {
     expect(paymentsIssue(rows, 20000)).toContain('sumar el total');
     expect(paymentsIssue([rows[0], { method_id: null, amount: null }], 45000)).toContain('método');
     expect(paymentsIssue([{ method_id: null, amount: null }], 45000)).toBeNull();
+  });
+
+  it('a split that does not add up to the total is said, short or over', () => {
+    const rows = [
+      { method_id: 1, amount: 20000 },
+      { method_id: 7, amount: 30000 },
+    ];
+    expect(paymentMismatch(rows, 60000)).toEqual({ said: 30000, rest: 40000 });
+    expect(paymentMismatch(rows, 45000)).toEqual({ said: 30000, rest: 25000 });
+    expect(paymentMismatch(rows, 50000)).toBeNull();
+    expect(paymentMismatch([rows[0], { method_id: 7, amount: null }], 60000)).toBeNull();
+    expect(paymentMismatch([rows[1]], 60000)).toBeNull();
+    // What stops the order is said first.
+    expect(paymentMismatch(rows, 20000)).toBeNull();
   });
 
   it('a single payment for less than the total keeps its amount', () => {

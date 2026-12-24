@@ -1041,8 +1041,10 @@ export class ChatOrderModalComponent implements OnInit {
             },
           ],
     );
+    // Nobody serves it at a table: the kitchen packs it and hands it over from its screen.
+    const takeaway = !isDelivery && this.restaurant.isRestaurantMode();
     const sale = {
-      ...this.payments.buildDraftPayload(this.cart.state(), userId, undefined, context),
+      ...this.payments.buildDraftPayload(this.cart.state(), userId, undefined, context, takeaway),
       ...(isDelivery ? {} : { delivery_type: 'pickup' }),
     };
     const content = JSON.stringify([sale, agreed]);
