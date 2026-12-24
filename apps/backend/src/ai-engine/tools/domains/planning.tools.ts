@@ -1,5 +1,9 @@
 import { RegisteredTool } from '../interfaces/tool.interface';
-import { AGENT_PLAN_TOOLS } from '../../interfaces/agent-plan.interface';
+import {
+  AGENT_PLAN_TOOLS,
+  MAX_USER_QUESTIONS,
+  userQuestions,
+} from '../../interfaces/agent-plan.interface';
 
 /** Beyond this, a "plan" is really a project and belongs in a background task. */
 export const MAX_PLAN_STEPS = 12;
@@ -254,23 +258,45 @@ export function createPlanningTools(): RegisteredTool[] {
       domain: 'planning',
       readOnly: true,
       description:
-        'Hazle a la persona UNA pregunta concreta y natural cuando falte algo que solo ella puede decidir. Úsala para «¿a cuál de los dos clientes me refiero?». No la uses para avisos ni para datos que puedes consultar tú (find_products, find_customer), y no aludas a pasos ni a planes. No tiene requisitos. Termina el turno: espera su respuesta. Devuelve la pregunta.',
+        'Hazle a la persona, de una sola vez, TODAS las preguntas de la tarea que solo ella puede decidir. Úsala después de consultar todo lo que puedas leer, por ejemplo para «¿Queso es el rallado o el bloque?» y las demás dudas de la misma lista. No la uses para avisos, para datos que puedes consultar tú ni para repetir algo ya preguntado, y no aludas a pasos ni a planes. No tiene requisitos. Termina el turno: espera su respuesta. Devuelve las preguntas.',
       parameters: {
         type: 'object',
         properties: {
+          questions: {
+            type: 'array',
+            maxItems: MAX_USER_QUESTIONS,
+            description:
+              'Todas las dudas juntas, una por elemento. La persona las ve numeradas y responde en un solo mensaje.',
+            items: {
+              type: 'object',
+              properties: {
+                question: {
+                  type: 'string',
+                  description: 'La duda, en tono natural.',
+                },
+                options: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description:
+                    'Opciones reales que encontraste, por su nombre (hasta 6).',
+                },
+              },
+              required: ['question'],
+            },
+          },
           question: {
             type: 'string',
-            description: 'La pregunta, en tono natural.',
+            description:
+              'La pregunta, si es una sola. Con `questions`, la frase que las presenta.',
           },
           step_order: {
             type: 'number',
             description: 'Paso al que corresponde.',
           },
         },
-        required: ['question'],
       },
       handler: async (args) =>
-        JSON.stringify({ ask: true, question: String(args.question ?? '') }),
+        JSON.stringify({ ask: true, question: userQuestions(args).text }),
     },
     {
       name: 'revise_plan',

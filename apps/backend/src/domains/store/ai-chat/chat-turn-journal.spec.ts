@@ -778,4 +778,115 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
       });
     });
   });
+
+  describe('a task that did not fit in one turn', () => {
+    beforeEach(() =>
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] }),
+    );
+    afterEach(() => jest.useRealTimers());
+
+    /** The first `unfinished` turns run out of time with the task open. */
+    const longTask = (unfinished: number) => {
+      const world = processes();
+      world.approveCard();
+      let turns = 0;
+      world.agent.mockImplementation(async function* () {
+        turns++;
+        if (turns <= unfinished) {
+          yield { type: 'plan_continue' };
+          yield { type: 'done' };
+          return {
+            content: '',
+            tools_used: [{ name: 'list_orders', args: {}, result: '{}' }],
+            total_tokens: 1,
+            plan_continue: true,
+          };
+        }
+        yield { type: 'text', content: 'Terminé las recetas.' };
+        yield { type: 'done' };
+        return { content: 'x', tools_used: [], total_tokens: 1 };
+      });
+      const start = () => {
+        const service = world.start();
+        const sessions = (
+          service as unknown as { durableSessions: { canContinue: jest.Mock } }
+        ).durableSessions;
+        sessions.canContinue.mockResolvedValue(true);
+        return { service, canContinue: sessions.canContinue };
+      };
+      return { world, start };
+    };
+    const answers = (rows: Array<Record<string, any>>) =>
+      rows.filter((row) => row.role === 'assistant').map((row) => row.content);
+
+    it('goes on alone when the person left, and shows it as working', async () => {
+      const { world, start } = longTask(2);
+      const blue = start().service;
+      const green = start().service;
+      await inContext(async () => {
+        const id = await ask(blue);
+        await collect(blue.sendMessageStream(7, id));
+        expect(await green.listTurns()).toMatchObject([{ status: 'running' }]);
+        // Whoever opens it now is told that it goes on, not that it is over.
+        expect((await green.getConversationWithTurn(7)).turn).toMatchObject({
+          status: 'done',
+          resuming: true,
+        });
+        await jest.advanceTimersByTimeAsync(40_000);
+        expect(
+          (await green.getConversationWithTurn(7)).turn?.resuming,
+        ).toBeUndefined();
+        expect(world.agent).toHaveBeenCalledTimes(3);
+        // The first turn greets; the ones that follow never do.
+        expect(answers(world.messages)).toEqual([
+          expect.stringContaining('¡Hola!'),
+          '',
+          'Terminé las recetas.',
+        ]);
+        expect(await green.listTurns()).toMatchObject([{ status: 'done' }]);
+      });
+    });
+
+    it('steps back when the browser goes first', async () => {
+      const { world, start } = longTask(1);
+      const blue = start().service;
+      const green = start().service;
+      await inContext(async () => {
+        await collect(blue.sendMessageStream(7, await ask(blue)));
+        const id = await green.createStreamIntent(7, {
+          continuation: 'resume',
+        } as never);
+        await collect(green.sendMessageStream(7, id));
+        await jest.advanceTimersByTimeAsync(40_000);
+        expect(world.agent).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it('stops after three turns in a row and says how to go on', async () => {
+      const { world, start } = longTask(99);
+      const blue = start().service;
+      await inContext(async () => {
+        await collect(blue.sendMessageStream(7, await ask(blue)));
+        await jest.advanceTimersByTimeAsync(120_000);
+        expect(world.agent).toHaveBeenCalledTimes(4);
+        expect(answers(world.messages).at(-1)).toContain('Escribe «sigue»');
+        expect(await blue.listTurns()).toMatchObject([{ status: 'done' }]);
+      });
+    });
+
+    it('«Detener», a lost access or a task that cannot go on call it off', async () => {
+      for (const reason of ['stop', 'access', 'closed']) {
+        const { world, start } = longTask(1);
+        const { service, canContinue } = start();
+        await inContext(async () => {
+          await collect(service.sendMessageStream(7, await ask(service)));
+          if (reason === 'stop') await service.stopTurn(7);
+          if (reason === 'access') world.user.state = 'suspended';
+          if (reason === 'closed') canContinue.mockResolvedValue(false);
+          await jest.advanceTimersByTimeAsync(40_000);
+          expect(world.agent).toHaveBeenCalledTimes(1);
+        });
+      }
+    });
+  });
 });
