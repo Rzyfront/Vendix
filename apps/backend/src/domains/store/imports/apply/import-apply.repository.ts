@@ -22,6 +22,7 @@ import {
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
 import { derivedIssues } from '../match/import-existing.core';
+import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
 import type { ImportExistingVerdict, ImportMatchRow } from '../match/import-existing.types';
 import { isStagingTableReplaced } from '../staging/staging.types';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
@@ -73,6 +74,8 @@ export interface ImportApplyTableRow {
   atomicity: 'page' | 'table' | null;
   apply_order: number | null;
   cursor: ImportApplyCursor;
+  /** Page a best-effort writer started and never committed (§13.4). */
+  page_mark: ImportPageMark | null;
   /** Movements chosen for columns of the table (`column_map[].movement`). */
   column_movements: MovementKind[];
   /** `column_map` as stored (headers feed the mapping cache, u2-02). */
@@ -274,6 +277,7 @@ export class ImportApplyRepository {
         atomicity: true,
         apply_order: true,
         apply_cursor: true,
+        page_mark: true,
         column_map: true,
         decided_by: true,
       },
@@ -291,6 +295,7 @@ export class ImportApplyRepository {
         atomicity: t.atomicity === 'table' || t.atomicity === 'page' ? t.atomicity : null,
         apply_order: t.apply_order,
         cursor: readApplyCursor(t.apply_cursor),
+        page_mark: readPageMark(t.page_mark),
         column_movements: columnMovements(t.column_map),
         column_map: t.column_map,
       }));
@@ -803,13 +808,16 @@ export class ImportApplyRepository {
     storeId: number,
     runId: number,
     tableId: bigint,
-    data: { status?: string; cursor?: ImportApplyCursor },
+    data: { status?: string; cursor?: ImportApplyCursor; page_mark?: ImportPageMark | null },
   ): Promise<void> {
     await db.import_tables.updateMany({
       where: tenantWhere(store(storeId), { id: tableId, run_id: runId }),
       data: {
         ...(data.status ? { status: data.status } : {}),
         ...(data.cursor ? { apply_cursor: data.cursor as unknown as Prisma.InputJsonValue } : {}),
+        ...(data.page_mark !== undefined
+          ? { page_mark: (data.page_mark ?? Prisma.DbNull) as unknown as Prisma.InputJsonValue }
+          : {}),
       },
     });
   }
@@ -834,13 +842,21 @@ export class ImportApplyRepository {
     );
   }
 
-  /** Σ `apply_cursor.pages_done` of the run (the guard's `pages_done`, §13.2). */
+  /**
+   * Pages of the run that count as applied (the guard's `pages_done`, §13.2):
+   * Σ `apply_cursor.pages_done`, plus each page a best-effort writer started
+   * and did not commit (`page_mark`: it may have left records), plus one when
+   * the run only created its categories or brands (their items).
+   */
   async pagesDone(db: ImportApplyDb, storeId: number, runId: number): Promise<number> {
-    const tables = await db.import_tables.findMany({
-      where: tenantWhere(store(storeId), { run_id: runId }),
-      select: { apply_cursor: true },
-    });
-    return tables.reduce((sum, t) => sum + readApplyCursor(t.apply_cursor).pages_done, 0);
+    const where = tenantWhere(store(storeId), { run_id: runId });
+    const tables = await db.import_tables.findMany({ where, select: { apply_cursor: true, page_mark: true } });
+    const pages = tables.reduce(
+      (sum, t) => sum + readApplyCursor(t.apply_cursor).pages_done + Number(readPageMark(t.page_mark) !== null),
+      0,
+    );
+    if (pages > 0) return pages;
+    return Number((await db.import_run_items.findFirst({ where, select: { id: true } })) !== null);
   }
 
   /** `queued → applying` by THIS job only (entrance barrier, §3.2). */

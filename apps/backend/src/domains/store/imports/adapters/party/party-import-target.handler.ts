@@ -41,6 +41,9 @@ import type {
   RelationSpec,
   RevertOutcome,
 } from '../../contracts/imports-contract';
+import { nameKey } from '../../match/import-existing.core';
+import { customerNames } from '../../match/import-existing.reader';
+import { isWhole, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../../match/import-interrupted';
 import type { ImportExistingHooks, ImportHomonym, ImportMatchRow, ImportTogetherScope } from '../../match/import-existing.types';
 import {
   CUSTOMER_DOCUMENT,
@@ -592,7 +595,7 @@ function pageOptions(ctx: ApplyCtx): PageOptions {
  */
 abstract class MatchedPartyImportTarget<
   A extends PartyImportTargetAdapter & ImportExistingHooks,
-> extends PartyImportTarget<A> implements ImportExistingHooks {
+> extends PartyImportTarget<A> implements ImportExistingHooks, ImportAdoptionHook {
   readonly derivedFields: readonly string[] = this.adapter.derivedFields;
 
   deriveKeys(data: Record<string, unknown>) {
@@ -614,7 +617,34 @@ abstract class MatchedPartyImportTarget<
   describeExisting(rows: Parameters<ImportExistingHooks['describeExisting']>[0], ctx: ApplyCtx) {
     return this.adapter.describeExisting(rows, ctx);
   }
+
+  /** Records an interrupted page left whole (§13.4): the runner captures them like any created one. */
+  async adoptCreated({ matched }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const whole = await this.wholeRecords(matched, ctx);
+    return new Map(
+      matched.map(({ row, record_id }) => [
+        row.id,
+        whole.has(row.id) ? { row_id: BigInt(row.id), status: 'created' as const, entity_id: record_id } : null,
+      ]),
+    );
+  }
+
+  /** Rows whose record has everything the row says. */
+  protected async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
+    const details = await this.describeMatched(matched, ctx);
+    return new Set(matched.flatMap(({ row }) => (isWhole(details.get(row.id)?.changes ?? MISSING_RECORD) ? [row.id] : [])));
+  }
+
+  protected describeMatched(matched: InterruptedRows['matched'], ctx: ApplyCtx) {
+    return this.adapter.describeExisting(
+      matched.map(({ row, record_id }) => ({ id: row.id, existing_id: record_id, matched_by: 'name', data: row.data })),
+      ctx,
+    );
+  }
 }
+
+/** A record the store no longer has is not whole. */
+const MISSING_RECORD = [{ field: 'id', before: null, after: 'missing' }];
 
 /** Customers (writer `CustomersBulkService.uploadCustomers`). */
 export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImportTargetAdapter> {
@@ -622,6 +652,41 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
 
   homonymOf(data: Record<string, unknown>): ImportHomonym {
     return this.adapter.homonymOf(data);
+  }
+
+  /**
+   * The writer splits and capitalises the names, drops the ones that are not
+   * of the person type and saves the address after the customer: the names
+   * count as one and the address has to be there. The type of document goes
+   * with its number, which is compared with it.
+   */
+  protected override async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
+    if (matched.length === 0) return new Set();
+    const { store_id, organization_id } = ctx.snapshot;
+    const details = await this.describeMatched(matched, ctx);
+    const records = await ctx.tx.users.findMany({
+      where: { id: { in: matched.map(({ record_id }) => record_id) }, organization_id, store_users: { some: { store_id } } },
+      select: {
+        id: true,
+        first_name: true,
+        last_name: true,
+        legal_name: true,
+        addresses: { where: { store_id }, select: { address_line1: true, city: true } },
+      },
+    });
+    const byId = new Map(records.map((record) => [record.id, record]));
+    return new Set(
+      matched.flatMap(({ row, record_id }) => {
+        const record = byId.get(record_id);
+        const changes = details.get(row.id)?.changes;
+        if (!record || !changes || !isWhole(changes, ['first_name', 'last_name', 'full_name', 'legal_name', 'document_type'])) return [];
+        const stored = customerNames(record);
+        if (!customerNames(row.data).some((name) => stored.includes(name))) return [];
+        const line = nameKey(row.data.address_line_1);
+        const saved = record.addresses.some((a) => nameKey(a.address_line1) === line && nameKey(a.city) === nameKey(row.data.city));
+        return line && !saved ? [] : [row.id];
+      }),
+    );
   }
 
   protected async write(

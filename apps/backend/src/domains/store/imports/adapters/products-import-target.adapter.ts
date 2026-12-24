@@ -54,6 +54,7 @@ import {
   type ExistingRawClient,
   type ExistingReadScope,
 } from '../match/import-existing.reader';
+import { isWhole, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../match/import-interrupted';
 import {
   isLeftOutRow,
   type ImportExistingDetail,
@@ -1472,7 +1473,7 @@ async function readVariants(
 
 // ─── Adapter ─────────────────────────────────────────────────────────────────
 
-export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportExistingHooks {
+export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportExistingHooks, ImportAdoptionHook {
   readonly derivedFields = ['sku'] as const;
 
   private readonly validator: ProductsRowValidator;
@@ -1970,6 +1971,71 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
           error: { code: 'not_in_group', message: 'La fila no quedó en ningún producto del archivo.' },
         },
     );
+  }
+
+  /**
+   * Products and variants an interrupted page left (§13.4), answered like
+   * {@link applyPage}: the item of the product and of each variant, and the
+   * SKU that receives the «Cantidad», which was not loaded. Variants added to
+   * a product an earlier page of the run created have no product of their
+   * own: they are looked for in that one.
+   */
+  async adoptCreated({ matched, unmatched, createdByPage }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const out: AdoptedRows = new Map();
+    this.assertTenant(ctx);
+    const storeId = ctx.snapshot.store_id;
+    const loadable = [...matched.map(({ row }) => row), ...unmatched];
+    if (loadable.length === 0) return out;
+    const recordOf = new Map(matched.map(({ row, record_id }) => [row.id, record_id]));
+    const rowById = new Map<number, ImportStagingRow>(loadable.map((row) => [row.id, row]));
+    const { groups } = await this.pageTree(loadable, ctx);
+    const owned = groups.flatMap((group) => {
+      const productId = recordOf.get(group.head_row_id) ?? group.node.store_parent_id;
+      return productId ? [{ group, productId }] : [];
+    });
+    const variants = await readVariants(ctx.tx, storeId, { productIds: [...new Set(owned.map((o) => o.productId))] });
+    const fresh = await createdByPage(PROBE_VARIANT_ENTITY, [...variants.keys()]);
+    const details = await this.describeExisting(
+      owned.flatMap(({ group, productId }) =>
+        group.row_ids.map((id) => ({ id, existing_id: productId, matched_by: 'sku', data: (rowById.get(id) as ImportStagingRow).data })),
+      ),
+      ctx,
+    );
+    // The page that commits loads the stock, and with it the cost of each
+    // variant: the writer saves neither.
+    const whole = (rowId: number): boolean => {
+      const changes = details.get(rowId)?.changes;
+      return !!changes && isWhole(changes.filter((c) => c.field !== 'cost_price' || c.before !== null), ['stock_quantity']);
+    };
+    for (const { group, productId } of owned) {
+      const added = group.node.store_parent_id !== undefined;
+      const stored = new Map([...variants].filter(([, v]) => v.product_id === productId).map(([id, v]) => [keyValue(v.sku), id]));
+      const idsOf = (list: readonly { sku?: unknown }[]) => list.flatMap((v) => (keyValue(v.sku) ? [stored.get(keyValue(v.sku))] : []));
+      const results = await this.groupResults(
+        group,
+        productId,
+        added ? productId : null,
+        rowById,
+        new Map(),
+        new Map(added ? [...variants].filter(([id]) => !fresh.has(id)) : []),
+        'create',
+        ctx,
+      );
+      if (!added) {
+        const all = idsOf(group.node.variants);
+        const complete = all.every((id) => id !== undefined && fresh.has(id)) && new Set(all).size === stored.size && group.row_ids.every(whole);
+        for (const id of group.row_ids) out.set(id, complete ? (results.get(id) ?? null) : null);
+        continue;
+      }
+      for (const id of group.row_ids) {
+        const own = idsOf(variantsOfRow(group, id));
+        // Not written yet: the writer adds it to the product.
+        if (own.every((variant) => variant === undefined)) continue;
+        const complete = own.every((variant) => variant !== undefined && fresh.has(variant)) && whole(id);
+        out.set(id, complete ? (results.get(id) ?? null) : null);
+      }
+    }
+    return out;
   }
 
   /**
