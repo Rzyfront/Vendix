@@ -437,10 +437,18 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
       agent,
       user,
       start,
+      thread,
       releaseDeadExecutor,
       approveCard,
     };
   }
+  /** The store's AI pool runs out: no new turn can be created. */
+  const exhaustPool = (service: AIChatService) =>
+    jest
+      .spyOn(service as never, 'assertTurnAiPool')
+      .mockRejectedValue(new Error('AI_POOL_001') as never);
+  const STOPPED_NOTICE =
+    'Avancé una parte y me detuve. Escribe «sigue» para continuar.';
   const inContext = <T>(run: () => Promise<T>) =>
     RequestContextService.run({ ...context }, run);
   const ask = (service: AIChatService) =>
@@ -696,6 +704,26 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
       },
     );
 
+    it('says so in the thread when the turn after the card cannot start', async () => {
+      const world = processes();
+      const blue = world.start();
+      await inContext(async () => {
+        const batch = world.approveCard();
+        exhaustPool(blue);
+        await blue.onVexBatchDecided(decided);
+        finish(batch);
+        await jest.advanceTimersByTimeAsync(40_000);
+        expect(world.agent).not.toHaveBeenCalled();
+        expect(world.messages.map((row) => row.content)).toEqual([
+          STOPPED_NOTICE,
+        ]);
+        // It narrates nothing: the outcome of the card is still to be told.
+        expect(
+          world.messages[0].metadata?.continuation_batch_id,
+        ).toBeUndefined();
+      });
+    });
+
     it('waits for the turn that was already running', async () => {
       const world = processes();
       const blue = world.start();
@@ -871,6 +899,95 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
         expect(world.agent).toHaveBeenCalledTimes(4);
         expect(answers(world.messages).at(-1)).toContain('Escribe «sigue»');
         expect(await blue.listTurns()).toMatchObject([{ status: 'done' }]);
+      });
+    });
+
+    it('says so in the thread when the next turn cannot start and nobody looks', async () => {
+      const { world, start } = longTask(1);
+      const blue = start().service;
+      await inContext(async () => {
+        await collect(blue.sendMessageStream(7, await ask(blue)));
+        exhaustPool(blue);
+        await jest.advanceTimersByTimeAsync(40_000);
+        expect(world.agent).toHaveBeenCalledTimes(1);
+        expect(
+          answers(world.messages).filter((text) => text === STOPPED_NOTICE),
+        ).toHaveLength(1);
+        expect(answers(world.messages).at(-1)).toBe(STOPPED_NOTICE);
+        const opened = await blue.getConversationWithTurn(7);
+        expect(opened.turn?.status).toBe('done');
+        expect(opened.turn?.resuming).toBeUndefined();
+      });
+    });
+
+    it('adds no notice when the browser already took the next turn', async () => {
+      const { world, start } = longTask(1);
+      const blue = start().service;
+      const green = start().service;
+      await inContext(async () => {
+        await collect(blue.sendMessageStream(7, await ask(blue)));
+        exhaustPool(blue);
+        const id = await green.createStreamIntent(7, {
+          continuation: 'resume',
+        } as never);
+        await collect(green.sendMessageStream(7, id));
+        await jest.advanceTimersByTimeAsync(40_000);
+        expect(answers(world.messages)).not.toContain(STOPPED_NOTICE);
+      });
+    });
+
+    it.each(['before', 'after'])(
+      '«Detener» while the turn is closing, %s the wait is created, calls it off',
+      async (moment) => {
+        const { world, start } = longTask(1);
+        const { service } = start();
+        const journal = (
+          service as unknown as { turnJournal: ChatTurnJournalService }
+        ).turnJournal;
+        const expectNext = journal.expectNext.bind(journal);
+        const flush = async () => {
+          for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+        };
+        await inContext(async () => {
+          const id = await ask(service);
+          let stopping: Promise<{ stopped: boolean }> | undefined;
+          const stop = async () => {
+            stopping = service.stopTurn(7, id);
+            await flush();
+          };
+          const resume = service['expectPlanResume'].bind(service);
+          jest
+            .spyOn(service as never, 'expectPlanResume')
+            .mockImplementation((async (...args: [number, string]) => {
+              if (moment === 'before') await stop();
+              await resume(...args);
+            }) as never);
+          jest
+            .spyOn(journal, 'expectNext')
+            .mockImplementation(async (...args) => {
+              await expectNext(...args);
+              if (moment === 'after') await stop();
+            });
+          await collect(service.sendMessageStream(7, id));
+          await jest.advanceTimersByTimeAsync(40_000);
+          expect((await stopping)?.stopped).toBe(true);
+          expect(world.agent).toHaveBeenCalledTimes(1);
+          expect(answers(world.messages)).not.toContain(STOPPED_NOTICE);
+        });
+      },
+    );
+
+    it('Vexi keeps leaving the next turn to its own browser', async () => {
+      const { world, start } = longTask(99);
+      world.thread.metadata = { agent_key: 'vexi' };
+      const service = start().service;
+      await inContext(async () => {
+        const frames = await collect(
+          service.sendMessageStream(7, await ask(service)),
+        );
+        expect(frames.map((frame) => frame.type)).toContain('plan_continue');
+        await jest.advanceTimersByTimeAsync(40_000);
+        expect(world.agent).toHaveBeenCalledTimes(1);
       });
     });
 

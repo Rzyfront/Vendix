@@ -62,6 +62,15 @@ for (const page of PAGES) {
   assert.ok(title && title !== homeTitle, `/${page}: own title`);
   assert.ok((doc.match(/<a\b[^>]*href=/gi) || []).length >= 3, `/${page}: navigable links`);
   assert.doesNotMatch(doc, /<app-vendix-landing[\s>]/i, `/${page}: renders its own page, not the home`);
+  if (page.startsWith('guias/')) {
+    const blocks = [...doc.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.equal(blocks.length, 1, `/${page}: exactly one JSON-LD block`);
+    const article = JSON.parse(blocks[0][1]);
+    assert.equal(article['@type'], 'Article', `/${page}: JSON-LD is an Article`);
+    assert.equal(article.url, `https://vendix.online/${page}`, `/${page}: JSON-LD describes this guide`);
+    for (const role of ['author', 'publisher'])
+      assert.ok(article[role]['@id'] === org['@id'] && article[role].name === org.name, `/${page}: ${role} is the Organization of the home`);
+  }
   if (page === 'pricing') {
     const offers = doc.match(/<script[^>]*id="vendix-pricing-offers"[^>]*>([\s\S]*?)<\/script>/i);
     assert.ok(offers, '/pricing carries the offers JSON-LD in the served HTML');

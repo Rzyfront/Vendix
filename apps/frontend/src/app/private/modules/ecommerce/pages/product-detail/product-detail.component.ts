@@ -1960,7 +1960,7 @@ export class ProductDetailComponent implements OnInit {
   }
 
   // SEO de la tienda: título, canonical único (/products/<slug>), og y JSON-LD
-  // Product con su oferta real. Reemplaza los metadatos de Vendix del index.html.
+  // Product con su oferta real. El index.html compartido es neutro y no trae ninguno.
   private readonly storeSeo = inject(StoreSeoService);
   private readonly storeSeoOwner = {};
   private readonly storeSeoSync = effect(() => {

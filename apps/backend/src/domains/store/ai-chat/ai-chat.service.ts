@@ -342,6 +342,9 @@ const PLAN_RESUME_KEY = 'resume';
 const MAX_PLAN_RESUMES = 3;
 const PLAN_RESUME_CAPPED =
   'Avancé una parte y todavía falta terminar. Escribe «sigue» y continúo desde donde quedé.';
+/** The next turn could not start and nobody was there to see why. */
+const NEXT_TURN_FAILED_NOTICE =
+  'Avancé una parte y me detuve. Escribe «sigue» para continuar.';
 /** Unanswered question without live state: only a recent one is reported. */
 const UNANSWERED_MIN_MS = 15 * 60_000;
 const UNANSWERED_MAX_MS = 24 * 60 * 60_000;
@@ -1199,6 +1202,7 @@ export class AIChatService {
             if (await check()) schedule();
           } catch (error) {
             this.warnUnattended(error);
+            await this.tellNextTurnFailed(conversationId, key, error);
             await this.turnJournal!.dropNext(conversationId, key);
           }
         });
@@ -1209,15 +1213,61 @@ export class AIChatService {
   }
 
   /**
+   * Nobody saw why the next turn did not start (no AI quota left, for one), so
+   * the thread says that the work stopped halfway. A turn that did begin, here
+   * or in a browser, already dropped its wait and answers for itself.
+   */
+  private async tellNextTurnFailed(
+    conversationId: number,
+    key: string,
+    error: unknown,
+  ): Promise<void> {
+    if (
+      error instanceof VendixHttpException &&
+      error.errorCode === TURN_BUSY_CODE
+    )
+      return;
+    try {
+      if (!(await this.turnJournal!.awaitsNext(conversationId, key))) return;
+      const conversation = await this.getConversation(conversationId);
+      if (conversation.status === 'archived') return;
+      await this.prisma.ai_messages.create({
+        data: {
+          conversation_id: conversationId,
+          role: 'assistant',
+          content: NEXT_TURN_FAILED_NOTICE,
+        },
+      });
+      await this.prisma.ai_conversations.update({
+        where: { id: conversationId },
+        data: { updated_at: new Date() },
+      });
+    } catch (failure) {
+      this.warnUnattended(failure);
+    }
+  }
+
+  /**
    * The turn used its time with the task still open. The browser starts the
    * next one; if nobody is there, the server does, up to the same limit.
    */
-  private async expectPlanResume(conversationId: number): Promise<void> {
+  private async expectPlanResume(
+    conversationId: number,
+    streamId: string,
+  ): Promise<void> {
     const context = RequestContextService.asyncLocalStorage.getStore();
     const owner = this.turnOwner();
     if (!this.turnJournal || !context || !owner) return;
     try {
+      // «Detener» may arrive while this turn closes: before the wait exists, or
+      // just as it is written.
+      if (await this.turnJournal.stopRequested(conversationId, streamId))
+        return;
       await this.turnJournal.expectNext(conversationId, PLAN_RESUME_KEY, owner);
+      if (await this.turnJournal.stopRequested(conversationId, streamId)) {
+        await this.turnJournal.dropNext(conversationId, PLAN_RESUME_KEY);
+        return;
+      }
       const first = await this.currentAccess();
       this.awaitNextTurn(conversationId, PLAN_RESUME_KEY, context, {
         pending: async () => false,
@@ -1416,11 +1466,12 @@ export class AIChatService {
       (streamId && record.stream_id !== streamId)
     )
       return { stopped: false, finished: true };
-    // Nor does a card decided during that turn continue on its own.
-    await this.turnJournal.dropNext(id);
     // The mark is written first: the turn must end as «stopped», not «failed».
     const waiting = this.turnJournal.requestStop(record);
     this.streamReplay.stop(record.stream_id, id);
+    // Nor does a card decided during that turn, or the rest of its task,
+    // continue on its own. After the mark: a wait written later sees it.
+    await this.turnJournal.dropNext(id);
     return { stopped: true, ...(await waiting) };
   }
 
@@ -2318,8 +2369,11 @@ export class AIChatService {
         ...durableArgs,
       });
 
+      // Only Vex goes on without a browser. Vexi keeps its own chaining and its
+      // own closing text (`plan_continue` reaches its panel untouched).
+      const serverResumes = !!turnHandle && agentKey === VEX_AGENT_KEY;
       const resumesCapped =
-        !!turnHandle && resumesInARow(conversation, intent) >= MAX_PLAN_RESUMES;
+        serverResumes && resumesInARow(conversation, intent) >= MAX_PLAN_RESUMES;
       let step = await agentStream.next();
       // `done` is held back instead of forwarded in place. The agent's last
       // act is the loop's `done`, but the pending-confirmation frame is only
@@ -2398,7 +2452,7 @@ export class AIChatService {
       vexPlan = result.pending_plan ?? null;
       pendingContinuation = result.pending_continuation === true;
       planResume =
-        !!turnHandle && result.plan_continue === true && !resumesCapped;
+        serverResumes && result.plan_continue === true && !resumesCapped;
       if (result.plan_continue && resumesCapped && !fullContent) {
         fullContent = PLAN_RESUME_CAPPED;
         yield { type: 'text', content: fullContent };
@@ -2677,7 +2731,7 @@ export class AIChatService {
     }
 
     // Before `done`: the panel keeps showing the conversation as working.
-    if (planResume) await this.expectPlanResume(conversationId);
+    if (planResume) await this.expectPlanResume(conversationId, streamId);
 
     if (doneChunk) {
       // Client boundary: model guidance never rides on the final frame, and
