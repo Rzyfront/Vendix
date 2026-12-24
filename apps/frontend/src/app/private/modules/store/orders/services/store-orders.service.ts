@@ -442,18 +442,14 @@ export class StoreOrdersService {
   }
 
   /**
-   * Exportar órdenes a CSV/Excel
+   * Excel de las órdenes con los mismos filtros de la lista. El error llega sin
+   * traducir: `ReportDownloadService` lee el motivo del archivo de respuesta.
    */
   exportOrders(query: OrderQuery = {}): Observable<Blob> {
     const params = this.buildQueryParams(query);
     const url = `${this.apiUrl}/store/orders/export?${params.toString()}`;
 
-    return this.http.get(url, { responseType: 'blob' }).pipe(
-      catchError((error) => {
-        console.error('Error exporting orders:', error);
-        return throwError(() => this.buildApiError(error));
-      }),
-    );
+    return this.http.get(url, { responseType: 'blob' });
   }
 
   /**

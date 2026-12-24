@@ -70,6 +70,7 @@ import {
 } from '../../utils/cancel-credit-note.util';
 import { isEmptiedOrder } from '../../utils/emptied-order.util';
 import { formatOrderDateRange, parseOrderDateRange } from '../../utils/order-date-range.util';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
 import { environment } from '../../../../../../../environments/environment';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
@@ -170,6 +171,9 @@ export class OrdersListComponent {
   private stationsService = inject(ServiceStationsService);
   private dialogService = inject(DialogService);
   private toastService = inject(ToastService);
+  private readonly downloads = inject(ReportDownloadService);
+  /** Descarga en curso: un segundo toque en «Exportar» no la repite. */
+  private readonly exporting = signal(false);
   private destroyRef = inject(DestroyRef);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -2307,25 +2311,11 @@ export class OrdersListComponent {
   }
 
   exportOrders(): void {
-    this.ordersService
-      .exportOrders(this._filters)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response: any) => {
-          // Handle file download
-          const blob = new Blob([response], { type: 'text/csv' });
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `orders_${new Date().toISOString().split('T')[0]}.csv`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-        },
-        error: (error: any) => {
-          console.error('Error exporting orders:', error);
-          this.toastService.error('Failed to export orders. Please try again.');
-        },
-      });
+    this.downloads.download(
+      this.ordersService.exportOrders(this._filters),
+      { base: 'ordenes' },
+      this.exporting,
+    );
   }
 
   // Helper methods for formatting

@@ -57,6 +57,23 @@ describe('StoreOrdersService — período de la lista', () => {
     expect(sent('~2026-12-05')).toEqual([null, '2026-12-05']);
   });
 
+  it('«Exportar» envía los mismos filtros y el mismo período que la lista', () => {
+    const service = TestBed.inject(StoreOrdersService);
+    const query = {
+      status: ['finished'],
+      search: 'ana',
+      date_range: '2026-12-01T08:00~2026-12-05T17:30',
+    } as Parameters<StoreOrdersService['getOrders']>[0];
+    service.getOrders(query).subscribe();
+    service.exportOrders(query).subscribe();
+    const [list, file] = http.match((req) => req.url.includes('/store/orders')).map(
+      ({ request }) => new URL(request.urlWithParams, 'http://localhost'),
+    );
+    expect(file.pathname.endsWith('/store/orders/export')).toBeTrue();
+    expect(file.search).toBe(list.search);
+    expect(file.searchParams.get('date_to')).toBe('2026-12-05T17:30');
+  });
+
   it('un período desconocido no filtra', () => {
     expect(sent('otro')).toEqual([null, null]);
   });

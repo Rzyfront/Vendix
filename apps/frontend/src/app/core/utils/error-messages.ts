@@ -359,6 +359,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Orders
   ORD_FIND_001: 'Orden no encontrada.',
+  ORD_EXPORT_TOO_LARGE:
+    'Hay demasiadas órdenes para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
   ORD_CREATE_001: 'Error al crear la orden.',
   ORD_VALIDATE_001: 'La validación de la orden falló.',
   ORD_PERM_001: 'No tiene permisos para acceder a esta orden.',

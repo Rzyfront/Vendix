@@ -1,9 +1,10 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal, type WritableSignal } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
-import { NEVER, of } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { OrdersListComponent } from './orders-list.component';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { OrderPrintService } from '../../services/order-print.service';
@@ -20,7 +21,7 @@ import { Order, OrderState } from '../../interfaces/order.interface';
 
 describe('OrdersListComponent semantic mobile actions', () => {
   let fixture: ComponentFixture<OrdersListComponent>, component: OrdersListComponent;
-  let service: { updateOrderStatus: jasmine.Spy }, print: { printOrder: jasmine.Spy };
+  let service: { updateOrderStatus: jasmine.Spy; exportOrders: jasmine.Spy }, print: { printOrder: jasmine.Spy };
   let dialog: { confirm: jasmine.Spy }, toast: { error: jasmine.Spy; success: jasmine.Spy; warning: jasmine.Spy };
   const order = (state: OrderState = 'created', canCancel = true): Order => ({
     id: 12, order_number: 'ORD-12', state, list_state: state,
@@ -31,7 +32,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
   });
 
   beforeEach(async () => {
-    service = { updateOrderStatus: jasmine.createSpy('updateOrderStatus').and.returnValue(of({})) };
+    service = { updateOrderStatus: jasmine.createSpy('updateOrderStatus').and.returnValue(of({})), exportOrders: jasmine.createSpy('exportOrders') };
     print = { printOrder: jasmine.createSpy('printOrder').and.returnValue(Promise.resolve()) };
     dialog = { confirm: jasmine.createSpy('confirm').and.resolveTo(true) };
     toast = { error: jasmine.createSpy('error'), success: jasmine.createSpy('success'), warning: jasmine.createSpy('warning') };
@@ -127,6 +128,22 @@ describe('OrdersListComponent semantic mobile actions', () => {
   it('print callback invokes the original printer exactly once', async () => {
     const item = order(); await component.printAction.action(item);
     expect(print.printOrder).toHaveBeenCalledOnceWith(item); expect(service.updateOrderStatus).not.toHaveBeenCalled();
+  });
+  it('«Exportar» descarga un Excel y, si el servidor lo rechaza, dice el motivo en español', async () => {
+    const save = spyOn(TestBed.inject(ReportDownloadService), 'save');
+    const file = new Blob(['x']);
+    service.exportOrders.and.returnValue(of(file));
+    component.exportOrders();
+    expect(save).toHaveBeenCalledOnceWith(file, { base: 'ordenes' });
+
+    service.exportOrders.and.returnValue(throwError(() => new HttpErrorResponse({
+      status: 422,
+      error: new Blob([JSON.stringify({ error_code: 'ORD_EXPORT_TOO_LARGE' })], { type: 'application/json' }),
+    })));
+    component.exportOrders();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(toast.error.calls.mostRecent().args[0]).toContain('máximo 10.000');
   });
   it('print failure preserves its existing actionable error', async () => {
     print.printOrder.and.returnValue(Promise.reject(Error('offline')));
