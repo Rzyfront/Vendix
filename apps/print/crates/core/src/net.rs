@@ -1,12 +1,17 @@
 //! Impresoras de red: los bytes van directo al puerto 9100 de la impresora.
 
+use crate::job::Fault;
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 const CONNECT: Duration = Duration::from_secs(4);
 const SEND: Duration = Duration::from_secs(15);
 const STATUS: Duration = Duration::from_millis(400);
+
+type Turn = Arc<Mutex<()>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Health {
@@ -34,6 +39,18 @@ impl Health {
     pub fn can_print(self) -> bool {
         matches!(self, Health::Ready | Health::PaperLow | Health::Silent)
     }
+}
+
+/// Muchas impresoras aceptan una sola conexión: revisar su estado mientras se
+/// imprime la rechazaría. Cada dirección se usa por turnos.
+fn turn(ip: Ipv4Addr, port: u16) -> Turn {
+    static ALL: Mutex<Option<HashMap<(Ipv4Addr, u16), Turn>>> = Mutex::new(None);
+    let mut all = lock(&ALL);
+    all.get_or_insert_default().entry((ip, port)).or_default().clone()
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn connect(ip: Ipv4Addr, port: u16) -> Result<TcpStream, String> {
@@ -76,20 +93,35 @@ fn health(s: &mut TcpStream) -> Health {
 }
 
 pub fn check(ip: Ipv4Addr, port: u16) -> Result<Health, String> {
+    let turn = turn(ip, port);
+    let _turn = lock(&turn);
     Ok(health(&mut connect(ip, port)?))
 }
 
 /// Envía el trabajo completo. Si la impresora avisa que no puede imprimir, no
 /// manda nada: así no queda un papel a medias ni sale después por sorpresa.
-pub fn send(ip: Ipv4Addr, port: u16, bytes: &[u8]) -> Result<Health, String> {
+pub fn send(ip: Ipv4Addr, port: u16, bytes: &[u8]) -> Result<Health, Fault> {
+    let turn = turn(ip, port);
+    let _turn = lock(&turn);
     let mut s = connect(ip, port)?;
     let state = health(&mut s);
     if !state.can_print() {
-        return Err(format!("No se envió: {}.", state.label().to_lowercase()));
+        return Err(format!("No se envió: {}.", state.label().to_lowercase()).into());
     }
     s.write_all(bytes).and_then(|()| s.flush()).map_err(|_| {
-        "La conexión se cortó mientras se enviaba. Mira si salió algo en el papel antes de repetir.".to_owned()
+        Fault::doubtful("La conexión se cortó mientras se enviaba. Mira si salió algo en el papel antes de repetir.")
     })?;
+    // El papel se puede acabar a mitad de la hoja.
+    if state != Health::Silent {
+        std::thread::sleep(STATUS);
+        let after = health(&mut s);
+        if !after.can_print() {
+            return Err(Fault::doubtful(format!(
+                "Mientras imprimía avisó: {}. Mira si la hoja salió completa.",
+                after.label().to_lowercase()
+            )));
+        }
+    }
     // Cerrar con respuestas sin leer puede borrar lo que falta por imprimir.
     let _ = s.shutdown(Shutdown::Write);
     let _ = s.set_read_timeout(Some(STATUS));
@@ -142,9 +174,32 @@ mod tests {
         assert!(
             send(Ipv4Addr::LOCALHOST, port, b"hola")
                 .unwrap_err()
+                .text
                 .contains("sin papel")
         );
         assert!(h.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn paper_that_ends_halfway_is_a_doubt() {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut printed = false;
+            let mut buf = [0_u8; 64];
+            while let Ok(n) = s.read(&mut buf) {
+                match &buf[..n] {
+                    [] => break,
+                    [0x10, 0x04, 4] => s.write_all(&[if printed { 0x72 } else { 0x12 }]).unwrap(),
+                    [0x10, 0x04, _] => s.write_all(&[0x12]).unwrap(),
+                    _ => printed = true,
+                }
+            }
+        });
+        let fault = send(Ipv4Addr::LOCALHOST, port, b"hola").unwrap_err();
+        assert!(fault.doubtful && fault.text.contains("sin papel"), "{fault:?}");
+        h.join().unwrap();
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use crate::escpos::Charset;
 use crate::job::{Record, Target};
 use crate::paper::Roll;
+use crate::queue::write_file;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,6 +16,9 @@ const KEEP: usize = 60;
 pub struct Choice {
     pub roll: Roll,
     pub charset: Charset,
+    /// Impresora de Windows a la que se le mandan los puntos directo, sin su
+    /// controlador. Para térmicas cuyo controlador no corta o cambia el papel.
+    pub direct: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +29,10 @@ pub struct Settings {
     pub choices: BTreeMap<String, Choice>,
     /// El inicio con Windows se activa solo la primera vez; después manda la persona.
     pub autostart_done: bool,
+    /// Identifica esta instalación ante Vendix. Se crea una vez y no cambia.
+    pub installation_id: String,
+    /// Otra dirección de Vendix, para pruebas. Vacío: la de siempre.
+    pub server: String,
     pub last_number: u32,
     pub records: Vec<Record>,
 }
@@ -38,13 +46,9 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    /// Escribe aparte y reemplaza: un apagón no deja el archivo a medias.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let text = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, text)
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .map_err(|e| format!("No se pudieron guardar los ajustes: {e}"))
+        write_file(path, &text)
     }
 
     pub fn choice(&self, id: &str) -> Choice {
@@ -92,6 +96,7 @@ mod tests {
         let narrow = Choice {
             roll: Roll::Mm58,
             charset: Charset::Wpc1252,
+            direct: false,
         };
         s.choices.insert(t.id(), narrow);
         assert_eq!(s.next_number(), 1);
@@ -101,6 +106,12 @@ mod tests {
         std::fs::write(&path, b"{ roto").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         std::fs::remove_file(&path).unwrap();
+
+        // Los ajustes de la versión de prueba (0.1.0) siguen sirviendo.
+        let old = r#"{"network":["red:10.0.0.5:9100"],"choices":{"win:A":{"roll":"58","charset":"pc850"}},"autostart_done":true,"last_number":4,"records":[]}"#;
+        let old: Settings = serde_json::from_str(old).unwrap();
+        assert!(old.autostart_done && old.installation_id.is_empty());
+        assert_eq!((old.choice("win:A").roll, old.last_number), (Roll::Mm58, 4));
 
         s.remove_network(&t.id());
         assert!(s.network.is_empty() && s.choice(&t.id()) == Choice::default());

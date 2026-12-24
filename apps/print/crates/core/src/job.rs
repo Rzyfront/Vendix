@@ -1,6 +1,7 @@
 //! Qué se imprime, dónde y qué pasó. Es la única puerta hacia la impresión:
 //! las dos vías reciben el mismo `Job` y devuelven el mismo `Record`.
 
+use crate::api::Outcome;
 use crate::document::{Document, sample_kitchen, sample_ticket};
 use crate::escpos::Charset;
 use crate::paper::Roll;
@@ -66,6 +67,24 @@ impl Target {
         network(ip, port).ok()
     }
 
+    /// Cómo se llama en Vendix. La tienda lo ve, así que va sin prefijos.
+    pub fn key(&self) -> String {
+        match self {
+            Target::Windows(name) => name.clone(),
+            Target::Network(ip, port) => format!("{ip}:{port}"),
+        }
+    }
+
+    /// La impresora de un trabajo de Vendix. Es de red solo si está agregada aquí
+    /// (`networks` son sus `id`); si no, es una de Windows.
+    pub fn from_key(key: &str, networks: &[String]) -> Self {
+        networks
+            .iter()
+            .filter_map(|id| Self::from_id(id))
+            .find(|t| t.key() == key)
+            .unwrap_or_else(|| Target::Windows(key.to_owned()))
+    }
+
     pub fn label(&self) -> String {
         match self {
             Target::Windows(name) => name.clone(),
@@ -127,6 +146,46 @@ pub enum Opinion {
     Mal,
 }
 
+/// Por qué no se imprimió.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub text: String,
+    /// Pudo salir papel: no se debe repetir sin mirar.
+    pub doubtful: bool,
+}
+
+impl Fault {
+    pub fn doubtful(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            doubtful: true,
+        }
+    }
+}
+
+/// Lo normal es que un error ocurra antes de mandar algo a la impresora.
+impl From<String> for Fault {
+    fn from(text: String) -> Self {
+        Self { text, doubtful: false }
+    }
+}
+
+impl From<&str> for Fault {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl From<Fault> for Outcome {
+    fn from(f: Fault) -> Self {
+        if f.doubtful {
+            Outcome::Duda(f.text)
+        } else {
+            Outcome::Fallo(f.text)
+        }
+    }
+}
+
 /// Lo que se midió en una prueba.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Measures {
@@ -159,10 +218,10 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn new(job: &Job, result: Result<Measures, String>) -> Self {
+    pub fn new(job: &Job, result: Result<Measures, Fault>) -> Self {
         let (measures, error) = match result {
             Ok(m) => (m, None),
-            Err(e) => (Measures::default(), Some(e)),
+            Err(e) => (Measures::default(), Some(e.text)),
         };
         Self {
             number: job.number,
@@ -195,6 +254,19 @@ mod tests {
         for bad in ["", "win:", "red:1.2.3:9100", "red:1.2.3.4:0", "otra:x"] {
             assert_eq!(Target::from_id(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn finds_the_printer_vendix_names() {
+        let networks = vec!["red:192.168.1.50:9100".to_owned()];
+        let net = network("192.168.1.50", "9100").unwrap();
+        assert_eq!(Target::from_key(&net.key(), &networks), net);
+        assert_eq!(
+            Target::from_key("Cocina", &networks),
+            Target::Windows("Cocina".into())
+        );
+        // Ya no está agregada: no se manda a una dirección que nadie autorizó aquí.
+        assert!(matches!(Target::from_key("192.168.1.50:9100", &[]), Target::Windows(_)));
     }
 
     #[test]

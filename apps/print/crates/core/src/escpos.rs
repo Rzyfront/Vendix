@@ -187,10 +187,9 @@ pub fn render(doc: &Document, roll: Roll, charset: Charset, logo: &Mono) -> Resu
     Ok(b.finish())
 }
 
-/// Una página ya dibujada (el diseño de Vendix) para impresoras de red, que no
-/// tienen controlador de Windows que la dibuje.
-pub fn render_image(page: &Mono, roll: Roll) -> Vec<u8> {
-    let mut b = Builder::new(roll, Charset::default());
+/// Una página ya dibujada (el diseño de Vendix), sin pasar por un controlador.
+pub fn render_image(page: &Mono) -> Vec<u8> {
+    let mut b = Builder::new(Roll::default(), Charset::default());
     b.image(page);
     b.finish()
 }
@@ -345,7 +344,7 @@ mod tests {
 
     #[test]
     fn images_travel_in_bands() {
-        let out = render_image(&Mono::blank(576, 300), Roll::Mm80);
+        let out = render_image(&Mono::blank(576, 300));
         assert!(has(&out, &[0x1D, b'v', b'0', 0, 72, 0, 128, 0]));
         assert!(has(&out, &[0x1D, b'v', b'0', 0, 72, 0, 44, 0]));
     }

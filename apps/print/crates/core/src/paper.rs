@@ -24,10 +24,7 @@ impl Roll {
     }
 
     pub fn printable_mm(self) -> u32 {
-        match self {
-            Roll::Mm80 => 72,
-            Roll::Mm58 => 48,
-        }
+        printable_mm(self.paper_mm())
     }
 
     pub fn paper_dots(self) -> u32 {
@@ -44,6 +41,16 @@ impl Roll {
     }
 }
 
+/// Ancho que imprime el cabezal para el papel que la tienda eligió en Vendix.
+/// Fuera de los dos rollos comunes se dejan 4 mm a cada lado, como en 80 mm.
+pub fn printable_mm(paper_mm: u32) -> u32 {
+    match paper_mm {
+        80 => 72,
+        58 => 48,
+        other => other.saturating_sub(8).max(30),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +61,6 @@ mod tests {
         assert_eq!(Roll::Mm80.columns(), 48);
         assert_eq!(Roll::Mm58.printable_dots(), 384);
         assert_eq!(Roll::Mm58.columns(), 32);
+        assert_eq!(printable_mm(76), 68);
     }
 }

@@ -12,8 +12,12 @@ pub struct Machine {
     pub install: String,
     pub autostart: bool,
     pub date: String,
+    /// Tienda vinculada y estado de la conexión.
+    pub link: String,
     /// Una línea por impresora.
     pub printers: Vec<String>,
+    /// Lo más reciente del registro.
+    pub journal: Vec<String>,
 }
 
 pub fn render(m: &Machine, records: &[Record]) -> String {
@@ -30,12 +34,20 @@ fn write_all(s: &mut String, m: &Machine, records: &[Record]) -> std::fmt::Resul
     writeln!(s, "Windows: {}", m.windows)?;
     writeln!(s, "WebView2: {}", m.webview)?;
     writeln!(s, "Abre con Windows: {}", if m.autostart { "sí" } else { "no" })?;
+    writeln!(s, "Vendix: {}", m.link)?;
     writeln!(s, "\nIMPRESORAS")?;
     if m.printers.is_empty() {
         writeln!(s, "- Ninguna")?;
     }
     for p in &m.printers {
         writeln!(s, "- {p}")?;
+    }
+    writeln!(s, "\nREGISTRO")?;
+    if m.journal.is_empty() {
+        writeln!(s, "- Vacío")?;
+    }
+    for l in &m.journal {
+        writeln!(s, "- {l}")?;
     }
     writeln!(s, "\nPRUEBAS")?;
     if records.is_empty() {

@@ -1,6 +1,6 @@
 //! Tamaño de página para la vía «Diseño de Vendix».
 
-use crate::paper::Roll;
+use crate::paper::{Roll, printable_mm};
 use serde::{Deserialize, Serialize};
 
 /// Lo que el controlador de Windows dice de su papel.
@@ -23,23 +23,51 @@ pub struct PageLayout {
 /// papel del controlador cuando parece un rollo; si dice carta o A4 (sin
 /// configurar), se usa la medida del rollo elegido en la app.
 pub fn page_layout(roll: Roll, driver: Option<DriverPage>) -> PageLayout {
-    let printable = f64::from(roll.printable_mm());
-    let paper = f64::from(roll.paper_mm());
-    if let Some(d) = driver {
-        let looks_like_roll = d.paper_width_mm >= printable - 8.0 && d.paper_width_mm <= paper + 4.0;
-        if looks_like_roll && d.printable_width_mm > 30.0 {
-            let content = printable.min(d.printable_width_mm);
-            return PageLayout {
-                page_width_mm: d.paper_width_mm,
-                content_width_mm: content,
-                left_mm: d.left_offset_mm + (d.printable_width_mm - content) / 2.0,
-            };
-        }
+    paper_layout(roll.paper_mm(), driver)
+}
+
+/// Lo mismo para el papel en milímetros que manda Vendix.
+pub fn paper_layout(paper_mm: u32, driver: Option<DriverPage>) -> PageLayout {
+    let printable = f64::from(printable_mm(paper_mm));
+    let paper = f64::from(paper_mm);
+    if let Some(d) = driver.filter(|d| matches_paper(*d, paper_mm)) {
+        let content = printable.min(d.printable_width_mm);
+        return PageLayout {
+            page_width_mm: d.paper_width_mm,
+            content_width_mm: content,
+            left_mm: d.left_offset_mm + (d.printable_width_mm - content) / 2.0,
+        };
     }
     PageLayout {
         page_width_mm: paper,
         content_width_mm: printable,
         left_mm: (paper - printable) / 2.0,
+    }
+}
+
+fn matches_paper(d: DriverPage, paper_mm: u32) -> bool {
+    let printable = f64::from(printable_mm(paper_mm));
+    d.paper_width_mm >= printable - 8.0
+        && d.paper_width_mm <= f64::from(paper_mm) + 4.0
+        && d.printable_width_mm > 30.0
+}
+
+/// El controlador puede aceptar el pedido y usar otro papel sin decirlo: sale
+/// papel de más o el contenido corrido. Se avisa cuando no parece el rollo.
+pub fn paper_warning(driver: DriverPage, paper_mm: u32) -> Option<String> {
+    (!matches_paper(driver, paper_mm)).then(|| {
+        format!(
+            "El controlador tiene papel de {:.0} mm y aquí es de {paper_mm} mm: cámbialo en Windows, en las preferencias de la impresora.",
+            driver.paper_width_mm
+        )
+    })
+}
+
+/// Rollo que declara el controlador, para proponerlo al vincular.
+pub fn roll_of(driver: Option<DriverPage>) -> Roll {
+    match driver {
+        Some(d) if (40.0..66.0).contains(&d.paper_width_mm) => Roll::Mm58,
+        _ => Roll::Mm80,
     }
 }
 
@@ -73,6 +101,17 @@ mod tests {
     fn narrow_print_head_shrinks_the_content() {
         let l = page_layout(Roll::Mm80, driver(80.0, 64.0, 8.0));
         assert_eq!((l.content_width_mm, l.left_mm), (64.0, 8.0));
+    }
+
+    #[test]
+    fn warns_when_the_driver_is_not_set_to_the_roll() {
+        let warn = |paper, printable, mm| paper_warning(driver(paper, printable, 0.0).unwrap(), mm);
+        assert!(warn(215.9, 203.0, 80).unwrap().contains("papel de 216 mm y aquí es de 80 mm"));
+        assert!(warn(80.0, 72.0, 58).is_some());
+        assert!(warn(72.0, 72.0, 80).is_none() && warn(58.0, 48.0, 58).is_none());
+        assert_eq!(roll_of(driver(58.0, 48.0, 5.0)), Roll::Mm58);
+        assert_eq!(roll_of(driver(215.9, 203.0, 6.0)), Roll::Mm80);
+        assert_eq!(roll_of(None), Roll::Mm80);
     }
 
     #[test]
