@@ -86,7 +86,19 @@ const MAX_OUTFLOWS = 50;
 const SESSION_STATUSES = ['open', 'closed', 'suspended'] as const;
 const MOVEMENT_TYPES = ['cash_in', 'cash_out'] as const;
 
+/** Los textos de estos códigos están en inglés y la persona los lee en la tarjeta. */
+const CASH_ERROR_TEXT: Record<string, string> = {
+  CASH_MOVEMENT_FOREIGN_SESSION_001:
+    'Esa caja la abrió otra persona: solo puedes registrar movimientos en tu propia caja.',
+  CASH_MOVEMENT_NOTES_REQUIRED_001:
+    'Un egreso exige el motivo: pregúntalo y pásalo en notes.',
+  CASH_MOVEMENT_AMOUNT_INVALID_001:
+    'El monto debe ser mayor que cero, con máximo 2 decimales y dentro del tope permitido.',
+};
+
 function describeError(error: any): string {
+  const known = CASH_ERROR_TEXT[error?.errorCode];
+  if (known) return known;
   const detail = error?.response?.message ?? error?.message ?? String(error);
   return Array.isArray(detail) ? detail.join('; ') : String(detail);
 }
@@ -654,6 +666,15 @@ export function createCashRegisterTools(
           resumen: `${sessionLabel(row)} abierta con base $${opening}.`,
           session_id: row.id,
           resultado: row,
+          ...(await readBack(
+            () => deps.sessionsService.findOne(row.id),
+            (saved: any) => ({
+              estado: saved.status,
+              caja: saved.register?.name ?? null,
+              base: Number(saved.opening_amount),
+            }),
+            'get_active_cash_session',
+          )),
         };
       }),
     },
@@ -940,6 +961,11 @@ export function createCashRegisterTools(
             Number(row.actual_closing_amount) === actual
               ? { applied: true, resource_ids: { session_id: id } }
               : {}),
+            ...(await readBack(
+              () => deps.sessionsService.findOne(id),
+              (saved: any) => ({ estado: saved.status }),
+              'list_cash_sessions',
+            )),
           };
         }
         return {
@@ -962,6 +988,16 @@ export function createCashRegisterTools(
           ) < 0.001
             ? { applied: true, resource_ids: { session_id: id } }
             : {}),
+          ...(await readBack(
+            () => deps.sessionsService.findOne(id),
+            (saved: any) => ({
+              estado: saved.status,
+              contado: Number(saved.actual_closing_amount),
+              esperado: Number(saved.expected_closing_amount),
+              diferencia: Number(saved.difference),
+            }),
+            'list_cash_sessions',
+          )),
         };
       }),
     },

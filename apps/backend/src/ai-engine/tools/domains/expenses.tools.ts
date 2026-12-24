@@ -1,3 +1,4 @@
+import { ErrorCodes } from '../../../common/errors';
 import { readBack } from './read-back';
 import {
   RegisteredTool,
@@ -471,7 +472,25 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
             next_step: 'Lee el estado actual con get_expense.',
           };
         }
-        const approved = await deps.expenseFlowService.approve(id);
+        let approved: unknown;
+        try {
+          approved = await deps.expenseFlowService.approve(id);
+        } catch (error: any) {
+          // El flujo de la tienda guardó la solicitud y retuvo el gasto: es lo que
+          // la tarjeta prometió, no un fallo que haya que reintentar.
+          if (error?.errorCode !== ErrorCodes.WORKFLOW_APPROVAL_PENDING.code) throw error;
+          return {
+            resumen: `Solicitud de aprobación enviada: ${expenseLabel(expense)} sigue pendiente hasta que la aprueben.`,
+            expense_id: id,
+            detalle: describeError(error),
+            nota: 'No la pidas otra vez.',
+            ...(await readBack(
+              () => deps.expensesService.findOne(id),
+              (fresh: any) => ({ estado: fresh.state, monto: Number(fresh.amount) }),
+              'get_expense',
+            )),
+          };
+        }
         const row = approved as unknown as Record<string, any>;
         return {
           resumen: `${expenseLabel(row)} aprobado.`,

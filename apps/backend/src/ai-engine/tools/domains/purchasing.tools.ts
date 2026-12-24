@@ -207,7 +207,7 @@ function describeDraftLine(
     : pesos(line.unit_cost);
   const taxes = line.taxes?.length
     ? line.taxes.join(' + ')
-    : other?.taxes?.length
+    : !other || other.taxes?.length
       ? 'sin impuestos'
       : null;
   const notes =
@@ -1091,6 +1091,11 @@ export function createPurchasingTools(
               resumen: `OC ${approved.order_number ?? purchaseOrderId} aprobada`,
               purchase_order_id: purchaseOrderId,
               status: approved.status ?? 'approved',
+              ...(await readBack(
+                () => purchaseOrdersService.findOne(purchaseOrderId),
+                (saved: any) => ({ estado: saved.status }),
+                'get_purchase_order',
+              )),
               siguiente_paso:
                 'Recibe la mercancía con approve_receive_purchase_order (receive) cuando llegue a bodega.',
             });
@@ -1137,6 +1142,23 @@ export function createPurchasingTools(
                 resumen: `Recepción registrada en OC ${received.order_number ?? purchaseOrderId}: ${items.length} línea(s)`,
                 purchase_order_id: purchaseOrderId,
                 status: received.status ?? null,
+                ...(await readBack(
+                  () => purchaseOrdersService.findOne(purchaseOrderId),
+                  (saved: any) => ({
+                    estado: saved.status,
+                    lineas: (saved.purchase_order_items ?? [])
+                      .filter((line: any) =>
+                        checked.dto.items.some((item) => item.id === line.id),
+                      )
+                      .map((line: any) => ({
+                        line_id: line.id,
+                        producto: line.products?.name ?? null,
+                        pedido: Number(line.quantity_ordered ?? 0),
+                        recibido: Number(line.quantity_received ?? 0),
+                      })),
+                  }),
+                  'get_purchase_order',
+                )),
               });
             } catch (error) {
               const info = describeError(error);
@@ -1361,11 +1383,36 @@ export function createPurchasingTools(
             purchaseOrderId,
             checked.dto,
           );
+          const paymentId = (payment as any)?.id ?? null;
+          const saved = await readBack(
+            async () => {
+              const [order, payments] = await Promise.all([
+                purchaseOrdersService.findOne(purchaseOrderId),
+                purchaseOrdersService.getPayments(purchaseOrderId),
+              ]);
+              const row = payments.find((p: any) => p.id === paymentId);
+              return row ? { order, payments, row } : null;
+            },
+            ({ order, payments, row }) => {
+              const paidNow = payments.reduce(
+                (sum: number, p: any) => sum + Number(p.amount ?? 0),
+                0,
+              );
+              return {
+                monto: Number(row.amount),
+                estado_pago: String(order.payment_status),
+                saldo:
+                  Math.round((Number(order.total_amount ?? 0) - paidNow) * 100) / 100,
+              };
+            },
+            'get_purchase_order',
+          );
           return JSON.stringify({
             resumen: `Pago de $${checked.dto.amount} registrado en OC ${fresh.order_number ?? purchaseOrderId} (saldo $${Math.round((pending - Number(checked.dto.amount)) * 100) / 100})`,
             purchase_order_id: purchaseOrderId,
-            payment_id: (payment as any)?.id ?? null,
-            payment_status: (payment as any)?.payment_status ?? null,
+            payment_id: paymentId,
+            payment_status: saved.verificado ? saved.quedo.estado_pago : null,
+            ...saved,
           });
         } catch (error) {
           const info = describeError(error);

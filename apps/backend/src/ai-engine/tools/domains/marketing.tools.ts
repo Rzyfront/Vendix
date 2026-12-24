@@ -780,6 +780,16 @@ export function createMarketingTools(
           resumen: `Cupón ${row.code ?? dto.code} creado.`,
           coupon_id: row.id,
           resultado: row,
+          ...(await readBack(
+            () => deps.couponsService.findOne(row.id),
+            (saved: any) => ({
+              codigo: saved.code,
+              tipo: saved.discount_type,
+              valor: Number(saved.discount_value),
+              activo: saved.is_active,
+            }),
+            'list_coupons',
+          )),
         };
       }),
     },

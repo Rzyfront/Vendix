@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { createExpenseTools, ExpenseToolDeps } from './expenses.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
 
@@ -181,6 +182,29 @@ describe('expenses.tools · gastos', () => {
     expect(prev.status).toBe('warning');
     expect(prev.target).toContain('Pedir aprobación');
     expect(JSON.stringify(prev.changes)).not.toContain('approved');
+  });
+
+  it('approve_expense: con flujo, la solicitud enviada no se responde como error', async () => {
+    const { deps, byName } = buildTools();
+    deps.expenseFlowService.approve.mockRejectedValue(
+      new VendixHttpException(
+        ErrorCodes.WORKFLOW_APPROVAL_PENDING,
+        'Pendiente de aprobación (Gastos): solicitud G-1.',
+      ),
+    );
+    const out = await run(byName.approve_expense, { expense_id: 9 });
+    expect(out.error).toBeUndefined();
+    expect(out.resumen).toMatch(/Solicitud de aprobación enviada.*sigue pendiente/);
+    expect(out.detalle).toContain('solicitud G-1');
+    expect(out.quedo.estado).toBe('pending');
+  });
+
+  it('approve_expense: una solicitud rechazada sí es un error', async () => {
+    const { deps, byName } = buildTools();
+    deps.expenseFlowService.approve.mockRejectedValue(
+      new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_REJECTED),
+    );
+    expect((await run(byName.approve_expense, { expense_id: 9 })).error).toMatch(/rechazada/);
   });
 
   it('create_expense rechaza una categoría inexistente antes de aprobar', async () => {

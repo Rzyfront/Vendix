@@ -453,7 +453,7 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
           preview.changes.map(({ label, from, to }) => [label, from, to]),
         ).toEqual([
           ['Arroz 500g', '20 × $3.000', '50 × $3.000'],
-          ['Aceite 1L', null, '10 × $9.000'],
+          ['Aceite 1L', null, '10 × $9.000 · sin impuestos'],
           ['Total de la orden', '$60.000', '$240.000'],
         ]);
         expect(deps.purchaseOrdersService.planDraftEdit).toHaveBeenCalledWith(

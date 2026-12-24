@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   BLIND_CLOSE_MOVEMENTS_MESSAGE,
   createCashRegisterTools,
@@ -481,19 +482,26 @@ describe('cash-register.tools · caja', () => {
     );
   });
 
-  it('record_cash_movement: lo que la caja rechazaría se dice antes de aprobar', async () => {
-    const { deps, byName } = buildTools();
-    deps.movementsService.checkManualMovement.mockRejectedValue(
-      new Error('El egreso exige un motivo'),
-    );
-    const prev = await preview(byName.record_cash_movement, {
-      session_id: 5,
-      type: 'cash_out',
-      amount: 1000,
-    });
-    expect(prev.status).toBe('error');
-    expect(prev.message).toContain('exige un motivo');
-  });
+  it.each([
+    ['CASH_MOVEMENT_NOTES_REQUIRED_001', /exige el motivo/],
+    ['CASH_MOVEMENT_FOREIGN_SESSION_001', /la abrió otra persona/],
+    ['CASH_MOVEMENT_AMOUNT_INVALID_001', /máximo 2 decimales/],
+  ] as const)(
+    'record_cash_movement: %s se dice antes de aprobar y en español',
+    async (code, text) => {
+      const { deps, byName } = buildTools();
+      deps.movementsService.checkManualMovement.mockRejectedValue(
+        new VendixHttpException(ErrorCodes[code]),
+      );
+      const prev = await preview(byName.record_cash_movement, {
+        session_id: 5,
+        type: 'cash_out',
+        amount: 1000,
+      });
+      expect(prev.status).toBe('error');
+      expect(prev.message).toMatch(text);
+    },
+  );
 
   it('record_cash_movement rechaza tipo inválido sin tocar deps', async () => {
     const { deps, byName } = buildTools();
@@ -771,6 +779,8 @@ describe('cash-register.tools · caja', () => {
         next_step: expect.stringContaining('Caja cerrada'),
         applied: true,
         resource_ids: { session_id: 5 },
+        verificado: true,
+        quedo: { estado: expect.any(String) },
       });
       expectNoAmounts({ ...out, next_step: undefined });
     });

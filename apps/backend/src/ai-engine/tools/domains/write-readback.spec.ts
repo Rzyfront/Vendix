@@ -14,7 +14,7 @@ import { createReservationsTools } from './reservations.tools';
  * leído de nuevo, y no con lo que devolvió (o se pidió a) la escritura.
  *
  * Una escritura nueva que relea se agrega aquí. No cubre todas las
- * herramientas de Vex: solo las que ya releen.
+ * herramientas de Vex: solo las que ya releen. Las demás están pendientes.
  */
 const CONTEXT = { organization_id: 3, store_id: 7, user_id: 11, roles: [] };
 
@@ -74,12 +74,129 @@ const CASES: Case[] = [
     build: (read) =>
       createPaymentTools({
         paymentsService: {
-          getPaymentStatus: read,
+          getPaymentStatus: jest.fn().mockResolvedValue(PAID),
+          getRefundChannel: jest.fn().mockResolvedValue({ payment_row_id: 9 }),
+          getSavedRefund: read,
           refundPayment: jest.fn().mockResolvedValue({ data: { status: 'succeeded' } }),
         },
       } as any),
-    before: [PAID],
-    saved: { data: { status: 'refunded', amount: 777 } },
+    before: [],
+    saved: { state: 'completed', amount: 777 },
+    truth: '777',
+  },
+  {
+    name: 'create_pos_payment',
+    args: { mode: 'existing_order', order_id: 4, amount: 1, store_payment_method_id: 5 },
+    build: (read) =>
+      createPaymentTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({
+            data: { success: true, status: 'succeeded', transactionId: 'TX' },
+          }),
+          getSavedPayment: read,
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue({ name: 'Efectivo' }) },
+      } as any),
+    before: [],
+    saved: { state: 'succeeded', amount: 777, order_id: 4, order_number: 'ORD-4' },
+    truth: '777',
+  },
+  {
+    name: 'approve_receive_purchase_order',
+    args: { action: 'approve', purchase_order_id: 5 },
+    build: (read) =>
+      createPurchasingTools({
+        purchaseOrdersService: { findOne: read, approve: jest.fn().mockResolvedValue({}) },
+      } as any),
+    before: [PO],
+    saved: { ...PO, status: 'estado-leido' },
+    truth: 'estado-leido',
+  },
+  {
+    name: 'approve_receive_purchase_order',
+    args: {
+      action: 'receive',
+      purchase_order_id: 5,
+      items: [{ id: 1, quantity_received: 2 }],
+    },
+    build: (read) =>
+      createPurchasingTools({
+        purchaseOrdersService: { findOne: read, receive: jest.fn().mockResolvedValue({}) },
+      } as any),
+    before: [{ ...PO, status: 'approved' }],
+    saved: {
+      ...PO,
+      status: 'partial',
+      purchase_order_items: [{ id: 1, quantity_ordered: 900, quantity_received: 777 }],
+    },
+    truth: '777',
+  },
+  {
+    name: 'record_po_payment',
+    args: {
+      purchase_order_id: 5,
+      amount: 1,
+      payment_date: '2026-12-23',
+      payment_method: 'efectivo',
+    },
+    build: (read) =>
+      createPurchasingTools({
+        purchaseOrdersService: {
+          findOne: read,
+          getPayments: jest
+            .fn()
+            .mockResolvedValueOnce([])
+            .mockResolvedValue([{ id: 77, amount: 1 }]),
+          registerPayment: jest.fn().mockResolvedValue({ id: 77 }),
+        },
+      } as any),
+    before: [PO],
+    saved: { ...PO, total_amount: 778, payment_status: 'partial' },
+    truth: '777',
+  },
+  {
+    name: 'open_cash_session',
+    args: { cash_register_id: 2, opening_amount: 1 },
+    build: (read) =>
+      createCashRegisterTools({
+        sessionsService: { findOne: read, openSession: jest.fn().mockResolvedValue({ id: 6 }) },
+      } as any),
+    before: [],
+    saved: { id: 6, status: 'open', opening_amount: 777 },
+    truth: '777',
+  },
+  {
+    name: 'close_cash_session',
+    args: { session_id: 5, actual_closing_amount: 1 },
+    build: (read) =>
+      createCashRegisterTools({
+        sessionsService: {
+          findOne: read,
+          isBlindClose: jest.fn().mockResolvedValue(false),
+          getCashSummary: jest.fn().mockRejectedValue(new Error('sin resumen')),
+          closeSession: jest.fn().mockResolvedValue({ id: 5 }),
+        },
+      } as any),
+    before: [{ id: 5, status: 'open' }],
+    saved: { id: 5, status: 'closed', actual_closing_amount: 777 },
+    truth: '777',
+  },
+  {
+    name: 'create_coupon',
+    args: {
+      code: 'ABC',
+      name: 'Cupón',
+      discount_type: 'PERCENTAGE',
+      discount_value: 1,
+      valid_from: '2026-12-01',
+      valid_until: '2026-12-31',
+    },
+    build: (read) =>
+      createMarketingTools({
+        couponsService: { findOne: read, create: jest.fn().mockResolvedValue({ id: 4 }) },
+      } as any),
+    before: [],
+    saved: { id: 4, code: 'ABC', discount_value: 777 },
     truth: '777',
   },
   {
@@ -185,13 +302,13 @@ describe('las escrituras responden lo que quedó guardado', () => {
     return JSON.parse(await tool.handler!(args, CONTEXT as any));
   };
 
-  it.each(CASES.map((c) => [c.name, c] as const))('%s', async (_name, c) => {
+  it.each(CASES.map((c) => [`${c.name} ${c.args.action ?? ''}`.trim(), c] as const))('%s', async (_name, c) => {
     const answer = await run(c, (read) => read.mockResolvedValue(c.saved));
     expect(answer.verificado).toBe(true);
     expect(JSON.stringify(answer.quedo)).toContain(c.truth);
   });
 
-  it.each(CASES.map((c) => [c.name, c] as const))(
+  it.each(CASES.map((c) => [`${c.name} ${c.args.action ?? ''}`.trim(), c] as const))(
     '%s: si no puede releer lo dice, y no responde un error que invite a repetir',
     async (_name, c) => {
       const answer = await run(c, (read) => read.mockRejectedValue(new Error('timeout')));
