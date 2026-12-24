@@ -17,6 +17,7 @@ import { computeSessionProductSales } from '../../analytics/services/session-pro
 import { PriceResolverService } from '../../products/services/price-resolver.service';
 import { OrderFlowService } from '../order-flow/order-flow.service';
 import { RefundPayoutChannel } from '../order-flow/dto/resolve-refund.dto';
+import { CreditSaleReplacementService } from '../order-flow/services/credit-sale-replacement.service';
 import { RefundCalculationService } from '../order-flow/services/refund-calculation.service';
 import { RefundFlowService } from '../order-flow/services/refund-flow.service';
 import { WebhookHandlerService } from '../../payments/services/webhook-handler.service';
@@ -1221,6 +1222,142 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       ]);
       await expect(ask('cash')).rejects.toBeDefined();
       expect((await snapshot(orderId)).refunds).toHaveLength(1);
+    });
+  });
+
+  /**
+   * QUI-1341 — como cajero, quiero hacer una venta nueva para el cliente cuya
+   * venta a crédito se quedó sin productos, para seguir vendiéndole sin que
+   * conserve la deuda ni pierda sus abonos.
+   */
+  describe('venta nueva en lugar de una venta a crédito sin productos (QUI-1341)', () => {
+    const DEBT = 60_000;
+    const ABONO = 20_000;
+    const replacement = new CreditSaleReplacementService(orderFlow);
+    const emitted = (name: string) => events.emit.mock.calls.filter(([event]) => event === name);
+
+    /** Crédito a 3 cuotas con la primera abonada en efectivo y todo cancelado. */
+    async function emptiedCredit() {
+      sequence += 1;
+      const customer = await db.users.create({
+        data: {
+          organization_id: organizationId, username: `rep-${run}-${sequence}`, email: `rep-${run}-${sequence}@example.com`,
+          password: 'x', first_name: 'Luz', last_name: 'Cliente',
+        },
+      });
+      const order = await db.orders.create({
+        data: {
+          store_id: storeId, order_number: `VAC-${run}-${sequence}`, state: 'pending_payment', payment_form: '2',
+          credit_type: 'installments', customer_id: customer.id, subtotal_amount: 0, grand_total: 0,
+          total_paid: ABONO, remaining_balance: DEBT - ABONO, currency: 'COP',
+          order_items: {
+            create: [{
+              product_id: productId, product_name: 'Almuerzo', quantity: 1, unit_price: DEBT, total_price: DEBT,
+              cancelled_at: new Date(),
+            }],
+          },
+          order_installments: {
+            create: [1, 2, 3].map((installment_number) => ({
+              installment_number, amount: ABONO, capital_amount: ABONO, due_date: new Date(),
+              ...(installment_number === 1
+                ? { state: 'paid' as const, amount_paid: ABONO, remaining_balance: 0, paid_at: new Date() }
+                : { remaining_balance: ABONO }),
+            })),
+          },
+          payments: { create: [{ amount: ABONO, state: 'succeeded', paid_at: new Date(), store_payment_method_id: methodId }] },
+        },
+        include: { payments: true },
+      });
+      await db.accounts_receivable.create({
+        data: {
+          store_id: storeId, organization_id: organizationId, customer_id: customer.id, source_type: 'credit_sale',
+          source_id: order.id, original_amount: DEBT, paid_amount: ABONO, balance: DEBT - ABONO,
+          issue_date: new Date(), due_date: new Date(), status: 'partial',
+          ar_payments: {
+            create: [{ amount: ABONO, payment_date: new Date(), payment_method: 'cash', payment_id: order.payments[0].id }],
+          },
+        },
+      });
+      return { id: order.id, customerId: customer.id };
+    }
+
+    /** Los mismos tres pasos que da el cobro del POS. */
+    const sellInstead = (previousId: number, customerId: number, fail = false) =>
+      asStaff(async () => {
+        const { previous, next } = await prisma.$transaction(async (tx: any) => {
+          const previous = await replacement.lockInTx(tx, { orderId: previousId, storeId, customerId });
+          sequence += 1;
+          const next = await tx.orders.create({
+            data: {
+              store_id: storeId, order_number: `VAC-${run}-${sequence}`, state: 'created', customer_id: customerId,
+              subtotal_amount: PRICE, grand_total: PRICE, currency: 'COP',
+            },
+          });
+          await replacement.linkInTx(tx, previous, next);
+          if (fail) throw new Error('sin existencias');
+          return { previous, next };
+        });
+        return { next, replaced: await replacement.cancelReplaced(previous, next) };
+      });
+    const debtOf = async (orderId: number) => {
+      const [receivable] = await db.accounts_receivable.findMany({ where: { source_id: orderId, store_id: storeId } });
+      const installments = await db.order_installments.findMany({
+        where: { order_id: orderId }, orderBy: { installment_number: 'asc' },
+      });
+      return {
+        cartera: [receivable.status, Number(receivable.balance)],
+        cuotas: installments.map((i) => [i.state, Number(i.remaining_balance)]),
+      };
+    };
+
+    it('dos cajas a la vez: una sola venta nueva; deuda y cuotas en cero y el abono devuelto una vez', async () => {
+      const { id, customerId } = await emptiedCredit();
+
+      const results = await Promise.allSettled([sellInstead(id, customerId), sellInstead(id, customerId)]);
+
+      const won = results.filter((r) => r.status === 'fulfilled');
+      expect(won).toHaveLength(1);
+      expect((won[0] as PromiseFulfilledResult<any>).value.replaced).toMatchObject({ id, cancelled: true });
+      expect(await continuations(id)).toHaveLength(1);
+      expect(await db.orders.count({ where: { customer_id: customerId } })).toBe(2);
+      const previous = await snapshot(id);
+      expect(previous.state).toBe('cancelled');
+      expect(previous.refunds.map((r) => Number(r.amount))).toEqual([ABONO]);
+      expect(await debtOf(id)).toEqual({
+        cartera: ['cancelled', 0],
+        cuotas: [['paid', 0], ['cancelled', 0], ['cancelled', 0]],
+      });
+      // Contabilidad: la deuda se reversa una vez y el abono sale una vez.
+      expect(emitted('credit_sale.voided')).toHaveLength(1);
+      expect(emitted('refund.completed')).toHaveLength(1);
+      await expect(asStaff(() => orderFlow.reactivateOrder(id, { reason: 'Se retoma' }))).rejects.toMatchObject({
+        errorCode: 'ORD_REACTIVATE_REPLACED_001',
+      });
+    });
+
+    it('si la venta nueva no se completa, la anterior queda idéntica', async () => {
+      const { id, customerId } = await emptiedCredit();
+      const before = [await snapshot(id), await debtOf(id)];
+      await expect(sellInstead(id, customerId, true)).rejects.toThrow('sin existencias');
+      expect([await snapshot(id), await debtOf(id)]).toEqual(before);
+      expect(await continuations(id)).toHaveLength(0);
+    });
+
+    it('con factura vigente o para otro cliente no se reemplaza', async () => {
+      const { id, customerId } = await emptiedCredit();
+      await expect(sellInstead(id, userId)).rejects.toMatchObject({ errorCode: 'ORD_REPLACE_CUSTOMER_001' });
+      const entity = await db.accounting_entities.create({
+        data: { organization_id: organizationId, scope: 'ORGANIZATION', name: `Vac ${run}` },
+      });
+      await db.invoices.create({
+        data: {
+          organization_id: organizationId, store_id: storeId, accounting_entity_id: entity.id, order_id: id,
+          invoice_type: 'sales_invoice', status: 'accepted', subtotal_amount: DEBT, total_amount: DEBT,
+          issue_date: new Date(),
+        },
+      });
+      await expect(sellInstead(id, customerId)).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
+      expect((await snapshot(id)).state).toBe('pending_payment');
     });
   });
 

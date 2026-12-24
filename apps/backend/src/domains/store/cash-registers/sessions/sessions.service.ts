@@ -51,7 +51,9 @@ import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outb
 import { computeSalesByMethod } from './sales-by-method.util';
 import {
   DEFAULT_STORE_TIMEZONE,
+  localInstantFilter,
   resolveStoreTimezone,
+  resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
 import {
   computeSessionProductSales,
@@ -967,9 +969,11 @@ export class SessionsService {
     if (query.status) where.status = query.status;
     if (query.cash_register_id) where.cash_register_id = query.cash_register_id;
     if (query.date_from || query.date_to) {
-      where.opened_at = {};
-      if (query.date_from) where.opened_at.gte = new Date(query.date_from);
-      if (query.date_to) where.opened_at.lte = new Date(query.date_to);
+      const tz = await resolveStoreTimezoneOrDefault(
+        this.prisma,
+        RequestContextService.getContext()?.store_id,
+      );
+      where.opened_at = localInstantFilter(query.date_from, query.date_to, tz);
     }
 
     const [data, total] = await Promise.all([

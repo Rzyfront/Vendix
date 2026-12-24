@@ -8,12 +8,10 @@ import {
 } from '@angular/forms';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { environment } from '../../../../../environments/environment';
-import {
-  ButtonComponent,
-  InputComponent,
-  SelectorComponent,
-  IconComponent,
-} from '../../../../shared/components';
+import { ButtonComponent } from '../../../../shared/components/button/button.component';
+import { InputComponent } from '../../../../shared/components/input/input.component';
+import { SelectorComponent } from '../../../../shared/components/selector/selector.component';
+import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { TenantFacade } from '../../../../core/store';
 import { RouterLink } from '@angular/router';
 

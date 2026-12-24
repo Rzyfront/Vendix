@@ -3,6 +3,7 @@ import { agentDeadlineContext } from '../tasks/agent-deadline';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AIToolDefinition } from '../interfaces/ai-provider.interface';
+import { toolNextStep, withToolNextStep } from './tool-error-guide';
 import {
   APPROVED_STATE_ARG,
   DEFAULT_TOOL_VERSION,
@@ -22,6 +23,7 @@ import { VendixHttpException, ErrorCodes } from '../../common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VexiConfirmationService } from '../../domains/store/vexi/vexi-confirmation.service';
 import { validateToolArgs } from './tool-args.validator';
+import { auditedScheduling } from './parallel-reads';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../../domains/store/vexi/vexi-confirmation.service';
 import {
@@ -34,6 +36,7 @@ import {
   AgentToolDeniedEvent,
   closedToolCatalog,
   isStorefrontTool,
+  hasClosedToolCatalog,
 } from './agent-tool-catalog';
 
 /**
@@ -43,6 +46,35 @@ import {
 export function holdsToolPermissions(tool: RegisteredTool, held: readonly string[]): boolean {
   if (tool.permissionCheck) return tool.permissionCheck(held);
   return (tool.requiredPermissions ?? []).every((p) => held.includes(p));
+}
+
+/** What a call must bring when `tool` itself is the one that runs it. */
+export function ownParameters(tool: RegisteredTool): RegisteredTool['parameters'] {
+  return tool.requiredAlone
+    ? { ...tool.parameters, required: tool.requiredAlone }
+    : tool.parameters;
+}
+
+/** Why a tool cannot join another one on its own, or `null` when it can. */
+export function toolMergeProblem(tool: RegisteredTool): string | null {
+  if (!tool.mergedInto) return null;
+  if (tool.mergedInto.tool === tool.name) return 'it is merged into itself';
+  // A write is approved, signed and undone by its own name: never merge one.
+  if (
+    tool.readOnly !== true ||
+    tool.requiresConfirmation ||
+    tool.clientSide ||
+    !tool.handler
+  )
+    return 'only a server read can be merged into another tool';
+  return null;
+}
+
+/** Same door: identical access rule, compared without order. */
+function sameAccess(a: RegisteredTool, b: RegisteredTool): boolean {
+  const rule = (t: RegisteredTool) =>
+    JSON.stringify([t.access ?? null, [...(t.requiredPermissions ?? [])].sort()]);
+  return rule(a) === rule(b) && a.permissionCheck === b.permissionCheck;
 }
 
 /**
@@ -171,6 +203,8 @@ export class AIToolRegistry {
    * sobrevive a la remoción del handler (T5).
    */
   private aliases = new Map<string, string>();
+  /** Reads that joined another one, by the name of the tool they joined. */
+  private merged = new Map<string, Map<string, RegisteredTool>>();
 
   constructor(
     private readonly confirmations: VexiConfirmationService,
@@ -186,14 +220,95 @@ export class AIToolRegistry {
     if (fiscalProblem) {
       throw new Error(`Tool "${tool.name}" cannot be registered: ${fiscalProblem}`);
     }
+    const mergeProblem = toolMergeProblem(tool);
+    if (mergeProblem) {
+      throw new Error(`Tool "${tool.name}" cannot be registered: ${mergeProblem}`);
+    }
+    this.assertSameAccess(tool);
+    if (tool.mergedInto) {
+      const into = tool.mergedInto.tool;
+      if (!this.merged.has(into)) this.merged.set(into, new Map());
+      this.merged.get(into)!.set(tool.name, tool);
+      this.registerAlias(tool.name, into);
+      return;
+    }
     if (this.tools.has(tool.name)) {
       this.logger.warn(`Tool "${tool.name}" is being overwritten`);
     }
     tool.version ??= DEFAULT_TOOL_VERSION;
+    tool.scheduling ??= auditedScheduling(tool);
     this.tools.set(tool.name, tool);
     this.logger.log(
       `Registered tool: ${tool.name} (${tool.domain}) v${tool.version}`,
     );
+  }
+
+  /** Joining two tools can never open one with the permissions of the other. */
+  private assertSameAccess(tool: RegisteredTool): void {
+    const pairs: Array<[RegisteredTool, RegisteredTool | undefined]> =
+      tool.mergedInto
+        ? [[tool, this.tools.get(tool.mergedInto.tool)]]
+        : this.getMerged(tool.name).map((joined) => [joined, tool]);
+    for (const [joined, into] of pairs)
+      if (into && !sameAccess(joined, into))
+        throw new Error(
+          `Tool "${joined.name}" cannot be merged into "${into.name}": they do not ask for the same permissions`,
+        );
+  }
+
+  /** Reads that joined `name`. */
+  getMerged(name: string): RegisteredTool[] {
+    return [...(this.merged.get(name)?.values() ?? [])];
+  }
+
+  /**
+   * The joined read a call is really for, or `undefined` when it is for the
+   * tool itself.
+   */
+  mergedFor(
+    name: string,
+    args: Record<string, any> | null | undefined,
+  ): RegisteredTool | undefined {
+    return this.getMerged(this.canonicalName(name)).find((tool) =>
+      tool.mergedInto!.when(args ?? {}),
+    );
+  }
+
+  /**
+   * A call exactly as it must travel from here on: today's name, plus the
+   * arguments that keep an old name doing what it did. Same call in, same call
+   * out when the name is already today's one.
+   */
+  resolveCall<T extends Record<string, any>>(
+    name: string,
+    args: T,
+  ): { name: string; args: T } {
+    const canonical = this.canonicalName(name);
+    const called = name.slice(name.lastIndexOf('.') + 1);
+    const preset = this.merged.get(canonical)?.get(called)?.mergedInto?.preset;
+    return {
+      name: canonical,
+      args: preset ? { ...args, ...preset } : args,
+    };
+  }
+
+  /** {@link resolveCall} for a provider call, whose arguments travel as text. */
+  resolveProviderCall<
+    T extends { function: { name: string; arguments: string } },
+  >(call: T): T {
+    const name = this.canonicalName(call.function.name);
+    if (name === call.function.name) return call;
+    let args = call.function.arguments;
+    try {
+      const parsed = JSON.parse(args || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const resolved = this.resolveCall(call.function.name, parsed);
+        if (resolved.args !== parsed) args = JSON.stringify(resolved.args);
+      }
+    } catch {
+      // Broken JSON is reported where the call runs, as always.
+    }
+    return { ...call, function: { ...call.function, name, arguments: args } };
   }
 
   /**
@@ -285,16 +400,35 @@ export class AIToolRegistry {
   getAvailableDefinitions(userPermissions?: string[]): AIToolDefinition[] {
     return Array.from(this.tools.values())
       .filter(
-        (t) => !isStorefrontTool(t) && this.isPermitted(t, userPermissions),
+        (t) =>
+          !isStorefrontTool(t) &&
+          this.isOfferedHere(t) &&
+          this.isPermitted(t, userPermissions),
       )
       .map((t) => this.toDefinition(t));
   }
 
-  /** Scope entries are canonical names/aliases or domains, never permissions. */
+  /**
+   * Scope entries are canonical names/aliases or domains, never permissions. A
+   * tool also answers to the domains of the reads that joined it.
+   */
   matchesScope(toolName: string, scope: ReadonlySet<string>): boolean {
     const name = this.canonicalName(toolName);
     const tool = this.get(name);
-    return !!tool && (scope.has(name) || scope.has(tool.domain));
+    return (
+      !!tool &&
+      (scope.has(name) ||
+        scope.has(tool.domain) ||
+        this.getMerged(name).some((joined) => scope.has(joined.domain)))
+    );
+  }
+
+  /** What only makes sense in the organization panel is not shown in a store. */
+  private isOfferedHere(tool: RegisteredTool): boolean {
+    return (
+      !tool.orgPanelOnly ||
+      RequestContextService.getContext()?.app_type === 'ORG_ADMIN'
+    );
   }
 
   /**
@@ -333,6 +467,7 @@ export class AIToolRegistry {
         // Vexi público F2: storefront tools exist only for a closed-catalog
         // agent; a staff turn (Vex, no agent) never sees them.
         if (!closed && isStorefrontTool(t)) return false;
+        if (!this.isOfferedHere(t)) return false;
         if (!this.isPermitted(t, userPermissions)) return false;
         if (allowed && !this.matchesScope(t.name, allowed)) {
           return false;
@@ -355,6 +490,7 @@ export class AIToolRegistry {
         (t) =>
           t.readOnly === true &&
           !isStorefrontTool(t) &&
+          this.isOfferedHere(t) &&
           this.isPermitted(t, userPermissions),
       )
       .map((t) => this.toDefinition(t));
@@ -671,11 +807,14 @@ export class AIToolRegistry {
     args: Record<string, unknown>,
     options?: ToolExecutionOptions & { evidenceRef?: string },
   ): Promise<ToolExecutionResult> {
-    const tool = this.get(this.canonicalName(name));
+    const tool = this.mergedFor(name, this.resolveCall(name, args).args) ??
+      this.get(this.canonicalName(name));
     let handlerStarted = false;
     const context = {
       write: tool?.requiresConfirmation === true,
       evidenceRef: options?.evidenceRef,
+      domain: tool?.domain,
+      closedCatalog: hasClosedToolCatalog(options?.agentKey),
     };
     try {
       const raw = await this.executeToolRaw(name, args, options, () => {
@@ -704,8 +843,12 @@ export class AIToolRegistry {
     // name never earns suggestions that would reveal the internal catalog.
     this.assertInAgentCatalog(name, options?.agentKey);
     const resolvedName = this.resolveToolName(name);
-    const tool = resolvedName ? this.tools.get(resolvedName) : undefined;
-    if (!tool) {
+    const listed = resolvedName ? this.tools.get(resolvedName) : undefined;
+    // Read by its old name or by its new one, a joined read runs as itself.
+    if (listed) args = this.resolveCall(name, args).args;
+    const joined = listed ? this.mergedFor(listed.name, args) : undefined;
+    const tool = joined ?? listed;
+    if (!tool || !listed) {
       // A bare "not found" ends the turn: the model has no way to recover and
       // tells the user the record does not exist, when what happened is that
       // it invented a tool name. Handing back the closest real names lets the
@@ -740,7 +883,7 @@ export class AIToolRegistry {
     if (tool.clientSide) {
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_003,
-        `Tool "${name}" is a client-side UI command and cannot be executed on the server. It must be dispatched by the browser.`,
+        `"${name}" es una acción de la pantalla: solo funciona con Vendix abierto en el navegador.`,
       );
     }
 
@@ -766,7 +909,7 @@ export class AIToolRegistry {
     if (toolAccessProblem(tool)) {
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_004,
-        `Tool "${name}" declares no access rule`,
+        `La herramienta "${name}" no tiene regla de acceso y no se puede usar.`,
       );
     }
     // Check permissions — use granular permissions if available, fall back to roles
@@ -779,7 +922,7 @@ export class AIToolRegistry {
       if (!hasPermission) {
         throw new VendixHttpException(
           ErrorCodes.AI_AGENT_004,
-          `Insufficient permissions for tool "${name}"`,
+          `Tu usuario no tiene permiso para usar "${name}".`,
         );
       }
     }
@@ -803,7 +946,11 @@ export class AIToolRegistry {
     // token sobre basura. El fallo NO lanza: devuelve `{error, next_step}` en
     // español, la misma doctrina de los handlers — un `AI_AGENT_003` opaco no
     // le dice al modelo qué corregir.
-    const edgeValidation = validateToolArgs(tool.name, tool.parameters, args);
+    const edgeValidation = validateToolArgs(
+      listed.name,
+      ownParameters(tool),
+      args,
+    );
     if (!edgeValidation.ok) {
       this.logger.warn(
         `Tool "${name}" rejected at the edge: ${edgeValidation.error}`,
@@ -840,7 +987,7 @@ export class AIToolRegistry {
     if (!tool.handler) {
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_003,
-        `Tool "${name}" has no handler registered`,
+        `La herramienta "${name}" no está disponible en este momento.`,
       );
     }
 
@@ -865,9 +1012,14 @@ export class AIToolRegistry {
       }
       // Only reached after the confirmation token was redeemed: a confirmed
       // in-process write that returned without failure IS applied.
-      return tool.requiresConfirmation && tool.effectTransport !== 'http'
-        ? (markInProcessWriteApplied(result) as string)
-        : result;
+      if (tool.requiresConfirmation && tool.effectTransport !== 'http')
+        return withToolNextStep(
+          markInProcessWriteApplied(result) as string,
+          tool,
+        );
+      return hasClosedToolCatalog(options?.agentKey)
+        ? result
+        : withToolNextStep(result, tool);
     } catch (error: any) {
       if (onHandlerStart) throw error;
       if (error instanceof VendixHttpException) throw error;
@@ -878,7 +1030,7 @@ export class AIToolRegistry {
       this.logger.error(`Tool "${name}" execution failed: ${message}`);
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_003,
-        `Tool "${name}" failed: ${message}`,
+        `No se pudo completar "${name}": ${message}`,
       );
     }
   }
@@ -917,8 +1069,13 @@ export class AIToolRegistry {
       if (preview?.status === 'error') {
         throw new VendixHttpException(
           ErrorCodes.AI_AGENT_005,
-          preview.message ?? `Tool "${name}" cannot be applied`,
-          { tool: name, preview } as any,
+          preview.message ?? 'Este cambio no se puede aplicar.',
+          {
+            tool: name,
+            preview,
+            // Which tool or screen resolves it, for the refusal the model reads.
+            next_step: toolNextStep(preview.errorCode, tool.domain),
+          } as any,
         );
       }
 

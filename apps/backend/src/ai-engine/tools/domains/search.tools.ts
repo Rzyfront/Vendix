@@ -25,7 +25,7 @@ export function createSearchTools({
       domain: 'search',
       readOnly: true,
       description:
-        'Busca por significado, no por coincidencia exacta de texto: encuentra productos, clientes, órdenes, proveedores o gastos cuando la persona los describe con sus propias palabras ("la bebida de naranja", "el cliente del restaurante de la 80", "el pedido de las tres cajas de gaseosa", "el gasto del arriendo de agosto"). Si conoces el nombre exacto, prefiere find_product o find_customer, que son más baratos y precisos. Para dudas de cómo se usa la aplicación no sirve: eso está en `help-center/articles/search`.',
+        'Busca por significado, no por texto exacto, productos, clientes, órdenes, proveedores o gastos que la persona describe con sus palabras. Úsala para «la bebida de naranja» o «el pedido de las tres cajas de gaseosa». No la uses si conoces el nombre exacto (find_products o find_customer, más baratos y precisos) ni para dudas de cómo usar la aplicación (search_help). Requiere permiso de lectura de productos, clientes, órdenes, proveedores y gastos; lo creado hace un momento puede no aparecer todavía. Devuelve hasta limit coincidencias (5 por defecto). Ejemplo: {"query":"bebida de naranja","entity_types":["product"]}.',
       parameters: {
         type: 'object',
         properties: {
@@ -51,8 +51,8 @@ export function createSearchTools({
       handler: async (args, context) => {
         if (!context.store_id) {
           return JSON.stringify({
-            error:
-              'Sin tienda en contexto: la búsqueda semántica está acotada por tienda.',
+            error: 'No hay una tienda activa, así que no puedo buscar.',
+            next_step: 'Entra a la tienda en el panel para continuar.',
           });
         }
 
@@ -76,7 +76,7 @@ export function createSearchTools({
           return JSON.stringify({
             query: args.query,
             results: [],
-            note: 'La búsqueda semántica no está disponible en este entorno. Vuelve a intentarlo con find_product o find_customer usando las palabras del usuario; no le digas que no encontraste nada sin haberlo intentado por nombre.',
+            note: 'La búsqueda semántica no está disponible en este entorno. Vuelve a intentarlo con find_products o find_customer usando las palabras del usuario; no le digas que no encontraste nada sin haberlo intentado por nombre.',
           });
         }
 
@@ -84,7 +84,7 @@ export function createSearchTools({
           return JSON.stringify({
             query: args.query,
             results: [],
-            note: 'Sin coincidencias por significado. La indexación es incremental: un registro creado hace un momento puede no estar indexado todavía, así que reintenta por nombre con find_product o find_customer antes de decirle que no existe.',
+            note: 'Sin coincidencias por significado. La indexación es incremental: un registro creado hace un momento puede no estar indexado todavía, así que reintenta por nombre con find_products o find_customer antes de decirle que no existe.',
           });
         }
 

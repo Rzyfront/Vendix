@@ -165,8 +165,15 @@ export class SupportDocumentListComponent {
       type: 'select',
       options: [{ value: '', label: 'Todos los proveedores' }, ...this.supplierOptions()],
     },
-    { key: 'date_from', label: 'Desde', type: 'date' },
-    { key: 'date_to', label: 'Hasta', type: 'date' },
+    {
+      key: 'date_range',
+      label: 'Fecha',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      emptyWhenUnset: true,
+    },
   ]);
 
   readonly dropdownActions: DropdownAction[] = [

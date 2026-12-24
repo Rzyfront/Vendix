@@ -80,6 +80,18 @@ metadata:
 3. Export from `tools/index.ts`; register from the owning domain module's `onModuleInit()`.
 4. Schema validation in the registry is partial (`type/enum/required/properties/items`, coerces numeric strings, ignores `minimum/maximum`): enforce bounds in the handler/service.
 
+## Store lists (consult, create, edit)
+
+- A short list of the store (expense categories, registers, rooms, seasons…) is a `StoreListSpec` for `buildStoreListTools` (`tools/domains/store-list.factory.ts`), not a hand-written tool: `read` gives `list_*`, `save` gives `save_*` with up to 100 entries per approval.
+- The factory owns the card (every entry, names instead of ids), the entries set aside with their reason, the separate create/edit permission of each entry, the signature of what the card showed, the re-read and «Deshacer». The spec only says fields, DTOs, own rules (`check`) and the service calls of the screen.
+- `gate` repeats the industry block of the screen with `StoreModuleGateService`: a tool calls the service directly and skips the HTTP guards.
+- The approved batch comes back from a JSONB column with its keys reordered: anything signed or shown must follow the field order of the spec, never `Object.keys` of the request. Test it with `throughJsonb` (`src/testing/through-jsonb.ts`).
+- `replaces: true` when saving rewrites the whole record: the factory reads it again right before. `warn` says what the card does not show (no tax, which default it replaces).
+- `retire` when the screen deactivates through another route or permission than editing (kitchen screens, registers): the factory uses it for the change, for «Deshacer» and asks its permission. Never `update({ is_active: false })` there.
+- The person and Vex only read `summary` (max 200 characters, longer is dropped for a bare «aplicado»): build it with `writeSummary` (`write-summary.ts`), which keeps every count and shortens the names. Test it through the batch executor.
+- `undoCreated` only deactivates or archives. A list whose only way out is a permanent delete declares none.
+- Out of this pattern: money already recorded, user permissions, e-invoicing and permanent deletes.
+
 ## Coverage specs for cross-cutting flags
 
 A flag every dangerous tool must carry needs a registry-wide spec, not review. Exemplar `tools/irreversible-coverage.spec.ts` (`irreversible: true` for writes matching `send_.*dian|close_|void_|cancel_|refund|pay_|collect_|delete_|archive_`): walk real factories on a real registry; scope to `requiresConfirmation` writes (exclude `readOnly`/`clientSide` even if the name matches); pin exclusions with a test; each spec covers only its own factories.
@@ -87,7 +99,8 @@ A flag every dangerous tool must carry needs a registry-wide spec, not review. E
 ## Gates and anti-patterns
 
 - Adding or changing a read-only tool can change the Code Mode allowlist (`sandbox/codemode-allowlist.spec.ts` fails): run `scripts/generate-codemode-allowlist.ts`, review the diff, and add a third-party caller to the exclusion list in `codemode-allowlist.derive.ts` with its reason (`vendix-agent-sandbox-security`).
-- `readOnly` is not `parallelSafe`; parallel reads need explicit audited metadata (`vendix-agent-durable-tasks`).
+- `readOnly` is not `parallelSafe`; a new read must be classified in `tools/parallel-reads.ts` (audit handler → service → queries for writes on read, external calls and shared state; when in doubt, `SERIAL_READS` with its reason) or `parallel-reads.spec.ts` fails (`vendix-agent-durable-tasks`).
+- Reading several records in one call: declare it in `tools/read-many.ts` (`READ_MANY`) instead of a new tool; it loops the same handler, so scope, permission and «no existe» stay per element. The answer holds only the elements that fit whole (`READ_MANY_ROOM_CHARS`) and names the rest in `pending_<list>`; never page a list.
 - A resolved Promise containing `{error}` is not success; don't change quota/completion semantics without a discriminated contract.
 - Prefer scoped discovery + existing domain seams over hundreds of wrappers; never infer a full dataset from a truncated page. Benchmarks: `docs/vex-agent-improvement-process.md`.
 - Anti-patterns: limiting tools by plan; a tool without `requiredPermissions` or `access: 'public'`; central registration; write without `preview`; read tool without `readOnly`; `clientSide` with `handler`; treating `AI_AGENT_005` as an error; trusting the preview snapshot in `handler`; a cross-cutting flag without a coverage spec.

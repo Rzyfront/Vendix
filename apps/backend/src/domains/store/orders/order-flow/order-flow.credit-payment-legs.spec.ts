@@ -104,6 +104,7 @@ function build(overrides: Record<string, unknown> = {}) {
         return { count: rows.length };
       }),
     },
+    order_events: { findMany: jest.fn(async () => []) },
     order_installments: {
       findFirst: jest.fn(async ({ where }: any) => db.installments.find((row: any) => matches(row, where)) ?? null),
       findMany: jest.fn(async ({ where, orderBy }: any) => {
@@ -936,6 +937,52 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 60000 });
       expect(cuotas(h)).toEqual([[0, 60000, 'pending'], [0, 0, 'forgiven']]);
       expect(cartera(h)).toMatchObject({ paid_amount: 0, cancelled_amount: 50000, balance: 60000 });
+    });
+  });
+
+  describe('anular un cobro cuando otro ya tiene devolución parcial, de contado', () => {
+    /** 100.000 = 60.000 en efectivo (con devolución parcial) + 40.000 por transferencia. */
+    const cashSale = (overrides: Record<string, unknown> = {}) => {
+      const h = build({ state: 'delivered', payment_form: '1', total_paid: 100000, remaining_balance: 0, ...overrides });
+      h.db().payments.push(
+        { id: 501, store_payment_method_id: CASH, amount: 60000, state: 'partially_refunded' },
+        { id: 502, store_payment_method_id: TRANSFER, amount: 40000, state: 'succeeded' },
+      );
+      h.prisma.refunds = { findMany: jest.fn(async () => []) };
+      return h;
+    };
+
+    it('la orden solo vuelve a deber el cobro anulado', async () => {
+      const h = cashSale();
+      await h.voidPayments();
+      expect(h.db().payments.map((p: any) => p.state)).toEqual(['partially_refunded', 'cancelled']);
+      expect(h.db().order).toMatchObject({ total_paid: 60000, remaining_balance: 40000 });
+    });
+
+    it('con un abono de Cuentas por cobrar suma los dos', async () => {
+      const h = cashSale({ total_paid: 110000, grand_total: 110000 });
+      h.openReceivable(10000);
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid: 70000, remaining_balance: 40000 });
+    });
+
+    it('lo devuelto por un producto sin entregar ya bajó el total: no paga el resto', async () => {
+      // Se devolvieron 10.000 de un producto sin entregar: el total bajó a 90.000.
+      const h = cashSale({ state: 'processing', grand_total: 90000 });
+      h.prisma.refunds.findMany.mockResolvedValue([{
+        state: 'completed', amount: 10000,
+        refund_items: [{ refund_amount: 10000, tax_amount: 0, order_items: { cancelled_at: new Date() } }],
+      }]);
+      await h.voidPayments();
+      // Quedan 50.000 en caja y 90.000 en productos.
+      expect(h.db().order).toMatchObject({ state: 'created', total_paid: 50000, remaining_balance: 40000 });
+    });
+
+    it('sin otro cobro vigente vuelve a deber todo, como siempre', async () => {
+      const h = cashSale();
+      h.db().payments.shift();
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 100000 });
     });
   });
 

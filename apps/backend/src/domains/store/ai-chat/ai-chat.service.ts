@@ -233,6 +233,22 @@ const CONTINUATION_GOALS = {
   resume: '(interno) Continúa donde ibas.',
 } as const;
 
+/** Automatic `resume` turns since the person last did something, this one included. */
+function resumesInARow(
+  conversation: { messages: Array<{ role: string; metadata?: unknown }> },
+  intent: { continuation?: string },
+): number {
+  if (intent.continuation !== 'resume') return 0;
+  let count = 1;
+  for (const message of [...conversation.messages].reverse()) {
+    const metadata = message.metadata as { continuation?: string } | null;
+    if (message.role !== 'assistant' || metadata?.continuation !== 'resume')
+      break;
+    count++;
+  }
+  return count;
+}
+
 /** Cómo tratar un mensaje normal de la persona mientras hay un plan activo. */
 const PLAN_MESSAGE_RULES_BLOCK =
   '(interno) Hay un plan activo. Clasifica el mensaje de la persona: si responde a tu pregunta, retoma el plan; si cambia la tarea, usa revise_plan y sigue; si es una consulta sin relación, respóndela y sigue con el plan en el mismo turno; si es una tarea sin relación con cambios, usa pause_plan, atiéndela y al final pregunta si retomas.';
@@ -320,6 +336,12 @@ const TURN_ACCESS_TICKS = 15;
 const TURN_AUTOSTART_MS = 4_000;
 /** A card that is still applying after this long no longer gets its turn. */
 const DECISION_WAIT_MAX_MS = 30 * 60_000;
+/** The wait for a turn that goes on with an unfinished task (`plan_continue`). */
+const PLAN_RESUME_KEY = 'resume';
+/** Turns in a row without the person; the browser applies the same limit. */
+const MAX_PLAN_RESUMES = 3;
+const PLAN_RESUME_CAPPED =
+  'Avancé una parte y todavía falta terminar. Escribe «sigue» y continúo desde donde quedé.';
 /** Unanswered question without live state: only a recent one is reported. */
 const UNANSWERED_MIN_MS = 15 * 60_000;
 const UNANSWERED_MAX_MS = 24 * 60 * 60_000;
@@ -335,6 +357,8 @@ export interface ChatTurnView {
   error?: string;
   error_code?: string;
   seen?: boolean;
+  /** It ended with the task open: another turn is about to go on with it. */
+  resuming?: boolean;
 }
 
 export interface ChatTurnListItem {
@@ -1109,21 +1133,50 @@ export class AIChatService {
     context: RequestContext,
     first: Awaited<ReturnType<AIChatService['currentAccess']>>,
   ): void {
-    const deadline = Date.now() + DECISION_WAIT_MAX_MS;
-    let waited = false;
-    /** `true` = look again later. Its turn drops the wait when it begins. */
-    const check = async (): Promise<boolean> => {
-      if (!(await this.turnJournal!.keepNext(conversation_id, batch_id)))
-        return false;
-      if (Date.now() < deadline) {
-        const batch = await this.loadOwnedWriteBatch(
+    let batch: DecidedBatchRecord | null = null;
+    this.awaitNextTurn(conversation_id, batch_id, context, {
+      pending: async () => {
+        batch = await this.loadOwnedWriteBatch(
           conversation_id,
           batch_id,
           context.user_id,
         );
+        return batch?.status === 'executing';
+      },
+      start: async () =>
+        batch &&
+        isDecidedBatchStatus(batch.status) &&
+        (await this.continueDecidedBatch(conversation_id, batch, first))
+          ? 'again'
+          : 'no',
+    });
+  }
+
+  /**
+   * Waits for the conversation to be free and starts its next turn, unless a
+   * browser did it first (its turn drops the wait when it begins). `start`
+   * answers `again` to look once more, `started` when the wait is no longer
+   * this one's, or `no` when there is nothing to start.
+   */
+  private awaitNextTurn(
+    conversationId: number,
+    key: string,
+    context: RequestContext,
+    turn: {
+      pending: () => Promise<boolean>;
+      start: () => Promise<'again' | 'started' | 'no'>;
+    },
+  ): void {
+    const deadline = Date.now() + DECISION_WAIT_MAX_MS;
+    let waited = false;
+    /** `true` = look again later. */
+    const check = async (): Promise<boolean> => {
+      if (!(await this.turnJournal!.keepNext(conversationId, key)))
+        return false;
+      if (Date.now() < deadline) {
         if (
-          batch?.status === 'executing' ||
-          (await this.turnJournal!.isBusy(conversation_id))
+          (await turn.pending()) ||
+          (await this.turnJournal!.isBusy(conversationId))
         ) {
           waited = true;
           return true;
@@ -1133,14 +1186,10 @@ export class AIChatService {
           waited = false;
           return true;
         }
-        if (
-          batch &&
-          isDecidedBatchStatus(batch.status) &&
-          (await this.continueDecidedBatch(conversation_id, batch, first))
-        )
-          return true;
+        const outcome = await turn.start();
+        if (outcome !== 'no') return outcome === 'again';
       }
-      await this.turnJournal!.dropNext(conversation_id, batch_id);
+      await this.turnJournal!.dropNext(conversationId, key);
       return false;
     };
     const schedule = () => {
@@ -1150,13 +1199,55 @@ export class AIChatService {
             if (await check()) schedule();
           } catch (error) {
             this.warnUnattended(error);
-            await this.turnJournal!.dropNext(conversation_id, batch_id);
+            await this.turnJournal!.dropNext(conversationId, key);
           }
         });
       }, TURN_AUTOSTART_MS);
       timer.unref?.();
     };
     schedule();
+  }
+
+  /**
+   * The turn used its time with the task still open. The browser starts the
+   * next one; if nobody is there, the server does, up to the same limit.
+   */
+  private async expectPlanResume(conversationId: number): Promise<void> {
+    const context = RequestContextService.asyncLocalStorage.getStore();
+    const owner = this.turnOwner();
+    if (!this.turnJournal || !context || !owner) return;
+    try {
+      await this.turnJournal.expectNext(conversationId, PLAN_RESUME_KEY, owner);
+      const first = await this.currentAccess();
+      this.awaitNextTurn(conversationId, PLAN_RESUME_KEY, context, {
+        pending: async () => false,
+        start: async () => {
+          if (!(await this.durableSessions?.canContinue(conversationId)))
+            return 'no';
+          const conversation = await this.getConversation(conversationId);
+          const now = first && (await this.currentAccess());
+          if (
+            first &&
+            now &&
+            !(await this.keepsTurnAccess(
+              this.turnAgentKey(conversation),
+              first,
+              now,
+            ))
+          )
+            return 'no';
+          const streamId = await this.createStreamIntent(conversationId, {
+            continuation: 'resume',
+            skip_user_message: true,
+          });
+          this.cancelAutostart(conversationId);
+          await this.runUnattended(conversationId, streamId);
+          return 'started';
+        },
+      });
+    } catch (error) {
+      this.warnUnattended(error);
+    }
   }
 
   /** `false` = there is nothing left to continue, or no longer allowed to. */
@@ -1203,10 +1294,21 @@ export class AIChatService {
   ): Promise<ConversationWithMessages & { turn: ChatTurnView | null }> {
     // Record first: if the turn ends in between, the messages already have its
     // answer and the state below is corrected to `done`.
+    // The wait goes first of all: when the turn it announces has already begun,
+    // the record read after it says `running`.
     const owner = this.turnOwner();
+    const resuming =
+      owner && (await this.turnJournal?.awaitsNext(id, PLAN_RESUME_KEY));
     const record = owner ? await this.turnJournal?.read(id, owner) : null;
     const conversation = await this.getConversation(id);
-    return { ...conversation, turn: this.turnView(conversation, record) };
+    const turn = this.turnView(conversation, record);
+    return {
+      ...conversation,
+      turn:
+        turn && resuming && turn.status !== 'running'
+          ? { ...turn, resuming: true }
+          : turn,
+    };
   }
 
   private turnOwner(): { store_id: number; user_id: number } | null {
@@ -1304,6 +1406,8 @@ export class AIChatService {
       const unread = await this.streamIntents.consume(streamId, owner.user_id);
       if (unread?.batch_id)
         await this.turnJournal?.dropNext(id, unread.batch_id);
+      if (unread?.continuation === 'resume')
+        await this.turnJournal?.dropNext(id, PLAN_RESUME_KEY);
     }
     const record = await this.turnJournal?.read(id, owner);
     if (
@@ -1584,6 +1688,8 @@ export class AIChatService {
     ) {
       if (intent.batch_id)
         await this.turnJournal?.dropNext(conversationId, intent.batch_id);
+      if (intent.continuation === 'resume')
+        await this.turnJournal?.dropNext(conversationId, PLAN_RESUME_KEY);
       yield { type: 'done' };
       return;
     }
@@ -1602,6 +1708,9 @@ export class AIChatService {
     // Este turno ES la continuación de la tarjeta: nadie más la arranca.
     if (turn && intent.batch_id)
       await this.turnJournal?.dropNext(conversationId, intent.batch_id);
+    // Cualquier turno nuevo reemplaza al que el servidor iba a encadenar.
+    if (turn)
+      await this.turnJournal?.dropNext(conversationId, PLAN_RESUME_KEY);
     // El turno anterior murió con su proceso (o no cerró a tiempo tras
     // «Detener»): su arriendo bloquearía la conversación unos 11 minutos.
     if (turn?.orphan) {
@@ -2084,6 +2193,8 @@ export class AIChatService {
     // second set of frames with the same constraint.
     let doneChunk: AIStreamChunk | null = null;
     let handledBatchId: string | null = continuationBatch?.id ?? null;
+    // The task did not fit in this turn and another one goes on with it.
+    let planResume = false;
     // The turn was cut before the model wrote anything: only the «La respuesta
     // se detuvo» notice is persisted. Such a row never narrates a batch.
     let abortedWithoutModelText = false;
@@ -2101,23 +2212,33 @@ export class AIChatService {
       // `agent_enabled`, so simply opening the SSE connection turned the agent
       // off — the same question answered with data over POST and with a shrug
       // over SSE. It now runs the identical loop, narrating each tool call.
-      const baseGoal = await this.withBlockSelection(
-        continuationBatch
-          ? buildBatchContinuationGoal(continuationBatch)
-          : intent.continuation
-            ? CONTINUATION_GOALS[intent.continuation]
-            : intent.content,
-        agentKey,
-        conversationId,
-      );
+      // Independent reads: together, so the first word does not wait for each.
+      const [baseGoal, preemptedBatch, activePlan, variables] =
+        await Promise.all([
+          this.withBlockSelection(
+            continuationBatch
+              ? buildBatchContinuationGoal(continuationBatch)
+              : intent.continuation
+                ? CONTINUATION_GOALS[intent.continuation]
+                : intent.content,
+            agentKey,
+            conversationId,
+          ),
+          !intent.continuation && agentKey === VEX_AGENT_KEY
+            ? this.findUnnarratedDecidedBatchForTurn(conversation, userId)
+            : null,
+          continuationPlan ?? this.planState.getActive(conversationId),
+          agentKey === VEX_AGENT_KEY
+            ? this.buildVexVariables(conversationId, intent.attachment_ids)
+            : this.vexiContext.buildSnapshot({
+                uiContext: intent.ui_context,
+                attachmentIds: intent.attachment_ids,
+              }),
+        ]);
       // If the user sent a new message while a recently decided batch had no
       // reply yet (e.g. wrote while Vex was resuming), fold that real batch
       // outcome into the turn's system context so Vex sees what was applied
       // and stamps `continuation_batch_id` once answered.
-      const preemptedBatch =
-        !intent.continuation && agentKey === VEX_AGENT_KEY
-          ? await this.findUnnarratedDecidedBatchForTurn(conversation, userId)
-          : null;
       if (preemptedBatch) handledBatchId = preemptedBatch.id;
       const notes: string[] = [];
       if (preemptedBatch) notes.push(buildBatchContextNote(preemptedBatch));
@@ -2126,8 +2247,6 @@ export class AIChatService {
       const goal = intent.design_context?.prompt_context
         ? `${intent.design_context.prompt_context}\n\nSolicitud del dueño:\n${baseGoal}`
         : baseGoal;
-      const activePlan =
-        continuationPlan ?? (await this.planState.getActive(conversationId));
       const storedPlan = activePlan
         ? null
         : await this.planState.get(conversationId);
@@ -2144,21 +2263,8 @@ export class AIChatService {
             agent_allowed_tools: intent.design_context.allowed_tools,
           }
         : rawBase;
-      let variables: Record<string, string> | VexiSnapshot;
-      let storeMemory: string | undefined;
-      if (agentKey === VEX_AGENT_KEY) {
-        const vexVariables = await this.buildVexVariables(
-          conversationId,
-          intent.attachment_ids,
-        );
-        variables = vexVariables;
-        storeMemory = vexVariables.store_memory;
-      } else {
-        variables = await this.vexiContext.buildSnapshot({
-          uiContext: intent.ui_context,
-          attachmentIds: intent.attachment_ids,
-        });
-      }
+      const storeMemory =
+        'store_memory' in variables ? variables.store_memory : undefined;
       const durableArgs = await this.durableTurnArgs(
         conversation,
         agentKey ?? 'vexi',
@@ -2212,6 +2318,8 @@ export class AIChatService {
         ...durableArgs,
       });
 
+      const resumesCapped =
+        !!turnHandle && resumesInARow(conversation, intent) >= MAX_PLAN_RESUMES;
       let step = await agentStream.next();
       // `done` is held back instead of forwarded in place. The agent's last
       // act is the loop's `done`, but the pending-confirmation frame is only
@@ -2224,6 +2332,11 @@ export class AIChatService {
         // Lo que la persona VIO es lo que se persiste: el frame ya viaja al
         // panel y el colector guarda su referencia para el cierre del turno.
         if (vexTurn) this.collectVexFrame(vexTurn, chunk);
+        // Out of automatic turns: the closing text below replaces this frame.
+        if (chunk.type === 'plan_continue' && resumesCapped) {
+          step = await agentStream.next();
+          continue;
+        }
         if (chunk.type === 'text' && chunk.content) {
           fullContent += chunk.content;
           // Segments are cut and queued here; nothing is awaited. The `await`
@@ -2284,6 +2397,13 @@ export class AIChatService {
       // sobre lo capturado por frames si ambos existen.
       vexPlan = result.pending_plan ?? null;
       pendingContinuation = result.pending_continuation === true;
+      planResume =
+        !!turnHandle && result.plan_continue === true && !resumesCapped;
+      if (result.plan_continue && resumesCapped && !fullContent) {
+        fullContent = PLAN_RESUME_CAPPED;
+        yield { type: 'text', content: fullContent };
+        voice?.push(fullContent);
+      }
       // `plan_continue`: el turno terminó a propósito sin texto (el cliente
       // encadena otro); `aborted`: otro turno lo reemplazó. En ambos casos el
       // silencio es correcto y el fallback sería ruido.
@@ -2556,6 +2676,9 @@ export class AIChatService {
       }
     }
 
+    // Before `done`: the panel keeps showing the conversation as working.
+    if (planResume) await this.expectPlanResume(conversationId);
+
     if (doneChunk) {
       // Client boundary: model guidance never rides on the final frame, and
       // neither does the provider cost (internal; persisted in the row only).
@@ -2827,7 +2950,7 @@ export class AIChatService {
       if (settings?.vex?.enabled !== true) {
         throw new VendixHttpException(
           ErrorCodes.AI_AGENT_004,
-          'Vex está desactivado para esta tienda. Un propietario o administrador puede volver a activarlo en Configuración → Agentes IA, pestaña Vex.',
+          'Vex está desactivado para esta tienda. Un propietario o administrador puede volver a activarlo en Configuración → Inteligencia artificial.',
         );
       }
     }

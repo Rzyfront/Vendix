@@ -36,6 +36,7 @@ describe('JournalEntryFlowService.void', () => {
         create: jest.fn().mockResolvedValue({ id: 41, entry_number: 'AE-2026-000042' }),
       },
       accounting_entry_lines: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },
@@ -140,6 +141,7 @@ describe('JournalEntryFlowService.void · FQ6', () => {
         create: jest.fn().mockResolvedValue({ id: 71, entry_number: 'AE-2027-000001' }),
       },
       accounting_entry_lines: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },
@@ -288,5 +290,50 @@ describe('JournalEntryFlowService.void · FQ6', () => {
       message: expect.stringContaining('Crea o abre el periodo del mes actual'),
     });
     expect(tx.accounting_entries.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('JournalEntryFlowService.post · rechazos en español', () => {
+  const draft = {
+    id: 40,
+    status: 'draft',
+    total_debit: 500,
+    total_credit: 500,
+    fiscal_period: { id: 4, name: 'Noviembre 2026', status: 'open' },
+  };
+  const post = (over: Record<string, unknown>) => {
+    const prisma: any = {
+      accounting_entries: {
+        findFirst: jest.fn().mockResolvedValue({ ...draft, ...over }),
+      },
+      $transaction: jest.fn(),
+    };
+    const fiscalScope = { getFiscalScope: jest.fn().mockResolvedValue('STORE') };
+    const service = new JournalEntryFlowService(prisma, fiscalScope as never);
+    const result = RequestContextService.run(
+      { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+      () => service.post(40),
+    );
+    return { result, prisma };
+  };
+
+  it('periodo cerrado: 409 con código propio y el nombre del periodo', async () => {
+    const { result, prisma } = post({
+      fiscal_period: { id: 4, name: 'Noviembre 2026', status: 'closed' },
+    });
+    const error: any = await result.catch((e: unknown) => e);
+    expect(error.errorCode).toBe('FISCAL_PERIOD_NOT_OPEN');
+    expect(error.getStatus()).toBe(409);
+    expect(error.message).toContain('Noviembre 2026');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('ya contabilizado y descuadrado también se explican en español', async () => {
+    await expect(post({ status: 'posted' }).result).rejects.toThrow(
+      'Solo se contabilizan asientos en borrador y este está contabilizado.',
+    );
+    await expect(post({ total_credit: 400 }).result).rejects.toThrow(
+      'El asiento no cuadra',
+    );
   });
 });

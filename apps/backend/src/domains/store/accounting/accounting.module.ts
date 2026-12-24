@@ -4,6 +4,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { AiIngestModule } from '../../../common/ai-ingest/ai-ingest.module';
 import { S3Module } from '../../../common/services/s3.module';
 import { ModuleFlowGuard } from '../../../common/guards/module-flow.guard';
 
@@ -67,14 +68,20 @@ import { BankAccountsController } from './bank-reconciliation/bank-accounts.cont
 import { BankAccountsService } from './bank-reconciliation/bank-accounts.service';
 import { BankTransactionsController } from './bank-reconciliation/bank-transactions.controller';
 import { BankTransactionsService } from './bank-reconciliation/bank-transactions.service';
+import { BankStatementsController } from './bank-reconciliation/bank-statements.controller';
+import { BankStatementsService } from './bank-reconciliation/bank-statements.service';
+import { StatementAiReaderService } from './bank-reconciliation/statement-ai-reader.service';
 import { ReconciliationController } from './bank-reconciliation/reconciliation.controller';
 import { ReconciliationService } from './bank-reconciliation/reconciliation.service';
 import { ReconciliationMatchingService } from './bank-reconciliation/reconciliation-matching.service';
+import { BankReconciliationAccessService } from './bank-reconciliation/bank-reconciliation-access.service';
+import { StatementReconciliationService } from './bank-reconciliation/statement-reconciliation.service';
 import { DigitalPaymentMatcherService } from './bank-reconciliation/digital-payment-matcher.service';
 import { UnassignedPaymentsController } from './bank-reconciliation/unassigned-payments.controller';
 import { UnassignedPaymentsService } from './bank-reconciliation/unassigned-payments.service';
 
 // Bank Reconciliation Parsers
+import { StatementReaderService } from './bank-reconciliation/parsers/statement-reader.service';
 import { StatementParserFactory } from './bank-reconciliation/parsers/statement-parser.factory';
 import { CsvStatementParser } from './bank-reconciliation/parsers/csv-statement.parser';
 import { OfxStatementParser } from './bank-reconciliation/parsers/ofx-statement.parser';
@@ -97,6 +104,10 @@ import { FixedAssetCategoriesController } from './fixed-assets/fixed-asset-categ
 import { FixedAssetsService } from './fixed-assets/fixed-assets.service';
 import { FixedAssetCategoriesService } from './fixed-assets/fixed-asset-categories.service';
 import { DepreciationCalculatorService } from './fixed-assets/depreciation-calculator.service';
+import {
+  createBudgetListTools,
+  createFixedAssetCategoryTools,
+} from '../../../ai-engine/tools/domains/accounting-lists.tools';
 
 @Module({
   imports: [
@@ -105,6 +116,7 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     PrismaModule,
     S3Module,
     AccountsPayableModule,
+    AiIngestModule,
     BullModule.registerQueue({ name: ACCOUNTING_ENTRY_RETRY_QUEUE }),
   ],
   controllers: [
@@ -117,6 +129,7 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     AccountMappingController,
     BankAccountsController,
     BankTransactionsController,
+    BankStatementsController,
     ReconciliationController,
     UnassignedPaymentsController,
     BudgetsController,
@@ -146,8 +159,13 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     PlatformOrgService,
     BankAccountsService,
     BankTransactionsService,
+    BankStatementsService,
+    StatementReaderService,
+    StatementAiReaderService,
     ReconciliationService,
     ReconciliationMatchingService,
+    BankReconciliationAccessService,
+    StatementReconciliationService,
     DigitalPaymentMatcherService,
     UnassignedPaymentsService,
     StatementParserFactory,
@@ -208,6 +226,8 @@ export class AccountingModule implements OnModuleInit {
     private readonly consolidationService: ConsolidationService,
     private readonly s3: S3Service,
     private readonly storePrisma: StorePrismaService,
+    private readonly budgetsService: BudgetsService,
+    private readonly fixedAssetCategoriesService: FixedAssetCategoriesService,
   ) {}
 
   /**
@@ -256,6 +276,18 @@ export class AccountingModule implements OnModuleInit {
         reconciliationService: this.reconciliationService,
         reconciliationMatchingService: this.reconciliationMatchingService,
         consolidationService: this.consolidationService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createBudgetListTools({
+        budgetsService: this.budgetsService,
+        fiscalPeriodsService: this.fiscalPeriodsService,
+        chartOfAccountsService: this.chartOfAccountsService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createFixedAssetCategoryTools({
+        fixedAssetCategoriesService: this.fixedAssetCategoriesService,
       }),
     );
   }

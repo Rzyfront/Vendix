@@ -318,6 +318,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
               (searchChange)="search.set($event)"
             ></app-inputsearch>
             <app-options-dropdown
+              [adaptive]="true"
               [filters]="filterConfigs()"
               [filterValues]="filterValues()"
               [isLoading]="loading()"
@@ -960,8 +961,16 @@ export class PipelineComponent {
           })),
         ],
       },
-      { key: 'close_from', label: 'Cierre desde', type: 'date' },
-      { key: 'close_to', label: 'Cierre hasta', type: 'date' },
+      {
+        key: 'close_date',
+        label: 'Fecha de cierre',
+        type: 'date-range',
+        startKey: 'close_from',
+        endKey: 'close_to',
+        calendar: true,
+        presetRange: 'fullPeriod',
+        emptyWhenUnset: true,
+      },
       {
         key: 'stale',
         label: 'Estancadas',

@@ -4,6 +4,7 @@ import { CreateOrderDto } from '../../../orders/dto/create-order.dto';
 import { ApplyOrderCouponDto } from '../../../orders/dto/apply-order-coupon.dto';
 import { CreateQuotationDto } from '../../../quotations/dto/create-quotation.dto';
 import { CreatePaymentLinkDto } from '../../../payment-links/dto/create-payment-link.dto';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../../orders/shared/refund-cancelled-lines.util';
 import { WorkflowSalesActions } from './sales.actions';
 import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
 
@@ -453,6 +454,7 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
           remaining_balance: true,
           payment_form: true,
           payments: { select: { state: true, amount: true, withheld_amount: true } },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
         },
       });
       expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 12000000 });

@@ -81,12 +81,12 @@ export async function findActiveSellerByCode(
   return { id, first_name, last_name };
 }
 
-/** Persona activa del personal de ESTA tienda (corrección de vendedor por id). */
-export async function findActiveSellerById(
+/** Persona activa del personal de ESTA tienda; `null` si ya no lo es. */
+export async function activeSellerOrNull(
   db: MembershipDb,
   storeId: number,
   userId: number,
-): Promise<SellerIdentity> {
+): Promise<SellerIdentity | null> {
   const row = await db.store_users.findFirst({
     where: {
       store_id: storeId,
@@ -95,8 +95,18 @@ export async function findActiveSellerById(
     },
     select: { user: { select: { id: true, first_name: true, last_name: true } } },
   });
-  if (!row) throw new VendixHttpException(ErrorCodes.SELLER_INVALID_001);
-  return row.user;
+  return row?.user ?? null;
+}
+
+/** Igual, pero obligatoria (corrección de vendedor por id). */
+export async function findActiveSellerById(
+  db: MembershipDb,
+  storeId: number,
+  userId: number,
+): Promise<SellerIdentity> {
+  const seller = await activeSellerOrNull(db, storeId, userId);
+  if (!seller) throw new VendixHttpException(ErrorCodes.SELLER_INVALID_001);
+  return seller;
 }
 
 function holderOf(db: MembershipDb, storeId: number, userId: number | null, code: string) {

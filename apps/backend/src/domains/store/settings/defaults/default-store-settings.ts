@@ -114,6 +114,9 @@ export function getDefaultStoreSettings(): StoreSettings {
       // Missing/null must resolve to `true` (see mergeStoreSettingsWithDefaults
       // and StockValidatorService.resolveInventoryPolicy) — never `?? false`.
       allow_ingredient_overuse: true,
+      // QUI-1224 (35A) — el punto de compra arranca en tabla en todas las
+      // tiendas; `graphic` es la vista con tarjetas de siempre.
+      purchase_layout_mode: 'table',
     },
     checkout: {
       require_customer_data: true,
@@ -215,6 +218,9 @@ export function getDefaultStoreSettings(): StoreSettings {
       // before #1794). New stores created from the organization panel save
       // `false` explicitly, so they start without it.
       show_onscreen_keypad: true,
+      // QUI-1224 — el POS conserva la vista gráfica salvo que la tienda elija
+      // la vista en tabla.
+      layout_mode: 'graphic',
     },
     receipts: {
       print_receipt: true,

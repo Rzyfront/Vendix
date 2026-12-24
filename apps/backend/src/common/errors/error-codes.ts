@@ -156,6 +156,7 @@ export const ErrorCodes = {
   WORKFLOW_PUBLIC_PAYLOAD_TOO_LARGE: { code: 'WORKFLOW_PUBLIC_PAYLOAD_TOO_LARGE', httpStatus: 413, devMessage: 'El formulario enviado es demasiado grande.' },
   // Candado de aprobación (flujos-adm P1.3)
   WORKFLOW_APPROVAL_PENDING: { code: 'WORKFLOW_APPROVAL_PENDING', httpStatus: 409, devMessage: 'Esta operación quedó pendiente de aprobación; se ejecuta cuando la solicitud se apruebe.' },
+  WORKFLOW_APPROVAL_USED: { code: 'WORKFLOW_APPROVAL_USED', httpStatus: 409, devMessage: 'Esta aprobación ya se usó; vuelve a intentar la operación para pedir otra.' },
   WORKFLOW_APPROVAL_REJECTED: { code: 'WORKFLOW_APPROVAL_REJECTED', httpStatus: 409, devMessage: 'La solicitud de aprobación de esta operación fue rechazada.' },
   WORKFLOW_APPROVAL_REQUIRED: { code: 'WORKFLOW_APPROVAL_REQUIRED', httpStatus: 409, devMessage: 'Esta operación necesita aprobación y no puede hacerse por esta ruta; usa la ruta que abre la solicitud.' },
   // Flujos P3 · T1
@@ -583,6 +584,11 @@ export const ErrorCodes = {
     httpStatus: 502,
     devMessage: 'File upload failed',
   },
+  UPLOAD_IMAGE_UNREADABLE_001: {
+    code: 'UPLOAD_IMAGE_UNREADABLE_001',
+    httpStatus: 422,
+    devMessage: 'Image is damaged or its format cannot be read',
+  },
   UPLOAD_REMOTE_URL_001: {
     code: 'UPLOAD_REMOTE_URL_001',
     httpStatus: 400,
@@ -940,6 +946,33 @@ export const ErrorCodes = {
     code: 'PAY_CREDIT_IDEMPOTENCY_CONFLICT',
     httpStatus: 409,
     devMessage: 'The idempotency key was already used for a different credit payment',
+  },
+  // QUI-1360 — sobrante «Por conciliar» de un pago en línea a crédito.
+  PAY_SURPLUS_NOT_FOUND_001: {
+    code: 'PAY_SURPLUS_NOT_FOUND_001',
+    httpStatus: 409,
+    devMessage: 'Este pago no tiene dinero por conciliar. Actualiza la orden.',
+  },
+  PAY_SURPLUS_CHANGED_001: {
+    code: 'PAY_SURPLUS_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El dinero por conciliar o la deuda cambiaron. Actualiza la orden y vuelve a intentarlo.',
+  },
+  PAY_SURPLUS_RESOLVED_001: {
+    code: 'PAY_SURPLUS_RESOLVED_001',
+    httpStatus: 409,
+    devMessage:
+      'El sobrante de este pago ya se devolvió o se aplicó a una venta: la pasarela no puede devolver el pago completo.',
+  },
+  PAY_SURPLUS_BLOCKED_001: {
+    code: 'PAY_SURPLUS_BLOCKED_001',
+    httpStatus: 409,
+    devMessage: 'Este pago tiene una devolución en curso o ya devuelta por la pasarela. Revísala antes de usar el sobrante.',
+  },
+  PAY_SURPLUS_TARGET_001: {
+    code: 'PAY_SURPLUS_TARGET_001',
+    httpStatus: 409,
+    devMessage: 'El sobrante solo se puede aplicar a una venta a crédito del mismo cliente que todavía deba.',
   },
   PAY_CREDIT_DISCARD_UNVERIFIED: {
     code: 'PAY_CREDIT_DISCARD_UNVERIFIED',
@@ -1912,6 +1945,12 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Order not found',
   },
+  ORD_EXPORT_TOO_LARGE: {
+    code: 'ORD_EXPORT_TOO_LARGE',
+    httpStatus: 422,
+    devMessage:
+      'Hay demasiadas órdenes para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
+  },
   ORD_CREATE_001: {
     code: 'ORD_CREATE_001',
     httpStatus: 400,
@@ -2052,7 +2091,37 @@ export const ErrorCodes = {
     code: 'ORD_EMPTIED_CREDIT_001',
     httpStatus: 409,
     devMessage:
-      'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los ítems nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
+      'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los ítems nuevos. Usa «Hacer venta nueva para este cliente» en el detalle de la orden.',
+  },
+  ORD_REPLACE_NOT_AVAILABLE_001: {
+    code: 'ORD_REPLACE_NOT_AVAILABLE_001',
+    httpStatus: 409,
+    devMessage:
+      'La venta a crédito anterior cambió y ya no se puede reemplazar. Ábrela para revisarla.',
+  },
+  // Documento equivalente POS o factura rechazada: no hay nota crédito que emitir.
+  ORD_REPLACE_INVOICE_001: {
+    code: 'ORD_REPLACE_INVOICE_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene un documento POS o una factura rechazada por la DIAN, que no se corrigen con nota crédito. Cancélala y registra la venta nueva aparte.',
+  },
+  ORD_REACTIVATE_REPLACED_001: {
+    code: 'ORD_REACTIVATE_REPLACED_001',
+    httpStatus: 409,
+    devMessage:
+      'Otra venta reemplazó esta orden y su deuda quedó anulada: no se puede reactivar.',
+  },
+  ORD_REPLACE_CUSTOMER_001: {
+    code: 'ORD_REPLACE_CUSTOMER_001',
+    httpStatus: 409,
+    devMessage: 'La venta nueva debe ser para el mismo cliente de la venta a crédito que reemplaza.',
+  },
+  ORD_REPLACE_SALE_001: {
+    code: 'ORD_REPLACE_SALE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta reemplaza una venta a crédito y debe quedar confirmada en el momento: regístrala a crédito o cóbrala con un medio que no sea en línea ni saldo a favor. No se puede guardar como borrador.',
   },
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001: {
     code: 'ORD_CANCEL_CREDIT_NOTE_REQUIRED_001',
@@ -6181,6 +6250,105 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Cannot complete reconciliation: difference is not zero',
   },
+  // QUI-1330 — conciliación bancaria nueva (interruptor por tienda).
+  BANK_RECONCILIATION_INVALID_PERIOD: {
+    code: 'BANK_RECONCILIATION_INVALID_PERIOD',
+    httpStatus: 400,
+    devMessage: 'La fecha final debe ser igual o posterior a la inicial.',
+  },
+  BANK_RECONCILIATION_PERIOD_OPEN: {
+    code: 'BANK_RECONCILIATION_PERIOD_OPEN',
+    httpStatus: 409,
+    devMessage:
+      'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
+  },
+  BANK_RECONCILIATION_PERIOD_CLOSED: {
+    code: 'BANK_RECONCILIATION_PERIOD_CLOSED',
+    httpStatus: 409,
+    devMessage: 'Esas fechas ya están conciliadas en esta cuenta.',
+  },
+  BANK_STATEMENT_PASSWORD_REQUIRED: {
+    code: 'BANK_STATEMENT_PASSWORD_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'El PDF tiene clave. Escríbela para leerlo; no la guardamos.',
+  },
+  BANK_STATEMENT_PASSWORD_INCORRECT: {
+    code: 'BANK_STATEMENT_PASSWORD_INCORRECT',
+    httpStatus: 422,
+    devMessage: 'La clave no abre este PDF. Revísala e inténtalo otra vez.',
+  },
+  BANK_STATEMENT_NOT_RECOGNIZED: {
+    code: 'BANK_STATEMENT_NOT_RECOGNIZED',
+    httpStatus: 422,
+    devMessage: 'No reconocimos los movimientos de este extracto.',
+  },
+  BANK_STATEMENT_NOT_CONFIRMED: {
+    code: 'BANK_STATEMENT_NOT_CONFIRMED',
+    httpStatus: 409,
+    devMessage:
+      'El extracto no se puede cargar todavía. Revisa la cuenta, las fechas y los saldos.',
+  },
+  BANK_STATEMENT_NOT_FOUND: {
+    code: 'BANK_STATEMENT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos ese extracto.',
+  },
+  BANK_STATEMENT_AI_UNAVAILABLE: {
+    code: 'BANK_STATEMENT_AI_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage: 'La lectura con IA no está disponible para este archivo.',
+  },
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED: {
+    code: 'BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'Esta cuenta bancaria no tiene cuenta contable. Asígnala en Contabilidad → Bancos para poder conciliar.',
+  },
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED: {
+    code: 'BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED',
+    httpStatus: 409,
+    devMessage:
+      'Otra cuenta bancaria usa la misma cuenta contable. Asigna una distinta a cada banco para poder comparar los saldos.',
+  },
+  BANK_RECONCILIATION_SUPPORT_REQUIRED: {
+    code: 'BANK_RECONCILIATION_SUPPORT_REQUIRED',
+    httpStatus: 400,
+    devMessage: 'Elige con qué registro de Vendix se cruza este movimiento.',
+  },
+  BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE: {
+    code: 'BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Ese registro no se puede cruzar: ya se usó, se anuló o no es de esta cuenta y periodo.',
+  },
+  BANK_RECONCILIATION_AMOUNT_MISMATCH: {
+    code: 'BANK_RECONCILIATION_AMOUNT_MISMATCH',
+    httpStatus: 409,
+    devMessage: 'El valor del banco y el de Vendix no coinciden.',
+  },
+  BANK_RECONCILIATION_GROUP_INVALID: {
+    code: 'BANK_RECONCILIATION_GROUP_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'Cruza un movimiento con uno o varios registros, o varios movimientos con un solo registro.',
+  },
+  BANK_RECONCILIATION_BALANCE_MISMATCH: {
+    code: 'BANK_RECONCILIATION_BALANCE_MISMATCH',
+    httpStatus: 409,
+    devMessage:
+      'Todo está cruzado, pero los saldos no coinciden. Revisa los saldos del extracto.',
+  },
+  BANK_RECONCILIATION_PENDING_ITEMS: {
+    code: 'BANK_RECONCILIATION_PENDING_ITEMS',
+    httpStatus: 409,
+    devMessage: 'Todavía hay movimientos sin cruzar.',
+  },
+  ACC_ENTRY_RECONCILED: {
+    code: 'ACC_ENTRY_RECONCILED',
+    httpStatus: 409,
+    devMessage:
+      'Este asiento hace parte de una conciliación bancaria completada y no se puede anular.',
+  },
   BANK_TRANSACTION_NOT_FOUND: {
     code: 'BANK_TRANSACTION_NOT_FOUND',
     httpStatus: 404,
@@ -6332,6 +6500,13 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid settlement status transition',
   },
+  /** QUI-1126: calculated with a previous formula, amounts are not valid. */
+  SETTLEMENT_STATUS_002: {
+    code: 'SETTLEMENT_STATUS_002',
+    httpStatus: 409,
+    devMessage:
+      'Esta liquidación se calculó con la fórmula anterior. Recalcúlala antes de aprobarla.',
+  },
   SETTLEMENT_CALC_001: {
     code: 'SETTLEMENT_CALC_001',
     httpStatus: 400,
@@ -6346,6 +6521,17 @@ export const ErrorCodes = {
     code: 'SETTLEMENT_VALIDATE_001',
     httpStatus: 400,
     devMessage: 'Employee is already terminated',
+  },
+  SETTLEMENT_VALIDATE_002: {
+    code: 'SETTLEMENT_VALIDATE_002',
+    httpStatus: 400,
+    devMessage:
+      'La fecha de terminación no puede ser anterior a la fecha de ingreso del empleado.',
+  },
+  SETTLEMENT_VALIDATE_003: {
+    code: 'SETTLEMENT_VALIDATE_003',
+    httpStatus: 400,
+    devMessage: 'Los días de salario pendiente no pueden ser negativos.',
   },
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: {
@@ -6392,6 +6578,49 @@ export const ErrorCodes = {
     code: 'OFFICIAL_UVT_YEAR_INVALID',
     httpStatus: 422,
     devMessage: 'Solo se puede registrar la UVT hasta el año siguiente.',
+  },
+  // QUI-1208: tabla oficial fiscal (súper admin) y su uso en las tiendas.
+  OFFICIAL_FISCAL_NOT_FOUND: {
+    code: 'OFFICIAL_FISCAL_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese dato de la tabla oficial no existe o no está vigente.',
+  },
+  OFFICIAL_FISCAL_EXISTS: {
+    code: 'OFFICIAL_FISCAL_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ya hay una versión de ese código con la misma fecha de inicio.',
+  },
+  OFFICIAL_FISCAL_INVALID: {
+    code: 'OFFICIAL_FISCAL_INVALID',
+    httpStatus: 422,
+    devMessage: 'Revisa los datos de la tabla oficial.',
+  },
+  OFFICIAL_FISCAL_LOCKED: {
+    code: 'OFFICIAL_FISCAL_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'Esa versión ya está vigente: crea una versión nueva para cambiarla.',
+  },
+  PROD_IVA_EXCLUDED_001: {
+    code: 'PROD_IVA_EXCLUDED_001',
+    httpStatus: 400,
+    devMessage:
+      'Un producto excluido no lleva IVA. Quita el IVA o desmarca «Excluido de IVA».',
+  },
+  PROD_FISCAL_CATEGORY_001: {
+    code: 'PROD_FISCAL_CATEGORY_001',
+    httpStatus: 400,
+    devMessage: 'Esa categoría fiscal no está vigente en la tabla oficial.',
+  },
+  OFFICIAL_DOCUMENT_NOT_FOUND: {
+    code: 'OFFICIAL_DOCUMENT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese documento no existe o ya no está publicado.',
+  },
+  OFFICIAL_DOCUMENT_FILE_INVALID: {
+    code: 'OFFICIAL_DOCUMENT_FILE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Sube un PDF, Excel (.xlsx o .xls) o CSV de máximo 20 MB.',
   },
   // FQ5 (RQ5.5, RQ5.6): exógena del generador actual.
   EXOGENOUS_FORMAT_UNAVAILABLE: {
@@ -6990,6 +7219,11 @@ export const ErrorCodes = {
     code: 'BULK_IMG_SESSION_EXPIRED',
     httpStatus: 404,
     devMessage: 'Analysis session not found or expired',
+  },
+  BULK_IMG_IN_PROGRESS: {
+    code: 'BULK_IMG_IN_PROGRESS',
+    httpStatus: 409,
+    devMessage: 'Another part of this image upload session is still running',
   },
   BULK_IMG_FORMAT_INVALID: {
     code: 'BULK_IMG_FORMAT_INVALID',
@@ -11011,6 +11245,34 @@ export const ErrorCodes = {
     code: 'CRM_CHAT_PAYMENT_003',
     httpStatus: 400,
     devMessage: 'Indica un monto mayor a cero o elige un pedido del cliente.',
+  },
+  // QUI-1312: orden desde los mensajes seleccionados.
+  CRM_CHAT_ORDER_001: {
+    code: 'CRM_CHAT_ORDER_001',
+    httpStatus: 422,
+    devMessage:
+      'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',
+  },
+  // `details.orders`: las que ya salieron de esos mensajes.
+  CRM_CHAT_ORDER_002: {
+    code: 'CRM_CHAT_ORDER_002',
+    httpStatus: 409,
+    devMessage: 'Estos mensajes ya generaron una orden.',
+  },
+  CRM_CHAT_ORDER_003: {
+    code: 'CRM_CHAT_ORDER_003',
+    httpStatus: 422,
+    devMessage: 'La forma de pago elegida ya no está disponible en la tienda.',
+  },
+  CRM_CHAT_ORDER_004: {
+    code: 'CRM_CHAT_ORDER_004',
+    httpStatus: 503,
+    devMessage: 'No se pudo crear la orden. Intenta de nuevo.',
+  },
+  CRM_CHAT_ORDER_005: {
+    code: 'CRM_CHAT_ORDER_005',
+    httpStatus: 422,
+    devMessage: 'El punto de venta está fuera del horario de atención.',
   },
   CRM_CHAT_QUOTE_001: {
     code: 'CRM_CHAT_QUOTE_001',

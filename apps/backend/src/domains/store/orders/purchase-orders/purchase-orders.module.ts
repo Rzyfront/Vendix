@@ -2,6 +2,7 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
 import { createPurchasingTools } from '../../../../ai-engine/tools/domains/purchasing.tools';
+import { createBulkPurchaseOrderTools } from '../../../../ai-engine/tools/domains/bulk-purchase-orders.tools';
 import { PurchaseOrdersController } from './purchase-orders.controller';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
@@ -85,6 +86,13 @@ export class PurchaseOrdersModule implements OnModuleInit {
         purchaseOrdersService: this.purchaseOrdersService,
         suppliersService: this.suppliersService,
         adjustmentsService: this.adjustmentsService,
+      }),
+    );
+
+    // `create_purchase_orders`: una orden por proveedor en una sola aprobación.
+    this.toolRegistry.registerMany(
+      createBulkPurchaseOrderTools({
+        purchaseOrdersService: this.purchaseOrdersService,
       }),
     );
   }

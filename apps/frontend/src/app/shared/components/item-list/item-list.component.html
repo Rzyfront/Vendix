@@ -82,7 +82,8 @@
                 >
                   @if (getAvatarUrl(item)) {
                     <img
-                      [src]="getAvatarUrl(item)"
+                      [appImage]="getAvatarUrl(item)"
+                      display="112px"
                       [alt]="getTitle(item)"
                       class="avatar-image"
                       (error)="$any($event.target).style.display = 'none'"

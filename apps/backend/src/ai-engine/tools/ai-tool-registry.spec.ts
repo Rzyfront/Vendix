@@ -678,13 +678,21 @@ describe('AIToolRegistry D0 execution contract', () => {
       );
       expect(result).toMatchObject(expected);
       expect(result.effect_status).not.toBe('applied');
+      // The body stays as the handler wrote it; a known code only gains its way out.
       expect(
-        await registry.executeTool(
-          'qa_tool',
-          { id: 1 },
-          { confirmationToken: 'single-use-qa' },
+        JSON.parse(
+          await registry.executeTool(
+            'qa_tool',
+            { id: 1 },
+            { confirmationToken: 'single-use-qa' },
+          ),
         ),
-      ).toBe(raw);
+      ).toEqual({
+        ...JSON.parse(raw),
+        ...(raw.includes('INV_STOCK_002') && {
+          next_step: expect.stringContaining('get_stock_levels'),
+        }),
+      });
     },
   );
   it('a write across HTTP must state application itself', async () => {

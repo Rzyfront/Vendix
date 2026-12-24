@@ -5,22 +5,16 @@ import { Router, provideRouter } from '@angular/router';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { MenuItem, SidebarComponent } from '../../../shared/components/sidebar/sidebar.component';
 import { ToastService } from '../../../shared/components/toast/toast.service';
-import { SETTINGS_SECTIONS_MENU_ENABLED, applySettingsSectionsMenu } from './settings-menu.util';
+import { applySettingsSectionsMenu } from './settings-menu.util';
 import { STORE_ADMIN_MENU_ITEMS } from './store-admin-menu-items';
 
 const tree = (): MenuItem[] => [...STORE_ADMIN_MENU_ITEMS];
 const settingsOf = (items: MenuItem[]): MenuItem => items.find((item) => item.label === 'Configuración')!;
 
 describe('Menú lateral · Configuración como modal de secciones (QUI-1228)', () => {
-  it('sigue apagado: el menú es exactamente el de hoy', () => {
-    const items = tree();
-    expect(SETTINGS_SECTIONS_MENU_ENABLED).toBeFalse();
-    expect(applySettingsSectionsMenu(items, SETTINGS_SECTIONS_MENU_ENABLED)).toBe(items);
-  });
-
-  it('encendido solo cambia Configuración, que conserva sus opciones y no gana ruta propia', () => {
+  it('solo cambia Configuración, que conserva sus opciones y no gana ruta propia', () => {
     const before = tree();
-    const after = applySettingsSectionsMenu(before, true);
+    const after = applySettingsSectionsMenu(before);
     after.forEach((item, index) => {
       if (item.label !== 'Configuración') expect(item).toBe(before[index]);
     });
@@ -29,7 +23,7 @@ describe('Menú lateral · Configuración como modal de secciones (QUI-1228)', (
   });
 
   describe('en el sidebar', () => {
-    const render = async (enabled: boolean) => {
+    const render = async () => {
       TestBed.configureTestingModule({
         providers: [
           provideZonelessChangeDetection(),
@@ -39,7 +33,7 @@ describe('Menú lateral · Configuración como modal de secciones (QUI-1228)', (
         ],
       });
       const fixture = TestBed.createComponent(SidebarComponent);
-      fixture.componentRef.setInput('menuItems', applySettingsSectionsMenu(tree(), enabled));
+      fixture.componentRef.setInput('menuItems', applySettingsSectionsMenu(tree()));
       const mobile = signal(false);
       (fixture.componentInstance as { isMobile: unknown }).isMobile = mobile;
       await fixture.whenStable();
@@ -51,15 +45,8 @@ describe('Menú lateral · Configuración como modal de secciones (QUI-1228)', (
       return { fixture, mobile, requested, entry };
     };
 
-    it('apagado, se despliega como siempre', async () => {
-      const { entry, requested } = await render(false);
-      expect(entry.nextElementSibling?.classList).toContain('submenu');
-      entry.click();
-      expect(requested).not.toHaveBeenCalled();
-    });
-
-    it('encendido, pide abrir el modal sin navegar ni desplegar', async () => {
-      const { entry, requested } = await render(true);
+    it('pide abrir el modal sin navegar ni desplegar', async () => {
+      const { entry, requested } = await render();
       expect(entry.nextElementSibling).toBeNull();
       const url = TestBed.inject(Router).url;
       entry.click();
@@ -68,7 +55,7 @@ describe('Menú lateral · Configuración como modal de secciones (QUI-1228)', (
     });
 
     it('en celular va a la lista de secciones a pantalla completa', async () => {
-      const { fixture, entry, mobile, requested } = await render(true);
+      const { fixture, entry, mobile, requested } = await render();
       mobile.set(true);
       entry.click();
       await fixture.whenStable();
@@ -77,7 +64,7 @@ describe('Menú lateral · Configuración como modal de secciones (QUI-1228)', (
     });
 
     it('queda marcada en sus secciones y en las pantallas de siempre', async () => {
-      const { fixture, entry } = await render(true);
+      const { fixture, entry } = await render();
       const router = TestBed.inject(Router);
       for (const [url, active] of [
         ['/admin/configuracion/ventas', true],

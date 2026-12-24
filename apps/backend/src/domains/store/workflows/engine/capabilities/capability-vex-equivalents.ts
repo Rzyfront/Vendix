@@ -27,7 +27,7 @@ export const CAPABILITY_VEX_EQUIVALENTS: Partial<Record<WorkflowVendixActionName
   'vendix.booking.create': 'manage_bookings',
   // QUI-1225 (F3)
   'vendix.customer.find': 'find_customer',
-  'vendix.product.find': 'find_product',
+  'vendix.product.find': 'find_products',
   'vendix.order.find': 'list_orders',
   'vendix.supplier.find': 'find_supplier',
   'vendix.inventory.get_stock': 'get_stock_levels',

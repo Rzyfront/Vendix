@@ -11,6 +11,7 @@ import {
 import { assertPlanDurationKeepsActivities } from '../reservations/service-plans/service-plan-duration.util';
 import { derivePlanDurationDays } from '../reservations/service-plans/service-plan-pricing.util';
 import { shouldDerivePlanDays } from '@common/utils/service-rules.util';
+import { randomUUID } from 'crypto';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 // El ranking de "más vendidos" NO define su propio criterio de venta: reutiliza
@@ -63,6 +64,7 @@ import {
   syncProductSaleUoms,
   SaleUomRow,
 } from './services/sale-uoms-sync.util';
+import { PRODUCT_NOT_PLAN_WHERE } from './services/product-plan.util';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   assertSaleUomsValid as assertSaleUomsValidShared,
@@ -104,7 +106,19 @@ import {
 } from '@common/helpers/s3-path.helper';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { assertOptimisticPriceGuard } from './services/optimistic-price-guard';
+import {
+  assertOptimisticPriceGuard,
+  type OptimisticExpectedValues,
+} from './services/optimistic-price-guard';
+import {
+  PRODUCT_TAX_CHANGE_ACTION,
+  type ProductTaxAssignmentState,
+  type ProductTaxChangeOptions,
+  type ProductTaxState,
+  productTaxConflict,
+  productTaxStateJson,
+  sameProductTaxState,
+} from './services/product-tax-change.util';
 import { operationIsGoverned } from '../workflows/gates/approval-gate';
 import { ImageContext } from '@common/config/image-presets';
 import { AIEngineService } from '../../../ai-engine/ai-engine.service';
@@ -172,7 +186,14 @@ import {
 } from './services/product-search-trigram.util';
 import type { SearchRankMeta } from '@common/responses/response.interface';
 import { createHash } from 'node:crypto';
-import { assertProductTaxComboValid } from './services/product-tax-combination.util';
+import {
+  assertProductTaxComboValid,
+  effectiveTaxType,
+} from './services/product-tax-combination.util';
+import {
+  colombiaToday,
+  resolveOfficialFiscalTable,
+} from '@common/services/official-fiscal-resolver';
 import {
   assertBarcodeUnique as assertBarcodeUniqueIn,
   findDuplicateBarcodes as findDuplicateBarcodesIn,
@@ -335,20 +356,6 @@ interface OnlinePurchaseData {
   online_purchase_generated_at: Date;
 }
 
-/**
- * Products that are NOT a service plan (`isPlanProduct`: a booked group
- * package, except a station-rate package). Positive form so a NULL
- * `service_pricing_type` (any normal product or service) stays listed.
- */
-const PRODUCT_NOT_PLAN_WHERE: Prisma.productsWhereInput = {
-  OR: [
-    { service_pricing_type: null },
-    { service_pricing_type: { not: 'package' } },
-    { requires_booking: false },
-    { requires_station: true, rental_pricing_mode: 'station_rate' },
-  ],
-};
-
 @Injectable()
 export class ProductsService {
   private readonly logger = new Logger(ProductsService.name);
@@ -499,6 +506,82 @@ export class ProductsService {
       return;
     }
     assertCanChargeVat(fiscalData, 'product');
+  }
+
+  /**
+   * QUI-1208 — «Excluido» (no causa IVA) y «exento» (IVA 0 %) son figuras
+   * distintas: un producto excluido no puede llevar una categoría de IVA.
+   *
+   * - Se pide excluido y queda con IVA ⇒ 400.
+   * - Era excluido y se le asigna IVA sin mencionar la marca (edición masiva,
+   *   importación) ⇒ deja de ser excluido.
+   *
+   * Un producto que ni es ni pide ser excluido no hace ninguna consulta.
+   */
+  private async resolveIvaExcluded(params: {
+    requested?: boolean;
+    current: boolean;
+    tax_category_ids?: number[];
+    product_id?: number;
+  }): Promise<boolean | undefined> {
+    const { requested, current, product_id } = params;
+    if (!(requested ?? current)) return requested;
+
+    let ids = params.tax_category_ids;
+    if (ids === undefined && product_id !== undefined) {
+      const assigned = await this.prisma.product_tax_assignments.findMany({
+        where: { product_id },
+        select: { tax_category_id: true },
+      });
+      ids = assigned.map((row) => row.tax_category_id);
+    }
+    if (!ids?.length) return requested;
+
+    const categories = await this.prisma.tax_categories.findMany({
+      where: { id: { in: ids } },
+      select: { tax_type: true },
+    });
+    const has_iva = categories.some(
+      (category) => effectiveTaxType(category.tax_type) === 'iva',
+    );
+    if (!has_iva) return requested;
+    if (requested) {
+      throw new VendixHttpException(ErrorCodes.PROD_IVA_EXCLUDED_001);
+    }
+    return false;
+  }
+
+  /** Impuestos asignados con su nombre, para el registro de cambios. */
+  private async readTaxAssignments(
+    tx: Pick<Prisma.TransactionClient, 'product_tax_assignments'>,
+    product_id: number,
+  ): Promise<ProductTaxAssignmentState[]> {
+    const rows = await tx.product_tax_assignments.findMany({
+      where: { product_id },
+      select: {
+        tax_category_id: true,
+        is_inclusive: true,
+        tax_categories: { select: { name: true } },
+      },
+      orderBy: { tax_category_id: 'asc' },
+    });
+    return rows.map((row) => ({
+      tax_category_id: row.tax_category_id,
+      is_inclusive: row.is_inclusive === true,
+      name: row.tax_categories?.name ?? null,
+    }));
+  }
+
+  /** La categoría fiscal elegida debe estar vigente en la tabla oficial. */
+  private async assertFiscalCategoryExists(code: string): Promise<void> {
+    const table = await resolveOfficialFiscalTable(this.prisma, {
+      kind: 'product_category',
+      on_date: colombiaToday(),
+      codes: [code],
+    });
+    if (!table.has(code)) {
+      throw new VendixHttpException(ErrorCodes.PROD_FISCAL_CATEGORY_001);
+    }
   }
 
   /**
@@ -1475,6 +1558,15 @@ export class ProductsService {
         // uso se descartaban y se persistían los flags crudos del cliente.
       } = sanitizedDto;
 
+      if (productData.fiscal_category_code) {
+        await this.assertFiscalCategoryExists(productData.fiscal_category_code);
+      }
+      await this.resolveIvaExcluded({
+        requested: productData.iva_excluded,
+        current: false,
+        tax_category_ids: tax_category_ids ?? [],
+      });
+
       if (!productData.is_recurring) {
         productData.recurrence_interval_days = null;
       }
@@ -1580,27 +1672,17 @@ export class ProductsService {
                   prisma,
                 );
 
-              // Process variant image if base64 provided
-              if (
-                variant_image_url &&
-                variant_image_url.startsWith('data:image')
-              ) {
-                const { org, store: storeCtx } =
-                  await this.getStoreWithOrgContext(store_id);
-                const basePath = this.s3PathHelper.buildProductPath(
-                  org,
-                  storeCtx,
-                );
-                const uploadResult = await this.s3Service.uploadBase64(
-                  variant_image_url,
-                  `${basePath}/${slug}-variant-${createdVariant.id}-${Date.now()}`,
-                  undefined,
-                  { generateThumbnail: true, context: ImageContext.PRODUCT },
-                );
+              // Imagen de la variante: ya subida (clave) o en base64
+              const variantImageKey = await this.storeVariantImage(
+                variant_image_url,
+                `${slug}-variant-${createdVariant.id}`,
+                store_id,
+              );
+              if (variantImageKey) {
                 const variantImage = await prisma.product_images.create({
                   data: {
                     product_id: product.id,
-                    image_url: uploadResult.key,
+                    image_url: variantImageKey,
                     is_main: false,
                   },
                 });
@@ -4531,7 +4613,7 @@ export class ProductsService {
        * write transaction; if any changed, nothing is written and a conflict
        * is thrown, so a relative adjustment never overwrites a concurrent edit.
        */
-      expected_values?: Record<string, Prisma.Decimal | number | string | null>;
+      expected_values?: OptimisticExpectedValues;
       /**
        * Incremental category change (bulk ADD/REMOVE, QUI-753): inserts the
        * missing links (`skipDuplicates`) and deletes only the given ones,
@@ -4540,6 +4622,11 @@ export class ProductsService {
        * Ignored when the DTO carries `category_ids` (full replace).
        */
       category_delta?: { add: number[]; remove: number[] };
+      /**
+       * QUI-1209 — vía y lote con que se registra un cambio de impuesto. Sin
+       * ella el cambio se registra igual, como `manual`.
+       */
+      tax_change?: ProductTaxChangeOptions;
     },
   ): Promise<any> {
     // Fase 1: pure-ingredient sanitization. Idempotent.
@@ -4931,6 +5018,22 @@ export class ProductsService {
         ...productData
       } = sanitizedDto as UpdateProductDto & { price?: number };
 
+      const restoringTax = options?.tax_change?.via === 'revert';
+      if (
+        !restoringTax &&
+        productData.fiscal_category_code &&
+        productData.fiscal_category_code !== existingProduct.fiscal_category_code
+      ) {
+        await this.assertFiscalCategoryExists(productData.fiscal_category_code);
+      }
+      const iva_excluded = await this.resolveIvaExcluded({
+        requested: productData.iva_excluded,
+        current: existingProduct.iva_excluded === true,
+        tax_category_ids,
+        product_id: id,
+      });
+      if (iva_excluded !== undefined) productData.iva_excluded = iva_excluded;
+
       if (productData.is_recurring === false) {
         productData.recurrence_interval_days = null;
       }
@@ -5034,6 +5137,50 @@ export class ProductsService {
             );
           }
 
+          // QUI-1209 — con `expected`, la fila del producto se bloquea antes de
+          // comparar: nadie puede cambiarle el impuesto entre medio.
+          const taxChange = options?.tax_change;
+          const fiscalFlagsChange =
+            (productData.iva_excluded !== undefined &&
+              productData.iva_excluded !==
+                (existingProduct.iva_excluded === true)) ||
+            (productData.fiscal_category_code !== undefined &&
+              (productData.fiscal_category_code ?? null) !==
+                (existingProduct.fiscal_category_code ?? null));
+          const touchesTax =
+            tax_category_ids !== undefined ||
+            fiscalFlagsChange ||
+            !!taxChange?.expected;
+          if (taxChange?.expected) {
+            const locked = await prisma.products.updateMany({
+              where: {
+                id,
+                store_id: existingProduct.store_id,
+                iva_excluded: taxChange.expected.iva_excluded,
+                fiscal_category_code: taxChange.expected.fiscal_category_code,
+              },
+              data: { updated_at: new Date() },
+            });
+            if (locked.count === 0) throw productTaxConflict();
+          }
+          // Sin `expected`, la fila también se bloquea antes de leer el «antes»:
+          // lo leído fuera de la transacción puede estar viejo.
+          let flagsBefore: {
+            iva_excluded: boolean | null;
+            fiscal_category_code: string | null;
+          } = existingProduct;
+          if (touchesTax && !taxChange?.expected) {
+            await prisma.products.updateMany({
+              where: { id, store_id: existingProduct.store_id },
+              data: { updated_at: new Date() },
+            });
+            flagsBefore =
+              (await prisma.products.findFirst({
+                where: { id, store_id: existingProduct.store_id },
+                select: { iva_excluded: true, fiscal_category_code: true },
+              })) ?? existingProduct;
+          }
+
           // La conversión va PRIMERO y en la misma transacción: si algo no
           // divide exacto, el producto no llega a cambiar de unidad.
           if (pendingUomConversion) {
@@ -5066,6 +5213,22 @@ export class ProductsService {
               updated_at: new Date(),
             } as any,
           });
+
+          // Impuesto antes del cambio, ya con la fila del producto bloqueada.
+          const taxBefore: ProductTaxState | null = touchesTax
+            ? {
+                assignments: await this.readTaxAssignments(prisma, id),
+                iva_excluded: flagsBefore.iva_excluded === true,
+                fiscal_category_code: flagsBefore.fiscal_category_code ?? null,
+              }
+            : null;
+          if (
+            taxBefore &&
+            taxChange?.expected &&
+            !sameProductTaxState(taxBefore, taxChange.expected)
+          ) {
+            throw productTaxConflict();
+          }
 
           // Actualizar categorías si se proporcionan
           if (category_ids !== undefined) {
@@ -5192,12 +5355,17 @@ export class ProductsService {
               where: { product_id: id },
               select: { tax_category_id: true, is_inclusive: true },
             });
-            assertProductTaxComboValid(tax_categories, {
-              storeId: existingProduct.store_id,
-              existingTaxCategoryIds: previous.map((a) => a.tax_category_id),
-            });
+            // Deshacer un lote (QUI-1209) devuelve el estado que ya existía,
+            // aunque sea un catálogo antiguo que hoy no se podría elegir.
+            if (!restoringTax) {
+              assertProductTaxComboValid(tax_categories, {
+                storeId: existingProduct.store_id,
+                existingTaxCategoryIds: previous.map((a) => a.tax_category_id),
+              });
+            }
             // F4 — resolver tax_type de las categorías para bloquear IVA en
             // comercios no responsables antes de escribir las asignaciones.
+            // También al deshacer: la responsabilidad pudo cambiar desde entonces.
             await this.assertProductVatAssignmentAllowed(tax_categories);
 
             const catalogById = new Map<number, (typeof tax_categories)[number]>(
@@ -5246,6 +5414,47 @@ export class ProductsService {
                   product_id: id,
                   tax_category_id,
                   ...(is_inclusive ? { is_inclusive: true } : {}),
+                },
+              });
+            }
+          }
+
+          // QUI-1209 — mismo registro para el formulario, el Excel y Vex.
+          if (taxBefore) {
+            const taxAfter: ProductTaxState = {
+              assignments:
+                tax_category_ids === undefined
+                  ? taxBefore.assignments
+                  : await this.readTaxAssignments(prisma, id),
+              iva_excluded:
+                productData.iva_excluded ?? taxBefore.iva_excluded,
+              fiscal_category_code:
+                productData.fiscal_category_code === undefined
+                  ? taxBefore.fiscal_category_code
+                  : (productData.fiscal_category_code ?? null),
+            };
+            if (!sameProductTaxState(taxBefore, taxAfter)) {
+              await prisma.audit_logs.create({
+                data: {
+                  user_id: user_id ?? null,
+                  store_id: existingProduct.store_id,
+                  organization_id: context?.organization_id ?? null,
+                  action: PRODUCT_TAX_CHANGE_ACTION,
+                  resource: 'products',
+                  resource_id: id,
+                  request_id: RequestContextService.getRequestId() ?? null,
+                  old_values: productTaxStateJson(taxBefore),
+                  new_values: productTaxStateJson(taxAfter),
+                  metadata: {
+                    via: taxChange?.via ?? 'manual',
+                    // Sin lote (un solo producto) lleva uno propio: así se deshace.
+                    batch_id: taxChange?.batch_id ?? randomUUID(),
+                    reason: taxChange?.reason?.slice(0, 500) ?? null,
+                    ...(taxChange?.reverts_batch_id && {
+                      reverts_batch_id: taxChange.reverts_batch_id,
+                    }),
+                    product_name: product.name ?? existingProduct.name,
+                  },
                 },
               });
             }
@@ -5542,30 +5751,26 @@ export class ProductsService {
                 );
               };
 
-              // Process variant image: null = clear, data:image = replace, otherwise preserve
+              // Imagen de la variante: null = quitar; foto ya subida (clave) o
+              // base64 = reemplazar; cualquier otro valor = conservar.
               if (variant_image_url === null) {
                 await deletePreviousVariantImage();
               } else if (
-                typeof variant_image_url === 'string' &&
-                variant_image_url.startsWith('data:image')
+                variant_image_url !== previousImageKey &&
+                this.isNewVariantImage(
+                  variant_image_url,
+                  existingProduct.store_id,
+                )
               ) {
                 await deletePreviousVariantImage();
-                const { org, store: storeCtx } =
-                  await this.getStoreWithOrgContext(existingProduct.store_id);
-                const basePath = this.s3PathHelper.buildProductPath(
-                  org,
-                  storeCtx,
-                );
-                const uploadResult = await this.s3Service.uploadBase64(
-                  variant_image_url,
-                  `${basePath}/${product.slug}-variant-${variantId}-${Date.now()}`,
-                  undefined,
-                  { generateThumbnail: true, context: ImageContext.PRODUCT },
-                );
                 const variantImage = await prisma.product_images.create({
                   data: {
                     product_id: id,
-                    image_url: uploadResult.key,
+                    image_url: (await this.storeVariantImage(
+                      variant_image_url,
+                      `${product.slug}-variant-${variantId}`,
+                      existingProduct.store_id,
+                    )) as string,
                     is_main: false,
                   },
                 });
@@ -7060,7 +7265,20 @@ export class ProductsService {
   async updateVariant(
     variantId: number,
     updateVariantDto: UpdateProductVariantDto,
+    options?: {
+      expected_values?: OptimisticExpectedValues;
+      expected_product_values?: OptimisticExpectedValues;
+    },
   ) {
+    if (options?.expected_values || options?.expected_product_values) {
+      return this.productVariantService.updateVariant(
+        variantId,
+        updateVariantDto,
+        undefined,
+        options.expected_values,
+        options.expected_product_values,
+      );
+    }
     return this.productVariantService.updateVariant(
       variantId,
       updateVariantDto,
@@ -7276,6 +7494,45 @@ export class ProductsService {
     }
 
     return 'Link y QR de compra online listos.';
+  }
+
+  /**
+   * ¿El valor trae una foto nueva para la variante? Base64, o la clave de una
+   * foto ya subida a la carpeta de productos de ESTA tienda. Un enlace firmado
+   * es la foto actual que el cliente devuelve: se conserva.
+   */
+  private isNewVariantImage(
+    value: string | null | undefined,
+    storeId: number,
+  ): value is string {
+    return (
+      typeof value === 'string' &&
+      (value.startsWith('data:image') ||
+        isStoreProductImageKey(
+          value,
+          storeId,
+          RequestContextService.getOrganizationId(),
+        ))
+    );
+  }
+
+  /** Clave de la foto de la variante; `null` si el valor no trae una nueva. */
+  private async storeVariantImage(
+    value: string | null | undefined,
+    fileName: string,
+    storeId: number,
+  ): Promise<string | null> {
+    if (!this.isNewVariantImage(value, storeId)) return null;
+    if (!value.startsWith('data:image')) return value;
+    const { org, store } = await this.getStoreWithOrgContext(storeId);
+    const basePath = this.s3PathHelper.buildProductPath(org, store);
+    const { key } = await this.s3Service.uploadBase64(
+      value,
+      `${basePath}/${fileName}-${Date.now()}`,
+      undefined,
+      { generateThumbnail: true, context: ImageContext.PRODUCT },
+    );
+    return key;
   }
 
   private async handleImageUploads(
@@ -8100,6 +8357,101 @@ export class ProductsService {
         },
       },
     });
+  }
+
+  /**
+   * Contexto de `set_prices`: lo mismo que `findProductForPriceChangeForAgent`
+   * para una lista o una categoría entera, más el costo, la escala del precio
+   * y las variantes con unidades apartadas (`updateVariant` las rechaza). Un
+   * número fijo de lecturas, sin importar cuántos productos vengan.
+   */
+  async findProductsForPriceChangeForAgent(params: {
+    ids?: number[];
+    category_id?: number;
+    take: number;
+  }): Promise<{
+    products: any[];
+    total: number;
+    reserved_variant_ids: number[];
+  }> {
+    const where: Prisma.productsWhereInput = params.category_id
+      ? {
+          state: 'active',
+          product_categories: { some: { category_id: params.category_id } },
+        }
+      : { id: { in: params.ids ?? [] } };
+    const products = await this.prisma.products.findMany({
+      where,
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      take: params.take,
+      select: {
+        id: true,
+        name: true,
+        sku: true,
+        state: true,
+        base_price: true,
+        sale_price: true,
+        is_on_sale: true,
+        cost_price: true,
+        price_unit_quantity: true,
+        // `is_inclusive`: ver findProductPricingForAgent.
+        product_tax_assignments: {
+          select: {
+            is_inclusive: true,
+            tax_categories: {
+              select: {
+                is_inclusive: true,
+                tax_rates: { select: { rate: true, is_inclusive: true } },
+              },
+            },
+          },
+        },
+        // Presentaciones y tarifas con precio fijo: no siguen al precio normal.
+        price_tier_overrides: {
+          where: {
+            override_price: { not: null },
+            price_tier: { is_active: true },
+          },
+          select: {
+            variant_id: true,
+            price_tier: { select: { name: true } },
+          },
+        },
+        product_variants: {
+          orderBy: { id: 'asc' },
+          select: {
+            id: true,
+            name: true,
+            sku: true,
+            price_override: true,
+            sale_price: true,
+            is_on_sale: true,
+            cost_price: true,
+          },
+        },
+      },
+    });
+    const variantIds = products.flatMap((product) =>
+      product.product_variants.map((variant) => variant.id),
+    );
+    const total =
+      products.length < params.take
+        ? products.length
+        : await this.prisma.products.count({ where });
+    const reservations = variantIds.length
+      ? await this.prisma.stock_reservations.findMany({
+          where: { product_variant_id: { in: variantIds }, status: 'active' },
+          select: { product_variant_id: true },
+          distinct: ['product_variant_id'],
+        })
+      : [];
+    return {
+      products,
+      total,
+      reserved_variant_ids: reservations.map((row) =>
+        Number(row.product_variant_id),
+      ),
+    };
   }
 
   /**

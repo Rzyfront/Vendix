@@ -259,7 +259,7 @@ describe('variants.tools · contrato canónico T4', () => {
       expect(deps.productsService.createVariant).not.toHaveBeenCalled();
     });
 
-    it('(c) producto inexistente → {error, next_step} hacia find_product', async () => {
+    it('(c) producto inexistente → {error, next_step} hacia find_products', async () => {
       const { deps, tools } = buildTools();
       deps.productsService.findProductVariantWriteContextForAgent.mockResolvedValue(
         {
@@ -278,7 +278,7 @@ describe('variants.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'No existe un producto con id 999 en esta tienda.',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
       expect(deps.productsService.createVariant).not.toHaveBeenCalled();
     });
@@ -642,7 +642,7 @@ describe('variants.tools · contrato canónico T4', () => {
         stock_quantity: 5,
       });
 
-      expect(answer.error).toContain('INV_STOCK_001');
+      expect(answer.code).toBe('INV_STOCK_001');
       expect(answer.error).toContain('varias ubicaciones');
     });
   });
@@ -823,7 +823,7 @@ describe('variants.tools · contrato canónico T4', () => {
         product_variant_id: 2,
       });
 
-      expect(answer.error).toContain('PROD_VARIANT_HAS_STOCK_001');
+      expect(answer.code).toBe('PROD_VARIANT_HAS_STOCK_001');
       expect(answer.error).toContain('3 unidad(es) en existencia');
       expect(answer.next_step).toContain('adjust_stock');
     });

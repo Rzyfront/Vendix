@@ -154,7 +154,7 @@ import { ToastService } from "../../../../../../shared/components/toast/toast.se
   ],
 })
 export class PopHeaderComponent {
-  private popCartService = inject(PopCartService);
+  protected popCartService = inject(PopCartService);
   private suppliersService = inject(SuppliersService);
   private inventoryService = inject(InventoryService);
   private toastService = inject(ToastService);

@@ -27,7 +27,7 @@ import { MultiSelectorComponent } from '../multi-selector/multi-selector.compone
 import { DateRangeFilterComponent } from '../date-range-filter/date-range-filter.component';
 import { DateRangeFilter } from '../../interfaces/date-range-filter.interface';
 
-import { describeRange, shortDay } from '../../utils/date-range-presets.util';
+import { describeOpenRange, shortDay } from '../../utils/date-range-presets.util';
 
 import {
   ActiveFilterChip,
@@ -204,8 +204,8 @@ export class OptionsDropdownComponent {
 
   private describeFilterValue(filter: FilterConfig, values: FilterValues): string {
     if (filter.type === 'date-range') {
-      const range = this.getDateRangeValue(filter);
-      return range ? describeRange(range.start_date, range.end_date) : '';
+      const { startKey, endKey } = this.dateRangeKeys(filter);
+      return describeOpenRange(values[startKey], values[endKey]);
     }
     const labelOf = (value: string) =>
       filter.options?.find((o) => String(o.value) === value)?.label ?? value;
@@ -396,12 +396,14 @@ export class OptionsDropdownComponent {
     const end = values[endKey];
     const preset = values[presetKey];
 
-    if (typeof start !== 'string' || typeof end !== 'string' || !start || !end) {
-      return undefined;
-    }
+    const start_date = typeof start === 'string' ? start : '';
+    const end_date = typeof end === 'string' ? end : '';
+    // Un filtro opcional puede tener sólo «Desde» o sólo «Hasta».
+    const openEnded = filter.calendar && filter.emptyWhenUnset && !filter.requireBothEnds;
+    if (openEnded ? !start_date && !end_date : !start_date || !end_date) return undefined;
     return {
-      start_date: start,
-      end_date: end,
+      start_date,
+      end_date,
       preset: (typeof preset === 'string' && preset
         ? preset
         : undefined) as DateRangeFilter['preset'],

@@ -1,5 +1,6 @@
 import { InvoiceFlowService } from './invoice-flow.service';
 import { CustomerFiscalIdentityValidator } from '../validators/customer-fiscal-identity.validator';
+import { UblCommonBuilder } from '../providers/dian-direct/xml/ubl-common.builder';
 import { FiscalDocumentValidator } from '../validators/fiscal-document.validator';
 
 /**
@@ -61,6 +62,37 @@ describe('InvoiceFlowService · desglose de tributos por línea', () => {
   };
 
   describe('desglose persistido', () => {
+    it('la línea excluida calla su grupo junto a una exenta, que declara IVA 0 % (QUI-1208)', () => {
+      const exempt = {
+        invoice_item_id: 1,
+        tax_name: 'IVA',
+        tax_rate: 0,
+        taxable_amount: 1000,
+        tax_amount: 0,
+        tax_type: 'iva',
+      };
+      const lines: any[] = [line(1000, 0), line(2000, 0)];
+      attach(lines, [{ id: 1 }, { id: 2, iva_excluded: true }], [exempt]);
+
+      expect(lines[0].taxes).toEqual([expect.objectContaining({ tax_rate: '0.00' })]);
+      expect(lines[0].omit_tax_total).toBeUndefined();
+      expect(lines[1].omit_tax_total).toBe(true);
+      // Cabecera: solo la base exenta (FAU04 suma lo que las líneas declaran).
+      const header: any = [{ tax_name: 'IVA', tax_rate: '0.00', tax_type: 'iva' }];
+      expect(lines.map((l) => UblCommonBuilder.lineTaxableContribution(l, header))).toEqual([
+        '1000.00',
+        null,
+      ]);
+    });
+
+    it('la línea sin tributo que nadie marcó excluida queda como siempre', () => {
+      const lines: any[] = [line(1000, 0), line(2000, 0)];
+      attach(lines, [{ id: 1 }, { id: 2 }], [
+        { invoice_item_id: 1, tax_name: 'IVA', tax_rate: 0, taxable_amount: 1000, tax_amount: 0, tax_type: 'iva' },
+      ]);
+      expect(lines[1]).not.toHaveProperty('omit_tax_total');
+    });
+
     it('le da a cada línea SU tributo en una cuenta mixta IVA + INC', () => {
       const lines = [line(100000, 19000), line(50000, 4000)];
       const rows = [

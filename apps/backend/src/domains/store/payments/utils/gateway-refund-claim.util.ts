@@ -67,6 +67,52 @@ export function readVoidNoticedAt(response: unknown): string | null {
   return typeof at === 'string' ? at : null;
 }
 
+const throughGateway = (refund: { refund_method?: string | null }): boolean =>
+  refund.refund_method === 'original_payment' || refund.refund_method === 'gateway';
+
+/**
+ * QUI-1360 — ¿el cliente ya recibió este pago COMPLETO, con lo que pagó de más? El
+ * pago puede seguir `succeeded`: la venta ya no debía nada y nadie lo movió.
+ *   · Por la pasarela: Wompi solo anula el cobro entero.
+ *   · A mano, al cerrar por otro medio una devolución pedida a la pasarela: no trae
+ *     productos y cubre todo el pago. La de una venta cancelada devuelve solo lo
+ *     que se le aplicó, y su sobrante sigue siendo del cliente.
+ */
+export function paymentFullyReturned(
+  payment: { id: number; amount?: unknown; gateway_response?: unknown },
+  refunds: ReadonlyArray<{
+    state: string;
+    payment_id?: number | null;
+    refund_method?: string | null;
+    amount?: unknown;
+    withholding_reversed?: unknown;
+    refund_items?: readonly unknown[] | null;
+  }>,
+): boolean {
+  const cents = (value: unknown) => Math.round(Number(value || 0) * 100);
+  return (
+    readVoidNoticedAt(payment.gateway_response) !== null ||
+    refunds.some(
+      (refund) =>
+        refund.payment_id === payment.id &&
+        refund.state === refunds_state_enum.completed &&
+        (throughGateway(refund) ||
+          (!refund.refund_items?.length &&
+            cents(refund.amount) - cents(refund.withholding_reversed) >= cents(payment.amount))),
+    )
+  );
+}
+
+/** Lo que `paymentFullyReturned` lee de cada reembolso. */
+export const RETURNED_PAYMENT_REFUND_SELECT = {
+  state: true,
+  payment_id: true,
+  refund_method: true,
+  amount: true,
+  withholding_reversed: true,
+  refund_items: { select: { id: true } },
+} as const;
+
 /**
  * Pagos que la pasarela ya anuló y Vendix todavía cuenta como dinero recibido:
  * devolverlos por otro medio le daría el dinero dos veces al cliente. No cuentan los
@@ -85,7 +131,7 @@ export function voidedPaymentsStillHeld<
     (refunds ?? []).some(
       (r) =>
         r.payment_id === paymentId &&
-        (r.refund_method === 'original_payment' || r.refund_method === 'gateway') &&
+        throughGateway(r) &&
         (r.state === refunds_state_enum.completed ||
           (OPEN_GATEWAY_REFUND_STATES as string[]).includes(r.state)),
     );
@@ -125,6 +171,8 @@ export interface CancellationUnreturnedEvent {
   amount: number;
   /** `true`: la pasarela todavía no confirma. `false`: no lo devolvió. */
   awaiting_gateway: boolean;
+  /** Se había abonado con saldo a favor del cliente: la pasarela no interviene. */
+  customer_credit?: boolean;
 }
 
 /** La pasarela avisó que devolvió un pago que Vendix no tenía cerrado como devuelto por ella. */

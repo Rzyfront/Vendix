@@ -424,6 +424,9 @@ const TRANSACTIONAL: Record<string, string> = {
     TRANSFER_DOC,
   'domains/store/orders/stock-transfers/stock-transfers.controller.ts#StockTransfersController.update':
     TRANSFER_DOC,
+  // QUI-1312: una sola orden, con el mismo cuerpo que el POS.
+  'domains/store/customers/crm/chat-orders/chat-orders.controller.ts#ChatOrdersController.create':
+    POS,
   'domains/store/payments/payments.controller.ts#PaymentsController.processPaymentWithOrder':
     POS,
   'domains/store/payments/payments.controller.ts#PaymentsController.processPosPayment':
@@ -542,6 +545,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/accounting/bank-reconciliation/bank-accounts.controller.ts#BankAccountsController.update':
     SINGLE_RECORD,
+  'domains/store/accounting/bank-reconciliation/reconciliation.controller.ts#ReconciliationController.groupMatch':
+    SELECTION_ACTION,
   'domains/store/ai-chat/ai-chat.controller.ts#AIChatController.createStreamIntent':
     SINGLE_RECORD,
   'domains/store/apps/media/app-media.controller.ts#AppMediaController.upload':
@@ -656,6 +661,12 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/product-options/product-options.controller.ts#ProductOptionsController.replace':
     SINGLE_RECORD,
+  // QUI-1209: el archivo solo se compara y no se guarda; se aplica después, con
+  // aprobación y de a 100. Corrige UN campo de productos que ya existen y Rafael
+  // pidió esta vía. El importador aún no carga (llega en O5): al llegar, decidir
+  // si pasa a ser destino suyo.
+  'domains/store/products/tax-review/product-taxes.controller.ts#ProductTaxesController.previewExcel':
+    READ_ONLY,
   'domains/store/products/products.controller.ts#ProductsController.create':
     SINGLE_RECORD,
   'domains/store/products/products.controller.ts#ProductsController.update':
@@ -758,6 +769,8 @@ const NOT_BULK: Record<string, string> = {
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/notification-sounds/notification-sounds.controller.ts#NotificationSoundsController.create':
     MEDIA_OR_ATTACHMENT,
+  'domains/superadmin/official-fiscal/reference-documents.controller.ts#ReferenceDocumentsController.create':
+    MEDIA_OR_ATTACHMENT,
   'domains/superadmin/organizations/organizations.controller.ts#OrganizationsController.create':
     SINGLE_RECORD,
   'domains/superadmin/organizations/organizations.controller.ts#OrganizationsController.update':
@@ -808,6 +821,9 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/support/tickets/tickets.controller.ts#TicketsController.update':
     SINGLE_RECORD,
+  // Convierte una sola foto para verla; no guarda nada.
+  'upload/upload.controller.ts#UploadController.getImagePreview':
+    MEDIA_OR_ATTACHMENT,
   'upload/upload.controller.ts#UploadController.uploadFile':
     MEDIA_OR_ATTACHMENT,
 };

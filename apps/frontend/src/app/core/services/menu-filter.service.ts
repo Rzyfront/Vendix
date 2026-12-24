@@ -83,6 +83,9 @@ import {
  */
 export const PANEL_UI_TERMINAL_ROUTE = '/admin/settings/general';
 
+/** Where the modules of the whole store are turned on and off. */
+const STORE_MODULES_ROUTE = '/admin/settings/general/negocio?ajuste=modulos-tienda';
+
 /**
  * Pantalla a la que se envía a un usuario SIN módulos activos. Se diferencia
  * del terminal (`PANEL_UI_TERMINAL_ROUTE`) porque el dueño siempre cae al
@@ -1426,7 +1429,7 @@ export class MenuFilterService {
           user_panel_ui: 'Activa Facturación en la configuración personal del panel para ver la bandeja.',
           subscription: '', permission: '', empty: '',
         };
-        return { visible: false, blockedBy: panelBlock, detail: detail[panelBlock], fixPath: panelBlock === 'store_panel_ui' || panelBlock === 'user_panel_ui' ? '/admin/settings/general' : null };
+        return { visible: false, blockedBy: panelBlock, detail: detail[panelBlock], fixPath: panelBlock === 'store_panel_ui' ? STORE_MODULES_ROUTE : panelBlock === 'user_panel_ui' ? '/admin/settings/general' : null };
       }
       if (this.resolveScopeOutcome(menuItem, this.authFacade.operatingScope()) === 'hide') {
         return { visible: false, blockedBy: 'operating_scope', detail: 'Este módulo no corresponde al modo de operación de la organización.', fixPath: '/admin/settings/general' };
@@ -1568,7 +1571,7 @@ export class MenuFilterService {
           blockedBy: 'store_panel_ui',
           detail:
             'El módulo está desactivado para toda la tienda en la configuración de módulos del panel. El propietario o un administrador puede volver a activarlo.',
-          fixPath: '/admin/settings/general',
+          fixPath: STORE_MODULES_ROUTE,
         };
       }
 
@@ -1578,7 +1581,7 @@ export class MenuFilterService {
           visible: false,
           blockedBy: 'store_panel_ui',
           detail:
-            'La tienda usa cocina física (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede cambiar a cocina virtual o híbrida en Configuración > Mesas > Cocina.',
+            'La tienda usa cocina física (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede cambiar a cocina virtual o híbrida en Configuración → Industria → Restaurante.',
           fixPath: '/admin/settings/general/mesas',
         };
       }
@@ -1691,7 +1694,7 @@ export class MenuFilterService {
         blockedBy: 'permission',
         detail: this.appsCatalogEnabled()
           ? 'Necesitas el permiso de lectura de Apps para ver el catálogo de aplicaciones.'
-          : 'El módulo Apps está apagado en esta tienda. El propietario lo enciende en Configuración > General > Negocio.',
+          : 'El módulo Apps está apagado en esta tienda. El propietario lo enciende en Configuración → Equipo y acceso → Módulo Apps.',
         fixPath: null,
       };
     }

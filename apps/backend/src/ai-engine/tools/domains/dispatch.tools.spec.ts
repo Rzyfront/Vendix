@@ -41,6 +41,9 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         settleStop: jest.fn(),
         releaseStop: jest.fn(),
         close: jest.fn(),
+        getCloseOptions: jest
+          .fn()
+          .mockResolvedValue({ cash_required: false, sessions: [] }),
         void: jest.fn(),
         generatePdf: jest.fn(),
         ...overrides.routeFlowService,
@@ -197,6 +200,8 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
 
       expect(answer).toEqual({
         resumen: '1 planilla(s) de 1 en total',
+        total: 1,
+        has_more: false,
         pagina: 1,
         paginas: 1,
         planillas: [
@@ -255,6 +260,27 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         por_cobrar: 430000,
         cobrado: 0,
       });
+    });
+
+    it('tope: dice el total real y cómo seguir', async () => {
+      const { tools } = buildTools({
+        dispatchRoutesService: {
+          findAll: jest.fn().mockResolvedValue({
+            data: [ROUTE_DRAFT],
+            pagination: { total: 30, page: 1, limit: 1, totalPages: 30 },
+          }),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'list_dispatch_routes').handler!(
+          { limit: 1 },
+          CONTEXT,
+        ),
+      );
+
+      expect(answer.total).toBe(30);
+      expect(answer.has_more).toBe(true);
+      expect(answer.aviso).toMatch(/page=2/);
     });
 
     it('happy: include_stats/include_monitor agregan secciones', async () => {
@@ -588,6 +614,62 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         to: -5000,
       });
       expect(preview.message).toMatch(/Faltante/);
+    });
+
+    describe('D7 · la caja que recibe el recaudo', () => {
+      const ready = {
+        ...ROUTE_DRAFT,
+        status: 'in_transit',
+        stops: [STOP_DELIVERED],
+      };
+      const SESSIONS = [{ id: 77, register_id: 2, register_name: 'Caja principal' }];
+      const build = (options: any, close = jest.fn()) => ({
+        close,
+        tool: getTool(
+          buildTools({
+            dispatchRoutesService: { findOne: jest.fn().mockResolvedValue(ready) },
+            routeFlowService: {
+              close,
+              getCloseOptions: jest.fn().mockResolvedValue(options),
+            },
+          }).tools,
+          'transition_route_stop',
+        ),
+      });
+      const ARGS = { action: 'close', route_id: 9, declared_cash: 180000 };
+
+      it.each([
+        ['falta elegirla', { cash_required: true, sessions: SESSIONS }, {}, /Caja principal \(cash_register_session_id 77\)/],
+        ['no hay caja abierta', { cash_required: true, sessions: [] }, {}, /open_cash_session/],
+        ['es de otra persona', { cash_required: false, sessions: SESSIONS }, { cash_register_session_id: 5 }, /no está abierta/],
+      ])('se dice antes de aprobar y no cierra: %s', async (_n, options, extra, message) => {
+        const { tool, close } = build(options);
+        const args = { ...ARGS, ...extra };
+        const preview = await tool.preview!(args, CONTEXT);
+        expect(preview.status).toBe('error');
+        expect(preview.message).toMatch(message);
+        expect(JSON.parse(await tool.handler!(args, CONTEXT)).error).toMatch(message);
+        expect(close).not.toHaveBeenCalled();
+      });
+
+      it('con la caja elegida la muestra y la envía al cierre', async () => {
+        const close = jest.fn().mockResolvedValue({ route_number: 'PLN2601010009' });
+        const { tool } = build({ cash_required: true, sessions: SESSIONS }, close);
+        const args = { ...ARGS, cash_register_session_id: 77 };
+        const preview = await tool.preview!(args, CONTEXT);
+        expect(preview.changes).toContainEqual({
+          field: 'cash_register_session_id',
+          label: 'Caja que recibe el recaudo',
+          from: null,
+          to: 'Caja principal',
+        });
+        const answer = JSON.parse(await tool.handler!(args, CONTEXT));
+        expect(close).toHaveBeenCalledWith(
+          9,
+          expect.objectContaining({ cash_register_session_id: 77 }),
+        );
+        expect(answer.verificado).toBe(true);
+      });
     });
 
     it('preview void exige reason ≥3 y advierte terminal', async () => {
@@ -1195,6 +1277,10 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
           },
         ],
         entregadas: 1,
+        total: 1,
+        has_more: false,
+        total_sin_ubicar: 1,
+        hay_mas_sin_ubicar: false,
         sin_ubicar: [
           { dispatch_note_id: 104, customer_address: 'Vereda El Hato' },
         ],
@@ -1271,6 +1357,28 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         { product: 'Arroz 5kg', quantity: 10 },
       ]);
       expect(answer.next_step).toMatch(/manage_dispatch_route/);
+    });
+
+    it('tope: el detalle corta en 50 líneas y lo dice', async () => {
+      const findOne = jest.fn().mockResolvedValue({
+        ...NOTE_FULL,
+        dispatch_note_items: Array.from({ length: 60 }, (_, index) => ({
+          product_id: index + 1,
+          product_name: `Producto ${index + 1}`,
+          dispatched_quantity: '1',
+        })),
+      });
+      const { tools } = buildTools({ dispatchNotesService: { findOne } });
+      const answer = JSON.parse(
+        await getTool(tools, 'list_dispatch_notes').handler!(
+          { dispatch_note_id: 101 },
+          CONTEXT,
+        ),
+      );
+
+      expect(answer.remision.items).toHaveLength(50);
+      expect(answer.total).toBe(60);
+      expect(answer.has_more).toBe(true);
     });
 
     it('sad: status inválido no toca el servicio', async () => {

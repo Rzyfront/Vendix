@@ -371,4 +371,15 @@ describe('BulkUploadLogsService · conteos y estado', () => {
       ),
     ).resolves.toBeUndefined();
   });
+
+  it('un ZIP aligerado en el navegador se reconoce por la huella del original', async () => {
+    const h = buildHarness();
+    asStore(STORE_A);
+    const describe = (source_hash?: string) =>
+      h.service.describeFile('product_images', Buffer.from('zip'), 'fotos.zip', source_hash);
+    expect((await describe(HASH_A)).file_hash).toBe(HASH_A);
+    const own = (await describe()).file_hash;
+    expect(own).toMatch(/^[a-f0-9]{64}$/);
+    expect((await describe('no-es-una-huella')).file_hash).toBe(own);
+  });
 });

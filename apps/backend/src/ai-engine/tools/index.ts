@@ -34,6 +34,8 @@ export { createSupplierTools } from './domains/suppliers.tools';
 export { createReservationsTools } from './domains/reservations.tools';
 export { createServiceTools } from './domains/services.tools';
 export { createPricingTools } from './domains/pricing.tools';
+export { createProductTaxTools } from './domains/product-taxes.tools';
+export type { ProductTaxToolDeps } from './domains/product-taxes.tools';
 export { createCapabilityRequestTools } from './domains/capability-request.tools';
 export { createReturnTools } from './domains/returns.tools';
 export { createEcommerceSupportTools } from './domains/ecommerce-support.tools';

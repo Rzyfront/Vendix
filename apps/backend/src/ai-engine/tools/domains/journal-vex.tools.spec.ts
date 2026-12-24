@@ -414,6 +414,42 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
     line_limit: 10000,
   };
 
+  describe('topes de las listas', () => {
+    it('find_journal_entries_by_source: 50 asientos por defecto y total real', async () => {
+      const { deps, tools } = build();
+      deps.journalEntriesService.searchSourceDocuments.mockResolvedValue([
+        { document_id: 555, display: 'Factura FE-1045', reference: 'FE-1045' },
+      ]);
+      deps.journalEntriesService.findBySource.mockResolvedValue({
+        entries: Array.from({ length: 60 }, () => entry()),
+        totals: { count: 60, total_debit: 1, total_credit: 1 },
+      });
+
+      const answer = await run(tools, 'find_journal_entries_by_source', {
+        document_type: 'invoice',
+        document_number: 'FE-1045',
+      });
+
+      expect(answer.entries).toHaveLength(50);
+      expect(answer.total).toBe(60);
+      expect(answer.has_more).toBe(true);
+    });
+
+    it('get_subsidiary_ledger: 50 cuentas como máximo y lo dice', async () => {
+      const { deps, tools } = build();
+      deps.reportsService.getAuxiliaryLedger.mockResolvedValue({
+        ...LEDGER,
+        accounts: Array.from({ length: 60 }, () => LEDGER.accounts[0]),
+      });
+
+      const answer = await run(tools, 'get_subsidiary_ledger', { account_code: '1305' });
+
+      expect(answer.accounts).toHaveLength(50);
+      expect(answer.accounts_total).toBe(60);
+      expect(answer.has_more).toBe(true);
+    });
+  });
+
   describe('get_subsidiary_ledger', () => {
     it('saldo inicial, movimientos y saldo final del servicio de FT2, sin ids', async () => {
       const { deps, tools } = build();
@@ -471,6 +507,26 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
       expect(answer.movements_shown).toBe(1);
       expect(answer.movements_total).toBe(2);
       expect(answer.next_step).toContain('export_subsidiary_ledger');
+    });
+
+    it('con más de 50 cuentas, cuenta como mostrados solo los movimientos que envía', async () => {
+      const { deps, tools } = build();
+      deps.reportsService.getAuxiliaryLedger.mockResolvedValue({
+        ...LEDGER,
+        accounts: Array.from({ length: 60 }, () => ({
+          ...LEDGER.accounts[0],
+          lines: [LEDGER.accounts[0].lines[0]],
+        })),
+      });
+
+      const answer = await run(tools, 'get_subsidiary_ledger', { account_code: '1' });
+
+      expect(answer.accounts).toHaveLength(50);
+      expect(answer).toMatchObject({
+        accounts_total: 60,
+        movements_shown: 50,
+        movements_total: 60,
+      });
     });
 
     it('libro topado por el servicio → lo dice; los saldos siguen siendo del rango completo', async () => {

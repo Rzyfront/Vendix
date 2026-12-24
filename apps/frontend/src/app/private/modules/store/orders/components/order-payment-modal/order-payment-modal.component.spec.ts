@@ -279,6 +279,24 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     fixture.destroy();
   });
 
+  it('QUI-1360: de contado con un cobro anulado muestra solo lo que falta', () => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    const show = (remaining: number, grandTotal: number, payments: Array<Pick<Payment, 'state' | 'amount'>>) => {
+      fixture.componentRef.setInput('remainingBalance', remaining);
+      fixture.componentRef.setInput('order', { grand_total: grandTotal, payments } as never);
+      fixture.detectChanges();
+      return fixture.componentInstance.chargeAmount();
+    };
+    const voided = { state: 'cancelled', amount: 40000 } as const;
+    expect(show(40000, 100000, [{ state: 'succeeded', amount: 60000 }, voided])).toBe(40000);
+    // Devueltos 50.000 antes de entregar: la tienda conserva 10.000 de 50.000.
+    expect(show(40000, 50000, [{ state: 'partially_refunded', amount: 60000 }, voided])).toBe(40000);
+    // Sin dinero vigente, o sin saldo informado (POS), sigue el total.
+    expect(show(100000, 100000, [voided])).toBe(100000);
+    expect(show(0, 100000, [{ state: 'succeeded', amount: 60000 }])).toBe(100000);
+    fixture.destroy();
+  });
+
   it('no aplica el tope manual fuera del contexto manual', () => {
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
     fixture.componentRef.setInput('isCreditOrder', false);
@@ -429,5 +447,51 @@ describe('OrderPaymentModalComponent — QUI-1169 r2 held anticipo', () => {
     const fixture = create({ isOpen: true, order: { id: 9, service_session_id: 30, grand_total: 500000, payments: [] } });
     expect(fixture.componentInstance.chargeAmount()).toBe(500000);
     fixture.destroy();
+  });
+});
+
+/** QUI-1312: the method the customer agreed in the chat arrives chosen. */
+describe('OrderPaymentModalComponent — método acordado en el chat', () => {
+  const methods = [
+    { id: 1, display_name: 'Efectivo', state: 'enabled', system_payment_method: { type: 'cash' } },
+    { id: 7, display_name: 'Nequi', state: 'enabled', system_payment_method: { type: 'bank_transfer' } },
+  ];
+
+  async function chosen(inputs: Record<string, unknown>): Promise<string[]> {
+    TestBed.configureTestingModule({
+      imports: [OrderPaymentModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+      ],
+    }).overrideComponent(OrderPaymentModalComponent, { set: { template: '', imports: [] } });
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    const picked: string[] = [];
+    // The template is empty: the collector it would render is this double.
+    Object.defineProperty(fixture.componentInstance, 'collector', {
+      value: signal({
+        selectedMethod: () => null,
+        selectMethod: (method: { id: string }) => picked.push(method.id),
+      }),
+    });
+    fixture.componentRef.setInput('paymentMethods', methods);
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    return [...new Set(picked)];
+  }
+
+  it('arrives chosen when paying the order', async () => {
+    expect(await chosen({ agreedMethodId: 7 })).toEqual(['7']);
+    TestBed.resetTestingModule();
+    expect(await chosen({ agreedMethodId: 7, manualPaymentPending: true })).toEqual(['7']);
+  });
+
+  it('without an agreement everything stays as before', async () => {
+    expect(await chosen({})).toEqual([]);
+    TestBed.resetTestingModule();
+    expect(await chosen({ manualPaymentPending: true })).toEqual(['1']);
+    TestBed.resetTestingModule();
+    expect(await chosen({ agreedMethodId: 99, manualPaymentPending: true })).toEqual(['1']);
   });
 });

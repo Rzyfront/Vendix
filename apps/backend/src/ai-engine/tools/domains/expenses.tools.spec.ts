@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { createExpenseTools, ExpenseToolDeps } from './expenses.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
 
@@ -31,6 +32,9 @@ describe('expenses.tools · gastos', () => {
         create: jest.fn().mockResolvedValue({ ...PENDING, id: 10 }),
       },
       expenseFlowService: {
+        previewApproval: jest
+          .fn()
+          .mockResolvedValue({ held: null, will_request: false }),
         approve: jest.fn().mockResolvedValue(APPROVED),
       },
       ...overrides,
@@ -84,6 +88,38 @@ describe('expenses.tools · gastos', () => {
     );
   });
 
+  it('list_expenses dice el total real cuando hay más páginas', async () => {
+    const { deps, byName } = buildTools();
+    deps.expensesService.findAll.mockResolvedValueOnce({
+      data: [PENDING],
+      meta: { total: 30, page: 1, limit: 10, total_pages: 3 },
+    });
+    const out = await run(byName.list_expenses, {});
+    expect(out.total).toBe(30);
+    expect(out.has_more).toBe(true);
+    expect(out.aviso).toContain('page=2');
+  });
+
+  it('los correos solo salen con detail en get_expense y nunca en la lista', async () => {
+    const { deps, byName } = buildTools();
+    const expense = {
+      ...PENDING,
+      created_by_user: { id: 1, first_name: 'Ana', email: 'ana@tienda.co' },
+    };
+    deps.expensesService.findOne.mockResolvedValue(expense);
+    deps.expensesService.findAll.mockResolvedValue({
+      data: [expense],
+      meta: { total: 1, page: 1, limit: 10 },
+    });
+    const list = await run(byName.list_expenses, {});
+    expect(JSON.stringify(list)).not.toContain('ana@tienda.co');
+    const short = await run(byName.get_expense, { expense_id: 9 });
+    expect(JSON.stringify(short)).not.toContain('ana@tienda.co');
+    expect(short.state).toBe('pending');
+    const full = await run(byName.get_expense, { expense_id: 9, detail: true });
+    expect(full.created_by_user.email).toBe('ana@tienda.co');
+  });
+
   it('list_expenses rechaza date_from inválida sin tocar deps', async () => {
     const { deps, byName } = buildTools();
     const out = await run(byName.list_expenses, { date_from: 'ayer' });
@@ -132,9 +168,9 @@ describe('expenses.tools · gastos', () => {
     });
     const prev = await preview(byName.approve_expense, { expense_id: 9 });
     expect(prev.status).toBe('error');
-    expect(prev.message).toContain('pending');
+    expect(prev.message).toContain('pendiente (pending)');
     const out = await run(byName.approve_expense, { expense_id: 9 });
-    expect(out.error).toContain('pending');
+    expect(out.error).toContain('ya no está pendiente');
     expect(deps.expenseFlowService.approve).not.toHaveBeenCalled();
   });
 
@@ -143,12 +179,77 @@ describe('expenses.tools · gastos', () => {
     const prev = await preview(byName.approve_expense, { expense_id: 9 });
     expect(prev.status).toBe('ok');
     expect(prev.target).toContain('Compra de insumos');
+    deps.expensesService.findOne
+      .mockResolvedValueOnce(PENDING)
+      .mockResolvedValueOnce(APPROVED);
     const out = await run(byName.approve_expense, { expense_id: 9 });
     expect(out).toEqual({
       resumen: 'gasto #9 — Compra de insumos aprobado.',
       expense_id: 9,
       estado: 'approved',
+      verificado: true,
+      quedo: { estado: 'approved', monto: 250000 },
     });
     expect(deps.expenseFlowService.approve).toHaveBeenCalledWith(9);
+  });
+
+  it('approve_expense: si ya espera aprobación, no pide otra', async () => {
+    const { deps, byName } = buildTools();
+    deps.expenseFlowService.previewApproval.mockResolvedValue({
+      held: 'Pendiente de aprobación (Gastos): solicitud G-1.',
+      will_request: false,
+    });
+    const prev = await preview(byName.approve_expense, { expense_id: 9 });
+    expect(prev.status).toBe('error');
+    expect(prev.message).toContain('solicitud G-1');
+  });
+
+  it('approve_expense: con un flujo que lo gobierna, la tarjeta dice que solo envía la solicitud', async () => {
+    const { deps, byName } = buildTools();
+    deps.expenseFlowService.previewApproval.mockResolvedValue({
+      held: null,
+      will_request: true,
+    });
+    const prev = await preview(byName.approve_expense, { expense_id: 9 });
+    expect(prev.status).toBe('warning');
+    expect(prev.target).toContain('Pedir aprobación');
+    expect(JSON.stringify(prev.changes)).not.toContain('approved');
+  });
+
+  it('approve_expense: con flujo, la solicitud enviada no se responde como error', async () => {
+    const { deps, byName } = buildTools();
+    deps.expenseFlowService.approve.mockRejectedValue(
+      new VendixHttpException(
+        ErrorCodes.WORKFLOW_APPROVAL_PENDING,
+        'Pendiente de aprobación (Gastos): solicitud G-1.',
+      ),
+    );
+    const out = await run(byName.approve_expense, { expense_id: 9 });
+    expect(out.error).toBeUndefined();
+    expect(out.resumen).toMatch(/Solicitud de aprobación enviada.*sigue pendiente/);
+    expect(out.detalle).toContain('solicitud G-1');
+    expect(out.quedo.estado).toBe('pending');
+  });
+
+  it.each([
+    ['rechazada', ErrorCodes.WORKFLOW_APPROVAL_REJECTED, /rechazada/],
+    ['ya usada', ErrorCodes.WORKFLOW_APPROVAL_USED, /ya se usó/],
+  ])('approve_expense: una aprobación %s sí es un error', async (_name, code, message) => {
+    const { deps, byName } = buildTools();
+    deps.expenseFlowService.approve.mockRejectedValue(new VendixHttpException(code));
+    expect((await run(byName.approve_expense, { expense_id: 9 })).error).toMatch(message);
+  });
+
+  it('create_expense rechaza una categoría inexistente antes de aprobar', async () => {
+    const { deps, byName } = buildTools();
+    deps.expensesService.findAllCategories = jest
+      .fn()
+      .mockResolvedValue([{ id: 2, name: 'Arriendo' }]);
+    const args = { amount: 100, expense_date: '2026-10-01' };
+    expect(
+      (await preview(byName.create_expense, { ...args, category_id: 99 })).status,
+    ).toBe('error');
+    const ok = await preview(byName.create_expense, { ...args, category_id: 2 });
+    expect(ok.changes).toContainEqual(expect.objectContaining({ to: 'Arriendo' }));
   });
 });

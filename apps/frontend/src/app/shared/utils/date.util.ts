@@ -258,6 +258,11 @@ export function storeToday(tz: string): string {
   return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`;
 }
 
+/** Today for a screen that may run outside a store: without timezone, the browser's day. */
+export function currentStoreDay(tz: string | null | undefined): string {
+  return tz ? storeToday(tz) : toLocalDateString();
+}
+
 /** Store-local wall clock `YYYY-MM-DDTHH:mm` of a UTC instant (for datetime-local inputs). */
 export function toStoreWallClock(iso: string, tz: string): string {
   const date = new Date(iso);

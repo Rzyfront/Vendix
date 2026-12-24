@@ -23,6 +23,7 @@ import { TooltipComponent } from '../tooltip/tooltip.component';
 import { FormStyleVariant } from '../../types/form.types';
 import { normalizeText } from '../../utils/highlight-parts';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { AppImageDirective } from '../../directives/app-image.directive';
 
 export interface SelectorOption {
   value: string | number;
@@ -47,7 +48,7 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
 @Component({
   selector: 'app-selector',
   standalone: true,
-  imports: [FormsModule, ReactiveFormsModule, IconComponent, TooltipComponent],
+  imports: [AppImageDirective, FormsModule, ReactiveFormsModule, IconComponent, TooltipComponent],
   providers: [
     {
       provide: NG_VALUE_ACCESSOR,
@@ -89,6 +90,7 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
               [id]="id()"
               [class]="selectClasses + ' text-left flex items-center'"
               [disabled]="isDisabled()"
+              [attr.aria-label]="label() || !ariaLabel() ? null : ariaLabel() + ': ' + (selectedLabel() || placeholder())"
               (click)="toggleDropdown()"
               (blur)="onBlur()"
               >
@@ -142,7 +144,8 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
                       @if (option.imageUrl || option.icon) {
                         @if (option.imageUrl && !hasImageFailed(option.imageUrl)) {
                           <img
-                            [src]="option.imageUrl"
+                            [appImage]="option.imageUrl"
+                            display="112px"
                             [alt]="option.label"
                             (error)="onImageError(option.imageUrl!)"
                             class="w-7 h-7 rounded-md object-cover shrink-0 bg-[var(--color-surface-muted)]"
@@ -204,6 +207,7 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
               [class]="selectClasses"
               [disabled]="isDisabled()"
               [required]="required()"
+              [attr.aria-label]="label() ? null : ariaLabel() || null"
               [attr.aria-required]="required() ? 'true' : null"
               [ngModel]="selectedValue()"
               (ngModelChange)="onModelChange($event)"
@@ -268,6 +272,8 @@ export class SelectorComponent implements ControlValueAccessor {
 
   readonly id = input<string>(`selector-${Math.random().toString(36).substr(2, 9)}`);
   readonly label = input<string>('');
+  /** Accessible name when there is no visible `label`. */
+  readonly ariaLabel = input<string>('');
   readonly placeholder = input<string>('');
   readonly helpText = input<string>('');
   readonly errorText = input<string>('');

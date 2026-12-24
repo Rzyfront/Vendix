@@ -1,6 +1,10 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
+import {
+  AiJobProgressListener,
+  AiScanJobService,
+} from '../../../../../core/services/ai-scan-job.service';
 import { environment } from '../../../../../../environments/environment';
 import {
   BankAccount,
@@ -9,7 +13,13 @@ import {
   BankTransaction,
   BankReconciliation,
   ReconciliationMatch,
+  BankReconciliationCapabilities,
+  ColumnMappingConfig,
+  ReconciliationReview,
+  ReconciliationSupportRef,
   ImportStatementResult,
+  StatementOptions,
+  BankStatementFile,
   AutoMatchResult,
   ApiResponse,
   AccountingListResponse,
@@ -24,6 +34,7 @@ import {
 })
 export class BankReconciliationService {
   private http = inject(HttpClient);
+  private aiScanJobs = inject(AiScanJobService);
 
   private getApiUrl(endpoint: string): string {
     return `${environment.apiUrl}/store/accounting/bank-reconciliation${endpoint ? '/' + endpoint : ''}`;
@@ -91,29 +102,89 @@ export class BankReconciliationService {
     );
   }
 
-  importStatement(bank_account_id: number, file: File): Observable<ApiResponse<ImportStatementResult>> {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('bank_account_id', bank_account_id.toString());
+  importStatement(bank_account_id: number, file: File, column_mapping?: ColumnMappingConfig, options?: StatementOptions): Observable<ApiResponse<ImportStatementResult>> {
+    const formData = this.statementForm(bank_account_id, file, column_mapping, options);
     return this.http.post<ApiResponse<ImportStatementResult>>(
       this.getApiUrl('transactions/import'),
       formData,
     );
   }
 
-  previewImport(bank_account_id: number, file: File): Observable<ApiResponse<any>> {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('bank_account_id', bank_account_id.toString());
+  previewImport(bank_account_id: number, file: File, column_mapping?: ColumnMappingConfig, options?: StatementOptions): Observable<ApiResponse<any>> {
+    const formData = this.statementForm(bank_account_id, file, column_mapping, options);
     return this.http.post<ApiResponse<any>>(
       this.getApiUrl('transactions/import/preview'),
       formData,
     );
   }
 
+  private statementForm(
+    bank_account_id: number,
+    file: File,
+    column_mapping?: ColumnMappingConfig,
+    options: StatementOptions = {},
+  ): FormData {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('bank_account_id', bank_account_id.toString());
+    if (column_mapping) {
+      formData.append('column_mapping', JSON.stringify(column_mapping));
+    }
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined) formData.append(key, String(value));
+    }
+    return formData;
+  }
+
+  /** QUI-1330: lee con IA un extracto de formato desconocido y espera. */
+  readStatementWithAi(
+    bank_account_id: number,
+    file: File,
+    options: StatementOptions,
+    progress: AiJobProgressListener,
+  ): Observable<unknown> {
+    const formData = this.statementForm(bank_account_id, file, undefined, options);
+    formData.append('read_with_ai', 'true');
+    return this.aiScanJobs.enqueueAndWait<unknown>(
+      this.getApiUrl('transactions/import'),
+      formData,
+      { progress },
+    );
+  }
+
+  getStatements(bank_account_id: number): Observable<ApiResponse<BankStatementFile[]>> {
+    return this.http.get<ApiResponse<BankStatementFile[]>>(
+      this.getApiUrl('statements'),
+      { params: { bank_account_id } },
+    );
+  }
+
+  getStatementFileUrl(id: number): Observable<ApiResponse<{ url: string }>> {
+    return this.http.get<ApiResponse<{ url: string }>>(
+      this.getApiUrl(`statements/${id}/file`),
+    );
+  }
+
+  deleteStatementFile(id: number): Observable<void> {
+    return this.http.delete<void>(this.getApiUrl(`statements/${id}/file`));
+  }
+
   deleteTransaction(id: number): Observable<ApiResponse<null>> {
     return this.http.delete<ApiResponse<null>>(
       this.getApiUrl(`transactions/${id}`),
+    );
+  }
+
+  // ── QUI-1330 · conciliación nueva ──────────────────────────────
+  getCapabilities(): Observable<ApiResponse<BankReconciliationCapabilities>> {
+    return this.http.get<ApiResponse<BankReconciliationCapabilities>>(
+      this.getApiUrl('reconciliations/capabilities'),
+    );
+  }
+
+  getReconciliationReview(id: number): Observable<ApiResponse<ReconciliationReview>> {
+    return this.http.get<ApiResponse<ReconciliationReview>>(
+      this.getApiUrl(`reconciliations/${id}`),
     );
   }
 
@@ -139,9 +210,19 @@ export class BankReconciliationService {
     );
   }
 
-  createReconciliation(dto: { bank_account_id: number; period_start: string; period_end: string }): Observable<ApiResponse<BankReconciliation>> {
+  createReconciliation(dto: { bank_account_id: number; period_start: string; period_end: string; statement_balance?: number; opening_balance?: number }): Observable<ApiResponse<BankReconciliation>> {
     return this.http.post<ApiResponse<BankReconciliation>>(
       this.getApiUrl('reconciliations'),
+      dto,
+    );
+  }
+
+  updateStatementBalances(
+    id: number,
+    dto: { opening_balance: number; statement_balance: number },
+  ): Observable<ApiResponse<{ id: number }>> {
+    return this.http.patch<ApiResponse<{ id: number }>>(
+      this.getApiUrl(`reconciliations/${id}`),
       dto,
     );
   }
@@ -153,9 +234,23 @@ export class BankReconciliationService {
     );
   }
 
-  createManualMatch(reconciliation_id: number, dto: { bank_transaction_id: number; accounting_entry_id: number }): Observable<ApiResponse<ReconciliationMatch>> {
+  createManualMatch(reconciliation_id: number, dto: { bank_transaction_id: number; accounting_entry_id?: number; payment_id?: number; expense_id?: number }): Observable<ApiResponse<ReconciliationMatch>> {
     return this.http.post<ApiResponse<ReconciliationMatch>>(
       this.getApiUrl(`reconciliations/${reconciliation_id}/manual-match`),
+      dto,
+    );
+  }
+
+  /** QUI-1330: un movimiento con varios registros, o varios con uno. */
+  createGroupMatch(
+    reconciliation_id: number,
+    dto: {
+      bank_transaction_ids: number[];
+      supports: ReconciliationSupportRef[];
+    },
+  ): Observable<ApiResponse<{ matched: number }>> {
+    return this.http.post<ApiResponse<{ matched: number }>>(
+      this.getApiUrl(`reconciliations/${reconciliation_id}/group-match`),
       dto,
     );
   }

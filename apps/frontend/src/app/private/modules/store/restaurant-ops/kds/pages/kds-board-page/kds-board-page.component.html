@@ -303,10 +303,29 @@
   >
     <p class="mb-3">El ticket #{{ cancelDispositionTicket()?.id }} ya entró en preparación. ¿Qué pasó con los insumos?</p>
     <p class="text-sm text-muted-foreground">Selecciona una opción explícita. Reutilizar los devuelve al inventario; desecharlos registra la merma.</p>
+    <label for="kds-cancel-reason" class="mb-2 mt-4 block text-sm font-semibold">Motivo de la cancelación</label>
+    <app-reason-chips
+      class="mb-3 block"
+      [selected]="cancelReason()"
+      (picked)="pickCancelReason($event)"
+    />
+    <textarea
+      id="kds-cancel-reason"
+      #cancelReasonInput
+      rows="2"
+      maxlength="500"
+      class="w-full rounded-lg border border-border bg-surface p-3 text-sm"
+      placeholder="Describe el motivo (mínimo 3 caracteres)"
+      [value]="cancelReason()"
+      (input)="cancelReason.set(cancelReasonInput.value)"
+    ></textarea>
+    @if (cancelReasonNeedsDetail()) {
+      <p role="alert" class="mt-1 text-xs text-error">{{ otherReasonHint }}</p>
+    }
     <div slot="footer" class="flex flex-wrap justify-end gap-2">
       <app-button variant="secondary" (clicked)="closeCancelDisposition()">Volver</app-button>
-      <app-button variant="primary" (clicked)="confirmCancelDisposition('reuse')">Reutilizar y reintegrar</app-button>
-      <app-button variant="danger" (clicked)="confirmCancelDisposition('waste')">Desechar insumos</app-button>
+      <app-button variant="primary" [disabled]="!cancelReasonReady()" (clicked)="confirmCancelDisposition('reuse')">Reutilizar y reintegrar</app-button>
+      <app-button variant="danger" [disabled]="!cancelReasonReady()" (clicked)="confirmCancelDisposition('waste')">Desechar insumos</app-button>
     </div>
   </app-modal>
 

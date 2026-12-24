@@ -31,6 +31,7 @@ import {
   OptionComponentSearchService,
   deduceComponentType,
 } from './option-component-search.service';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 export const OPTION_COMPONENT_REQUIRED_MESSAGE =
   'Cada adición debe tener un insumo, una preparación o un producto asociado.';
@@ -67,6 +68,7 @@ const COMPONENT_TYPE_LABELS: Record<'ingredient' | 'recipe' | 'product', string>
   selector: 'app-option-group-form-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     ReactiveFormsModule,
     ModalComponent,
     ButtonComponent,

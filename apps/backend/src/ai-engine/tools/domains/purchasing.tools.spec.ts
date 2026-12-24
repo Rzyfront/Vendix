@@ -28,9 +28,15 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
         getCostSummary: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+        planDraftEdit: jest.fn(),
+        applyDraftEdit: jest.fn(),
         approve: jest.fn(),
         cancel: jest.fn(),
         receive: jest.fn(),
+        previewApproval: jest.fn().mockResolvedValue({ held: null, will_request: false }),
+        previewPaymentApproval: jest
+          .fn()
+          .mockResolvedValue({ held: null, will_request: false }),
         ...overrides.purchaseOrdersService,
       } as any,
       suppliersService: {
@@ -166,6 +172,24 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       );
     });
 
+    it('dice el total real cuando hay más páginas', async () => {
+      const { tools } = buildTools({
+        purchaseOrdersService: {
+          findAll: jest.fn().mockResolvedValue({
+            data: [PO_ROW],
+            meta: { total: 25, page: 1, limit: 10, total_pages: 3 },
+          }),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'list_purchase_orders').handler!({}, CONTEXT),
+      );
+
+      expect(answer.total).toBe(25);
+      expect(answer.has_more).toBe(true);
+      expect(answer.aviso).toContain('page=2');
+    });
+
     it('sad: status inválido no llama al servicio', async () => {
       const { tools, deps } = buildTools();
       const tool = getTool(tools, 'list_purchase_orders');
@@ -179,6 +203,46 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
   });
 
   describe('get_purchase_order (O-34)', () => {
+    it('trae todas las líneas (recibir exige cada line_id) y con limit va por partes', async () => {
+      const { tools } = buildTools({
+        purchaseOrdersService: {
+          findOne: jest.fn().mockResolvedValue({
+            ...PO_ROW,
+            purchase_order_items: Array.from({ length: 130 }, (_, i) => ({
+              ...PO_ROW.purchase_order_items[0],
+              id: 130 - i,
+            })),
+          }),
+          getReceptions: jest.fn().mockResolvedValue([
+            {
+              id: 1,
+              items: Array.from({ length: 101 }, () => ({
+                purchase_order_item_id: 1,
+                quantity_received: 1,
+              })),
+            },
+          ]),
+          getCostSummary: jest.fn().mockResolvedValue(null),
+        },
+      });
+      const read = async (args: Record<string, any>) =>
+        JSON.parse(
+          await getTool(tools, 'get_purchase_order').handler!(
+            { purchase_order_id: 501, ...args },
+            CONTEXT,
+          ),
+        );
+
+      const all = await read({});
+      expect(all.orden.lineas).toHaveLength(130);
+      expect(all.orden.has_more).toBeUndefined();
+      expect(all.recepciones[0].items_omitidas).toBe(1);
+
+      const rest = await read({ limit: 100, offset: 20 });
+      expect(rest.orden.lineas[0].line_id).toBe(21);
+      expect(rest.orden).toMatchObject({ lineas_total: 130, has_more: true });
+    });
+
     it('happy: detalle + recepciones + costos en una respuesta', async () => {
       const { tools } = buildTools({
         purchaseOrdersService: {
@@ -227,6 +291,9 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
               received: 40,
               pending: 60,
               unit_cost: 10000,
+              taxes: [],
+              tax_amount: 0,
+              notes: null,
             },
           ],
           calendario_pagos: [{ scheduled_date: '2026-10-02' }],
@@ -391,6 +458,289 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       );
     });
 
+    describe('D1 · editar los productos de un borrador', () => {
+      const DRAFT = { ...PO_ROW, status: 'draft' };
+      const PLAN = {
+        order_number: 'OC-2026-0501',
+        status: 'draft',
+        supplier: 'Distribuidora Andina',
+        header: [],
+        lines: [
+          {
+            kind: 'update',
+            line_id: 9001,
+            product_id: 9,
+            name: 'Arroz 500g',
+            before: { quantity: 20, unit_cost: 3000 },
+            after: { quantity: 50, unit_cost: 3000 },
+          },
+          {
+            kind: 'add',
+            line_id: null,
+            product_id: 12,
+            name: 'Aceite 1L',
+            before: null,
+            after: { quantity: 10, unit_cost: 9000 },
+          },
+        ],
+        skipped: [],
+        total_before: 60000,
+        total_after: 240000,
+        warnings: [],
+        problem: null,
+      };
+      const ARGS = {
+        action: 'update',
+        purchase_order_id: 501,
+        items: [
+          { product_id: 9, quantity: 50 },
+          { product_id: 12, quantity: 10, unit_price: 9000 },
+        ],
+      };
+
+      it('la tarjeta muestra cada producto con su antes y después, y el total', async () => {
+        const { tools, deps } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest.fn().mockResolvedValue(PLAN),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(
+          ARGS,
+          CONTEXT,
+        );
+
+        expect(preview.status).toBe('ok');
+        expect(
+          preview.changes.map(({ label, from, to }) => [label, from, to]),
+        ).toEqual([
+          ['Arroz 500g', '20 × $3.000', '50 × $3.000'],
+          ['Aceite 1L', null, '10 × $9.000 · sin impuestos'],
+          ['Total de la orden', '$60.000', '$240.000'],
+        ]);
+        expect(deps.purchaseOrdersService.planDraftEdit).toHaveBeenCalledWith(
+          501,
+          expect.objectContaining({
+            items: [
+              expect.objectContaining({ product_id: 9, quantity: 50 }),
+              expect.objectContaining({ product_id: 12, unit_price: 9000 }),
+            ],
+          }),
+        );
+      });
+
+      it('la tarjeta muestra descuento, impuestos, nota y estado de pago', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest.fn().mockResolvedValue({
+              ...PLAN,
+              lines: [
+                {
+                  ...PLAN.lines[0],
+                  before: {
+                    quantity: 10,
+                    unit_cost: 900,
+                    discount: { list_cost: 1000, percentage: 10 },
+                    taxes: ['IVA 19 %', 'IBUA $400/u'],
+                    notes: null,
+                  },
+                  after: { quantity: 10, unit_cost: 1000, taxes: [], notes: 'urgente' },
+                },
+              ],
+              payment: { paid: 60000, status_before: 'paid', status_after: 'partial' },
+            }),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(ARGS, CONTEXT);
+        expect(preview.changes.map(({ label, from, to }) => [label, from, to])).toEqual([
+          [
+            'Arroz 500g',
+            '10 × $1.000 − 10 % = $900 · IVA 19 % + IBUA $400/u · sin nota',
+            '10 × $1.000 · sin impuestos · nota «urgente»',
+          ],
+          ['Total de la orden', '$60.000', '$240.000'],
+          ['Estado de pago (pagado $60.000)', 'Pagada', 'Pago parcial'],
+        ]);
+      });
+
+      it('la tarjeta dice que el descuento general se conserva', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest.fn().mockResolvedValue({ ...PLAN, general_discount: 5000 }),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(ARGS, CONTEXT);
+        expect(preview.changes).toContainEqual({
+          field: 'general_discount',
+          label: 'Descuento general',
+          from: '$5.000',
+          to: '$5.000, repartido entre todos los productos',
+        });
+      });
+
+      it('la relectura trae descuento, impuestos y nota de cada línea', async () => {
+        const saved = {
+          ...DRAFT,
+          purchase_order_items: [
+            {
+              ...DRAFT.purchase_order_items[0],
+              quantity_ordered: 10,
+              unit_cost: '900',
+              unit_price_net: '900',
+              discount_amount: '1000',
+              discount_percentage: '10',
+              tax_amount: '1710',
+              notes: 'urgente',
+              purchase_order_item_taxes: [
+                { tax_type: 'iva', calc_mode: 'percent', tax_rate: '19', tax_amount: '1710' },
+              ],
+            },
+          ],
+        };
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValueOnce(DRAFT).mockResolvedValueOnce(saved),
+            applyDraftEdit: jest.fn().mockResolvedValue(PLAN),
+          },
+        });
+        const answer = JSON.parse(
+          await getTool(tools, 'manage_purchase_orders').handler!(ARGS, CONTEXT),
+        );
+        expect(answer.quedo.lineas[0]).toMatchObject({
+          unit_cost: 900,
+          unit_cost_before_discount: 1000,
+          discount_percentage: 10,
+          taxes: ['IVA 19 %'],
+          tax_amount: 1710,
+          notes: 'urgente',
+        });
+      });
+
+      it('lo dudoso se dice en la tarjeta y no impide aprobar el resto', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest.fn().mockResolvedValue({
+              ...PLAN,
+              skipped: [{ item: 'Queso', reason: 'tiene variantes: di cuál' }],
+            }),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(
+          ARGS,
+          CONTEXT,
+        );
+        expect(preview.status).toBe('warning');
+        expect(preview.message).toContain('Queso (tiene variantes: di cuál)');
+        expect(preview.changes).toHaveLength(3);
+      });
+
+      it('sin nada que cambiar no pide aprobación', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest
+              .fn()
+              .mockResolvedValue({ ...PLAN, problem: 'No hay nada que cambiar.' }),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(
+          ARGS,
+          CONTEXT,
+        );
+        expect(preview.status).toBe('error');
+      });
+
+      it('al aplicar envía los productos y responde con la orden leída de nuevo', async () => {
+        const saved = {
+          ...DRAFT,
+          total_amount: '240000',
+          purchase_order_items: [
+            { ...DRAFT.purchase_order_items[0], quantity_ordered: 50, quantity_received: 0 },
+          ],
+        };
+        const { tools, deps } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest
+              .fn()
+              .mockResolvedValueOnce(DRAFT)
+              .mockResolvedValueOnce(saved),
+            applyDraftEdit: jest.fn().mockResolvedValue(PLAN),
+          },
+        });
+        const answer = JSON.parse(
+          await getTool(tools, 'manage_purchase_orders').handler!(ARGS, CONTEXT),
+        );
+
+        expect(deps.purchaseOrdersService.applyDraftEdit).toHaveBeenCalledWith(
+          501,
+          expect.objectContaining({
+            items: expect.arrayContaining([
+              expect.objectContaining({ product_id: 9, quantity: 50 }),
+            ]),
+          }),
+        );
+        expect(deps.purchaseOrdersService.update).not.toHaveBeenCalled();
+        expect(answer.verificado).toBe(true);
+        expect(answer.quedo.total).toBe(240000);
+        expect(answer.quedo.lineas[0].ordered).toBe(50);
+      });
+
+      it('si la relectura falla lo dice, sin invitar a repetir el cambio', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest
+              .fn()
+              .mockResolvedValueOnce(DRAFT)
+              .mockRejectedValueOnce(new Error('timeout')),
+            applyDraftEdit: jest.fn().mockResolvedValue(PLAN),
+          },
+        });
+        const answer = JSON.parse(
+          await getTool(tools, 'manage_purchase_orders').handler!(ARGS, CONTEXT),
+        );
+        expect(answer.error).toBeUndefined();
+        expect(answer.verificado).toBe(false);
+        expect(answer.nota).toMatch(/No lo repitas/);
+      });
+    });
+
+    it('preview create rechaza antes de aprobar: sin costo o proveedor inexistente', async () => {
+      const { tools } = buildTools({
+        suppliersService: { findOne: jest.fn().mockRejectedValue(new Error('404')) },
+      });
+      const tool = getTool(tools, 'manage_purchase_orders');
+      const base = { action: 'create', supplier_id: 21, location_id: 4 };
+      const noPrice = await tool.preview!(
+        { ...base, items: [{ product_id: 9, quantity: 1 }] },
+        CONTEXT,
+      );
+      expect(noPrice.status).toBe('error');
+      expect(noPrice.message).toMatch(/unit_price/);
+      const noSupplier = await tool.preview!(
+        { ...base, items: [{ product_id: 9, quantity: 1, unit_price: 10 }] },
+        CONTEXT,
+      );
+      expect(noSupplier.status).toBe('error');
+      expect(noSupplier.message).toMatch(/find_supplier/);
+    });
+
+    it('preview cancel con mercancía recibida en parte no pide aprobación', async () => {
+      const { tools } = buildTools({
+        purchaseOrdersService: {
+          findOne: jest.fn().mockResolvedValue({ ...PO_ROW, status: 'partial' }),
+        },
+      });
+      const preview = await getTool(tools, 'manage_purchase_orders').preview!(
+        { action: 'cancel', purchase_order_id: 501 },
+        CONTEXT,
+      );
+      expect(preview.status).toBe('error');
+      expect(preview.message).toMatch(/devolución a proveedor/);
+    });
+
     it('handler cancel re-verifica: si ya se recibió, no cancela', async () => {
       const { tools, deps } = buildTools({
         purchaseOrdersService: {
@@ -463,12 +813,12 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
           },
         ],
         message:
-          'La recepción mueve stock real a la bodega y recalcula costos. Guarda PO_VARIANT_001: una línea sin variante sobre un producto con variantes rechaza la recepción.',
+          'La recepción mueve stock real a la bodega y recalcula costos. Una línea sin variante sobre un producto con variantes rechaza la recepción: cancela la orden y créala con la variante.',
         domain: 'purchasing',
       });
       expect(preview.status).toBe('warning');
       expect(JSON.stringify(preview.changes)).toMatch(/pendiente 60/);
-      expect(preview.message).toMatch(/PO_VARIANT_001/);
+      expect(preview.message).toMatch(/sin variante/);
     });
 
     it('preview receive sobre borrador aborta sin token', async () => {
@@ -583,6 +933,121 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
         expect.anything(),
       );
       expect(answer.status).toBe('partial');
+    });
+  });
+
+  describe('compras gobernadas por un flujo de aprobación', () => {
+    const DRAFT = { ...PO_ROW, status: 'draft' };
+    const pendingError = () =>
+      new VendixHttpException(
+        ErrorCodes.WORKFLOW_APPROVAL_PENDING,
+        'Pendiente de aprobación (Compras): solicitud C-1.',
+      );
+    const PAY = {
+      purchase_order_id: 501,
+      amount: 100,
+      payment_date: '2026-09-29',
+      payment_method: 'transferencia',
+    };
+    const RECEIVE = { items: [{ id: 1, quantity_received: 2 }] };
+    const CASES: Array<[string, string, Record<string, any>, string, string]> = [
+      [
+        'aprobar',
+        'approve_receive_purchase_order',
+        { purchase_order_id: 501, action: 'approve' },
+        'previewApproval',
+        'approve',
+      ],
+      [
+        'aprobar y recibir',
+        'approve_receive_purchase_order',
+        { purchase_order_id: 501, action: 'approve_and_receive', ...RECEIVE },
+        'previewApproval',
+        'approve',
+      ],
+      ['pagar', 'record_po_payment', PAY, 'previewPaymentApproval', 'registerPayment'],
+    ];
+
+    it.each(CASES)('%s: la tarjeta avisa antes', async (_name, name, args, peek) => {
+      const build = (approval: unknown) =>
+        buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            getPayments: jest.fn().mockResolvedValue([]),
+            [peek]: jest.fn().mockResolvedValue(approval),
+          },
+        }).tools;
+      const asks = await getTool(build({ held: null, will_request: true }), name).preview!(
+        args,
+        CONTEXT,
+      );
+      expect(asks.status).toBe('warning');
+      expect(asks.target).toContain('Pedir aprobación');
+      expect(asks.changes).toEqual([
+        expect.objectContaining({ field: 'approval_request', to: 'enviada' }),
+      ]);
+      const held = await getTool(
+        build({ held: 'Pendiente de aprobación: solicitud C-1.', will_request: false }),
+        name,
+      ).preview!(args, CONTEXT);
+      expect(held.status).toBe('error');
+      expect(held.message).toContain('C-1');
+    });
+
+    it.each(CASES)(
+      '%s: la solicitud enviada no se responde como error',
+      async (_name, name, args, _peek, method) => {
+        const receive = jest.fn();
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            getPayments: jest.fn().mockResolvedValue([]),
+            receive,
+            [method]: jest.fn().mockRejectedValue(pendingError()),
+          },
+        });
+        const answer = JSON.parse(await getTool(tools, name).handler!(args, CONTEXT));
+        expect(answer.error).toBeUndefined();
+        expect(answer.resumen).toContain('Solicitud de aprobación enviada');
+        expect(answer.detalle).toContain('C-1');
+        expect(receive).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(CASES)(
+      '%s: una aprobación ya usada no se anuncia como solicitud enviada',
+      async (_name, name, args, _peek, method) => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            getPayments: jest.fn().mockResolvedValue([]),
+            [method]: jest
+              .fn()
+              .mockRejectedValue(new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_USED)),
+          },
+        });
+        const answer = JSON.parse(await getTool(tools, name).handler!(args, CONTEXT));
+        expect(answer.error).toMatch(/ya se usó/);
+        expect(answer.resumen).toBeUndefined();
+      },
+    );
+
+    it('una solicitud rechazada sí es un error', async () => {
+      const { tools } = buildTools({
+        purchaseOrdersService: {
+          findOne: jest.fn().mockResolvedValue(DRAFT),
+          approve: jest
+            .fn()
+            .mockRejectedValue(new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_REJECTED)),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'approve_receive_purchase_order').handler!(
+          { purchase_order_id: 501, action: 'approve' },
+          CONTEXT,
+        ),
+      );
+      expect(answer.error).toMatch(/rechazada/);
     });
   });
 

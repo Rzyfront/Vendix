@@ -88,8 +88,12 @@ import {
 import { CategoryQuickCreateComponent } from '../../components/category-quick-create.component';
 import { BrandQuickCreateComponent } from '../../components/brand-quick-create.component';
 import { TaxQuickCreateComponent } from '../../components/tax-quick-create.component';
+import { FiscalCategoryPickerComponent } from '../../components/fiscal-category-picker.component';
+import { TaxPrefill, withCreatedTax } from '../../utils/fiscal-category.util';
 import { AccountCodeSelectComponent } from '../../components/account-code-select.component';
 import { ProductImageSourceModalComponent } from '../../components/product-image-source-modal.component';
+import { ProductImageUploadStatusComponent } from '../../components/product-image-upload-status.component';
+import { ProductImageUploads } from '../../services/product-image-uploads.service';
 import { ProductImageAiEnhanceModalComponent } from '../../components/product-image-ai-enhance-modal.component';
 import { AdjustmentCreateModalComponent } from '../../../inventory/operations/components/adjustment-create-modal.component';
 import { InventoryService } from '../../../inventory/services/inventory.service';
@@ -386,7 +390,9 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
     CategoryQuickCreateComponent,
     BrandQuickCreateComponent,
     TaxQuickCreateComponent,
+    FiscalCategoryPickerComponent,
     ProductImageSourceModalComponent,
+    ProductImageUploadStatusComponent,
     ProductImageAiEnhanceModalComponent,
     AdjustmentCreateModalComponent,
     StickyHeaderComponent,
@@ -401,6 +407,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
     AccountCodeSelectComponent,
     TaxInclusiveChipComponent,
   ],
+  providers: [ProductImageUploads],
   templateUrl: './product-create-page.component.html',
   styles: [
     `
@@ -687,6 +694,8 @@ export class ProductCreatePageComponent {
   readonly revenueAccountPrefixes = REVENUE_ACCOUNT_PREFIXES;
 
   private fb = inject(FormBuilder);
+  /** Sube cada foto apenas se elige; al guardar solo viaja su clave. */
+  private readonly imageUploads = inject(ProductImageUploads);
   private productsService = inject(ProductsService);
   private categoriesService = inject(CategoriesService);
   private brandsService = inject(BrandsService);
@@ -1867,7 +1876,7 @@ export class ProductCreatePageComponent {
   brandOptions: SelectorOption[] = [];
   // F4 — Gate "no responsable de IVA". Fuente cruda de categorías (para
   // getters de precio) + estado de bloqueo del comercio.
-  private readonly taxCategoriesSig = signal<TaxCategory[]>([]);
+  readonly taxCategoriesSig = signal<TaxCategory[]>([]);
   readonly isVatBlocked = this.authFacade.isVatBlocked;
   /**
    * Set de ids de categorías cuyo `tax_type === 'iva'`. Solo el IVA se bloquea;
@@ -2805,6 +2814,8 @@ export class ProductCreatePageComponent {
       category_ids: draft.category_ids || [],
       brand_ids: draft.brand_id ? [draft.brand_id] : [],
       tax_category_ids: draft.tax_category_ids || [],
+      fiscal_category_code: draft.fiscal_category_code ?? null,
+      iva_excluded: draft.iva_excluded === true,
       state: draft.state || ProductState.ACTIVE,
       account_code: draft.account_code ?? null,
     });
@@ -3286,6 +3297,8 @@ export class ProductCreatePageComponent {
         category_ids: [[] as number[]],
         brand_ids: [[]],
         tax_category_ids: [[] as number[]],
+        fiscal_category_code: [null as string | null],
+        iva_excluded: [false],
         weight: [0, [Validators.min(0)]],
         dimensions: this.fb.group({
           length: [0, [Validators.min(0)]],
@@ -3733,6 +3746,8 @@ export class ProductCreatePageComponent {
           ? [product.brand_id]
           : [],
       tax_category_ids: taxCategoryIds,
+      fiscal_category_code: product.fiscal_category_code ?? null,
+      iva_excluded: product.iva_excluded === true,
       state: product.state,
       pricing_type:
         (product.pricing_type as any)?.value || product.pricing_type || 'unit',
@@ -4468,6 +4483,7 @@ export class ProductCreatePageComponent {
       return;
     }
     variant.image_url = newImageUrl;
+    this.imageUploads.track(variant.image_url);
     variant.image_file = undefined;
     variant.image_id = undefined;
     this.generatedVariants = [...this.generatedVariants];
@@ -4488,6 +4504,7 @@ export class ProductCreatePageComponent {
       return;
     }
     variant.image_url = images[0];
+    this.imageUploads.track(variant.image_url);
     variant.image_file = undefined;
     variant.image_id = undefined;
     this.generatedVariants = [...this.generatedVariants];
@@ -4510,6 +4527,7 @@ export class ProductCreatePageComponent {
       return;
     }
     variant.image_url = image;
+    this.imageUploads.track(variant.image_url);
     variant.image_file = undefined;
     variant.image_id = undefined;
     this.generatedVariants = [...this.generatedVariants];
@@ -4532,6 +4550,7 @@ export class ProductCreatePageComponent {
       return;
     }
     variant.image_url = newImageUrl;
+    this.imageUploads.track(variant.image_url);
     variant.image_file = undefined;
     variant.image_id = undefined;
     this.generatedVariants = [...this.generatedVariants];
@@ -4561,6 +4580,7 @@ export class ProductCreatePageComponent {
       const variant = this.generatedVariants[idx];
       if (variant) {
         variant.image_url = original;
+        this.imageUploads.track(variant.image_url);
         variant.image_file = undefined;
         variant.image_id = undefined;
         this.generatedVariants = [...this.generatedVariants];
@@ -4723,13 +4743,23 @@ export class ProductCreatePageComponent {
     this.isBrandCreateOpen = false;
   }
 
+  /** Impuesto sugerido por la categoría fiscal; `null` = creación libre. */
+  readonly taxPrefill = signal<TaxPrefill | null>(null);
+
+  openTaxCreate(prefill: TaxPrefill | null): void {
+    this.taxPrefill.set(prefill);
+    this.isTaxCategoryCreateOpen = true;
+  }
+
   onTaxCategoryCreated(taxCategory: TaxCategory): void {
     this.loadTaxCategories();
     // Add to current selection
     const currentIds = this.productForm.get('tax_category_ids')?.value || [];
     if (taxCategory && taxCategory.id) {
       this.productForm.patchValue({
-        tax_category_ids: [...currentIds, taxCategory.id],
+        tax_category_ids: this.taxPrefill()
+          ? withCreatedTax(currentIds, taxCategory, this.taxCategoriesSig())
+          : [...currentIds, taxCategory.id],
       });
     }
     // Keep modal open for creating another
@@ -4916,6 +4946,7 @@ export class ProductCreatePageComponent {
   }
 
   private markImagesTouched(): void {
+    this.imageUploads.track(...this.imageUrls);
     this.imagesTouched.set(true);
     this.refreshImageList();
   }
@@ -5433,6 +5464,8 @@ export class ProductCreatePageComponent {
       weight: 'Peso',
       dimensions: 'Dimensiones',
       tax_category_ids: 'Impuestos',
+      fiscal_category_code: 'Categoría fiscal',
+      iva_excluded: 'Excluido de IVA',
       category_ids: 'Categorías',
       brand_ids: 'Marcas',
       stock_uom_id: 'Unidad de stock',
@@ -6044,12 +6077,32 @@ export class ProductCreatePageComponent {
     // sale data even if a UI race left a value behind. Idempotent.
     this.applyIngredientRetailControls();
     this.isSubmitting.set(true);
+    const newImages = [
+      ...this.imageUrls,
+      ...(this.hasVariants ? this.generatedVariants.map((v) => v.image_url) : []),
+    ];
+    if (this.imageUploads.isUploading(newImages)) {
+      this.toastService.info('Terminando de subir las fotos…');
+      void this.imageUploads
+        .settle(newImages)
+        .then(() => {
+          // El formulario siguió editable: se revisa otra vez antes de enviar.
+          this.isSubmitting.set(false);
+          this.onSubmit(stockUomConversion);
+        });
+      return;
+    }
+    this.sendProduct(stockUomConversion);
+  }
+
+  private sendProduct(stockUomConversion?: 'convert'): void {
+    const imageReference = this.imageUploads.references();
     const formValue = this.productForm.getRawValue();
 
     // Prepare Images
     const images: CreateProductImageDto[] = this.imageUrls.map(
       (url, index) => ({
-        image_url: url,
+        image_url: imageReference(url),
         is_main: index === this.mainImageIndex,
       }),
     );
@@ -6150,6 +6203,8 @@ export class ProductCreatePageComponent {
       category_ids: formValue.category_ids || [],
       // F4 — filtro defensivo de ids IVA cuando el comercio no es responsable.
       tax_category_ids: effectiveTaxIds,
+      fiscal_category_code: formValue.fiscal_category_code || null,
+      iva_excluded: formValue.iva_excluded === true,
       // F-008: la página avanzada envía el MISMO mapa filtrado que el modal
       // (contrato A.2; deploy backend-primero, F-030). Filtrado a los ids ya
       // sanitizados: un IVA bloqueado no deja rastro en el mapa.
@@ -6297,7 +6352,7 @@ export class ProductCreatePageComponent {
         } = isNewImage
           ? {
               image_id: v.image_id ?? null,
-              variant_image_url: v.image_url,
+              variant_image_url: imageReference(v.image_url as string),
             }
           : !hasImage
             ? {

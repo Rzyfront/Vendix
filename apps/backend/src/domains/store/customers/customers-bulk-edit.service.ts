@@ -3,6 +3,10 @@ import { user_state_enum, Prisma } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import type { ErrorCodeEntry } from 'src/common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import {
+  localInstantFilter,
+  resolveStoreTimezoneOrDefault,
+} from '../../../common/utils/store-timezone.util';
 import { CustomersService } from './customers.service';
 import { storeAddressWhere } from './store-address-where';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
@@ -349,7 +353,7 @@ export class CustomersBulkEditService {
     storeId: number,
     filters: BulkCustomerFilters,
   ): Promise<BulkCustomerIdsDto> {
-    const where = this.buildFilterWhere(storeId, filters);
+    const where = await this.buildFilterWhere(storeId, filters);
     const total = await this.prisma.users.count({ where });
     const rows = await this.prisma.users.findMany({
       where,
@@ -379,7 +383,7 @@ export class CustomersBulkEditService {
   }> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    const where = this.buildFilterWhere(storeId, query);
+    const where = await this.buildFilterWhere(storeId, query);
 
     const [total, rows] = await Promise.all([
       this.prisma.users.count({ where }),
@@ -919,10 +923,10 @@ export class CustomersBulkEditService {
    * panel masivo y la lista grande nunca discrepan sobre quién está en un
    * segmento.
    */
-  private buildFilterWhere(
+  private async buildFilterWhere(
     storeId: number,
     filters: BulkCustomerFilters,
-  ): Record<string, any> {
+  ): Promise<Record<string, any>> {
     const and: Record<string, any>[] = [
       { store_users: { some: { store_id: storeId } } },
       { user_roles: { some: { roles: { name: CUSTOMER_ROLE_NAME } } } },
@@ -1013,15 +1017,9 @@ export class CustomersBulkEditService {
     }
 
     if (filters.created_from || filters.created_to) {
-      const range: Record<string, Date> = {};
-      if (filters.created_from) {
-        range.gte = new Date(filters.created_from);
-      }
-      if (filters.created_to) {
-        // Fin de día inclusive: el operador elige una fecha, no una hora.
-        range.lte = endOfDay(filters.created_to);
-      }
-      and.push({ created_at: range });
+      // Días de la tienda, con el último completo.
+      const tz = await resolveStoreTimezoneOrDefault(this.prisma, storeId);
+      and.push({ created_at: localInstantFilter(filters.created_from, filters.created_to, tz) });
     }
 
     return { AND: and };
@@ -1141,13 +1139,4 @@ function tierContextLabel(tier: PriceTierContext | undefined): string {
     return 'Sin tarifa';
   }
   return tier.name ?? `tarifa #${tier.id}`;
-}
-
-/** Fin del día (23:59:59.999) de una fecha `YYYY-MM-DD`, en UTC. */
-function endOfDay(value: string): Date {
-  const date = new Date(value);
-  if (value.length <= 10) {
-    date.setUTCHours(23, 59, 59, 999);
-  }
-  return date;
 }

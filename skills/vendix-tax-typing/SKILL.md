@@ -129,7 +129,7 @@ Full rules, gates and known gaps: `references/withholding-chain.md` (read on dem
 - Extra axis `withholding_role_enum` = `practiced` (tenant withholds a supplier → liability credit, `2365xx`/`2367xx`/`2368xx`) | `suffered` (agent customer withholds the tenant → asset debit `1355xx`). Mapping keys `withholding.{role}.{type}_{payable|receivable}`, dual-source.
 - Applicability only via the pure `WithholdingResolverService.evaluate()`; at most one line per `withholding_type`; no counterparty / not an agent ⇒ `[]`.
 - `suffered` ALWAYS through `WithholdingFlowService.resolveSufferedByOperation(items)`: goods and services split into separate groups with their own base/IVA/threshold (owner 2026-09-26), resolved sequentially (interactive `tx`). Never call `resolveSuffered` without `appliesTo`. In `suffered`, `supplier_type_filter !== 'any'` concepts are discarded.
-- reteIVA base = IVA amount; retefuente/reteICA = subtotal; UVT threshold always on subtotal.
+- reteIVA base = IVA amount; retefuente/reteICA = subtotal; UVT threshold always on subtotal. Mixed purchase (goods + services): each part against its own subtotal, or the whole purchase when one concept covers both (`shareMinimumBase`).
 - UI uses `POST /api/store/withholding-tax/preview`; never re-implement the legal logic.
 - Reports: form 350 and exógena 1001 = `practiced`; exógena 1003 = `suffered` (credit in favor, never in `balance_due`). Withholding obligations are generated only when `practiced` rows exist in the period (`fiscal-obligation.service.ts`).
 

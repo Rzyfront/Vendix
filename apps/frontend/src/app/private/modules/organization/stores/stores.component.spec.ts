@@ -75,11 +75,7 @@ describe('StoresComponent · period selector (QUI-1035)', () => {
     component.onPeriodChange({ preset: 'custom' });
     expect(profitLossSpy).not.toHaveBeenCalled();
     expect(component.periodError()).toBe('');
-    expect(component.periodFilters().map((f) => f.key)).toEqual([
-      'preset',
-      'start_date',
-      'end_date',
-    ]);
+    expect(component.periodFilters().map((f) => f.key)).toEqual(['preset', 'range']);
 
     component.onPeriodChange({ preset: 'custom', start_date: '2026-12-01' });
     expect(profitLossSpy).not.toHaveBeenCalled();

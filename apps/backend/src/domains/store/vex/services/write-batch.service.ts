@@ -10,8 +10,10 @@ import {
 } from '../../../../ai-engine/tools/ai-tool-registry';
 import type { RegisteredTool } from '../../../../ai-engine/tools/interfaces/tool.interface';
 import { PlanApprovalService } from './plan-approval.service';
+import { readInOrder } from '../../../../ai-engine/tools/parallel-reads';
 import { VexBlockService, type VexUiBlockView } from './vex-block.service';
 import {
+  WRITE_BATCH_MAX_LIST_ITEMS,
   WRITE_BATCH_MAX_RECORDS,
   WRITE_BATCH_MAX_STEPS,
   WRITE_BATCH_STALE_EXECUTING_MS,
@@ -134,16 +136,19 @@ export function writeBatchArgsHash(
 }
 
 /**
- * Heuristic: how many records a step reaches. A write tool that acts on many
- * records takes them as an id array (`product_ids`, `ids`, ...), so the step
- * reaches the length of the LARGEST such array; anything else touches one.
+ * How many records a step reaches: the length of its LARGEST list of records.
+ * A write tool that acts on many takes them as ids (`product_ids`, `ids`) or as
+ * rows (`items`, the stock count of 100 products); anything else touches one.
  * It is a ceiling check for D1 (500 records per batch), not an audit: a tool
  * that batches by another shape counts as 1 and is bounded by the 25 steps.
  */
 export function estimateAffectedRecords(args: Record<string, unknown>): number {
   let largest = 0;
   for (const [key, value] of Object.entries(args ?? {})) {
-    if ((key === 'ids' || key.endsWith('_ids')) && Array.isArray(value)) {
+    if (
+      (key === 'ids' || key === 'items' || key.endsWith('_ids')) &&
+      Array.isArray(value)
+    ) {
       largest = Math.max(largest, value.length);
     }
   }
@@ -256,16 +261,27 @@ export class WriteBatchService {
       ? context.permissions
       : (context.roles ?? []);
     const prepared: WriteBatchStepRecord[] = [];
-    for (let index = 0; index < input.steps.length; index++) {
-      const step = input.steps[index];
-      const refusal = await this.prepareStep(
-        step,
-        index + 1,
-        granted,
-        input.steps.length,
-      );
-      if ('refused' in refusal) return refusal;
-      prepared.push(refusal.record);
+    const listItems: number[] = [];
+    const checked = readInOrder(input.steps, (step, index) =>
+      this.prepareStep(step, index + 1, granted, input.steps.length),
+    );
+    for await (const result of checked) {
+      if ('refused' in result) return result;
+      prepared.push(result.record);
+      listItems.push(result.listItems);
+    }
+    // Each list tool caps its own list; several lists still share ONE approval.
+    for (let i = 0; i < listItems.length; i += WRITE_BATCH_MAX_STEPS) {
+      const items = listItems
+        .slice(i, i + WRITE_BATCH_MAX_STEPS)
+        .reduce((sum, count) => sum + count, 0);
+      if (items > WRITE_BATCH_MAX_LIST_ITEMS) {
+        return {
+          refused: true,
+          reason: 'too_many_records',
+          explanation: `Estas listas suman ${items} elementos y caben ${WRITE_BATCH_MAX_LIST_ITEMS} por aprobación. No propuse el lote; propón primero una parte y sigue con la otra cuando la aprueben.`,
+        };
+      }
     }
 
     const totalRecords = prepared.reduce((n, s) => n + s.affected_records, 0);
@@ -365,7 +381,9 @@ export class WriteBatchService {
     order: number,
     granted: string[],
     stepCount: number,
-  ): Promise<{ record: WriteBatchStepRecord } | WriteBatchRefusal> {
+  ): Promise<
+    { record: WriteBatchStepRecord; listItems: number } | WriteBatchRefusal
+  > {
     const label = String(step?.label ?? step?.tool ?? '').trim();
     const where = fmtStep(order, label);
     const refuse = (
@@ -477,7 +495,9 @@ export class WriteBatchService {
         ? { fiscalResponsibility: consent.preview.fiscalResponsibility }
         : {}),
     };
+    const listItems = consent.preview.affectedRecords ?? 0;
     return {
+      listItems,
       record: {
         step_id: `s${order}`,
         order,
@@ -488,7 +508,7 @@ export class WriteBatchService {
         preview_hash: toolPreviewHash(consent.preview),
         tool_version: this.registry.getToolVersion(toolName),
         preview,
-        affected_records: estimateAffectedRecords(args),
+        affected_records: Math.max(estimateAffectedRecords(args), listItems),
         compensable: !!tool.compensate,
         status: 'pending',
       },

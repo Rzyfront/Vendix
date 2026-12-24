@@ -61,6 +61,8 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       claimCount?: number;
       behaviors?: Record<string, Behavior>;
       compensate?: Record<string, any>;
+      /** Tools that set aside their own stale rows. */
+      revalidatesRows?: string[];
       persistThrowsOnRunning?: boolean;
       auditThrows?: boolean;
       /** The handler (registry `executeTool`) throws this for the tool. */
@@ -125,7 +127,11 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     });
     const registry = {
       canonicalName: (n: string) => n,
-      get: jest.fn((n: string) => ({ name: n, compensate: opts.compensate?.[n] })),
+      get: jest.fn((n: string) => ({
+        name: n,
+        compensate: opts.compensate?.[n],
+        revalidatesRows: opts.revalidatesRows?.includes(n),
+      })),
       executeTool,
       previewForConsent: opts.previewForConsent ?? jest.fn(),
     } as any;
@@ -276,6 +282,22 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
           summary: { applied: 0, message: BATCH_STEP_MESSAGES.stale },
         },
       });
+    });
+
+    it('una lista que aparta sola lo que cambió no vence completa; lo demás sí se compara', async () => {
+      const previewForConsent = jest
+        .fn()
+        .mockResolvedValue({ preview: { ...preview, target: 'otro' } });
+      const opts = { createdAt: OLD, previewForConsent, revalidatesRows: ['tool1'] };
+      const list = build({ ...opts, steps: steps() });
+      await approve(list, ['s1']);
+      expect(list.executeTool).toHaveBeenCalledTimes(1);
+      expect(previewForConsent).not.toHaveBeenCalled();
+
+      const mixed = build({ ...opts, steps: steps() });
+      await approve(mixed);
+      expect(previewForConsent).toHaveBeenCalledTimes(1);
+      expect(mixed.executeTool).not.toHaveBeenCalled();
     });
 
     it('keeps the card when the check itself could not run', async () => {
@@ -645,6 +667,45 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       h.access.consumeAIQuota.mockRejectedValue(new Error('redis down'));
       await expect(approve(h)).resolves.toMatchObject({ replayed: false });
       expect(h.audit.log).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('nothing could be saved', () => {
+    const failedWith = async (output: string) => {
+      const h = build();
+      h.executeTool.mockResolvedValue(output);
+      h.planState.applyDurableEffect.mockImplementation(
+        async (_input: any, dispatch: () => Promise<string>) => ({
+          output: await dispatch(),
+          result: { status: 'recoverable_error', effect_status: 'not_applied' },
+        }),
+      );
+      await approve(h, ['s1']);
+      const [step] = finalWrite(h).data.steps;
+      expect(step.status).toBe('failed');
+      return step.error as string;
+    };
+    const refused = (error: string) =>
+      JSON.stringify({ error, error_code: 'NOT_APPLIED' });
+
+    it('tells the reason the tool gave', async () => {
+      const reason = 'No se guardó nada. 105: La 105 tiene reservas asignadas.';
+      expect(await failedWith(refused(reason))).toBe(reason);
+    });
+
+    it('cuts a very long reason', async () => {
+      const shown = await failedWith(refused('x'.repeat(5000)));
+      expect(shown).toHaveLength(600);
+      expect(shown.endsWith('…')).toBe(true);
+    });
+
+    it.each([
+      JSON.stringify({ error: 'column "x" does not exist', error_code: 'SYS_1' }),
+      refused(' '),
+      'null',
+      'texto suelto',
+    ])('keeps the generic line for anything else: %s', async (output) => {
+      expect(await failedWith(output)).toBe(USER_NOTICES.apply_failed);
     });
   });
 

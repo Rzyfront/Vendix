@@ -18,8 +18,18 @@ export function isMyProfilePath(path: string): boolean {
   standalone: true,
   imports: [MyProfileModalComponent],
   template: `
-    @if (isProfileOpen()) {
-      <app-my-profile-modal></app-my-profile-modal>
+    @if (isAvailable()) {
+      <!-- Va en la raíz de todas las apps: su código baja solo en los paneles,
+           cuando la página ya está quieta o de una vez si la persona la abre. -->
+      @defer (when isProfileOpen(); prefetch on idle) {
+        @if (isProfileOpen()) {
+          <app-my-profile-modal></app-my-profile-modal>
+        }
+      } @loading (after 150ms) {
+        <div class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40" role="status" aria-label="Cargando">
+          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-white"></div>
+        </div>
+      }
     }
   `,
 })
@@ -27,11 +37,15 @@ export class GlobalUserModalsComponent {
   private readonly userUiService = inject(UserUiService);
   private readonly authFacade = inject(AuthFacade);
 
-  /** Open while `?mi-perfil=` is in the URL of a signed-in admin panel. */
-  readonly isProfileOpen = computed(
+  /** «Mi perfil» exists here: a signed-in admin panel. */
+  readonly isAvailable = computed(
     () =>
-      this.userUiService.isProfileOpen() &&
       this.authFacade.isAuthenticated() &&
       isMyProfilePath(this.userUiService.currentPath()),
+  );
+
+  /** Open while `?mi-perfil=` is in the URL. */
+  readonly isProfileOpen = computed(
+    () => this.isAvailable() && this.userUiService.isProfileOpen(),
   );
 }

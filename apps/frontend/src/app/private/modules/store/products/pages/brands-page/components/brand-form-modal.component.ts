@@ -97,9 +97,26 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
                 <p class="text-sm font-medium text-gray-900">
                   Logo para la tienda online
                 </p>
-                <p class="text-xs text-gray-500">
-                  Se usará en el inicio y en filtros visuales de marcas.
-                </p>
+                @if (failedImage()) {
+                  <p class="text-xs text-red-600" role="alert">
+                    No se pudo subir.
+                    <button
+                      type="button"
+                      class="font-semibold underline"
+                      (click)="retryImage()"
+                    >
+                      Reintentar
+                    </button>
+                  </p>
+                } @else {
+                  <p class="text-xs text-gray-500">
+                    {{
+                      isUploadingLogo()
+                        ? 'Subiendo…'
+                        : 'Se usará en el inicio y en filtros visuales de marcas.'
+                    }}
+                  </p>
+                }
               </div>
               <app-button
                 variant="outline"
@@ -112,7 +129,7 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
                 <app-icon slot="icon" name="image" size="16"></app-icon>
                 {{ logoPreviewUrl() ? 'Cambiar' : 'Agregar' }}
               </app-button>
-              @if (logoPreviewUrl()) {
+              @if (logoPreviewUrl() && !isUploadingLogo()) {
                 <app-button
                   variant="ghost"
                   type="button"
@@ -190,6 +207,8 @@ export class BrandFormModalComponent {
 
   readonly logoPreviewUrl = signal<string | null>(null);
   readonly isUploadingLogo = signal(false);
+  /** La que no se pudo subir, para reintentar sin volver a elegirla. */
+  readonly failedImage = signal<string | null>(null);
   readonly isLogoSourceModalOpen = signal(false);
   // True solo si el usuario subió/quitó logo en esta sesión de edición.
   // Evita re-enviar la URL firmada de display en el payload (key efímera) y que
@@ -214,6 +233,7 @@ export class BrandFormModalComponent {
         this.form.reset({ state: true, is_featured: false });
         this.logoPreviewUrl.set(null);
         this.logoDirty.set(false);
+        this.failedImage.set(null);
       }
     });
   }
@@ -248,6 +268,7 @@ export class BrandFormModalComponent {
     });
     this.logoPreviewUrl.set(brand.logo_url || null);
     this.logoDirty.set(false);
+    this.failedImage.set(null);
   }
 
   getError(field: string): string {
@@ -317,6 +338,10 @@ export class BrandFormModalComponent {
     const dataUrl = images?.[0];
     if (!dataUrl) return;
 
+    // Se ve al instante; mientras tanto se sube.
+    const previous = this.logoPreviewUrl();
+    this.logoPreviewUrl.set(dataUrl);
+    this.failedImage.set(null);
     this.isUploadingLogo.set(true);
     try {
       const file = dataUrlToFile(dataUrl, `brand-logo-${Date.now()}.jpg`);
@@ -327,18 +352,25 @@ export class BrandFormModalComponent {
       );
 
       this.form.patchValue({ logo_url: result.key });
-      this.logoPreviewUrl.set(result.url);
       this.logoDirty.set(true);
       this.form.markAsDirty();
       this.toastService.success('Logo cargado correctamente');
     } catch (error) {
+      this.logoPreviewUrl.set(previous);
+      this.failedImage.set(dataUrl);
       this.toastService.error(extractApiErrorMessage(error));
     } finally {
       this.isUploadingLogo.set(false);
     }
   }
 
+  retryImage(): void {
+    const dataUrl = this.failedImage();
+    if (dataUrl) void this.onLogoImagesAdded([dataUrl]);
+  }
+
   removeLogo(): void {
+    this.failedImage.set(null);
     this.form.patchValue({ logo_url: '' });
     this.logoPreviewUrl.set(null);
     this.logoDirty.set(true);

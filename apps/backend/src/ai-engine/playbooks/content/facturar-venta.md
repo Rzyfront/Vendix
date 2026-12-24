@@ -3,7 +3,7 @@
   "name": "facturar-venta",
   "description": "Crear desde una orden, validar y emitir una factura con tres consentimientos individuales y verificar su estado fiscal real.",
   "metadata": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -28,10 +28,6 @@
       },
       {
         "name": "validate_invoice",
-        "version": "1"
-      },
-      {
-        "name": "get_dian_status",
         "version": "1"
       },
       {
@@ -149,7 +145,7 @@
       {
         "id": "dian",
         "section": "emission-preflight",
-        "tool": "get_dian_status",
+        "tool": "get_emit_readiness",
         "instruction": "Comprobar emisión en vivo e identidad fiscal permitida; no cambiar configuración.",
         "depends_on": [
           "preflight"

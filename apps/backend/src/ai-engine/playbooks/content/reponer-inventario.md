@@ -3,17 +3,13 @@
   "name": "reponer-inventario",
   "description": "Preparar una propuesta de reposición por existencias disponibles, reservas, bodega y proveedor sin comprar automáticamente.",
   "metadata": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
     ],
     "workflow_key": "reponer-inventario",
     "tool_contracts": [
-      {
-        "name": "get_low_stock_alerts",
-        "version": "1"
-      },
       {
         "name": "get_stock_levels",
         "version": "1"
@@ -62,11 +58,13 @@
       {
         "id": "alerts",
         "section": "steps",
-        "tool": "get_low_stock_alerts",
+        "tool": "get_stock_levels",
         "instruction": "Leer alertas; no confundir espejo stock_quantity con disponibles.",
         "depends_on": [],
         "approval": "none",
-        "arguments": {}
+        "arguments": {
+          "view": "to_reorder"
+        }
       },
       {
         "id": "stock",

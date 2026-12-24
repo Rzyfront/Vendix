@@ -559,7 +559,9 @@ export function createInventoryWriteTools(
         `No se puede proponer el ajuste: ${plan.aside
           .slice(0, 20)
           .map((row) => row.message)
-          .join(' ')}`,
+          .join(' ')}${
+          plan.aside.length > 20 ? ` Y ${plan.aside.length - 20} más.` : ''
+        }`,
         'Resuelve TODAS estas dudas con la persona en un solo mensaje y vuelve a llamar una vez con la lista completa.',
       );
     }
@@ -787,7 +789,9 @@ export function createInventoryWriteTools(
         `No se incluyen (${plan.aside.length}): ${plan.aside
           .slice(0, 20)
           .map((row) => row.message)
-          .join(' ')}`,
+          .join(' ')}${
+          plan.aside.length > 20 ? ` Y ${plan.aside.length - 20} más.` : ''
+        }`,
       );
     }
     return warnings;
@@ -845,7 +849,7 @@ export function createInventoryWriteTools(
       domain: 'inventory',
       requiresConfirmation: true,
       description:
-        'Única forma de cambiar existencias en una bodega, de uno o de hasta 100 productos en UNA sola aprobación (items). Sirve para: carga inicial de lo que nunca ha tenido existencias; conteo físico; avería, pérdida, robo o vencimiento. Si el producto no maneja inventario, la misma aprobación le enciende el control: no hay que editarlo antes. Mercancía comprada a un proveedor NO va aquí: se recibe con su orden de compra (approve_receive_purchase_order). Mover entre bodegas es un traslado (create_stock_transfer). Para una lista, llama primero a find_products una vez con todos los nombres y luego esta una vez con todos los items; nunca producto por producto. Deja traza de auditoría, costea y genera el asiento contable. Lo que no puede llevar existencias (servicios, combos, platos preparados) o tiene dudas se aparta con su razón y los demás se pueden aprobar. Si un conteo no cuadra con el sistema, pide el motivo antes de proponer: en una lista basta uno general.',
+        'Cambia las existencias en una bodega, de uno o de hasta 100 productos en UNA sola aprobación (items): es la única forma de hacerlo. Úsala para «llegaron a mi bodega 24 gaseosas que no estaban cargadas» o «se dañaron 3», y para carga inicial, conteo físico, avería, pérdida, robo o vencimiento. No la uses para mercancía comprada a un proveedor (approve_receive_purchase_order) ni para moverla entre bodegas (create_stock_transfer). Requiere permiso de ajustar inventario; para dar de baja debe haber existencias registradas en esa bodega, y si la tienda exige aprobación de ajustes queda pendiente hasta aprobarse. Si el producto no maneja inventario, la misma aprobación le enciende el control: no hay que editarlo antes. Para una lista, llama primero a find_products una vez con todos los nombres y luego esta una vez con todos los items, nunca producto por producto. Lo que no puede llevar existencias (servicios, combos, platos preparados) o tiene dudas se aparta con su razón y lo demás se puede aprobar. Si un conteo no cuadra con el sistema, pide el motivo antes de proponer: en una lista basta uno general. Devuelve lo aplicado (antes y después), lo pendiente y lo que no cambió, con auditoría, costo y asiento contable. Ejemplo: {"items": [{"product_id": 1, "quantity_after": 24}], "reason": "Conteo de bebidas"}',
       parameters: {
         type: 'object',
         properties: {
@@ -858,7 +862,7 @@ export function createInventoryWriteTools(
             items: {
               type: 'object',
               properties: {
-                product_id: { type: 'number' },
+                product_id: { type: 'number', description: 'ID del producto.' },
                 product_variant_id: {
                   type: 'number',
                   description: 'Obligatorio si el producto tiene variantes.',
@@ -876,8 +880,15 @@ export function createInventoryWriteTools(
                   description:
                     'Costo por unidad, solo para carga inicial y si la persona lo dijo.',
                 },
-                adjustment_type: { type: 'string', enum: ADJUSTMENT_TYPES },
-                location_id: { type: 'number' },
+                adjustment_type: {
+                  type: 'string',
+                  enum: ADJUSTMENT_TYPES,
+                  description: 'Motivo de esta línea (opcional).',
+                },
+                location_id: {
+                  type: 'number',
+                  description: 'Bodega de esta línea, si es distinta.',
+                },
               },
               required: ['product_id'],
             },
@@ -1018,6 +1029,7 @@ export function createInventoryWriteTools(
           changes,
           message: [typeSummary(plan), ...warnings].join(' '),
           domain: 'inventory',
+          affectedRecords: plan.lines.length,
           approvedState: approvedStock(plan),
         };
       },
@@ -1055,9 +1067,9 @@ export function createInventoryWriteTools(
           }
           return await applyPlan(plan, args, ack.reason, context.signal);
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo registrar el ajuste${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo registrar el ajuste: ${message}`,
             'Verifica con get_stock_levels que la bodega y la variante sean las correctas.',
           );
         }
@@ -1096,7 +1108,7 @@ export function createInventoryWriteTools(
         const { code, message } = describeError(error);
         (code === 'WORKFLOW_APPROVAL_PENDING' ? pending : failed).push({
           label: line.label,
-          message: `${message}${code ? ` (${code})` : ''}`,
+          message,
         });
       }
     }
@@ -1258,7 +1270,7 @@ function findProductsTool(
     domain: 'inventory',
     readOnly: true,
     description:
-      'Busca hasta 100 productos de una sola vez por nombre, SKU o código de barras, tal como los dictó la persona. Úsala siempre que haya más de un producto (conteo, carga de existencias, lista de precios) en vez de repetir find_product. Por cada uno dice si lo encontró, si es dudoso (con opciones) o si no existe, con precio base, existencias, bodega y si maneja inventario. También junta en questions las dudas de bodega, repetidos y diferencias de conteo, para hacer UNA sola ronda de preguntas.',
+      'Encuentra productos del catálogo como los nombraría una persona, por SKU o por código de barras: uno con query, o hasta 100 de una sola vez con items. Úsala para «la coca cola de litro», «carga este conteo de bebidas» y siempre como primer paso antes de cualquier acción que necesite product_id; si hay más de un producto, una sola llamada con items. No la uses para recorrer el catálogo con filtros (list_products), para la ficha completa (get_product) ni para ver existencias por bodega de todo el inventario (get_stock_levels). Requiere query o items. Devuelve, con query, precio con impuestos, existencias y TODAS las variantes con su product_variant_id (hay que elegir una antes de operar); si hay varias coincidencias, pregunta cuál es, no elijas tú. Con items devuelve, por cada uno, si lo encontró, si es dudoso (con opciones) o si no existe, con precio base, existencias, bodega y si maneja inventario, y junta en questions las dudas de bodega, repetidos y diferencias de conteo para hacer UNA sola ronda de preguntas. Ejemplo: {"items": [{"name": "Coca-Cola 400 ml", "quantity": 24}]}',
     parameters: {
       type: 'object',
       properties: {
@@ -1287,9 +1299,23 @@ function findProductsTool(
           type: 'number',
           description: 'Bodega, si la persona ya la dijo.',
         },
+        query: {
+          type: 'string',
+          description:
+            'Un solo producto: nombre, marca, SKU o código de barras tal como lo dijo el usuario. Acepta texto parcial y sin tildes.',
+        },
+        limit: {
+          type: 'number',
+          description: 'Con query: cuántas coincidencias traer (por defecto 10, máximo 25).',
+        },
+        include_archived: {
+          type: 'boolean',
+          description:
+            'Con query: incluir productos eliminados. Por defecto false; úsalo solo si el usuario pregunta expresamente por uno eliminado.',
+        },
       },
-      required: ['items'],
     },
+    requiredAlone: ['items'],
     requiredPermissions: ['store:products:read'],
     handler: async (args, context) => {
       if (!context.store_id) {

@@ -1070,6 +1070,53 @@ model official_uvt_values {
   updated_at     DateTime? @default(now()) @db.Timestamp(6)
 }
 
+// QUI-1208: tabla oficial fiscal (la administra el súper admin). Una fila por
+// versión: en una fecha rige la activa más reciente. `data` depende de `kind`
+// (ver src/common/services/official-fiscal-resolver.ts).
+model official_fiscal_versions {
+  id             Int       @id @default(autoincrement())
+  /// withholding | salary_table | tax_rate | product_category
+  kind           String    @db.VarChar(30)
+  code           String    @db.VarChar(40)
+  name           String    @db.VarChar(150)
+  data           Json
+  effective_from DateTime  @db.Date
+  /// draft | active
+  status         String    @default("draft") @db.VarChar(10)
+  /// Sin confirmar en fuente oficial: lista «Para validar con el contador».
+  needs_review   Boolean   @default(false)
+  source_ref     String?   @db.VarChar(255)
+  source_url     String?   @db.VarChar(500)
+  notes          String?   @db.Text
+  updated_by     Int?
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+  updated_at     DateTime? @default(now()) @db.Timestamp(6)
+
+  @@unique([kind, code, effective_from])
+}
+
+/// QUI-1208: biblioteca de documentos de referencia (PDF, Excel, CSV) que sube
+/// el súper admin y descargan las tiendas. `file_key` es la clave de S3.
+model official_reference_documents {
+  id           Int       @id @default(autoincrement())
+  title        String    @db.VarChar(200)
+  source       String    @db.VarChar(255)
+  year         Int
+  valid_from   DateTime? @db.Date
+  valid_until  DateTime? @db.Date
+  file_key     String    @db.VarChar(500)
+  file_name    String    @db.VarChar(255)
+  mime_type    String    @db.VarChar(120)
+  size_bytes   Int
+  is_published Boolean   @default(false)
+  archived_at  DateTime? @db.Timestamp(6)
+  uploaded_by  Int?
+  created_at   DateTime? @default(now()) @db.Timestamp(6)
+  updated_at   DateTime? @default(now()) @db.Timestamp(6)
+
+  @@index([is_published, archived_at])
+}
+
 model organization_payment_policies {
   id              Int @id @default(autoincrement())
   organization_id Int @unique
@@ -2416,6 +2463,8 @@ model payments {
   // Hospitality Suite (H3.5) — the deposit applied to a folio with this payment.
   lodging_deposit         lodging_deposits?
   service_deposit         service_deposits?
+  bank_reconciliation_matches bank_reconciliation_matches[]
+  bank_reconciliation_match_items bank_reconciliation_match_items[]
 
   /// QUI-1284: persona de la tienda que recibió este pago. NULL en los pagos sin
   /// persona (en línea, webhooks, automáticos) y en los anteriores a la columna.
@@ -2714,6 +2763,11 @@ model products {
   /// contabiliza es el snapshot `invoice_items.account_code`, capturado al
   /// facturar. Ver el orden de resolución en `resolveInvoiceRevenueLines()`.
   account_code                   String?                          @db.VarChar(20)
+  /// QUI-1208: categoría fiscal oficial elegida por la tienda (solo propone el
+  /// impuesto; el que factura es el asignado en product_tax_assignments).
+  fiscal_category_code String? @db.VarChar(40)
+  /// QUI-1208: excluido de IVA (no lo causa). Distinto de exento, que es IVA 0 %.
+  iva_excluded Boolean @default(false)
   created_at                     DateTime?                        @default(now()) @db.Timestamp(6)
   updated_at                     DateTime?                        @default(now()) @db.Timestamp(6)
   inventory_adjustments          inventory_adjustments[]
@@ -4807,6 +4861,8 @@ model expenses {
   expense_items      expense_items[]
   received_document_links received_document_links[] @relation("received_document_link_expense")
   received_document_match_allocations received_document_match_allocations[]
+  bank_reconciliation_matches bank_reconciliation_matches[]
+  bank_reconciliation_match_items bank_reconciliation_match_items[]
 
   @@index([store_id, expense_date])
   @@index([organization_id, expense_date])
@@ -9286,6 +9342,9 @@ model invoice_items {
   /// `withholding_concepts.account_code`. NULL ⇒ resolver por el mapping vigente
   /// (comportamiento histórico).
   account_code            String?             @db.VarChar(20)
+  /// QUI-1208: el producto estaba marcado «Excluido de IVA» al facturar. false =
+  /// nadie lo marcó (todo el histórico), y la línea sale como siempre.
+  iva_excluded            Boolean             @default(false)
   /// Componente AIU al que pertenece la línea: Administración, Imprevistos o
   /// Utilidad. Marca qué parte del contrato entra a la base gravable del IVA
   /// (`CustomizationID` = '09', ver `invoices.operation_type`).
@@ -9897,6 +9956,7 @@ model accounting_entries {
   purchase_vat_contributions purchase_vat_contributions[]
   payroll_runs                payroll_runs[]
   bank_reconciliation_matches bank_reconciliation_matches[]
+  bank_reconciliation_match_items bank_reconciliation_match_items[]
   depreciation_entries        depreciation_entries[]        @relation("depreciation_accounting_entry")
   intercompany_entries        intercompany_transactions[]   @relation("ic_entry")
   intercompany_counterparts   intercompany_transactions[]   @relation("ic_counterpart")
@@ -11943,6 +12003,7 @@ model bank_accounts {
   chart_account        chart_of_accounts?     @relation(fields: [chart_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   bank_transactions    bank_transactions[]
   bank_reconciliations bank_reconciliations[]
+  bank_statements      bank_statements[]
   refund_items         refund_items[]
   // CP-POLLO-ARABE-727 A.3 — pagos asociados a esta cuenta (FK Restrict)
   payments             payments[]
@@ -11995,6 +12056,8 @@ model bank_transactions {
   reference        String?                    @db.VarChar(255)
   external_id      String?                    @db.VarChar(255)
   counterparty     String?                    @db.VarChar(255)
+  /// QUI-1330: extracto del que salió (nulo en lo importado antes).
+  bank_statement_id Int?
   is_reconciled    Boolean                    @default(false)
   imported_at      DateTime?                  @default(now()) @db.Timestamp(6)
   created_at       DateTime?                  @default(now()) @db.Timestamp(6)
@@ -12003,11 +12066,51 @@ model bank_transactions {
   bank_account                bank_accounts                 @relation(fields: [bank_account_id], references: [id], onDelete: Cascade)
   store                       stores?                       @relation(fields: [store_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   bank_reconciliation_matches bank_reconciliation_matches[]
+  bank_statement              bank_statements?              @relation(fields: [bank_statement_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([bank_account_id, external_id])
   @@index([bank_account_id, transaction_date])
   @@index([bank_account_id, is_reconciled])
   @@index([bank_account_id, store_id])
+  @@index([bank_statement_id])
+}
+
+/// QUI-1330 — extracto subido: el archivo original vive en S3, privado y
+/// cifrado. La clave de un PDF no se guarda nunca.
+model bank_statements {
+  id                 Int       @id @default(autoincrement())
+  organization_id    Int
+  bank_account_id    Int
+  store_id           Int?
+  created_by_user_id Int?
+  file_name          String    @db.VarChar(255)
+  file_size          Int
+  /// SHA-256 del archivo: subirlo otra vez usa la misma fila.
+  file_sha256        String    @db.VarChar(64)
+  /// Nulo cuando alguien borró el archivo; lo importado se conserva.
+  s3_key             String?   @db.VarChar(512)
+  /// `reading` | `read` | `failed` (lectura con IA) | `imported`.
+  status             String    @db.VarChar(12)
+  /// `rules` | `ai`.
+  read_method        String    @default("rules") @db.VarChar(8)
+  bank_code          String?   @db.VarChar(20)
+  period_start       DateTime? @db.Date
+  period_end         DateTime? @db.Date
+  opening_balance    Decimal?  @db.Decimal(14, 2)
+  closing_balance    Decimal?  @db.Decimal(14, 2)
+  movements_count    Int       @default(0)
+  imported_count     Int       @default(0)
+  /// Tablas transcritas por la IA: volver a subir el archivo no cobra otra vez.
+  ai_tables          Json?
+  created_at         DateTime  @default(now()) @db.Timestamp(6)
+  updated_at         DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+  imported_at        DateTime? @db.Timestamp(6)
+
+  bank_account      bank_accounts       @relation(fields: [bank_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  bank_transactions bank_transactions[]
+
+  @@unique([bank_account_id, file_sha256])
+  @@index([bank_account_id, created_at])
 }
 
 model bank_reconciliations {
@@ -12029,6 +12132,16 @@ model bank_reconciliations {
   created_by   users?                        @relation("bank_reconciliations_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   matches      bank_reconciliation_matches[]
 
+  // QUI-1330: con qué se comparó el banco al cerrar. 'ledger' = saldo en
+  // libros; 'ledger_own' = igual, pero había registros de la cuenta que la
+  // tienda no ve ni suma; 'sales' = ventas y gastos (tienda sin contabilidad).
+  // NULL = abierta o cerrada con el método anterior.
+  closing_basis String?  @db.VarChar(10)
+  /// Saldo en libros al cerrar (solo 'ledger').
+  book_balance  Decimal? @db.Decimal(14, 2)
+  /// Cruces que una persona deshizo: el automático no los repite.
+  undone_matches Json?
+
   @@index([bank_account_id, period_start])
 }
 
@@ -12042,14 +12155,52 @@ model bank_reconciliation_matches {
   notes               String?                             @db.VarChar(500)
   matched_at          DateTime?                           @default(now()) @db.Timestamp(6)
   matched_by_user_id  Int?
+  // QUI-1330: soporte cuando la tienda no lleva contabilidad.
+  payment_id          Int?
+  expense_id          Int?
+  /// QUI-1330: por qué se cruzó, en palabras. Sin datos del extracto.
+  match_reason        String?                             @db.VarChar(255)
+  /// Valor del registro al cruzar (positivo entra al banco). Varios
+  /// movimientos pueden compartir un registro: deben sumar exactamente esto.
+  support_amount      Decimal?                            @db.Decimal(14, 2)
 
+  /// Un movimiento con varios registros: van aquí y las tres columnas de
+  /// arriba quedan vacías.
+  items            bank_reconciliation_match_items[]
   reconciliation   bank_reconciliations @relation(fields: [reconciliation_id], references: [id], onDelete: Cascade)
   bank_transaction bank_transactions    @relation(fields: [bank_transaction_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   accounting_entry accounting_entries?  @relation(fields: [accounting_entry_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   matched_by       users?               @relation("bank_reconciliation_matches_matched_by", fields: [matched_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
+  payment          payments?            @relation(fields: [payment_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  expense          expenses?            @relation(fields: [expense_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
   @@unique([reconciliation_id, bank_transaction_id])
   @@index([reconciliation_id])
+  @@index([accounting_entry_id])
+  @@index([payment_id])
+  @@index([expense_id])
+}
+
+/// QUI-1330 — registros que juntos explican un solo movimiento del banco.
+model bank_reconciliation_match_items {
+  id                  Int     @id @default(autoincrement())
+  match_id            Int
+  accounting_entry_id Int?
+  payment_id          Int?
+  expense_id          Int?
+  /// Positivo entra al banco. La suma es exactamente la del movimiento.
+  amount              Decimal @db.Decimal(14, 2)
+
+  match            bank_reconciliation_matches @relation(fields: [match_id], references: [id], onDelete: Cascade)
+  accounting_entry accounting_entries?         @relation(fields: [accounting_entry_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  payment          payments?                   @relation(fields: [payment_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  expense          expenses?                   @relation(fields: [expense_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([match_id])
+  @@index([accounting_entry_id])
+  @@index([payment_id])
+  @@index([expense_id])
 }
 
 // ===== FIXED ASSETS DOMAIN =====
@@ -12443,6 +12594,11 @@ model withholding_concepts {
   /// r7 H4: 'system' when the system gave the account (validated by meaning
   /// when posting), 'user' when the merchant chose it (respected).
   account_origin       String                         @default("user") @db.VarChar(10)
+  /// QUI-1208: concepto oficial que la organización aceptó seguir. NULL = usa
+  /// solo sus propios valores.
+  official_code        String?                        @db.VarChar(40)
+  /// Desde qué fecha de documento sigue el oficial; antes, valores propios.
+  official_since       DateTime?                      @db.Date
   is_active            Boolean                        @default(true)
   created_at           DateTime?                      @default(now()) @db.Timestamp(6)
   updated_at           DateTime?                      @default(now()) @db.Timestamp(6)
@@ -20974,4 +21130,47 @@ model payment_receipt_fingerprints {
   @@index([store_id, receipt_sha256])
   @@index([store_id, reference_norm, amount])
   @@map("payment_receipt_fingerprints")
+}
+
+/// Copias públicas (varios anchos en WebP) de imágenes de la tienda. Solo hay
+/// fila si la copia está completa; sin fila se usa el enlace firmado de siempre.
+model public_image_sizes {
+  id         Int      @id @default(autoincrement())
+  /// Ruta en S3 de la imagen original (privada, no se modifica).
+  source_key String   @unique
+  /// Tienda dueña según la ruta; NULL = imagen de la organización.
+  store_id   Int?
+  /// Versión de la receta (anchos y calidad) con que se creó.
+  recipe     String   @db.VarChar(16)
+  /// Huella del contenido: carpeta de los tamaños en `public/img/{hash}/`.
+  hash       String   @db.VarChar(32)
+  width      Int
+  height     Int
+  widths     Int[]
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@index([store_id])
+}
+
+/// Fotos subidas al elegirlas, antes de guardar el formulario. Si a los 7 días
+/// ningún registro las usa, la limpieza nocturna las borra.
+model unsaved_image_uploads {
+  id         Int      @id @default(autoincrement())
+  /// Ruta en S3 de la imagen subida.
+  source_key String   @unique
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([created_at])
+}
+
+/// Aviso de cambio del catálogo público: una fila por transacción que editó algo
+/// de la tienda. La llenan los triggers `catalog_copy_touch` (no el código) y de
+/// ella sale el número de versión de la copia del catálogo. Se limpia cada noche.
+model catalog_changes {
+  store_id   Int
+  txid       BigInt
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([store_id, txid])
 }

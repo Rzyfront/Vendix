@@ -24,6 +24,7 @@ import {
   TableColumn,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { EMBEDDED_FRAME } from '../../../../../../shared/components/sticky-header/embedded-frame.token';
 
 import {
   TaxCategory,
@@ -38,6 +39,7 @@ import { TaxesService } from '../../services';
 import { taxErrorView } from '../../services/tax-request-error';
 import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
+import { ReferenceDocumentsCardComponent } from '../../components/reference-documents-card/reference-documents-card.component';
 import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { OrgFiscalScopeSelectorComponent } from '../../../../organization/shared/components/org-fiscal-scope-selector.component';
@@ -67,6 +69,7 @@ type TaxesStats = TaxCategoryStats;
     PaginationComponent,
     EmptyStateComponent,
     TaxFormModalComponent,
+    ReferenceDocumentsCardComponent,
   ],
   templateUrl: './taxes-list-page.component.html',
   styleUrl: './taxes-list-page.component.scss',
@@ -154,9 +157,12 @@ export class TaxesListPageComponent implements OnInit {
     return actions;
   });
 
+  /** Inside Facturación «Acciones» already creates; one button is enough. */
+  private readonly embedded = inject(EMBEDDED_FRAME, { optional: true }) === true;
+
   /** Header actions: none when the user cannot create. */
   readonly headerActions = computed(() =>
-    this.canCreate()
+    this.canCreate() && !this.embedded
       ? [{ id: 'create', label: 'Nuevo impuesto de venta', icon: 'plus', variant: 'primary' as const }]
       : [],
   );

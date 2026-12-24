@@ -604,6 +604,9 @@ export interface StoreSettings {
   // Dispatch - DSD route / dispatch behavior toggles
   dispatch?: DispatchSettings;
 
+  // Carrier - Default tariff of the carriers without one of their own
+  carrier?: CarrierSettings;
+
   // Restaurant - restaurant suite behavior toggles
   restaurant?: RestaurantSettings;
 
@@ -642,6 +645,9 @@ export interface StoreSettings {
 
   // Bandeja de clientes (QUI-1198): respuestas de correo hacia la Bandeja
   crm?: CrmSettings;
+
+  // Conciliación bancaria nueva (QUI-1330): sin clave = apagada
+  bank_reconciliation?: BankReconciliationSettings;
 
   // Secciones existentes
   general: GeneralSettings;
@@ -746,6 +752,10 @@ export type InventoryScope = 'main_location' | 'all_locations';
  */
 export type PosStockScope = InventoryScope | 'register_location';
 
+/** QUI-1224 — catálogo con fotos (`graphic`) o documento con tabla (`table`). */
+export const LAYOUT_MODES = ['graphic', 'table'] as const;
+export type LayoutMode = (typeof LAYOUT_MODES)[number];
+
 export interface InventorySettings {
   low_stock_threshold: number;
   out_of_stock_action: 'hide' | 'show' | 'disable' | 'allow_backorder';
@@ -788,6 +798,8 @@ export interface InventorySettings {
    * before.
    */
   allow_ingredient_overuse: boolean;
+  /** QUI-1224 — «Diseño del punto de compra». Default `table`. */
+  purchase_layout_mode?: LayoutMode;
 }
 
 export interface CheckoutSettings {
@@ -930,6 +942,8 @@ export interface PosSettings {
   barcode_scanner?: BarcodeScannerSettings;
   default_payment_form?: 'contado' | 'credito';
   show_onscreen_keypad: boolean;
+  /** QUI-1224 — «Diseño del punto de venta». Default `graphic`. */
+  layout_mode?: LayoutMode;
   customer_queue?: CustomerQueueSettings;
 }
 
@@ -1582,6 +1596,14 @@ export interface CrmSettings {
   email_replies_to_inbox: boolean;
 }
 
+/**
+ * QUI-1330 — interruptor por tienda de la conciliación bancaria nueva. Apagado
+ * por defecto: la tienda sigue con la pantalla y las reglas de siempre.
+ */
+export interface BankReconciliationSettings {
+  enabled: boolean;
+}
+
 /** Adiciones de producto. Apagadas por defecto. */
 export interface ProductOptionsSettings {
   enabled: boolean;
@@ -1659,6 +1681,16 @@ export interface MembershipSettings {
    * Default `2`.
    */
   re_entry_window_hours?: number;
+}
+
+/** Read by `CarrierDeliveryService`; absent = the carrier earns 0. */
+export interface CarrierSettings {
+  default_tariff?: {
+    mode: 'per_stop' | 'per_route';
+    /** Decimal string, never a float. */
+    amount: string;
+    currency?: string;
+  };
 }
 
 // ============================================================================

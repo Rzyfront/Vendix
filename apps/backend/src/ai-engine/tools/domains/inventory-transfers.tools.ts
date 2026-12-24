@@ -1,8 +1,6 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { LocationsService } from '../../../domains/store/inventory/locations/locations.service';
 import { StockTransfersService } from '../../../domains/store/orders/stock-transfers/stock-transfers.service';
 import { CreateTransferDto } from '../../../domains/store/orders/stock-transfers/dto/create-transfer.dto';
@@ -15,6 +13,7 @@ import {
   stockControlResult,
 } from './stock-control.helper';
 import { transferLineKey } from '../../../domains/store/orders/stock-transfers/transfer-item-rules';
+import { describeToolError } from '../tool-error-guide';
 
 /**
  * Transferencias multi-producto para Vexi/Vex (P4 de «transferencias
@@ -119,35 +118,6 @@ function cleanText(value: unknown, max: number): string | undefined {
   return trimmed ? trimmed.slice(0, max) : undefined;
 }
 
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'No se pudo completar la operación.' };
-}
-
 /**
  * El servicio responde en inglés y con vocabulario de sistema (alcance, cross-store).
  * La persona ve la frase en español; el texto original queda como guía para el modelo.
@@ -157,7 +127,7 @@ function humanizeServiceError(error: unknown): {
   message: string;
   detail?: string;
 } {
-  const info = describeError(error);
+  const info = describeToolError(error);
   const raw = info.message ?? '';
   const known: Array<[RegExp, string]> = [
     [
@@ -404,7 +374,7 @@ export function createInventoryTransferTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Busca en una sola llamada varios productos que el usuario quiere mover entre bodegas (por nombre o SKU) y devuelve, para cada búsqueda, las filas producto + variante con lo disponible en la bodega de origen y en la de destino. Úsala antes de create_stock_transfer para obtener product_id y product_variant_id exactos; si una búsqueda trae varias variantes y el usuario no dijo cuál, pregúntale.',
+        'Busca de una vez varios productos que se van a mover entre bodegas, por nombre o SKU. Úsala para «quiero pasar gaseosas y arroz a la otra bodega». No la uses para buscar en el catálogo fuera de un traslado (find_products). Requiere permiso de traslados y la bodega de origen (get_inventory_locations). Devuelve, por búsqueda, hasta 10 filas de producto y variante con lo disponible en origen, y en destino solo si envías to_location_id. Úsala antes de create_stock_transfer para tener los ids exactos; si hay varias variantes y la persona no dijo cuál, pregúntale. Ejemplo: {"from_location_id":3,"to_location_id":5,"searches":["gaseosa 1.5","arroz"]}.',
       parameters: {
         type: 'object',
         properties: {
@@ -443,7 +413,10 @@ export function createInventoryTransferTools(
           .map((value: unknown) => cleanText(value, 120))
           .filter((value: string | undefined): value is string => !!value);
         if (!searches.length) {
-          return toolError('Indica al menos un producto a buscar.');
+          return toolError(
+            'Indica al menos un producto a buscar.',
+            'Llama find_transfer_products con el nombre o SKU en searches.',
+          );
         }
         if (searches.length > MAX_SEARCHES) {
           return toolError(
@@ -484,7 +457,7 @@ export function createInventoryTransferTools(
           }
           return JSON.stringify({ resultados: results });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Verifica las bodegas con get_inventory_locations.',
@@ -500,7 +473,7 @@ export function createInventoryTransferTools(
       version: '1',
       domain: 'inventory',
       description:
-        'Crea una transferencia de inventario con uno o varios productos (cada uno con su variante y cantidad) en una sola orden. mode=quick mueve el inventario al instante entre bodegas propias (resta en origen, suma en destino) y deja el registro de quién lo hizo; no admite destino externo, transporte, lotes ni remisiones. mode=draft prepara la orden pendiente de aprobar sin mover nada (documents=none para solo el movimiento masivo, dispatch_notes para remisión de salida y de entrada); es el único modo para un destino externo (external_destination), que siempre lleva remisión de salida. Resuelve bodegas con get_inventory_locations y productos/variantes con find_transfer_products antes de proponer. Para aprobar, despachar, recibir o cancelar una orden existente usa manage_stock_transfers.',
+        'Crea un traslado de inventario de uno o varios productos en una sola orden. Úsala para «pasa 10 gaseosas de la bodega principal a la tienda» o «prepara un envío a otra bodega». No la uses para aprobar, despachar, recibir o cancelar una orden que ya existe (manage_stock_transfers) ni para corregir existencias. Requiere existencias suficientes en la bodega de origen para cada línea, cantidades enteras, sin productos repetidos y con la variante si el producto la maneja; resuelve antes las bodegas con get_inventory_locations y los productos con find_transfer_products. mode=quick mueve al instante entre tus propias bodegas (resta en origen, suma en destino) y registra quién lo hizo; no admite destino externo, lotes ni remisiones. mode=draft deja la orden pendiente de aprobar sin mover nada (documents=none o dispatch_notes para remisión de salida y entrada); es el único para un destino externo, que siempre lleva remisión de salida. Devuelve número, estado, unidades y productos. Ejemplo: {"mode":"quick","from_location_id":3,"to_location_id":5,"items":[{"product_id":12,"quantity":10}]}.',
       parameters: {
         type: 'object',
         properties: {
@@ -576,7 +549,7 @@ export function createInventoryTransferTools(
       preview: async (args, context) => {
         const target = 'Transferencia de inventario';
         if (!context.store_id && !context.organization_id) {
-          return previewError(target, 'No hay una tienda activa.');
+          return previewError(target, 'No hay una tienda activa. Entra a la tienda en el panel para continuar.');
         }
         const parsed = parseTransferRequest(args);
         if (!parsed.ok) return previewError(target, parsed.message);
@@ -723,7 +696,7 @@ export function createInventoryTransferTools(
         // El preview es una proyección: se re-valida todo y el servicio vuelve
         // a comprobar alcance y disponible dentro de su transacción.
         const parsed = parseTransferRequest(args);
-        if (!parsed.ok) return toolError(parsed.message);
+        if (!parsed.ok) return toolError(parsed.message, 'Corrige ese dato y vuelve a proponer con create_stock_transfer.');
 
         const notes = cleanText(args.notes, 1000);
         const expected =
@@ -747,6 +720,7 @@ export function createInventoryTransferTools(
           if (!real) {
             return toolError(
               'La fecha límite no es válida: usa una fecha real en formato AAAA-MM-DD.',
+              'Corrige expected_date o quítala.',
             );
           }
         }
@@ -809,6 +783,7 @@ export function createInventoryTransferTools(
             .join('; ');
           return toolError(
             `Los datos de la transferencia no son válidos: ${details || 'revisa los productos y las bodegas'}.`,
+            'Confirma bodegas con get_inventory_locations y productos con find_transfer_products.',
           );
         }
 

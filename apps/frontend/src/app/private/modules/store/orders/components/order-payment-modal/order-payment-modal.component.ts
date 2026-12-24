@@ -117,6 +117,11 @@ export class OrderPaymentModalComponent {
    * saldo parcial sin pago pendiente).
    */
   readonly pendingPayment = input<OrderPendingPaymentPreset | null>(null);
+  /**
+   * QUI-1312 — método que el cliente acordó en el chat del que nació la orden:
+   * llega elegido (el cajero lo cambia si quiere). `null` = como siempre.
+   */
+  readonly agreedMethodId = input<number | null>(null);
   readonly remainingBalance = input<number>(0);
   /**
    * QUI-1169: what the customer already paid (anticipo, abonos) with its method,
@@ -236,7 +241,8 @@ export class OrderPaymentModalComponent {
     // resolver los métodos mientras nada está elegido; nunca pisa la
     // elección explícita del operador.
     effect(() => {
-      if (!this.manualPaymentPending()) return;
+      const agreed = this.agreedMethodId();
+      if (!this.manualPaymentPending() && (agreed == null || this.isCreditOrder())) return;
       const collector = this.collector();
       const methods = this.collectorMethods();
       if (!collector || methods.length === 0 || collector.selectedMethod()) return;
@@ -253,6 +259,12 @@ export class OrderPaymentModalComponent {
           });
           return;
         }
+        const said = agreed == null ? null : methods.find((m) => m.id === String(agreed)) ?? null;
+        if (said) {
+          collector.selectMethod(said, { advance: false });
+          return;
+        }
+        if (!this.manualPaymentPending()) return;
         const pick = methods.find((m) => m.type === PaymentMethodType.CASH) ?? null;
         if (pick) collector.selectMethod(pick, { advance: false });
       });
@@ -341,7 +353,14 @@ export class OrderPaymentModalComponent {
         : liveBalance;
     }
     // QUI-1169 r2: the held anticipo is applied on confirm, so only the rest is charged.
-    return held > 0 ? Math.max(0, Math.round((grandTotal - held) * 100) / 100) : grandTotal;
+    // QUI-1360: with money still in force (another charge was voided) only the rest is
+    // charged. The balance also knows what was given back before delivery.
+    const settled = sumSettledPayments(order?.payments);
+    const owed =
+      settled > 0 && this.remainingBalance() > 0
+        ? Math.min(grandTotal, Math.max(this.remainingBalance(), grandTotal - settled))
+        : grandTotal;
+    return held > 0 ? Math.max(0, Math.round((owed - held) * 100) / 100) : Math.round(owed * 100) / 100;
   });
 
   /** QUI-1169 r2: the anticipo pays the whole account; nothing to charge here (settle it instead). */

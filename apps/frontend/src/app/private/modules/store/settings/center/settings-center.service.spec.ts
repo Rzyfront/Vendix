@@ -13,6 +13,8 @@ import { STORE_ADMIN_MENU_ITEMS } from '../../../../layouts/store-admin/store-ad
 import { SETTINGS_ENTRIES, SETTINGS_SECTIONS } from './settings-catalog';
 import { settingsCenterGuard } from './settings-center.guard';
 import { type SettingsAccess, SettingsCenterService } from './settings-center.service';
+import { settingsTabOf, settingsTabRoute } from './settings-link';
+import { movedSettingsUrl } from './settings-moved.guard';
 
 /**
  * QUI-1228 · Access by role, over the real sidebar tree and the real filter.
@@ -180,6 +182,23 @@ describe('Acceso a Configuración por rol', () => {
     });
   }
 
+  it('una dirección vieja nunca lleva a nadie a un lugar que no puede abrir', async () => {
+    for (const [name, person] of Object.entries(PEOPLE)) {
+      const { sections } = await accessOf(person);
+      const router = TestBed.inject(Router);
+      const pages = new Set(
+        sections.flatMap((section) => section.groups.map((group) => settingsTabRoute(section.id, settingsTabOf(group).id))),
+      );
+      for (const { group } of SETTINGS_ENTRIES.filter((entry) => entry.group.route.startsWith('/admin/settings/'))) {
+        const url = movedSettingsUrl(router.createUrlTree([group.route], { fragment: group.fragment }), sections, router);
+        const path = url && router.serializeUrl(url).split(/[?#]/)[0];
+        expect(!path || pages.has(path) || (path === '/admin/configuracion' && sections.length > 0))
+          .withContext(`${name}: ${group.id} → ${path}`)
+          .toBeTrue();
+      }
+    }
+  });
+
   it('el dueño conserva Datos, Usuarios y Módulos aunque los hayan apagado', async () => {
     const access = await accessOf({
       role: 'owner',
@@ -238,7 +257,7 @@ describe('Acceso a Configuración por rol', () => {
     const retail = await industry('retail');
     for (const hidden of [
       'restaurante', 'cocina', 'tiempos-cocina', 'hoteleria', 'gimnasio', 'manufactura', 'servicios-exentos',
-      'pedidos-programados', 'adiciones',
+      'pedidos-programados', 'adiciones', 'reservas', 'equipo-servicio',
     ]) {
       expect(retail).withContext(hidden).not.toContain(hidden);
     }
@@ -250,6 +269,15 @@ describe('Acceso a Configuración por rol', () => {
     expect(await industry('gym')).toContain('gimnasio');
     expect(both).toEqual(jasmine.arrayContaining(['servicios-exentos', 'pedidos-programados', 'adiciones']));
     expect(await industry('manufacturing')).toContain('pedidos-programados');
+
+    expect(retail).toEqual(jasmine.arrayContaining(['despachos', 'reparto']));
+    for (const hidden of ['reservas', 'equipo-servicio', 'despachos', 'reparto']) {
+      expect(both).withContext(hidden).not.toContain(hidden);
+    }
+    const service = await industry('service');
+    expect(service).toEqual(jasmine.arrayContaining(['reservas', 'equipo-servicio']));
+    expect(service).not.toContain('despachos');
+    expect(await industry('restaurant', 'retail')).toContain('despachos');
   });
 
   it('la tarjeta de Industria nombra las industrias activas', async () => {

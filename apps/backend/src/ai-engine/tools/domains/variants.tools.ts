@@ -1,7 +1,5 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { VendixHttpException } from '../../../common/errors';
 import {
   STOCK_CONTROL_ON_EFFECT,
   managesInventory,
@@ -19,6 +17,7 @@ import {
   CreateProductVariantDto,
   UpdateProductVariantDto,
 } from '../../../domains/store/products/dto';
+import { describeToolError } from '../tool-error-guide';
 
 export interface VariantToolDeps {
   productsService: ProductsService;
@@ -61,10 +60,15 @@ function previewError(
 }
 
 /** Respuesta de fallo de un handler. Nunca se lanza: el modelo debe poder leerla. */
-function toolError(message: string, nextStep?: string): string {
+function toolError(
+  message: string,
+  nextStep?: string,
+  code?: string,
+): string {
   return JSON.stringify({
     error: message,
     ...(nextStep && { next_step: nextStep }),
+    ...(code && { code }),
   });
 }
 
@@ -92,36 +96,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-/** Traduce una excepción del dominio a texto que el modelo pueda narrar. */
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -333,7 +307,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       return failure(
         label,
         'product_id inválido.',
-        'Usa find_product para obtener el product_id antes de crear la variante.',
+        'Usa find_products para obtener el product_id antes de crear la variante.',
       );
     }
 
@@ -353,7 +327,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       return failure(
         label,
         `No existe un producto con id ${productId} en esta tienda.`,
-        'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+        'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       );
     }
 
@@ -825,13 +799,13 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Crea una variante (presentación, talla, color, paquete) dentro de un producto existente. El SKU es obligatorio y único dentro del producto; el precio propio (price_override) es opcional: sin él la variante hereda el precio del producto. Requiere product_id: obtenlo con find_product. No sirve para productos que son insumo de una receta ni para productos con reservas activas.',
+        'Crea una variante (talla, color, presentación o paquete) dentro de un producto que ya existe. Úsala para «agrégale la talla M» o «ahora también la vendo en caja por 12». No la uses para crear un producto nuevo (create_product) ni para cargar existencias de una variante ya creada (adjust_stock). Requiere el producto, ubicado con find_products, activo, sin pedidos apartando unidades y que no sea insumo de una receta. El SKU es obligatorio y único dentro del producto; sin precio propio hereda el del producto y los precios van sin impuestos. Devuelve el número de la variante, SKU, nombre y si maneja inventario. Ejemplo: {"product_id":101,"sku":"COCA-1L","name":"Pet 1L","price_override":5000}',
       parameters: {
         type: 'object',
         properties: {
           product_id: {
             type: 'number',
-            description: 'ID del producto padre, obtenido con find_product.',
+            description: 'Número del producto, que sale de find_products.',
           },
           sku: {
             type: 'string',
@@ -1004,9 +978,11 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
               'Si la variante lleva stock en varias bodegas, muévelo con create_stock_transfer.',
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { code, message } = describeToolError(error);
           return toolError(
-            `No se pudo crear la variante${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo crear la variante: ${message}`,
+            undefined,
+            code,
           );
         }
       },
@@ -1019,14 +995,14 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Edita una variante existente: SKU, nombre, precio propio, oferta, existencias, atributos u opciones de servicio. Solo se cambian los campos enviados (semántica PATCH). Requiere product_variant_id: obtenlo con get_product. No sirve para variantes con reservas activas; cambiar existencias de una variante repartida en varias bodegas se rechaza (hazlo desde ajustes o transferencias). La imagen de la variante no se cambia aquí: usa manage_product_images con variant_id.',
+        'Edita una variante: SKU, nombre, código de barras, precios, oferta, existencias, atributos u opciones de servicio. Úsala para «sube el precio de la talla M» o «ponla en oferta». No la uses para ajustar existencias por bodega (adjust_stock) ni para cambiar su foto (manage_product_images). Requiere la variante, que sale de get_product, sin pedidos apartando unidades. Solo cambia los campos que envíes; los precios van sin impuestos. stock_quantity es el total que queda y se rechaza si la variante tiene existencias en varias bodegas. Devuelve un resumen y los campos cambiados. Ejemplo: {"product_variant_id":2,"price_override":5500}',
       parameters: {
         type: 'object',
         properties: {
           product_variant_id: {
             type: 'number',
             description:
-              'ID de la variante, obtenido con get_product.',
+              'Número de la variante, que sale de get_product.',
           },
           sku: {
             type: 'string',
@@ -1146,9 +1122,11 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { code, message } = describeToolError(error);
           return toolError(
-            `No se pudo editar la variante${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo editar la variante: ${message}`,
+            undefined,
+            code,
           );
         }
       },
@@ -1162,13 +1140,13 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       requiresConfirmation: true,
       irreversible: true,
       description:
-        'Elimina una variante de forma definitiva (no se puede deshacer). Solo procede si la variante NO tiene existencias ni reservas activas: con stock, la eliminación se bloquea (PROD_VARIANT_HAS_STOCK_001) y hay que ajustar a 0 primero con adjust_stock. Requiere product_variant_id: obtenlo con get_product.',
+        'Elimina una variante para siempre; no se puede deshacer. Úsala para «quita la talla XL, ya no la manejo». No la uses para retirar el producto completo (archive_product) ni para dejar sus existencias en cero (adjust_stock). Requiere la variante, que sale de get_product, sin existencias y sin pedidos apartando unidades; si tiene existencias, ajústalas primero a 0 con adjust_stock. Sus pedidos, facturas y movimientos pasan al producto base. Devuelve un resumen con el producto, la variante y el SKU eliminados.',
       parameters: {
         type: 'object',
         properties: {
           product_variant_id: {
             type: 'number',
-            description: 'ID de la variante, obtenido con get_product.',
+            description: 'Número de la variante, que sale de get_product.',
           },
         },
         required: ['product_variant_id'],
@@ -1220,12 +1198,13 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
             },
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { code, message } = describeToolError(error);
           return toolError(
-            `No se pudo eliminar la variante${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo eliminar la variante: ${message}`,
             code === 'PROD_VARIANT_HAS_STOCK_001'
               ? 'Ajusta su stock a 0 con adjust_stock y vuelve a intentarlo.'
               : undefined,
+            code,
           );
         }
       },

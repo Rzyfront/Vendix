@@ -6,7 +6,9 @@ import {
   throwError,
   from,
   map,
+  retry,
   switchMap,
+  timer,
 } from 'rxjs';
 import { tap, shareReplay } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
@@ -99,6 +101,10 @@ interface AiImageJobResult {
  * `PROD_ARCHIVED_001`: opening a deleted product by URL says so.
  */
 export const PRODUCT_DELETED_MESSAGE = 'Este producto fue eliminado';
+
+/** Espera de una parte de fotos que sigue en curso: hasta 5 minutos. */
+const BULK_IMAGE_WAIT_MS = 5_000;
+const BULK_IMAGE_WAITS = 60;
 
 @Injectable({
   providedIn: 'root',
@@ -742,11 +748,14 @@ export class ProductsService {
       );
   }
 
+  /** `sourceHash`: huella del ZIP original cuando se envía uno aligerado. */
   analyzeBulkImages(
     file: File,
+    sourceHash?: string,
   ): Observable<BulkImageAnalysisResult & BulkUploadFileInfo> {
     const formData = new FormData();
     formData.append('file', file);
+    if (sourceHash) formData.append('source_hash', sourceHash);
     return this.http
       .post<
         ApiResponse<BulkImageAnalysisResult & BulkUploadFileInfo>
@@ -757,21 +766,41 @@ export class ProductsService {
       );
   }
 
+  /**
+   * Repetir una parte ya terminada devuelve su resultado, sin duplicar fotos. Si
+   * el servidor aún la está cargando, espera a que acabe.
+   */
   uploadBulkImagesFromSession(
     sessionId: string,
     fileInfo?: Pick<BulkUploadFileInfo, 'file_name' | 'file_hash'>,
+    page?: { offset: number; limit: number },
   ): Observable<BulkImageUploadResult> {
     return this.http
       .post<
         ApiResponse<BulkImageUploadResult>
       >(`${this.apiUrl}/store/products/bulk-images/upload-session`, {
         session_id: sessionId,
+        ...page,
         ...this.fileInfoBody(fileInfo),
       })
       .pipe(
+        retry({
+          count: BULK_IMAGE_WAITS,
+          delay: (error) =>
+            error?.error?.error_code === 'BULK_IMG_IN_PROGRESS'
+              ? timer(BULK_IMAGE_WAIT_MS)
+              : throwError(() => error),
+        }),
         map((response) => response.data),
         catchError(this.handleError),
       );
+  }
+
+  /** Borra el ZIP que quedó en el servidor de una carga que no se va a terminar. */
+  cancelBulkImagesSession(sessionId: string): Observable<unknown> {
+    return this.http
+      .delete(`${this.apiUrl}/store/products/bulk-images/session/${sessionId}`)
+      .pipe(catchError(this.handleError));
   }
 
   // Carga Masiva de Productos (Análisis y Sesión)

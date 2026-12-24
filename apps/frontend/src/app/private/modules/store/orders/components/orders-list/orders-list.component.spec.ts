@@ -1,9 +1,10 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal, type WritableSignal } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
-import { NEVER, of } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { OrdersListComponent } from './orders-list.component';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { OrderPrintService } from '../../services/order-print.service';
@@ -13,6 +14,7 @@ import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/
 import { TablesService } from '../../../restaurant-ops/tables/services/tables.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
 import { DialogService, ToastService, ResponsiveDataViewComponent, TableAction } from '../../../../../../shared/components/index';
 import { ItemListComponent } from '../../../../../../shared/components/item-list/item-list.component';
 import { TableComponent } from '../../../../../../shared/components/table/table.component';
@@ -20,8 +22,8 @@ import { Order, OrderState } from '../../interfaces/order.interface';
 
 describe('OrdersListComponent semantic mobile actions', () => {
   let fixture: ComponentFixture<OrdersListComponent>, component: OrdersListComponent;
-  let service: { updateOrderStatus: jasmine.Spy }, print: { printOrder: jasmine.Spy };
-  let dialog: { confirm: jasmine.Spy }, toast: { error: jasmine.Spy; success: jasmine.Spy; warning: jasmine.Spy };
+  let service: { updateOrderStatus: jasmine.Spy; exportOrders: jasmine.Spy }, print: { printOrder: jasmine.Spy };
+  let dialog: { confirm: jasmine.Spy; prompt: jasmine.Spy }, toast: { error: jasmine.Spy; success: jasmine.Spy; warning: jasmine.Spy };
   const order = (state: OrderState = 'created', canCancel = true): Order => ({
     id: 12, order_number: 'ORD-12', state, list_state: state,
     cancellation_policy: { can_cancel: canCancel, can_cancel_payment: canCancel, reason_code: null }, net_total: 123456,
@@ -31,9 +33,12 @@ describe('OrdersListComponent semantic mobile actions', () => {
   });
 
   beforeEach(async () => {
-    service = { updateOrderStatus: jasmine.createSpy('updateOrderStatus').and.returnValue(of({})) };
+    service = { updateOrderStatus: jasmine.createSpy('updateOrderStatus').and.returnValue(of({})), exportOrders: jasmine.createSpy('exportOrders') };
     print = { printOrder: jasmine.createSpy('printOrder').and.returnValue(Promise.resolve()) };
-    dialog = { confirm: jasmine.createSpy('confirm').and.resolveTo(true) };
+    dialog = {
+      confirm: jasmine.createSpy('confirm').and.resolveTo(true),
+      prompt: jasmine.createSpy('prompt').and.resolveTo('Demora: esperó mucho'),
+    };
     toast = { error: jasmine.createSpy('error'), success: jasmine.createSpy('success'), warning: jasmine.createSpy('warning') };
     await TestBed.configureTestingModule({
       imports: [OrdersListComponent], providers: [
@@ -116,7 +121,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const item = order(); delete item.cancellation_policy;
     expect(component.cancelAction.show!(item)).toBeFalse();
     await component.cancelOrder(item);
-    expect(dialog.confirm).not.toHaveBeenCalled(); expect(service.updateOrderStatus).not.toHaveBeenCalled();
+    expect(dialog.prompt).not.toHaveBeenCalled(); expect(service.updateOrderStatus).not.toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalledTimes(1);
   });
   it('view callback emits once and never changes order status', () => {
@@ -128,6 +133,22 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const item = order(); await component.printAction.action(item);
     expect(print.printOrder).toHaveBeenCalledOnceWith(item); expect(service.updateOrderStatus).not.toHaveBeenCalled();
   });
+  it('«Exportar» descarga un Excel y, si el servidor lo rechaza, dice el motivo en español', async () => {
+    const save = spyOn(TestBed.inject(ReportDownloadService), 'save');
+    const file = new Blob(['x']);
+    service.exportOrders.and.returnValue(of(file));
+    component.exportOrders();
+    expect(save).toHaveBeenCalledOnceWith(file, { base: 'ordenes' });
+
+    service.exportOrders.and.returnValue(throwError(() => new HttpErrorResponse({
+      status: 422,
+      error: new Blob([JSON.stringify({ error_code: 'ORD_EXPORT_TOO_LARGE' })], { type: 'application/json' }),
+    })));
+    component.exportOrders();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(toast.error.calls.mostRecent().args[0]).toContain('máximo 10.000');
+  });
   it('print failure preserves its existing actionable error', async () => {
     print.printOrder.and.returnValue(Promise.reject(Error('offline')));
     await component.printAction.action(order());
@@ -136,16 +157,36 @@ describe('OrdersListComponent semantic mobile actions', () => {
   it('confirmed mobile cancel uses one status update and one refresh, not a second action path', async () => {
     const refresh = jasmine.createSpy('refresh'); component.refresh.subscribe(refresh);
     await component.cancelAction.action(order());
-    expect(dialog.confirm).toHaveBeenCalledTimes(1);
-    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes');
+    expect(dialog.prompt).toHaveBeenCalledTimes(1);
+    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Demora: esperó mucho');
     expect(component.loadOrders).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledTimes(1);
   });
-  it('antes de cancelar dice cuánto se le pedirá a Wompi, solo si se pagó por Wompi', async () => {
-    dialog.confirm.and.resolveTo(false);
-    await component.cancelOrder({ ...order(), wompi_money: 60000 });
-    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('Le pediremos a Wompi que devuelva $ 60000');
+  it('QUI-1349: pide el motivo con la misma lista y no cancela sin él', async () => {
     await component.cancelOrder(order());
-    expect(dialog.confirm.calls.mostRecent().args[0].message).not.toContain('Wompi');
+    expect(dialog.prompt.calls.mostRecent().args[0].suggestions).toBe(CANCEL_REASON_PRESETS);
+    service.updateOrderStatus.calls.reset();
+    dialog.prompt.and.resolveTo('  ');
+    await component.cancelOrder(order());
+    expect(service.updateOrderStatus).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledOnceWith('El motivo debe tener al menos 3 caracteres');
+  });
+  it('QUI-1349: el camino con nota crédito guarda el mismo motivo', async () => {
+    service.updateOrderStatus.and.returnValue(throwError(() => ({
+      error: { error_code: 'ORD_CANCEL_CREDIT_NOTE_REQUIRED_001', details: { invoice_number: 'FE-12' } },
+    })));
+    const flowCancelOrder = jasmine.createSpy('flowCancelOrder').and.returnValue(of({}));
+    Object.assign(service, { flowCancelOrder });
+    await component.cancelOrder(order());
+    await fixture.whenStable();
+    expect(dialog.confirm).toHaveBeenCalledTimes(1);
+    expect(flowCancelOrder).toHaveBeenCalledOnceWith('12', { reason: 'Demora: esperó mucho', issueCreditNote: true });
+  });
+  it('antes de cancelar dice cuánto se le pedirá a Wompi, solo si se pagó por Wompi', async () => {
+    dialog.prompt.and.resolveTo(undefined);
+    await component.cancelOrder({ ...order(), wompi_money: 60000 });
+    expect(dialog.prompt.calls.mostRecent().args[0].message).toContain('Le pediremos a Wompi que devuelva $ 60000');
+    await component.cancelOrder(order());
+    expect(dialog.prompt.calls.mostRecent().args[0].message).not.toContain('Wompi');
   });
   it('QUI-1151: a cancellation from the list shows each backend notice, and none when there is nothing to warn', async () => {
     const notice = 'La reserva BKG-7 tiene un anticipo: cancélala desde Reservas.';
@@ -162,7 +203,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expect(toast.warning).not.toHaveBeenCalled();
   });
   it('dismissed confirmation never issues a status update', async () => {
-    dialog.confirm.and.resolveTo(false); await component.cancelAction.action(order());
+    dialog.prompt.and.resolveTo(undefined); await component.cancelAction.action(order());
     expect(service.updateOrderStatus).not.toHaveBeenCalled(); expect(component.loadOrders).not.toHaveBeenCalled();
   });
   it('production template passes desktop order unchanged and semantic mobile count4', async () => {
@@ -178,7 +219,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
     const button = cards.queryAll(By.css('.footer-action-btn'))[2];
     button.triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
-    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes'); expect(viewed).not.toHaveBeenCalled();
+    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Demora: esperó mucho'); expect(viewed).not.toHaveBeenCalled();
   });
 
   describe('QUI-1314 — «Sin pagar»', () => {

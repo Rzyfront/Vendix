@@ -58,11 +58,13 @@ import {
   LineIdentity,
   RETURN_ROUNDING_CENTS,
   ReturnDocument,
+  ReturnDocumentLine,
   SHIPPING_LINE,
   ValueComponents,
   addComponents,
   lineIdentityResolver,
   returnedUnionCents,
+  separateReturns,
   sharedReturnValue,
   splitOwnCents,
   toCents,
@@ -371,6 +373,7 @@ const BILLED_LINE_SELECT = {
   product_id: true,
   product_variant_id: true,
   description: true,
+  quantity: true,
   financial_source_line: { select: { source_order_item_id: true, kind: true } },
 } as const;
 
@@ -380,6 +383,10 @@ const SOLD_LINE_SELECT = {
   product_variant_id: true,
   product_name: true,
 } as const;
+
+/** Units of a document line; `undefined` when it does not say them. */
+const unitsOf = (quantity: unknown): number | undefined =>
+  Number(quantity) > 0 ? Number(quantity) : undefined;
 
 type ReturnReader = Pick<
   Prisma.TransactionClient,
@@ -493,6 +500,8 @@ interface OrderReturns {
   notes: (ReturnDocument & { invoice_id: number | null; skipped: boolean })[];
   /** `billed_in`: first invoice that bills a line of the refund. */
   refunds: (ReturnDocument & { billed_in?: number | null })[];
+  /** What `invoices` billed, by product and units (QUI-1342). */
+  sold: ReturnDocumentLine[];
   /** Does a return made on this date belong to `invoices`? */
   covers: (date: Date | null | undefined) => boolean;
 }
@@ -2019,6 +2028,7 @@ export class AutoEntryService {
           created_at: true,
           refund_items: {
             select: {
+              quantity: true,
               refund_amount: true,
               tax_amount: true,
               order_items: {
@@ -2169,6 +2179,7 @@ export class AutoEntryService {
             ...(item.order_items
               ? identity.ofRefundedItem(item.order_items)
               : { product_id: null, product_variant_id: null }),
+            units: unitsOf(item.quantity),
             cents: toCents(item.refund_amount),
             // Old rows do not say their tax: the note does.
             components:
@@ -2217,6 +2228,15 @@ export class AutoEntryService {
     }
     return {
       invoices,
+      sold: invoices
+        .filter((invoice) => invoice.status !== 'draft')
+        .flatMap((invoice) => invoice.invoice_items ?? [])
+        .map((item) => ({
+          ...identity.ofBilled(item),
+          units: item.financial_source_line ? undefined : unitsOf(item.quantity),
+          // Only the units count here; without value the line would be ignored.
+          cents: 1n,
+        })),
       covers: (date) => !replaced.length || covers(date),
       notes: note_rows.map((row) => ({
         id: row.id,
@@ -2227,6 +2247,7 @@ export class AutoEntryService {
           const line = identity.ofBilled(item);
           return {
             ...line,
+            units: item.financial_source_line ? undefined : unitsOf(item.quantity),
             cents: toCents(item.total_amount),
             components: invoiceItemComponents(item, row.invoice_taxes, line),
           };
@@ -2286,10 +2307,13 @@ export class AutoEntryService {
     const returns =
       known_returns ??
       (await this.orderReturns(organization_id, invoice.order_id, current, db));
-    const notes = returns.notes.filter((note) => note.invoice_id === invoice_id);
+    const invoice_notes = returns.notes.filter((note) => note.invoice_id === invoice_id);
     const refunds = returns.refunds.filter(
       (refund) => AutoEntryService.invoiceOfRefund(returns, refund.id) === invoice_id,
     );
+    const notes = (await this.isBookedAsCreditSale(invoice.order_id, organization_id, db))
+      ? separateReturns(invoice_notes, refunds, returns.sold)
+      : invoice_notes;
     if (returns.invoices[0]?.id === invoice_id) {
       refunds.push(
         ...(await this.bookedReturnOrders(
@@ -2491,10 +2515,13 @@ export class AutoEntryService {
     const undone = credit_sale
       ? await this.undoneNotesFor(order_id, organization_id, current, db)
       : [];
-    const notes = returns.notes.filter(
+    const live_notes = returns.notes.filter(
       (note) =>
         note.invoice_id != null && invoice_ids.has(note.invoice_id) && !undone.includes(note.id),
     );
+    const notes = credit_sale
+      ? separateReturns(live_notes, returns.refunds, returns.sold)
+      : live_notes;
     const value_cents =
       current.kind === 'note'
         ? notes.find((note) => note.id === current.id)?.cents ?? 0n
@@ -4285,6 +4312,8 @@ export class AutoEntryService {
       'credit_sale.created': 'auto_invoice', // Uses auto_invoice type (revenue recognition without payment)
       installment_payment: 'auto_installment_payment',
       'installment_payment.unapplied': 'auto_installment_payment',
+      'credit_surplus.returned': 'auto_installment_payment',
+      'credit_surplus.applied': 'auto_installment_payment',
       'layaway.payment': 'auto_payment',
       'layaway.completed': 'auto_payment',
       'lodging.folio_payment': 'auto_payment',
@@ -5209,7 +5238,17 @@ export class AutoEntryService {
       invoice_total: data.total,
       store_id: data.store_id,
     });
-    if (prior?.covered) {
+    // QUI-1342 — a credit note took this credit sale out of the books and it is
+    // billed again: this invoice books it again.
+    const billed_again = prior
+      ? await this.creditSaleToBookAgain(
+          data.invoice_id,
+          data.organization_id,
+          prior.order_id,
+          prior.recognized_payment_cents,
+        )
+      : null;
+    if (prior?.covered && billed_again == null) {
       this.logger.log(
         `invoice.validated #${data.invoice_id}: la venta de la orden #${prior.order_id} ` +
           `ya se reconoció en ${prior.entry_ids.length} asiento(s) ` +
@@ -5232,7 +5271,9 @@ export class AutoEntryService {
     // NO cubierto (DR 1305 / CR ingreso + impuestos proporcionales) y el cobro
     // posterior cruza esa 1305. Postearla completa duplicaba lo ya reconocido.
     let uncovered_cents: bigint | null = null;
-    if (prior && prior.entry_ids.length > 0) {
+    if (billed_again != null) {
+      if (billed_again < getCents(data.total)) uncovered_cents = billed_again;
+    } else if (prior && prior.entry_ids.length > 0) {
       const invoice_cents = getCents(data.total);
       uncovered_cents = invoice_cents - prior.recognized_payment_cents;
       if (uncovered_cents <= 0n) {
@@ -5400,7 +5441,7 @@ export class AutoEntryService {
       accounting_entity_id: data.accounting_entity_id,
       description:
         uncovered_cents != null
-          ? `Invoice validated #${data.invoice_id} (saldo no reconocido por pagos)`
+          ? `Invoice validated #${data.invoice_id} (${billed_again != null ? 'venta a crédito vuelta a facturar' : 'saldo no reconocido por pagos'})`
           : `Invoice validated #${data.invoice_id}`,
       lines: posted_lines,
       user_id: data.user_id,
@@ -5685,6 +5726,103 @@ export class AutoEntryService {
         sale_entries.length > 0 &&
         recognized_payment_cents + 1n >= invoice_cents,
     };
+  }
+
+  /**
+   * QUI-1342 — value of a credit sale its new invoice has to book again: what
+   * the credit notes of its previous invoices took out of the books and no
+   * later invoice put back. `null` = nothing (the usual sale, or a re-issue to
+   * another holder, whose note posts no entry).
+   */
+  private async creditSaleToBookAgain(
+    invoice_id: number,
+    organization_id: number,
+    order_id: number,
+    sold_cents: bigint,
+  ): Promise<bigint | null> {
+    const db: ReturnReader = this.prisma.withoutScope();
+    if (!(await this.isBookedAsCreditSale(order_id, organization_id, db))) return null;
+    const invoice = await db.invoices.findFirst({
+      where: { id: invoice_id, organization_id },
+      select: { total_amount: true, created_at: true },
+    });
+    const notes = await db.invoices.findMany({
+      where: {
+        organization_id,
+        invoice_type: 'credit_note',
+        status: 'accepted',
+        // Same rule as `replacementOf`: the new invoice comes after the note.
+        id: { lt: invoice_id },
+        related_invoice: { order_id, organization_id, id: { lt: invoice_id } },
+      },
+      select: { id: true, created_at: true },
+    });
+    if (!invoice || !notes.length) return null;
+    const standing = await this.creditSaleStanding(order_id, organization_id);
+    if (!standing || standing.voided) return null;
+    // A reactivated sale is back in the books: only what came later counts.
+    const since = standing.since;
+    const undone = since
+      ? await this.notesUndoneByReactivation(order_id, organization_id, since)
+      : [];
+    const counts = (date: Date | null) =>
+      (!since || !date || date >= since) &&
+      (!invoice.created_at || !date || date <= invoice.created_at);
+    const [invoices, refunds, return_orders] = await Promise.all([
+      db.invoices.findMany({
+        where: {
+          order_id,
+          organization_id,
+          id: { lt: invoice_id },
+          invoice_type: { in: [...AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES] },
+        },
+        select: { id: true, created_at: true },
+      }),
+      db.refunds.findMany({
+        where: { order_id, state: { notIn: ['failed', 'cancelled'] } },
+        select: { id: true, created_at: true },
+      }),
+      db.return_orders.findMany({
+        where: { related_order_id: order_id, organization_id },
+        select: { id: true, created_at: true },
+      }),
+    ]);
+    const idsOf = (rows: { id: number; created_at: Date | null }[]) =>
+      rows.filter((row) => counts(row.created_at)).map((row) => row.id);
+    const refund_ids = idsOf(refunds);
+    const return_ids = idsOf(return_orders);
+    const [reversals, booked] = await Promise.all([
+      this.saleReversalEntries(
+        organization_id,
+        [
+          {
+            source_type: 'credit_note.accepted',
+            ids: idsOf(notes).filter((id) => !undone.includes(id)),
+          },
+          { source_type: 'refund.completed', ids: refund_ids },
+          { source_type: AutoEntryService.RETURN_ORDER_REFUND_SOURCE, ids: return_ids },
+        ],
+        db,
+      ),
+      this.documentEntries(
+        organization_id,
+        [{ source_type: 'invoice.validated', ids: idsOf(invoices) }],
+        db,
+      ),
+    ]);
+    const total = (rows: SaleReversalEntry[]) =>
+      rows.reduce((sum, row) => sum + row.sale_cents, 0n);
+    const by_notes = total(
+      reversals.filter((row) => row.source_type === 'credit_note.accepted'),
+    );
+    const billed_again = booked
+      .flatMap((entry) => entry.lines)
+      .reduce((sum, line) => sum + toCents(line.credit_amount), 0n);
+    const invoice_cents = toCents(invoice.total_amount);
+    const missing = invoice_cents - (sold_cents + billed_again - total(reversals));
+    const own = [missing, by_notes, invoice_cents].reduce((a, b) => (a < b ? a : b));
+    if (own <= RETURN_ROUNDING_CENTS) return null;
+    return own + RETURN_ROUNDING_CENTS >= invoice_cents ? invoice_cents : own;
   }
 
   /**
@@ -11329,6 +11467,61 @@ export class AutoEntryService {
   }
 
   /**
+   * QUI-1360 — salida del sobrante «Por conciliar»: baja el saldo a favor del
+   * cliente (DR 2805) contra el medio por el que se le devolvió, o contra
+   * Cuentas por Cobrar si abonó una venta a crédito.
+   */
+  async onCreditSurplusResolved(data: {
+    payment_id: number;
+    amount: number;
+    store_id: number;
+    organization_id: number;
+    order_id: number;
+    order_number?: string | null;
+    returned_by?: 'cash' | 'bank_transfer' | 'original_payment';
+    applied_to?: { ar_payment_id: number; order_number: string | null };
+    customer?: AutoEntryThirdParty;
+    user_id?: number;
+  }) {
+    const origin = `orden ${data.order_number ?? `#${data.order_id}`}`;
+    const description = data.applied_to
+      ? `Sobrante del pago en línea de la ${origin} aplicado a la orden ${data.applied_to.order_number ?? ''}`.trim()
+      : `Sobrante del pago en línea de la ${origin} devuelto al cliente`;
+    const lines = await Promise.all([
+      this.resolveAccountLine(
+        data.organization_id,
+        'wallet.topup.customer_advance',
+        description,
+        data.amount,
+        0,
+        data.store_id,
+        data.customer,
+      ),
+      this.resolveAccountLine(
+        data.organization_id,
+        data.applied_to
+          ? 'installment_payment.received.accounts_receivable'
+          : `refund.completed.${data.returned_by ?? 'cash'}`,
+        description,
+        0,
+        data.amount,
+        data.store_id,
+        data.customer,
+      ),
+    ]);
+    return this.createAutoEntry({
+      // One return per payment (always the whole rest); one entry per abono.
+      source_type: data.applied_to ? 'credit_surplus.applied' : 'credit_surplus.returned',
+      source_id: data.applied_to ? data.applied_to.ar_payment_id : data.payment_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      description,
+      lines,
+      user_id: data.user_id,
+    });
+  }
+
+  /**
    * Código PUC de la cuenta contable de un banco concreto
    * (`bank_accounts.chart_account_id`), o `null` si no tiene una que acepte
    * movimientos y esté activa. Lectura sin scope con el tenant explícito.
@@ -12784,7 +12977,8 @@ export class AutoEntryService {
    *   DR 2520 Prima de Servicios por Pagar           (hasta saldo provisionado)
    *   DR 2525 Vacaciones Consolidadas por Pagar      (hasta saldo provisionado)
    *   DR 5105 Gastos de Personal — exceso de liquidación sobre lo provisionado
-   *           (bajo-provisión) + salario pendiente + indemnización
+   *           (bajo-provisión) + salario pendiente (su auxilio de transporte, en
+   *           510527) + indemnización
    *   CR 2505 Salarios por Pagar (total devengado = suma de los débitos)
    *
    * Manejo del exceso: si el monto liquidado de una prestación EXCEDE el saldo
@@ -12811,7 +13005,9 @@ export class AutoEntryService {
     severance_interest: number;
     bonus: number;
     vacation: number;
+    /** Total of the unpaid days, transport subsidy included. */
     pending_salary: number;
+    pending_transport_subsidy?: number;
     indemnification: number;
     user_id?: number;
   }) {
@@ -12898,12 +13094,24 @@ export class AutoEntryService {
     }
 
     // ── Gasto directo (NO son provisiones): salario pendiente + indemnización.
+    // The transport subsidy of the unpaid days goes to the account the monthly
+    // payroll uses for it (same key), not to salaries.
+    const pending_subsidy = Math.min(
+      data.pending_transport_subsidy ?? 0,
+      data.pending_salary,
+    );
     const expense_specs: Array<{ key: string; label: string; amount: number }> =
       [
         {
           key: 'settlement.approved.pending_salary',
           label: 'Salario Pendiente',
-          amount: data.pending_salary,
+          amount:
+            Math.round((data.pending_salary - pending_subsidy) * 100) / 100,
+        },
+        {
+          key: 'payroll.approved.transport_subsidy',
+          label: 'Auxilio de Transporte Pendiente',
+          amount: pending_subsidy,
         },
         {
           key: 'settlement.approved.indemnification',

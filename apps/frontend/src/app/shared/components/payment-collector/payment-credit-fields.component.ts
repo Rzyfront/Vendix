@@ -70,6 +70,8 @@ export class PaymentCreditFieldsComponent implements OnInit {
   readonly paymentMethods = input<PaymentMethod[]>([]);
   /** Credit shape to open with; the cashier can still toggle it. */
   readonly initialCreditType = input<'installments' | 'free'>('installments');
+  /** QUI-1341 — terms the plan opens with (credit sale that replaces another one). */
+  readonly initialTerms = input<Partial<CreditTerms> | null>(null);
   readonly currencyDecimals = input<number>();
   /**
    * QUI-1159 — destination accounts per `bank_transfer` method id. Includes
@@ -295,7 +297,14 @@ export class PaymentCreditFieldsComponent implements OnInit {
   });
 
   ngOnInit(): void {
-    this.creditType.set(this.initialCreditType());
+    const seed = this.initialTerms();
+    const type = this.initialCreditType();
+    // A forced 'free' (cash-on-delivery debt) wins over the seed.
+    this.creditType.set(type === 'free' ? type : (seed?.type ?? type));
+    if (seed?.numInstallments != null) this.numInstallments.set(seed.numInstallments);
+    if (seed?.frequency) this.frequency.set(seed.frequency);
+    if (seed?.interestRate != null) this.interestRate.set(seed.interestRate);
+    if (seed?.interestType) this.interestType.set(seed.interestType);
   }
 
   constructor() {

@@ -26,11 +26,10 @@ import { SessionLimitPromptService } from '../../../../core/services/session-lim
 import { PlanIntentService } from '../../../../core/services/plan-intent.service';
 import { consumeSessionNotice } from '../../../../core/services/session.service';
 import { toTitleCase } from '../../../../core/utils/format.utils';
-import {
-  InputComponent,
-  ButtonComponent,
-  CardComponent,
-  IconComponent} from '../../../../shared/components';
+import { InputComponent } from '../../../../shared/components/input/input.component';
+import { ButtonComponent } from '../../../../shared/components/button/button.component';
+import { CardComponent } from '../../../../shared/components/card/card.component';
+import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { RateLimitLockModalComponent } from '../../../../shared/components/rate-limit-lock-modal/rate-limit-lock-modal.component';
 import {
   LoginLockedModalComponent,

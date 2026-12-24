@@ -1,5 +1,6 @@
 import type { RegisteredTool } from './interfaces/tool.interface';
 import { TOOL_DISCOVERY_QUERIES_ES } from './tool-discovery-queries.es';
+import { searchableDescription } from './tool-catalog';
 
 /**
  * T6 — strong validation before a capability ticket.
@@ -198,7 +199,7 @@ export function toolCorpusEntry(
     domain: tool.domain,
     text: [
       tool.name.replace(/_/g, ' '),
-      tool.description,
+      searchableDescription(tool.description),
       ...synonyms,
       ...queries,
     ].join(' '),

@@ -189,7 +189,7 @@ describeDestructiveE2E(
       );
       expect(results.filter((r) => r === 'ok')).toHaveLength(1);
       expect(
-        results.filter((r) => r === 'WORKFLOW_APPROVAL_PENDING'),
+        results.filter((r) => r === 'WORKFLOW_APPROVAL_USED'),
       ).toHaveLength(9);
     });
 

@@ -188,6 +188,8 @@ export class PaymentCollectorComponent implements OnInit {
    * 'contado'). Restores the legacy POS `settings.pos.default_payment_form`.
    */
   readonly initialMode = input<PaymentMode>('contado');
+  /** Terms the credit plan opens with; the cashier can still change them. */
+  readonly initialCreditTerms = input<Partial<CreditTerms> | null>(null);
   /**
    * Presentational layout. `flat` (default) keeps the classic single-scroll
    * stack untouched; `stepped` renders an opt-in vertical sub-wizard

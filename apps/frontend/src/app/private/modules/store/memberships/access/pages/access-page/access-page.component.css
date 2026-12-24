@@ -56,12 +56,6 @@
   padding: 24px 0;
 }
 
-/* Kiosk toggle sits above the fingerprint device form, visually separated. */
-.access-kiosk-toggle {
-  padding-bottom: 16px;
-  margin-bottom: 16px;
-  border-bottom: 1px solid var(--color-border, #eceef1);
-}
 .aforo-side {
   display: flex;
   flex-direction: column;
@@ -224,125 +218,10 @@
 }
 
 /* ─────────────────────────────  Config  ─────────────────────────────────── */
-.aforo-config {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-.aforo-config-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 16px;
-}
-@media (min-width: 768px) {
-  .aforo-config-grid {
-    grid-template-columns: 1fr 1fr;
-    gap: 20px 28px;
-  }
-}
-.aforo-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.aforo-field.dimmed {
-  opacity: 0.5;
-}
-.aforo-field-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-text-primary, #111827);
-}
-.aforo-field-hint {
-  font-size: 11px;
-  color: var(--color-text-secondary, #9ca3af);
-}
-.aforo-interval {
-  display: flex;
-  gap: 8px;
-}
-.aforo-chip {
-  flex: 1 1 auto;
-  height: 40px;
-  border-radius: 10px;
-  border: 1px solid var(--color-border, #d1d5db);
-  background: var(--color-surface, #ffffff);
-  color: var(--color-text-secondary, #6b7280);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-.aforo-chip.active {
-  border-color: var(--color-primary, #2f6f4e);
-  background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.08);
-  color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
-}
-.aforo-chip:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.aforo-schedule-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(217, 119, 6, 0.08);
-  border: 1px solid rgba(217, 119, 6, 0.2);
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: #92400e;
-}
-.aforo-schedule-note app-icon {
-  flex: 0 0 auto;
-  color: #d97706;
-}
 /* Buttons live in the modal footer slot, which already provides the
    border-top + padding chrome — so this only handles alignment. */
 .aforo-config-footer {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-}
-
-/* ─── Anot 4: polish fingerprint config shell ───────────────────────────── */
-.form-grid-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 18px 20px;
-  margin-top: 4px;
-}
-@media (max-width: 720px) {
-  .form-grid-2 {
-    grid-template-columns: 1fr;
-  }
-}
-.form-grid-2 app-input {
-  min-width: 0;
-}
-/* Invalid styling for the shared <app-input> wrapper. */
-app-input ::ng-deep input.is-invalid {
-  border-color: #dc2626;
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
-}
-.aforo-field-hint--err {
-  display: block;
-  margin: -8px 0 4px;
-  color: #dc2626;
-  font-size: 12px;
-  font-weight: 500;
-}
-.aforo-dirty-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 12px 0 0;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(217, 119, 6, 0.10);
-  color: #b45309;
-  font-size: 13px;
-  font-weight: 500;
-  width: max-content;
 }

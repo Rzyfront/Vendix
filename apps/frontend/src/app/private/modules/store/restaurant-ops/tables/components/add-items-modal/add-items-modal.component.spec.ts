@@ -1691,6 +1691,18 @@ describe('AddItemsModalComponent — búsqueda por categorías (QUI-1321)', () =
    * no tiene scroll propio (antes: tope de 50vh) y el cuerpo llega hasta la
    * última fila con el pie fijo.
    */
+  it('QUI-1224: con el POS en tabla las filas llevan código y no foto; en gráfico, como siempre', async () => {
+    const host = await open(false);
+    expect(host.querySelectorAll('.product-row .product-thumb').length).toBe(productRows(host).length);
+    expect(host.querySelector('[data-testid=add-items-row-code]')).toBeNull();
+    fixture.componentRef.setInput('tableLayout', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(productRows(host).length).toBeGreaterThan(0);
+    expect(host.querySelector('.product-thumb')).toBeNull();
+    expect(host.querySelectorAll('[data-testid=add-items-row-code]').length).toBe(productRows(host).length);
+  });
+
   describe('en un celular de 360×800 (FIX3)', () => {
     const many = Array.from({ length: 20 }, (_, i) => ({
       id: 100 + i,

@@ -28,7 +28,8 @@ export class BrandsService {
     private eventEmitter: EventEmitter2,
   ) {}
 
-  private generateSlug(name: string): string {
+  /** El enlace que se guarda para un nombre. */
+  generateSlug(name: string): string {
     return name
       .toLowerCase()
       .normalize('NFD')
@@ -492,6 +493,7 @@ export class BrandsService {
       const result = await this.s3Service.uploadImage(file, key, {
         generateThumbnail: true,
         context: ImageContext.LOGO,
+        unsaved: true,
       });
       const signedUrl = await this.s3Service.getPresignedUrl(result.key);
 

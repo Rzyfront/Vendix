@@ -154,6 +154,7 @@ export function buildBatchContinuationGoal(batch: DecidedBatchRecord): string {
     'Instrucciones:',
     '- Si falta alguna parte de la petición original de la persona (por ejemplo, un paso siguiente que dependía de estos cambios), confirma brevemente en una frase qué quedó hecho y continúa de inmediato usando los datos que ya tienes; si el siguiente paso también modifica datos, propón una tarjeta NUEVA (esta aprobación nunca aprueba escrituras siguientes).',
     '- Si estos cambios eran lo único que pidió la persona, confirma en 1 o 2 frases que ya quedó hecho con un resumen corto de lo aplicado, y NO inventes tareas nuevas.',
+    '- Si el resumen de un paso dice que algo no se guardó, quedó sin confirmar o está por revisar, dilo con su nombre: NO digas que todo quedó hecho.',
     '- Si la persona desmarcó algún paso, respétalo y no lo vuelvas a proponer salvo que lo pida.',
     '- Mismo idioma y tono de la persona (español neutro, sin voseo).',
   ].join('\n');

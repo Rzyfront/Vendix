@@ -659,3 +659,24 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
     });
   });
 });
+
+describe('TablesService.getExistingQr (consulta de Vex)', () => {
+  const build = (public_token: string | null) => {
+    const service = Object.create(TablesService.prototype);
+    service.getById = jest.fn().mockResolvedValue({ id: 5, public_token });
+    service.getQr = jest.fn().mockResolvedValue({ public_url: 'https://x' });
+    return service;
+  };
+
+  it('una mesa sin QR responde null y no genera el token', async () => {
+    const service = build(null);
+    await expect(service.getExistingQr(5)).resolves.toBeNull();
+    expect(service.getQr).not.toHaveBeenCalled();
+  });
+
+  it('una mesa con QR lo devuelve igual que la pantalla', async () => {
+    await expect(build('tok').getExistingQr(5)).resolves.toEqual({
+      public_url: 'https://x',
+    });
+  });
+});

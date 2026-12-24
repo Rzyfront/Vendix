@@ -9,7 +9,7 @@ import {
   ButtonComponent,
   CardComponent,
   EmptyStateComponent,
-  InputComponent,
+  DateRangePickerComponent,
   ToastService,
 } from '../../../../../shared/components/index';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
@@ -51,7 +51,7 @@ export function buildAppHealthQuery(
     ButtonComponent,
     CardComponent,
     EmptyStateComponent,
-    InputComponent,
+    DateRangePickerComponent,
   ],
   template: `
     <div
@@ -69,22 +69,15 @@ export function buildAppHealthQuery(
 
     <app-card>
       <div class="flex flex-col gap-3 md:flex-row md:items-end">
-        <div class="md:w-48">
-          <app-input
-            label="Desde"
-            type="date"
-            size="sm"
-            [control]="range.controls.from"
-          />
-        </div>
-        <div class="md:w-48">
-          <app-input
-            label="Hasta"
-            type="date"
-            size="sm"
-            [control]="range.controls.to"
-          />
-        </div>
+        <app-date-range-picker
+          class="md:w-72"
+          label="Fechas"
+          [block]="true"
+          [initialFrom]="range.controls.from.value"
+          [initialTo]="range.controls.to.value"
+          [showClear]="false"
+          (dateRangeChange)="range.setValue({ from: $event.from ?? '', to: $event.to ?? '' })"
+        ></app-date-range-picker>
         <app-button
           variant="primary"
           size="sm"

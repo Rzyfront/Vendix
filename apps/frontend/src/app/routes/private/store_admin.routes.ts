@@ -8,6 +8,7 @@ import { fiscalManagementGuard } from '../../core/guards/fiscal-management.guard
 import { onboardingGuard } from '../../core/guards/onboarding.guard';
 import { MY_PROFILE_QUERY_PARAM } from '../../shared/components/my-profile/my-profile-sections';
 import { subscriptionManagementGuard } from '../../core/guards/subscription-management.guard';
+import { settingsMovedGuard } from '../../private/modules/store/settings/center/settings-moved.guard';
 import { manageUsersGuard } from '../../core/guards/manage-users.guard';
 import { aiAgentsSettingsGuard } from '../../core/guards/vexi-settings.guard';
 import { vexAccessGuard } from '../../core/guards/vex-access.guard';
@@ -909,8 +910,7 @@ export const storeAdminRoutes: Routes = [
         ],
       },
       {
-        // QUI-1228: the new Configuración. It exists by address only; the menu
-        // still opens the screens under `settings`.
+        // QUI-1228: Configuración, the one the menu opens.
         path: 'configuracion',
         loadChildren: () =>
           import('../../private/modules/store/settings/center/settings-center.routes').then(
@@ -918,8 +918,11 @@ export const storeAdminRoutes: Routes = [
           ),
       },
       // Settings Routes
+      // QUI-1228: the addresses of always. The guard takes whoever can open the new
+      // Configuración to the same setting there; the rest keep these screens.
       {
         path: 'settings',
+        canActivateChild: [settingsMovedGuard],
         children: [
           {
             path: '',
@@ -991,7 +994,7 @@ export const storeAdminRoutes: Routes = [
             // QUI-1228: la marca (logo y colores) vive en Negocio.
             path: 'appearance',
             pathMatch: 'full',
-            redirectTo: '/admin/settings/general/negocio',
+            redirectTo: '/admin/settings/general/negocio#section-branding',
           },
           {
             path: 'security',

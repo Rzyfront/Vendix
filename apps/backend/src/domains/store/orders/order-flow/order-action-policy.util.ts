@@ -26,7 +26,10 @@ import {
   getSettledOrderAmount,
   isOrderFullyPaid,
   getCompletedRefundAmount,
+  refundedBeforeDelivery,
 } from '../../payments/services/payment-validator.service';
+import type { ReplacementInvoiceBlock } from '../utils/invoice-lock.util';
+import type { refundedOnCancelledLines } from '../shared/refund-cancelled-lines.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 
@@ -88,6 +91,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     amount?: Prisma.Decimal | number | string;
     payment_id?: number | null;
     notes?: string | null;
+    refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
   /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */
   lodging_folio?: { id: number } | null;
@@ -107,6 +111,9 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   /** QUI-1311 — resuelto por el llamador (`findReopenInvoiceBlock`): factura
    * que impide volver a abrir una orden sin ítems activos. */
   reopenInvoiceBlock?: 'issued' | 'draft' | null;
+  /** QUI-1341 — resuelto por el llamador (`findReplacementInvoiceBlock`) solo en
+   * una venta a crédito sin ítems activos. */
+  replacementInvoiceBlock?: ReplacementInvoiceBlock | null;
   /** QUI-1311 — orden en la que ya siguió (`findOrderLinks`). */
   continues_in?: { id: number } | null;
   /** QUI-1311 — resuelto por el llamador (`hasOpenServiceSession`). */
@@ -118,6 +125,11 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
    * refunding it from Órdenes would return the money twice (mirrors `RefundFlowService.previewRefund`). */
   hasLiveDepositAdvance?: boolean;
 }
+
+type ReactivationSnapshot = Pick<
+  OrderActionSnapshot,
+  'state' | 'lodging_folio' | 'payment_form' | 'continues_in'
+>;
 
 /** Roles are free-form strings from `RequestContextService.getRoles()` /
  * `@Roles()` — the codebase mixes case (`'owner'`/`'OWNER'`), so every check
@@ -168,7 +180,9 @@ function isFinancialSplitLocked(order: OrderActionSnapshot): boolean {
  * take a narrower `{grand_total, payments, refunds}` shape than this file's
  * richer `OrderActionSnapshot`. Adapt rather than cast — keeps this the one
  * place that has to know both shapes. */
-function toSettlementSnapshot(order: OrderActionSnapshot) {
+function toSettlementSnapshot(
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'payments' | 'refunds'>,
+) {
   return {
     grand_total: order.grand_total,
     payments: (order.payments ?? []).map((p) => ({
@@ -179,6 +193,7 @@ function toSettlementSnapshot(order: OrderActionSnapshot) {
     refunds: (order.refunds ?? []).map((r) => ({
       state: r.state ?? '',
       amount: r.amount ?? 0,
+      refund_items: r.refund_items,
     })),
   };
 }
@@ -540,13 +555,15 @@ function isZeroAmount(
  *  - no settled payment (succeeded/captured/partially_refunded/refunded):
  *    balance = grand_total - 0 = grand_total;
  *  - otherwise balance = remaining_balance, forced to 0 when the settled sum
- *    already covers grand_total (stale-balance safety).
+ *    already covers grand_total (stale-balance safety). QUI-1360: money
+ *    refunded for lines that left before delivery does not cover it, because
+ *    grand_total already went down (same rule as `canPay`).
  * `resultingRemaining` (the `remaining_balance` the same write persists, e.g.
  * payOrder's `settledBalanceMetadata`) takes precedence over everything: the
  * guard judges the RESULTING balance, not the previous one.
  */
 export function getUnpaidBalanceForFinish(
-  order: Pick<OrderActionSnapshot, 'grand_total' | 'remaining_balance' | 'payment_form' | 'payments'>,
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'remaining_balance' | 'payment_form' | 'payments' | 'refunds'>,
   resultingRemaining?: Prisma.Decimal | number | string | null,
 ): number {
   if (order.payment_form === '2') return 0;
@@ -562,7 +579,8 @@ export function getUnpaidBalanceForFinish(
     .reduce((sum, p) => sum + settledPaymentAmount(p), 0);
   const hasSettled = (order.payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
   if (!hasSettled) return grand;
-  if (settled >= grand - 0.01) return 0;
+  const { refunded, tolerance } = refundedBeforeDelivery(toSettlementSnapshot(order).refunds);
+  if (settled - refunded.toNumber() >= grand - Math.max(tolerance, 0.01)) return 0;
   return Math.max(0, Number(order.remaining_balance ?? 0));
 }
 
@@ -674,6 +692,13 @@ export function pushEmptiedOrderExits(
       ...canEditOrder(order, ctx),
     });
   }
+  if (order.payment_form === '2') {
+    actions.push({
+      code: 'replace_credit_sale',
+      label_key: 'ORD_ACTION_REPLACE_CREDIT_SALE',
+      ...canReplaceCreditSale(order),
+    });
+  }
   if (!(CANCELABLE_ORDER_STATES as ReadonlyArray<string>).includes(order.state)) {
     actions.push({ code: 'cancel', label_key: 'ORD_ACTION_CANCEL', ...canCancel(order) });
   }
@@ -720,16 +745,52 @@ export function canReopenEmptiedOrder(order: OrderActionSnapshot): OrderActionRe
   return { enabled: true };
 }
 
+/**
+ * QUI-1341 — «Hacer venta nueva para este cliente» en una venta a crédito sin
+ * ítems activos. La deuda registrada no se reescribe: se hace otra venta y esta
+ * se cancela por la vía de siempre, que anula deuda y cuotas y devuelve los
+ * abonos. Por eso exige lo mismo que cancelarla, más que no tenga factura
+ * vigente. La comparten el botón y `CreditSaleReplacementService`.
+ */
+export function canReplaceCreditSale(order: OrderActionSnapshot): OrderActionResult {
+  if (order.payment_form !== '2' || !isEmptiedOrder(order)) {
+    return { enabled: false, reason: ErrorCodes.ORD_REPLACE_NOT_AVAILABLE_001.code };
+  }
+  if (order.continues_in) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_CONTINUED_001.code };
+  }
+  if (order.replacementInvoiceBlock === 'issued') {
+    return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
+  }
+  if (order.replacementInvoiceBlock === 'not_creditable') {
+    return { enabled: false, reason: ErrorCodes.ORD_REPLACE_INVOICE_001.code };
+  }
+  if (order.replacementInvoiceBlock === 'draft') {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DRAFT_INVOICE_001.code };
+  }
+  if (order.openServiceSession) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_SERVICE_SESSION_001.code };
+  }
+  if (hasPendingRefund(order.refunds)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001.code };
+  }
+  if (order.undeliveredDispatchNote) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DISPATCH_PENDING_001.code };
+  }
+  return canCancel(order);
+}
+
 /** `reactivate` — mirrors `OrderFlowService.reactivateOrder`'s guards:
  * `ORD_STATUS_001` unless `state === 'cancelled'`, and QUI-1063
  * `ORD_RESERVATION_LOCKED_001` when the order is the folio of a hotel
  * reservation (its life cycle belongs to the reservation). `lodging_folio`
  * `undefined` means "not loaded" (permissive), same convention as the rest. */
-export function canReactivate(order: {
-  state: string;
-  lodging_folio?: { id: number } | null;
-}): OrderActionResult {
+export function canReactivate(order: ReactivationSnapshot): OrderActionResult {
   if (order.state !== 'cancelled') return { enabled: false };
+  // QUI-1341 — reemplazada por otra venta: reactivarla reviviría la deuda anulada.
+  if (order.payment_form === '2' && order.continues_in) {
+    return { enabled: false, reason: ErrorCodes.ORD_REACTIVATE_REPLACED_001.code };
+  }
   if (order.lodging_folio) {
     return { enabled: false, reason: ErrorCodes.ORD_RESERVATION_LOCKED_001.code };
   }
@@ -743,7 +804,7 @@ export function canReactivate(order: {
  * caller that never resolved `ctx.roles` stays gated only by state —
  * `RolesGuard` remains the real enforcement point at the HTTP layer. */
 export function canReactivateAsRole(
-  order: { state: string; lodging_folio?: { id: number } | null },
+  order: ReactivationSnapshot,
   ctx: OrderActionRoleContext,
 ): OrderActionResult {
   if (ctx.roles && !isOwnerOrAdmin(ctx)) {

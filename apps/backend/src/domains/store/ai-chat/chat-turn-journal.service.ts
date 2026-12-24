@@ -283,6 +283,17 @@ export class ChatTurnJournalService {
     }
   }
 
+  /** True while that turn is still expected to start. */
+  async awaitsNext(conversationId: number, key: string): Promise<boolean> {
+    try {
+      const until = await this.redis.zscore(nextKey(conversationId), key);
+      return until !== null && Number(until) >= Date.now();
+    } catch (error) {
+      this.warn('awaitsNext', error);
+      return false;
+    }
+  }
+
   /** Its turn started, or (without `batchId`) the person pressed «Detener». */
   async dropNext(conversationId: number, batchId?: string): Promise<void> {
     try {

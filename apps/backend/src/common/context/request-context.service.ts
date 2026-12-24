@@ -22,6 +22,12 @@ export interface RequestContext {
   email?: string;
   request_id?: string;
   /**
+   * La petición trajo la cabecera `Authorization`. En rutas `@Public()` el guard
+   * no lee la sesión y `user_id` llega vacío. No prueba quién es: nunca la uses
+   * para dar acceso.
+   */
+  has_credentials?: boolean;
+  /**
    * How the request authenticated. Absent = a normal JWT session. `api_key`
    * = a store API key (`/api/v1`); `api_key_id` identifies it for audit.
    */
@@ -104,6 +110,12 @@ export class RequestContextService {
    */
   static getUserId(): number | undefined {
     return this.getContext()?.user_id;
+  }
+
+  /** ¿Viene de alguien con sesión? También en rutas `@Public()`; no la valida. */
+  static hasSession(): boolean {
+    const context = this.getContext();
+    return !!(context?.user_id || context?.has_credentials);
   }
 
   /**

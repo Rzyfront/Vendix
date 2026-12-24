@@ -12,6 +12,7 @@ import { S3Module } from '../../../common/services/s3.module';
 import { AiIngestModule } from '../../../common/ai-ingest/ai-ingest.module';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createExpenseTools } from '../../../ai-engine/tools/domains/expenses.tools';
+import { createExpenseCategoryTools } from '../../../ai-engine/tools/domains/store-lists.tools';
 
 @Module({
   imports: [
@@ -49,6 +50,11 @@ export class ExpensesModule implements OnModuleInit {
       createExpenseTools({
         expensesService: this.expenses,
         expenseFlowService: this.expenseFlow,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createExpenseCategoryTools({
+        expensesService: this.expenses,
       }),
     );
   }

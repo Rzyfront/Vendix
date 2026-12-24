@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { ErrorCodes } from '../../../../common/errors';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { OrderFlowController } from './order-flow.controller';
+import { OrderFlowService } from './order-flow.service';
 import { ResolveRefundDto, RefundPayoutChannel, RefundResolvableState } from './dto/resolve-refund.dto';
 import { validate } from 'class-validator';
 
@@ -9,7 +10,7 @@ describe('OrderFlowController.payOrder — fully-paid preflight', () => {
   const setup = (state: 'created' | 'shipped' | 'processing', paid: string) => {
     const service = {
       getAvailableActions: jest.fn().mockResolvedValue([]),
-      getOrder: jest.fn().mockResolvedValue({
+      getOrderForPayment: jest.fn().mockResolvedValue({
         id: 700,
         state,
         grand_total: new Prisma.Decimal('100.00'),
@@ -51,6 +52,52 @@ describe('OrderFlowController.payOrder — fully-paid preflight', () => {
         errorCode: ErrorCodes.ORD_FLOW_PAYMENT_FAILED_001.code,
       });
     expect(service.payOrder).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * QUI-1360 — como cajero, quiero cobrar lo que falta de una orden con un cobro anulado
+ * y productos devueltos antes de entregar, para no leer «ya está pagada».
+ */
+describe('OrderFlowController.payOrder — cobro anulado y devolución antes de entregar', () => {
+  const pay = async (input: { total: number; payments: Array<[string, number]>; refunded: number }) => {
+    const cancelled = { refund_amount: input.refunded, tax_amount: 0, order_items: { cancelled_at: new Date() } };
+    const prisma = {
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 700, state: 'created', grand_total: new Prisma.Decimal(input.total),
+          payments: input.payments.map(([state, amount]) => ({ state, amount, withheld_amount: 0 })),
+        }),
+      },
+      // Solo entrega los productos devueltos si se piden.
+      refunds: {
+        findMany: jest.fn(async ({ select }: any) => [{
+          state: 'completed', amount: input.refunded, ...(select?.refund_items ? { refund_items: [cancelled] } : {}),
+        }]),
+      },
+    };
+    const service = Object.assign(Object.create(OrderFlowService.prototype), {
+      prisma, payOrder: jest.fn().mockResolvedValue({ id: 700, state: 'processing' }),
+    });
+    const controller = new OrderFlowController(
+      service, {} as any, {} as any, {} as any, new ResponseService(),
+      { logCustom: jest.fn().mockResolvedValue(undefined) } as any, prisma as any,
+    );
+    await controller.payOrder(700, {} as any, { user: { id: 1 } } as any);
+    return service.payOrder;
+  };
+
+  it.each([50000, 40000, 10000])('100.000 con 60.000 + 40.000, devuelve %d y anula el de 40.000: deja cobrar', async (refunded) => {
+    const payOrder = await pay({
+      total: 100000 - refunded, refunded, payments: [['partially_refunded', 60000], ['cancelled', 40000]],
+    });
+    expect(payOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('con los dos cobros vigentes sigue pagada', async () => {
+    await expect(pay({
+      total: 50000, refunded: 50000, payments: [['partially_refunded', 60000], ['succeeded', 40000]],
+    })).rejects.toMatchObject({ errorCode: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code });
   });
 });
 

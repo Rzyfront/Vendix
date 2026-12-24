@@ -30,11 +30,13 @@ import {
 import { OrderReviewsListComponent } from './components/order-reviews-list/order-reviews-list.component';
 import { translateCustomerError } from '../utils/customer-error.translator';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
 
 @Component({
   selector: 'app-reviews',
   standalone: true,
   imports: [
+    AppImageDirective,
     DecimalPipe,
     FormsModule,
     StatsComponent,
@@ -187,7 +189,8 @@ import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
           <div class="flex items-center gap-3">
             @if (review.products.image_url) {
               <img
-                [src]="review.products.image_url"
+                [appImage]="review.products.image_url"
+                display="112px"
                 [alt]="review.products.name"
                 class="h-12 w-12 rounded-lg object-cover"
               />
@@ -430,10 +433,19 @@ export class ReviewsComponent {
     { id: 'products', label: 'Productos', icon: 'package' },
     { id: 'experience', label: 'Experiencia de compra', icon: 'star' },
   ];
-  readonly activeTab = signal<'products' | 'experience'>('products');
+  readonly activeTab = signal<'products' | 'experience'>(
+    this.route.snapshot.queryParamMap.get('tab') === 'experience' ? 'experience' : 'products',
+  );
 
   onTabChange(id: string): void {
-    this.activeTab.set(id === 'experience' ? 'experience' : 'products');
+    const tab = id === 'experience' ? 'experience' : 'products';
+    this.activeTab.set(tab);
+    // Sin merge: los filtros de «Experiencia de compra» no pasan a «Productos».
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: tab === 'experience' ? { tab } : {},
+      replaceUrl: true,
+    });
   }
 
   // State signals

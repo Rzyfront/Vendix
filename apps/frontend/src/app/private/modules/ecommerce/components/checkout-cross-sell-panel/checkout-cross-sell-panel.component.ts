@@ -15,6 +15,8 @@ import {
 } from '../../../../../shared/pipes/currency';
 import { EcommerceProduct } from '../../services/catalog.service';
 import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cross-sell.util';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 /**
  * Paso «¿Se te olvidó algo?» antes de pagar (QUI-1138).
@@ -30,7 +32,7 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
   selector: 'app-checkout-cross-sell-panel',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ModalComponent, IconComponent, CurrencyPipe],
+  imports: [AppImageDirective, ModalComponent, IconComponent, CurrencyPipe],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -76,9 +78,11 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
             <div class="cs-media" [attr.data-tint]="i % 4">
               @if (product.image_url) {
                 <img
-                  [src]="product.image_url"
+                  [appImage]="product.image_url"
+                  [imageSizes]="product.image_url_sizes"
+                  [display]="cardDisplay"
+                  [coverRatio]="5 / 4"
                   [alt]="product.name"
-                  loading="lazy"
                   class="cs-media__img"
                 />
               } @else {
@@ -690,6 +694,7 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
   ],
 })
 export class CheckoutCrossSellPanelComponent {
+  protected readonly cardDisplay = IMAGE_DISPLAY.card;
   private readonly currencyService = inject(CurrencyFormatService);
   /** El `CurrencyPipe` de Vendix es impuro: el atributo fuerza su repintado. */
   protected readonly currencyCode = this.currencyService.currencyCode;

@@ -13,6 +13,7 @@ import {
   ProductionOrderSaleLine,
   ProductionOrderSaleOrder,
 } from '../../interfaces';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 /**
  * "Pedido de venta" block shared by the production order detail (restaurant),
@@ -23,7 +24,7 @@ import {
   selector: 'app-production-sale-lines',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent, TableNotePillComponent, TooltipComponent],
+  imports: [AppImageDirective, RouterLink, IconComponent, TableNotePillComponent, TooltipComponent],
   template: `
     @if (saleOrder(); as so) {
       <div
@@ -79,7 +80,8 @@ import {
               <div class="mt-2 flex gap-2 rounded-lg bg-muted p-2">
                 @if (addon.image_url) {
                   <img
-                    [src]="addon.image_url"
+                    [appImage]="addon.image_url"
+                    display="112px"
                     [alt]="addon.option_name"
                     class="h-10 w-10 shrink-0 rounded-md object-cover"
                     loading="lazy"

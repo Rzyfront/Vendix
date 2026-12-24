@@ -49,7 +49,7 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
         icon="clock"
         iconTone="teal"
         title="Operaciones"
-        hint="La hora de corte decide a qué día contable pertenece una venta de madrugada.">
+        hint="Tiempo de preparación y cierre del tablero de cocina.">
         <app-operations-settings-form
           [settings]="
             store.settings().operations || {
@@ -107,11 +107,7 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
             label="Validación de acceso en segundo plano"
             description="Permite validar el acceso de los miembros de forma continua en segundo plano."
             [ngModel]="store.settings().membership?.ambient_access_enabled ?? false"
-            (changed)="
-              store.onSectionChange('membership', {
-                ambient_access_enabled: $event
-              })
-            " />
+            (changed)="onAmbientAccessChange($event)" />
         </app-settings-section>
       }
     </div>
@@ -120,4 +116,12 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
 })
 export class LogisticsSettingsPage {
   protected readonly store = inject(GeneralSettingsStore);
+
+  /** The server replaces `membership` whole: capacity and readers travel too. */
+  protected onAmbientAccessChange(enabled: boolean): void {
+    this.store.onSectionChange('membership', {
+      ...this.store.settings().membership,
+      ambient_access_enabled: enabled,
+    });
+  }
 }

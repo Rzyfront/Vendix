@@ -186,7 +186,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       }
     });
 
-    it('status y dunning no reciben args; invoices solo paginación', () => {
+    it('status y dunning no reciben args; invoices solo paginación y detalle', () => {
       const { tools } = buildTools();
       expect(
         getTool(tools, 'get_subscription_status').parameters.required,
@@ -201,7 +201,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
         Object.keys(
           getTool(tools, 'list_subscription_invoices').parameters.properties,
         ).sort(),
-      ).toEqual(['limit', 'page']);
+      ).toEqual(['detail', 'limit', 'page']);
       expect(
         getTool(tools, 'get_subscription_invoice').parameters.required,
       ).toEqual(['invoice_id']);
@@ -263,6 +263,24 @@ describe('subscriptions.tools · contrato canónico T4', () => {
         deps.subscriptionAccessService.getCurrentSubscriptionSnapshot,
       ).toHaveBeenCalledWith(STORE_ID);
       expect(out).toEqual(snapshot);
+    });
+
+    it('no transporta la configuración de planes ni los metadatos', async () => {
+      const { deps, tools } = buildTools();
+      deps.subscriptionAccessService.getCurrentSubscriptionSnapshot.mockResolvedValue(
+        {
+          ...snapshot,
+          subscription: {
+            id: 9,
+            metadata: { token: 'secreto' },
+            plan: { code: 'core', feature_matrix: {}, redemption_code: 'ABC' },
+          },
+        },
+      );
+
+      const out = await run(tools, 'get_subscription_status', {});
+
+      expect(out.subscription).toEqual({ id: 9, plan: { code: 'core' } });
     });
 
     it('(b) sin suscripción: found=false, no error', async () => {
@@ -417,9 +435,29 @@ describe('subscriptions.tools · contrato canónico T4', () => {
         expect(
           deps.subscriptionBillingService.listStoreInvoices,
         ).toHaveBeenCalledTimes(1);
-        expect(out).toEqual(page);
+        expect(out).toEqual({
+          ...page,
+          summary: '1 factura(s) de la suscripción',
+          total: 1,
+          has_more: false,
+        });
       },
     );
+
+    it('dice el total, que hay más y deja líneas y reparto para detail', async () => {
+      const { deps, tools } = buildTools();
+      deps.subscriptionBillingService.listStoreInvoices.mockResolvedValue({
+        data: [{ id: 1, line_items: [1], split_breakdown: {}, metadata: {} }],
+        meta: { total: 30, page: 1, limit: 1, total_pages: 30 },
+      });
+
+      const out = await run(tools, 'list_subscription_invoices', { limit: 1 });
+
+      expect(out.total).toBe(30);
+      expect(out.has_more).toBe(true);
+      expect(out.aviso).toContain('page=2');
+      expect(out.data).toEqual([{ id: 1 }]);
+    });
 
     it('(a) sad: rol no owner (manager) no toca el service', async () => {
       const { deps, tools } = buildTools();
@@ -434,8 +472,8 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       expect(
         deps.subscriptionBillingService.listStoreInvoices,
       ).not.toHaveBeenCalled();
-      expect(out.error).toMatch(/owner o un super_admin/);
-      expect(out.next_step).toMatch(/owner/);
+      expect(out.error).toMatch(/dueño de la tienda o un superadministrador/);
+      expect(out.next_step).toMatch(/dueño/);
     });
 
     it('(a) sad: sin roles en contexto → fail-closed', async () => {
@@ -451,7 +489,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       expect(
         deps.subscriptionBillingService.listStoreInvoices,
       ).not.toHaveBeenCalled();
-      expect(out.error).toMatch(/owner o un super_admin/);
+      expect(out.error).toMatch(/dueño de la tienda o un superadministrador/);
     });
 
     it('(a) sad: paginación inválida no toca el service', async () => {
@@ -600,7 +638,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       expect(
         deps.subscriptionBillingService.getStoreInvoice,
       ).not.toHaveBeenCalled();
-      expect(out.error).toMatch(/owner o un super_admin/);
+      expect(out.error).toMatch(/dueño de la tienda o un superadministrador/);
     });
 
     it('(c) factura inexistente → {error, next_step} a F-73', async () => {
@@ -614,7 +652,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       });
 
       expect(out.error).toMatch(/#999/);
-      expect(out.next_step).toMatch(/F-73/);
+      expect(out.next_step).toMatch(/list_subscription_invoices/);
     });
   });
 
@@ -665,7 +703,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
         deps.subscriptionProrationService.previewUpgrade,
       ).not.toHaveBeenCalled();
       expect(out.error).toMatch(/no tiene suscripción/);
-      expect(out.next_step).toMatch(/F-78/);
+      expect(out.next_step).toMatch(/subscribe_plan/);
     });
 
     it('(a) sad: rol no owner no toca services', async () => {
@@ -681,7 +719,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       expect(
         deps.subscriptionAccessService.getCurrentSubscriptionSnapshot,
       ).not.toHaveBeenCalled();
-      expect(out.error).toMatch(/owner o un super_admin/);
+      expect(out.error).toMatch(/dueño de la tienda o un superadministrador/);
     });
   });
 
@@ -706,7 +744,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
           to: 'charge a la factura #31 (medio guardado)',
         },
       ]);
-      expect(card.message).toMatch(/F-72/);
+      expect(card.message).toMatch(/get_dunning_state|deuda/);
       expect(card.domain).toBe('subscriptions');
     });
 
@@ -740,7 +778,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
 
       expect(deps.subscriptionPaymentService.charge).not.toHaveBeenCalled();
       expect(out.error).toMatch(/no tiene facturas pendientes/);
-      expect(out.next_step).toMatch(/F-71/);
+      expect(out.next_step).toMatch(/get_subscription_status|(?:sin|no tiene) suscripción|La suscripción está/);
     });
 
     it('(a) sad: rol no owner bloquea preview y handler', async () => {
@@ -753,13 +791,13 @@ describe('subscriptions.tools · contrato canónico T4', () => {
 
       const card = await preview(tools, 'retry_subscription_payment', {}, ctx);
       expect(card.status).toBe('error');
-      expect(card.message).toMatch(/owner o un super_admin/);
+      expect(card.message).toMatch(/dueño de la tienda o un superadministrador/);
 
       const out = await run(tools, 'retry_subscription_payment', {}, ctx);
       expect(
         deps.subscriptionAccessService.getDunningStateForCurrentStore,
       ).not.toHaveBeenCalled();
-      expect(out.error).toMatch(/owner o un super_admin/);
+      expect(out.error).toMatch(/dueño de la tienda o un superadministrador/);
     });
   });
 
@@ -786,7 +824,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
           to: 'widget Wompi para la factura #30',
         },
       ]);
-      expect(card.message).toMatch(/F-72/);
+      expect(card.message).toMatch(/get_dunning_state|deuda/);
     });
 
     it('(e) preview incluye F-75 cuando hay cambio de plan pendiente', async () => {
@@ -813,7 +851,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       expect(
         deps.subscriptionProrationService.previewUpgrade,
       ).toHaveBeenCalledWith(9, 3);
-      expect(card.message).toMatch(/F-75/);
+      expect(card.message).toMatch(/preview_subscription_checkout|cambio de plan pendiente/);
       expect(card.message).toMatch(/33333\.33/);
     });
 
@@ -859,7 +897,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
         deps.subscriptionPaymentService.prepareWidgetCharge,
       ).not.toHaveBeenCalled();
       expect(out.error).toMatch(/#999/);
-      expect(out.next_step).toMatch(/F-72/);
+      expect(out.next_step).toMatch(/get_subscription_status|deuda/);
     });
   });
 
@@ -904,7 +942,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       expect(card.target).toContain('Core');
       expect(card.target).toContain('99000.00 COP/monthly');
       expect(card.message).toContain(IRREVERSIBLE_DOMAINS.subscriptions);
-      expect(card.message).toMatch(/F-71/);
+      expect(card.message).toMatch(/get_subscription_status|(?:sin|no tiene) suscripción|La suscripción está/);
       expect(card.domain).toBe('subscriptions');
     });
 
@@ -976,7 +1014,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
         deps.subscriptionBillingService.createStoreSubscription,
       ).not.toHaveBeenCalled();
       expect(out.error).toMatch(/ya tiene una suscripción/);
-      expect(out.next_step).toMatch(/F-75/);
+      expect(out.next_step).toMatch(/preview_subscription_checkout|cambio de plan pendiente/);
     });
   });
 
@@ -999,7 +1037,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
         { field: 'estado', label: 'Estado', from: 'active', to: 'cancelled' },
       ]);
       expect(card.message).toContain(IRREVERSIBLE_DOMAINS.subscriptions);
-      expect(card.message).toMatch(/F-71/);
+      expect(card.message).toMatch(/get_subscription_status|(?:sin|no tiene) suscripción|La suscripción está/);
     });
 
     it('(e) fin de ciclo programa scheduled_cancel_at', async () => {
@@ -1090,7 +1128,7 @@ describe('subscriptions.tools · contrato canónico T4', () => {
       expect(deps.subscriptionStateService.transition).not.toHaveBeenCalled();
       expect(deps.subscriptionStateService.scheduleCancel).not.toHaveBeenCalled();
       expect(out.error).toMatch(/no tiene suscripción/);
-      expect(out.next_step).toMatch(/F-71/);
+      expect(out.next_step).toMatch(/get_subscription_status|(?:sin|no tiene) suscripción|La suscripción está/);
     });
   });
 

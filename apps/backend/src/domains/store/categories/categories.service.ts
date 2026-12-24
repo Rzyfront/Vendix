@@ -644,6 +644,7 @@ export class CategoriesService {
       const result = await this.s3Service.uploadImage(file, key, {
         generateThumbnail: true,
         context: ImageContext.CATEGORY,
+        unsaved: true,
       });
       const signedUrl = await this.s3Service.getPresignedUrl(result.key);
 

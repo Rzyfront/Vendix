@@ -1372,7 +1372,7 @@ export class InvoiceProfileEditorComponent {
      */
     readonly documentoResolutionHint = computed<string | null>(() =>
         this.resolution_options().length === 0
-            ? 'No hay resoluciones de factura de venta registradas. Regístralas en Facturación → Resoluciones; sin rango autorizado la emisión no tiene de dónde tomar el consecutivo.'
+            ? 'No hay resoluciones de factura de venta registradas. Regístralas en Facturación → Impuestos y numeración; sin rango autorizado la emisión no tiene de dónde tomar el consecutivo.'
             : null,
     );
 

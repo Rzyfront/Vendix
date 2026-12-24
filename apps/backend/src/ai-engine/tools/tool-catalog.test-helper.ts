@@ -63,7 +63,13 @@ function isTool(value: unknown): value is RegisteredTool {
   );
 }
 
+/** Every tool of the catalog; the reads that joined another one are not in it. */
 export function collectToolCatalog(): CatalogTool[] {
+  return collectRegisteredTools().filter(({ tool }) => !tool.mergedInto);
+}
+
+/** Every declaration, with the reads that joined another tool. */
+export function collectRegisteredTools(): CatalogTool[] {
   const out: CatalogTool[] = [];
   for (const file of sourceFiles(SRC)) {
     const text = readFileSync(file, 'utf8');

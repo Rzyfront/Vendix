@@ -11,15 +11,7 @@ import { PopCartService } from '../services/pop-cart.service';
 import type { PopCartSummary, PaymentTermPreset } from '../services/pop-cart.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 
-// Local constants
-const PAYMENT_TERM_LABELS = {
-  immediate: 'Pago Inmediato',
-  net_15: '15 Días',
-  net_30: '30 Días',
-  net_60: '60 Días',
-  net_90: '90 Días',
-  custom: 'Personalizado',
-} as const;
+import { PAYMENT_TERM_LABELS } from '../utils/payment-terms.util';
 
 /**
  * POP Summary Component
