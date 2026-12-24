@@ -1,0 +1,731 @@
+import { BadRequestException } from '@nestjs/common';
+import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { uomRatio } from '../../../common/money-kernel/uom-conversion';
+import { RecipesService } from '../../../domains/store/recipes/recipes.service';
+import { CreateRecipeDto } from '../../../domains/store/recipes/dto';
+import {
+  approvedState,
+  asideNote,
+  bulkPreviewError,
+  describeAside,
+  INTERRUPTED,
+  isRefusal,
+  MAX_BULK_ITEMS,
+  notApplied,
+  plural,
+  quantityText,
+  SetAside,
+  toNumberOrNull,
+  toolError,
+} from './bulk-write.helpers';
+import { readBack } from './read-back';
+import {
+  cleanString,
+  describeError,
+  toPositiveInt,
+  toValidatedDto,
+} from './tool-write-helpers';
+
+/**
+ * Varias recetas con sus ingredientes en UNA aprobación.
+ *
+ * Una receta entra completa o no entra: si un ingrediente es dudoso se aparta
+ * la receta entera, porque a medias descontaría mal el inventario. La cantidad
+ * se dicta en la unidad de la persona («medio kilo») y la tarjeta la muestra en
+ * la del inventario, que es como se guarda.
+ */
+
+export interface BulkRecipeToolDeps {
+  recipesService: RecipesService;
+}
+
+type Context = Awaited<
+  ReturnType<RecipesService['loadBulkRecipeContextForAgent']>
+>;
+type Unit = Context['units'][number];
+
+const LABEL = 'Recetas';
+const DOMAIN = 'menus';
+const DEFAULT_YIELD_UNIT = 'porción';
+
+interface RecipeIngredient {
+  productId: number;
+  name: string;
+  /** En la unidad de inventario del ingrediente. */
+  quantity: number;
+  unit: string;
+  waste: number;
+  /** Como lo dijo la persona, si hubo que convertirlo. */
+  said: string | null;
+}
+
+interface RecipeLine {
+  key: string;
+  productId: number;
+  variantId: number | null;
+  label: string;
+  yieldQuantity: number;
+  yieldUnit: string;
+  waste: number;
+  notes: string | null;
+  ingredients: RecipeIngredient[];
+}
+
+interface RecipePlan {
+  lines: RecipeLine[];
+  aside: Array<SetAside & { key?: string }>;
+}
+
+type PlanResult =
+  | { ok: true; plan: RecipePlan }
+  | { ok: false; message: string; nextStep?: string };
+
+/** Lo que define la receta: se firma en la tarjeta y se compara al deshacer. */
+interface RecipeShape {
+  label: string;
+  yields: number;
+  ingredients: Array<[number, number]>;
+}
+
+const keyOf = (productId: number, variantId: number | null) =>
+  `${productId}:${variantId ?? 0}`;
+
+const shapeOf = (line: RecipeLine): RecipeShape => ({
+  label: line.label,
+  yields: line.yieldQuantity,
+  ingredients: line.ingredients.map((row) => [row.productId, row.quantity]),
+});
+
+const sameShape = (
+  a: Pick<RecipeShape, 'yields' | 'ingredients'>,
+  b: Pick<RecipeShape, 'yields' | 'ingredients'>,
+) => {
+  const sorted = (rows: RecipeShape['ingredients']) =>
+    [...rows].sort((x, y) => x[0] - y[0]);
+  return (
+    a.yields === b.yields &&
+    JSON.stringify(sorted(a.ingredients)) ===
+      JSON.stringify(sorted(b.ingredients))
+  );
+};
+
+const normalizeUnit = (value: string) =>
+  value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[.\s]/g, '');
+
+/** Cómo lo dice la gente cuando no es el código ni el nombre del catálogo. */
+const UNIT_ALIASES: Readonly<Record<string, string>> = {
+  gr: 'g',
+  grs: 'g',
+  kilo: 'kg',
+  lt: 'l',
+  lts: 'l',
+  cc: 'ml',
+  und: 'unit',
+  un: 'unit',
+  u: 'unit',
+};
+
+function findUnit(units: readonly Unit[], said: string): Unit | undefined {
+  const token = normalizeUnit(said);
+  const candidates = new Set(
+    [token, token.replace(/s$/, ''), token.replace(/es$/, '')].flatMap(
+      (word) => [word, UNIT_ALIASES[word] ?? word],
+    ),
+  );
+  return units.find(
+    (unit) =>
+      candidates.has(normalizeUnit(unit.code)) ||
+      candidates.has(normalizeUnit(unit.name)),
+  );
+}
+
+/** La cantidad en la unidad del inventario, o por qué no se puede saber. */
+function toStockQuantity(
+  product: Context['products'][number],
+  quantity: number,
+  said: string | undefined,
+  units: readonly Unit[],
+): { quantity: number; unit: string; said: string | null } | string {
+  const stock = product.stock_uom;
+  const stockUnit = stock?.code ?? product.stock_unit ?? 'unidad';
+  let converted = quantity;
+  if (said) {
+    const unit = findUnit(units, said);
+    if (!unit) return `no conozco la unidad «${said}» de ${product.name}`;
+    // Sin unidad en su ficha, el inventario lo cuenta por unidades sueltas.
+    const target =
+      stock ?? findUnit(units, product.stock_unit ?? 'unit') ?? null;
+    const ratio = target ? uomRatio(unit, target) : null;
+    if (ratio === null) {
+      return `${product.name} se guarda en ${stockUnit} y la cantidad viene en ${said}: no se puede convertir`;
+    }
+    converted = Number((quantity * ratio).toFixed(6));
+  }
+  if (!Number.isInteger(converted)) {
+    return `la cantidad de ${product.name} da ${quantityText(converted)} ${stockUnit} y el inventario solo descuenta enteros`;
+  }
+  const spoken = said ? `${quantityText(quantity)} ${said}` : null;
+  return {
+    quantity: converted,
+    unit: stockUnit,
+    said:
+      spoken && spoken !== `${quantityText(converted)} ${stockUnit}`
+        ? spoken
+        : null,
+  };
+}
+
+/** ¿Alguno de los insumos termina usando el propio plato? */
+function closesCycle(
+  graph: ReadonlyMap<number, readonly number[]>,
+  dish: number,
+  components: readonly number[],
+): boolean {
+  const pending = [...components];
+  const visited = new Set<number>();
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (current === dish) return true;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    pending.push(...(graph.get(current) ?? []));
+  }
+  return false;
+}
+
+function planRecipe(
+  context: Context,
+  byId: ReadonlyMap<number, Context['products'][number]>,
+  item: any,
+): RecipeLine | (SetAside & { key?: string }) {
+  const productId = toPositiveInt(item?.product_id);
+  const variantId = toPositiveInt(item?.product_variant_id);
+  const dish = productId ? byId.get(productId) : undefined;
+  if (!productId || !dish) {
+    return {
+      label: `Producto ${item?.product_id ?? 'sin id'}`,
+      reason: 'no se encontró en esta tienda',
+    };
+  }
+  const key = keyOf(productId, variantId);
+  const variant = dish.product_variants.find((row) => row.id === variantId);
+  const label = variant
+    ? `${dish.name} — ${variant.name ?? variant.sku ?? `variante ${variant.id}`}`
+    : dish.name;
+  const aside = (reason: string) => ({ key, label, reason });
+
+  if (dish.state === 'archived') return aside('está archivado');
+  if (variantId && !variant) {
+    return aside(`la variante ${variantId} no es de este producto`);
+  }
+  if (dish.product_variants.length && !variant) {
+    return aside(
+      `falta decir de cuál variante es (${dish.product_variants
+        .slice(0, 10)
+        .map((row) => `${row.name ?? row.sku ?? 'variante'}, id ${row.id}`)
+        .join('; ')})`,
+    );
+  }
+  const existing = context.existing.find(
+    (row) => keyOf(row.product_id, row.product_variant_id) === key,
+  );
+  if (existing) {
+    return aside(
+      existing.is_active === false
+        ? 'ya tiene una receta desactivada: hay que reactivarla o editarla'
+        : 'ya tiene receta: se edita con manage_recipe',
+    );
+  }
+  const yieldQuantity = toNumberOrNull(item.yield_quantity) ?? 1;
+  if (yieldQuantity <= 0) return aside('el rendimiento debe ser mayor que cero');
+
+  const asked: any[] = Array.isArray(item.ingredients) ? item.ingredients : [];
+  if (!asked.length) return aside('no trae ingredientes');
+  const ingredients: RecipeIngredient[] = [];
+  const problems: string[] = [];
+  for (const row of asked) {
+    const component = byId.get(Number(row?.product_id));
+    const quantity = toNumberOrNull(row?.quantity);
+    if (!component) {
+      problems.push(
+        `el ingrediente ${row?.product_id ?? 'sin id'} no se encontró en esta tienda`,
+      );
+    } else if (component.id === productId) {
+      problems.push('el plato no puede ser ingrediente de sí mismo');
+    } else if (component.state === 'archived') {
+      problems.push(`${component.name} está archivado`);
+    } else if (component.product_variants.length) {
+      problems.push(
+        `${component.name} tiene variantes y no puede ser ingrediente`,
+      );
+    } else if (ingredients.some((entry) => entry.productId === component.id)) {
+      problems.push(`${component.name} viene repetido`);
+    } else if (quantity === null || quantity <= 0) {
+      problems.push(`falta la cantidad de ${component.name}`);
+    } else {
+      const stock = toStockQuantity(
+        component,
+        quantity,
+        cleanString(row.unit),
+        context.units,
+      );
+      if (typeof stock === 'string') problems.push(stock);
+      else {
+        ingredients.push({
+          productId: component.id,
+          name: component.name,
+          waste: toNumberOrNull(row.waste_percent) ?? 0,
+          ...stock,
+        });
+      }
+    }
+  }
+  if (problems.length) return aside(problems.join('; '));
+  return {
+    key,
+    productId,
+    variantId: variant ? variant.id : null,
+    label,
+    yieldQuantity,
+    yieldUnit: cleanString(item.yield_unit) ?? DEFAULT_YIELD_UNIT,
+    waste: toNumberOrNull(item.waste_percent) ?? 0,
+    notes: cleanString(item.preparation_notes) ?? null,
+    ingredients,
+  };
+}
+
+function toDto(line: RecipeLine) {
+  return toValidatedDto(CreateRecipeDto, {
+    product_id: line.productId,
+    ...(line.variantId && { product_variant_id: line.variantId }),
+    yield_quantity: line.yieldQuantity,
+    yield_unit: line.yieldUnit,
+    waste_percent: line.waste,
+    ...(line.notes && { preparation_notes: line.notes }),
+  });
+}
+
+/** Deja solo las recetas que siguen como las mostró la tarjeta. */
+function keepApproved(
+  plan: RecipePlan,
+  approved: Record<string, RecipeShape>,
+): void {
+  plan.lines = plan.lines.filter((line) => {
+    const shown = approved[line.key];
+    if (shown && sameShape(shown, shapeOf(line))) return true;
+    plan.aside.push({
+      key: line.key,
+      label: line.label,
+      reason:
+        'cambió después de aprobar: la unidad de algún ingrediente ya no es la de la tarjeta',
+    });
+    return false;
+  });
+}
+
+export function createBulkRecipeTools(
+  deps: BulkRecipeToolDeps,
+): RegisteredTool[] {
+  const { recipesService } = deps;
+
+  async function resolvePlan(
+    args: Record<string, any>,
+    storeId: number | undefined,
+  ): Promise<PlanResult> {
+    const fail = (message: string, nextStep?: string): PlanResult => ({
+      ok: false,
+      message,
+      nextStep,
+    });
+    if (!storeId) {
+      return fail(
+        'Sin tienda en contexto: las recetas se crean siempre dentro de una tienda.',
+      );
+    }
+    const items: any[] = Array.isArray(args.items) ? args.items : [];
+    if (!items.length) return fail('Falta la lista de recetas en items.');
+    const lines = items.reduce(
+      (sum, item) =>
+        sum + (Array.isArray(item?.ingredients) ? item.ingredients.length : 0),
+      0,
+    );
+    if (items.length > MAX_BULK_ITEMS || lines > MAX_BULK_ITEMS) {
+      return fail(
+        `Caben hasta ${MAX_BULK_ITEMS} ingredientes por aprobación, sumando todas las recetas, y llegaron ${Math.max(lines, items.length)}.`,
+        'Parte la lista en grupos de recetas completas y propón el primero.',
+      );
+    }
+    const ids = [
+      ...new Set(
+        items
+          .flatMap((item) => [
+            item?.product_id,
+            ...(Array.isArray(item?.ingredients) ? item.ingredients : []).map(
+              (row: any) => row?.product_id,
+            ),
+          ])
+          .map(toPositiveInt)
+          .filter((id): id is number => id !== null),
+      ),
+    ];
+    const context = await recipesService.loadBulkRecipeContextForAgent(ids);
+    const byId = new Map<number, any>(
+      context.products.map((row) => [row.id, row]),
+    );
+
+    const plan: RecipePlan = { lines: [], aside: [] };
+    const graph = new Map<number, readonly number[]>(
+      context.sub_recipes.map((recipe) => [
+        recipe.product_id,
+        recipe.items.map((row) => row.component_product_id),
+      ]),
+    );
+    for (const item of items) {
+      const outcome = planRecipe(context, byId, item);
+      if ('reason' in outcome) {
+        plan.aside.push(outcome);
+        continue;
+      }
+      const { key, label } = outcome;
+      if (plan.lines.some((line) => line.key === key)) {
+        plan.aside.push({ key, label, reason: 'viene repetida en la lista' });
+        continue;
+      }
+      const components = outcome.ingredients.map((row) => row.productId);
+      if (closesCycle(graph, outcome.productId, components)) {
+        plan.aside.push({
+          key,
+          label,
+          reason: 'uno de sus ingredientes ya se prepara con este mismo plato',
+        });
+        continue;
+      }
+      const checked = toDto(outcome);
+      if (!checked.ok) {
+        plan.aside.push({ key, label, reason: checked.message });
+        continue;
+      }
+      if (!outcome.variantId) graph.set(outcome.productId, components);
+      plan.lines.push(outcome);
+    }
+    // Repetida con datos distintos: no se adivina cuál de las dos vale.
+    const repeated = new Set(
+      plan.aside
+        .filter((row) => row.reason === 'viene repetida en la lista')
+        .map((row) => row.key),
+    );
+    plan.lines = plan.lines.filter((line) => !repeated.has(line.key));
+
+    if (!plan.lines.length) {
+      return fail(
+        `No hay ninguna receta para crear. ${describeAside(plan.aside)}.`,
+        'Aclara estas dudas con la persona en un solo mensaje y vuelve a llamar una vez con la lista completa.',
+      );
+    }
+    return { ok: true, plan };
+  }
+
+  function previewOf(plan: RecipePlan): ToolPreview {
+    const recipes = plural(plan.lines.length, 'receta', 'recetas');
+    const note = asideNote(plan.aside);
+    return {
+      status: note ? 'warning' : 'ok',
+      target: recipes,
+      label: `Crear ${recipes}`,
+      changes: plan.lines.flatMap((line) => [
+        {
+          field: `recipe:${line.key}`,
+          label: `Receta de ${line.label}`,
+          from: null,
+          to: [
+            `Rinde ${quantityText(line.yieldQuantity)} ${line.yieldUnit}`,
+            line.waste ? `merma ${quantityText(line.waste)} %` : '',
+            line.notes ?? '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        },
+        ...line.ingredients.map((row) => ({
+          field: `ingredient:${line.key}:${row.productId}`,
+          label: `${line.label} · ${row.name}`,
+          from: null,
+          to: [
+            `${quantityText(row.quantity)} ${row.unit}`,
+            row.said ? `(${row.said})` : '',
+            row.waste ? `· merma ${quantityText(row.waste)} %` : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
+        })),
+      ]),
+      message: [
+        `${recipes} con ${plural(
+          plan.lines.reduce((sum, line) => sum + line.ingredients.length, 0),
+          'ingrediente',
+          'ingredientes',
+        )}. Desde que se aprueben, vender el plato descuenta sus ingredientes del inventario.`,
+        note,
+      ]
+        .filter(Boolean)
+        .join(' '),
+      domain: DOMAIN,
+      approvedState: Object.fromEntries(
+        plan.lines.map((line) => [line.key, shapeOf(line)]),
+      ),
+    };
+  }
+
+  /** Cada receta se guarda completa o no se guarda; las demás siguen. */
+  async function applyPlan(
+    plan: RecipePlan,
+    signal: AbortSignal | undefined,
+  ): Promise<string> {
+    const created: Array<{ id: number; line: RecipeLine }> = [];
+    const failed: SetAside[] = [];
+    // Una falla que no sea un rechazo pudo alcanzar a guardar.
+    let certain = true;
+    for (const line of plan.lines) {
+      if (signal?.aborted) {
+        failed.push({ label: line.label, reason: INTERRUPTED });
+        continue;
+      }
+      try {
+        const checked = toDto(line);
+        if (!checked.ok) throw new BadRequestException(checked.message);
+        const recipe = await recipesService.createWithItems(
+          checked.dto,
+          line.ingredients.map((row) => ({
+            component_product_id: row.productId,
+            quantity: row.quantity,
+            waste_percent: row.waste,
+          })),
+        );
+        created.push({ id: recipe.id, line });
+      } catch (error) {
+        certain &&= isRefusal(error);
+        failed.push({ label: line.label, reason: describeError(error).message });
+      }
+    }
+    if (!created.length) {
+      return (certain ? notApplied : toolError)(
+        `No se creó ninguna receta. ${describeAside(failed)}.`,
+        'Explica la razón; no repitas la misma propuesta sin corregirla.',
+      );
+    }
+    const recipes: Array<Record<string, unknown>> = [];
+    for (const { id, line } of created) {
+      recipes.push({
+        recipe_id: id,
+        plato: line.label,
+        ...(await readBack(
+          () => recipesService.findOne(id),
+          (saved) => ({
+            activa: saved.is_active,
+            ingredientes: saved.items.map(
+              (row) =>
+                `${row.component_product.name}: ${quantityText(Number(row.quantity))} ${row.component_product.stock_uom?.code ?? row.component_product.stock_unit ?? 'unidad'}`,
+            ),
+          }),
+          'la pantalla de Recetas',
+        )),
+      });
+    }
+    return JSON.stringify({
+      // De primeros a propósito: `undo` los lee aunque la respuesta se recorte.
+      recipe_ids: created.map(({ id }) => id),
+      summary: [
+        `${created.length} de ${plural(plan.lines.length, 'receta quedó creada', 'recetas quedaron creadas')}`,
+        failed.length ? `${failed.length} fallaron y NO se crearon` : '',
+        plan.aside.length ? `${plan.aside.length} se apartaron` : '',
+      ]
+        .filter(Boolean)
+        .join('; ')
+        .concat('.'),
+      recetas: recipes,
+      ...(failed.length && { fallaron: describeAside(failed) }),
+      ...(plan.aside.length && { apartadas: describeAside(plan.aside) }),
+      ...((failed.length || plan.aside.length) && {
+        next_step:
+          'Cuenta cuáles no quedaron y por qué. Si la persona lo corrige, llama otra vez SOLO con esas recetas.',
+      }),
+    });
+  }
+
+  return [
+    {
+      name: 'create_recipes',
+      version: '1',
+      domain: DOMAIN,
+      requiresConfirmation: true,
+      description:
+        'Crea varias recetas de una vez, cada una con sus ingredientes. Úsala para «móntame las recetas de estos platos» o cuando la persona dicta o pega varias. No la uses para cambiar, desactivar o borrar una receta que ya existe (manage_recipe), ni para un archivo de Excel (bulk_recipes). Requiere el product_id de cada plato y de cada ingrediente (find_products los trae todos juntos); los que no existan se crean antes. Convierte sola la unidad: «0.5» con unit «kg» se guarda como 500 g. Devuelve cada receta como quedó; si un ingrediente es dudoso, aparta esa receta entera con su razón y crea las demás. Propónla como ÚNICO paso de propose_write_batch: así la tarjeta ofrece Deshacer.',
+      parameters: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            minItems: 1,
+            maxItems: MAX_BULK_ITEMS,
+            description:
+              'Las recetas; hasta 100 ingredientes sumando todas.',
+            items: {
+              type: 'object',
+              properties: {
+                product_id: { type: 'number', description: 'El plato.' },
+                product_variant_id: {
+                  type: 'number',
+                  description: 'Obligatorio si el plato tiene variantes.',
+                },
+                yield_quantity: {
+                  type: 'number',
+                  description: 'Cuánto rinde (por defecto 1).',
+                },
+                yield_unit: {
+                  type: 'string',
+                  description: 'Por defecto «porción».',
+                },
+                waste_percent: {
+                  type: 'number',
+                  description: 'Merma de la receta, 0-100.',
+                },
+                preparation_notes: { type: 'string' },
+                ingredients: {
+                  type: 'array',
+                  minItems: 1,
+                  items: {
+                    type: 'object',
+                    properties: {
+                      product_id: { type: 'number' },
+                      quantity: { type: 'number' },
+                      unit: {
+                        type: 'string',
+                        description:
+                          'Unidad que dijo la persona: g, kg, lb, ml, L, unit… Si falta, la del inventario.',
+                      },
+                      waste_percent: { type: 'number' },
+                    },
+                    required: ['product_id', 'quantity'],
+                  },
+                },
+              },
+              required: ['product_id', 'ingredients'],
+            },
+          },
+        },
+        required: ['items'],
+      },
+      discovery: {
+        examples: [
+          {
+            intent: 'Crear la receta de una limonada',
+            arguments: {
+              items: [
+                {
+                  product_id: 10,
+                  ingredients: [
+                    { product_id: 21, quantity: 2, unit: 'unit' },
+                    { product_id: 22, quantity: 0.03, unit: 'kg' },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+        dependencies: ['find_products'],
+      },
+      // Eliminar va incluido porque es lo que hace «Deshacer».
+      requiredPermissions: ['store:recipes:create', 'store:recipes:delete'],
+      preview: async (args, context): Promise<ToolPreview> => {
+        const resolved = await resolvePlan(args, context.store_id);
+        return resolved.ok
+          ? previewOf(resolved.plan)
+          : bulkPreviewError(
+              LABEL,
+              DOMAIN,
+              [resolved.message, resolved.nextStep].filter(Boolean).join(' '),
+            );
+      },
+      handler: async (args, context) => {
+        try {
+          const resolved = await resolvePlan(args, context.store_id);
+          if (!resolved.ok) {
+            return notApplied(resolved.message, resolved.nextStep);
+          }
+          const { plan } = resolved;
+          const approved =
+            approvedState<Record<string, RecipeShape>>(args);
+          if (approved) keepApproved(plan, approved);
+          if (!plan.lines.length) {
+            return notApplied(
+              `No se creó ninguna receta. ${describeAside(plan.aside)}.`,
+              'Cuéntale a la persona qué cambió y propón de nuevo SOLO si lo pide.',
+            );
+          }
+          return await applyPlan(plan, context.signal);
+        } catch (error) {
+          return toolError(
+            `No se pudieron crear las recetas: ${describeError(error).message}`,
+            'Comprueba cuáles alcanzaron a crearse antes de volver a proponer.',
+          );
+        }
+      },
+      compensate: {
+        label: 'Eliminar las recetas creadas',
+        capture: async (args, context) => {
+          const resolved = await resolvePlan(args, context.store_id);
+          if (!resolved.ok) return null;
+          return Object.fromEntries(
+            resolved.plan.lines.map((line) => [line.key, shapeOf(line)]),
+          );
+        },
+        undo: async ({ snapshot, handlerOutput }) => {
+          const shapes = snapshot as Record<string, RecipeShape>;
+          const ids = (
+            /"recipe_ids":\[([\d,]+)\]/.exec(handlerOutput)?.[1] ?? ''
+          )
+            .split(',')
+            .filter(Boolean)
+            .map(Number);
+          let removed = 0;
+          const kept: string[] = [];
+          for (const id of ids) {
+            let label = `receta ${id}`;
+            try {
+              const recipe = await recipesService.findOne(id);
+              label = recipe.product?.name ?? label;
+              const created =
+                shapes[keyOf(recipe.product_id, recipe.product_variant_id)];
+              const now = {
+                yields: Number(recipe.yield_quantity),
+                ingredients: recipe.items.map((row): [number, number] => [
+                  row.component_product_id,
+                  Number(row.quantity),
+                ]),
+              };
+              if (!created || !sameShape(created, now)) {
+                kept.push(`${label} (la editaron después)`);
+                continue;
+              }
+              await recipesService.hardDelete(id);
+              removed += 1;
+            } catch (error) {
+              kept.push(`${label} (${describeError(error).message})`);
+            }
+          }
+          if (!removed) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              `No eliminé ninguna receta: ${kept.join('; ') || 'ya no existen'}.`,
+            );
+          }
+          return `${plural(removed, 'receta eliminada', 'recetas eliminadas')}.${kept.length ? ` Siguen: ${kept.join('; ')}.` : ''}`;
+        },
+      },
+    },
+  ];
+}
