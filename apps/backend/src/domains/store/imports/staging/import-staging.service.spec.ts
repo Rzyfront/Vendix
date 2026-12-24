@@ -1179,7 +1179,23 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(live.find((l) => l.public_id === run.public_id)?.rows).toBe(4);
     });
 
-    it('una tabla sin clave de coincidencia cruza por número de fila', async () => {
+    it('una fila igual conserva la edición de su SKU, y entre filas repetidas la conserva la misma', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(2)]);
+      const [r1, , r3] = rowsOf(w, tableId);
+      let r = fresh(w, run).revision;
+      await asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, r1.row_ref, { revision: r++, cells: { '0': 'SKU-NUEVO' } }));
+      await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, r3.row_ref, r++, true));
+
+      // A new row in front moves every number.
+      const { record, newId } = await corrected(w, run, [productRow(9), productRow(1), productRow(2), productRow(2)]);
+      expect(await asUser(AUTHOR, () => w.writer.reconcileCorrectedTable(record, tableId, newId))).toBe(2);
+      const rows = rowsOf(w, newId);
+      expect(rows[1]).toMatchObject({ edited: true, data: { sku: 'SKU-NUEVO' } });
+      expect(rows.map((x) => x.excluded)).toEqual([false, false, false, true]);
+    });
+
+    it('una tabla sin clave de coincidencia cruza por el contenido de la fila', async () => {
       const w = build();
       // No SKU column: rows have no match_key.
       const NAME_ONLY = [{ column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' }];

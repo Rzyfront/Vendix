@@ -36,6 +36,9 @@ export function stagingRowRef(sourceId: number, tableKey: string, rowNumber: num
     : importSheetRowRef(sourceId, tableKey, rowNumber);
 }
 
+/** What the file said in a row, without the person's edits. */
+const contentOf = (row: Pick<StagingRowRecord, 'raw'>): string => JSON.stringify(readRaw(row.raw).cells);
+
 /** One extracted row handed to the writer. */
 export interface StagingExtractedRow {
   /** 1-based, stable across retries (the idempotency key with the table). */
@@ -190,7 +193,7 @@ export class ImportStagingWriterService {
   /**
    * A corrected file uploaded to the same run (§7.6): its rows replace the
    * old table's. Rows that did not change keep the person's edits and
-   * exclusions (matched by `match_key`, else by `row_number`); the old table
+   * exclusions (matched by the cells the file brought); the old table
    * leaves the run (`skipped`, `decided_by.replaced_by`, rows deleted) and the
    * preview no longer serves it.
    */
@@ -214,57 +217,47 @@ export class ImportStagingWriterService {
     }
     await this.validation.revalidateTable(run, newTableId);
 
-    const keyOf = (r: StagingRowRecord) => r.match_key ?? `#${r.row_number}`;
-    const carried = new Map<string, StagingRowRecord>();
-    let cursor: bigint | null = null;
-    for (;;) {
-      const page = (await this.prisma.import_staging_rows.findMany({
-        where: {
-          run_id: run.id,
-          table_id: oldTableId,
-          OR: [{ edited: true }, { excluded: true }],
-          ...(cursor !== null ? { id: { gt: cursor } } : {}),
-        },
-        orderBy: { id: 'asc' },
-        take: IMPORT_LIMITS.validatePageSize,
-      })) as StagingRowRecord[];
-      for (const r of page) carried.set(keyOf(r), r);
-      if (page.length < IMPORT_LIMITS.validatePageSize) break;
-      cursor = page[page.length - 1].id;
-    }
+    // Rows are matched by what the file says (`raw.cells`), never by
+    // `match_key`: that one already includes the person's edits, so a row
+    // whose SKU they fixed would not find itself. Equal rows pair in order.
+    const touchedRows = { run_id: run.id, table_id: oldTableId, OR: [{ edited: true }, { excluded: true }] };
+    const contents = new Set<string>();
+    await this.eachRow(touchedRows, (r) => void contents.add(contentOf(r)));
 
     let kept = 0;
-    if (carried.size) {
+    if (contents.size) {
+      const seen = new Map<string, number>();
+      /** Content plus its turn among the equal rows, only for the contents worth it. */
+      const turnOf = (r: StagingRowRecord): string | null => {
+        const content = contentOf(r);
+        if (!contents.has(content)) return null;
+        const turn = (seen.get(content) ?? 0) + 1;
+        seen.set(content, turn);
+        return `${turn}|${content}`;
+      };
+      const carried = new Map<string, Pick<StagingRowRecord, 'raw' | 'edited' | 'excluded'>>();
+      await this.eachRow({ run_id: run.id, table_id: oldTableId }, (r) => {
+        const turn = turnOf(r);
+        if (turn && (r.edited || r.excluded)) carried.set(turn, r);
+      });
+      seen.clear();
       const touched: bigint[] = [];
-      cursor = null;
-      for (;;) {
-        const page = (await this.prisma.import_staging_rows.findMany({
-          where: { run_id: run.id, table_id: newTableId, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
-          orderBy: { id: 'asc' },
-          take: IMPORT_LIMITS.validatePageSize,
-        })) as StagingRowRecord[];
-        for (const r of page) {
-          const old = carried.get(keyOf(r));
-          if (!old) continue;
-          const oldRaw = readRaw(old.raw);
-          const newRaw = readRaw(r.raw);
-          // A row the corrected file changed starts over.
-          if (JSON.stringify(oldRaw.cells) !== JSON.stringify(newRaw.cells)) continue;
-          await this.prisma.import_staging_rows.updateMany({
-            where: { id: r.id, run_id: run.id },
-            data: {
-              raw: { ...newRaw, edits: oldRaw.edits ?? {} } as unknown as Prisma.InputJsonValue,
-              edited: old.edited,
-              excluded: old.excluded,
-              ...(old.excluded ? { status: 'excluded' } : {}),
-            },
-          });
-          touched.push(r.id);
-          kept++;
-        }
-        if (page.length < IMPORT_LIMITS.validatePageSize) break;
-        cursor = page[page.length - 1].id;
-      }
+      await this.eachRow({ run_id: run.id, table_id: newTableId }, async (r) => {
+        const turn = turnOf(r);
+        const old = turn ? carried.get(turn) : undefined;
+        if (!old) return;
+        await this.prisma.import_staging_rows.updateMany({
+          where: { id: r.id, run_id: run.id },
+          data: {
+            raw: { ...readRaw(r.raw), edits: readRaw(old.raw).edits ?? {} } as unknown as Prisma.InputJsonValue,
+            edited: old.edited,
+            excluded: old.excluded,
+            ...(old.excluded ? { status: 'excluded' } : {}),
+          },
+        });
+        touched.push(r.id);
+        kept++;
+      });
       for (let i = 0; i < touched.length; i += IMPORT_LIMITS.validatePageSize) {
         await this.validation.revalidateRows(run, newTableId, touched.slice(i, i + IMPORT_LIMITS.validatePageSize));
       }
@@ -284,6 +277,24 @@ export class ImportStagingWriterService {
     });
     await this.decisions.obsoleteTable(run.id, oldTableId);
     return kept;
+  }
+
+  /** Every row of `where`, by pages, in the order of the file. */
+  private async eachRow(
+    where: Prisma.import_staging_rowsWhereInput,
+    fn: (row: StagingRowRecord) => void | Promise<void>,
+  ): Promise<void> {
+    let last = 0;
+    for (;;) {
+      const page = (await this.prisma.import_staging_rows.findMany({
+        where: { ...where, row_number: { gt: last } },
+        orderBy: { row_number: 'asc' },
+        take: IMPORT_LIMITS.validatePageSize,
+      })) as StagingRowRecord[];
+      for (const row of page) await fn(row);
+      if (page.length < IMPORT_LIMITS.validatePageSize) return;
+      last = page[page.length - 1].row_number;
+    }
   }
 
   /** `analyzing` / review → `needs_input(decisions)` (compare-and-set). */
