@@ -65,17 +65,28 @@ const COLUMN_NAME =
 const CONVERSATION =
   /(^|[^\p{L}])(hola|gracias|saludos|buen[oa]s (d[ií]as|tardes|noches)|buenas|cordialmente|atentamente|por favor|porfa|necesito|quiero|quisiera|tengo|vendo|manejo|adjunto|env[ií]o|ay[uú]d[ae]n?me|ayuda|quedo atent[oa]|(te|les|le) (paso|escribo|mando|comparto|env[ií]o)|estos son|estas son|mis (productos|clientes|proveedores|datos))($|[^\p{L}])/iu;
 const FIGURE_CELL = /^([$]?\s*-?\d[\d.\s]*%?|\S+@\S+)$/;
+/** A phrase says something of its subject; the cells of a table only name things. */
+const SENTENCE_VERB =
+  /(^|[^\p{L}])(es|son|somos|soy|est[aá]n?|estamos|hay|cuestan?|valen?|tenemos|tienen?|abrimos|cerramos|vendemos|compramos|trabajamos|manejamos|llegaron|lleg[oó]|necesitamos|queremos|quieren?)($|[^\p{L}])/iu;
+/** The end of a sentence, never «S.A.», «Ltda.» or «Cía.». */
+const FULL_STOP = /\p{Ll}{3,}[.!?]$/u;
+const COMPANY_END = /(^|[^\p{L}])(ltda|c[ií]a|hnos|asoc)\.$/iu;
+/** «3 camisas azules»: an order dictated, one item per comma. */
+const COUNTED_ITEM = /^\d+\s+\p{L}/u;
+/** A chat copied with its time: «[10/12, 3:45] Juan: …». It starts like a JSON list. */
+const CHAT_LINE = /^\s*\[\s*\d{1,4}[/.:-]\d/;
 
 /**
  * «Hola, buenas tardes ⏎ Te paso la lista, gracias»: a comma (or a «;») per
  * line looks like two columns, but it is a message. A row of column names, or
- * cells that are only a figure, make it a table; otherwise it is prose when it
- * talks to somebody or its phrases do not keep the same number of columns.
+ * cells that are only a figure, make it a table. Otherwise it is prose when
+ * most of its lines read as such. One cell with «gracias» or «tengo» says
+ * nothing while every row keeps the same columns: it may be a name.
  */
 function isProseWithSeparators(detected: DetectedImportFile, buffer: Buffer): boolean {
   const { delimiter } = detected;
   if (detected.sheetFormat !== 'csv' || (delimiter !== ',' && delimiter !== ';')) return false;
-  const lines = buffer.subarray(0, 4096).toString('utf8').split(/\r?\n/).filter((line) => line.trim());
+  const lines = buffer.subarray(0, 4096).toString('utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   // The last line of a longer text may be cut.
   if (buffer.length > 4096 && lines.length > 2) lines.pop();
   // Quoted cells are written by a program.
@@ -83,8 +94,12 @@ function isProseWithSeparators(detected: DetectedImportFile, buffer: Buffer): bo
   const cells = lines.map((line) => line.split(delimiter).map((cell) => cell.trim()));
   if (lines.some((line, i) => cells[i].length > 1 && !CONVERSATION.test(line) && cells[i].some((cell) => COLUMN_NAME.test(cell)))) return false;
   if (cells.filter((row) => row.length > 1 && row.some((cell) => FIGURE_CELL.test(cell))).length * 2 > lines.length) return false;
-  if (lines.some((line) => CONVERSATION.test(line))) return true;
-  return new Set(cells.map((row) => row.length)).size > 1 && cells.some((row) => row.some((cell) => cell.split(/\s+/).length >= 4));
+  const most = (test: (line: string, i: number) => boolean) => lines.filter(test).length * 2 > lines.length;
+  const stops = (line: string) => FULL_STOP.test(line) && !COMPANY_END.test(line);
+  const talks = (line: string) => CONVERSATION.test(line);
+  if (most((line, i) => talks(line) || SENTENCE_VERB.test(line) || stops(line) || (cells[i].length > 1 && cells[i].every((cell) => COUNTED_ITEM.test(cell))))) return true;
+  if (new Set(cells.map((row) => row.length)).size === 1) return false;
+  return lines.some(talks) || cells.some((row) => row.some((cell) => cell.split(/\s+/).length >= 4));
 }
 
 /** What the bytes say. `null` = the scope reads it (or nobody recognises it: the analysis says why). */
@@ -92,6 +107,7 @@ export function detectedFormatRefusal(detected: DetectedImportFile | null, buffe
   if (!detected) return null;
   const withoutColumns: ImportFormatRefusal = { reason: 'text_without_columns', message: IMPORT_TEXT_WITHOUT_COLUMNS_MESSAGE };
   if (!IMPORT_ENABLED_SCOPE.free_text && isProseWithSeparators(detected, buffer)) return withoutColumns;
+  if (!IMPORT_ENABLED_SCOPE.free_text && detected.detected_class === 'json' && CHAT_LINE.test(buffer.subarray(0, 64).toString('utf8'))) return withoutColumns;
   switch (detected.detected_class) {
     case 'text':
       return IMPORT_ENABLED_SCOPE.free_text ? null : withoutColumns;

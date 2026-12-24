@@ -43,6 +43,12 @@ describe('compuerta única del importador (§16.1)', () => {
       'sku,nombre\nA,Café molido de origen único',
       'Camisa roja talla mediana, Ropa de hombre\nPantalón azul de algodón, Ropa de hombre',
       'Listado de mis productos;\nNombre;Precio\nCafé;3000',
+      // A word people write to each other may be part of a name (4a-2, 4b-m2, 4c-2).
+      'Ítem, Detalle, Observaciones\nBolsa, Papel, gracias por comprar\nCaja, Cartón, ninguna',
+      'Título, Autor, Editorial\nTengo miedo torero, Pedro Lemebel, Seix Barral\nRayuela, Julio Cortázar, Sudamericana',
+      'Tarjeta gracias, Papelería\nGlobo feliz, Fiesta',
+      'Razón social;Municipio\nPanadería Buenas Tardes;Cali\nEl Trigal;Palmira',
+      'Cali, Granos S.A.\nBogotá, Harinas Ltda.',
     ]) {
       expect(paste(table)).not.toThrow();
     }
@@ -54,8 +60,22 @@ describe('compuerta única del importador (§16.1)', () => {
       'Quiero importar mis productos, por favor\nSon muchos, gracias',
       'Hola; te escribo\nNecesito ayuda; gracias',
       'Necesito cargar mis productos, por favor.\nTengo camisas, pantalones.\nGracias, Ana',
+      // The same commas on every line (4a-1, 4b-m1, 4c-1).
+      'La camisa roja cuesta mucho, vale 20 mil\nEl pantalón es más caro, vale 50 mil',
+      'El mes pasado compramos camisas, pantalones y gorras.\nEste mes llegaron medias, zapatos y correas.\nPara diciembre faltan bolsos, cinturones y bufandas.',
+      '3 camisas azules, 2 pantalones negros\n4 gorras rojas, 1 correa',
+      'Somos una tienda de barrio, abrimos todos los días\nEl horario es de ocho a seis, menos los domingos',
+      'Las camisas cuestan 30 mil, los pantalones 50 mil\nLas medias cuestan 5 mil, los zapatos 90 mil',
+      // A chat with its time is not a JSON file (4a-3).
+      '[10/12, 3:45] Juan: hola\n[10/12, 3:46] Juan: te paso la lista',
     ]) {
-      expect(paste(message)).toThrow(expect.objectContaining({ errorCode: 'DOCUMENT_TYPE_NOT_ALLOWED' }));
+      let refusal: any;
+      try {
+        paste(message)();
+      } catch (error) {
+        refusal = error;
+      }
+      expect([message, refusal?.errorCode, refusal?.getResponse().details]).toEqual([message, 'DOCUMENT_TYPE_NOT_ALLOWED', { reason: 'text_without_columns' }]);
     }
   });
 
