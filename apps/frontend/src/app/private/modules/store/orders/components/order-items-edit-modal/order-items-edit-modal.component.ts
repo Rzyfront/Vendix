@@ -31,6 +31,13 @@ import {
 import { isEmptiedOrder } from '../../utils/emptied-order.util';
 import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
+import { ReasonChipsComponent } from '../../../../../../shared/components/reason-chips/reason-chips.component';
+import {
+  applyReason,
+  CANCEL_REASON_PRESETS,
+  OTHER_REASON_HINT,
+  reasonNeedsDetail,
+} from '../../../../../../shared/constants/cancel-reasons.constant';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { formatStockWarningSummary } from '../../../../../../core/utils/stock-shortage.util';
@@ -167,6 +174,7 @@ function variantLabelOf(raw: unknown): string {
     IconComponent,
     InputsearchComponent,
     CurrencyPipe,
+    ReasonChipsComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './order-items-edit-modal.component.html',
@@ -312,7 +320,21 @@ export class OrderItemsEditModalComponent {
   });
 
   // ── Validaciones de guardado ────────────────────────────────────────────
-  readonly reasonValid = computed(() => !this.hasRemovals() || this.reason().trim().length >= 3);
+  readonly reasonValid = computed(
+    () =>
+      !this.hasRemovals() ||
+      (this.reason().trim().length >= 3 && !reasonNeedsDetail(this.reason())),
+  );
+  readonly reasonHint = computed(() =>
+    reasonNeedsDetail(this.reason())
+      ? OTHER_REASON_HINT
+      : 'Elige o escribe un motivo de al menos 3 caracteres',
+  );
+
+  pickReason(reason: string): void {
+    this.reason.set(applyReason(this.reason(), reason, CANCEL_REASON_PRESETS));
+  }
+
   /** Líneas quitadas que exigen elegir qué hacer con los insumos y no lo tienen. */
   readonly missingCancellationType = computed(() => {
     const types = this.cancellationTypes();

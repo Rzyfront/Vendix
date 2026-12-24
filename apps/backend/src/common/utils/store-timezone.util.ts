@@ -191,6 +191,25 @@ export async function resolveOrganizationTimezone(
   return resolveTimezoneCascade(columnTz, jsonTz);
 }
 
+/**
+ * {@link resolveOrganizationTimezone} for a list filter: a failed settings read
+ * must not take the whole list down, so it falls back to the default timezone.
+ */
+export async function resolveOrganizationTimezoneOrDefault(
+  prisma: { withoutScope: () => unknown },
+  organizationId: number | null | undefined,
+): Promise<string> {
+  if (organizationId == null) return DEFAULT_STORE_TIMEZONE;
+  try {
+    return await resolveOrganizationTimezone(
+      prisma.withoutScope() as StoreSettingsReader,
+      organizationId,
+    );
+  } catch {
+    return DEFAULT_STORE_TIMEZONE;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Wall-clock <-> UTC conversion (Intl-based, dependency-free, DST-safe)
 // ---------------------------------------------------------------------------
@@ -953,6 +972,123 @@ export function resolveLocalDateRange(
           safeTz,
         ),
   };
+}
+
+/** `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`: a day (and minute) of the store. */
+const LOCAL_RANGE_END = /^\d{4}-\d{2}-\d{2}(T([01]\d|2[0-3]):[0-5]\d)?$/;
+
+/** True when the range end needs the store timezone (it is not an instant). */
+export function isLocalRangeEnd(value: string | null | undefined): boolean {
+  return !!value && LOCAL_RANGE_END.test(value);
+}
+
+/**
+ * Prisma filter for the optional `Desde`/`Hasta` of a list over a TIMESTAMP
+ * column (`created_at`, `opened_at`, ...). Each end applies on its own. A day
+ * or a day with hour is read in the store timezone and the last day (or minute)
+ * is included whole; a full ISO instant (other clients of the same endpoint) is
+ * applied as is. Returns `undefined` when there is nothing to filter by.
+ */
+export function localInstantFilter(
+  from: string | null | undefined,
+  to: string | null | undefined,
+  tz: string,
+): { gte?: Date; lte?: Date } | undefined {
+  if (!from && !to) return undefined;
+  const bound = (value: string, end: 'startDate' | 'endDate') =>
+    isLocalRangeEnd(value)
+      ? resolveLocalDateRange({ date_from: value, date_to: value }, tz)[end]
+      : new Date(value);
+  return {
+    ...(from && { gte: bound(from, 'startDate') }),
+    ...(to && { lte: bound(to, 'endDate') }),
+  };
+}
+
+/**
+ * Same as {@link localInstantFilter} for a DATE-ONLY column (`entry_date`,
+ * `expense_date`): whole days in the column's own naive space, any hour ignored.
+ */
+export function dateOnlyFilter(
+  from: string | null | undefined,
+  to: string | null | undefined,
+): { gte?: Date; lte?: Date } | undefined {
+  if (!from && !to) return undefined;
+  return {
+    // tz-audit:ignore — naive-space boundaries for an ALREADY-LOCAL business date.
+    ...(from && { gte: new Date(`${rangeCalendarDay(from)}T00:00:00.000Z`) }),
+    // tz-audit:ignore — naive-space boundaries for an ALREADY-LOCAL business date.
+    ...(to && { lte: new Date(`${rangeCalendarDay(to)}T23:59:59.999Z`) }),
+  };
+}
+
+/**
+ * Filter over a column that mixes real instants with bare calendar dates stored
+ * as naive UTC midnight (`invoices.issue_date`, `purchase_orders.order_date`).
+ * An instant is compared in the store timezone; a bare date belongs to the day
+ * it says, whatever hour is asked, because it has none.
+ */
+export function mixedDateFilter<C extends string>(
+  column: C,
+  from: string | null | undefined,
+  to: string | null | undefined,
+  tz: string,
+): { OR: Array<Record<C, Record<string, unknown>>> } | undefined {
+  const instants = localInstantFilter(from, to, tz);
+  if (!instants) return undefined;
+  const on = (condition: Record<string, unknown>) =>
+    ({ [column]: condition }) as Record<C, Record<string, unknown>>;
+  const naive = (value: string, plus = 0) => {
+    // tz-audit:ignore — naive midnight of an ALREADY-LOCAL calendar date.
+    const date = new Date(`${rangeCalendarDay(value)}T00:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() + plus);
+    return date;
+  };
+  const localFrom = from && isLocalRangeEnd(from) ? from : null;
+  const localTo = to && isLocalRangeEnd(to) ? to : null;
+  // Bare dates of the asked days that the instant window leaves out: the first
+  // day's always (west of UTC), the second's when the range starts late in the
+  // evening, and the last day's when it ends early (east of UTC).
+  const outside = new Map<number, Date>();
+  for (const date of [
+    ...(localFrom ? [naive(localFrom), naive(localFrom, 1)] : []),
+    ...(localTo ? [naive(localTo)] : []),
+  ]) {
+    const asked =
+      (!localFrom || date >= naive(localFrom)) &&
+      (!localTo || date <= naive(localTo));
+    const seen =
+      (!instants.gte || date >= instants.gte) &&
+      (!instants.lte || date <= instants.lte);
+    if (asked && !seen) outside.set(date.getTime(), date);
+  }
+  return {
+    OR: [
+      on({
+        ...instants,
+        // The day after's bare date falls inside the last local evening.
+        ...(localTo && { not: naive(localTo, 1) }),
+      }),
+      ...[...outside.values()].map((date) => on({ equals: date })),
+    ],
+  };
+}
+
+/**
+ * {@link mixedDateFilter} by FISCAL day over `invoices.issue_date`: same split
+ * as {@link fiscalIssueDate}, so a document is found on the day it declares.
+ */
+export function fiscalDayFilter(
+  from: string | null | undefined,
+  to: string | null | undefined,
+  tz: string,
+) {
+  return mixedDateFilter(
+    'issue_date',
+    from ? rangeCalendarDay(from) : undefined,
+    to ? rangeCalendarDay(to) : undefined,
+    tz,
+  );
 }
 
 /**

@@ -17,6 +17,7 @@ import { IconComponent } from '../icon/icon.component';
 import { ButtonComponent } from '../button/button.component';
 import { BadgeComponent, type BadgeVariant } from '../badge/badge.component';
 import { EMBEDDED_FRAME } from './embedded-frame.token';
+import { ListUrlStateService } from '../../services/list-url-state.service';
 
 export interface StickyHeaderActionButton {
   id: string;
@@ -97,6 +98,14 @@ export class StickyHeaderComponent implements AfterViewInit {
    * Aditivo: `undefined` = sin queryParams, igual que antes.
    */
   backQueryParams = input<Params | undefined>(undefined);
+  private readonly listUrl = inject(ListUrlStateService);
+  /** QUI-1331 — sin `backQueryParams`, se vuelve al listado con sus últimos filtros. */
+  readonly backParams = computed<Params | undefined>(() => {
+    const explicit = this.backQueryParams();
+    if (explicit) return explicit;
+    const route = this.backRoute();
+    return typeof route === 'string' ? this.listUrl.returnParams(route) : undefined;
+  });
   metadataContent = input<string>('');
   badgePulse = input<boolean>(false);
   badgeText = input<string>('');

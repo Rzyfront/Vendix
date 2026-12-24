@@ -11,6 +11,9 @@ import {
   StoreScopedCache,
   activeStoreId,
 } from '../../../../../core/utils/store-scoped-cache';
+import { STORE_TIMEZONE } from '../../../../../shared/services/store-timezone.token';
+import { currentStoreDay } from '../../../../../shared/utils/date.util';
+import { parseOrderDateRange } from '../utils/order-date-range.util';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   Order,
@@ -43,6 +46,8 @@ import {
   ItemChangesDto,
   ItemChangesPreview,
   ItemChangesApplyResult,
+  CreditSurplusOptions,
+  CreditSurplusResult,
 } from '../interfaces/order.interface';
 
 /**
@@ -181,6 +186,7 @@ const storeOrdersStatsCache = new StoreScopedCache<OrderStats>(30_000);
 export class StoreOrdersService {
   private readonly apiUrl = environment.apiUrl;
   private readonly authFacade = inject(AuthFacade);
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
 
   constructor(
     private http: HttpClient,
@@ -212,101 +218,14 @@ export class StoreOrdersService {
   }
 
   /**
-   * Convierte rangos de fecha predefinidos a fechas específicas
+   * Período elegido → días (u horas) de la TIENDA; el servidor los lee en su
+   * zona horaria e incluye completo el último día o minuto.
    */
   private handleDateRange(dateRange: string, params: URLSearchParams): void {
-    const now = new Date();
-    let fromDate: Date;
-    let toDate: Date = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      23,
-      59,
-      59,
-    );
-
-    switch (dateRange) {
-      case 'today':
-        fromDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate(),
-          0,
-          0,
-          0,
-        );
-        break;
-      case 'yesterday':
-        fromDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - 1,
-          0,
-          0,
-          0,
-        );
-        toDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - 1,
-          23,
-          59,
-          59,
-        );
-        break;
-      case 'thisWeek':
-        fromDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - now.getDay(),
-          0,
-          0,
-          0,
-        );
-        break;
-      case 'lastWeek':
-        fromDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - now.getDay() - 7,
-          0,
-          0,
-          0,
-        );
-        toDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - now.getDay(),
-          23,
-          59,
-          59,
-        );
-        break;
-      case 'thisMonth':
-        fromDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
-        break;
-      case 'lastMonth':
-        fromDate = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0);
-        toDate = new Date(now.getFullYear(), now.getMonth(), 0, 0, 0, 0);
-        break;
-      case 'thisYear':
-        fromDate = new Date(now.getFullYear(), 0, 1, 0, 0, 0);
-        break;
-      case 'lastYear':
-        fromDate = new Date(now.getFullYear() - 1, 0, 1, 0, 0, 0);
-        toDate = new Date(now.getFullYear() - 1, 11, 31, 23, 59, 59);
-        break;
-      default:
-        return; // No hacer nada si el rango no es reconocido
-    }
-
-    if (fromDate) {
-      params.append('date_from', fromDate.toISOString());
-    }
-    if (toDate) {
-      params.append('date_to', toDate.toISOString());
-    }
+    const range = parseOrderDateRange(dateRange, currentStoreDay(this.storeTimezone()));
+    if (!range) return; // Período no reconocido: no se filtra por fecha.
+    if (range.start_date) params.append('date_from', range.start_date);
+    if (range.end_date) params.append('date_to', range.end_date);
   }
 
   getOrders(query: OrderQuery = {}): Observable<PaginatedOrdersResponse> {
@@ -525,18 +444,14 @@ export class StoreOrdersService {
   }
 
   /**
-   * Exportar órdenes a CSV/Excel
+   * Excel de las órdenes con los mismos filtros de la lista. El error llega sin
+   * traducir: `ReportDownloadService` lee el motivo del archivo de respuesta.
    */
   exportOrders(query: OrderQuery = {}): Observable<Blob> {
     const params = this.buildQueryParams(query);
     const url = `${this.apiUrl}/store/orders/export?${params.toString()}`;
 
-    return this.http.get(url, { responseType: 'blob' }).pipe(
-      catchError((error) => {
-        console.error('Error exporting orders:', error);
-        return throwError(() => this.buildApiError(error));
-      }),
-    );
+    return this.http.get(url, { responseType: 'blob' });
   }
 
   /**
@@ -670,6 +585,39 @@ export class StoreOrdersService {
         map((response: any) => response.data || response),
         catchError((error) => throwError(() => this.buildApiError(error))),
       );
+  }
+
+  /** QUI-1360 — sobrante de un pago en línea y las ventas a las que se puede abonar. */
+  getCreditSurplus(paymentId: number): Observable<CreditSurplusOptions> {
+    return this.http.get<any>(this.surplusUrl(paymentId)).pipe(
+      map((response: any) => response.data || response),
+      catchError((error) => throwError(() => this.buildApiError(error))),
+    );
+  }
+
+  returnCreditSurplus(
+    paymentId: number,
+    dto: { amount: number; method: 'cash' | 'bank_transfer'; reference?: string },
+  ): Observable<CreditSurplusResult> {
+    return this.postSurplus(`${this.surplusUrl(paymentId)}/return`, dto);
+  }
+
+  applyCreditSurplus(
+    paymentId: number,
+    dto: { amount: number; accounts_receivable_id: number },
+  ): Observable<CreditSurplusResult> {
+    return this.postSurplus(`${this.surplusUrl(paymentId)}/apply`, dto);
+  }
+
+  private surplusUrl(paymentId: number): string {
+    return `${this.apiUrl}/store/accounts-receivable/surplus/${paymentId}`;
+  }
+
+  private postSurplus(url: string, dto: object): Observable<CreditSurplusResult> {
+    return this.http.post<any>(url, dto).pipe(
+      map((response: any) => response.data || response),
+      catchError((error) => throwError(() => this.buildApiError(error))),
+    );
   }
 
   flowForgiveInstallment(orderId: string, installmentId: number): Observable<any> {

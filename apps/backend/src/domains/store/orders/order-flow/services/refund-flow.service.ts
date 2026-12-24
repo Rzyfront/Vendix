@@ -2,11 +2,14 @@ import { isDeepStrictEqual } from 'node:util';
 import { isCancelledCreditSale } from '../credit-sale-closed.util';
 import {
   belongsToSale,
+  creditPendingSurplus,
   creditUnappliedAmount,
   fromCents,
   saleMoneyCents,
   hasApprovedOnlineCreditPayment,
   toCents,
+  CREDIT_SURPLUS_RESOLVED_EVENT,
+  surplusReturnedWithPayment,
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
@@ -86,6 +89,7 @@ import {
   CANCELLATION_UNRETURNED_EVENT,
   type CancellationUnreturnedEvent,
   type GatewayVoidNoticedEvent,
+  paymentFullyReturned,
 } from '../../../payments/utils/gateway-refund-claim.util';
 import { creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
 import { knownWompiTransactionId, lacksGatewayTransactionId } from '../../../payments/utils/wompi-transaction-id.util';
@@ -202,6 +206,8 @@ interface OpenGatewayRefund {
   manual_payout_required?: boolean;
   /** Only part of the payment is returned: the gateway can never do it. */
   gateway_cannot_return?: boolean;
+  /** Returns an abono made with the customer's credit: nobody has paid it out yet. */
+  customer_credit?: boolean;
   gateway_reversed?: boolean;
   stock_pending?: boolean;
   /** Why the stock could not move, when the refund was completed without it. */
@@ -234,8 +240,10 @@ function readOpenGatewayRefund(response: unknown): OpenGatewayRefund {
 
 /** What `recordGatewayVoid` saved, and whether the store still has to be told. */
 interface NoticedVoid {
-  order: { id: number; store_id: number; order_number: string | null };
-  payment: { id: number; amount: unknown };
+  order: Parameters<typeof surplusReturnedWithPayment>[0] & {
+    stores?: { organization_id: number | null } | null;
+  };
+  payment: Parameters<typeof surplusReturnedWithPayment>[1];
   refundId: number | null;
   reopens: boolean;
   outcome: GatewayVoidNoticedEvent['outcome'];
@@ -265,12 +273,17 @@ export interface CancellationPendingLeg {
   /** La devolución se le pedirá a la pasarela tras el commit: el reembolso nace
    * reservado (`gatewayRefundClaim`), por si el proceso muere sin respuesta. */
   asks_gateway?: boolean;
+  /** QUI-1360 — abono hecho con saldo a favor (`SURPLUS_ABONO_REFERENCE`): no entró
+   * por ningún medio de esta venta, así que lo devuelve y lo cierra una persona. */
+  customer_credit?: boolean;
 }
 
 /** Lo que una cancelación dejó sin devolver (`completeCancellationNonCashRefunds`). */
 export interface CancellationRefundOutcome {
   /** La pasarela no lo devolvió: se reintenta o se devuelve por otro medio. */
   manual_payout_total: number;
+  /** Se había abonado con saldo a favor del cliente: falta devolvérselo. */
+  customer_credit_total?: number;
   /** La pasarela todavía no confirma: aún no se puede devolver por otro medio. */
   awaiting_gateway_total: number;
   /** Lo que respondió la pasarela, si explicó por qué no. */
@@ -619,7 +632,7 @@ export class RefundFlowService {
   private assertPreDeliveryRefundFullyPaid(order: {
     grand_total: Prisma.Decimal | number | string | null;
     payments?: ReadonlyArray<{ state: string; amount?: unknown; withheld_amount?: unknown }>;
-    refunds?: ReadonlyArray<{ state: string; amount?: unknown }>;
+    refunds?: ReadonlyArray<{ state: string; amount?: unknown; refund_items?: unknown }>;
   }): void {
     const paid = isOrderFullyPaid({
       grand_total: order.grand_total,
@@ -631,6 +644,7 @@ export class RefundFlowService {
       refunds: (order.refunds ?? []).map((r) => ({
         state: r.state,
         amount: (r.amount ?? 0) as Prisma.Decimal,
+        refund_items: r.refund_items,
       })),
     } as any);
     if (!paid) {
@@ -875,6 +889,9 @@ export class RefundFlowService {
           gateway_response: {
             ...cancellationSnapshot(breakdown, leg),
             ...(leg.asks_gateway ? gatewayRefundClaim() : {}),
+            ...(leg.customer_credit
+              ? { manual_payout_required: true, gateway_cannot_return: true, customer_credit: true }
+              : {}),
           },
           state: 'processing',
           processed_by_user_id: RequestContextService.getUserId(),
@@ -999,9 +1016,16 @@ export class RefundFlowService {
   ): Promise<CancellationRefundOutcome> {
     let manual = new Prisma.Decimal(0);
     let awaiting = new Prisma.Decimal(0);
+    let credit = new Prisma.Decimal(0);
     let message: string | undefined;
     for (const result of results) {
       const money = result.breakdown.cash ?? result.breakdown.amount;
+      // Already saved as pending: closing it here would say it was returned.
+      if (result.leg.customer_credit) {
+        credit = credit.plus(money);
+        this.announceCancellationUnreturned(order, result, 'manual_payout');
+        continue;
+      }
       try {
         const left = await this.completeCancellationNonCashLeg(order, result, options);
         if (!left) continue;
@@ -1036,6 +1060,7 @@ export class RefundFlowService {
     return {
       manual_payout_total: manual.toNumber(),
       awaiting_gateway_total: awaiting.toNumber(),
+      ...(credit.greaterThan(0) ? { customer_credit_total: credit.toNumber() } : {}),
       ...(message ? { gateway_message: message } : {}),
     };
   }
@@ -1053,6 +1078,7 @@ export class RefundFlowService {
       refund_id: result.refund.id,
       amount: Number(result.breakdown.cash ?? result.breakdown.amount),
       awaiting_gateway: status === 'awaiting_gateway',
+      ...(result.leg.customer_credit ? { customer_credit: true } : {}),
     };
     this.eventEmitter.emit(CANCELLATION_UNRETURNED_EVENT, event);
   }
@@ -1309,6 +1335,8 @@ export class RefundFlowService {
     // (el llamador lo registra como anticipo de la reserva).
     const keep = cancellationSnapshot(breakdown, leg);
     let returned: GatewayReversalOutcome | null = null;
+    /** La pasarela anuló el cobro entero: con él salió también su sobrante. */
+    let gatewayReturned = false;
     if (
       !options.keepGatewayFunds &&
       payment &&
@@ -1325,6 +1353,7 @@ export class RefundFlowService {
             );
       if (outcome.status === 'completed') {
         returned = outcome;
+        gatewayReturned = true;
       } else {
         this.logger.warn(
           `Order #${order.id}: gateway reversal of refund #${refund.id} (payment #${payment.id}, ${methodType}) did not complete` +
@@ -1337,6 +1366,7 @@ export class RefundFlowService {
         if (left === 'manual_payout' || left === 'awaiting_gateway') {
           return { status: left, message: outcome.message };
         }
+        gatewayReturned = left === 'returned';
         if (left === 'closed') {
           this.logger.warn(
             `Order #${order.id}: cancellation refund #${refund.id} was already closed; not left pending`,
@@ -1437,6 +1467,16 @@ export class RefundFlowService {
     await this.emitCancellationRefundCompleted(
       order, result, 'original_payment', channel, Number(leg.unbooked_amount ?? 0),
     );
+    if (gatewayReturned && payment && creditPendingSurplus(payment) > 0) {
+      const sale = await this.prisma.orders.findFirst({
+        where: { id: order.id },
+        select: {
+          id: true, store_id: true, order_number: true, customer_id: true, payment_form: true,
+          stores: { select: { organization_id: true } },
+        },
+      });
+      if (sale) this.emitSurplusReturned(sale, payment, 'original_payment', userId ?? null);
+    }
   }
 
   /** Non-cash counter-movement (`refund` / `order_cancelled`) with the real
@@ -1550,7 +1590,12 @@ export class RefundFlowService {
             store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
           },
         },
-        refunds: { select: { state: true, amount: true, payment_id: true, refund_method: true } },
+        refunds: {
+          select: {
+            state: true, amount: true, payment_id: true, refund_method: true,
+            refund_items: REFUND_ITEMS_NET_SELECT,
+          },
+        },
         order_items: { where: { cancelled_at: null }, select: { id: true, delivered_at: true } },
       },
     });
@@ -1642,7 +1687,9 @@ export class RefundFlowService {
             },
           },
         },
-        refunds: { select: { state: true, amount: true, refund_method: true } },
+        refunds: {
+          select: { state: true, amount: true, refund_method: true, refund_items: REFUND_ITEMS_NET_SELECT },
+        },
       },
     });
 
@@ -1919,7 +1966,12 @@ export class RefundFlowService {
             payments: {
               select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
             },
-            refunds: { select: { state: true, amount: true, payment_id: true, refund_method: true } },
+            refunds: {
+              select: {
+                state: true, amount: true, payment_id: true, refund_method: true,
+                refund_items: REFUND_ITEMS_NET_SELECT,
+              },
+            },
           },
         });
         if (!fresh || !REFUNDABLE_STATES.includes(fresh.state)) {
@@ -3203,7 +3255,8 @@ export class RefundFlowService {
    * QUI-1359 — the gateway says it returned a payment that Vendix still holds as
    * received (Wompi `VOIDED`). It keeps that record in the refund it belongs to and
    * tells the store, so nobody returns the money again. The notice alone never moves
-   * the payment, the order, the stock or the accounting: a person completes the refund.
+   * the payment, the order or the stock: a person completes the refund. In the books
+   * it only takes out the surplus of that payment (QUI-1360), when no open refund will.
    *
    *  - refund already closed through the gateway → nothing to say.
    *  - open refund → from now on it can only be completed as gateway.
@@ -3226,8 +3279,14 @@ export class RefundFlowService {
           id: true,
           store_id: true,
           order_number: true,
+          customer_id: true,
+          payment_form: true,
+          stores: { select: { organization_id: true } },
           payments: {
-            select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+            select: {
+              id: true, state: true, amount: true, withheld_amount: true, gateway_response: true,
+              store_payment_method_id: true,
+            },
           },
           refunds: {
             select: {
@@ -3308,6 +3367,10 @@ export class RefundFlowService {
     if (noticed.reopens && noticed.refundId) await this.refreshLineCacheBestEffort(orderId, noticed.refundId);
     if (noticed.tell) {
       this.announceGatewayVoid(noticed.order, noticed.payment, noticed.refundId, noticed.outcome);
+      // QUI-1360 — with a refund to close, its closing takes the surplus out instead.
+      if (noticed.outcome !== 'to_close') {
+        this.emitSurplusReturned(noticed.order, noticed.payment, 'original_payment', null);
+      }
     }
   }
 
@@ -4450,11 +4513,13 @@ export class RefundFlowService {
         state: true,
         customer_id: true,
         order_number: true,
+        payment_form: true,
         payments: {
           select: {
             id: true,
             state: true,
             amount: true,
+            store_payment_method_id: true,
             paid_at: true,
             transaction_id: true,
             gateway_reference: true,
@@ -4610,7 +4675,9 @@ export class RefundFlowService {
     const returnsEarlierCharge =
       order.state !== 'cancelled' &&
       isCancellationRefundPlaceholder(refund.refund_transaction_id) &&
-      order.payments.find((p) => p.id === refund.payment_id)?.state === 'cancelled';
+      // El de un abono de Cartera no enlaza ningún pago.
+      (refund.ar_payment_id != null ||
+        order.payments.find((p) => p.id === refund.payment_id)?.state === 'cancelled');
     // Valor pre-tx (lectura sin lock): se RECALCULA bajo el lock dentro de
     // la tx de abajo (release-853, paso 7) — un resolve concurrente puede
     // completar otro parcial entre ambas lecturas y dejarlo viejo.
@@ -4923,6 +4990,7 @@ export class RefundFlowService {
       } catch (error) {
         this.logger.error(`Refund #${refundId} cache invalidation event failed: ${error}`);
       }
+      this.emitSurplusReturnedByHand(order, refund, payoutChannel!, userId);
 
       if (willPromoteOrder) {
         try {
@@ -5007,6 +5075,58 @@ export class RefundFlowService {
     return cash_movement === undefined
       ? updatedRefund
       : { ...updatedRefund, cash_movement };
+  }
+
+  /**
+   * QUI-1360 — el reembolso se cerró a mano y con él volvió el pago COMPLETO: su
+   * sobrante sale del saldo a favor, igual que si la pasarela confirmara al momento.
+   * El asiento es uno por pago, así que repetirlo no lo duplica. A la billetera no
+   * sale nada: ahí sigue siendo saldo a favor del cliente.
+   */
+  private emitSurplusReturnedByHand(
+    order: Parameters<typeof surplusReturnedWithPayment>[0] & {
+      stores?: { organization_id: number | null } | null;
+      payments: Array<Parameters<typeof surplusReturnedWithPayment>[1]>;
+    },
+    refund: Omit<Parameters<typeof paymentFullyReturned>[1][number], 'state' | 'refund_method'>,
+    channel: RefundPayoutChannel,
+    userId: number,
+  ): void {
+    const payment = (order.payments ?? []).find((row) => row.id === refund.payment_id);
+    if (!payment) return;
+    const closed = { ...refund, state: refunds_state_enum.completed, refund_method: channel };
+    if (!paymentFullyReturned(payment, [closed])) return;
+    const byGateway =
+      channel === RefundPayoutChannel.GATEWAY || readVoidNoticedAt(payment.gateway_response) !== null;
+    if (!byGateway && channel === RefundPayoutChannel.STORE_CREDIT) return;
+    this.emitSurplusReturned(
+      order,
+      payment,
+      byGateway ? 'original_payment' : channel === RefundPayoutChannel.CASH ? 'cash' : 'bank_transfer',
+      userId,
+    );
+  }
+
+  private emitSurplusReturned(
+    order: Parameters<typeof surplusReturnedWithPayment>[0] & {
+      stores?: { organization_id: number | null } | null;
+    },
+    payment: Parameters<typeof surplusReturnedWithPayment>[1],
+    method: Parameters<typeof surplusReturnedWithPayment>[2],
+    userId: number | null,
+  ): void {
+    const event = surplusReturnedWithPayment(
+      { ...order, organization_id: order.stores?.organization_id },
+      payment,
+      method,
+      userId,
+    );
+    if (!event) return;
+    try {
+      this.eventEmitter.emit(CREDIT_SURPLUS_RESOLVED_EVENT, event);
+    } catch (error) {
+      this.logger.error(`Payment #${payment.id} surplus event failed: ${error}`);
+    }
   }
 
   /**

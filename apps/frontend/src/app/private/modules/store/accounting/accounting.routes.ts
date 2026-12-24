@@ -4,6 +4,7 @@ import { provideEffects } from '@ngrx/effects';
 import { accountingReducer } from './state/reducers/accounting.reducer';
 import { AccountingEffects } from './state/effects/accounting.effects';
 import type { AccountingSubTab } from './components/sub-tabs-shell/sub-tabs-shell.component';
+import { newBankReconciliationMatch } from './components/bank-reconciliation/bank-reconciliation-v2.guard';
 
 const CONFIGURATION_SUB_TABS: AccountingSubTab[] = [
   {
@@ -243,6 +244,16 @@ export const accountingRoutes: Routes = [
             loadComponent: () =>
               import('./components/bank-reconciliation/reconciliation-list.component').then(
                 (c) => c.ReconciliationListComponent,
+              ),
+          },
+          {
+            // QUI-1330: detrás del interruptor por tienda; si está apagado, la
+            // ruta siguiente abre la pantalla de siempre.
+            path: 'reconciliations/:id',
+            canMatch: [newBankReconciliationMatch],
+            loadComponent: () =>
+              import('./components/bank-reconciliation/reconciliation-review.component').then(
+                (c) => c.ReconciliationReviewComponent,
               ),
           },
           {

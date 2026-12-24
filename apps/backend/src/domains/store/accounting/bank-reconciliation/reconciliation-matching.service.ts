@@ -6,6 +6,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { ManualMatchDto } from './dto/manual-match.dto';
 import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
 import { ReconciliationService } from './reconciliation.service';
+import { StatementReconciliationService } from './statement-reconciliation.service';
 
 export interface AutoMatchResult {
   total_matched: number;
@@ -14,7 +15,7 @@ export interface AutoMatchResult {
   approximate_matches: number;
   details: Array<{
     bank_transaction_id: number;
-    accounting_entry_id: number;
+    accounting_entry_id: number | null;
     match_type: string;
     confidence_score: number;
   }>;
@@ -27,6 +28,8 @@ export class ReconciliationMatchingService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly reconciliation_service: ReconciliationService,
+    // QUI-1330: flujo nuevo, detrás del interruptor por tienda.
+    private readonly statementReconciliation: StatementReconciliationService,
   ) {}
 
   private getContext() {
@@ -38,6 +41,9 @@ export class ReconciliationMatchingService {
   }
 
   async autoMatch(reconciliation_id: number): Promise<AutoMatchResult> {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.autoMatch(reconciliation_id);
+    }
     const context = this.getContext();
 
     const reconciliation =
@@ -289,6 +295,9 @@ export class ReconciliationMatchingService {
   }
 
   async manualMatch(reconciliation_id: number, dto: ManualMatchDto) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.manualMatch(reconciliation_id, dto);
+    }
     const context = this.getContext();
 
     const reconciliation =
@@ -362,6 +371,9 @@ export class ReconciliationMatchingService {
   }
 
   async unmatch(reconciliation_id: number, match_id: number) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.unmatch(reconciliation_id, match_id);
+    }
     const reconciliation =
       await this.reconciliation_service.assertCanModifyReconciliation(
         reconciliation_id,

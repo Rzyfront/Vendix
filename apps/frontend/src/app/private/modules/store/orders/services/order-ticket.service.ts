@@ -3,6 +3,7 @@ import { Order, OrderItem } from '../interfaces/order.interface';
 import { TicketData, TicketItem } from '../../pos/models/ticket.model';
 import { customerDisplayName } from '../../../../../shared/utils/customer-display-name.util';
 import { formatStoreDate } from '../../../../../shared/utils/date.util';
+import { onlineAbonoUnapplied, pendingOnlineSurplus } from '../utils/order-settlement.util';
 import { isTipOnlyRefundRow } from '../utils/order-refund-tip.util';
 
 /**
@@ -60,10 +61,9 @@ export interface RefundAwareTicketData extends TicketData {
  * QUI-979 — un abono del historial de la sección Crédito. Espejo del
  * `payments[]` que el provider backend (`pos-sale-ticket`) publica en
  * `custom_variables.credit`: mismos nombres, misma semántica. Los abonos
- * del módulo CxC (sin pago POS) solo existen en el carril backend — el
- * `findOne` que alimenta este mapper no trae `ar_payments`, así que el
- * tiquete cliente muestra los abonos POS (inicial + caja) y deja el
- * historial completo a la reimpresión backend. Los totales (total /
+ * del módulo CxC (sin pago POS) solo existen en el carril backend: el tiquete
+ * cliente muestra los abonos POS (inicial + caja) y los hechos con saldo a favor
+ * (QUI-1360), y deja el historial completo a la reimpresión backend. Los totales (total /
  * abonado / saldo) sí salen del ledger de la orden y cuadran en ambos
  * carriles.
  */
@@ -340,6 +340,16 @@ export class OrderTicketService {
     );
     const paidCount = installments.filter((i) => i.state === 'paid').length;
 
+    const fromCredit = (order.receivable_collections || [])
+      .filter((abono) => abono.from_customer_credit)
+      .map((abono) => ({
+        date_formatted: abono.payment_date ? formatStoreDate(abono.payment_date, tz) : '—',
+        amount: Number(abono.amount) || 0,
+        method: 'Abono',
+        is_initial: false,
+        _at: abono.payment_date ? new Date(abono.payment_date).getTime() : 0,
+        _id: abono.id,
+      }));
     const payments: TicketCreditPayment[] = (order.payments || [])
       .filter((p) => p.state === 'succeeded')
       .map((p) => {
@@ -347,7 +357,13 @@ export class OrderTicketService {
         const at = p.created_at;
         return {
           date_formatted: at ? formatStoreDate(at, tz) : '—',
-          amount: Number(p.amount) || 0,
+          // QUI-1360 — lo «Por conciliar» no abonó esta venta.
+          amount:
+            Math.round(
+              ((Number(p.amount) || 0) -
+                Math.max(onlineAbonoUnapplied(p), pendingOnlineSurplus(p, true, []))) *
+                100,
+            ) / 100,
           method:
             p.store_payment_method?.display_name?.trim() ||
             p.store_payment_method?.system_payment_method?.display_name?.trim() ||
@@ -357,6 +373,8 @@ export class OrderTicketService {
           _id: p.id,
         };
       })
+      .filter((p) => p.amount > 0)
+      .concat(fromCredit)
       .sort((a, b) => a._at - b._at || a._id - b._id)
       .map(({ _at: _a, _id: _i, ...rest }) => rest);
     const last = payments.length > 0 ? payments[payments.length - 1] : null;

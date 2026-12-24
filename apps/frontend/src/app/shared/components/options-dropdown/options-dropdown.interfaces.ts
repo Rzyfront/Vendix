@@ -100,6 +100,11 @@ export interface FilterConfig {
   timezone?: string | null;
   /** Sin fechas aplicadas, el selector queda vacío en vez de «Este Mes». */
   emptyWhenUnset?: boolean;
+  /**
+   * Con `calendar` y `emptyWhenUnset`, el rango acepta sólo «Desde» o sólo
+   * «Hasta». `true` donde la consulta necesita los dos extremos.
+   */
+  requireBothEnds?: boolean;
   /** Calendario de rango (dos meses, atajos) en vez de período + fechas. */
   calendar?: boolean;
   /** Con `calendar`: elegir también hora inicial y final. */

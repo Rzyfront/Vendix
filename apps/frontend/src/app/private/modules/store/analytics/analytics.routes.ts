@@ -416,6 +416,14 @@ export const analyticsRoutes: Routes = [
                 (c) => c.RefundsSummaryComponent,
               ),
           },
+          {
+            // QUI-1349
+            path: 'reversals',
+            loadComponent: () =>
+              import('./pages/financial/sale-reversals.component').then(
+                (c) => c.SaleReversalsComponent,
+              ),
+          },
         ],
       },
       // Payments Analytics (shell) — Paso 4 PLAN-reporte-analitica-pagos-2026-09-28

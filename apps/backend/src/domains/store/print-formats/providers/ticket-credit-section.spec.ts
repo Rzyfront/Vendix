@@ -230,6 +230,28 @@ describe('ticket — gate de sección Crédito (QUI-979)', () => {
       ]);
     });
 
+    it.each([
+      ['entero a la misma venta', 0, [30000], [30000]],
+      ['en parte: el pago ya había abonado algo', 10000, [20000], [10000, 20000]],
+      ['nada todavía', 10000, [], [10000]],
+    ])('QUI-1360: sobrante abonado %s, el dinero no sale dos veces', async (_name, applied, abonos, printed) => {
+      const paid = printed.reduce((sum, value) => sum + value, 0);
+      const data = await new PosSaleTicketDataProvider(
+        makePrisma({
+          order: { ...orderRow, total_paid: paid, remaining_balance: 100000 - paid },
+          payments: [posPayment({
+            amount: 30000,
+            gateway_response: { applied_amount: applied, reconciliation_required: true },
+          })],
+          ars: [{ id: 55 }],
+          arPayments: abonos.map((amount) => arPayment({ amount, payment_method: null })),
+        }),
+      ).fetchDocumentData(10, 7);
+      const section = (data as any).custom_variables.credit;
+      expect(section.payments.map((p: any) => p.amount)).toEqual(printed);
+      expect(section.paid_total).toBe(paid);
+    });
+
     it('crédito libre (sin cuotas): totales + historial, sin calendario', async () => {
       const data = await new PosSaleTicketDataProvider(
         makePrisma({

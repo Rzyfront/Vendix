@@ -49,6 +49,7 @@ import {
           Auditoría
         </h2>
         <app-options-dropdown
+          [adaptive]="true"
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"
           (filterChange)="onFilterChange($event)"
@@ -131,6 +132,8 @@ export class SecurityAuditComponent {
       startKey: 'date_from',
       endKey: 'date_to',
       timezone: this.settings.timezone(),
+      calendar: true,
+      withTime: true,
       emptyWhenUnset: true,
     },
   ]);

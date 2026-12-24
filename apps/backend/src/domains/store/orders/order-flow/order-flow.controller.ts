@@ -154,7 +154,7 @@ export class OrderFlowController {
     // `orderRow` — the SAME predicate `OrderFlowService.payOrder`'s internal
     // guard (and `getAvailableActions`'s own `pay` row) agree with, so this
     // gate can never diverge from what the service actually allows.
-    const orderRow = await this.orderFlowService.getOrder(orderId);
+    const orderRow = await this.orderFlowService.getOrderForPayment(orderId);
     const isDraft = orderRow?.state === 'draft';
     const payDecision = canPay(orderRow);
     const payEnabled = isDraft || payDecision.enabled;

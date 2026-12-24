@@ -890,6 +890,33 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'The idempotency key was already used for a different credit payment',
   },
+  // QUI-1360 — sobrante «Por conciliar» de un pago en línea a crédito.
+  PAY_SURPLUS_NOT_FOUND_001: {
+    code: 'PAY_SURPLUS_NOT_FOUND_001',
+    httpStatus: 409,
+    devMessage: 'Este pago no tiene dinero por conciliar. Actualiza la orden.',
+  },
+  PAY_SURPLUS_CHANGED_001: {
+    code: 'PAY_SURPLUS_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El dinero por conciliar o la deuda cambiaron. Actualiza la orden y vuelve a intentarlo.',
+  },
+  PAY_SURPLUS_RESOLVED_001: {
+    code: 'PAY_SURPLUS_RESOLVED_001',
+    httpStatus: 409,
+    devMessage:
+      'El sobrante de este pago ya se devolvió o se aplicó a una venta: la pasarela no puede devolver el pago completo.',
+  },
+  PAY_SURPLUS_BLOCKED_001: {
+    code: 'PAY_SURPLUS_BLOCKED_001',
+    httpStatus: 409,
+    devMessage: 'Este pago tiene una devolución en curso o ya devuelta por la pasarela. Revísala antes de usar el sobrante.',
+  },
+  PAY_SURPLUS_TARGET_001: {
+    code: 'PAY_SURPLUS_TARGET_001',
+    httpStatus: 409,
+    devMessage: 'El sobrante solo se puede aplicar a una venta a crédito del mismo cliente que todavía deba.',
+  },
   PAY_CREDIT_DISCARD_UNVERIFIED: {
     code: 'PAY_CREDIT_DISCARD_UNVERIFIED',
     httpStatus: 409,
@@ -1860,6 +1887,12 @@ export const ErrorCodes = {
     code: 'ORD_FIND_001',
     httpStatus: 404,
     devMessage: 'Order not found',
+  },
+  ORD_EXPORT_TOO_LARGE: {
+    code: 'ORD_EXPORT_TOO_LARGE',
+    httpStatus: 422,
+    devMessage:
+      'Hay demasiadas órdenes para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
   },
   ORD_CREATE_001: {
     code: 'ORD_CREATE_001',
@@ -6129,6 +6162,63 @@ export const ErrorCodes = {
     code: 'BANK_RECONCILIATION_DIFFERENCE_NOT_ZERO',
     httpStatus: 400,
     devMessage: 'Cannot complete reconciliation: difference is not zero',
+  },
+  // QUI-1330 — conciliación bancaria nueva (interruptor por tienda).
+  BANK_RECONCILIATION_INVALID_PERIOD: {
+    code: 'BANK_RECONCILIATION_INVALID_PERIOD',
+    httpStatus: 400,
+    devMessage: 'La fecha final debe ser igual o posterior a la inicial.',
+  },
+  BANK_RECONCILIATION_PERIOD_OPEN: {
+    code: 'BANK_RECONCILIATION_PERIOD_OPEN',
+    httpStatus: 409,
+    devMessage:
+      'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
+  },
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED: {
+    code: 'BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'Esta cuenta bancaria no tiene cuenta contable. Asígnala en Contabilidad → Bancos para poder conciliar.',
+  },
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED: {
+    code: 'BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED',
+    httpStatus: 409,
+    devMessage:
+      'Otra cuenta bancaria usa la misma cuenta contable. Asigna una distinta a cada banco para poder comparar los saldos.',
+  },
+  BANK_RECONCILIATION_SUPPORT_REQUIRED: {
+    code: 'BANK_RECONCILIATION_SUPPORT_REQUIRED',
+    httpStatus: 400,
+    devMessage: 'Elige con qué registro de Vendix se cruza este movimiento.',
+  },
+  BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE: {
+    code: 'BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Ese registro no se puede cruzar: ya se usó, se anuló o no es de esta cuenta y periodo.',
+  },
+  BANK_RECONCILIATION_AMOUNT_MISMATCH: {
+    code: 'BANK_RECONCILIATION_AMOUNT_MISMATCH',
+    httpStatus: 409,
+    devMessage: 'El valor del banco y el de Vendix no coinciden.',
+  },
+  BANK_RECONCILIATION_BALANCE_MISMATCH: {
+    code: 'BANK_RECONCILIATION_BALANCE_MISMATCH',
+    httpStatus: 409,
+    devMessage:
+      'Todo está cruzado, pero los saldos no coinciden. Revisa los saldos del extracto.',
+  },
+  BANK_RECONCILIATION_PENDING_ITEMS: {
+    code: 'BANK_RECONCILIATION_PENDING_ITEMS',
+    httpStatus: 409,
+    devMessage: 'Todavía hay movimientos sin cruzar.',
+  },
+  ACC_ENTRY_RECONCILED: {
+    code: 'ACC_ENTRY_RECONCILED',
+    httpStatus: 409,
+    devMessage:
+      'Este asiento hace parte de una conciliación bancaria completada y no se puede anular.',
   },
   BANK_TRANSACTION_NOT_FOUND: {
     code: 'BANK_TRANSACTION_NOT_FOUND',

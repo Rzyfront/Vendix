@@ -72,6 +72,7 @@ const STATUS_COLORS = {
             ></app-inputsearch>
             <app-options-dropdown
               class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+              [adaptive]="true"
               [filters]="filterConfigs"
               [filterValues]="filterValues()"
               [isLoading]="loading()"
@@ -140,6 +141,8 @@ export class WithholdingReceivedCertificatesComponent {
       key: 'range',
       label: 'Fecha de la venta',
       type: 'date-range',
+      calendar: true,
+      emptyWhenUnset: true,
     },
   ];
 

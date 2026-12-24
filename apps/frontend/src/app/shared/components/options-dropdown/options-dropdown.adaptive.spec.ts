@@ -43,6 +43,23 @@ describe('OptionsDropdownComponent adaptive', () => {
     expect(fixture.componentInstance.isSearchable(select('a', 30))).toBeFalse();
   });
 
+  it('un rango opcional muestra un solo extremo; si se exigen los dos, no', async () => {
+    const range: FilterConfig = {
+      key: 'range',
+      label: 'Fechas',
+      type: 'date-range',
+      calendar: true,
+      emptyWhenUnset: true,
+    };
+    await open([range], { range_end: '2026-12-05' });
+    const component = fixture.componentInstance;
+    expect(component.getDateRangeValue(range)).toEqual(
+      jasmine.objectContaining({ start_date: '', end_date: '2026-12-05' }),
+    );
+    expect(component.getDateRangeValue({ ...range, requireBothEnds: true })).toBeUndefined();
+    expect(component.getDateRangeValue({ ...range, emptyWhenUnset: false })).toBeUndefined();
+  });
+
   it('una columna con pocos filtros, dos o tres con varios', async () => {
     const make = (n: number) => Array.from({ length: n }, (_, i) => select(`f${i}`));
     await open(make(2), {});

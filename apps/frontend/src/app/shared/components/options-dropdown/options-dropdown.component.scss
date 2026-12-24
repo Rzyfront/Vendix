@@ -674,9 +674,10 @@
   overflow: visible;
   color: var(--color-text-primary);
 
-  // El anclaje de tableta fija `left: 0 !important`; la posición calculada va
-  // en línea, así que aquí se anula para que la de en línea mande.
+  // El anclaje de tableta fija `left: 0 !important` y le ganaría a un estilo en
+  // línea: la posición calculada llega como variable y se aplica aquí.
   &:not(.adaptive-full) {
+    left: var(--panel-left, 0) !important;
     transform: none !important;
   }
 
