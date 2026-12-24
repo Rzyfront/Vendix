@@ -273,7 +273,6 @@ export class CrmAdsComponent {
   }
 
   async load(): Promise<void> {
-    // An inverted range is flagged on «Hasta»; the last valid report stays.
     const seq = ++this.requestSeq;
     this.loading.set(true);
     this.error.set(null);

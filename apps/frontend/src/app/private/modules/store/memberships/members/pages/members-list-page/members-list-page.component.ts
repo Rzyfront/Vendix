@@ -46,6 +46,11 @@ import { MembershipsService } from '../../services';
 import { MemberBulkScannerModalComponent } from '../../components/member-bulk-scanner/member-bulk-scanner-modal.component';
 import { MembershipProgressComponent } from '../../components/membership-progress/membership-progress.component';
 import { membershipProgress } from '../../utils/membership-progress.util';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  urlOneOf,
+} from '../../../../../../../shared/services/list-url-state.service';
 
 interface MembersStats {
   total: number;
@@ -53,12 +58,6 @@ interface MembersStats {
   pending: number;
   expired: number;
 }
-
-import {
-  ListUrlConfig,
-  ListUrlStateService,
-  urlOneOf,
-} from '../../../../../../../shared/services/list-url-state.service';
 
 /** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
 const LIST_URL: ListUrlConfig = {

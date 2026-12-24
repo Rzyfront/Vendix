@@ -18,9 +18,12 @@ Historia: Como administrador de una tienda, quiero filtrar cualquier lista con u
 - [x] T5 pruebas y CI. Inline.
 - [x] T6 (S3, S4) auditoría final: Compras por día aunque la orden no tenga hora; calendario en lotes, billetera, alta de clientes, anuncios, libro auxiliar, registro de Vex y súper admin. Inline.
 - [x] T7 (S5) Cotizaciones, Remisiones, Rutas, Proveedores y Miembros conservan los filtros. Inline.
+- [x] T8 (S3, S4, S5, S6) corrección 1 de la revisión: Movimientos de la organización filtra y pagina en el servidor; Cajas pagina; Avisos de pago, Bitácora de accesos, Experiencias de compra y «Cancelar» de membresía conservan los filtros. Inline.
 
 ## Log
 - L1 (23-dic): encargo `filtros-app` (T6 de DECISIONES.md); las piezas compartidas vienen de #2095.
 - L2: S5 ya se cumplía en Productos y Órdenes (URL) y en Facturas y Asientos (estado en memoria). Producción de planta queda igual: su prueba fija que solo la planta va en el enlace (QUI-1065).
 - L3: no se probó en pantalla; el servidor de desarrollo está prohibido en este encargo.
 - L4: `purchase_orders.order_date` mezcla instantes y fechas sin hora, igual que `invoices.issue_date`: las dos usan `mixedDateFilter`.
+- L5 (23-dic, revisión 1, 84/100): la búsqueda del servidor de Movimientos de la organización usaba columnas que no existen y sumaba tienda y búsqueda en un mismo OR; ahora busca por producto, SKU, motivo y notas, y todo se cumple a la vez.
+- L6: queda para Rafael el rango con un solo extremo («Caduca hasta») y si «conservar al volver» aplica a las listas que este PR no tocó.

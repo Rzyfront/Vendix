@@ -92,4 +92,35 @@ describe('CashRegistersComponent — Cajas, Sesiones y Cierres', () => {
     component.onSessionsFilterChange({});
     expect(component.filtered_sessions().map((session) => session.id)).toEqual([1, 2]);
   });
+
+  it('más de 50 sesiones: se pasa de página en el servidor sin mover los indicadores', () => {
+    const component = create();
+    const range = { date_from: '2026-12-01', date_to: '2026-12-31' };
+    const older = { id: 3, status: 'closed', register: { name: 'Caja 3' } };
+    component.onTabChange('sessions');
+    getSessionHistory.and.returnValue(of({ data: [older], meta: { total: 120 } }));
+    component.onSessionsFilterChange(range);
+    expect(component.session_total_pages()).toBe(3);
+    expect(component.session_count()).toBe(120);
+
+    component.onSessionsPageChange(2);
+    expect(getSessionHistory.calls.mostRecent().args[0]).toEqual({ limit: 50, page: 2, ...range });
+    expect(component.session_view().page).toBe(2);
+    expect(component.open_sessions_count()).toBe(1);
+
+    component.onTabChange('closings');
+    component.onSessionsPageChange(3);
+    expect(getSessionHistory.calls.mostRecent().args[0]).toEqual({
+      status: 'closed',
+      limit: 50,
+      page: 3,
+      ...range,
+    });
+
+    // Cambiar el rango vuelve a la primera página de las dos pestañas.
+    component.onSessionsFilterChange({});
+    expect(getSessionHistory.calls.mostRecent().args[0]).toEqual({ status: 'closed', limit: 50 });
+    component.onTabChange('sessions');
+    expect(component.session_view().page).toBe(1);
+  });
 });
