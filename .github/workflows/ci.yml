@@ -980,6 +980,8 @@ jobs:
           src/domains/store/accounting/bank-reconciliation/statement-reconciliation.service.spec.ts
           src/domains/store/accounting/bank-reconciliation/bank-transactions.service.spec.ts
           src/domains/store/accounting/bank-reconciliation/reconciliation-isolation.spec.ts
+          src/domains/store/accounting/bank-reconciliation/bank-statements.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/parsers/statement-reader.service.spec.ts
           src/domains/store/products/products-bulk.service.spec.ts
           src/domains/store/products/products.service.spec.ts
           src/domains/store/products/services/product-variant.service.spec.ts

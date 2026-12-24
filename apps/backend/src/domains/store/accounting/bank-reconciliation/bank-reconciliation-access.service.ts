@@ -114,6 +114,24 @@ export class BankReconciliationAccessService {
     return others > 0;
   }
 
+  /**
+   * P12: los saldos de una cuenta compartida no salen a quien no la concilia.
+   * Con el interruptor apagado la cuenta se devuelve igual que siempre.
+   */
+  async hideBalances<T extends BankAccountAvailabilityRow>(
+    accounts: T[],
+  ): Promise<T[]> {
+    if (accounts.length === 0 || !(await this.isEnabled())) return accounts;
+    const policy = await this.policy();
+    return Promise.all(
+      accounts.map(async (account) =>
+        (await this.isResponsible(account, policy))
+          ? account
+          : { ...account, opening_balance: null, current_balance: null },
+      ),
+    );
+  }
+
   /** Líneas del banco que ve quien no es responsable: las de su tienda. */
   ownLinesWhere(store_id: number): Prisma.bank_transactionsWhereInput {
     return {

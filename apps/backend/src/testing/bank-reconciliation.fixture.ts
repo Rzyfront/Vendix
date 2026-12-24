@@ -2,6 +2,15 @@ import { Prisma } from '@prisma/client';
 import { matchesWhere } from './prisma-where-matcher';
 import { BankAccountsService } from '../domains/store/accounting/bank-reconciliation/bank-accounts.service';
 import { BankReconciliationAccessService } from '../domains/store/accounting/bank-reconciliation/bank-reconciliation-access.service';
+import { BankStatementsService } from '../domains/store/accounting/bank-reconciliation/bank-statements.service';
+import { BankTransactionsService } from '../domains/store/accounting/bank-reconciliation/bank-transactions.service';
+import { CsvStatementParser } from '../domains/store/accounting/bank-reconciliation/parsers/csv-statement.parser';
+import { Mt940StatementParser } from '../domains/store/accounting/bank-reconciliation/parsers/mt940-statement.parser';
+import { OfxStatementParser } from '../domains/store/accounting/bank-reconciliation/parsers/ofx-statement.parser';
+import { StatementParserFactory } from '../domains/store/accounting/bank-reconciliation/parsers/statement-parser.factory';
+import { StatementReaderService } from '../domains/store/accounting/bank-reconciliation/parsers/statement-reader.service';
+import { StatementAiReaderService } from '../domains/store/accounting/bank-reconciliation/statement-ai-reader.service';
+import { S3PathHelper } from '../common/helpers/s3-path.helper';
 import { ReconciliationMatchingService } from '../domains/store/accounting/bank-reconciliation/reconciliation-matching.service';
 import { ReconciliationService } from '../domains/store/accounting/bank-reconciliation/reconciliation.service';
 import { StatementReconciliationService } from '../domains/store/accounting/bank-reconciliation/statement-reconciliation.service';
@@ -27,17 +36,34 @@ export class BankReconciliationWorld {
   accounting = true;
   fiscal_scope: 'STORE' | 'ORGANIZATION' = 'STORE';
   store_id = STORE;
+  /** Extractor de tablas con IA encendido, y saldo de IA de la tienda. */
+  ai_active = true;
+  ai_quota = true;
+  /** Bucket en memoria. */
+  readonly files = new Map<string, Buffer>();
+  /** Lo que respondería la IA por página, y lo que se le envió. */
+  ai_answer: Row = { tables: [] };
+  readonly ai_calls: Row[] = [];
+  readonly ai_jobs: Row[] = [];
+  readonly audit_log: string[] = [];
 
   readonly tables: Record<string, Row[]> = {
     bank_accounts: [],
     bank_transactions: [],
     bank_reconciliations: [],
     bank_reconciliation_matches: [],
+    bank_statements: [],
     accounting_entries: [],
     payments: [],
     expenses: [],
     stores: [
-      { id: STORE, organization_id: ORGANIZATION, is_active: true },
+      {
+        id: STORE,
+        organization_id: ORGANIZATION,
+        is_active: true,
+        slug: 'tienda',
+        organizations: { id: ORGANIZATION, slug: 'org' },
+      },
       { id: SISTER_STORE, organization_id: ORGANIZATION, is_active: true },
     ],
   };
@@ -47,6 +73,10 @@ export class BankReconciliationWorld {
   readonly statement: StatementReconciliationService;
   readonly reconciliations: ReconciliationService;
   readonly matching: ReconciliationMatchingService;
+  readonly statements: BankStatementsService;
+  readonly uploads: BankTransactionsService;
+  /** El trabajo de la cola que lee con IA. */
+  runAiJob: (params: Row) => Promise<unknown> = async () => undefined;
 
   constructor() {
     this.prisma = this.buildPrisma();
@@ -84,6 +114,88 @@ export class BankReconciliationWorld {
       this.reconciliations,
       this.statement,
     );
+    const { statements, uploads } = this.buildUploads(accounts);
+    this.statements = statements;
+    this.uploads = uploads;
+  }
+
+  private buildUploads(accounts: BankAccountsService) {
+    const factory = new StatementParserFactory(
+      new CsvStatementParser(),
+      new OfxStatementParser(),
+      new Mt940StatementParser(),
+    );
+    const s3: any = {
+      putObjectEncrypted: async (key: string, body: Buffer) => {
+        this.files.set(key, body);
+        return { versionId: '1' };
+      },
+      downloadFile: async (key: string) => {
+        const file = this.files.get(key);
+        if (!file) throw new Error('NoSuchKey');
+        return file;
+      },
+      getPresignedUrl: async (_: string, seconds: number) =>
+        `https://s3.test/firmado?expira=${seconds}`,
+      listObjectVersions: async (prefix: string) => ({
+        versions: [...this.files.keys()]
+          .filter((key) => key.startsWith(prefix))
+          .map((key) => ({ key, version_id: '1' })),
+        next_key_marker: null,
+        next_version_id_marker: null,
+      }),
+      deleteFile: async (key: string) => void this.files.delete(key),
+    };
+    const reader = new StatementReaderService(factory);
+    const ai = new StatementAiReaderService(
+      this.prisma as any,
+      s3,
+      reader,
+      {
+        extract: async (options: Row) => {
+          this.ai_calls.push(options);
+          if (this.ai_answer instanceof Error) throw this.ai_answer;
+          return this.ai_answer;
+        },
+      } as any,
+      {} as any,
+      {
+        enqueue: async (kind: string, _: unknown[], params: Row) => {
+          this.ai_jobs.push({ kind, params });
+          return { job_id: String(this.ai_jobs.length) };
+        },
+      } as any,
+      {
+        register: (_: string, handler: any) => {
+          this.runAiJob = (params) => handler({ files: [], params });
+        },
+      } as any,
+      { get: () => ({ check: async () => ({ allowed: this.ai_quota }) }) } as any,
+    );
+    ai.onModuleInit();
+    const statements = new BankStatementsService(
+      this.prisma as any,
+      accounts,
+      this.access,
+      reader,
+      ai,
+      s3,
+      new S3PathHelper(),
+      {
+        logCustom: async (_: number, action: string) =>
+          void this.audit_log.push(action),
+      } as any,
+    );
+    return {
+      statements,
+      uploads: new BankTransactionsService(
+        this.prisma as any,
+        accounts,
+        factory,
+        this.access,
+        statements,
+      ),
+    };
   }
 
   // ─── Datos ─────────────────────────────────────────────────────────
@@ -341,13 +453,30 @@ export class BankReconciliationWorld {
         this.assertFields(table, args);
         return create(data);
       },
-      createMany: async ({ data }: Row) => {
-        data.forEach(create);
-        return { count: data.length };
+      createMany: async ({ data, skipDuplicates }: Row) => {
+        // La unicidad (cuenta, external_id) de la base.
+        const fresh = data.filter(
+          (row: Row, index: number) =>
+            !skipDuplicates ||
+            ![...this.tables[table], ...data.slice(0, index)].some(
+              (other) =>
+                row.external_id &&
+                other.bank_account_id === row.bank_account_id &&
+                other.external_id === row.external_id,
+            ),
+        );
+        fresh.forEach(create);
+        return { count: fresh.length };
       },
       update: async ({ where, data, ...args }: Row) => {
         this.assertFields(table, args);
-        return this.view(table, Object.assign(raw(where.id), data));
+        const row = raw(where.id);
+        for (const [key, value] of Object.entries<any>(data)) {
+          row[key] = value?.increment
+            ? (row[key] ?? 0) + value.increment
+            : value;
+        }
+        return this.view(table, row);
       },
       updateMany: async ({ where, data }: Row) => {
         const rows = read(where);
@@ -409,6 +538,9 @@ export class BankReconciliationWorld {
         settings: { bank_reconciliation: { enabled: this.enabled } },
         stores: { timezone: 'America/Bogota' },
       }),
+    };
+    unscoped.ai_engine_applications = {
+      findUnique: async () => ({ is_active: this.ai_active }),
     };
     client.withoutScope = () => unscoped;
     client.$queryRaw = async () => [];

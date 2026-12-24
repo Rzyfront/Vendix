@@ -6175,6 +6175,42 @@ export const ErrorCodes = {
     devMessage:
       'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
   },
+  BANK_RECONCILIATION_PERIOD_CLOSED: {
+    code: 'BANK_RECONCILIATION_PERIOD_CLOSED',
+    httpStatus: 409,
+    devMessage: 'Esas fechas ya están conciliadas en esta cuenta.',
+  },
+  BANK_STATEMENT_PASSWORD_REQUIRED: {
+    code: 'BANK_STATEMENT_PASSWORD_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'El PDF tiene clave. Escríbela para leerlo; no la guardamos.',
+  },
+  BANK_STATEMENT_PASSWORD_INCORRECT: {
+    code: 'BANK_STATEMENT_PASSWORD_INCORRECT',
+    httpStatus: 422,
+    devMessage: 'La clave no abre este PDF. Revísala e inténtalo otra vez.',
+  },
+  BANK_STATEMENT_NOT_RECOGNIZED: {
+    code: 'BANK_STATEMENT_NOT_RECOGNIZED',
+    httpStatus: 422,
+    devMessage: 'No reconocimos los movimientos de este extracto.',
+  },
+  BANK_STATEMENT_NOT_CONFIRMED: {
+    code: 'BANK_STATEMENT_NOT_CONFIRMED',
+    httpStatus: 409,
+    devMessage:
+      'El extracto no se puede cargar todavía. Revisa la cuenta, las fechas y los saldos.',
+  },
+  BANK_STATEMENT_NOT_FOUND: {
+    code: 'BANK_STATEMENT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos ese extracto.',
+  },
+  BANK_STATEMENT_AI_UNAVAILABLE: {
+    code: 'BANK_STATEMENT_AI_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage: 'La lectura con IA no está disponible para este archivo.',
+  },
   BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED: {
     code: 'BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED',
     httpStatus: 409,

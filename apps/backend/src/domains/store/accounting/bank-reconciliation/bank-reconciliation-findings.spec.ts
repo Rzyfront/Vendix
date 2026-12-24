@@ -12,18 +12,13 @@ import {
 import { AutoEntryService } from '../auto-entries/auto-entry.service';
 import { FiscalPeriodsService } from '../fiscal-periods/fiscal-periods.service';
 import { JournalEntryFlowService } from '../journal-entries/journal-entry-flow.service';
-import { BankTransactionsService } from './bank-transactions.service';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
-import { CsvStatementParser } from './parsers/csv-statement.parser';
-import { Mt940StatementParser } from './parsers/mt940-statement.parser';
-import { OfxStatementParser } from './parsers/ofx-statement.parser';
-import { StatementParserFactory } from './parsers/statement-parser.factory';
 
 /**
  * QUI-1330 · T0 — hallazgos H1 a H17 del plan, reproducidos.
  *
  * «Apagado» fija lo que hace hoy la tienda (no debe cambiar); «encendido», lo
- * corregido. H9, H10, H11, H14, H15 y H17 se confirman aquí y los resuelven
+ * corregido. H9, H10, H11, H15 y H17 se confirman aquí y los resuelven
  * las entregas siguientes. H16 es de pantalla: su prueba está en el frontend;
  * aquí queda la parte del servidor.
  */
@@ -73,33 +68,20 @@ describe('Hallazgos H1–H17 de la conciliación bancaria', () => {
       date_format: 'DD/MM/YYYY',
     };
     const imports = () => {
-      // La unicidad (cuenta, external_id) de la base.
-      const table = world.prisma.bank_transactions;
-      const createMany = table.createMany;
-      table.createMany = async ({ data }: any) => {
-        const taken = new Set(
-          world.tables.bank_transactions.map((row) => row.external_id),
-        );
-        const fresh = data.filter((row: any) => {
-          const isNew = !taken.has(row.external_id);
-          taken.add(row.external_id);
-          return isNew;
-        });
-        return createMany({ data: fresh });
+      const { uploads } = world;
+      // Los saldos los escribe la persona: este CSV no los trae.
+      const balances = { opening_balance: 0, closing_balance: 40000 };
+      return {
+        importStatement: (
+          id: number,
+          file: Buffer,
+          name: string,
+          mapping?: string,
+        ) => uploads.importStatement(id, file, name, mapping, balances),
+        previewImport: (id: number, file: Buffer, name: string) =>
+          uploads.previewImport(id, file, name),
+        remove: (id: number) => uploads.remove(id),
       };
-      return new BankTransactionsService(
-        world.prisma as any,
-        {
-          findOne: async () => world.tables.bank_accounts[0],
-          updateBalance: async () => undefined,
-        } as any,
-        new StatementParserFactory(
-          new CsvStatementParser(),
-          new OfxStatementParser(),
-          new Mt940StatementParser(),
-        ),
-        world.access,
-      );
     };
 
     it('H2 · apagado: las columnas elegidas no llegan y la carga falla', async () => {
@@ -199,8 +181,9 @@ describe('Hallazgos H1–H17 de la conciliación bancaria', () => {
     });
 
     it.each(['extracto.pdf', 'extracto.xlsx'])(
-      'H14 · %s no se puede leer (entrega siguiente)',
+      'H14 · apagado: %s no se puede leer (encendido, en bank-statements.service.spec)',
       async (filename) => {
+        world.enabled = false;
         world.account({ column_mapping: mapping });
         await expect(
           imports().importStatement(100, CSV, filename),
