@@ -49,8 +49,10 @@ import { AppSettingsDto } from './dto/settings-schemas.dto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
+  deepMergeSettings,
   getPersistableDefaultStoreSettings,
   mergeStoreSettingsWithDefaults,
+  type SettingsRecord,
 } from './defaults/default-store-settings';
 import { SettingsMigratorService } from './migrations/settings-migrator.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -81,6 +83,17 @@ interface StoreSlugChange {
   old: string;
   slug: string;
   organization_id: number;
+}
+
+/** Interruptores de `module_flows`: lo que `sent` no nombra queda como estaba. */
+function mergeModuleFlows(
+  current: unknown,
+  sent: unknown,
+): StoreSettings['module_flows'] {
+  return deepMergeSettings(
+    (current ?? {}) as SettingsRecord,
+    (sent ?? {}) as SettingsRecord,
+  ) as unknown as StoreSettings['module_flows'];
 }
 
 /**
@@ -682,6 +695,14 @@ export class SettingsService {
         // (`inventory.low_stock_threshold`, `hospitality.guest_email_*`)
         // under this lock: the ones this PATCH did not send keep what is stored.
         keepNotificationFlowSettingsNotSent(settings, fresh?.settings, sent);
+        // Dos interruptores de asientos seguidos llegan casi a la vez: se parte
+        // de lo guardado ahora, no de lo leído antes del candado.
+        if (sent.module_flows !== undefined || sent.accounting_flows) {
+          settings.module_flows = mergeModuleFlows(
+            mergeModuleFlows(stored.module_flows, sent.module_flows),
+            { accounting: sent.accounting_flows ?? {} },
+          );
+        }
         if (change) {
           await assertStoreSlugAvailable(tx.stores, {
             organization_id: change.organization_id,
@@ -1135,6 +1156,17 @@ export class SettingsService {
       }
 
       (updatedSettings as any).invoicing = merged_invoicing;
+    }
+
+    // `module_flows` se mezcla por clave, dos niveles adentro como `invoicing`:
+    // cada interruptor de Asientos automáticos manda solo el suyo. Con reemplazo
+    // de sección, apagar uno volvía a encender los demás y la tienda
+    // contabilizaba lo que había apagado.
+    if (dto.module_flows !== undefined) {
+      updatedSettings.module_flows = mergeModuleFlows(
+        currentSettings.module_flows,
+        dto.module_flows,
+      );
     }
 
     // @deprecated: Sync bidireccional eliminada. module_flows es source of truth.

@@ -387,6 +387,7 @@ jobs:
           src/domains/store/settings/settings.service.ciiu.spec.ts
           src/domains/organization/settings/settings.service.ciiu.spec.ts
           src/domains/store/settings/settings.service.dian-nit-warning.spec.ts
+          src/domains/store/settings/settings.service.vexi.spec.ts
           src/domains/store/settings/defaults/default-store-settings.spec.ts
           src/domains/organization/settings/settings.service.dian-nit-warning.spec.ts
           src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
@@ -1043,6 +1044,7 @@ jobs:
           src/domains/store/payroll/employees/employees.service.spec.ts
           src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
           src/domains/store/payroll/calculation/payroll-rules.service.spec.ts
+          src/domains/store/payroll/calculation/payroll-calculation.service.spec.ts
           src/ai-engine/tools/domains/payroll.tools.spec.ts
           src/domains/store/payroll/paystubs/paystub.service.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
@@ -1208,6 +1210,9 @@ jobs:
       - name: Límite de peso por pantalla
         working-directory: apps/frontend
         run: node scripts/bundle-budget.cjs dist/vendix
+      # Aquí y no en Audits: karma.conf.js carga sus plugins de node_modules.
+      - name: Configuración de Karma en CI
+        run: node --test apps/frontend/scripts/karma-ci.test.cjs
       # Sin Zone.js; watch=false para terminar y launcher CI sin sandbox.
       - name: Karma zoneless (subconjunto de regresiones)
         working-directory: apps/frontend
@@ -1944,6 +1949,7 @@ jobs:
           --include='**/organization/stores/utils/store-card-subtitle.util.spec.ts'
           --include='**/settings/imports/**/*.spec.ts'
           --include='**/settings/templates/shared/template-editor-layout.component.spec.ts'
+          --include='**/settings/templates/shared/template-removal.component.spec.ts'
           --include='**/settings/templates/email/email-template-draft.spec.ts'
           --include='**/settings/templates/email/email-template-editor.page.spec.ts'
           --include='**/templates/email/lib/utils/email-designer-blocks.spec.ts'

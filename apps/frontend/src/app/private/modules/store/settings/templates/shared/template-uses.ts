@@ -24,15 +24,26 @@ export const TEMPLATE_USE_KIND_ICON: Readonly<Record<TemplateUseKind, string>> =
   invoice_profile: 'receipt',
 };
 
+export interface TemplateUseLink {
+  readonly route: string;
+  readonly queryParams?: Readonly<Record<string, string>>;
+}
+
+/** «Notificaciones → Avisos a clientes», where each notice picks its template. */
+const CUSTOMER_NOTICES: TemplateUseLink = {
+  route: '/admin/settings/general/notificaciones',
+  queryParams: { seccion: 'clientes' },
+};
+
 /** Screen where the use is reassigned or switched off; `null` = none to link. */
-export const TEMPLATE_USE_KIND_ROUTE: Readonly<Record<TemplateUseKind, string | null>> = {
-  automatic_email: '/admin/settings/general/notificaciones',
-  order_event: '/admin/settings/general/venta',
-  product: '/admin/products',
-  campaign: '/admin/customers/segments',
-  workflow_node: '/admin/workflows',
+export const TEMPLATE_USE_KIND_LINK: Readonly<Record<TemplateUseKind, TemplateUseLink | null>> = {
+  automatic_email: CUSTOMER_NOTICES,
+  order_event: CUSTOMER_NOTICES,
+  product: { route: '/admin/products' },
+  campaign: { route: '/admin/customers/segments' },
+  workflow_node: { route: '/admin/workflows' },
   print_format: null,
-  invoice_profile: '/admin/invoicing/profiles',
+  invoice_profile: { route: '/admin/invoicing/profiles' },
 };
 
 /** «Notificación, Campaña» for a card; empty when nothing uses it. */
