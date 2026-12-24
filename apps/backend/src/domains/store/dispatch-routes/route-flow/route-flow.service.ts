@@ -68,6 +68,7 @@ import {
   QUICK_CLOSE_RELEASE_REASON,
   QuickCloseRow,
   QuickCloseSummary,
+  cardDueAfterReturns,
   declaredCashFromReceived,
   fromCents,
   nextOrderBalance,
@@ -2559,10 +2560,11 @@ export class RouteFlowService {
   }
 
   /**
-   * Sets `refund_due` and `credit_undiscounted` of every row. Per ORDER, not per
-   * remisión: an advance belongs to the order, so rejecting one remisión while
-   * another one collects its full value leaves money to give back. Only informs;
-   * the close neither refunds nor adjusts the receivable.
+   * Sets `refund_due`, `credit_undiscounted` and the datáfono figures of every
+   * row. Per ORDER, not per remisión: an advance belongs to the order, so
+   * rejecting one remisión while another one collects its full value leaves money
+   * to give back. Only informs; the close neither refunds nor adjusts the
+   * receivable or the pending datáfono payment.
    */
   private async assignReturnedMoney(
     stops: ReadonlyArray<SettleStopRecord>,
@@ -2574,7 +2576,10 @@ export class RouteFlowService {
       string,
       {
         owed: number;
+        /** Datáfono payment pending on the order. */
+        card_due: number;
         is_credit: boolean;
+        rows: QuickCloseRow[];
         lines: Array<{ row: QuickCloseRow; returned: number; written_off: number }>;
       }
     >();
@@ -2588,19 +2593,23 @@ export class RouteFlowService {
       const key = balance !== undefined ? `order:${note.order_id}` : `stop:${stop.id}`;
       let group = groups.get(key);
       if (!group) {
+        const card_due = resolveCardTerminalDue(note.order);
         group = {
           owed:
             balance !== undefined
-              ? moneyToCents(balance) + moneyToCents(resolveCardTerminalDue(note.order))
+              ? moneyToCents(balance) + moneyToCents(card_due)
               : // Without an order balance the remisión answers for itself.
                 quick || row.action !== 'deliver'
                 ? moneyToCents(derivePendingAmount(stop))
                 : 0,
+          card_due,
           is_credit,
+          rows: [],
           lines: [],
         };
         groups.set(key, group);
       }
+      group.rows.push(row);
       if (quick) {
         group.owed -=
           moneyToCents(row.collected_amount) + moneyToCents(row.withholding_amount);
@@ -2626,18 +2635,35 @@ export class RouteFlowService {
       });
     });
 
-    for (const [key, { owed, is_credit, lines }] of groups) {
-      if (lines.length === 0) continue;
+    for (const [key, group] of groups) {
+      const { owed, card_due, is_credit, lines } = group;
       // What the store already gave back for the registered returns.
       const refunded = facts.refunded.get(key) ?? 0;
       const refunds = refundOfReturned(lines, fromCents(Math.max(owed, 0)) + refunded);
       lines.forEach(({ row, returned }, i) => {
         row.refund_due = refunds[i];
-        if (is_credit) {
+        if (is_credit && !(card_due > 0)) {
           row.credit_undiscounted = fromCents(
             Math.max(moneyToCents(returned) - moneyToCents(refunds[i]), 0),
           );
         }
+      });
+      if (!(card_due > 0)) continue;
+      const returned = new Map(lines.map((l) => [l.row, l.returned]));
+      cardDueAfterReturns(
+        group.rows.map((row) => ({
+          due: row.card_due_amount,
+          returned: returned.get(row) ?? 0,
+          refund: row.refund_due,
+        })),
+        card_due,
+      ).forEach(({ due, undiscounted, covered }, i) => {
+        const row = group.rows[i];
+        row.card_due_amount = due;
+        row.card_undiscounted = undiscounted;
+        row.already_paid = fromCents(
+          moneyToCents(row.already_paid) + moneyToCents(covered),
+        );
       });
     }
   }
@@ -2836,9 +2862,10 @@ export class RouteFlowService {
       is_prepaid,
       needs_withholding: false,
       card_due_amount: delivered ? card_due : 0,
-      // Both need the whole order: see `assignReturnedMoney`.
+      // These need the whole order: see `assignReturnedMoney`.
       refund_due: 0,
       credit_undiscounted: 0,
+      card_undiscounted: 0,
       items: this.quickCloseItems(
         stop,
         returnedUnitsByLine(
@@ -2944,9 +2971,10 @@ export class RouteFlowService {
       is_prepaid,
       needs_withholding,
       card_due_amount: delivering ? card_due : 0,
-      // Both need the whole order: see `assignReturnedMoney`.
+      // These need the whole order: see `assignReturnedMoney`.
       refund_due: 0,
       credit_undiscounted: 0,
+      card_undiscounted: 0,
       items,
       error: null,
     };

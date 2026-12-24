@@ -28,6 +28,7 @@ Toda la ruta entregada y cobrada en una confirmación. Orquesta el camino detall
 - Lo quitado de una fila = `partial` con `delivered_only` y `restock`; prepagada o a crédito → `full`.
 - `refund_due` (solo avisa) se calcula por ORDEN en `assignReturnedMoney`: lo que volvió menos lo que la orden aún debe, sin importar la forma de pago; incluye lo registrado antes por el detallado. A crédito, lo que volvió y sigue en la deuda va en `credit_undiscounted`.
 - La diferencia es de efectivo: `declared_cash = expected_cash + (received − expected)`; el motivo queda en las notas de la ruta.
+- Datáfono pendiente con devolución: `card_due_amount` es lo que hay que cobrar por lo entregado y `card_undiscounted`, lo que volvió y el pago pendiente de la orden todavía incluye. Solo avisa: ese pago no se modifica.
 - Al cambiar `prepareSettle`/`applySettleInTx`/`close`, corre `quick-close.postgres.integration.spec.ts`: exige filas y eventos iguales por los dos caminos.
 - UI: `planilla-quick-close` (botón «Cierre rápido» del detalle).
 

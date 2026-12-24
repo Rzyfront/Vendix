@@ -147,6 +147,8 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     paid?: number;
     /** A crédito por cuotas, o libre (se cobra completo al entregar). */
     credit?: boolean | 'free';
+    /** Lo que falta se paga con datáfono al entregar: pago pendiente, saldo 0. */
+    terminal?: boolean;
     agent?: boolean;
   };
   type Shop = {
@@ -259,7 +261,7 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
           subtotal_amount: total,
           grand_total: total,
           total_paid: paid,
-          remaining_balance: total - paid,
+          remaining_balance: own[0].terminal ? 0 : total - paid,
           ...(own[0].credit ? {
                 payment_form: '2',
                 credit_type: own[0].credit === 'free' ? 'free' : 'installments',
@@ -292,6 +294,33 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
       if (paid > 0) {
         await db.payments.create({
           data: { order_id: order.id, amount: paid, currency: 'COP', state: 'succeeded' },
+        });
+      }
+      if (own[0].terminal) {
+        const system = await db.system_payment_methods.upsert({
+          where: { name: `voucher-${run}` },
+          update: {},
+          create: {
+            name: `voucher-${run}`,
+            display_name: 'Datáfono',
+            type: 'voucher',
+            provider: 'manual',
+          },
+        });
+        const key = { store_id: store.id, system_payment_method_id: system.id };
+        const method = await db.store_payment_methods.upsert({
+          where: { store_id_system_payment_method_id: key },
+          update: {},
+          create: key,
+        });
+        await db.payments.create({
+          data: {
+            order_id: order.id,
+            amount: total - paid,
+            currency: 'COP',
+            state: 'pending',
+            store_payment_method_id: method.id,
+          },
         });
       }
       for (const item of order.order_items) {
@@ -866,6 +895,63 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
         [0, 50],
         [50, 0],
       ]);
+    });
+
+    it('con datáfono pendiente dice cuánto cobrar de verdad y no toca ese pago', async () => {
+      const lines: Array<[number, number]> = [[5, 20_000]];
+      const shop = await openRoute([
+        { order: 'a', lines, terminal: true }, // vuelven 2 de 5
+        { order: 'b', lines, terminal: true }, // completa
+        { order: 'c', lines, terminal: true }, // rechazada
+        { order: 'd', lines, terminal: true, paid: 30_000 }, // con abono, vuelven 4
+        { order: 'e', lines: [[1, 60_000]], terminal: true, paid: 30_000 }, // rechazada
+        { order: 'e', lines: [[1, 40_000]], product: 1 }, // de 40.000 faltan 10.000
+        { order: 'f', lines, terminal: true }, // parcial registrada antes
+      ]);
+      await asStaff(shop, () =>
+        routes.settleStop(shop.routeId, shop.stopIds[6], {
+          result: 'partial',
+          collected_amount: 0,
+          change_amount: 0,
+          payment_method: 'prepaid',
+          partial_collection_mode: 'full',
+          partial_items: [
+            {
+              dispatch_note_item_id: shop.itemIds[6][0],
+              undelivered_quantity: 1,
+              reason: 'rejected_by_customer',
+              disposition: 'restock',
+            },
+          ],
+        }),
+      );
+      await drain();
+      const { preview } = await closeFast(shop, {
+        0: { action: 'deliver', back: [2] },
+        2: { action: 'reject' },
+        3: { action: 'deliver', back: [4] },
+        4: { action: 'reject' },
+      });
+      await drain();
+      expect(
+        preview.stops.map((s) => [
+          s.delivered_amount, s.card_due_amount, s.card_undiscounted, s.refund_due, s.already_paid,
+        ]),
+      ).toEqual([
+        [60_000, 60_000, 40_000, 0, 0],
+        [100_000, 100_000, 0, 0, 0],
+        [0, 0, 100_000, 0, 0],
+        [20_000, 0, 70_000, 10_000, 30_000],
+        [0, 0, 60_000, 0, 0],
+        [40_000, 10_000, 0, 0, 30_000],
+        [80_000, 80_000, 20_000, 0, 0],
+      ]);
+      expect(preview.summary.expected_total).toBe(0);
+      // El aviso es cierto: el pago de la orden sigue pendiente por el total.
+      const pending = await db.payments.findMany({
+        where: { order_id: shop.orderIds[0] },
+      });
+      expect(pending.map((p) => [p.state, Number(p.amount)])).toEqual([['pending', 100_000]]);
     });
 
     it('con abono y dos remisiones, rechazar una avisa lo que la otra cobra de más', async () => {

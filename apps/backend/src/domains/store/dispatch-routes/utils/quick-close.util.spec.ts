@@ -1,4 +1,5 @@
 import {
+  cardDueAfterReturns,
   declaredCashFromReceived,
   nextOrderBalance,
   quickCloseToken,
@@ -32,6 +33,7 @@ const row = (over: Partial<QuickCloseRow> = {}): QuickCloseRow => ({
   card_due_amount: 0,
   refund_due: 0,
   credit_undiscounted: 0,
+  card_undiscounted: 0,
   items: [
     {
       id: 1,
@@ -84,6 +86,26 @@ describe('Cierre rápido: reglas de cálculo (QUI-1376)', () => {
     // Dos remisiones de la orden: nunca suma más de lo pagado de más.
     expect(refundOfReturned([back(100), back(33.33)], 0.03)).toEqual([100, 33.3]);
     expect(refundOfReturned([], 0)).toEqual([]);
+  });
+
+  it('con datáfono se cobra solo lo entregado y dice cuánto sobra en el pago pendiente', () => {
+    const line = (due: number, returned = 0, refund = 0) => ({ due, returned, refund });
+    // Vuelven 2 de 5; no vuelve nada.
+    expect(cardDueAfterReturns([line(100, 40)], 100)).toEqual([
+      { due: 60, undiscounted: 40, covered: 0 },
+    ]);
+    expect(cardDueAfterReturns([line(100)], 100)).toEqual([
+      { due: 100, undiscounted: 0, covered: 0 },
+    ]);
+    // Abono de 30: lo que volvió primero baja lo que falta; 10 se devuelven.
+    expect(cardDueAfterReturns([line(70, 80, 10)], 70)).toEqual([
+      { due: 0, undiscounted: 70, covered: 0 },
+    ]);
+    // Dos remisiones con abono de 30: rechazada la primera, la otra debe 10.
+    expect(cardDueAfterReturns([line(0, 60), line(40)], 70)).toEqual([
+      { due: 0, undiscounted: 60, covered: 0 },
+      { due: 10, undiscounted: 0, covered: 30 },
+    ]);
   });
 
   it('solo cuenta como recaudo lo entregado y no pagado antes, por medio de pago', () => {

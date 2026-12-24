@@ -133,6 +133,48 @@ export function refundOfReturned(
   });
 }
 
+/**
+ * Datáfono still to be charged for each remisión of ONE order, given what came
+ * back. The pending payment of the order keeps its full value, so
+ * `undiscounted` is the part of it that nobody must charge.
+ */
+export function cardDueAfterReturns(
+  lines: ReadonlyArray<{
+    /** Pending on the datáfono for this remisión before returns (0: none). */
+    due: number;
+    returned: number;
+    /** Part of `returned` the customer had already paid. */
+    refund: number;
+  }>,
+  /** Datáfono payment pending on the whole order. */
+  order_due: number,
+): Array<{
+  due: number;
+  undiscounted: number;
+  /** Part of the remisión an advance of the order already covers. */
+  covered: number;
+}> {
+  let pending = Math.max(toCents(order_due), 0);
+  const undiscounted = lines.map((l) => {
+    const cents = Math.min(
+      Math.max(toCents(l.returned) - toCents(l.refund), 0),
+      pending,
+    );
+    pending -= cents;
+    return cents;
+  });
+  return lines.map((l, i) => {
+    const delivered = Math.max(toCents(l.due) - undiscounted[i], 0);
+    const cents = Math.min(delivered, pending);
+    pending -= cents;
+    return {
+      due: fromCents(cents),
+      undiscounted: fromCents(undiscounted[i]),
+      covered: fromCents(delivered - cents),
+    };
+  });
+}
+
 export interface QuickCloseItemRow {
   id: number;
   name: string;
@@ -170,8 +212,10 @@ export interface QuickCloseRow {
   is_prepaid: boolean;
   is_installments: boolean;
   needs_withholding: boolean;
-  /** Datáfono payment pending on the order; not a route collection. */
+  /** To charge with the datáfono for what was delivered; not a route collection. */
   card_due_amount: number;
+  /** Value that came back and the pending datáfono payment still includes. */
+  card_undiscounted: number;
   /** Money to give back: the customer had paid what came back to stock. */
   refund_due: number;
   /** Credit sale: value that came back and the customer's debt still includes. */

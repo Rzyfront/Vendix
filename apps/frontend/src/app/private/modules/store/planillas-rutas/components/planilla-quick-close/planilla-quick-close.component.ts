@@ -350,6 +350,16 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
                   Hay que devolverle {{ row.refund_due | currency }} al cliente por lo que volvió.
                 </p>
               }
+              @if (row.card_undiscounted > 0) {
+                <p class="px-3 pb-2 text-sm text-text-primary md:pl-11" data-testid="card-warning">
+                  <app-icon name="alert-triangle" [size]="14" class="mr-1 inline-block text-warning"></app-icon>
+                  @if (row.card_due_amount > 0) {
+                    Cobra con datáfono solo {{ row.card_due_amount | currency }}.
+                  }
+                  El pago pendiente de la orden todavía incluye
+                  {{ row.card_undiscounted | currency }} de lo que volvió.
+                </p>
+              }
               @if (row.credit_undiscounted > 0) {
                 <p class="px-3 pb-2 text-sm text-text-secondary md:pl-11" data-testid="credit-debt">
                   Venta a crédito: la deuda sigue incluyendo
@@ -643,6 +653,9 @@ export class PlanillaQuickCloseComponent implements OnInit {
         if (!result) return;
         this.preview.set(result.preview);
         this.previewKey.set(result.key);
+        // A remisión registered elsewhere drops its choice, so these figures no
+        // longer match the choices left: ask again instead of staying blocked.
+        if (!this.synced()) this.recalc$.next();
       });
   }
 

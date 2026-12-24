@@ -34,6 +34,7 @@ const row = (id: number, over: Partial<QuickCloseRow> = {}): QuickCloseRow => ({
   card_due_amount: 0,
   refund_due: 0,
   credit_undiscounted: 0,
+  card_undiscounted: 0,
   items: [
     {
       id: id * 10,
@@ -288,6 +289,23 @@ describe('PlanillaQuickCloseComponent (QUI-1376)', () => {
     expect(lastStops()).toEqual([{ stop_id: 2, action: 'release' }]);
   });
 
+  it('si otra persona registró una que yo había cambiado, recalcula y deja cerrar', async () => {
+    await open();
+    click('remove-1');
+    await settle();
+    // La respuesta trae la 1 ya registrada: mi elección sobre ella no cuenta.
+    const fresh = previewOf([row(1, { source: 'registered' }), row(2), paid], 20_000, 'token-4');
+    service.previewQuickClose.and.returnValue(of(fresh));
+    click('remove-2');
+    await settle();
+    await settle();
+    expect(lastStops()).toEqual([{ stop_id: 2, action: 'release' }]);
+    expect(submitBtn().disabled).toBeFalse();
+    const calls = service.previewQuickClose.calls.count();
+    await settle();
+    expect(service.previewQuickClose.calls.count()).toBe(calls);
+  });
+
   it('un doble toque manda una sola confirmación; si ya estaba cerrada, sale', async () => {
     await open();
     const pending = new Subject<any>();
@@ -336,6 +354,27 @@ describe('PlanillaQuickCloseComponent (QUI-1376)', () => {
     expect(el('row-2')!.textContent).toContain('sigue incluyendo');
     expect(el('row-2')!.textContent).toContain('$3000');
     expect(el('row-2')!.textContent).not.toContain('devolverle');
+  });
+
+  it('con datáfono y algo devuelto dice cuánto cobrar de verdad', async () => {
+    const card = { is_prepaid: true, collected_amount: 0 };
+    await open(
+      previewOf(
+        [
+          row(1, { ...card, card_due_amount: 6_000, card_undiscounted: 4_000 }),
+          row(2, { ...card, card_due_amount: 10_000 }),
+          row(3, { ...card, action: 'reject', card_undiscounted: 10_000 }),
+        ],
+        0,
+      ),
+    );
+    const text = (id: number) => el(`row-${id}`)!.textContent!.replace(/\s+/g, ' ');
+    expect(text(1)).toContain('Por cobrar con datáfono $6000');
+    expect(text(1)).toContain('Cobra con datáfono solo $6000.');
+    expect(text(1)).toContain('todavía incluye $4000 de lo que volvió');
+    expect(text(2)).not.toContain('todavía incluye');
+    expect(text(3)).toContain('todavía incluye $10000');
+    expect(text(3)).not.toContain('Cobra con datáfono');
   });
 
   it('con el teclado: flechas entre filas y Supr para sacar', async () => {

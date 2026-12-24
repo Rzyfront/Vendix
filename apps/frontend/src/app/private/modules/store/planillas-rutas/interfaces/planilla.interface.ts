@@ -452,6 +452,8 @@ export interface QuickCloseRow {
   refund_due: number;
   /** Credit sale: value that came back and the debt still includes. */
   credit_undiscounted: number;
+  /** Value that came back and the pending datáfono payment still includes. */
+  card_undiscounted: number;
   items: QuickCloseItemRow[];
   error: string | null;
 }
