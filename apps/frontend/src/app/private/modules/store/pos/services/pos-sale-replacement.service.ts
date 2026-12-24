@@ -20,6 +20,9 @@ type ReplacingCart = Pick<CartState, 'customer' | 'linkedOrderId' | 'replacesOrd
 export const REPLACED_SALE_UNREAD_MESSAGE =
   'Esta venta reemplaza una venta a crédito que aún no se ha podido cargar. En el aviso del Punto de Venta usa «Reintentar», o «Quitar» para vender sin reemplazarla.';
 
+export const replacedSaleCustomerMessage = (orderNumber: string): string =>
+  `Elige en esta venta al cliente de la orden ${orderNumber} y toca «Reintentar», o «Quitar» para vender sin reemplazarla.`;
+
 /**
  * QUI-1341 · Venta a crédito sin productos que la venta en curso reemplaza. Un
  * solo estado para el POS: lo muestran el aviso y el paso Cobro, y lo lee el
@@ -33,15 +36,26 @@ export class PosSaleReplacementService {
   readonly active = this.current.asReadonly();
   readonly creditTerms = computed(() => this.current()?.terms ?? null);
 
-  /** Se está leyendo la venta que el carrito recuerda. */
+  /** Se está leyendo la venta que el carrito recuerda o la que pide la entrada al POS. */
   readonly reading = signal(false);
 
   /**
-   * El carrito recuerda una venta por reemplazar que aún no se ha leído: cobrar
-   * así la soltaría en silencio y el cliente quedaría con las dos deudas.
+   * Venta por reemplazar con la que se entró al POS, mientras no se haya podido
+   * leer. No depende del carrito: vaciarlo o cambiarlo no la suelta.
+   */
+  readonly requested = signal<number | null>(null);
+
+  /**
+   * Hay una venta por reemplazar (la recuerda el carrito o se entró con ella) que
+   * aún no se ha leído: cobrar así la soltaría en silencio y el cliente quedaría
+   * con las dos deudas.
    */
   isUnread(cart: ReplacingCart | null | undefined): boolean {
-    return this.current() === null && cart?.replacesOrderId != null && cart.linkedOrderId == null;
+    return (
+      this.current() === null &&
+      (this.requested() ?? cart?.replacesOrderId) != null &&
+      cart?.linkedOrderId == null
+    );
   }
 
   /** Igual que {@link isUnread}, y le dice a la persona cómo seguir. */
@@ -52,10 +66,12 @@ export class PosSaleReplacementService {
   }
 
   start(replacement: CreditSaleReplacement): void {
+    this.requested.set(null);
     this.current.set(replacement);
   }
 
   clear(): void {
+    this.requested.set(null);
     this.current.set(null);
   }
 

@@ -154,6 +154,8 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
     let state: ReturnType<typeof signal<any>>;
     let getOrderById: jasmine.Spy;
     let error: jasmine.Spy;
+    let lookupCustomerById: jasmine.Spy;
+    let navigate: jasmine.Spy;
 
     /** Abre el POS con lo que usa el reemplazo; devuelve cómo salir de él. */
     const openPos = (query: Record<string, string> = {}, mode: 'quotation' | null = null) => {
@@ -163,9 +165,11 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
         saleReplacement: service,
         destroyRef: injector.get(DestroyRef),
         route: { snapshot: { queryParamMap: convertToParamMap(query) } },
-        router: { navigate: () => Promise.resolve(true) },
+        router: { navigate },
         toastService: { warning: toast.warning, error },
         ordersService: { getOrderById },
+        customerService: { lookupCustomerById },
+        onCustomerSelected: (customer: { id: number }) => state.update((current) => ({ ...current, customer })),
         isQuotationMode: () => mode === 'quotation',
         isLayawayMode: () => false,
         cartService: {
@@ -186,6 +190,10 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
       state = signal<any>({ ...cart(7), items: [{ id: 'a' }] });
       error = jasmine.createSpy('error');
       getOrderById = jasmine.createSpy('getOrderById').and.returnValue(of(replaceable));
+      lookupCustomerById = jasmine
+        .createSpy('lookupCustomerById')
+        .and.returnValue(of({ status: 'found', customer: { id: 7 } }));
+      navigate = jasmine.createSpy('navigate').and.resolveTo(true);
     });
 
     const leaveReplacing = () => {
@@ -335,6 +343,121 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
           expect(post.calls.mostRecent().args[1].replaces_order_id).toBeUndefined();
           leave();
         }
+      });
+
+      /** Como cajera que llega desde «Hacer venta nueva para este cliente». */
+      describe('en la primera entrada', () => {
+        const enter = () => openPos({ replaceOrder: '10' });
+        const broken = () => throwError(() => new Error('sin red'));
+
+        beforeEach(() => {
+          service.clear();
+          state.set({ ...cart(7), items: [{ id: 'a' }] });
+          navigate.calls.reset();
+        });
+
+        it('no cobra ni guarda mientras responde; al cargar, cobra y la reemplaza', async () => {
+          const reply = new Subject<any>();
+          getOrderById.and.returnValue(reply);
+          enter();
+          expect(service.isUnread(state())).toBeTrue();
+          expect(charge()).toBeFalse();
+          expect(toast.warning).toHaveBeenCalledOnceWith(REPLACED_SALE_UNREAD_MESSAGE);
+          expect(service.blocksUnconfirmed(state())).toBeTrue();
+          await expectAsync(sell()).toBeRejectedWithError(REPLACED_SALE_UNREAD_MESSAGE);
+          expect(post).not.toHaveBeenCalled();
+
+          reply.next(replaceable);
+          TestBed.tick();
+          expect(charge()).toBeTrue();
+          await sell();
+          expect(post.calls.mostRecent().args[1].replaces_order_id).toBe(10);
+        });
+
+        it('vaciar o cambiar el carrito mientras responde no suelta el freno', () => {
+          getOrderById.and.returnValue(NEVER);
+          enter();
+          state.set({ ...cart(8), items: [{ id: 'b' }] });
+          TestBed.tick();
+          expect(charge()).toBeFalse();
+        });
+
+        it('si falló la orden, sigue frenado hasta «Reintentar»', () => {
+          getOrderById.and.callFake(broken);
+          enter();
+          expect(service.reading()).toBeFalse();
+          expect(error).toHaveBeenCalledTimes(1);
+          expect(navigate).not.toHaveBeenCalled();
+          expect(charge()).toBeFalse();
+          getOrderById.and.returnValue(of(replaceable));
+          currentPos.retrySaleReplacement();
+          TestBed.tick();
+          expect(service.active()?.id).toBe(10);
+          expect(charge()).toBeTrue();
+        });
+
+        it('si falló el cliente, «Reintentar» lo trae y reemplaza', () => {
+          state.set({ ...cart(null) });
+          lookupCustomerById.and.returnValue(of({ status: 'error' }));
+          enter();
+          expect(charge()).toBeFalse();
+          lookupCustomerById.and.returnValue(of({ status: 'found', customer: { id: 7 } }));
+          currentPos.retrySaleReplacement();
+          TestBed.tick();
+          expect(state().customer.id).toBe(7);
+          expect(service.payload(state())).toEqual({ replaces_order_id: 10 });
+          expect(charge()).toBeTrue();
+        });
+
+        it('con productos agregados sin cliente dice a quién elegir y no suelta el reemplazo', () => {
+          state.set({ ...cart(null) });
+          getOrderById.and.callFake(broken);
+          enter();
+          state.update((current) => ({ ...current, items: [{ id: 'a' }] }));
+          getOrderById.and.returnValue(of(replaceable));
+          currentPos.retrySaleReplacement();
+          TestBed.tick();
+          expect(toast.warning.calls.mostRecent().args[0]).toContain('cliente de la orden ORD-10');
+          expect(charge()).toBeFalse();
+          state.update((current) => ({ ...current, customer: { id: 7 } }));
+          currentPos.retrySaleReplacement();
+          TestBed.tick();
+          expect(service.active()?.id).toBe(10);
+        });
+
+        it('si falló y sale del POS, al volver por el menú se retoma', () => {
+          getOrderById.and.callFake(broken);
+          enter()();
+          getOrderById.and.returnValue(of(replaceable));
+          openPos();
+          expect(service.active()?.id).toBe(10);
+        });
+
+        it('«Quitar» después de fallar deja cobrar sin reemplazar', async () => {
+          getOrderById.and.callFake(broken);
+          enter();
+          currentPos.dropSaleReplacement();
+          TestBed.tick();
+          expect(navigate).toHaveBeenCalledTimes(1);
+          expect(state().replacesOrderId).toBeUndefined();
+          expect(charge()).toBeTrue();
+          await sell();
+          expect(post.calls.mostRecent().args[1].replaces_order_id).toBeUndefined();
+        });
+
+        it('con la venta en curso de otro cliente, o si ya no se puede reemplazar, cobra como siempre', () => {
+          state.set({ ...cart(8), items: [{ id: 'b' }] });
+          enter()();
+          expect(charge()).toBeTrue();
+          expect(state().replacesOrderId).toBeUndefined();
+
+          state.set({ ...cart(7), items: [{ id: 'a' }] });
+          getOrderById.and.returnValue(of(previous));
+          enter();
+          expect(toast.warning).toHaveBeenCalledWith(ERROR_MESSAGES['ORD_REPLACE_NOT_AVAILABLE_001']);
+          expect(charge()).toBeTrue();
+          expect(state().replacesOrderId).toBeUndefined();
+        });
       });
 
       it('editar una orden guardada no se frena', () => {

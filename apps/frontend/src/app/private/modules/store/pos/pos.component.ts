@@ -109,7 +109,10 @@ import { PosCustomerModalComponent } from './components/pos-customer-modal.compo
 import { PosHolderWarningComponent } from './components/pos-holder-warning.component';
 import { PosSaleReplacementNoticeComponent } from './components/pos-sale-replacement-notice.component';
 import { ERROR_MESSAGES } from '../../../../core/utils/error-messages';
-import { PosSaleReplacementService } from './services/pos-sale-replacement.service';
+import {
+  PosSaleReplacementService,
+  replacedSaleCustomerMessage,
+} from './services/pos-sale-replacement.service';
 import {
   REPLACE_ORDER_PARAM,
   toCreditSaleReplacement,
@@ -1388,6 +1391,8 @@ export class PosComponent {
       !this.isEditMode() &&
       this.saleReplacement.isUnread(this.cartService.cartState()),
   );
+  /** Vuelve a leer la venta de `?replaceOrder=` (la usa «Reintentar»). */
+  private readRequestedSale?: () => void;
   private barcodeService = inject(PosBarcodeService);
   private productService = inject(PosProductService);
 
@@ -4810,7 +4815,35 @@ export class PosComponent {
     });
 
     if (!fromParam) return;
+    this.readRequestedSale = () => this.loadRequestedSale(orderId, () => requested.set(false));
+    this.readRequestedSale();
+  }
+
+  /**
+   * Lee la venta de `?replaceOrder=` y elige a su cliente. Hasta lograrlo no se
+   * cobra; si falla, queda pedida para «Reintentar» o «Quitar».
+   */
+  private loadRequestedSale(orderId: number, settled: () => void): void {
+    const cart = () => this.cartService.getCurrentState();
+    // El carrito también la recuerda, por si se sale del POS antes de leerla.
+    const remember = () => {
+      const { linkedOrderId, replacesOrderId } = cart();
+      if (linkedOrderId == null && replacesOrderId == null) this.cartService.setReplacedOrder(orderId);
+    };
+    const release = () => {
+      this.saleReplacement.clear();
+      if (cart().replacesOrderId === orderId) this.cartService.setReplacedOrder(null);
+      this.clearReplaceOrderParam();
+      settled();
+    };
+    const keepWaiting = () => {
+      this.saleReplacement.reading.set(false);
+      remember();
+    };
+
+    this.saleReplacement.requested.set(orderId);
     this.saleReplacement.reading.set(true);
+    remember();
     this.ordersService
       .getOrderById(String(orderId))
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -4822,35 +4855,52 @@ export class PosComponent {
           if (!replacement) {
             this.saleReplacement.reading.set(false);
             this.toastService.warning(ERROR_MESSAGES['ORD_REPLACE_NOT_AVAILABLE_001']);
-            this.clearReplaceOrderParam();
-            requested.set(false);
+            release();
             return;
           }
+          let customerFailed = false;
+          const action = () => resolveCustomerParamAction(cart(), replacement.customer_id);
+          /** Productos sin cliente: no se le asignan solos, los elige la persona. */
+          const needsCustomer = () =>
+            action() === 'blocked' && cart().linkedOrderId == null && cart().customer == null;
           const settle = () => {
             if (!this.saleReplacement.reading()) return;
+            if (needsCustomer() || (customerFailed && action() === 'apply')) {
+              keepWaiting();
+              return;
+            }
             this.saleReplacement.reading.set(false);
             // `start` va después del cliente: el efecto suelta un reemplazo ajeno.
-            if (resolveCustomerParamAction(this.cartService.getCurrentState(), replacement.customer_id) === 'skip-same') {
+            if (action() === 'skip-same') {
               this.saleReplacement.start(replacement);
+              settled();
             } else {
-              this.clearReplaceOrderParam();
+              release();
             }
-            requested.set(false);
           };
           applyCustomerParam<PosCustomer>(replacement.customer_id, {
-            getCartState: () => this.cartService.getCurrentState(),
+            getCartState: cart,
             fetchCustomer: (id) =>
-              this.customerService.lookupCustomerById(id).pipe(takeUntilDestroyed(this.destroyRef)),
+              this.customerService.lookupCustomerById(id).pipe(
+                tap((lookup) => (customerFailed = lookup.status === 'error')),
+                takeUntilDestroyed(this.destroyRef),
+              ),
             selectCustomer: (customer) => this.onCustomerSelected(customer),
-            warn: (message) => this.toastService.warning(message),
+            warn: (message) =>
+              this.toastService.warning(
+                this.saleReplacement.reading() && needsCustomer()
+                  ? replacedSaleCustomerMessage(replacement.order_number)
+                  : message,
+              ),
             clearParam: settle,
           });
         },
         error: () => {
           if (!this.saleReplacement.reading()) return;
-          this.saleReplacement.reading.set(false);
-          this.toastService.error('No se pudo cargar la venta anterior. Intenta de nuevo.');
-          this.clearReplaceOrderParam();
+          keepWaiting();
+          this.toastService.error(
+            'No se pudo cargar la venta anterior que esta reemplaza. Usa «Reintentar» antes de cobrar.',
+          );
         },
       });
   }
@@ -4892,6 +4942,10 @@ export class PosComponent {
   }
 
   retrySaleReplacement(): void {
+    if (this.saleReplacement.requested() != null) {
+      if (!this.saleReplacement.reading()) this.readRequestedSale?.();
+      return;
+    }
     const orderId = this.cartService.getCurrentState().replacesOrderId;
     if (orderId == null || this.saleReplacement.reading()) return;
     this.resumeSaleReplacement(orderId);
@@ -4899,7 +4953,7 @@ export class PosComponent {
 
   /** «Quitar»: la venta sigue sin reemplazar a ninguna, se haya leído o no. */
   dropSaleReplacement(): void {
-    if (this.saleReplacement.reading()) {
+    if (this.saleReplacement.reading() || this.saleReplacement.requested() != null) {
       this.saleReplacement.reading.set(false);
       this.clearReplaceOrderParam();
     }
