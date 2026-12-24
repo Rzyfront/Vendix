@@ -57,16 +57,19 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       expect(await world.statement.capabilities()).toEqual({
         enabled: true,
         basis: 'ledger',
+        allow_reopen: true,
       });
       world.accounting = false;
       expect(await world.statement.capabilities()).toEqual({
         enabled: true,
         basis: 'sales',
+        allow_reopen: true,
       });
       world.enabled = false;
       expect(await world.statement.capabilities()).toEqual({
         enabled: false,
         basis: null,
+        allow_reopen: false,
       });
     });
   });

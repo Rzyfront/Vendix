@@ -2808,6 +2808,16 @@ export class BankReconciliationSettingsDto {
   @IsOptional()
   @IsBoolean()
   enabled?: boolean;
+
+  @ApiProperty({
+    example: true,
+    required: false,
+    description:
+      'Quien tenga permiso puede reabrir una conciliación cerrada. En falso, nadie reabre.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  allow_reopen?: boolean;
 }
 
 /** Espejo de `store_settings.settings.product_options`. */

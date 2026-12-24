@@ -86,6 +86,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         create: jest.fn().mockResolvedValue({ id: 950, entry_number: 'AE-2026-000002' }),
       },
       bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
+      bank_reconciliation_adjustments: { findFirst: jest.fn().mockResolvedValue(null) },
       accounting_entry_lines: {
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
