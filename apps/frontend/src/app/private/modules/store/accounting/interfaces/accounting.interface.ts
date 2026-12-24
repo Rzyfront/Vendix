@@ -744,6 +744,14 @@ export interface AdjustmentApproval extends AdjustmentChoice {
   account_id?: number;
   amount: number;
   parts?: { concept: string; account_id: number; amount: number }[];
+  /** Obligatorio si alguna parte es una retención. */
+  withheld_by?: WithheldBy;
+}
+
+/** Quien practicó la retención: el banco o la pasarela. */
+export interface WithheldBy {
+  tax_id: string;
+  name: string;
 }
 
 export interface ReconciliationReview {

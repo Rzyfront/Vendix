@@ -70,6 +70,10 @@ export const CARD_FEE_PARTS = [
   'withholding_ica',
 ] as const;
 export type CardFeePart = (typeof CARD_FEE_PARTS)[number];
+/** Las que quedan a favor: la DIAN pide decir quién las practicó. */
+export const isWithholding = (concept: CardFeePart): boolean =>
+  concept.startsWith('withholding_');
+
 export const cardFeePartLabel = (part: CardFeePart): string =>
   part === 'card_fee' ? 'Comisión' : CONCEPT_LABELS[part];
 

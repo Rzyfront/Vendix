@@ -1515,7 +1515,22 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(list.cards()[0].left).toBe(0);
       expect(list.cards()[0].ready).toBeFalse();
       list.setPartAccount('withholding_source', 60);
+      // Una retención sin decir quién la practicó no se aprueba.
+      expect(all('withheld-by').length).toBe(1);
+      expect(list.cards()[0].ready).toBeFalse();
+      list.setWithheldBy('card_fee:1', { name: 'Bancolombia' });
+      for (const wrong of ['', '890903', '890.903.938-1', '8909039388']) {
+        list.setWithheldBy('card_fee:1', { tax_id: wrong });
+        expect(list.cards()[0].ready).withContext(wrong).toBeFalse();
+      }
+      list.setWithheldBy('card_fee:1', { tax_id: '890.903.938-8' });
       expect(list.cards()[0].ready).toBeTrue();
+      // El siguiente abono trae lo último escrito; se puede cambiar.
+      expect(list.cards()[1].withheld_by).toBeNull();
+      list.setPart('card_fee:2', 'withholding_source', 5);
+      expect(list.cards()[1].withheld_by?.name).toBe('Bancolombia');
+      list.setWithheldBy('card_fee:2', { name: 'Redeban' });
+      expect(list.cards()[0].withheld_by?.name).toBe('Bancolombia');
       list.setPart('card_fee:1', 'card_fee', 25);
       expect(list.cards()[0].ready).toBeFalse();
       list.setPart('card_fee:1', 'card_fee', 20);
@@ -1531,6 +1546,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
             { concept: 'card_fee', account_id: 50, amount: 20 },
             { concept: 'withholding_source', account_id: 60, amount: 10 },
           ],
+          withheld_by: { tax_id: '890.903.938-8', name: 'Bancolombia' },
         },
       ]);
     });

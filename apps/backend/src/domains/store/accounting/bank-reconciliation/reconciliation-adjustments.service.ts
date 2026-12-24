@@ -5,6 +5,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { BankAccountPolicy } from '../../../../common/helpers/bank-account-availability.helper';
+import { normalizeNit } from '../../../../common/utils/nit.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import {
   ensureFiscalMonthPeriodInTx,
@@ -39,6 +40,7 @@ import {
   explainLines,
   isAcquirer,
   isAcquirerFee,
+  isWithholding,
   money,
   namesBankCost,
 } from './statement-causes.util';
@@ -102,6 +104,13 @@ interface EntryPart {
   cents: number;
   /** Solo si no es la del asiento. */
   store_id?: number | null;
+  /** Quien practicó la retención. */
+  third_party?: {
+    third_party_document_type: string;
+    third_party_tax_id: string;
+    third_party_dv: string;
+    third_party_name: string;
+  };
 }
 
 const signed = (line: Pick<StatementLine, 'type' | 'amount'>): number =>
@@ -1536,10 +1545,16 @@ export class ReconciliationAdjustmentsService {
             store_id,
           }));
     }
+    const third_party = (item.parts ?? []).some(({ concept }) =>
+      isWithholding(concept),
+    )
+      ? this.withholder(item)
+      : undefined;
     const parts = (item.parts ?? []).map((part) => ({
       account_id: part.account_id,
       label: cardFeePartLabel(part.concept),
       cents: toCents(part.amount),
+      ...(isWithholding(part.concept) && { third_party }),
     }));
     if (parts.reduce((sum, part) => sum + part.cents, 0) !== total) {
       throw new VendixHttpException(
@@ -1547,6 +1562,26 @@ export class ReconciliationAdjustmentsService {
       );
     }
     return parts;
+  }
+
+  /** Sin tercero, la retención descuadra después la información exógena. */
+  private withholder({
+    withheld_by,
+  }: ApproveAdjustmentDto): NonNullable<EntryPart['third_party']> {
+    const { number, dv, dv_mismatch } = normalizeNit(withheld_by?.tax_id);
+    const name = withheld_by?.name.trim();
+    if (!/^\d{9}$/.test(number) || dv_mismatch || !name) {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_PARTS,
+        'Escribe el nombre y el NIT, de 9 dígitos, de quien practicó la retención: el banco o la pasarela.',
+      );
+    }
+    return {
+      third_party_document_type: 'NIT',
+      third_party_tax_id: number,
+      third_party_dv: dv,
+      third_party_name: name,
+    };
   }
 
   private userId(): number | null {
@@ -1666,6 +1701,7 @@ export class ReconciliationAdjustmentsService {
       account_id: part.account_id,
       debit_amount: side === 'debit' ? part.cents / 100 : 0,
       credit_amount: side === 'credit' ? part.cents / 100 : 0,
+      ...part.third_party,
     });
     const bank = {
       account_id: bank_account_id,

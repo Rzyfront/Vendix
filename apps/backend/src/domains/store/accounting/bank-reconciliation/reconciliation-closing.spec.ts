@@ -1246,7 +1246,24 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         { concept: 'withholding_source', account_id: SOURCE, amount: 15_000 },
         { concept: 'withholding_ica', account_id: ICA, amount: 4_140 },
       ] as const;
-      const item = { ...cardFee, amount: -48_890 };
+      const withheld_by = { tax_id: '890.903.938-8', name: ' Bancolombia ' };
+      const item = { ...cardFee, amount: -48_890, withheld_by };
+      // Una retención sin decir quién la practicó no se contabiliza.
+      for (const wrong of [
+        undefined,
+        { ...withheld_by, name: ' ' },
+        { ...withheld_by, tax_id: '890.903.938-1' },
+        { ...withheld_by, tax_id: '8909039388' },
+        { ...withheld_by, tax_id: '' },
+      ]) {
+        await expect(
+          world.adjustments.approve(1, [
+            { ...item, parts: [...parts], withheld_by: wrong },
+          ]),
+        ).rejects.toMatchObject(
+          code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_PARTS),
+        );
+      }
       // Sin repartir, o si la suma no da, no se contabiliza.
       for (const wrong of [
         { ...item, account_id: FEES },
@@ -1293,6 +1310,19 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         [ICA, 4_140, 0],
         [BANK_LEDGER_ACCOUNT, 0, 48_890],
       ]);
+      // Solo las retenciones tienen tercero.
+      const holder = {
+        third_party_document_type: 'NIT',
+        third_party_tax_id: '890903938',
+        third_party_dv: '8',
+        third_party_name: 'Bancolombia',
+      };
+      const [fee, vat, source, ica, bank] = entry.accounting_entry_lines;
+      expect(source).toMatchObject(holder);
+      expect(ica).toMatchObject(holder);
+      for (const line of [fee, vat, bank]) {
+        expect(line).not.toHaveProperty('third_party_tax_id');
+      }
       expect((await overview()).applied[0].parts).toMatchObject([
         { label: 'Comisión', amount: -25_000, account: { id: FEES } },
         { label: 'IVA de la comisión', amount: -4_750 },
