@@ -47,6 +47,12 @@ export interface CascadeTableInput {
    * the format signatures of R only. Never stored nor sent to K.
    */
   head_text?: string;
+  /**
+   * Table of the file this one corrects (`import_tables.id`): what the
+   * person decided there (module, movement, columns, «No importar») is their
+   * answer here too.
+   */
+  corrects?: bigint;
 }
 
 /** One run handed to the cascade. */

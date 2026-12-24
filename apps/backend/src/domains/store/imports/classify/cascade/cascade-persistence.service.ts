@@ -1,11 +1,12 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from './classifier-level';
 import { IMPORT_IGNORE_COLUMN } from './target-labels';
 import { cascadeTableRef } from './cascade.types';
-import type { CascadeFormatOp, CascadeRunResult, CascadeTableResult } from './cascade.types';
+import type { CascadeFormatOp, CascadeRunResult, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import type { MovementKind } from '../../contracts/imports-contract';
 
 /**
@@ -26,6 +27,8 @@ import type { MovementKind } from '../../contracts/imports-contract';
  * - What the person did WITHOUT a card also survives: «Importar esta hoja» /
  *   «Cambiar» (`decided_by.target.decided_by = 'user'`), a table they left out
  *   (stays `skipped`), the movement and the fields set in Columnas.
+ * - A corrected file takes over the person's choices of the table it replaces
+ *   (`inheritCorrected`).
  * - Tables of the same sources that the new analysis no longer finds become
  *   `skipped` and their decisions `obsolete` (never loaded, never shown).
  * - `classifier_payload` keeps the masked payload that went out (§3.4 rule
@@ -176,6 +179,22 @@ function leftOutByPerson(previous: PreviousTable | null): boolean {
   return target.decided_by === 'user' && (target.key ?? null) === null && !('confidence' in target);
 }
 
+/** Old column position → new one, by header (`import_tables.column_map` of the replaced table). */
+function columnsByHeader(
+  entries: readonly Record<string, unknown>[],
+  columns: readonly { index: number; header_key: string }[],
+): Map<number, number> {
+  const free = new Map<string, number[]>();
+  for (const column of columns) free.set(column.header_key, [...(free.get(column.header_key) ?? []), column.index]);
+  const out = new Map<number, number>();
+  for (const entry of entries) {
+    if (typeof entry.column_index !== 'number') continue;
+    const index = free.get(headerKey(String(entry.header ?? '')))?.shift();
+    if (index !== undefined) out.set(entry.column_index, index);
+  }
+  return out;
+}
+
 @Injectable()
 export class ImportCascadePersistenceService {
   private readonly logger = new Logger(ImportCascadePersistenceService.name);
@@ -189,18 +208,134 @@ export class ImportCascadePersistenceService {
   async persist(run: CascadePersistRun, result: CascadeRunResult): Promise<Map<string, bigint>> {
     const ids = new Map<string, bigint>();
     for (const table of result.tables) {
-      const { id, previous } = await this.upsertTable(run, table);
+      const id = await this.persistTable(run, table);
       ids.set(table.table_id, id);
-      const { kept, asked } = await this.replaceDecisions(run, id, table);
-      const uncarded = this.uncardedChoices(table, previous, kept, asked);
-      if (uncarded.length) await this.answerCards(run, id, uncarded);
-      const choices = [...kept, ...uncarded];
-      if (choices.length) await this.followPerson(run, id, table, choices);
-      if (leftOutByPerson(previous)) await this.keepLeftOut(run, id, previous!);
       if (table.classifier_payload_sha256) await this.auditPayload(run, id, table);
     }
     await this.skipStaleTables(run, result, ids);
     return ids;
+  }
+
+  /**
+   * One table, its cards and what the person had set there, all or nothing:
+   * a worker killed between the new mapping and the person's choices would
+   * leave a retry with nothing to restore them from.
+   */
+  private async persistTable(run: CascadePersistRun, table: CascadeTableResult): Promise<bigint> {
+    const write = () =>
+      this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const { id, previous } = await this.upsertTable(tx, run, table);
+        const { kept, asked } = await this.replaceDecisions(tx, run, id, table);
+        const uncarded = this.uncardedChoices(table, previous, kept, asked);
+        if (uncarded.length) await this.answerCards(tx, run, id, uncarded);
+        const choices = [...kept, ...uncarded];
+        if (choices.length) await this.followPerson(tx, run, id, table, choices, previous);
+        if (leftOutByPerson(previous)) await this.keepLeftOut(tx, run, id, previous!);
+        return id;
+      }) as Promise<bigint>;
+    try {
+      return await write();
+    } catch (err) {
+      // A concurrent attempt created it: same row, update it.
+      if ((err as { code?: string })?.code !== 'P2002') throw err;
+      return write();
+    }
+  }
+
+  /**
+   * Starts each table of a corrected file (`corrects`) from what the person
+   * decided in the table it replaces, before anything is classified. The new
+   * row is born as that table was — with its cards, its columns found again
+   * by header — so the analysis keeps those choices exactly as when it reads
+   * the same file again. What the levels decided there is decided anew. A
+   * table that already exists (job retry) is left as it is.
+   */
+  async inheritCorrected(run: CascadePersistRun, tables: readonly CascadeTableInput[]): Promise<void> {
+    for (const table of tables) {
+      if (table.corrects === undefined) continue;
+      const where = { run_id: run.run_id, store_id: run.store_id };
+      const key = { source_id: table.source_id, table_key: table.table_key };
+      if (await this.prisma.import_tables.findFirst({ where: { ...where, ...key }, select: { id: true } })) continue;
+      const old = (await this.prisma.import_tables.findFirst({
+        where: { ...where, id: table.corrects },
+        select: {
+          id: true,
+          status: true,
+          target_key: true,
+          movement: true,
+          column_map: true,
+          decided_by: true,
+          layout_ops: true,
+        },
+      })) as PreviousTable | null;
+      if (!old) continue;
+      const cards = await this.prisma.import_decisions.findMany({
+        where: { ...where, table_id: old.id, status: { not: 'obsolete' } },
+        select: {
+          kind: true,
+          impact: true,
+          options: true,
+          suggested: true,
+          suggested_by: true,
+          chosen: true,
+          chosen_by: true,
+          chosen_at: true,
+          status: true,
+        },
+      });
+      const entries = (Array.isArray(old.column_map) ? old.column_map : []).filter(isRecord);
+      const at = columnsByHeader(entries, table.table?.columns ?? []);
+      const moved = <T extends Record<string, unknown>>(value: T, prop: string): T | null => {
+        if (typeof value[prop] !== 'number') return value;
+        const index = at.get(value[prop] as number);
+        return index === undefined ? null : { ...value, [prop]: index };
+      };
+      const columns = entries.flatMap((e) => {
+        const entry = moved(e, typeof e.column_index === 'number' ? 'column_index' : 'split_of');
+        return entry ? [entry] : [];
+      });
+      const layout = (Array.isArray(old.layout_ops) ? old.layout_ops : []).filter(isRecord).flatMap((op) => {
+        const next = !op.suggested_by && typeof op.col === 'number' ? moved(op, 'col') : null;
+        return next ? [next] : [];
+      });
+      await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const created = await tx.import_tables.create({
+          data: {
+            ...where,
+            ...key,
+            organization_id: run.organization_id,
+            locator: table.locator.slice(0, 120),
+            status: old.status,
+            target_key: old.target_key,
+            movement: old.movement,
+            column_map: json(columns),
+            decided_by: old.decided_by === null ? Prisma.DbNull : json(old.decided_by),
+            layout: 'grid',
+            layout_ops: layout.length ? json(layout) : Prisma.DbNull,
+          },
+          select: { id: true },
+        });
+        const data = (cards as Record<string, unknown>[]).flatMap((card) => {
+          const ref = suggestedColumnRef(card.suggested);
+          const suggested = ref
+            ? moved(card.suggested as Record<string, unknown>, ref.startsWith('~') ? 'split_of' : 'column_index')
+            : card.suggested;
+          if (ref && !suggested) return [];
+          return [
+            {
+              ...card,
+              ...where,
+              organization_id: run.organization_id,
+              table_id: created.id,
+              options: json(card.options),
+              suggested: suggested === null ? Prisma.DbNull : json(suggested),
+              chosen: card.chosen === null ? Prisma.DbNull : json(card.chosen),
+            },
+          ];
+        });
+        if (data.length) await tx.import_decisions.createMany({ data: data as unknown as Prisma.import_decisionsCreateManyInput[] });
+      });
+    }
   }
 
   /**
@@ -324,16 +459,21 @@ export class ImportCascadePersistenceService {
   }
 
   /** Cards this analysis opened about something the person had already set. */
-  private async answerCards(run: CascadePersistRun, tableId: bigint, choices: readonly KeptChoice[]): Promise<void> {
+  private async answerCards(
+    db: Prisma.TransactionClient,
+    run: CascadePersistRun,
+    tableId: bigint,
+    choices: readonly KeptChoice[],
+  ): Promise<void> {
     const values = new Map(choices.map((c) => [decisionKey(c.kind, c.column), c.value]));
-    const open = await this.prisma.import_decisions.findMany({
+    const open = await db.import_decisions.findMany({
       where: { run_id: run.run_id, store_id: run.store_id, table_id: tableId, status: 'open' },
       select: { id: true, kind: true, suggested: true },
     });
     for (const card of open as { id: bigint; kind: string; suggested: unknown }[]) {
       const value = values.get(decisionKey(card.kind, suggestedColumnRef(card.suggested)));
       if (value === undefined) continue;
-      await this.prisma.import_decisions.updateMany({
+      await db.import_decisions.updateMany({
         where: { id: card.id, run_id: run.run_id, store_id: run.store_id },
         data: { status: 'resolved', chosen: json({ value }), chosen_by: 'user', chosen_at: new Date() },
       });
@@ -341,12 +481,17 @@ export class ImportCascadePersistenceService {
   }
 
   /** A table the person left out stays out, with its cards closed. */
-  private async keepLeftOut(run: CascadePersistRun, tableId: bigint, previous: PreviousTable): Promise<void> {
-    await this.prisma.import_tables.updateMany({
+  private async keepLeftOut(
+    db: Prisma.TransactionClient,
+    run: CascadePersistRun,
+    tableId: bigint,
+    previous: PreviousTable,
+  ): Promise<void> {
+    await db.import_tables.updateMany({
       where: { id: tableId, run_id: run.run_id, store_id: run.store_id },
       data: { status: 'skipped', decided_by: json(previous.decided_by) },
     });
-    await this.prisma.import_decisions.updateMany({
+    await db.import_decisions.updateMany({
       where: { table_id: tableId, run_id: run.run_id, store_id: run.store_id, status: 'open' },
       data: { status: 'obsolete' },
     });
@@ -354,10 +499,12 @@ export class ImportCascadePersistenceService {
 
   /** The table follows the movement / columns the person chose (carried over by `replaceDecisions`). */
   private async followPerson(
+    db: Prisma.TransactionClient,
     run: CascadePersistRun,
     tableId: bigint,
     table: CascadeTableResult,
     kept: readonly KeptChoice[],
+    previous: PreviousTable | null,
   ): Promise<void> {
     const data: Record<string, unknown> = {};
     const movement = kept.find((c) => c.kind === 'movement');
@@ -370,6 +517,12 @@ export class ImportCascadePersistenceService {
     // Stock column inside a non-inventory table (§5.3.2 b): the chosen movement
     // lives in `column_map[col].movement`; «No es stock» leaves it unmapped.
     const stock = new Map(kept.filter((c) => c.kind === 'column_movement' && c.column).map((c) => [c.column, c.value]));
+    // «Relacionar con…» has no card of its own: it follows its column.
+    const relations = new Map(
+      ((previous?.target_key === table.target.key ? (previous?.column_map ?? []) : []) as unknown[])
+        .filter((e): e is Record<string, unknown> => isRecord(e) && !!e.relation && e.decided_by === 'user')
+        .map((e) => [columnRef(e.column_index as number | null, e.split_of as number | undefined), e]),
+    );
     if (columns.size || stock.size) {
       data.column_map = json(
         this.columnMap(table).map((c) => {
@@ -395,12 +548,13 @@ export class ImportCascadePersistenceService {
                 ? { ...rest, field: null, confidence: null, decided_by: 'user' }
                 : { ...rest, movement: value as MovementKind, decided_by: 'user' };
           }
-          return entry;
+          const related = relations.get(ref);
+          return related && entry.field && related.field === entry.field ? { ...entry, relation: related.relation } : entry;
         }),
       );
     }
     if (!Object.keys(data).length) return;
-    await this.prisma.import_tables.updateMany({
+    await db.import_tables.updateMany({
       where: { id: tableId, run_id: run.run_id, store_id: run.store_id },
       data,
     });
@@ -503,6 +657,7 @@ export class ImportCascadePersistenceService {
    * re-analysed, so this does not read the run state.
    */
   private async upsertTable(
+    db: Prisma.TransactionClient,
     run: CascadePersistRun,
     table: CascadeTableResult,
   ): Promise<{ id: bigint; previous: PreviousTable | null }> {
@@ -513,7 +668,7 @@ export class ImportCascadePersistenceService {
       table_key: table.table_key,
     };
     const find = async (): Promise<PreviousTable | null> => {
-      const row = (await this.prisma.import_tables.findFirst({
+      const row = (await db.import_tables.findFirst({
         where,
         select: {
           id: true,
@@ -529,36 +684,24 @@ export class ImportCascadePersistenceService {
     };
     const existing = await find();
     if (existing) {
-      await this.prisma.import_tables.updateMany({
+      await db.import_tables.updateMany({
         where: { id: existing.id, run_id: run.run_id, store_id: run.store_id },
         data: this.tableData(table, existing.layout_ops),
       });
       return { id: existing.id, previous: existing };
     }
-    try {
-      const created = await this.prisma.import_tables.create({
-        data: {
-          ...this.tableData(table, null),
-          run_id: run.run_id,
-          store_id: run.store_id,
-          organization_id: run.organization_id,
-          source_id: table.source_id,
-          table_key: table.table_key,
-        },
-        select: { id: true },
-      });
-      return { id: created.id, previous: null };
-    } catch (err) {
-      // A concurrent attempt created it: same row, update it.
-      if ((err as { code?: string })?.code !== 'P2002') throw err;
-      const row = await find();
-      if (!row) throw err;
-      await this.prisma.import_tables.updateMany({
-        where: { id: row.id, run_id: run.run_id, store_id: run.store_id },
-        data: this.tableData(table, row.layout_ops),
-      });
-      return { id: row.id, previous: row };
-    }
+    const created = await db.import_tables.create({
+      data: {
+        ...this.tableData(table, null),
+        run_id: run.run_id,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        source_id: table.source_id,
+        table_key: table.table_key,
+      },
+      select: { id: true },
+    });
+    return { id: created.id, previous: null };
   }
 
   /**
@@ -568,6 +711,7 @@ export class ImportCascadePersistenceService {
    * the table still has) — and the cards the table had (`asked`).
    */
   private async replaceDecisions(
+    tx: Prisma.TransactionClient,
     run: CascadePersistRun,
     tableId: bigint,
     table: CascadeTableResult,
@@ -576,98 +720,96 @@ export class ImportCascadePersistenceService {
     const columnRefs = new Set(table.column_map.map((c) => columnRef(c.column_index, c.split_of)));
     const outcome = tableOutcome(table);
     const movements = new Set<string>([table.movement.kind, ...table.movement.alternatives].filter((m): m is NonNullable<typeof m> => !!m));
-    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      const previous = await tx.import_decisions.findMany({
-        where: { run_id: run.run_id, store_id: run.store_id, table_id: tableId, status: { not: 'obsolete' } },
-        select: {
-          id: true,
-          kind: true,
-          impact: true,
-          options: true,
-          suggested: true,
-          suggested_by: true,
-          chosen: true,
-          chosen_by: true,
-          chosen_at: true,
-          status: true,
-        },
-      });
-      const userChoices = new Map<string, { value: string; at: Date | null; row: (typeof previous)[number] }>();
-      for (const d of previous) {
-        const value = chosenValue(d.chosen);
-        if (d.chosen_by === 'user' && d.status === 'resolved' && value)
-          userChoices.set(decisionKey(d.kind, suggestedColumnRef(d.suggested)), { value, at: d.chosen_at, row: d });
-      }
-      if (previous.length) {
-        await tx.import_decisions.updateMany({
-          where: { id: { in: previous.map((d) => d.id) }, run_id: run.run_id, store_id: run.store_id },
-          data: { status: 'obsolete' },
-        });
-      }
-      const kept: KeptChoice[] = [];
-      const base = { run_id: run.run_id, store_id: run.store_id, organization_id: run.organization_id, table_id: tableId };
-      const data: Prisma.import_decisionsCreateManyInput[] = drafts.map((draft) => {
-        const column = columnRef(draft.column_index, draft.split_of);
-        const key = decisionKey(draft.kind, column);
-        const choice = userChoices.get(key);
-        const keep = !!choice && draft.options.some((o) => o.value === choice.value);
-        if (choice) userChoices.delete(key);
-        if (keep) kept.push({ kind: draft.kind, column, value: choice!.value });
-        return {
-          ...base,
-          kind: draft.kind,
-          impact: draft.impact,
-          options: json(draft.options),
-          // Ids, field keys and codes only: never the header (§4.2 rule 3, D15).
-          suggested: json({
-            value: draft.suggested,
-            column_index: draft.column_index ?? null,
-            ...(draft.split_of !== undefined ? { split_of: draft.split_of } : {}),
-            target_key: table.target.key,
-            confidence: draft.confidence ?? null,
-            details: draft.details ?? null,
-          }),
-          suggested_by: draft.suggested_by,
-          chosen: keep ? json({ value: choice!.value }) : draft.chosen ? json({ value: draft.chosen }) : Prisma.DbNull,
-          chosen_by: keep ? 'user' : draft.chosen_by,
-          chosen_at: keep ? choice!.at ?? new Date() : draft.chosen ? new Date() : null,
-          status: keep ? 'resolved' : draft.status,
-        };
-      });
-      // The new analysis decided alone what the person had chosen: keep it.
-      // Only what still fits the table: the same target (a choice made under
-      // another target means nothing for this one), a movement it allows, a
-      // column it still has.
-      for (const choice of userChoices.values()) {
-        const column = suggestedColumnRef(choice.row.suggested);
-        const sameTarget = suggestedField<string>(choice.row.suggested, 'target_key', 'string') === table.target.key;
-        let carry: boolean;
-        if (choice.row.kind === 'target') carry = choice.value === outcome;
-        else if (choice.row.kind === 'movement') carry = sameTarget && movements.has(choice.value);
-        else carry = column !== '' && !TABLE_KINDS.has(choice.row.kind) && sameTarget && columnRefs.has(column);
-        if (!carry) {
-          if (choice.row.kind === 'target')
-            this.logger.warn(`IMPORT_CASCADE_PERSON_TARGET_NOT_FOLLOWED run=${run.run_public_id} table=${tableId}`);
-          continue;
-        }
-        kept.push({ kind: choice.row.kind, column, value: choice.value });
-        data.push({
-          ...base,
-          kind: choice.row.kind,
-          impact: choice.row.impact,
-          options: json(choice.row.options),
-          suggested: choice.row.suggested === null ? Prisma.DbNull : json(choice.row.suggested),
-          suggested_by: choice.row.suggested_by,
-          chosen: json({ value: choice.value }),
-          chosen_by: 'user',
-          chosen_at: choice.at ?? new Date(),
-          status: 'resolved',
-        });
-      }
-      if (data.length) await tx.import_decisions.createMany({ data });
-      const asked = new Set(previous.map((d) => decisionKey(d.kind, suggestedColumnRef(d.suggested))));
-      return { kept, asked };
+    const previous = await tx.import_decisions.findMany({
+      where: { run_id: run.run_id, store_id: run.store_id, table_id: tableId, status: { not: 'obsolete' } },
+      select: {
+        id: true,
+        kind: true,
+        impact: true,
+        options: true,
+        suggested: true,
+        suggested_by: true,
+        chosen: true,
+        chosen_by: true,
+        chosen_at: true,
+        status: true,
+      },
     });
+    const userChoices = new Map<string, { value: string; at: Date | null; row: (typeof previous)[number] }>();
+    for (const d of previous) {
+      const value = chosenValue(d.chosen);
+      if (d.chosen_by === 'user' && d.status === 'resolved' && value)
+        userChoices.set(decisionKey(d.kind, suggestedColumnRef(d.suggested)), { value, at: d.chosen_at, row: d });
+    }
+    if (previous.length) {
+      await tx.import_decisions.updateMany({
+        where: { id: { in: previous.map((d) => d.id) }, run_id: run.run_id, store_id: run.store_id },
+        data: { status: 'obsolete' },
+      });
+    }
+    const kept: KeptChoice[] = [];
+    const base = { run_id: run.run_id, store_id: run.store_id, organization_id: run.organization_id, table_id: tableId };
+    const data: Prisma.import_decisionsCreateManyInput[] = drafts.map((draft) => {
+      const column = columnRef(draft.column_index, draft.split_of);
+      const key = decisionKey(draft.kind, column);
+      const choice = userChoices.get(key);
+      const keep = !!choice && draft.options.some((o) => o.value === choice.value);
+      if (choice) userChoices.delete(key);
+      if (keep) kept.push({ kind: draft.kind, column, value: choice!.value });
+      return {
+        ...base,
+        kind: draft.kind,
+        impact: draft.impact,
+        options: json(draft.options),
+        // Ids, field keys and codes only: never the header (§4.2 rule 3, D15).
+        suggested: json({
+          value: draft.suggested,
+          column_index: draft.column_index ?? null,
+          ...(draft.split_of !== undefined ? { split_of: draft.split_of } : {}),
+          target_key: table.target.key,
+          confidence: draft.confidence ?? null,
+          details: draft.details ?? null,
+        }),
+        suggested_by: draft.suggested_by,
+        chosen: keep ? json({ value: choice!.value }) : draft.chosen ? json({ value: draft.chosen }) : Prisma.DbNull,
+        chosen_by: keep ? 'user' : draft.chosen_by,
+        chosen_at: keep ? choice!.at ?? new Date() : draft.chosen ? new Date() : null,
+        status: keep ? 'resolved' : draft.status,
+      };
+    });
+    // The new analysis decided alone what the person had chosen: keep it.
+    // Only what still fits the table: the same target (a choice made under
+    // another target means nothing for this one), a movement it allows, a
+    // column it still has.
+    for (const choice of userChoices.values()) {
+      const column = suggestedColumnRef(choice.row.suggested);
+      const sameTarget = suggestedField<string>(choice.row.suggested, 'target_key', 'string') === table.target.key;
+      let carry: boolean;
+      if (choice.row.kind === 'target') carry = choice.value === outcome;
+      else if (choice.row.kind === 'movement') carry = sameTarget && movements.has(choice.value);
+      else carry = column !== '' && !TABLE_KINDS.has(choice.row.kind) && sameTarget && columnRefs.has(column);
+      if (!carry) {
+        if (choice.row.kind === 'target')
+          this.logger.warn(`IMPORT_CASCADE_PERSON_TARGET_NOT_FOLLOWED run=${run.run_public_id} table=${tableId}`);
+        continue;
+      }
+      kept.push({ kind: choice.row.kind, column, value: choice.value });
+      data.push({
+        ...base,
+        kind: choice.row.kind,
+        impact: choice.row.impact,
+        options: json(choice.row.options),
+        suggested: choice.row.suggested === null ? Prisma.DbNull : json(choice.row.suggested),
+        suggested_by: choice.row.suggested_by,
+        chosen: json({ value: choice.value }),
+        chosen_by: 'user',
+        chosen_at: choice.at ?? new Date(),
+        status: 'resolved',
+      });
+    }
+    if (data.length) await tx.import_decisions.createMany({ data });
+    const asked = new Set(previous.map((d) => decisionKey(d.kind, suggestedColumnRef(d.suggested))));
+    return { kept, asked };
   }
 
   private async auditPayload(run: CascadePersistRun, tableId: bigint, table: CascadeTableResult): Promise<void> {

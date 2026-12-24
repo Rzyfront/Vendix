@@ -188,6 +188,47 @@ describe('ImportCascadePersistenceService', () => {
     expect(kept[0]).toMatchObject({ status: 'resolved', chosen: { value: 'ignore' }, chosen_by: 'user' });
   });
 
+  it('reanalizar conserva la relación que la persona puso en una columna', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    await service.persist(RUN, run([tableResult({ decisions: [] })]));
+    const relation = { to_target: 'suppliers', to_field: 'name' };
+    Object.assign(prisma.tables[0].column_map[2], { field: 'supplier', decided_by: 'user', relation });
+    await service.persist(RUN, run([tableResult({ decisions: [] })]));
+    expect(prisma.tables[0].column_map[2]).toMatchObject({ field: 'supplier', decided_by: 'user', relation });
+  });
+
+  it('archivo corregido: nace con lo que la persona decidió, por encabezado, sin tocar la tabla vieja; el reintento no lo repite', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    await service.persist(RUN, run([tableResult()]));
+    const card = prisma.decisions.find((d: any) => d.kind === 'column');
+    Object.assign(card, { status: 'resolved', chosen: { value: 'sku' }, chosen_by: 'user' });
+    prisma.tables[0].layout_ops = [{ op: 'parse', col: 1, decimal: ',' }, { op: 'parse', col: 0, unit: 'kg', suggested_by: 'rule' }];
+    const before = JSON.stringify(prisma.tables[0], (_k, v) => (typeof v === 'bigint' ? `${v}` : v));
+    const [table] = new TableNormalizer().normalize({
+      table_key: 's3',
+      locator: 'Hoja1',
+      rows: [['Raro', 'Nueva', 'Cantidad'], ['x', 'y', '1'], ['z', 'w', '2']],
+    });
+    const fixed = { table_id: 'n', source_id: 2, table_key: 's3', locator: 'Hoja1', format: 'sheet' as const, table, corrects: prisma.tables[0].id };
+    await service.inheritCorrected(RUN, [fixed, { ...fixed, table_key: 's4', corrects: undefined }]);
+    await service.inheritCorrected(RUN, [fixed]);
+
+    expect(prisma.tables).toHaveLength(2);
+    expect(JSON.stringify(prisma.tables[0], (_k, v) => (typeof v === 'bigint' ? `${v}` : v))).toBe(before);
+    expect(prisma.tables[1]).toMatchObject({ source_id: 2, table_key: 's3', target_key: 'inventory_adjustments', store_id: 11 });
+    expect(prisma.tables[1].column_map.map((c: any) => [c.header, c.column_index])).toEqual([['Cantidad', 2], ['Raro', 0]]);
+    expect(prisma.tables[1].layout_ops).toEqual([{ op: 'parse', col: 2, decimal: ',' }]);
+    expect(prisma.decisions.filter((d: any) => d.table_id === prisma.tables[1].id)).toEqual([
+      expect.objectContaining({ kind: 'movement', status: 'open' }),
+      expect.objectContaining({ kind: 'column', chosen: { value: 'sku' }, chosen_by: 'user', suggested: expect.objectContaining({ column_index: 0 }) }),
+    ]);
+    // Another store never reads it.
+    await service.inheritCorrected({ ...RUN, store_id: 99 }, [{ ...fixed, table_key: 's9' }]);
+    expect(prisma.tables).toHaveLength(2);
+  });
+
   it('diferida y no soportada: estado, clave y enlace, sin decisiones', async () => {
     const prisma = memoryPrisma();
     const service = new ImportCascadePersistenceService(prisma);

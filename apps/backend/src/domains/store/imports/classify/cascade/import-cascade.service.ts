@@ -201,6 +201,8 @@ export class ImportCascadeService {
       organization_id: input.organization_id,
       user_id: input.user_id,
     };
+    // A corrected file starts from what the person decided in the old one.
+    if (this.persistence) await this.persistence.inheritCorrected(ref, input.tables);
     // A re-analysis classifies the tables whose target the person already
     // chose for THAT target (movement, columns, format), never another one.
     let effective = input;
