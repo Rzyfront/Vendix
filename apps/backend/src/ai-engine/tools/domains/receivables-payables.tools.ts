@@ -5,6 +5,7 @@ import {
 } from '../interfaces/tool.interface';
 import { AccountsReceivableService } from '../../../domains/store/accounts-receivable/accounts-receivable.service';
 import { AccountsPayableService } from '../../../domains/store/accounts-payable/accounts-payable.service';
+import { withReadMany } from '../read-many';
 
 /**
  * Familia receivables-payables de Vex (paso 8 del plan vex-agent).
@@ -106,7 +107,7 @@ function apLabel(ap: Record<string, any>): string {
 export function createReceivablesPayablesTools(
   deps: ReceivablesPayablesToolDeps,
 ): RegisteredTool[] {
-  return [
+  return withReadMany([
     // ─── list_receivables (READ) ─────────────────────────────────
     {
       name: 'list_receivables',
@@ -638,5 +639,5 @@ export function createReceivablesPayablesTools(
         };
       }),
     },
-  ];
+  ]);
 }

@@ -5,6 +5,7 @@ import { S3Service } from '../../../common/services/s3.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { DEFAULT_STORE_TIMEZONE } from '@common/utils/store-timezone.util';
 import { internalApiBase, internalAuthHeaders } from '../bridge/internal-http';
+import { withReadMany } from '../read-many';
 
 export interface ReportingToolDeps {
   s3: S3Service;
@@ -573,7 +574,7 @@ function resolveRowTotal(
 }
 
 export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[] {
-  return [
+  return withReadMany([
     // ─── A-2: analyze_report (READ) ────────────────────────────────
     {
       name: 'analyze_report',
@@ -915,5 +916,5 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
         }
       },
     },
-  ];
+  ]);
 }

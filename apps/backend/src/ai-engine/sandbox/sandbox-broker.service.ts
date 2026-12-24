@@ -146,7 +146,7 @@ export class SandboxBrokerService {
         throw new SandboxError('SANDBOX_DENIED');
       const limits = {
         ...SANDBOX_LIMITS,
-        concurrency: 1, // Initial audited list_products has no parallelSafe declaration.
+        concurrency: 1, // A script still reads one at a time.
         calls: Math.min(
           SANDBOX_LIMITS.calls,
           Math.max(0, 999 - invocation.durable.objective.budget.tools),

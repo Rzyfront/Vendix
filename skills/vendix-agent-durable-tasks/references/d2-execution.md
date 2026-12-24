@@ -36,7 +36,11 @@ Design notes: `docs/agentic-execution-D2.md`.
   Approved apply uses a deadline inside its live lease and accounts active time.
 - `ToolSchedulerService` accepts only explicitly audited
   `scheduling.parallelSafe` + `idempotent_read` tools, resource-key templates,
-  dependency metadata and max-result bytes. Today only `get_product` opts in.
+  dependency metadata and max-result bytes. The audited list is
+  `tools/parallel-reads.ts` (`PARALLEL_READS`; `SERIAL_READS` keeps the reason
+  of every other read) and the registry stamps the contract at registration.
+  The loop sends together each run of CONSECUTIVE audited reads when its turn
+  comes; writes, UI, plan and discovery calls keep their place in the order.
   Planning/UI/blocks/proposals/writes/dependent calls stay serial. Validate the
   ENTIRE batch before any dispatch; attribute rejection only to its culprit. An
   invalid-argument call is answered on its own (INVALID_ARGS, after its valid
