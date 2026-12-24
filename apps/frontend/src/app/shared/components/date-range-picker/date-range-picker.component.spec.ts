@@ -42,8 +42,19 @@ describe('DateRangePickerComponent', () => {
     expect(calendar.value()).toBeUndefined();
   });
 
+  it('acepta y emite un solo extremo', async () => {
+    const { emitted, calendar } = await setup({ initialFrom: '2026-12-01' });
+    expect(calendar.value()).toEqual(
+      jasmine.objectContaining({ start_date: '2026-12-01', end_date: '' }),
+    );
+    expect(calendar.requireBothEnds()).toBeFalse();
+    calendar.valueChange.emit({ start_date: '', end_date: '2026-12-05T18:30', preset: 'custom' });
+    expect(emitted).toEqual([{ from: null, to: '2026-12-05T18:30' }]);
+  });
+
   it('sin «Limpiar», un rango ya elegido no se puede vaciar', async () => {
     const { calendar } = await setup({ showClear: false, initialFrom: '2026-12-01', initialTo: '2026-12-05' });
     expect(calendar.emptyWhenUnset()).toBeFalse();
+    expect(calendar.requireBothEnds()).toBeTrue();
   });
 });

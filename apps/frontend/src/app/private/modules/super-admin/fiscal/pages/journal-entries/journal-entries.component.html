@@ -86,7 +86,6 @@
             [block]="true"
             [initialFrom]="dateRange.controls.from.value"
             [initialTo]="dateRange.controls.to.value"
-            [showClear]="false"
             (dateRangeChange)="dateRange.setValue({ from: $event.from ?? '', to: $event.to ?? '' })"
           ></app-date-range-picker>
         </div>

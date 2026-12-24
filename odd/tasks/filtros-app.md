@@ -19,6 +19,7 @@ Historia: Como administrador de una tienda, quiero filtrar cualquier lista con u
 - [x] T6 (S3, S4) auditoría final: Compras por día aunque la orden no tenga hora; calendario en lotes, billetera, alta de clientes, anuncios, libro auxiliar, registro de Vex y súper admin. Inline.
 - [x] T7 (S5) Cotizaciones, Remisiones, Rutas, Proveedores y Miembros conservan los filtros. Inline.
 - [x] T8 (S3, S4, S5, S6) corrección 1 de la revisión: Movimientos de la organización filtra y pagina en el servidor; Cajas pagina; Avisos de pago, Bitácora de accesos, Experiencias de compra y «Cancelar» de membresía conservan los filtros. Inline.
+- [x] T9 (S3, S4) corrección 2 de la revisión: el rango acepta sólo «Desde», sólo «Hasta» o ambos, con hora opcional; órdenes sin hora siempre en su día; hora en «Fecha de alta» de clientes. Inline.
 
 ## Log
 - L1 (23-dic): encargo `filtros-app` (T6 de DECISIONES.md); las piezas compartidas vienen de #2095.
@@ -27,3 +28,5 @@ Historia: Como administrador de una tienda, quiero filtrar cualquier lista con u
 - L4: `purchase_orders.order_date` mezcla instantes y fechas sin hora, igual que `invoices.issue_date`: las dos usan `mixedDateFilter`.
 - L5 (23-dic, revisión 1, 84/100): la búsqueda del servidor de Movimientos de la organización usaba columnas que no existen y sumaba tienda y búsqueda en un mismo OR; ahora busca por producto, SKU, motivo y notas, y todo se cumple a la vez.
 - L6: queda para Rafael el rango con un solo extremo («Caduca hasta») y si «conservar al volver» aplica a las listas que este PR no tocó.
+- L7 (23-dic, T30 de DECISIONES.md, Rafael): «Sí, claro, debe tener ambas, para dar mayor configurabilidad al uso de los filtros. Y con hora de inicio y fin.» Resuelve el rango de L6.
+- L8: un filtro opcional acepta un solo extremo; siguen cerrados (`requireBothEnds` o sin «Limpiar») panel principal, resumen de tiendas, disponibilidad de prestadores, asistente de remisiones, analíticas y reportes.

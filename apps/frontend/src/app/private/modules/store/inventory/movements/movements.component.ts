@@ -311,10 +311,8 @@ export class MovementsComponent implements OnInit, OnDestroy {
     if (this.search_term()) {
       query['search'] = this.search_term();
     }
-    if (this.date_range) {
-      query['start_date'] = this.date_range.start_date;
-      query['end_date'] = this.date_range.end_date;
-    }
+    if (this.date_range?.start_date) query['start_date'] = this.date_range.start_date;
+    if (this.date_range?.end_date) query['end_date'] = this.date_range.end_date;
 
     const sub = this.inventoryService.getMovements(query).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (response) => {
@@ -387,7 +385,7 @@ export class MovementsComponent implements OnInit, OnDestroy {
     if ('start_date' in values || 'end_date' in values) {
       const start_date = (values['start_date'] as string) || '';
       const end_date = (values['end_date'] as string) || '';
-      this.date_range = start_date && end_date ? { start_date, end_date } : null;
+      this.date_range = start_date || end_date ? { start_date, end_date } : null;
     }
     this.filters.update((f) => ({ ...f, page: 1 }));
     this.loadMovements();

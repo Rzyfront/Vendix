@@ -41,6 +41,15 @@ describe('MovementsComponent — rango de fechas', () => {
     expect(getMovements.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 25 });
   });
 
+  it('sólo «Desde» o sólo «Hasta» viaja sin el otro extremo', () => {
+    const { start_date, end_date } = range;
+    component.onFilterChange({ start_date, end_date: null });
+    expect(getMovements.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 25, start_date });
+    component.onFilterChange({ start_date: null, end_date });
+    expect(getMovements.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 25, end_date });
+    expect(getMovementStats.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 25, end_date });
+  });
+
   it('un rango vaciado desde el panel deja de filtrar', () => {
     component.onFilterChange({ ...range });
     component.onFilterChange({ start_date: '', end_date: '' });

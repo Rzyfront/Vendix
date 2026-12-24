@@ -113,6 +113,7 @@
           class="block"
           label="Fecha de alta"
           [block]="true"
+          [withTime]="true"
           [initialFrom]="filters().created_from || null"
           [initialTo]="filters().created_to || null"
           (dateRangeChange)="onCreatedRange($event)"

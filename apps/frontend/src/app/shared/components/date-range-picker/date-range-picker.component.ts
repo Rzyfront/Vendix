@@ -13,8 +13,9 @@ export interface DateRange {
 
 /**
  * Rango de días opcional para pantallas que manejan `{ from, to }`. Es el
- * calendario de `<vendix-date-range-filter>` con esa forma de datos: siempre
- * emite los dos extremos, o los dos en `null` al limpiar.
+ * calendario de `<vendix-date-range-filter>` con esa forma de datos. Un
+ * extremo en `null` no limita: puede llegar sólo `from`, sólo `to`, ambos o
+ * ninguno. Con `requireBothEnds` o sin «Limpiar» llegan siempre los dos.
  */
 @Component({
   selector: 'app-date-range-picker',
@@ -31,6 +32,7 @@ export interface DateRange {
       [withTime]="withTime()"
       [presetRange]="presetRange()"
       [emptyWhenUnset]="showClear() || !value()"
+      [requireBothEnds]="requireBothEnds() || !showClear()"
       (valueChange)="onChange($event)"
     ></vendix-date-range-filter>
   `,
@@ -43,6 +45,8 @@ export class DateRangePickerComponent {
   readonly label = input<string>('');
   /** El botón ocupa todo el ancho disponible. */
   readonly block = input<boolean>(false);
+  /** La consulta exige inicio y fin: no se acepta un solo extremo. */
+  readonly requireBothEnds = input<boolean>(false);
   /** Sólo si el servidor filtra por hora. */
   readonly withTime = input<boolean>(false);
 

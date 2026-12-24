@@ -222,8 +222,8 @@ export class StoreOrdersService {
   private handleDateRange(dateRange: string, params: URLSearchParams): void {
     const range = parseOrderDateRange(dateRange, currentStoreDay(this.storeTimezone()));
     if (!range) return; // Período no reconocido: no se filtra por fecha.
-    params.append('date_from', range.start_date);
-    params.append('date_to', range.end_date);
+    if (range.start_date) params.append('date_from', range.start_date);
+    if (range.end_date) params.append('date_to', range.end_date);
   }
 
   getOrders(query: OrderQuery = {}): Observable<PaginatedOrdersResponse> {

@@ -52,6 +52,11 @@ describe('StoreOrdersService — período de la lista', () => {
     expect(sent('2026-12-01T08:00~2026-12-05T17:30')).toEqual(['2026-12-01T08:00', '2026-12-05T17:30']);
   });
 
+  it('un solo extremo viaja solo', () => {
+    expect(sent('2026-12-01T08:00~')).toEqual(['2026-12-01T08:00', null]);
+    expect(sent('~2026-12-05')).toEqual([null, '2026-12-05']);
+  });
+
   it('un período desconocido no filtra', () => {
     expect(sent('otro')).toEqual([null, null]);
   });

@@ -93,6 +93,15 @@ describe('CashRegistersComponent — Cajas, Sesiones y Cierres', () => {
     expect(component.filtered_sessions().map((session) => session.id)).toEqual([1, 2]);
   });
 
+  it('un solo extremo también se le pide al servidor', () => {
+    const component = create();
+    component.onTabChange('sessions');
+    for (const only of [{ date_from: '2026-12-01T08:00' }, { date_to: '2026-12-05' }]) {
+      component.onSessionsFilterChange({ date_from: null, date_to: null, ...only });
+      expect(getSessionHistory.calls.mostRecent().args[0]).toEqual({ limit: 50, ...only });
+    }
+  });
+
   it('más de 50 sesiones: se pasa de página en el servidor sin mover los indicadores', () => {
     const component = create();
     const range = { date_from: '2026-12-01', date_to: '2026-12-31' };

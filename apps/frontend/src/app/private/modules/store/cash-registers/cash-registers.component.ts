@@ -499,7 +499,8 @@ export class CashRegistersComponent {
   readonly sessions_date_params = computed(() => {
     const date_from = this.sessions_filter_values()['date_from'];
     const date_to = this.sessions_filter_values()['date_to'];
-    return date_from && date_to ? { date_from, date_to } : null;
+    if (!date_from && !date_to) return null;
+    return { ...(date_from && { date_from }), ...(date_to && { date_to }) };
   });
 
   readonly filtered_registers = computed(() => {

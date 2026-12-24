@@ -408,6 +408,7 @@ export class DashboardComponent {
         endKey: 'end_date',
         calendar: true,
         emptyWhenUnset: true,
+        requireBothEnds: true,
       });
     }
     return filters;

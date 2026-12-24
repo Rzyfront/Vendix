@@ -35,6 +35,17 @@ describe('PurchaseOrderListComponent — rango de fechas', () => {
     );
     expect(component.hasFilters).toBeTrue();
 
+    for (const only of [{ start_date: range.start_date }, { end_date: range.end_date }]) {
+      component.onFilterChange({ start_date: null, end_date: null, ...only });
+      const { start_date, end_date } = getPurchaseOrders.calls.mostRecent().args[0];
+      expect({ start_date, end_date }).toEqual({
+        start_date: undefined,
+        end_date: undefined,
+        ...only,
+      });
+      expect(component.hasFilters).toBeTrue();
+    }
+
     component.clearFilters();
     const cleared = getPurchaseOrders.calls.mostRecent().args[0];
     expect(cleared.start_date).toBeUndefined();

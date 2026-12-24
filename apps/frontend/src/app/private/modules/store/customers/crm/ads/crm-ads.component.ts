@@ -99,7 +99,12 @@ const EMPTY = '—';
           </p>
           @if (report(); as r) {
             <p class="text-xs font-semibold text-text-primary">
-              Chats del {{ dateOnly(r.date_from) }} al {{ dateOnly(r.date_to) }} · ventana de
+              @if (r.date_from) {
+                Chats del {{ dateOnly(r.date_from) }} al {{ dateOnly(r.date_to) }}
+              } @else {
+                Chats hasta el {{ dateOnly(r.date_to) }}
+              }
+              · ventana de
               {{ r.window_days }} días
             </p>
           }

@@ -396,12 +396,14 @@ export class OptionsDropdownComponent {
     const end = values[endKey];
     const preset = values[presetKey];
 
-    if (typeof start !== 'string' || typeof end !== 'string' || !start || !end) {
-      return undefined;
-    }
+    const start_date = typeof start === 'string' ? start : '';
+    const end_date = typeof end === 'string' ? end : '';
+    // Un filtro opcional puede tener sólo «Desde» o sólo «Hasta».
+    const openEnded = filter.calendar && filter.emptyWhenUnset && !filter.requireBothEnds;
+    if (openEnded ? !start_date && !end_date : !start_date || !end_date) return undefined;
     return {
-      start_date: start,
-      end_date: end,
+      start_date,
+      end_date,
       preset: (typeof preset === 'string' && preset
         ? preset
         : undefined) as DateRangeFilter['preset'],

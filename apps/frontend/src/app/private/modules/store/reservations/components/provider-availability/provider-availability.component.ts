@@ -349,6 +349,8 @@ export class ProviderAvailabilityComponent {
       calendar: true,
       presetRange: 'fullPeriod',
       emptyWhenUnset: true,
+      // La cuadrícula pinta un día por columna: necesita inicio y fin.
+      requireBothEnds: true,
     },
     {
       key: 'slot_minutes',

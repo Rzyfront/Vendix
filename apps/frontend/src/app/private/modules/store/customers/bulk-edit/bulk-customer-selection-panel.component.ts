@@ -492,8 +492,9 @@ export class BulkCustomerSelectionPanelComponent {
   }
 }
 
-/** `2026-11-25` → `25/11/2026`. La fecha llega como ISO corto del input date. */
+/** `2026-11-25` → `25/11/2026`; con hora elegida, `25/11/2026 08:00`. */
 function formatDate(value: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
-  return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?/.exec(value);
+  if (!match) return value;
+  return `${match[3]}/${match[2]}/${match[1]}${match[4] ? ` ${match[4]}` : ''}`;
 }

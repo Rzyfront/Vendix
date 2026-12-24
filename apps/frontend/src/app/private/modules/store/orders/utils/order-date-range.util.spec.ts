@@ -33,11 +33,25 @@ describe('order-date-range.util', () => {
     ).toBe(`2026-12-20~${TODAY}`);
   });
 
-  it('ignora lo vacío, lo incompleto y lo que no entiende', () => {
-    for (const value of [null, '', 'cualquiera', '2026-12-01~', '2026-12-01~2026-12-05T99:00', 'a~b~c']) {
+  it('un solo extremo va y vuelve igual', () => {
+    for (const [start, end, text] of [
+      ['2026-12-01T08:00', '', '2026-12-01T08:00~'],
+      ['', '2026-12-05', '~2026-12-05'],
+    ]) {
+      expect(formatOrderDateRange({ start, end: end || null, preset: 'custom' }, TODAY)).toBe(text);
+      expect(parseOrderDateRange(text, TODAY)).toEqual({
+        start_date: start,
+        end_date: end,
+        preset: 'custom',
+      });
+    }
+  });
+
+  it('ignora lo vacío y lo que no entiende', () => {
+    for (const value of [null, '', 'cualquiera', '~', '2026-13~x', '2026-12-01~2026-12-05T99:00', 'a~b~c']) {
       expect(parseOrderDateRange(value, TODAY)).withContext(String(value)).toBeNull();
     }
-    expect(formatOrderDateRange({ start: TODAY, end: '', preset: '' }, TODAY)).toBeUndefined();
+    expect(formatOrderDateRange({ start: null, end: '', preset: '' }, TODAY)).toBeUndefined();
   });
 });
 

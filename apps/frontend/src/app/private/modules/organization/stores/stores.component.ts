@@ -400,6 +400,7 @@ export class StoresComponent implements OnInit {
         endKey: 'end_date',
         calendar: true,
         emptyWhenUnset: true,
+        requireBothEnds: true,
       });
     }
     return filters;

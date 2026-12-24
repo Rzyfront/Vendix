@@ -134,8 +134,7 @@ export function describeRange(start: string, end: string): string {
 }
 
 /**
- * Texto de un rango al que le puede faltar un extremo (enlaces y filtros
- * guardados cuando «Desde» y «Hasta» se elegían por separado).
+ * Texto de un rango al que le puede faltar un extremo: ese lado no limita.
  */
 export function describeOpenRange(start: unknown, end: unknown): string {
   const from = typeof start === 'string' ? start : '';

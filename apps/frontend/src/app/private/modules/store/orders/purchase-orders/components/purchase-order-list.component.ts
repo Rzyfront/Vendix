@@ -343,7 +343,7 @@ export class PurchaseOrderListComponent {
     this.selectedStatus = (values['status'] as string) || '';
     const start_date = (values['start_date'] as string) || '';
     const end_date = (values['end_date'] as string) || '';
-    this.dateRange = start_date && end_date ? { start_date, end_date } : null;
+    this.dateRange = start_date || end_date ? { start_date, end_date } : null;
   }
 
   /** Deja los filtros en la URL y recarga la lista. */
@@ -389,10 +389,8 @@ export class PurchaseOrderListComponent {
     if (this.searchTerm) {
       query.search = this.searchTerm;
     }
-    if (this.dateRange) {
-      query.start_date = this.dateRange.start_date;
-      query.end_date = this.dateRange.end_date;
-    }
+    if (this.dateRange?.start_date) query.start_date = this.dateRange.start_date;
+    if (this.dateRange?.end_date) query.end_date = this.dateRange.end_date;
 
     this.purchaseOrdersService
       .getPurchaseOrders(query)

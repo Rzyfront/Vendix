@@ -30,12 +30,15 @@ import {
   RANGE_SHORTCUTS,
   RangeShortcut,
   addDays,
-  describeRange,
+  describeOpenRange,
   resolveShortcut,
   shortDay,
 } from '../../utils/date-range-presets.util';
 
 const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+/** Extremo del rango: «Desde» o «Hasta». */
+type RangeEdge = 'start' | 'end';
 
 interface CalendarDay {
   key: string;
@@ -98,6 +101,9 @@ function countDays(from: string, to: string): number {
  * uno en celular), hora inicial y final, y un resumen de lo elegido. Nada se
  * aplica hasta tocar «Aplicar».
  *
+ * Un rango opcional también puede quedar abierto: sólo «Desde», sólo «Hasta» o
+ * ambos (T30). El extremo vacío no limita. `requireBothEnds` lo cierra.
+ *
  * Lo usa `<vendix-date-range-filter [calendar]="true">`; no se importa suelto.
  * El `<dialog>` nativo vive en la capa superior del navegador: atrapa el foco,
  * lo devuelve al botón al cerrar y ningún contenedor lo recorta.
@@ -116,12 +122,14 @@ export class DateRangeCalendarComponent {
   readonly presetRange = input<DatePresetRange>('toDate');
   /** El rango puede quedar vacío: «Limpiar» y «Aplicar» quitan el filtro. */
   readonly optional = input<boolean>(false);
+  /** La consulta necesita inicio y fin aunque el filtro sea opcional. */
+  readonly requireBothEnds = input<boolean>(false);
   readonly disabled = input<boolean>(false);
   /** Ocupa todo el ancho disponible (dentro del panel de filtros). */
   readonly block = input<boolean>(false);
   readonly note = input<string>('');
 
-  /** Rango aplicado. Vacío (`''`) sólo con `optional`. */
+  /** Rango aplicado. Un extremo vacío (`''`) no limita; sólo con `optional`. */
   readonly rangeChange = output<DateRangeFilter>();
 
   private readonly injector = inject(Injector);
@@ -140,6 +148,8 @@ export class DateRangeCalendarComponent {
   readonly today = signal('');
   /** Día con el foco del teclado; el único al que llega el tabulador. */
   readonly focusedDay = signal('');
+  /** Extremo que se tocó en «Desde»/«Hasta»; sin elegir, lo decide el borrador. */
+  private readonly pickedEdge = signal<RangeEdge | null>(null);
   private readonly hoveredDay = signal<string | null>(null);
   private readonly firstMonth = signal({ year: 2000, month: 0 });
   private readonly twoMonths = signal(true);
@@ -154,6 +164,17 @@ export class DateRangeCalendarComponent {
     }
   }
 
+  /** Se acepta sólo «Desde» o sólo «Hasta». */
+  readonly openEnded = computed(() => this.optional() && !this.requireBothEnds());
+
+  /** Extremo que recibe el próximo día tocado. */
+  readonly activeEdge = computed<RangeEdge>(
+    () => this.pickedEdge() ?? (this.start() && !this.end() ? 'end' : 'start'),
+  );
+
+  readonly startLabel = computed(() => this.edgeLabel(this.start()));
+  readonly endLabel = computed(() => this.edgeLabel(this.end()));
+
   readonly months = computed(() => {
     if (!this.isOpen()) return [];
     const { year, month } = this.firstMonth();
@@ -163,20 +184,34 @@ export class DateRangeCalendarComponent {
 
   /** Texto del botón: lo que hoy está aplicado. */
   readonly triggerLabel = computed(() => {
-    const value = this.value();
-    if (!value?.start_date || !value.end_date) return 'Elige las fechas';
-    return this.withTime()
-      ? describeRange(value.start_date, value.end_date)
-      : describeRange(rangeDay(value.start_date), rangeDay(value.end_date));
+    const { start_date = '', end_date = '' } = this.value() ?? {};
+    const complete = !!start_date && !!end_date;
+    if (!complete && !this.openEnded()) return 'Elige las fechas';
+    const text = this.withTime()
+      ? describeOpenRange(start_date, end_date)
+      : describeOpenRange(rangeDay(start_date), rangeDay(end_date));
+    return text || 'Elige las fechas';
   });
 
-  /** Rango del borrador; con sólo el inicio elegido, ese único día. */
+  /**
+   * Rango del borrador. Con un solo extremo queda abierto si se permite; si no,
+   * sólo el inicio elegido vale por ese único día.
+   */
   private readonly draft = computed<DateRangeFilter | null>(() => {
     const start = this.start();
-    if (!start) return null;
-    const end = this.end() ?? start;
     const fromTime = this.startTime() || RANGE_DAY_START;
     const toTime = this.endTime() || RANGE_DAY_END;
+    if (this.openEnded() && !!start !== !!this.end()) {
+      const at = (day: string | null, time: string, wholeDay: string) =>
+        !day ? '' : this.withTime() && time !== wholeDay ? `${day}T${time}` : day;
+      return {
+        start_date: at(start, fromTime, RANGE_DAY_START),
+        end_date: at(this.end(), toTime, RANGE_DAY_END),
+        preset: 'custom',
+      };
+    }
+    if (!start) return null;
+    const end = this.end() ?? start;
     const hours =
       this.withTime() && (fromTime !== RANGE_DAY_START || toTime !== RANGE_DAY_END);
     if (!hours) return { start_date: start, end_date: end, preset: this.preset() };
@@ -201,10 +236,12 @@ export class DateRangeCalendarComponent {
     if (!draft) return this.optional() ? 'Sin fechas: se muestra todo.' : 'Elige la fecha de inicio.';
     const from = rangeDay(draft.start_date);
     const to = rangeDay(draft.end_date);
-    const days = countDays(from, to);
     const hours = this.withTime()
       ? { from: `, ${this.startTime() || RANGE_DAY_START}`, to: `, ${this.endTime() || RANGE_DAY_END}` }
       : { from: '', to: '' };
+    if (!to) return `Desde el ${shortDay(from)}${hours.from}, sin fecha final.`;
+    if (!from) return `Hasta el ${shortDay(to)}${hours.to}, sin fecha inicial.`;
+    const days = countDays(from, to);
     const text = `Del ${shortDay(from)}${hours.from} al ${shortDay(to)}${hours.to} · ${days} ${days === 1 ? 'día' : 'días'}`;
     return this.end() ? text : `${text}. Toca otra fecha para el fin.`;
   });
@@ -249,15 +286,48 @@ export class DateRangeCalendarComponent {
 
   selectDay(day: string): void {
     const start = this.start();
+    const end = this.end();
+    const picked = this.pickedEdge();
     this.preset.set('custom');
     this.focusedDay.set(day);
-    if (!start || this.end() || day < start) {
-      this.start.set(day);
-      this.end.set(null);
+    if (this.activeEdge() === 'end') {
+      if (!start || day >= start) {
+        this.end.set(day);
+      } else if (picked) {
+        // «Hasta» elegido a propósito antes del inicio: el inicio ya no aplica.
+        this.start.set(null);
+        this.end.set(day);
+      } else {
+        this.start.set(day);
+      }
     } else {
-      this.end.set(day);
+      this.start.set(day);
+      // Con el rango completo, un día nuevo empieza otro rango.
+      if (end && (day > end || (start && !picked))) this.end.set(null);
     }
+    this.pickedEdge.set(null);
     this.hoveredDay.set(null);
+  }
+
+  pickEdge(edge: RangeEdge): void {
+    this.pickedEdge.set(edge);
+    const day = edge === 'start' ? this.start() : this.end();
+    if (!day) return;
+    this.focusedDay.set(day);
+    this.showDay(day);
+  }
+
+  /** Quita un extremo: el rango queda sin límite por ese lado. */
+  clearEdge(edge: RangeEdge): void {
+    if (edge === 'start') {
+      this.start.set(null);
+      this.startTime.set(RANGE_DAY_START);
+    } else {
+      this.end.set(null);
+      this.endTime.set(RANGE_DAY_END);
+    }
+    this.preset.set('custom');
+    this.pickedEdge.set(null);
   }
 
   selectShortcut(shortcut: RangeShortcut): void {
@@ -271,6 +341,7 @@ export class DateRangeCalendarComponent {
     this.startTime.set(RANGE_DAY_START);
     this.endTime.set(RANGE_DAY_END);
     this.preset.set('custom');
+    this.pickedEdge.set(null);
   }
 
   apply(): void {
@@ -297,8 +368,9 @@ export class DateRangeCalendarComponent {
 
   /** Día dentro del rango elegido, o del que quedaría al tocar el día señalado. */
   isInRange(day: string): boolean {
-    const start = this.start();
-    const end = this.end() ?? this.hoveredDay();
+    const hovered = this.hoveredDay();
+    const start = this.start() ?? (this.activeEdge() === 'start' ? hovered : null);
+    const end = this.end() ?? (this.activeEdge() === 'end' ? hovered : null);
     return !!start && !!end && day >= start && day <= end;
   }
 
@@ -320,7 +392,7 @@ export class DateRangeCalendarComponent {
     if (!target) return;
     event.preventDefault();
     this.focusDay(target);
-    if (this.start() && !this.end()) this.hoveredDay.set(target);
+    if (!!this.start() !== !!this.end()) this.hoveredDay.set(target);
   }
 
   private focusDay(day: string): void {
@@ -354,16 +426,21 @@ export class DateRangeCalendarComponent {
     this.start.set(from && rangeDay(from));
     this.end.set(to && rangeDay(to));
     this.preset.set(value?.preset ?? 'custom');
+    this.pickedEdge.set(null);
     if (resetTimes) {
       this.startTime.set((from && rangeTime(from)) || RANGE_DAY_START);
       this.endTime.set((to && rangeTime(to)) || RANGE_DAY_END);
     }
     // El fin queda a la vista, a la derecha: lo reciente es lo más consultado.
-    const anchor = this.end() ?? this.today();
+    const anchor = this.end() ?? this.start() ?? this.today();
     const { year, month } = monthOf(anchor);
     const first = new Date(year, month - (this.twoMonths() ? 1 : 0), 1);
     this.firstMonth.set({ year: first.getFullYear(), month: first.getMonth() });
     this.focusedDay.set(anchor);
+  }
+
+  private edgeLabel(day: string | null): string {
+    return day ? shortDay(day) : 'Sin límite';
   }
 
   private resolveToday(): string {
