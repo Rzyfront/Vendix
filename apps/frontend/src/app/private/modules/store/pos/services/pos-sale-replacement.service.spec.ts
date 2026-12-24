@@ -433,6 +433,27 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
           expect(service.active()?.id).toBe(10);
         });
 
+        it('si falta elegir al cliente, el aviso fijo y «Cobrar» lo dicen; no culpan a la carga', () => {
+          const fixture = TestBed.createComponent(PosSaleReplacementNoticeComponent);
+          const notice = () => {
+            fixture.componentRef.setInput('unread', service.isUnread(state()));
+            fixture.detectChanges();
+            return fixture.nativeElement.textContent as string;
+          };
+          state.set({ ...cart(null), items: [{ id: 'a' }] });
+          enter();
+          expect(notice()).toContain('Elige al cliente de la orden ORD-10');
+          expect(notice()).not.toContain('No se pudo cargar');
+          toast.warning.calls.reset();
+          expect(charge()).toBeFalse();
+          expect(toast.warning.calls.mostRecent().args[0]).toContain('cliente de la orden ORD-10');
+
+          // Si al reintentar falla la conexión, el motivo vuelve a ser la carga.
+          getOrderById.and.callFake(broken);
+          currentPos.retrySaleReplacement();
+          expect(notice()).toContain('No se pudo cargar');
+        });
+
         it('si vuelve por el menú con el carrito vacío, elige al cliente y la retoma', async () => {
           state.set({ ...cart(null) });
           getOrderById.and.callFake(broken);

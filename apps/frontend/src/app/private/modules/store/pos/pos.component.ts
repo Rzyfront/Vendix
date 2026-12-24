@@ -4846,6 +4846,7 @@ export class PosComponent {
     };
 
     this.saleReplacement.requested.set(orderId);
+    this.saleReplacement.customerPendingOf.set(null);
     this.saleReplacement.reading.set(true);
     remember();
     this.ordersService
@@ -4871,6 +4872,7 @@ export class PosComponent {
             if (!this.saleReplacement.reading()) return;
             if (needsCustomer() || (customerFailed && action() === 'apply')) {
               keepWaiting();
+              if (needsCustomer()) this.saleReplacement.customerPendingOf.set(replacement.order_number);
               return;
             }
             this.saleReplacement.reading.set(false);

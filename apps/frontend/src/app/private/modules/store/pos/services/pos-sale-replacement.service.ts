@@ -46,6 +46,12 @@ export class PosSaleReplacementService {
   readonly requested = signal<number | null>(null);
 
   /**
+   * Número de la venta que sí cargó pero espera que se elija a su cliente: el
+   * carrito tiene productos y ninguno elegido. `null` = lo que falta es cargarla.
+   */
+  readonly customerPendingOf = signal<string | null>(null);
+
+  /**
    * Hay una venta por reemplazar (la recuerda el carrito o se entró con ella) que
    * aún no se ha leído: cobrar así la soltaría en silencio y el cliente quedaría
    * con las dos deudas.
@@ -61,17 +67,20 @@ export class PosSaleReplacementService {
   /** Igual que {@link isUnread}, y le dice a la persona cómo seguir. */
   blocksUnread(cart: ReplacingCart | null | undefined): boolean {
     if (!this.isUnread(cart)) return false;
-    this.toast.warning(REPLACED_SALE_UNREAD_MESSAGE);
+    const pending = this.customerPendingOf();
+    this.toast.warning(pending ? replacedSaleCustomerMessage(pending) : REPLACED_SALE_UNREAD_MESSAGE);
     return true;
   }
 
   start(replacement: CreditSaleReplacement): void {
     this.requested.set(null);
+    this.customerPendingOf.set(null);
     this.current.set(replacement);
   }
 
   clear(): void {
     this.requested.set(null);
+    this.customerPendingOf.set(null);
     this.current.set(null);
   }
 
