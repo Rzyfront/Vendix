@@ -16,6 +16,7 @@ import {
   IMPORT_AI_APP_KEYS,
 } from './import-ai.application';
 import { CRM_CHAT_ORDER_DRAFT_APPLICATION } from './crm-chat-order-ai.application';
+import { BANK_RECONCILIATION_CAUSES_APPLICATION } from './bank-reconciliation-ai.application';
 import { PAYMENT_VALIDATION_AI_APPLICATIONS } from './payment-validation-ai.application';
 
 export interface SeedAIEngineAppsResult {
@@ -170,6 +171,8 @@ Example D — a line with "IBUA $65/u" in an "Otros imp." column (value per unit
     ...PAYMENT_VALIDATION_AI_APPLICATIONS,
     // QUI-1312 — orden desde los mensajes seleccionados de la Bandeja.
     CRM_CHAT_ORDER_DRAFT_APPLICATION,
+    // QUI-1330 — causa de un movimiento del banco (apagada).
+    BANK_RECONCILIATION_CAUSES_APPLICATION,
     {
       key: 'invoice_ocr_ingredient',
       ai_feature_category: 'async_queue',

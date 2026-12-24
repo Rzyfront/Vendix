@@ -9957,6 +9957,7 @@ model accounting_entries {
   payroll_runs                payroll_runs[]
   bank_reconciliation_matches bank_reconciliation_matches[]
   bank_reconciliation_match_items bank_reconciliation_match_items[]
+  bank_reconciliation_adjustment bank_reconciliation_adjustments?
   depreciation_entries        depreciation_entries[]        @relation("depreciation_accounting_entry")
   intercompany_entries        intercompany_transactions[]   @relation("ic_entry")
   intercompany_counterparts   intercompany_transactions[]   @relation("ic_counterpart")
@@ -12058,6 +12059,9 @@ model bank_transactions {
   counterparty     String?                    @db.VarChar(255)
   /// QUI-1330: extracto del que salió (nulo en lo importado antes).
   bank_statement_id Int?
+  /// QUI-1330: causa que sugirió la IA; `unknown` = preguntó y no supo.
+  ai_cause         String?                    @db.VarChar(30)
+  ai_confidence    Decimal?                   @db.Decimal(4, 3)
   is_reconciled    Boolean                    @default(false)
   imported_at      DateTime?                  @default(now()) @db.Timestamp(6)
   created_at       DateTime?                  @default(now()) @db.Timestamp(6)
@@ -12141,6 +12145,12 @@ model bank_reconciliations {
   book_balance  Decimal? @db.Decimal(14, 2)
   /// Cruces que una persona deshizo: el automático no los repite.
   undone_matches Json?
+  /// Registros de Vendix que quedaron pendientes al cerrar con nota: pasan al
+  /// periodo siguiente. Nulo si está abierta o cerró sin pendientes.
+  pending_items  Json?
+
+  adjustments bank_reconciliation_adjustments[]
+  closings    bank_reconciliation_closings[]
 
   @@index([bank_account_id, period_start])
 }
@@ -12201,6 +12211,49 @@ model bank_reconciliation_match_items {
   @@index([accounting_entry_id])
   @@index([payment_id])
   @@index([expense_id])
+}
+
+/// QUI-1330 — ajuste que una persona aprobó o descartó. La propuesta se calcula
+/// al leer; aquí queda qué se decidió, quién y cuándo.
+model bank_reconciliation_adjustments {
+  id                   Int      @id @default(autoincrement())
+  reconciliation_id    Int
+  concept              String   @db.VarChar(30)
+  /// `approved` | `discarded`.
+  status               String   @db.VarChar(12)
+  /// Lo que mueve la cuenta del banco: positivo entra.
+  amount               Decimal  @db.Decimal(14, 2)
+  bank_transaction_ids Int[]    @default([])
+  account_id           Int?
+  accounting_entry_id  Int?     @unique
+  /// Lo que se propuso: origen, cuenta, valor y confianza. Nulo si lo armó la
+  /// persona.
+  suggestion           Json?
+  decided_by_user_id   Int?
+  created_at           DateTime @default(now()) @db.Timestamp(6)
+
+  reconciliation   bank_reconciliations @relation(fields: [reconciliation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  accounting_entry accounting_entries?  @relation(fields: [accounting_entry_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([reconciliation_id])
+}
+
+/// QUI-1330 — cada cierre de una conciliación, con su informe tal como quedó.
+/// Reabrir no lo borra.
+model bank_reconciliation_closings {
+  id                  Int       @id @default(autoincrement())
+  reconciliation_id   Int
+  closed_at           DateTime  @default(now()) @db.Timestamp(6)
+  closed_by_user_id   Int?
+  note                String?   @db.VarChar(1000)
+  report              Json
+  reopened_at         DateTime? @db.Timestamp(6)
+  reopened_by_user_id Int?
+  reopen_reason       String?   @db.VarChar(500)
+
+  reconciliation bank_reconciliations @relation(fields: [reconciliation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([reconciliation_id])
 }
 
 // ===== FIXED ASSETS DOMAIN =====

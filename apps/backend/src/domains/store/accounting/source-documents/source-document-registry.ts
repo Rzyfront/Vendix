@@ -273,6 +273,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   vat_declaration_correction: doc('Corrección de IVA', null),
   vat_declaration_reversal: doc('Reversión de IVA', null),
   manual_journal_entry: doc('Manual', null),
+  // Conciliación bancaria (QUI-1330)
+  bank_reconciliation: doc('Ajuste de conciliación bancaria', null),
+  'bank_reconciliation.rounding': doc('Redondeo de conciliación bancaria', null),
 };
 
 /** `source_type` de las reversiones genéricas: `source_id` = asiento original. */
