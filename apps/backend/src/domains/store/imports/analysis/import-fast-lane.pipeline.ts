@@ -465,7 +465,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     };
     let aiWork: ImportAiWork | null = null;
     // Whatever its name said when it was uploaded: the bytes decide (§16.1).
-    const refusal = detectedFormatRefusal(verification.detected);
+    const refusal = detectedFormatRefusal(verification.detected, buffer);
     let problem: { code: string; message: string } | null = refusal
       ? { code: 'format_unsupported', message: refusal.message }
       : verification.error

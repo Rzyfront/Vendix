@@ -2119,6 +2119,19 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
       await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
     });
 
+    it.each([
+      ['Tipo Mov', 'ENT', 'SAL'],
+      ['Clase', 'Positivo', 'Negativo'],
+      ['Signo', '+', '-'],
+    ])('sin fecha, «%s» con %s y %s también lo dice', async (header, entry, exit) => {
+      const w = world();
+      const { run, tableId } = await analyzed(w, AUTHOR, [['A1', 'Café', entry, '10'], ['A1', 'Café', exit, '3']], {
+        ...CREATE,
+        column_map: map(['SKU', 'Producto', header, 'Cantidad'], ['sku', 'name']),
+      });
+      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+    });
+
     it('un borrador que ya estaba en Ajustes no se confirma', async () => {
       const w = world();
       const { run } = await analyzed(w, AUTHOR, KARDEX_ROWS, {
@@ -2126,6 +2139,8 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
         movement: 'initial_stock',
         column_map: map(KARDEX, [null, 'sku', null, null, 'quantity']),
       });
+      // The button is off before trying, not only refused afterwards.
+      expect(await at(w, run)).toMatchObject({ confirm_mode: 'load', can_confirm: false });
       expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('stock_history');
       expect(fresh(w, run).status).toBe('ready');
     });
@@ -2235,10 +2250,11 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
 
     Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'chart_of_accounts', movement: 'chart_upsert' });
     Object.assign(fresh(w, run), { status: 'partial', undo_until: new Date(Date.now() + 86_400_000) });
-    for (const attempt of [
+    const attempts: (() => Promise<unknown>)[] = [
       () => w.lifecycle.continuePartial(run.public_id),
       () => w.lifecycle.assertRetryInScope(run.public_id),
-    ]) {
+    ];
+    for (const attempt of attempts) {
       expect(reasonOf(await expectHttp(asUser(AUTHOR, attempt), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('target_off');
     }
     expect(fresh(w, run).status).toBe('partial');

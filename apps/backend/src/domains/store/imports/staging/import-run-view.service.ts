@@ -286,7 +286,10 @@ export class ImportRunViewService {
     });
     const openDecisions = decisions.filter((d) => d.status === 'open');
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
-    const canConfirm = this.canConfirm(run, tables, sources, openDecisions, countsByTable);
+    // §18.3: the same refusal `confirm` gives, before the person tries.
+    const canConfirm =
+      this.canConfirm(run, tables, sources, openDecisions, countsByTable) &&
+      !(confirmMode === 'load' && (await this.loadsStockHistory(run, tables)));
     // §5.5: what the person asking cannot load blocks their «Importar».
     // Saving the file writes in no module, so it asks for no permission (§18.2).
     const missingPermissions = isAuthor && confirmMode === 'load'

@@ -743,7 +743,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
 
     const book = { Clientes: customers(2), Productos: [PRODUCT_HEADERS, ...products(4)] };
     await addFile(a, run, 'lista v2.xlsx', xlsx(book), source.id);
-    const live = Object.fromEntries((await liveTables(run)).map((t) => [t.locator, t]));
+    const live: Record<string, Row> = Object.fromEntries((await liveTables(run)).map((t) => [t.locator, t]));
     expect(Object.values(live).map((t) => t.target_key).sort()).toEqual(['customers', 'products']);
     expect((await rowsOf(run, live.Productos)).map((r) => [r.data.sku, r.data.name])).toEqual([
       ['SKU-NUEVO', 'Producto 1'],
@@ -1227,7 +1227,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(table).toMatchObject({ target_key: null, status: 'unsupported', unsupported_kind: 'inventory_movements' });
     await expect(
       edit(a, run, (s, revision) => s.moveTable(run.public_id, table.id, { revision, target_key: 'inventory_adjustments' })),
-    ).rejects.toBeDefined();
+    ).rejects.toMatchObject({ errorCode: 'IMPORT_ROW_INVALID' });
   });
 
   it('B1 · un kardex con «Tipo» tampoco, ni pasando por Productos ni al analizar otra vez', async () => {
@@ -1254,6 +1254,36 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(table).toMatchObject({ target_key: 'products', decided_by: { stock_history: true } });
     expect(JSON.stringify(table.column_map)).not.toContain('stock_quantity');
     await expect(toAdjustments()).rejects.toMatchObject({ errorCode: 'IMPORT_ROW_INVALID' });
+  });
+
+  it('B1 · un kardex sin fecha y abreviado («Tipo Mov» ENT / SAL) tampoco llega a ajustes', async () => {
+    const run = await analyzed(a, {
+      'existencias.csv': csv([
+        ['Código', 'Producto', 'Tipo Mov', 'Cantidad', 'Bodega'],
+        ['A1', 'Café', 'ENT', 10, 'Principal'],
+        ['A1', 'Café', 'SAL', 3, 'Principal'],
+      ]),
+    });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, status: 'unsupported', unsupported_kind: 'inventory_movements' });
+    await expect(
+      edit(a, run, (s, revision) => s.moveTable(run.public_id, table.id, { revision, target_key: 'inventory_adjustments' })),
+    ).rejects.toMatchObject({ errorCode: 'IMPORT_ROW_INVALID' });
+  });
+
+  it('B1 · una lista «Nombre, Descripción, Precio» carga en Productos, cada columna en su campo', async () => {
+    const run = await analyzed(a, {
+      'lista.csv': csv([
+        ['Nombre', 'Descripción', 'Precio'],
+        ['Café', 'Molido de origen', 9000],
+        ['Té', 'Verde en hojas', 7000],
+      ]),
+    });
+    expect((await tablesOf(run))[0]).toMatchObject({ target_key: 'products', deferred_kind: null });
+    expect((await rowsOf(run)).map((r) => [r.data.name, r.data.description])).toEqual([
+      ['Café', 'Molido de origen'],
+      ['Té', 'Verde en hojas'],
+    ]);
   });
 
   it('B1 · un libro de 21 hojas se rechaza con el mensaje nuevo', async () => {

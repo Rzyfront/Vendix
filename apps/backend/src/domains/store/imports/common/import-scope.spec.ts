@@ -1,6 +1,6 @@
 import { ImportAiController } from '../ai/import-ai.controller';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
-import { assertImportUndoOn, declaredFormatRefusal } from './import-scope';
+import { assertFileFormat, assertImportUndoOn, declaredFormatRefusal } from './import-scope';
 
 /** u6-00 · la compuerta del servidor donde ningún otro spec la ejercita. */
 describe('compuerta única del importador (§16.1)', () => {
@@ -29,6 +29,21 @@ describe('compuerta única del importador (§16.1)', () => {
   it('un archivo sin extensión se reconoce por su tipo', () => {
     expect(declaredFormatRefusal('clientes', 'text/csv')).toBeNull();
     expect(declaredFormatRefusal(undefined, 'application/octet-stream')).toMatchObject({ reason: 'format_off' });
+  });
+
+  it('un texto con una coma por línea no es una tabla; una lista pegada con «, » sí', () => {
+    const paste = (text: string) => () => assertFileFormat(Buffer.from(text), 'texto-pegado.txt', 'text/plain');
+    expect(paste('Hola, buenas tardes\nTe paso la lista, gracias')).toThrow(
+      expect.objectContaining({ errorCode: 'DOCUMENT_TYPE_NOT_ALLOWED' }),
+    );
+    for (const table of [
+      'Nombre, Descripción\nCafé, Café molido de origen único',
+      'Ana, Cali\nLuis, Bogotá',
+      'Café molido de origen único, 3000\nTé, 2000',
+      'sku,nombre\nA,Café molido de origen único',
+    ]) {
+      expect(paste(table)).not.toThrow();
+    }
   });
 
   describe('con todo encendido (fases siguientes)', () => {

@@ -58,14 +58,31 @@ export function declaredFormatRefusal(fileName: string | undefined, mime: string
   return importFormatEnabled(extension) ? null : formatOff(extension);
 }
 
+/** First cells of a table a person may have pasted with «, » between columns. */
+const COLUMN_WORDS =
+  /\b(nombres?|productos?|clientes?|proveedor(es)?|c[oó]digo|sku|referencia|descripci[oó]n|precio|cantidad|existencias?|documento|nit|c[eé]dula|tel[eé]fono|correo|direcci[oó]n|ciudad|categor[ií]a|marca)\b/i;
+
+/**
+ * «Hola, buenas tardes ⏎ Te paso la lista, gracias»: a comma per line looks
+ * like two columns, but nothing in it is a table (no column name, no figure,
+ * and whole phrases between commas).
+ */
+function isProseWithCommas(detected: DetectedImportFile, buffer: Buffer): boolean {
+  if (detected.sheetFormat !== 'csv' || detected.delimiter !== ',') return false;
+  const lines = buffer.subarray(0, 4096).toString('utf8').split(/\r?\n/).filter((line) => line.trim());
+  if (lines.filter((line) => line.includes(',')).length * 2 < lines.length) return false;
+  if (COLUMN_WORDS.test(lines[0] ?? '') || lines.some((line) => /\d|@|,\S/.test(line))) return false;
+  return lines.some((line) => line.split(',').some((cell) => cell.trim().split(/\s+/).length >= 4));
+}
+
 /** What the bytes say. `null` = the scope reads it (or nobody recognises it: the analysis says why). */
-export function detectedFormatRefusal(detected: DetectedImportFile | null): ImportFormatRefusal | null {
+export function detectedFormatRefusal(detected: DetectedImportFile | null, buffer: Buffer): ImportFormatRefusal | null {
   if (!detected) return null;
+  const withoutColumns: ImportFormatRefusal = { reason: 'text_without_columns', message: IMPORT_TEXT_WITHOUT_COLUMNS_MESSAGE };
+  if (!IMPORT_ENABLED_SCOPE.free_text && isProseWithCommas(detected, buffer)) return withoutColumns;
   switch (detected.detected_class) {
     case 'text':
-      return IMPORT_ENABLED_SCOPE.free_text
-        ? null
-        : { reason: 'text_without_columns', message: IMPORT_TEXT_WITHOUT_COLUMNS_MESSAGE };
+      return IMPORT_ENABLED_SCOPE.free_text ? null : withoutColumns;
     case 'sheet': {
       const format = detected.sheetFormat ?? 'csv';
       if (format !== 'csv') return importFormatEnabled(format) ? null : formatOff(format);
@@ -100,7 +117,7 @@ export function assertDeclaredFormat(fileName: string | undefined, mime: string)
 
 /** 415 for bytes the scope does not read, whatever their name says. */
 export function assertFileFormat(buffer: Buffer, fileName: string | undefined, mime: string): void {
-  refuseFormat(detectedFormatRefusal(detectImportFile({ buffer, originalName: fileName, mimeType: mime })));
+  refuseFormat(detectedFormatRefusal(detectImportFile({ buffer, originalName: fileName, mimeType: mime }), buffer));
 }
 
 /** 422 when the module does not load in this phase. */
