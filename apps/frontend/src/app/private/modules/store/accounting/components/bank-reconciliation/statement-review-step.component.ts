@@ -191,7 +191,7 @@ export class StatementReviewStepComponent {
   readonly accountLabel = computed(() => {
     const { statement, account_number } = this.preview();
     return statement.account_check === 'unknown' || !account_number
-      ? `${this.account()?.name ?? ''} (el archivo no trae el número)`
+      ? `${this.account()?.name ?? ''} (no vimos el número en el archivo)`
       : `Termina en ${account_number.slice(-4)}`;
   });
 

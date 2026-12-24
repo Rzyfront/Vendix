@@ -5,9 +5,13 @@ import type {
 import { ParsedTransaction } from './interfaces/parsed-transaction.interface';
 import {
   calendarDate,
+  dateInPeriod,
+  monthPeriod,
   parseStatementDate,
+  splitShortDate,
   splitStatementDate,
   StatementDateFormat,
+  StatementPeriod,
 } from './statement-date.util';
 
 /**
@@ -50,7 +54,10 @@ interface Column {
   to: number;
 }
 
-type RowCells = Partial<Record<ColumnRole, TextCell>>;
+type RowCells = Partial<Record<ColumnRole, TextCell>> & {
+  /** «+» o «-» impreso aparte, después del valor. */
+  sign?: { text: string; near: boolean };
+};
 
 export interface TableRow {
   line: TextLine;
@@ -71,7 +78,8 @@ export interface TableReading {
   opening_balance?: number;
   closing_balance?: number;
   account_number?: string;
-  period?: { start: Date; end: Date };
+  account_candidates: string[];
+  period?: StatementPeriod;
   /** Primer día en que el saldo impreso no sigue al anterior. */
   break_at?: Date;
 }
@@ -95,6 +103,24 @@ const joinable = (left: TextCell, right: PositionedText): boolean =>
   (/^[-+$(]+$/.test(left.text) ||
     (!isMoney(right.text) && !isMoney(left.text)));
 
+const LONE_SIGN = /^[-+−–]$/;
+
+const gapBetween = (
+  left: { x: number; width: number },
+  right: { x: number },
+): number => right.x - (left.x + left.width);
+
+/** Un signo suelto más cerca del valor anterior que del texto que sigue. */
+const closesValue = (cells: TextCell[], next: PositionedText): boolean => {
+  const [value, sign] = cells.slice(-2);
+  return (
+    !!sign &&
+    LONE_SIGN.test(sign.text) &&
+    isMoney(value.text) &&
+    gapBetween(value, sign) <= gapBetween(sign, next)
+  );
+};
+
 export function linesFromPdf(pages: PositionedText[][]): TextLine[] {
   return pages.flatMap((items, page) => {
     const lines: TextLine[] = [];
@@ -107,7 +133,8 @@ export function linesFromPdf(pages: PositionedText[][]): TextLine[] {
       const cells: TextCell[] = [];
       for (const item of line.cells.sort((a, b) => a.x - b.x)) {
         const last = cells[cells.length - 1];
-        if (last && joinable(last, { ...item, y: line.y })) {
+        const next = { ...item, y: line.y };
+        if (last && joinable(last, next) && !closesValue(cells, next)) {
           const glue = /[-+$(]$/.test(last.text) ? '' : ' ';
           last.text = `${last.text}${glue}${item.text}`;
           last.width = item.x + item.width - last.x;
@@ -154,6 +181,7 @@ export const isMoney = (text: string): boolean =>
 
 const looksLikeDate = (text: string): boolean =>
   splitStatementDate(text) !== null ||
+  /^\d{1,2}\s+\d{1,2}$/.test(text) ||
   /^\d{1,4}\s*[/\-.]\s*\d{1,2}(\s*[/\-.]\s*\d{0,4})?$/.test(text) ||
   /^\d{1,2}[\s/-]*(de\s+)?(ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic|jan|apr|aug|dec)[a-z]*\.?$/i.test(
     text,
@@ -268,10 +296,47 @@ function nearest(
     );
 }
 
+/** Hasta dónde un «-» suelto es el signo del valor y no una casilla vacía. */
+const SIGN_GAP = 12;
+
+const joined = (items: TextCell[]): TextCell => {
+  if (items.length === 1) return items[0];
+  const last = items[items.length - 1];
+  return {
+    text: items.map((item) => item.text).join(' '),
+    x: items[0].x,
+    width: last.x + last.width - items[0].x,
+  };
+};
+
 function rowOf(line: TextLine, columns: Column[]): RowCells | null {
   const cells: RowCells = {};
-  for (const cell of line.cells) {
-    const kind = looksLikeDate(cell.text)
+  const references: TextCell[] = [];
+  const has_nature = columns.some((column) => column.role === 'nature');
+  for (const [index, cell] of line.cells.entries()) {
+    const before = line.cells[index - 1];
+    if (
+      !cell.fixed &&
+      !has_nature &&
+      LONE_SIGN.test(cell.text) &&
+      before &&
+      before === cells.amount
+    ) {
+      const next = line.cells[index + 1];
+      const gap = gapBetween(before, cell);
+      cells.sign = {
+        text: cell.text,
+        near: gap <= SIGN_GAP && (!next || gap <= gapBetween(cell, next)),
+      };
+      continue;
+    }
+    // El «$» impreso aparte no es la referencia.
+    if (!cell.fixed && cell.text === '$') continue;
+    // «500.00» parece día y mes: lo dice la columna en que cae.
+    const is_value =
+      isMoney(cell.text) &&
+      NUMERIC.includes(nearest(cell, columns, null)?.role ?? 'other');
+    const kind = !is_value && looksLikeDate(cell.text)
       ? (['date', 'other', 'description', 'reference'] as ColumnRole[])
       : cell.value === undefined && isMoney(cell.text)
         ? NUMERIC
@@ -282,14 +347,23 @@ function rowOf(line: TextLine, columns: Column[]): RowCells | null {
       ? columns.find((column) => column.from === cell.x)?.role
       : nearest(cell, columns, kind)?.role;
     if (!role || role === 'other') continue;
+    if (role === 'reference') references.push(cell);
     const current = cells[role];
-    cells[role] = current
-      ? {
-          text: `${current.text} ${cell.text}`,
-          x: current.x,
-          width: cell.x + cell.width - current.x,
-        }
-      : cell;
+    cells[role] = current ? joined([current, cell]) : cell;
+  }
+  // Bajo un título centrado, una descripción corta queda más cerca de la
+  // columna anterior: el orden de las columnas dice cuál es cuál.
+  if (!line.cells[0].fixed && !cells.description && references.length > 0) {
+    const order = columns.map((column) => column.role);
+    const skip = references.length > 1 ? 1 : 0;
+    const description = references.slice(skip);
+    if (
+      order[order.indexOf('description') - 1] === 'reference' &&
+      /[a-záéíóúñ]/i.test(description[0].text)
+    ) {
+      cells.description = joined(description);
+      cells.reference = skip ? references[0] : undefined;
+    }
   }
   const has_value = cells.amount || cells.debit || cells.credit;
   // «TOTAL» en la columna de la fecha no es un movimiento.
@@ -356,38 +430,33 @@ const OPENING = /^(saldo (anterior|inicial|al inicio|del (mes|periodo) anterior)
 const CLOSING =
   /^((nuevo saldo|saldo (actual|final|al corte|al cierre|a la fecha)))/;
 
-function labeledCents(
+/** El valor que acompaña a «Saldo anterior», «Saldo actual»… */
+function labeledMoney(
   loose: TextLine[],
   label: RegExp,
-  decimal: ',' | '.',
-): number | undefined {
-  const money = (cell: TextCell) =>
-    cell.value !== undefined || isMoney(cell.text)
-      ? moneyCents(cell, decimal)
-      : null;
+): TextCell | undefined {
+  const is_value = (cell?: TextCell) =>
+    !!cell && (cell.value !== undefined || isMoney(cell.text));
   for (const [index, line] of loose.entries()) {
     for (const [position, cell] of line.cells.entries()) {
       const text = normalizeText(cell.text);
       if (!label.test(text)) continue;
       const inline = /(-?\s*\$?\s*-?[\d.,]*\d)\s*$/.exec(cell.text)?.[1].trim();
       if (inline && isMoney(inline)) {
-        return moneyCents({ ...cell, text: inline }, decimal) ?? undefined;
+        return { ...cell, text: inline };
       }
       const beside = line.cells[position + 1];
-      if (beside) {
-        const cents = money(beside);
-        if (cents !== null) return cents;
-      }
+      if (is_value(beside)) return beside;
       // Título arriba y valor abajo.
       const below = loose[index + 1];
       const under =
-        below?.page === line.page &&
-        below.cells.find(
-          (item) =>
-            item.x < cell.x + cell.width && item.x + item.width > cell.x,
-        );
-      const cents = under ? money(under) : null;
-      if (cents !== null) return cents;
+        below?.page === line.page
+          ? below.cells.find(
+              (item) =>
+                item.x < cell.x + cell.width && item.x + item.width > cell.x,
+            )
+          : undefined;
+      if (is_value(under)) return under;
     }
   }
   return undefined;
@@ -396,27 +465,62 @@ function labeledCents(
 const textOf = (lines: TextLine[]): string[] =>
   lines.map((line) => line.cells.map((cell) => cell.text).join(' '));
 
-/** Número de cuenta impreso; puede venir tapado («****1234»). */
-export function findAccountNumber(texts: string[]): string | undefined {
-  for (const text of texts) {
-    const match =
-      /(?:cuenta|cta)\b[^\d*]{0,45}?((?:[\d*xX•][\s-]?){0,30}\d{4})(?![\d/])/i.exec(
-        text,
-      );
-    if (match) return match[1].replace(/[\s-]/g, '');
-  }
-  return undefined;
+const YEAR = String.raw`(?:19|20)\d{2}`;
+/** Fechas y meses con su año: después de «cuenta» no son su número. */
+const DATES = new RegExp(
+  [
+    String.raw`(?<!\d)${YEAR}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)`,
+    String.raw`(?<!\d)${YEAR}[/\-. ](?:0?[1-9]|1[0-2])[/\-. ](?:[12]\d|3[01]|0?[1-9])(?!\d)`,
+    String.raw`(?<!\d)(?:[12]\d|3[01]|0?[1-9])[/\-. ](?:0?[1-9]|1[0-2])[/\-. ]${YEAR}(?!\d)`,
+    String.raw`\b(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-z]{0,7}\.?\s*(?:del?\s+)?[/\-]?\s*${YEAR}(?!\d)`,
+  ].join('|'),
+  'g',
+);
+/** Entre «cuenta» y un número claro solo caben estas palabras. */
+const ACCOUNT_WORDS =
+  /^(?:[\s:.#°º|()-]|\b(?:de|del|la|su|en|ahorros?|corriente|bancaria|deposito|digital|no|nro|num|numero|n|terminad[ao]|nequi|bancolombia|davivienda|daviplata|bbva|banco|bogota)\b)*$/;
+
+/**
+ * Números que pueden ser la cuenta; vienen tapados a veces («****1234»).
+ * `clear`: no cabe duda de que es la cuenta. Un año, una cédula o un código no
+ * bastan para decir que el extracto es de otra.
+ */
+export function findAccountNumbers(
+  texts: string[],
+): Array<{ number: string; clear: boolean }> {
+  return texts.flatMap((raw) => {
+    const text = normalizeText(raw).replace(DATES, '~');
+    const found = text.matchAll(
+      /\b(?:cuenta|cta)\b((?:(?!\b(?:cuenta|cta)\b)[^\d*•]){0,45}?)((?:[\d*x•][\s-]?){0,30}\d{4})(?![\d/])/g,
+    );
+    return [...found].flatMap(([, between, printed]) => {
+      const number = printed.replace(/[\s-]/g, '');
+      if (new RegExp(`^${YEAR}$`).test(number)) return [];
+      const clear =
+        ACCOUNT_WORDS.test(between) &&
+        (/[*x•]/.test(number) ||
+          number.length >= 7 ||
+          /terminad[ao]/.test(between));
+      // «1234567890 900123456»: dos números seguidos, no uno solo.
+      const parts = printed.split(/\s+/).filter((part) => /\d{7}$/.test(part));
+      return [number, ...(parts.length > 1 ? parts : [])].map((value) => ({
+        number: value,
+        clear,
+      }));
+    });
+  });
 }
 
 const FULL_DATE = String.raw`(\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}|\d{1,2}[/\-.]\d{1,2}[/\-.]\d{4}|\d{1,2}\s+(?:de\s+)?[a-zé]{3,10}\.?\s+(?:del?\s+)?\d{4})`;
 const PERIOD = new RegExp(
-  `${FULL_DATE}\\s*(?:-|a|al|hasta(?:\\s+el)?|–)\\s*${FULL_DATE}`,
+  `${FULL_DATE}\\s*(?:-|a|al|hasta(?:\\s+el)?|–)\\s*:?\\s*${FULL_DATE}`,
   'i',
 );
 
+/** `exact`: el rango está impreso con sus días; si no, solo dice el mes. */
 export function findPeriod(
   texts: string[],
-): { start: Date; end: Date } | undefined {
+): (StatementPeriod & { exact: boolean }) | undefined {
   for (const text of texts) {
     const match = PERIOD.exec(text);
     if (!match) continue;
@@ -425,10 +529,14 @@ export function findPeriod(
     try {
       const start = read(match[1]);
       const end = read(match[2]);
-      if (start <= end) return { start, end };
+      if (start <= end) return { start, end, exact: true };
     } catch {
       // Dos números que parecían fechas.
     }
+  }
+  for (const text of texts) {
+    const month = monthPeriod(normalizeText(text));
+    if (month) return { ...month, exact: false };
   }
   return undefined;
 }
@@ -439,11 +547,17 @@ export function findPeriod(
  */
 function dateOrder(
   rows: TableRow[],
-  period?: { start: Date; end: Date },
+  printed?: ReturnType<typeof findPeriod>,
 ): StatementDateFormat {
+  // El mes de un título puede no ser el de los movimientos: no elige el orden
+  // de una fecha completa.
+  const period = printed?.exact ? printed : undefined;
   const fits = (order: StatementDateFormat) =>
     rows.filter(({ cells }) => {
-      const split = splitStatementDate(cells.date?.text ?? '');
+      const text = cells.date?.text ?? '';
+      const short = printed && splitShortDate(text);
+      if (short) return dateInPeriod(short, order, printed) !== null;
+      const split = splitStatementDate(text);
       if (!split || split.month) return true;
       const [a, b, c] = split.parts.map(Number);
       const date =
@@ -466,6 +580,15 @@ interface Movement {
   cents: number;
   signed: boolean;
   balance: number | null;
+}
+
+/** Del más nuevo al más viejo o al revés, según las fechas; si no, los dos. */
+function possibleOrders(items: Movement[]): boolean[] {
+  const span =
+    items.length > 1
+      ? items[items.length - 1].tx.date.getTime() - items[0].tx.date.getTime()
+      : 0;
+  return span === 0 ? [false, true] : [span < 0];
 }
 
 /** ¿Cada saldo sale del anterior más el movimiento? Índices donde no. */
@@ -500,24 +623,31 @@ function signFromBalance(items: Movement[], opening?: number): boolean {
     }
     return ordered.map((item, index) => ({ item, cents: signs[index] }));
   };
-  const found = attempt(false) ?? attempt(true);
+  const found = possibleOrders(items)
+    .map(attempt)
+    .find((result) => result !== null);
   found?.forEach(({ item, cents }) => (item.cents = cents));
   return !!found;
 }
 
-export function readStatementTable(table: StatementTable): TableReading {
+/** `context`: renglones del original que no están en la tabla (lectura con IA). */
+export function readStatementTable(
+  table: StatementTable,
+  context: string[] = [],
+): TableReading {
   const errors: string[] = [];
-  const texts = textOf(table.loose);
+  const texts = [...context, ...textOf(table.loose)];
+  const opening_cell = labeledMoney(table.loose, OPENING);
+  const closing_cell = labeledMoney(table.loose, CLOSING);
+  // Solo valores de la tabla y saldos: una cédula con puntos no decide.
   const money_texts = [
     ...table.rows.flatMap(({ cells }) =>
       [cells.amount, cells.debit, cells.credit, cells.balance].flatMap(
         (cell) => (cell && cell.value === undefined ? [cell.text] : []),
       ),
     ),
-    ...table.loose.flatMap((line) =>
-      line.cells
-        .filter((cell) => cell.value === undefined && isMoney(cell.text))
-        .map((cell) => cell.text),
+    ...[opening_cell, closing_cell].flatMap((cell) =>
+      cell && cell.value === undefined ? [cell.text] : [],
     ),
   ];
   const decimal = decimalSeparator(money_texts);
@@ -526,15 +656,20 @@ export function readStatementTable(table: StatementTable): TableReading {
       'Unos valores usan punto para los decimales y otros usan coma.',
     );
   }
-  let opening = labeledCents(table.loose, OPENING, decimal);
-  let closing = labeledCents(table.loose, CLOSING, decimal);
-  const period = findPeriod(texts);
-  const order = dateOrder(table.rows, period);
+  const balance = (cell?: TextCell) =>
+    (cell && moneyCents(cell, decimal)) ?? undefined;
+  let opening = balance(opening_cell);
+  let closing = balance(closing_cell);
+  const printed = findPeriod(texts);
+  const order = dateOrder(table.rows, printed);
+  // Un «+» suelto prueba que esa columna trae signos; un «-» lejos del valor
+  // puede ser una casilla vacía.
+  const sign_column = table.rows.some(({ cells }) => cells.sign?.text === '+');
 
   const items: Movement[] = [];
   table.rows.forEach(({ cells }, index) => {
     try {
-      items.push(readRow(cells, order, decimal));
+      items.push(readRow(cells, order, decimal, sign_column, printed));
     } catch (error) {
       errors.push(`Movimiento ${index + 1}: ${(error as Error).message}`);
     }
@@ -544,6 +679,7 @@ export function readStatementTable(table: StatementTable): TableReading {
     items.length > 0 &&
     items.every((item) => !item.signed) &&
     items.every((item) => item.cents >= 0);
+  let proven = true;
   if (unsigned) {
     // Todo entradas solo se cree si los saldos lo confirman.
     const total = items.reduce((sum, item) => sum + item.cents, 0);
@@ -551,12 +687,14 @@ export function readStatementTable(table: StatementTable): TableReading {
       opening !== undefined &&
       closing !== undefined &&
       opening + total === closing;
+    proven = all_credits || signFromBalance(items, opening);
     const confirmed =
-      all_credits ||
+      proven ||
       (items.length > 1 &&
         items.every((item) => item.balance !== null) &&
-        [false, true].some((way) => chainBreaks(items, way).length === 0)) ||
-      signFromBalance(items, opening);
+        possibleOrders(items).some(
+          (way) => chainBreaks(items, way).length === 0,
+        ));
     // Un saldo que baja justo lo que «entró» prueba que faltan los signos. En
     // los demás casos decide la prueba de saldos.
     const went_down = [false, true].some((way) =>
@@ -580,12 +718,27 @@ export function readStatementTable(table: StatementTable): TableReading {
   const descending = chainBreaks(items, true);
   const reversed = descending.length < ascending.length;
   const breaks = reversed ? descending : ascending;
-  if (items.length > 0 && errors.length === 0) {
+  // Sin signos ni saldo inicial impreso, el movimiento más viejo pudo entrar o
+  // salir: los saldos los escribe la persona, no salen de esa suposición.
+  if (items.length > 0 && errors.length === 0 && proven) {
     const first = reversed ? items[items.length - 1] : items[0];
     const last = reversed ? items[0] : items[items.length - 1];
     if (first.balance !== null) opening ??= first.balance - first.cents;
     if (last.balance !== null) closing ??= last.balance;
   }
+
+  const accounts = findAccountNumbers(textOf(table.loose.slice(0, table.heading)));
+  if (!accounts.some((item) => item.clear)) {
+    accounts.push(...findAccountNumbers(texts));
+  }
+  const period =
+    printed &&
+    (printed.exact ||
+      items.every(
+        ({ tx }) => tx.date >= printed.start && tx.date <= printed.end,
+      ))
+      ? { start: printed.start, end: printed.end }
+      : undefined;
 
   return {
     transactions: items.map(({ tx, cents }) => ({
@@ -596,20 +749,38 @@ export function readStatementTable(table: StatementTable): TableReading {
     errors,
     ...(opening !== undefined && { opening_balance: opening / 100 }),
     ...(closing !== undefined && { closing_balance: closing / 100 }),
-    account_number: findAccountNumber(texts),
+    account_number: accounts.find((item) => item.clear)?.number,
+    account_candidates: accounts.map((item) => item.number),
     period,
     ...(breaks.length > 0 && { break_at: items[breaks[0]].tx.date }),
   };
+}
+
+function readDate(
+  raw: string,
+  order: StatementDateFormat,
+  period?: StatementPeriod,
+): Date {
+  const short = period && splitShortDate(raw);
+  if (short) {
+    const date = dateInPeriod(short, order, period);
+    if (!date) {
+      throw new Error(`La fecha "${raw}" no cae en el periodo del extracto.`);
+    }
+    return date;
+  }
+  const year_first = splitStatementDate(raw)?.parts[0].length === 4;
+  return parseStatementDate(raw, year_first ? 'YMD' : order);
 }
 
 function readRow(
   cells: RowCells,
   order: StatementDateFormat,
   decimal: ',' | '.',
+  sign_column: boolean,
+  period?: StatementPeriod,
 ): Movement {
-  const raw_date = cells.date?.text ?? '';
-  const year_first = splitStatementDate(raw_date)?.parts[0].length === 4;
-  const date = parseStatementDate(raw_date, year_first ? 'YMD' : order);
+  const date = readDate(cells.date?.text ?? '', order, period);
   const description = cells.description?.text.slice(0, 500);
   if (!description) throw new Error('no trae descripción.');
 
@@ -630,8 +801,10 @@ function readRow(
       total = -Math.abs(total);
     } else if (/^(c|cr|credito|credit|abono|ingreso|entrada)\b|^\+$/.test(nature)) {
       total = Math.abs(total);
+    } else if (cells.sign && (sign_column || cells.sign.near)) {
+      total = cells.sign.text === '+' ? Math.abs(total) : -Math.abs(total);
     } else {
-      signed = false;
+      signed = cells.amount.text.includes('+');
     }
   } else if (debit !== 0 && credit !== 0) {
     throw new Error('trae débito y crédito a la vez.');

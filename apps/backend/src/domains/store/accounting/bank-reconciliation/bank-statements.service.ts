@@ -87,6 +87,8 @@ interface EvaluatedStatement {
   fresh: ParsedTransaction[];
   similar: ParsedTransaction[];
   repeated: number;
+  /** El archivo trae identificadores puestos por el banco. */
+  bank_ids: boolean;
 }
 
 /**
@@ -175,9 +177,6 @@ export class BankStatementsService {
         { problem: statement.problem, gap: statement.gap },
       );
     }
-    const movements = options.include_similar
-      ? [...statement.fresh, ...statement.similar]
-      : statement.fresh;
 
     // En una cuenta compartida la línea no es de quien sube el archivo: se
     // sabe de qué tienda es cuando se cruza.
@@ -190,14 +189,33 @@ export class BankStatementsService {
       file,
       filename,
       statement.sha256,
-      (tx, statement_id) =>
-        this.insertMovements(tx, {
+      async (tx, statement_id) => {
+        // Con la cuenta ya bloqueada: otra carga pudo entrar desde la revisión.
+        const { fresh, similar } = await this.splitRepeated(
+          tx,
+          account.id,
+          reading.result.transactions,
+          statement.bank_ids,
+        );
+        if (
+          options.include_similar &&
+          similar.length > statement.similar.length
+        ) {
+          throw new VendixHttpException(
+            ErrorCodes.BANK_STATEMENT_NOT_CONFIRMED,
+            'Se acaban de cargar otros movimientos en esta cuenta. Revisa el extracto otra vez.',
+          );
+        }
+        return this.insertMovements(tx, {
           account,
-          movements,
+          movements: options.include_similar
+            ? [...fresh, ...similar]
+            : fresh,
           statement_id,
           store_id: shared ? null : (store_id ?? account.store_id),
           column_mapping: raw_column_mapping ? column_mapping : undefined,
-        }),
+        });
+      },
       (count) => ({
         status: 'imported',
         read_method: statement.read_method,
@@ -389,21 +407,29 @@ export class BankStatementsService {
         ? null
         : toCents(opening) + credits - debits - toCents(closing);
 
+    const own_number = account.account_number ?? '';
+    const own_printed = result.account_candidates?.find(
+      (number) => compareAccountNumbers(number, own_number) === 'match',
+    );
+    result.account_number = own_printed ?? result.account_number;
     const account_check = compareAccountNumbers(
       result.account_number,
-      account.account_number ?? '',
+      own_number,
     );
     const own_bank = findBank(
       `${account.bank_name ?? ''} ${account.bank_code ?? ''}`,
     );
     const problem = this.problemOf(account_check, bank, own_bank, gap);
+    // Solo OFX (o una columna de id) trae un identificador puesto por el
+    // banco; en CSV y MT940 lo calcula el lector y se repite.
+    const bank_ids =
+      format === 'ofx' ||
+      (format === 'csv' && !!column_mapping?.external_id_column);
     const split = await this.splitRepeated(
+      this.prisma,
       account.id,
       result.transactions,
-      // Solo OFX (o una columna de id) trae un identificador puesto por el
-      // banco; en CSV y MT940 lo calcula el lector y se repite.
-      format === 'ofx' ||
-        (format === 'csv' && !!column_mapping?.external_id_column),
+      bank_ids,
     );
     return {
       reading,
@@ -417,6 +443,7 @@ export class BankStatementsService {
       gap: gap === null ? null : gap / 100,
       account_check,
       problem,
+      bank_ids,
       ...split,
     };
   }
@@ -484,6 +511,7 @@ export class BankStatementsService {
         return {
           reading: await this.reader.read(opened, {
             transcribed: stored.ai_tables as unknown as TranscribedTable[],
+            original_pages: error.pages,
           }),
           read_method: 'ai',
         };
@@ -499,6 +527,7 @@ export class BankStatementsService {
 
   /** Separa lo nuevo de lo que ya estaba (H2, H13) y de lo que se parece. */
   private async splitRepeated(
+    client: Pick<Prisma.TransactionClient, 'bank_transactions'>,
     bank_account_id: number,
     transactions: ParsedTransaction[],
     bank_ids: boolean,
@@ -511,7 +540,7 @@ export class BankStatementsService {
     const has_id = (tx: ParsedTransaction) => bank_ids && !!tx.external_id;
     const with_id = transactions.filter(has_id);
     const without_id = transactions.filter((tx) => !has_id(tx));
-    const stored = await this.prisma.bank_transactions.findMany({
+    const stored = await client.bank_transactions.findMany({
       where: {
         bank_account_id,
         OR: [

@@ -1,5 +1,7 @@
 import { ErrorCodes } from '../../../../../common/errors';
 import {
+  MONTHLY_ROWS,
+  monthlyStatementPages,
   SYNTHETIC_ACCOUNT,
   SYNTHETIC_ROWS,
   syntheticPdf,
@@ -17,7 +19,11 @@ import {
   StatementNotRecognizedError,
   StatementReaderService,
 } from './statement-reader.service';
-import { decimalSeparator } from './statement-table.util';
+import {
+  decimalSeparator,
+  findAccountNumbers,
+  findPeriod,
+} from './statement-table.util';
 
 /** QUI-1330 · T6 — extractos sintéticos, con datos inventados. */
 describe('Lector de extractos', () => {
@@ -229,6 +235,179 @@ describe('Lector de extractos', () => {
     });
   });
 
+  describe('extracto mensual con día y mes, signo aparte y título centrado', () => {
+    const monthly = async (
+      ...args: Parameters<typeof monthlyStatementPages>
+    ) => read(await syntheticPdf(monthlyStatementPages(...args)), 'e.pdf');
+
+    it('toma el año del mes impreso, el signo y la descripción', async () => {
+      const reading = await monthly();
+      expect(reading.result.errors).toEqual([]);
+      expect(summary(reading)).toEqual(EXPECTED);
+      expect(
+        reading.result.transactions.map((tx) => [tx.reference, tx.description]),
+      ).toEqual(MONTHLY_ROWS.map((row) => [row.doc, row.description]));
+      expect(reading.result).toMatchObject({
+        opening_balance: 1000,
+        closing_balance: 21200,
+        account_number: SYNTHETIC_ACCOUNT,
+      });
+      expect(reading.bank?.code).toBe('davivienda');
+      expect(reading.period_source).toBe('header');
+    });
+
+    it('todas las salidas con «-» aparte siguen siendo salidas', async () => {
+      const rows = MONTHLY_ROWS.map((row) => ({ ...row, sign: '-' }));
+      expect(
+        (await monthly(rows)).result.transactions.map((tx) => tx.type),
+      ).toEqual(['debit', 'debit', 'debit']);
+    });
+
+    it('de diciembre a enero, cada mes toma su año', async () => {
+      const [first, second, third] = MONTHLY_ROWS;
+      const reading = await monthly(
+        [
+          { ...first, day: '20', month: '12' },
+          { ...second, day: '02', month: '01' },
+          { ...third, day: '10', month: '01' },
+        ],
+        { title: 'DESDE: 2026/12/15 HASTA: 2027/01/14' },
+      );
+      expect(summary(reading).map(([date]) => date)).toEqual([
+        '2026-12-20',
+        '2027-1-2',
+        '2027-1-10',
+      ]);
+    });
+
+    it.each([
+      ['INFORME DE MOVIMIENTOS', 'año con cuatro cifras'],
+      ['Extracto generado en noviembre de 2026', 'año con cuatro cifras'],
+      ['INFORME DEL MES: DICIEMBRE /2026', 'no cae en el periodo'],
+    ])('«%s» no alcanza para poner el año', async (title, why) => {
+      await expect(monthly(MONTHLY_ROWS, { title })).rejects.toMatchObject(
+        message(why),
+      );
+    });
+
+    it('una cédula con puntos no cambia los decimales', async () => {
+      expect(
+        summary(await monthly(MONTHLY_ROWS, { extra: 'Titular 1.000.000.001' })),
+      ).toEqual(EXPECTED);
+      const reading = await read(
+        syntheticWorkbook([
+          ['Titular', '1.000.000.001'],
+          ['Fecha', 'Concepto', 'Valor'],
+          ['10/11/2026', 'Compra', '-20,000.00'],
+        ]),
+        'e.xlsx',
+      );
+      expect(summary(reading)).toEqual([['2026-11-10', -20000]]);
+    });
+  });
+
+  describe('valores iguales y sin signo', () => {
+    const equal = (dates: string[], balances: number[], first: unknown[][] = []) =>
+      read(
+        syntheticWorkbook([
+          ...first,
+          ['Fecha', 'Concepto', 'Valor', 'Saldo'],
+          ...dates.map((date, i) => [date, `Cuota ${i}`, 15000, balances[i]]),
+        ]),
+        'e.xlsx',
+      );
+    const days = ['03/11/2026', '04/11/2026', '05/11/2026'];
+    const same_day = ['03/11/2026', '03/11/2026', '03/11/2026'];
+
+    it('las fechas dicen el orden: tres retiros no entran como ingresos', async () => {
+      await expect(equal(days, [85000, 70000, 55000])).rejects.toThrow(
+        'cuáles movimientos salieron',
+      );
+      const reading = await equal(days, [85000, 70000, 55000], [
+        ['Saldo anterior', 100000],
+      ]);
+      expect(summary(reading).map(([, value]) => value)).toEqual([
+        -15000, -15000, -15000,
+      ]);
+    });
+
+    it.each([
+      ['el mismo día', same_day, [85000, 70000, 55000]],
+      ['el primero no tiene con qué compararse', days, [85000, 100000, 115000]],
+    ])('%s: los saldos los escribe la persona', async (_, dates, balances) => {
+      const { result } = await equal(dates, balances);
+      expect(result.opening_balance).toBeUndefined();
+      expect(result.closing_balance).toBeUndefined();
+    });
+  });
+
+  describe('número de cuenta', () => {
+    const OWN = '1234567890';
+    const verdict = (...texts: string[]) => {
+      const found = findAccountNumbers(texts);
+      if (
+        found.some(({ number }) => compareAccountNumbers(number, OWN) === 'match')
+      ) {
+        return 'match';
+      }
+      return found.some((item) => item.clear) ? 'mismatch' : 'unknown';
+    };
+
+    it.each([
+      'Estado de cuenta abril 2026',
+      'Extracto de cuenta de ahorros Abril de 2026',
+      'Estado de cuenta 01-04-2026 al 30-04-2026',
+      'Estado de cuenta 2026-04-01 a 2026-04-30',
+      'Estado de cuenta 2026 04 01 a 2026 04 30',
+      'Estado de cuenta 20260401 - 20260430',
+      'Estado de cuenta del 01/04/2026 al 30/04/2026',
+      'Extracto de cuenta 2026',
+      'Estado de cuenta PERSONA INVENTADA C.C. 1000000001',
+      'Estado de cuenta oficina 1200',
+    ])('«%s» no trae la cuenta', (title) => {
+      expect(verdict(title)).toBe('unknown');
+      expect(verdict(title, `Cuenta de ahorros No. ${OWN}`)).toBe('match');
+      expect(verdict(title, 'Cuenta de ahorros No. 9876543210')).toBe(
+        'mismatch',
+      );
+    });
+
+    it.each([
+      ['Extracto de cuenta de ahorros No. 1234567890', 'match'],
+      ['Cuenta 123-456-7890', 'match'],
+      ['Cuenta 1234567890 900000001', 'match'],
+      ['Cuenta de ahorros ****7890', 'match'],
+      ['Cuenta de ahorros ****0001', 'mismatch'],
+      ['Cuenta terminada en 0001', 'mismatch'],
+      ['Cuenta Corriente Bancolombia 9876543210', 'mismatch'],
+    ])('«%s»: %s', (text, expected) => {
+      expect(verdict(text)).toBe(expected);
+    });
+  });
+
+  it.each([
+    ['DESDE: 01/04/2026 HASTA: 30/04/2026', '2026-4-1', '2026-4-30'],
+    ['Extracto diciembre 2026 a enero 2027', '2026-12-1', '2027-1-31'],
+    ['Extracto diciembre a enero de 2027', '2026-12-1', '2027-1-31'],
+    ['Periodo: febrero de 2028', '2028-2-1', '2028-2-29'],
+  ])('periodo de «%s»', (text, start, end) => {
+    const period = findPeriod([text]);
+    expect(period && [day(period.start), day(period.end)]).toEqual([start, end]);
+  });
+
+  it('un mes del título que no es el de los movimientos no es el periodo', async () => {
+    const reading = await read(
+      syntheticWorkbook([
+        ['Extracto mayo 2026'],
+        ['Fecha', 'Concepto', 'Valor'],
+        ['05/03/2026', 'Compra', -100],
+      ]),
+      'e.xlsx',
+    );
+    expect(reading.period_source).toBe('movements');
+    expect(summary(reading)).toEqual([['2026-3-5', -100]]);
+  });
+
   describe('ZIP', () => {
     it('abre el único extracto que trae', async () => {
       const zip = syntheticZip({
@@ -305,18 +484,20 @@ describe('Lector de extractos', () => {
       expect(transactions.map((tx) => day(tx.date))).toEqual(['2026-11-5']);
     });
 
-    it.each(['05/11/26', '05/11'])(
+    it.each([
+      ['05/11/26', 'año con cuatro cifras'],
+      ['05/12', 'no cae en el periodo'],
+    ])(
       'Excel y PDF «%s»: no carga y dice por qué',
-      async (date) => {
+      async (date, why) => {
         const rows = [{ ...SYNTHETIC_ROWS[0], date }, SYNTHETIC_ROWS[1]];
         const pdf = await read(
           await syntheticPdf(walletStatementPages(rows)),
           'e.pdf',
         );
         expect(pdf.result.transactions).toHaveLength(1);
-        expect(pdf.result.errors).toEqual([
-          expect.stringContaining('año con cuatro cifras'),
-        ]);
+        expect(pdf.result.errors).toEqual([expect.stringContaining(why)]);
+        // El Excel no imprime el periodo: tampoco hay de dónde tomar el año.
         await expect(
           read(
             syntheticWorkbook([

@@ -32,7 +32,9 @@ Pasos: Contabilidad → Bancos → Importar → elegir la cuenta → subir el ar
 - Lo que se parece a algo ya cargado (mismo día, valor y sentido, otra descripción) queda fuera salvo que la persona marque que es distinto.
 - La IA se ofrece solo si el formato es desconocido y la tienda tiene saldo de IA; la persona la pide y después revisa lo leído. Usa la aplicación `import_document_extract`, que nace apagada.
 - El original queda privado: solo lo ve, baja o borra el responsable de la cuenta. Borrarlo no borra movimientos ni conciliaciones.
-- Una fecha sin año, con año corto o que no existe se rechaza con su motivo (también con el interruptor apagado).
+- Una fecha con año corto o que no existe se rechaza con su motivo (también con el interruptor apagado). Si solo trae día y mes, toma el año del periodo impreso en el PDF o Excel; sin periodo, o fuera de él, se rechaza.
+- Solo un número de cuenta claro dice que el extracto es de otra: un año, una fecha o una cédula no bloquean la carga.
+- Si los valores no traen signo ni saldo inicial, no se supone: la persona escribe los saldos o el extracto se rechaza.
 - Anular una anulación deja el asiento original a la vista. No se repite un periodo ya cerrado con el método nuevo. Quien no es responsable de una cuenta compartida no recibe sus saldos.
 - Solo se declara «probado» un banco leído con un extracto real: hoy, Nequi.
 
@@ -56,3 +58,4 @@ Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`stat
 - 2026-12-23 · Corrección 2: un depósito ya no concilia dos ventas, periodos abiertos sin solaparse, lo cerrado no cambia si se activa o apaga la contabilidad, gastos devueltos, borrar con bloqueo y aviso de registros no sumados al completar y después.
 - 2026-12-24 · Corrección 3: corregir saldos, asientos de un periodo ya conciliado a la vista, $0 sin exigir cruce, lo cerrado sin pendientes nuevos, eliminar movimientos y separador decimal según todo el archivo.
 - 2026-12-24 · E1. Los extractos se leen con reglas; la IA es el último recurso. Un PDF con año corto en las fechas no se completa con el periodo: se rechaza con motivo.
+- 2026-12-24 · E1, corrección 1: formato mensual de Davivienda (año del periodo, signo aparte, título centrado), cuenta que no se confunde con el año, retiros iguales sin signo, dos cargas a la vez, y cuenta y banco también con lectura de IA. Probado con datos inventados; sigue faltando un extracto real de Davivienda.

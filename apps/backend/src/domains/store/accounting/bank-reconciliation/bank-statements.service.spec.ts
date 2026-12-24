@@ -212,6 +212,59 @@ describe('Subir el extracto en PDF o Excel (interruptor encendido)', () => {
     ).resolves.toMatchObject({ imported: 2 });
   });
 
+  it('un título con el año no se toma como otra cuenta', async () => {
+    account();
+    const book = syntheticWorkbook([
+      ['Estado de cuenta noviembre 2026'],
+      ['Fecha', 'Concepto', 'Valor', 'Saldo'],
+      ['03/11/2026', 'Ingreso', 500, 1500],
+      ['10/11/2026', 'Compra', -300, 1200],
+    ]);
+    expect((await look(book, 'e.xlsx')).statement).toMatchObject({
+      account_check: 'unknown',
+      problem: null,
+    });
+    await expect(load(book, 'e.xlsx')).resolves.toMatchObject({ imported: 2 });
+  });
+
+  describe('otra persona carga el mismo mes en otro formato a la vez', () => {
+    const meanwhile = () => {
+      world.prisma.$queryRaw = async () => {
+        if (rows().length === 0) {
+          world.line(1, '2026-11-03', 500, 'credit', {
+            description: 'ABONO',
+            transaction_date: new Date(2026, 10, 3),
+          });
+          world.line(2, '2026-11-10', 300, 'debit', {
+            description: 'CARGO',
+            transaction_date: new Date(2026, 10, 10),
+          });
+        }
+        return [];
+      };
+    };
+
+    it('lo que entró mientras tanto no se duplica', async () => {
+      account();
+      meanwhile();
+      await expect(load()).resolves.toMatchObject({
+        imported: 1,
+        duplicates_skipped: 2,
+      });
+      expect(rows()).toHaveLength(3);
+    });
+
+    it('«son distintos» no cubre los que la persona no vio', async () => {
+      account();
+      meanwhile();
+      await expect(
+        load(pdf, 'e.pdf', { include_similar: true }),
+      ).rejects.toMatchObject(code(ErrorCodes.BANK_STATEMENT_NOT_CONFIRMED));
+      expect(rows()).toHaveLength(2);
+      expect(world.files.size).toBe(0);
+    });
+  });
+
   it('si falla el guardado, no queda el archivo suelto', async () => {
     account();
     world.prisma.$transaction = async () => {
@@ -349,6 +402,29 @@ describe('Subir el extracto en PDF o Excel (interruptor encendido)', () => {
       expect(statements()).toMatchObject([
         { status: 'imported', read_method: 'ai' },
       ]);
+    });
+
+    it.each([
+      [{ account_number: '3000000002' }, 'account_mismatch', 'mismatch'],
+      [{}, null, 'match'],
+    ])('compara la cuenta del original: %j', async (own, problem, check) => {
+      Object.assign(world.tables.bank_accounts[0], own);
+      await start();
+      await run();
+      expect((await look(unknown)).statement).toMatchObject({
+        account_check: check,
+        problem,
+      });
+    });
+
+    it('compara el banco del original', async () => {
+      Object.assign(world.tables.bank_accounts[0], { account_number: '12' });
+      const other = await syntheticPdf([
+        [{ text: 'BBVA, documento sintético', x: 50, y: 30 }, ...page],
+      ]);
+      await start(other);
+      await run();
+      expect((await look(other)).statement.problem).toBe('bank_mismatch');
     });
 
     it('cuota de la tienda, sin datos de la persona, y un reintento no cobra otra vez', async () => {

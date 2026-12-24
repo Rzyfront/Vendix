@@ -134,6 +134,64 @@ export function walletStatementPages(
   ];
 }
 
+export interface MonthlyRow {
+  day: string;
+  month: string;
+  value: string;
+  /** Impreso aparte, después del valor. */
+  sign: string;
+  doc: string;
+  description: string;
+}
+
+/** Abre en 1.000; entran 500 y 20.000, salen 300; cierra en 21.200. */
+export const MONTHLY_ROWS: MonthlyRow[] = [
+  { day: '03', month: '11', value: '500.00', sign: '+', doc: '0101', description: 'Abono' },
+  { day: '10', month: '11', value: '300.00', sign: '-', doc: '0102', description: 'Compra en comercio de prueba' },
+  { day: '28', month: '11', value: '20,000.00', sign: '+', doc: '0103', description: 'Consignación de ejemplo' },
+];
+
+/**
+ * Forma del extracto mensual de Davivienda: día y mes sin año, signo aparte y
+ * «Clase de Movimiento» centrado sobre una columna alineada a la izquierda.
+ */
+export function monthlyStatementPages(
+  rows: MonthlyRow[] = MONTHLY_ROWS,
+  options: { title?: string; extra?: string } = {},
+): SyntheticText[][] {
+  return [
+    [
+      { text: 'BANCO DAVIVIENDA - DOCUMENTO SINTÉTICO', x: 60, y: 40 },
+      { text: options.title ?? 'INFORME DEL MES: NOVIEMBRE /2026', x: 60, y: 60 },
+      { text: `Cuenta de ahorros No. ${SYNTHETIC_ACCOUNT}`, x: 60, y: 80 },
+      ...(options.extra ? [{ text: options.extra, x: 60, y: 95 }] : []),
+      { text: 'Saldo Anterior', x: 60, y: 110 },
+      { text: '$1,000.00', x: 200, y: 110 },
+      { text: 'Nuevo Saldo', x: 60, y: 130 },
+      { text: '$21,200.00', x: 200, y: 130 },
+      { text: 'Fecha', x: 40, y: 170 },
+      { text: 'Valor', x: 120, y: 170 },
+      { text: 'Doc.', x: 200, y: 170 },
+      { text: 'Clase de Movimiento', x: 310, y: 170 },
+      { text: 'Oficina', x: 480, y: 170 },
+      ...rows.flatMap((row, index) => {
+        const y = 190 + index * 15;
+        return [
+          { text: row.day, x: 36, y },
+          { text: row.month, x: 54, y },
+          { text: '$', x: 90, y },
+          // Alineado a la derecha, como los bancos.
+          { text: row.value, x: 157 - row.value.length * 5, y },
+          { text: row.sign, x: 163, y },
+          { text: row.doc, x: 198, y },
+          { text: row.description, x: 240, y },
+          { text: 'Principal', x: 480, y },
+        ];
+      }),
+    ],
+  ];
+}
+
 export function syntheticWorkbook(
   rows: unknown[][],
   bookType: 'xlsx' | 'xls' = 'xlsx',

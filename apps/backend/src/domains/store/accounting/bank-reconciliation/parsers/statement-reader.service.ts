@@ -20,6 +20,7 @@ import {
 import { findBank, StatementBank } from './statement-bank.util';
 import {
   findStatementTable,
+  isMoney,
   linesFromCells,
   linesFromPdf,
   readStatementTable,
@@ -104,6 +105,8 @@ export class StatementReaderService {
       password?: string;
       column_mapping?: ColumnMappingConfig;
       transcribed?: TranscribedTable[];
+      /** Texto del original: la IA no devuelve cuenta, banco ni periodo. */
+      original_pages?: string[];
     } = {},
   ): Promise<StatementReading> {
     if (options.transcribed) {
@@ -112,6 +115,8 @@ export class StatementReaderService {
         options.transcribed.flatMap(({ headers, rows }, page) =>
           linesFromCells([headers, ...rows], page),
         ),
+        options.original_pages,
+        headerTexts(options.original_pages ?? []),
       );
     }
     try {
@@ -236,6 +241,7 @@ export class StatementReaderService {
     format: StatementFormat,
     lines: TextLine[],
     pages: string[] = [],
+    context: string[] = [],
   ): StatementReading {
     const unknown = (reason: string) =>
       new StatementNotRecognizedError(reason, pages, format);
@@ -243,7 +249,7 @@ export class StatementReaderService {
     if (!table || table.rows.length === 0) throw unknown(NO_MOVEMENTS);
     let reading: TableReading;
     try {
-      reading = readStatementTable(table);
+      reading = readStatementTable(table, context);
     } catch (error) {
       throw unknown((error as Error).message);
     }
@@ -253,19 +259,22 @@ export class StatementReaderService {
     }
     const text = (items: TextLine[]) =>
       items.flatMap((line) => line.cells.map((cell) => cell.text)).join(' ');
-    const { transactions, errors, account_number } = reading;
+    const { transactions, errors, account_number, account_candidates } =
+      reading;
     return {
       format,
       result: {
         transactions,
         errors,
         account_number,
+        account_candidates,
         opening_balance: reading.opening_balance,
         closing_balance: reading.closing_balance,
       },
       bank:
         findBank(text(table.loose.slice(0, table.heading))) ??
-        findBank(text(table.loose)),
+        findBank(text(table.loose)) ??
+        findBank(context.join(' ')),
       ...periodOf(transactions, reading.period),
       break_at: reading.break_at,
     };
@@ -331,6 +340,15 @@ export class StatementReaderService {
       return reading;
     }
   }
+}
+
+/** Renglones sin valores: el de un movimiento puede nombrar otra cuenta. */
+function headerTexts(pages: string[]): string[] {
+  return pages
+    .flatMap((page) => page.split('\n'))
+    .map((line) => line.split(' | '))
+    .filter((cells) => !cells.some(isMoney))
+    .map((cells) => cells.join(' '));
 }
 
 function plainText(lines: TextLine[]): string {

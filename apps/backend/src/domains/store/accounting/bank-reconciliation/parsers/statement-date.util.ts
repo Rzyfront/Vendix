@@ -1,6 +1,7 @@
 /**
  * QUI-1330 — fechas del extracto. Una fecha sin año, con año corto o que no
- * existe se rechaza con su motivo: nunca se guarda en otro año.
+ * existe se rechaza con su motivo: nunca se guarda en otro año. «05/11» solo
+ * se completa con el periodo impreso, y si cae dentro de él.
  */
 
 export type StatementDateFormat = 'DMY' | 'MDY' | 'YMD';
@@ -26,6 +27,74 @@ export function calendarDate(
     date.getDate() === day
     ? date
     : null;
+}
+
+export interface StatementPeriod {
+  start: Date;
+  end: Date;
+}
+
+/** Día y mes sin año, en el orden escrito, o null si no tiene esa forma. */
+export function splitShortDate(
+  raw: string,
+): { parts: [number, number]; month?: number } | null {
+  const text = raw.trim().toLowerCase();
+  const numeric = /^(\d{1,2})(?:\s*[/\-.]\s*|\s+)(\d{1,2})$/.exec(text);
+  if (numeric) return { parts: [Number(numeric[1]), Number(numeric[2])] };
+  const named = /^(\d{1,2})[\s/\-.]*(?:de\s+)?([a-zé]{3,10})\.?$/.exec(text);
+  const month = named && MONTHS[named[2].slice(0, 3)];
+  return named && month ? { parts: [Number(named[1]), 0], month } : null;
+}
+
+/** La única fecha del periodo con ese día y mes; null si no hay o hay dos. */
+export function dateInPeriod(
+  short: NonNullable<ReturnType<typeof splitShortDate>>,
+  order: StatementDateFormat,
+  { start, end }: StatementPeriod,
+): Date | null {
+  const [first, second] = short.parts;
+  const month = short.month ?? (order === 'MDY' ? first : second);
+  const day = short.month || order !== 'MDY' ? first : second;
+  const found: Date[] = [];
+  for (let year = start.getFullYear(); year <= end.getFullYear(); year++) {
+    const date = calendarDate(year, month, day);
+    if (date && date >= start && date <= end) found.push(date);
+  }
+  return found.length === 1 ? found[0] : null;
+}
+
+const MONTH_NAME =
+  '(ene(?:ro)?|feb(?:rero)?|mar(?:zo)?|abr(?:il)?|mayo?|jun(?:io)?|jul(?:io)?|ago(?:sto)?|sep(?:t|tiembre)?|setiembre|oct(?:ubre)?|nov(?:iembre)?|dic(?:iembre)?)\\b\\.?';
+const MONTH_PERIOD = new RegExp(
+  `\\b(?:mes|periodo|extracto|estado|informe|movimientos)\\b([^\\d]{0,60}?)\\b(?:${MONTH_NAME}\\s*(?:(?:del?\\s+)?[/\\-]?\\s*(\\d{4}))?\\s*(?:-|–|a|al|hasta)\\s*)?${MONTH_NAME}\\s*(?:del?\\s+)?[/\\-]?\\s*(\\d{4})(?!\\d)`,
+);
+
+/**
+ * «Informe del mes: agosto /2018», «Extracto diciembre 2026 a enero 2027»: del
+ * primer día al último. `text` va sin tildes y en minúsculas. El mes en que se
+ * generó el documento no es su periodo.
+ */
+export function monthPeriod(text: string): StatementPeriod | null {
+  const match = MONTH_PERIOD.exec(text);
+  if (!match) return null;
+  const [, before, from, from_year, to, to_year] = match;
+  if (
+    /generad|expedi|impres|emiti|elaborad|descarg|corte/.test(before) ||
+    new RegExp(`\\b${MONTH_NAME}`).test(before)
+  ) {
+    return null;
+  }
+  const end_year = Number(to_year);
+  const end_month = MONTHS[to.slice(0, 3)];
+  const start_month = from ? MONTHS[from.slice(0, 3)] : end_month;
+  const start_year = from_year
+    ? Number(from_year)
+    : start_month > end_month
+      ? end_year - 1
+      : end_year;
+  const start = new Date(start_year, start_month - 1, 1);
+  const end = new Date(end_year, end_month, 0);
+  return start <= end ? { start, end } : null;
 }
 
 /** Los tres números de una fecha escrita, o null si no tiene esa forma. */
