@@ -63,6 +63,7 @@ import {
   type ImportMatchFilter,
   type ImportMatchIssue,
 } from '../match/import-existing.types';
+import { ImportRowOutcomesService, type ImportRunCountView } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -291,6 +292,8 @@ export class ImportRunViewService {
     private readonly capabilities: ImportPlanCapabilitiesService,
     /** u4-04: live `ai_consent` (balance, % and §8.4 actions). */
     @Optional() private readonly aiConsent?: AiConsentService,
+    /** u6-21: count of the run (absent in unit specs). */
+    @Optional() private readonly outcomes?: ImportRowOutcomesService,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -302,7 +305,7 @@ export class ImportRunViewService {
       tables: StagingTableView[];
       decisions: ImportDecisionView[];
       missing_permissions: StagingMissingPermission[];
-    }
+    } & Partial<ImportRunCountView>
   > {
     const tenant = this.access.tenantOf(run);
     const [sources, tables, decisions, counts, plan] = await Promise.all([
@@ -419,6 +422,7 @@ export class ImportRunViewService {
       sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable)),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
+      ...(await this.outcomes?.count(run)),
     };
   }
 
@@ -633,6 +637,7 @@ export class ImportRunViewService {
   async table(runId: number, tableId: bigint): Promise<StagingTableRecord> {
     const table = (await this.prisma.import_tables.findFirst({
       where: { id: tableId, run_id: runId },
+      omit: { row_ledger: true },
     })) as StagingTableRecord | null;
     // A table replaced by a corrected file is gone from the preview.
     if (!table || isStagingTableReplaced(table)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
@@ -803,9 +808,11 @@ export class ImportRunViewService {
     })) as StagingSourceRecord[];
   }
 
+  /** Without `row_ledger`: it may weigh several MB and only the count reads it (`outcomes/`). */
   async tables(runId: number): Promise<StagingTableRecord[]> {
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: runId },
+      omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     return tables.filter((t) => !isStagingTableReplaced(t));
@@ -971,7 +978,8 @@ export class ImportRunViewService {
    */
   private sourceViews(run: StagingRunRecord, sources: StagingSourceRecord[], load?: ImportRowLimit): ImportSourceView[] {
     const failures = sourceFailuresOf(run.error_detail);
-    const views = sources.map((s) => this.sourceView(s, failures));
+    const pending = new Set(importPendingAnalysis(run));
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id)));
     const stored = record(run.error_detail).row_limit as ImportRowLimit | undefined;
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
@@ -982,7 +990,12 @@ export class ImportRunViewService {
     return views.map((v) => (v.source_id === biggest?.id ? { ...v, row_limit: limit } : v));
   }
 
-  private sourceView(s: StagingSourceRecord, failures: Map<number, ImportSourceErrorCode>): ImportSourceView {
+  private sourceView(
+    s: StagingSourceRecord,
+    failures: Map<number, ImportSourceErrorCode>,
+    /** Saved and waiting for «Analizar». */
+    pending: boolean,
+  ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
@@ -1000,7 +1013,7 @@ export class ImportRunViewService {
       // run offers «Escribir a mano» (`actionsOf`).
       ...(failures.has(s.id)
         ? { status: 'failed', error: { code: failures.get(s.id) as ImportSourceErrorCode } }
-        : { status: s.storage_status }),
+        : { status: pending && s.storage_status === 'stored' ? 'pending_analysis' : s.storage_status }),
       ...(limit ? { row_limit: limit } : {}),
     };
   }

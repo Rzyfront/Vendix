@@ -21,6 +21,7 @@ import {
   tenantWhere,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { clearRowOutcomes, settleRowOutcomes } from '../outcomes/import-row-outcomes.store';
 import { derivedIssues } from '../match/import-existing.core';
 import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
 import type { ImportExistingVerdict, ImportMatchRow } from '../match/import-existing.types';
@@ -208,6 +209,20 @@ export interface ImportRunMoveTo {
   needs_input_reason?: NeedsInputReason | null;
   failure_code?: ImportRunFailureCode | null;
   error_detail?: Record<string, unknown> | null;
+}
+
+/** Moves that end a load with its count, and the ones that end it as if it had not started. */
+const LOAD_ENDS: readonly ImportRunStatus[] = ['completed', 'partial', 'failed'];
+const LOAD_DROPS: readonly ImportRunStatus[] = ['ready', 'cancelled', 'expired'];
+
+/**
+ * Budget of the move with its count: a hidden sheet has no row cap and gets a
+ * result per row (300.000 take about 4 s). Under `heartbeatStaleMs`.
+ */
+const LOAD_END_TX = { timeout: 100_000, maxWait: 5_000 } as const;
+
+interface TransactionStarter {
+  $transaction<R>(fn: (tx: ImportApplyDb) => Promise<R>, options: { maxWait?: number; timeout?: number }): Promise<R>;
 }
 
 @Injectable()
@@ -859,6 +874,22 @@ export class ImportApplyRepository {
     return Number((await db.import_run_items.findFirst({ where, select: { id: true } })) !== null);
   }
 
+  /** Some row failed while loading, or a table did: the run did not just find everything there. */
+  async hasLoadErrors(db: ImportApplyDb, storeId: number, runId: number): Promise<boolean> {
+    const failed = await db.import_tables.findFirst({
+      where: tenantWhere(store(storeId), { run_id: runId, status: 'failed' }),
+      select: { id: true },
+    });
+    if (failed) return true;
+    const [row] = await importScopedQueryRaw<{ id: string }[]>(
+      db,
+      importScopedSql`SELECT "id"::text AS id FROM "import_staging_rows"
+        WHERE "run_id" = ${runId} AND ${tenantSql(store(storeId))} AND "status" = 'error'
+          AND "errors" @> '[{"stage": "apply", "severity": "error"}]'::jsonb LIMIT 1`,
+    );
+    return row !== undefined;
+  }
+
   /** `queued → applying` by THIS job only (entrance barrier, §3.2). */
   async claimApplying(
     db: ImportApplyDb,
@@ -950,7 +981,13 @@ export class ImportApplyRepository {
     to: ImportRunMoveTo,
     now: Date,
   ): Promise<boolean> {
-    const move = await this.casMove(db, run, from, to, now);
+    // The count of the rows is written with the move (§18.1). `db` may
+    // already be a transaction (a spec, a caller that opened one).
+    const inTx = (fn: (tx: ImportApplyDb) => Promise<ImportRunMove | null>): Promise<ImportRunMove | null> =>
+      '$transaction' in db && typeof db.$transaction === 'function'
+        ? (db as unknown as TransactionStarter).$transaction(fn, LOAD_END_TX)
+        : fn(db);
+    const move = await inTx((tx) => this.casMove(tx, run, from, to, now));
     if (!move) return false;
     await this.afterMove(move);
     return true;
@@ -960,7 +997,10 @@ export class ImportApplyRepository {
    * The compare-and-set of `moveRun` WITHOUT its post-move hooks: for a
    * caller that moves inside its own transaction (the reconciler holds the
    * run row) and fires `afterMove` once it committed — the hooks read and
-   * lock the row from another connection.
+   * lock the row from another connection. `db` must be a transaction: the
+   * result of every row and `import_runs.tally` are written with the move
+   * that ends the load, and a load that goes back or is discarded with
+   * nothing written leaves none (§18.1, §18.2).
    */
   async casMove(
     db: ImportApplyDb,
@@ -1003,6 +1043,8 @@ export class ImportApplyRepository {
       },
     });
     if (moved.count === 0) return null;
+    if (LOAD_ENDS.includes(to.status)) await settleRowOutcomes(db, run);
+    else if (LOAD_DROPS.includes(to.status)) await clearRowOutcomes(db, run);
     return {
       run_id: run.id,
       store_id: run.store_id,

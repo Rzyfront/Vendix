@@ -1,0 +1,495 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
+import { importCancelKey, type ImportRowOutcome } from '../contracts/imports-contract';
+import type { ImportApplyHandler, ImportApplyJobData } from '../apply/import-apply.types';
+import {
+  JOB,
+  RequestContextService,
+  continueRun,
+  makeEnv,
+  runRow,
+  setupRun,
+  skus,
+  widgetHandler,
+  type Env,
+  type HandlerOptions,
+  type SpecRun,
+} from '../runs/import-run.pg-fixtures-spec';
+import { ImportRowOutcomesService } from './import-row-outcomes.service';
+
+/**
+ * u6-21 · resultado por fila y recuento (odd/tasks/importador-universal.md
+ * §18.1, §18.2; S25, S26; D21, R6, D15).
+ *
+ * Como dueño que subió un libro con 412 productos y una hoja de ventas,
+ * quiero ver que recibimos 512 filas y qué pasó con cada una, hoy y dentro de
+ * un mes, para saber que no se perdió nada.
+ *
+ * Pasos en pantalla: Importar → subir el libro → «Importar» → Resultado:
+ * «512 filas recibidas: 367 creadas, 40 que ya existían, 3 con error, 2
+ * descartadas y 100 fuera de alcance» → un mes después, Importaciones → #N
+ * dice lo mismo.
+ *
+ * Every figure is written by hand. Real runner, repository, continuation and
+ * retry over a disposable Postgres:
+ *
+ *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_db_test npx jest … <this spec>
+ */
+
+type Figures = Partial<Record<ImportRowOutcome, number>>;
+
+/** Outcomes of a count without its zeros. */
+const nonZero = (outcomes: Record<string, number>): Figures =>
+  Object.fromEntries(Object.entries(outcomes).filter(([, n]) => n > 0));
+const sum = (outcomes: Record<string, number>) => Object.values(outcomes).reduce((a, b) => a + b, 0);
+
+const as = <T>(store: HarnessStore, fn: () => Promise<T>) =>
+  RequestContextService.runIsolated(
+    {
+      is_super_admin: false,
+      is_owner: true,
+      store_id: store.store_id,
+      organization_id: store.organization_id,
+      user_id: store.user_id,
+      roles: ['owner'],
+      permissions: ['store:imports:use'],
+      request_id: 'req-u621',
+    },
+    fn,
+  );
+
+const ledger = (first: number, last: number, discarded: [number, number, string][] = []) => ({
+  received: last - first + 1,
+  first_row: first,
+  last_row: last,
+  discarded: discarded.map(([from, to, reason]) => ({ from, to, reason })),
+});
+
+const setLedger = (h: TwoStoreHarness, table: number | bigint, value: object | null) =>
+  h.tx.$executeRawUnsafe(`UPDATE import_tables SET row_ledger = $2::jsonb WHERE id = $1`, table, value ? JSON.stringify(value) : null);
+
+/** `setupRun` with the ledger its rows ask for. */
+async function loadOf(h: TwoStoreHarness, store: HarnessStore, n: number, values: Record<string, any> = {}): Promise<SpecRun> {
+  const spec = await setupRun(h, store, skus('W', n), values);
+  await setLedger(h, spec.table, ledger(1, n));
+  return spec;
+}
+
+async function addTable(h: TwoStoreHarness, store: HarnessStore, spec: SpecRun, key: string, values: Record<string, any>): Promise<number> {
+  const id = (await h.insert('import_tables', {
+    run_id: spec.run.id,
+    store_id: store.store_id,
+    organization_id: store.organization_id,
+    source_id: spec.source,
+    table_key: key,
+  })) as number;
+  const { row_ledger, ...rest } = values;
+  await setLedger(h, id, row_ledger);
+  for (const [column, value] of Object.entries(rest)) {
+    await h.tx.$executeRawUnsafe(`UPDATE import_tables SET ${column} = $2 WHERE id = $1`, id, value);
+  }
+  return id;
+}
+
+const mark = (h: TwoStoreHarness, table: number, from: number, to: number, set: string) =>
+  h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET ${set} WHERE table_id = $1 AND row_number BETWEEN $2 AND $3`, table, from, to);
+const ERROR = `status = 'error', errors = '[{"field":"price","code":"price_invalid","message":"El precio «abc» de Café no es un número","severity":"error"}]'::jsonb`;
+const EXISTS = `status = 'warning', action = 'skip', matched_by = 'sku', existing_id = 77,
+  errors = '[{"field":"sku","code":"already_exists","message":"Ya existe: mismo SKU W-9","severity":"warning"}]'::jsonb`;
+const LEFT_OUT = `excluded = true, status = 'excluded',
+  errors = '[{"field":"sku","code":"duplicate_in_file","message":"Se repite el SKU W-1","severity":"warning"}]'::jsonb`;
+
+const outcomesOf = (h: TwoStoreHarness, runId: number) =>
+  h.tx.$queryRawUnsafe<any[]>(
+    `SELECT table_key, row_number, outcome, failure_code, matched_by, entity, entity_id, store_id, organization_id
+     FROM import_row_outcomes WHERE run_id = $1 ORDER BY source_id, table_key, row_number`,
+    runId,
+  );
+const tallyOf = async (h: TwoStoreHarness, runId: number) =>
+  (await h.tx.$queryRawUnsafe<any[]>(`SELECT tally FROM import_runs WHERE id = $1`, runId))[0].tally;
+
+/** The stored count and the rows it counts say the same, and nothing is lost. */
+async function expectCount(h: TwoStoreHarness, runId: number, received: number, figures: Figures) {
+  const tally = await tallyOf(h, runId);
+  expect(nonZero(tally.total.outcomes)).toEqual(figures);
+  expect(tally.total.received).toBe(received);
+  expect(sum(tally.total.outcomes)).toBe(received);
+  for (const table of tally.tables) if (table.outcomes) expect(sum(table.outcomes)).toBe(table.received);
+  const rows = await outcomesOf(h, runId);
+  expect(rows).toHaveLength(received);
+  expect(new Set(rows.map((r) => `${r.table_key}:${r.row_number}`)).size).toBe(received);
+  return tally;
+}
+
+const viewOf = async (h: TwoStoreHarness, store: HarnessStore, runId: number) => {
+  const service = new ImportRowOutcomesService(h.tx as any);
+  const run = await h.tx.import_runs.findFirstOrThrow({ where: { id: runId, store_id: store.store_id } });
+  return { service, run: run as any, count: await as(store, () => service.count(run as any)) };
+};
+
+/** The workbook of the acceptance: 412 products and 100 sales; rows 2–413 under the header. */
+async function workbook(h: TwoStoreHarness, store: HarnessStore, hidden = false): Promise<SpecRun> {
+  const spec = await setupRun(h, store, []);
+  await h.tx.$executeRawUnsafe(
+    `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, group_key, action, status, data)
+     SELECT $1, $2, $3, $4, $5 || ':s1:' || n, n, $5 || ':s1:' || n, 'create', 'valid', jsonb_build_object('sku', 'CAFE-' || n, 'price', '1000')
+     FROM generate_series(2, 413) n WHERE n NOT IN (100, 200)`,
+    spec.run.id,
+    store.store_id,
+    store.organization_id,
+    spec.table,
+    String(spec.source),
+  );
+  await setLedger(h, spec.table, ledger(2, 413, [[100, 100, 'blank'], [200, 200, 'blank']]));
+  await mark(h, spec.table, 2, 4, ERROR);
+  await mark(h, spec.table, 5, 44, EXISTS);
+  await addTable(h, store, spec, 's2', { status: 'unsupported', unsupported_kind: 'historical_sales', locator: 'Ventas', row_ledger: ledger(2, 101) });
+  if (hidden) {
+    await addTable(h, store, spec, 's3', { status: 'unsupported', unsupported_kind: 'hidden_sheet', locator: 'Costos', row_ledger: ledger(2, 31) });
+  }
+  return spec;
+}
+
+/** Like the real modules: a row marked as repeated is answered `skipped`, never written. */
+function productsHandler(options: HandlerOptions = {}): ImportApplyHandler {
+  const handler = widgetHandler('products', options);
+  const { applyPage } = handler;
+  handler.applyPage = async (rows, ctx) => {
+    const written = await applyPage.call(handler, rows.filter((row) => row.action !== 'skip'), ctx);
+    return [
+      ...written,
+      ...rows.filter((row) => row.action === 'skip').map((row) => ({ row_id: BigInt(row.id), status: 'skipped' as const })),
+    ];
+  };
+  return handler;
+}
+
+const kill = (env: Env, at: number) => {
+  let page = 0;
+  return () => {
+    if (++page === at) env.signals.shutdown = true;
+  };
+};
+
+describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
+  jest.setTimeout(120_000);
+  afterAll(() => closeTwoStoreHarness());
+
+  it('aceptación: 412 productos y 100 ventas son 512 recibidas, y lo sigue diciendo cuando ya no queda staging', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, job } = await workbook(h, h.a);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      const figures = { created: 367, existing: 40, error: 3, discarded: 2, out_of_scope: 100 };
+      const tally = await expectCount(h, run.id, 512, figures);
+      expect(tally.tables.map((t: any) => [t.received, nonZero(t.outcomes)])).toEqual([
+        [412, { created: 367, existing: 40, error: 3, discarded: 2 }],
+        [100, { out_of_scope: 100 }],
+      ]);
+
+      const { count } = await viewOf(h, h.a, run.id);
+      expect(count.tally!.tables.map((t) => t.label)).toEqual(['Productos', expect.stringMatching(/venta/i)]);
+
+      // A month later the staging is gone (D15, u2-11): same count, same rows.
+      const before = await outcomesOf(h, run.id);
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE run_id = $1`, run.id);
+      await h.tx.$executeRawUnsafe(`UPDATE import_tables SET row_ledger = NULL, column_map = '[]'::jsonb WHERE run_id = $1`, run.id);
+      expect(await outcomesOf(h, run.id)).toEqual(before);
+      expect((await viewOf(h, h.a, run.id)).count).toEqual(count);
+    });
+  });
+
+  it('con una hoja oculta de 30 filas son 542 recibidas y 130 fuera de alcance, y dice «Hoja oculta»', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, job } = await workbook(h, h.a, true);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 542, { created: 367, existing: 40, error: 3, discarded: 2, out_of_scope: 130 });
+      const { count, service } = await viewOf(h, h.a, run.id);
+      const hidden = count.tally!.tables[2];
+      expect(hidden).toMatchObject({ label: 'Hoja oculta', received: 30, outcomes: { out_of_scope: 30 } });
+
+      // GET …/outcomes: by table and by result, in pages.
+      const page = await as(h.a, () => service.page({ id: run.id }, { outcome: 'out_of_scope', page: 2, limit: 100 } as any));
+      expect([page.total, page.data.length, page.data[0].locator]).toEqual([130, 30, 'Costos']);
+      const errors = await as(h.a, () => service.page({ id: run.id }, { outcome: 'error' } as any));
+      expect(errors.data.map((r) => [r.row_number, r.failure_code, r.entity_id])).toEqual([
+        [2, 'price_invalid', null],
+        [3, 'price_invalid', null],
+        [4, 'price_invalid', null],
+      ]);
+      const own = await as(h.a, () => service.page({ id: run.id }, { table_id: hidden.table_id } as any));
+      expect(own.total).toBe(30);
+    });
+  });
+
+  it('un archivo solo con 100 ventas queda guardado: completed, 0 creadas, 100 fuera de alcance, sin llamar a ningún módulo ni deshacer', async () => {
+    await withTwoStores(async (h) => {
+      const handler = productsHandler();
+      const applyPage = jest.spyOn(handler, 'applyPage');
+      const env = await makeEnv(h, [handler]);
+      const spec = await setupRun(h, h.a, [], { context: { confirm: { mode: 'save_only' } } });
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET target_key = NULL, status = 'unsupported', unsupported_kind = 'historical_sales' WHERE id = $1`,
+        spec.table,
+      );
+      await setLedger(h, spec.table, ledger(2, 101));
+      expect(await env.runner.execute(spec.job, JOB)).toBe('completed');
+      expect(await runRow(h, spec.run.id)).toMatchObject({ status: 'completed', failure_code: null });
+      await expectCount(h, spec.run.id, 100, { out_of_scope: 100 });
+      expect(applyPage).not.toHaveBeenCalled();
+      expect(await h.tx.import_run_items.count({ where: { run_id: spec.run.id, store_id: h.a.store_id } })).toBe(0);
+      // A second delivery of the same job changes nothing.
+      expect(await env.runner.execute(spec.job, JOB)).toBe('skipped');
+      await expectCount(h, spec.run.id, 100, { out_of_scope: 100 });
+    });
+  });
+
+  it('productos con «Cantidad»: las recibidas son las del archivo; las que quedan sin inventario siguen creadas y se cuentan aparte', async () => {
+    await withTwoStores(async (h) => {
+      const stockless = new Set(['W-3', 'W-7']);
+      const products = {
+        ...productsHandler(),
+        stockRows: (rows: any[]) =>
+          rows.map((r) => ({ row_id: r.id, row_ref: `${r.row_ref}#stock`, group_key: r.group_key, data: { sku: r.data.sku, quantity: 1 } })),
+      } as unknown as ImportApplyHandler;
+      const stock = {
+        ...widgetHandler('inventory_adjustments'),
+        applyPage: async (rows: any[]) =>
+          rows.map((r) =>
+            stockless.has(r.data.sku)
+              ? { row_id: BigInt(r.id), status: 'error', error: { code: 'variants_without_quantity', message: 'tiene variantes' } }
+              : { row_id: BigInt(r.id), status: 'created', entity_id: r.id },
+          ),
+      } as unknown as ImportApplyHandler;
+      const env = await makeEnv(h, [products, stock]);
+      const { run, table, job } = await loadOf(h, h.a, 12);
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET column_map = '[{"index":2,"field":"quantity","movement":"initial_stock"}]'::jsonb WHERE id = $1`,
+        table,
+      );
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      const tally = await expectCount(h, run.id, 12, { created: 12 });
+      expect(tally.total.created_without_stock).toBe(2);
+      expect((await outcomesOf(h, run.id)).filter((r) => r.failure_code).map((r) => [r.row_number, r.outcome, r.failure_code])).toEqual([
+        [3, 'created', 'stock_not_loaded'],
+        [7, 'created', 'stock_not_loaded'],
+      ]);
+      const { count } = await viewOf(h, h.a, run.id);
+      expect(count.tally!.tables[0].stock_reasons).toEqual([
+        { code: 'variants_without_quantity', count: 2, text: 'El producto tiene variantes y la cantidad del archivo no dice de cuál es.' },
+      ]);
+    });
+  });
+
+  it('«Quedarme con la última» deja por fuera la otra: excluded con duplicate_in_file; la hoja que no se quiso importar, excluded', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const spec = await loadOf(h, h.a, 6);
+      await mark(h, spec.table, 1, 1, LEFT_OUT);
+      await mark(h, spec.table, 2, 2, `excluded = true, status = 'excluded'`);
+      await addTable(h, h.a, spec, 's2', { status: 'skipped', target_key: 'customers', row_ledger: ledger(2, 5, [[4, 4, 'total']]) });
+      expect(await env.runner.execute(spec.job, JOB)).toBe('completed');
+      await expectCount(h, spec.run.id, 10, { created: 4, excluded: 5, discarded: 1 });
+      const codes = (await outcomesOf(h, spec.run.id)).filter((r) => r.outcome !== 'created').map((r) => [r.table_key, r.row_number, r.failure_code]);
+      expect(codes).toEqual([
+        ['s1', 1, 'duplicate_in_file'],
+        ['s1', 2, null],
+        ['s2', 2, 'table_skipped'],
+        ['s2', 3, 'table_skipped'],
+        ['s2', 4, 'total'],
+        ['s2', 5, 'table_skipped'],
+      ]);
+    });
+  });
+
+  it('parcial y continuada: lo pendiente cambia por su resultado y la suma siempre da las recibidas', async () => {
+    await withTwoStores(async (h) => {
+      const handler = productsHandler();
+      const env = await makeEnv(h, [handler]);
+      const { run, job } = await loadOf(h, h.a, 250);
+      const { applyPage } = handler;
+      let page = 0;
+      jest.spyOn(handler, 'applyPage').mockImplementation(async (...args) => {
+        if (++page === 1) await env.redis.set(importCancelKey(run.public_id), '1', 'EX', 600);
+        return applyPage(...args);
+      });
+      expect(await env.runner.execute(job, JOB)).toBe('partial');
+      await expectCount(h, run.id, 250, { created: 100, pending: 150 });
+
+      await env.redis.del(importCancelKey(run.public_id));
+      await continueRun(h, run.id, 'j2');
+      expect(await env.runner.execute({ ...job, kind: 'continue' } as ImportApplyJobData, 'j2')).toBe('completed');
+      await expectCount(h, run.id, 250, { created: 250 });
+    });
+  });
+
+  it('matar el worker entre páginas y reanudar no duplica ninguna fila', async () => {
+    await withTwoStores(async (h) => {
+      const holder: { onPage?: () => void } = {};
+      const env = await makeEnv(h, [productsHandler({ onPage: () => holder.onPage?.() })]);
+      holder.onPage = kill(env, 2);
+      const { run, job } = await loadOf(h, h.a, 250);
+      await expect(env.runner.execute(job, JOB)).resolves.not.toBe('completed');
+      // Written with each page, before the load ends.
+      expect((await outcomesOf(h, run.id)).length).toBe(200);
+      expect(await tallyOf(h, run.id)).toBeNull();
+      env.signals.shutdown = false;
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 250, { created: 250 });
+    });
+  });
+
+  it('ninguna fila se pudo escribir: apply_nothing_applied, y también cuenta todas', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler({ failSku: 'W-1' })]);
+      const { run, table, job } = await loadOf(h, h.a, 3);
+      await mark(h, table, 2, 3, ERROR);
+      expect(await env.runner.execute(job, JOB)).toBe('failed');
+      expect(await runRow(h, run.id)).toMatchObject({ status: 'failed', failure_code: 'apply_nothing_applied' });
+      await expectCount(h, run.id, 3, { error: 3 });
+    });
+  });
+
+  it('todo estaba repetido, desde la vista previa o porque apareció antes de cargar: completed con 0 creados', async () => {
+    for (const when of ['preview', 'load'] as const) {
+      await withTwoStores(async (h) => {
+        const handler = productsHandler() as any;
+        if (when === 'load') {
+          // Created another way after the preview: `openPage` compares again.
+          Object.assign(handler, {
+            derivedFields: [],
+            deriveKeys: (data: object) => ({ data }),
+            findExisting: async () => new Map(),
+            rowsTogether: async () => new Set(),
+            describeExisting: async () => new Map(),
+            recheckExisting: async (rows: { id: number }[]) =>
+              new Map(
+                rows.map((r) => [
+                  r.id,
+                  { kind: 'skip', matched_by: 'sku', existing_id: 77, issue: { field: 'sku', code: 'already_exists', message: 'Ya existe', severity: 'warning' } },
+                ]),
+              ),
+          });
+        }
+        const env = await makeEnv(h, [handler]);
+        const { run, table, job } = await loadOf(h, h.a, 5);
+        if (when === 'preview') await mark(h, table, 1, 5, EXISTS);
+        expect([when, await env.runner.execute(job, JOB)]).toEqual([when, 'completed']);
+        expect(await runRow(h, run.id)).toMatchObject({ status: 'completed', failure_code: null });
+        await expectCount(h, run.id, 5, { existing: 5 });
+        expect((await outcomesOf(h, run.id))[0]).toMatchObject({ matched_by: 'sku', entity: 'products', entity_id: 77 });
+        expect(await h.tx.$queryRawUnsafe(`SELECT id FROM spec_widgets`)).toEqual([]);
+      });
+    }
+  });
+
+  it('el reintento de 3 filas recibe 3, con su número original; el padre no cambia y cada uno enlaza al otro', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, table, job } = await loadOf(h, h.a, 10);
+      for (const n of [2, 5, 9]) await mark(h, table, n, n, ERROR);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 10, { created: 7, error: 3 });
+      const parent = { tally: await tallyOf(h, run.id), rows: await outcomesOf(h, run.id) };
+
+      const { public_id, number } = await as(h.a, () => env.control.retryErrors(run.public_id));
+      const child = await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } });
+      const [{ row_ledger }] = await h.tx.$queryRawUnsafe<any[]>(`SELECT row_ledger FROM import_tables WHERE run_id = $1`, child.id);
+      expect(row_ledger).toEqual({ received: 3, first_row: 2, last_row: 9, discarded: [], retry: true });
+
+      // The person fixes one, leaves one out and loads.
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET status = 'valid', errors = '[]'::jsonb, action = 'create' WHERE run_id = $1 AND row_number <> 9`, child.id);
+      await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'queued', apply_job_id = 'j3' WHERE id = $1`, child.id);
+      expect(await env.runner.execute({ ...job, run_id: child.id, public_id }, 'j3')).toBe('completed');
+      await expectCount(h, child.id, 3, { created: 2, error: 1 });
+      expect((await outcomesOf(h, child.id)).map((r) => [r.row_number, r.outcome])).toEqual([[2, 'created'], [5, 'created'], [9, 'error']]);
+      expect({ tally: await tallyOf(h, run.id), rows: await outcomesOf(h, run.id) }).toEqual(parent);
+
+      const [up, down] = [await viewOf(h, h.a, child.id), await viewOf(h, h.a, run.id)];
+      expect(up.count.retry_of).toMatchObject({ public_id: run.public_id, rows: 3 });
+      expect(down.count.retries).toEqual([{ public_id, number, rows: 3, text: `3 reintentadas en la importación #${number}` }]);
+      expect(down.count.tally!.total.received).toBe(10);
+    });
+  });
+
+  it('una importación que se descarta sin cargar no deja recuento ni resultados', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run } = await loadOf(h, h.a, 5, { status: 'ready', apply_job_id: null });
+      await as(h.a, () => env.control.cancel(run.public_id));
+      expect((await runRow(h, run.id)).status).toBe('cancelled');
+      expect(await outcomesOf(h, run.id)).toEqual([]);
+      expect(await tallyOf(h, run.id)).toBeNull();
+    });
+  });
+
+  it('una tabla analizada antes de contar filas (row_ledger NULL) lo dice y no inventa cifras', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const spec = await setupRun(h, h.a, skus('W', 4));
+      await setLedger(h, spec.table, null);
+      expect(await env.runner.execute(spec.job, JOB)).toBe('completed');
+      const tally = await expectCount(h, spec.run.id, 0, {});
+      expect(tally).toMatchObject({ uncounted_tables: 1, tables: [{ received: null, outcomes: null }] });
+      const { count } = await viewOf(h, h.a, spec.run.id);
+      expect(count.tally!.tables[0].notice).toContain('Vuelve a analizar');
+    });
+  });
+
+  it('una fila escrita a mano en la vista previa no es del archivo: se carga y no suma', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, table, job } = await loadOf(h, h.a, 5);
+      await setLedger(h, table, ledger(1, 4));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 4, { created: 4 });
+    });
+  });
+
+  it('en la tabla y en el recuento no queda ningún valor del archivo (D15)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler({ failSku: 'Ana Ruiz 1020304050' })]);
+      const { run, table, job } = await loadOf(h, h.a, 8);
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET data = '{"sku":"Ana Ruiz 1020304050"}'::jsonb WHERE table_id = $1 AND row_number = 1`, table);
+      await mark(h, table, 2, 2, ERROR);
+      await mark(h, table, 3, 3, EXISTS);
+      await mark(h, table, 4, 4, LEFT_OUT);
+      // A module that puts a value where its code goes.
+      await mark(h, table, 5, 5, `status = 'error', errors = '[{"field":"x","code":"ana@correo.co 300 123","message":"x","severity":"error"}]'::jsonb`);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 8, { created: 3, error: 3, existing: 1, excluded: 1 });
+      const [{ dump }] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT (SELECT string_agg(o::text, ' ') FROM import_row_outcomes o WHERE run_id = $1) || ' ' || (SELECT tally::text FROM import_runs WHERE id = $1) AS dump`,
+        run.id,
+      );
+      for (const value of ['Ana', '1020304050', 'ana@correo.co', 'W-', 'abc', 'Café', 'Ya existe']) {
+        expect([value, dump.includes(value)]).toEqual([value, false]);
+      }
+      expect((await outcomesOf(h, run.id)).find((r) => r.row_number === 5).failure_code).toBe('other');
+    });
+  });
+
+  it('dos tiendas: cada una con lo suyo, y nadie lee las filas de la otra', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const a = await loadOf(h, h.a, 3);
+      const b = await loadOf(h, h.b, 5);
+      expect(await env.runner.execute(a.job, JOB)).toBe('completed');
+      expect(await outcomesOf(h, b.run.id)).toEqual([]);
+      expect(await env.runner.execute(b.job, JOB)).toBe('completed');
+      for (const [spec, store, n] of [[a, h.a, 3], [b, h.b, 5]] as const) {
+        await expectCount(h, spec.run.id, n, { created: n });
+        expect(new Set((await outcomesOf(h, spec.run.id)).map((r) => `${r.store_id}/${r.organization_id}`))).toEqual(
+          new Set([`${store.store_id}/${store.organization_id}`]),
+        );
+      }
+    });
+  });
+});

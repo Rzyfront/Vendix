@@ -172,6 +172,8 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
   it('worker muerto antes de la primera página → ready sin undo_until ni completed_at, fuente stored, llaves libres; se puede cargar otra vez', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [widgetHandler('products')]);
+      // The hook renews the draft life with the real clock: this one starts there.
+      env.clock.current = Date.now();
       const { run, source, job } = await setupRun(h, h.a, skus('R', 3), {
         status: 'applying',
         heartbeat_at: new Date(env.clock.now()),

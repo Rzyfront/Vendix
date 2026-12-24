@@ -492,12 +492,21 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
   it('a «S;M;L» cell with a quantity creates the product with its variants and says its stock was not loaded', async () => {
     const [shirt, cap] = products(2);
     const rows = [{ ...shirt, variant_size: 'S;M;L', stock_quantity: 9 }, cap];
-    const job = await load(a, rows);
+    const job = await createRun(a, rows);
+    await db().import_tables.updateMany({
+      where: { run_id: job.run_id },
+      data: { row_ledger: { received: 2, first_row: 1, last_row: 2, discarded: [] } },
+    });
+    expect(await execute(a, job)).toBe('completed');
     const [saved] = await productsOf(a, [shirt]);
     expect(saved.product_variants).toHaveLength(3);
     const notices = await noticesOf(job);
     expect(Object.keys(notices)).toEqual(['1']);
     expect(notices[1]).toMatchObject({ severity: 'warning', reason: 'multi_variant_cell', field: 'stock_quantity' });
+    // §18.1 (u6-21): both are created; the one without its stock is counted apart.
+    const { tally } = await db().import_runs.findUnique({ where: { id: job.run_id } });
+    expect(tally.total).toMatchObject({ received: 2, outcomes: { created: 2, error: 0 }, created_without_stock: 1 });
+    expect(tally.tables[0].stock_reasons).toEqual({ multi_variant_cell: 1 });
     expect((await rowsOf(job)).map((r) => r.status)).toEqual(['valid', 'valid']);
     expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(1);
   });
