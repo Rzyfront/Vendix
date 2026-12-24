@@ -75,10 +75,11 @@ export class SettingsCenterService {
     if (![...open].some((group) => own.has(group.menu) && !group.searchOnly)) return NO_ACCESS;
 
     return {
-      sections: SETTINGS_SECTIONS.map((section) => ({
-        ...section,
-        groups: section.groups.filter((group) => open.has(group) && !group.searchOnly),
-      })).filter((section) => section.groups.length > 0),
+      sections: SETTINGS_SECTIONS.map((section) => {
+        const groups = section.groups.filter((group) => open.has(group) && !group.searchOnly);
+        const names = groups.filter((group) => group.namesSection).map((group) => group.label);
+        return { ...section, groups, hint: names.join(' · ') || section.hint };
+      }).filter((section) => section.groups.length > 0),
       entries: SETTINGS_ENTRIES.filter((entry) => open.has(entry.group)),
     };
   }

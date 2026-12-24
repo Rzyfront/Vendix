@@ -72,7 +72,7 @@ const pathOf = (url: string): string => url.split(/[?#]/)[0];
             @if (menuOpen()) {
               <nav
                 id="settings-sections-menu"
-                class="absolute left-0 top-full z-10 mt-2 max-h-96 w-72 max-w-full overflow-y-auto rounded-2xl border border-border bg-surface p-2 shadow-md md:max-w-none"
+                class="absolute left-0 top-full z-10 mt-2 max-h-[75dvh] w-72 max-w-full overflow-y-auto rounded-2xl border border-border bg-surface p-2 shadow-md md:max-w-none"
                 aria-label="Ir a otra sección"
               >
                 @for (option of center.sections(); track option.id) {
@@ -102,7 +102,7 @@ const pathOf = (url: string): string => url.split(/[?#]/)[0];
             />
             @if (searchOpen() && query().trim()) {
               <div
-                class="absolute left-0 right-0 top-full z-10 mt-2 max-h-96 overflow-y-auto rounded-2xl border border-border bg-surface p-2 shadow-md"
+                class="absolute left-0 right-0 top-full z-10 mt-2 max-h-[75dvh] overflow-y-auto rounded-2xl border border-border bg-surface p-2 shadow-md"
               >
                 <app-settings-search-results [query]="query()" (opened)="closePanels()" />
               </div>
@@ -176,6 +176,9 @@ export class SettingsCenterShellComponent {
   private onNavigated(path: string): void {
     if (path === this.path()) return;
     this.path.set(path);
+    // Also when the browser's own «Atrás» changes the page.
+    this.menuOpen.set(false);
+    this.searchOpen.set(false);
     const top = path === SETTINGS_CENTER_ROUTE ? this.homeScroll : 0;
     // After the new page is painted; a row asked by link scrolls itself later.
     requestAnimationFrame(() => {

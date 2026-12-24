@@ -249,6 +249,14 @@ describe('Acceso a Configuración por rol', () => {
     expect(await industry('manufacturing')).toContain('pedidos-programados');
   });
 
+  it('la tarjeta de Industria nombra las industrias activas', async () => {
+    const hint = async (...industries: string[]) =>
+      (await accessOf({ role: 'owner', industries })).sections.find((section) => section.id === 'industria')?.hint;
+    expect(await hint('restaurant', 'hospitality')).toBe('Restaurante · Hotelería');
+    expect(await hint('gym')).toBe('Gimnasio');
+    expect(await hint('retail')).toBe('Lo propio de tu negocio');
+  });
+
   it('la validación automática y el correo piden el permiso de su pantalla', async () => {
     const panel = { ...ADMIN, customers_inbox: true };
     const without = groupIds(await accessOf({ role: 'admin', panel }));

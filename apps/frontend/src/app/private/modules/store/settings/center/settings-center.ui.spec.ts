@@ -120,7 +120,41 @@ describe('Configuración · plantilla', () => {
     expect(root().querySelector('h1 button')?.textContent).toContain('Plantillas');
   });
 
-  it('un enlace con ?ajuste resalta solo esa fila', async () => {
+  it('al volver con el navegador, el desplegable no queda abierto', async () => {
+    await harness.navigateByUrl('/admin/configuracion/ventas');
+    await settle();
+    root().querySelector<HTMLButtonElement>('h1 button')!.click();
+    await settle();
+    expect(root().querySelector('#settings-sections-menu')).not.toBeNull();
+    await harness.navigateByUrl('/admin/configuracion/plantillas');
+    await settle();
+    expect(root().querySelector('#settings-sections-menu')).toBeNull();
+  });
+
+  it('cada grupo es una pestaña; la elegida queda en la dirección y no pasa a otra sección', async () => {
+    const tabs = () => Array.from(root().querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const active = () => tabs().find((tab) => tab.getAttribute('aria-selected') === 'true')?.textContent?.trim();
+    await harness.navigateByUrl('/admin/configuracion/ventas');
+    await settle();
+    expect(active()).toBe('Punto de venta');
+    expect(root().querySelectorAll('app-settings-group').length).toBe(1);
+
+    tabs().find((tab) => tab.textContent?.trim() === 'Propinas')!.click();
+    await settle();
+    expect(TestBed.inject(Router).url).toBe('/admin/configuracion/ventas?grupo=propinas');
+    expect(active()).toBe('Propinas');
+    expect(root().querySelector('app-settings-group')?.textContent).toContain('Registrar propinas');
+
+    await harness.navigateByUrl('/admin/configuracion/equipo');
+    await settle();
+    expect(active()).toBe('Usuarios');
+    // One group: nothing to choose.
+    await harness.navigateByUrl('/admin/configuracion/plantillas');
+    await settle();
+    expect(tabs().length).toBe(0);
+  });
+
+  it('un enlace con ?ajuste abre su pestaña y resalta solo esa fila', async () => {
     await harness.navigateByUrl('/admin/configuracion/ventas?ajuste=registrar-propinas');
     await settle();
     const marked = root().querySelectorAll('[data-highlighted]');

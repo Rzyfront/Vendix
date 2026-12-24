@@ -19,7 +19,7 @@ import { SettingsSearchResultsComponent } from './settings-search-results.compon
   template: `
     <app-inputsearch
       class="mb-4 block"
-      placeholder="Buscar un ajuste"
+      placeholder="Busca un ajuste: propina, DIAN, WhatsApp…"
       ariaLabel="Buscar un ajuste"
       [debounceTime]="0"
       (searchChange)="query.set($event)"

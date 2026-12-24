@@ -76,7 +76,7 @@ export class SettingsSearchResultsComponent {
 
   /** «Ventas y POS › Propinas»; a group named as its section or setting is not repeated. */
   protected place({ name, sectionLabel, group }: SettingEntry): string {
-    if (group.searchOnly) return group.label === name ? 'Módulo' : group.label;
+    if (group.searchOnly) return group.label;
     return group.label === sectionLabel || group.label === name
       ? sectionLabel
       : `${sectionLabel} › ${group.label}`;

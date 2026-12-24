@@ -43,6 +43,8 @@ export interface SettingsGroupDef {
   readonly permissionAnyOf?: readonly string[];
   /** Found by the search, but it is not part of a Configuración section. */
   readonly searchOnly?: boolean;
+  /** Its name goes in the hint of the section card, e.g. «Restaurante · Hotelería». */
+  readonly namesSection?: boolean;
   /** Old names and places, only for the search. */
   readonly former?: readonly string[];
   readonly settings: readonly SettingDef[];
@@ -376,11 +378,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       },
       {
         id: 'cajas',
-        label: 'Cajas',
+        label: 'Finanzas',
         menu: '/admin/cash-registers',
         route: '/admin/cash-registers',
         searchOnly: true,
-        former: ['Caja Registradora'],
+        former: ['Configuración › Caja Registradora'],
         settings: [
           { id: 'cajas', name: 'Cajas', hint: 'Cajas, sesiones y cierres', keywords: 'crear caja turno' },
         ],
@@ -682,6 +684,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'restaurante',
         label: 'Restaurante',
+        namesSection: true,
         menu: GENERAL,
         route: MESAS,
         fragment: 'section-restaurant',
@@ -731,6 +734,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'hoteleria',
         label: 'Hotelería',
+        namesSection: true,
         menu: GENERAL,
         route: HOTELERIA,
         fragment: 'section-hospitality',
@@ -768,6 +772,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'gimnasio',
         label: 'Gimnasio',
+        namesSection: true,
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-membership',
@@ -790,6 +795,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'manufactura',
         label: 'Manufactura',
+        namesSection: true,
         menu: '/admin/manufacturing/settings',
         route: '/admin/manufacturing/settings',
         former: ['Manufactura › Planta'],
