@@ -5557,7 +5557,11 @@ export class ProductsService {
             // Eliminar de S3 fuera del camino crítico (no bloquea la transacción).
             // Defensa en profundidad: solo borra claves cuyo prefijo sea de esta tienda.
             for (const key of keysToDelete) {
-              this.deleteStoredImageFiles(key, existingProduct.store_id);
+              await this.deleteStoredImageFiles(
+                key,
+                existingProduct.store_id,
+                prisma,
+              );
             }
           }
 
@@ -5745,9 +5749,10 @@ export class ProductsService {
                 await prisma.product_images
                   .delete({ where: { id: previousImageId } })
                   .catch(() => {});
-                this.deleteStoredImageFiles(
+                await this.deleteStoredImageFiles(
                   previousImageKey,
                   existingProduct.store_id,
+                  prisma,
                 );
               };
 
@@ -5867,11 +5872,6 @@ export class ProductsService {
 
                 // Limpiar imagen de variante de S3
                 if (ev.image_id && ev.product_images?.image_url) {
-                  this.deleteStoredImageFiles(
-                    ev.product_images.image_url,
-                    existingProduct.store_id,
-                  );
-
                   // Limpiar image_id para poder borrar product_images
                   await prisma.product_variants.update({
                     where: { id: ev.id },
@@ -5882,6 +5882,12 @@ export class ProductsService {
                       where: { id: ev.image_id },
                     })
                     .catch(() => {});
+                  // Después de quitar su fila: así solo cuentan los demás usos.
+                  await this.deleteStoredImageFiles(
+                    ev.product_images.image_url,
+                    existingProduct.store_id,
+                    prisma,
+                  );
                 }
 
                 await prisma.product_variants.delete({
@@ -6831,24 +6837,10 @@ export class ProductsService {
 
     // Defensa en profundidad: solo borra en S3 archivos cuyo prefijo pertenece
     // a la tienda actual; si no lo es, se desasigna y borra la fila sin tocar S3.
-    const storeId =
-      existingImage.products?.store_id ?? RequestContextService.getStoreId();
-    const organizationId = RequestContextService.getOrganizationId();
-    if (
-      existingImage.image_url &&
-      isStoreProductImageKey(existingImage.image_url, storeId, organizationId)
-    ) {
-      try {
-        await this.s3Service.deleteFile(existingImage.image_url);
-        // Intentar eliminar thumbnail (formato: thumb_{fileName})
-        const parts = existingImage.image_url.split('/');
-        const fileName = parts.pop();
-        const thumbKey = [...parts, `thumb_${fileName}`].join('/');
-        await this.s3Service.deleteFile(thumbKey).catch(() => {});
-      } catch (error) {
-        // Silent - DB image deletion already succeeded
-      }
-    }
+    await this.deleteStoredImageFiles(
+      existingImage.image_url,
+      existingImage.products?.store_id,
+    );
 
     return deleted;
   }
@@ -6885,6 +6877,8 @@ export class ProductsService {
     altText?: string;
     clear?: boolean;
     keepPrevious?: boolean;
+    /** The product editor also saves images of inactive products. */
+    allowInactive?: boolean;
   }): Promise<{
     variant_id: number;
     image_id: number | null;
@@ -6940,7 +6934,11 @@ export class ProductsService {
 
         if (
           params.imageUrl !== undefined &&
-          scoped.products?.state !== ProductState.ACTIVE
+          scoped.products?.state !== ProductState.ACTIVE &&
+          !(
+            params.allowInactive &&
+            scoped.products?.state === ProductState.INACTIVE
+          )
         ) {
           // Same rule as addImage: only active products take new images.
           const stateLabel =
@@ -7061,24 +7059,71 @@ export class ProductsService {
     }
 
     // Files go only after the commit: a rolled-back change keeps its image.
-    this.deleteStoredImageFiles(fileToDelete, productStoreId);
+    await this.deleteStoredImageFiles(fileToDelete, productStoreId);
     return result;
+  }
+
+  /**
+   * Foto de una variante que no subió al guardar el producto y se reintentó.
+   * Solo acepta la clave de una foto ya subida por esta tienda.
+   */
+  async setUploadedVariantImage(
+    productId: number,
+    variantId: number,
+    imageKey: string,
+  ) {
+    if (
+      !isStoreProductImageKey(
+        imageKey,
+        RequestContextService.getStoreId(),
+        RequestContextService.getOrganizationId(),
+      )
+    ) {
+      throw new VendixHttpException(ErrorCodes.UPLOAD_FORBIDDEN_001);
+    }
+    return this.setVariantImage({
+      productId,
+      variantId,
+      imageUrl: imageKey,
+      allowInactive: true,
+    });
   }
 
   /**
    * Deletes an image file and its thumbnail (`thumb_{fileName}`), best effort.
    * Defense in depth: only deletes S3 keys whose prefix belongs to `storeId`.
+   *
+   * The same file can back several `product_images` rows (the editor's gallery
+   * also shows variant photos and saves them as product photos), so it is kept
+   * while any row still uses it. Call it after removing the row, with the
+   * transaction client when inside one.
    */
-  private deleteStoredImageFiles(
+  private async deleteStoredImageFiles(
     key: string | null | undefined,
     storeId: number | null | undefined,
-  ): void {
+    db: {
+      product_images: {
+        count(args: { where: { image_url: string } }): PromiseLike<number>;
+      };
+    } = this.prisma,
+  ): Promise<void> {
     const effectiveStoreId = storeId ?? RequestContextService.getStoreId();
     const organizationId = RequestContextService.getOrganizationId();
     if (
       !key ||
       !isStoreProductImageKey(key, effectiveStoreId, organizationId)
     ) {
+      return;
+    }
+    try {
+      if ((await db.product_images.count({ where: { image_url: key } })) > 0) {
+        return;
+      }
+    } catch (error) {
+      // In doubt, keep the file: an orphan is cheaper than a broken photo.
+      this.logger.warn(
+        `Image file kept, usage unknown (${key}): ${(error as Error)?.message}`,
+      );
       return;
     }
     const parts = key.split('/');

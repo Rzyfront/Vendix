@@ -122,7 +122,7 @@ El mismo repaso borra las copias de fotos que ya nadie usa (por ejemplo, un bann
 
 No necesita nada en AWS. Las fotos se suben apenas se eligen; si nadie guarda el formulario, el mismo repaso nocturno las borra a los 7 días. Solo revisa fotos anotadas al subirse desde esta versión: nunca busca archivos viejos. Antes de borrar comprueba que ninguna tabla la use. Para apagarlo, pon `UNSAVED_IMAGES_CLEANUP=off` en el worker y reinicia.
 
-Junto a cada foto nueva queda además `original_<nombre>.webp` (hasta 2000 px), de mejor calidad. Es privado: el dominio de imágenes no puede leerlo.
+Las fotos nuevas no guardan copia de mejor calidad: los tamaños salen de la foto de la tienda. Con `KEEP_ORIGINAL_IMAGES=on` (API y worker) cada foto nueva deja además `original_<nombre>.webp` (hasta 2000 px), privado: el dominio de imágenes no puede leerlo. Las copias que ya existan se siguen usando; cada una se quita solo al borrar o reemplazar su foto.
 
 ## Costo
 

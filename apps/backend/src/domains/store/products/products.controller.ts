@@ -25,6 +25,7 @@ import {
   CreateProductVariantDto,
   UpdateProductVariantDto,
   ProductImageDto,
+  SetVariantImageDto,
   ProductQueryDto,
   GenerateProductDescriptionDto,
   GenerateProductImageEnhancementDto,
@@ -718,6 +719,24 @@ export class ProductsController {
         error.status || 400,
       );
     }
+  }
+
+  @ApiOperation({
+    summary: 'Poner la foto ya subida de una variante, sin tocar el resto del producto',
+  })
+  @Patch(':id/variants/:variantId/image')
+  @Permissions('store:products:update')
+  async setVariantImage(
+    @Param('id', ParseIntPipe) productId: number,
+    @Param('variantId', ParseIntPipe) variantId: number,
+    @Body() dto: SetVariantImageDto,
+  ) {
+    const result = await this.productsService.setUploadedVariantImage(
+      productId,
+      variantId,
+      dto.image_url,
+    );
+    return this.responseService.updated(result, 'Foto de la variante actualizada');
   }
 
   @ApiOperation({

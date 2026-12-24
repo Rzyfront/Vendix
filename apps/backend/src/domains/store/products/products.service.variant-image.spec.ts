@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
 import { ProductsService } from './products.service';
 
 /**
@@ -89,6 +90,10 @@ function buildService(seed: {
         const index = images.findIndex((i) => i.id === where.id);
         return images.splice(index, 1)[0];
       }),
+      count: jest.fn(
+        async ({ where }: any) =>
+          images.filter((i) => i.image_url === where.image_url).length,
+      ),
     },
     marketing_ad_creative_images: {
       count: jest.fn(
@@ -413,6 +418,18 @@ describe('ProductsService.removeImage — defensa en profundidad S3', () => {
     expect(images).toHaveLength(0);
     expect(service.s3Service.deleteFile).not.toHaveBeenCalled();
   });
+
+  it('conserva el archivo si otra foto del producto usa el mismo', async () => {
+    const { service, images } = buildService({
+      images: [OLD, { ...OLD, id: 32 }],
+      variants: [{ id: 7, product_id: 10, image_id: 31 }],
+    });
+
+    await service.removeImage(32);
+
+    expect(images.map((i) => i.id)).toEqual([31]);
+    expect(service.s3Service.deleteFile).not.toHaveBeenCalled();
+  });
 });
 
 describe('ProductsService — foto de variante ya subida desde el editor', () => {
@@ -435,5 +452,76 @@ describe('ProductsService — foto de variante ya subida desde el editor', () =>
     ]) {
       expect(service.isNewVariantImage(value, STORE_ID)).toBe(false);
     }
+  });
+});
+
+describe('ProductsService.setUploadedVariantImage — reintento de una foto que no subió', () => {
+  const key = `organizations/acme-1/stores/tienda-${STORE_ID}/products/2-roja.webp`;
+
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(STORE_ID);
+    jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(1);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('cambia solo esa variante, también si el producto está inactivo', async () => {
+    const { service, images, variants } = buildService({
+      productState: 'inactive',
+      images: [OLD],
+      variants: [
+        { id: 7, product_id: 10, image_id: 31 },
+        { id: 8, product_id: 10, image_id: null },
+      ],
+    });
+    await service.setUploadedVariantImage(10, 7, key);
+    expect(images.map((i) => i.image_url)).toEqual([key]);
+    expect(variants.map((v) => v.image_id)).toEqual([images[0].id, null]);
+  });
+
+  it('la anterior también está en la galería: se quita la fila, no el archivo', async () => {
+    const { service, images } = buildService({
+      images: [OLD, { ...OLD, id: 32, is_main: true }],
+      variants: [{ id: 7, product_id: 10, image_id: 31 }],
+    });
+    const result = await service.setUploadedVariantImage(10, 7, key);
+    expect(result.previous_image_deleted).toBe(true);
+    expect(images.map((i) => i.image_url)).toEqual([OLD.image_url, key]);
+    expect(service.s3Service.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('si no se puede saber quién más la usa, conserva el archivo', async () => {
+    const { service, tx } = buildService({
+      images: [OLD],
+      variants: [{ id: 7, product_id: 10, image_id: 31 }],
+    });
+    service.logger = { warn: jest.fn() };
+    tx.product_images.count.mockRejectedValueOnce(new Error('sin conexión'));
+    await service.setUploadedVariantImage(10, 7, key);
+    expect(service.s3Service.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('un producto archivado sigue sin admitir fotos', async () => {
+    const { service, images } = buildService({
+      productState: 'archived',
+      variants: [{ id: 7, product_id: 10, image_id: null }],
+    });
+    await expect(service.setUploadedVariantImage(10, 7, key)).rejects.toThrow();
+    expect(images).toEqual([]);
+  });
+
+  it('rechaza una foto de otra tienda, un enlace o una foto completa', async () => {
+    const { service, images } = buildService({
+      variants: [{ id: 7, product_id: 10, image_id: null }],
+    });
+    for (const value of [
+      key.replace(`tienda-${STORE_ID}`, 'otra-99'),
+      `https://b.s3.amazonaws.com/${key}`,
+      'data:image/png;base64,AAAA',
+    ]) {
+      await expect(service.setUploadedVariantImage(10, 7, value)).rejects.toMatchObject({
+        errorCode: 'UPLOAD_FORBIDDEN_001',
+      });
+    }
+    expect(images).toEqual([]);
   });
 });
