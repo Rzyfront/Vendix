@@ -1064,6 +1064,17 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Access denied',
   },
+  AUTH_PERM_ADJUSTMENTS_001: {
+    code: 'AUTH_PERM_ADJUSTMENTS_001',
+    httpStatus: 403,
+    devMessage: 'Solo el dueño o el contador pueden aprobar ajustes.',
+  },
+  AUTH_PERM_PAYMENT_METHODS_001: {
+    code: 'AUTH_PERM_PAYMENT_METHODS_001',
+    httpStatus: 403,
+    devMessage:
+      'No tienes permiso para configurar Métodos de pago. Pídeselo al dueño de la tienda.',
+  },
   AUTH_STORE_INACTIVE_001: {
     code: 'AUTH_STORE_INACTIVE_001',
     httpStatus: 403,
@@ -1696,6 +1707,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'Un producto solo se elimina (archiva) con la opción Eliminar: así se da de baja su inventario y queda registrado.',
+  },
+  PROD_TAX_APPROVE_001: {
+    code: 'PROD_TAX_APPROVE_001',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño o el contador pueden aprobar cambios de impuestos de varios productos.',
   },
   PROD_BULK_INITIAL_LOAD_ACK_001: {
     code: 'PROD_BULK_INITIAL_LOAD_ACK_001',

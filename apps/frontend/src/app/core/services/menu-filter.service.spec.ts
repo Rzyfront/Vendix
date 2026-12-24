@@ -1642,7 +1642,7 @@ describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
     industries = signal<string[]>(['administration']);
     permissions = [];
     owner = true;
-    const visibleModules$ = new BehaviorSubject<string[]>(['flows', 'documents']);
+    const visibleModules$ = new BehaviorSubject<string[]>(['flows', 'documents', 'settings']);
     const authFacade = {
       getVisibleModules$: () => visibleModules$.asObservable(),
       userStoreType$: of('hybrid'), userIndustries$: of(['administration']), storeSettings$: settings$.asObservable(),
@@ -1708,6 +1708,28 @@ describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
       expect(service.administrationPermissionBlockForUrl(`${child.route}?tab=1`)).toBeNull();
     });
   }
+
+  it('T37.6 · Métodos de pago: solo con su permiso, también por URL; el dueño siempre', async () => {
+    const route = '/admin/settings/payments';
+    const sees = async () => {
+      const group = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Configuración')!;
+      const only = { ...group, children: group.children!.filter((child) => child.route === route) };
+      const menu = await firstValueFrom(service.filterMenuItems([only]).pipe(take(1)));
+      return menu.flatMap((item) => item.children ?? []).some((child) => child.route === route);
+    };
+    setUserPanel({ settings: true });
+    expect(await sees()).withContext('dueño').toBeTrue();
+    expect(service.administrationPermissionBlockForUrl(route)).toBeNull();
+
+    owner = false;
+    permissions = ['store:settings:read', 'store:settings:write', 'store:users:update'];
+    expect(await sees()).withContext('sin permiso').toBeFalse();
+    expect(service.administrationPermissionBlockForUrl(route)?.blockedBy).toBe('permission');
+
+    permissions = ['store:payment_methods:manage'];
+    expect(await sees()).withContext('con permiso').toBeTrue();
+    expect(service.administrationPermissionBlockForUrl(route)).toBeNull();
+  });
 
   it('un rol con solo tareas ve «Mis tareas» y «Ayuda» (P7.7) y abre por URL la solicitud de una tarea', async () => {
     owner = false;

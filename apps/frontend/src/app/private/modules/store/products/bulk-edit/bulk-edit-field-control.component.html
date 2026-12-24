@@ -6,11 +6,15 @@
   [class.bg-primary-50]="active()"
 >
   <!-- Cabecera: casilla de activación + etiqueta del registro -->
-  <label class="flex cursor-pointer items-start gap-2.5 p-3">
+  <label
+    class="flex items-start gap-2.5 p-3"
+    [class.cursor-pointer]="!field().lockedReason"
+  >
     <input
       type="checkbox"
       class="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-border accent-primary"
       [checked]="active()"
+      [disabled]="!!field().lockedReason"
       (change)="onToggleActive($event)"
       [attr.aria-label]="'Aplicar ' + field().label"
     />
@@ -29,9 +33,9 @@
         }
       </span>
 
-      @if (field().description) {
+      @if (field().lockedReason || field().description) {
         <span class="mt-0.5 block text-[10px] leading-tight text-text-secondary">
-          {{ field().description }}
+          {{ field().lockedReason || field().description }}
         </span>
       }
 
