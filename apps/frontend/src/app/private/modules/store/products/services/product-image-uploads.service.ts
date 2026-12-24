@@ -1,6 +1,5 @@
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, firstValueFrom, map, timeout } from 'rxjs';
+import { Observable, ReplaySubject, firstValueFrom, map, takeUntil, timeout } from 'rxjs';
 import { ImageUploadService } from '../../../../../shared/services/image-upload.service';
 import { dataUrlToFile } from '../../../../../shared/utils/data-url.util';
 import { randomUuid } from '../../../../../shared/utils/random-uuid.util';
@@ -58,13 +57,23 @@ const isNewPhoto = (image: string | null | undefined): image is string =>
 @Injectable()
 export class ProductImageUploads {
   private readonly uploader = inject(ImageUploadService);
-  private readonly destroyRef = inject(DestroyRef);
 
   private readonly entries = signal<
     ReadonlyMap<string, { status: ProductImageUploadStatus; keys: string[] }>
   >(new Map());
   private readonly queue: string[] = [];
   private readonly running = new Map<string, Promise<void>>();
+  /** Corta las subidas al salir de la página, salvo que haya un guardado en espera. */
+  private readonly cancelled = new ReplaySubject<void>(1);
+  private pendingSaves = 0;
+  private destroyed = false;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      this.cancelIfUnused();
+    });
+  }
 
   /** Empieza a subir las fotos nuevas; ignora las guardadas y las ya vistas. */
   track(...images: (string | null | undefined)[]): void {
@@ -94,10 +103,20 @@ export class ProductImageUploads {
 
   /** Espera a que terminen (bien o mal) las fotos que se van a guardar. */
   async settle(images: (string | null | undefined)[]): Promise<void> {
-    while (!this.isReady(images)) {
-      this.missingCopies(images).forEach((image) => this.enqueue(image));
-      await Promise.race(this.running.values());
+    this.pendingSaves++;
+    try {
+      while (!this.isReady(images)) {
+        this.missingCopies(images).forEach((image) => this.enqueue(image));
+        await Promise.race(this.running.values());
+      }
+    } finally {
+      this.pendingSaves--;
+      this.cancelIfUnused();
     }
+  }
+
+  private cancelIfUnused(): void {
+    if (this.destroyed && this.pendingSaves === 0) this.cancelled.next();
   }
 
   /**
@@ -158,7 +177,7 @@ export class ProductImageUploads {
     try {
       const key = await firstValueFrom(
         uploadProductPhoto(this.uploader, image).pipe(
-          takeUntilDestroyed(this.destroyRef),
+          takeUntil(this.cancelled),
         ),
       );
       this.update(image, 'done', key);

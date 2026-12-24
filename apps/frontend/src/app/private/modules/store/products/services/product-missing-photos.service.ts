@@ -4,7 +4,7 @@ import { ToastAction, ToastService } from '../../../../../shared/components/toas
 import { ImageUploadService } from '../../../../../shared/services/image-upload.service';
 import { Product } from '../interfaces';
 import { uploadProductPhoto } from './product-image-uploads.service';
-import { ProductsService } from './products.service';
+import { PRODUCT_DELETED_MESSAGE, ProductsService } from './products.service';
 
 /** Una foto elegida que no logró subir y con la que el producto no se guardó. */
 export interface MissingPhoto {
@@ -16,7 +16,12 @@ export interface MissingPhoto {
   /** Foto guardada que esta reemplaza: sigue en el producto hasta que suba la nueva. */
   replaces?: string;
   variant?: { id?: number; sku: string; name: string };
+  /** Ya subió pero no se pudo poner: al reintentar no sube otra vez. */
+  key?: string;
 }
+
+/** Reintentar no lo resuelve: se dice el motivo y no se ofrece de nuevo. */
+class PhotoRejected extends Error {}
 
 const MAX_PHOTOS = 5;
 
@@ -67,20 +72,39 @@ export class ProductMissingPhotos {
   private async retry(productId: number, missing: MissingPhoto[]): Promise<void> {
     this.toast.info(missing.length === 1 ? 'Subiendo la foto…' : 'Subiendo las fotos…');
     const failed: MissingPhoto[] = [];
+    const rejected: string[] = [];
+    const reasons = new Set<string>();
     // De a una: cada una se agrega sobre lo que dejó la anterior.
     for (const photo of missing) {
       try {
         await this.attach(productId, photo);
-      } catch {
-        failed.push(photo);
+      } catch (error) {
+        const reason =
+          error instanceof PhotoRejected
+            ? error.message
+            : error === PRODUCT_DELETED_MESSAGE
+              ? PRODUCT_DELETED_MESSAGE
+              : null;
+        if (reason) {
+          rejected.push(photo.label);
+          reasons.add(reason);
+        } else {
+          failed.push(photo);
+        }
       }
     }
+    if (rejected.length > 0) {
+      this.toast.warning([...reasons].join('. '), {
+        title: `No se agregó: ${rejected.join(', ')}`,
+      });
+    }
     if (failed.length > 0) this.notify(productId, failed);
-    else this.toast.success(missing.length === 1 ? 'Foto agregada' : 'Fotos agregadas');
+    else if (rejected.length === 0) this.toast.success(missing.length === 1 ? 'Foto agregada' : 'Fotos agregadas');
   }
 
   private async attach(productId: number, photo: MissingPhoto): Promise<void> {
-    const key = await firstValueFrom(uploadProductPhoto(this.uploader, photo.image));
+    photo.key ??= await firstValueFrom(uploadProductPhoto(this.uploader, photo.image));
+    const key = photo.key;
     // Se lee después de subir: así incluye lo que haya cambiado mientras tanto.
     const product = await firstValueFrom(this.products.getProductById(productId));
     if (photo.variant) {
@@ -88,6 +112,8 @@ export class ProductMissingPhotos {
       return;
     }
     const images = this.ownPhotos(product);
+    // El intento anterior sí la puso, aunque la respuesta no llegó.
+    if (images.some((image) => isSamePhoto(image.image_url, key))) return;
     const replaced = photo.replaces
       ? images.findIndex((image) => isSamePhoto(image.image_url, photo.replaces as string))
       : -1;
@@ -95,7 +121,7 @@ export class ProductMissingPhotos {
     if (is_main) images.forEach((image) => (image.is_main = false));
     if (replaced >= 0) images[replaced] = { image_url: key, is_main };
     else if (images.length < MAX_PHOTOS) images.push({ image_url: key, is_main });
-    else throw new Error('El producto ya tiene todas sus fotos');
+    else throw new PhotoRejected(`El producto ya tiene ${MAX_PHOTOS} fotos`);
     await firstValueFrom(this.products.updateProduct(productId, { images }));
   }
 
@@ -109,7 +135,7 @@ export class ProductMissingPhotos {
       if (wanted.id) return v.id === wanted.id;
       return wanted.sku ? v.sku === wanted.sku : v.name === wanted.name;
     });
-    if (!variant) throw new Error('La variante ya no existe');
+    if (!variant) throw new PhotoRejected('La variante ya no existe');
     await firstValueFrom(this.products.setVariantImage(product.id, variant.id, key));
   }
 

@@ -5,7 +5,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { ImageUploadService } from '../../../../../shared/services/image-upload.service';
 import { Product } from '../interfaces';
 import { ProductMissingPhotos } from './product-missing-photos.service';
-import { ProductsService } from './products.service';
+import { PRODUCT_DELETED_MESSAGE, ProductsService } from './products.service';
 
 const image = `data:image/png;base64,${btoa('foto')}`;
 const signed = (name: string, signature = 1) => `https://b.s3.amazonaws.com/org/${name}.webp?X-Amz-Signature=${signature}`;
@@ -98,5 +98,49 @@ describe('ProductMissingPhotos', () => {
     await retry();
     expect(products.updateProduct).not.toHaveBeenCalled();
     expect(notice()?.description).toBe('No subió: foto 2');
+  });
+
+  it('si la foto ya subió, reintentar de nuevo no la sube otra vez', async () => {
+    products.updateProduct.and.returnValue(throwError(() => 'Error del servidor'));
+    missing.notify(5, [{ label: 'foto 3', image }]);
+    await retry();
+    expect(notice()?.description).toBe('No subió: foto 3');
+
+    products.updateProduct.and.returnValue(of({} as Product));
+    await retry();
+    expect(uploadFile).toHaveBeenCalledTimes(1);
+    expect(products.updateProduct).toHaveBeenCalledTimes(2);
+    expect(notice()).toBeUndefined();
+  });
+
+  describe('si reintentar no lo resuelve, dice por qué y no lo ofrece de nuevo', () => {
+    const expectRejected = (title: string, description: string) => {
+      expect(notice()).toBeUndefined();
+      expect(toast.toasts()).toContain(jasmine.objectContaining({ title, description }));
+    };
+
+    it('el producto ya tiene 5 fotos', async () => {
+      products.getProductById.and.returnValue(of({
+        id: 5,
+        product_images: [1, 2, 3, 4, 5].map((id) => ({ id, image_url: signed(`f${id}`), is_main: id === 1 })),
+      } as unknown as Product));
+      missing.notify(5, [{ label: 'foto 2', image }]);
+      await retry();
+      expect(products.updateProduct).not.toHaveBeenCalled();
+      expectRejected('No se agregó: foto 2', 'El producto ya tiene 5 fotos');
+    });
+
+    it('la variante ya no existe', async () => {
+      missing.notify(5, [{ label: 'foto de Azul', image, variant: { id: 99, sku: 'AZUL', name: 'Azul' } }]);
+      await retry();
+      expectRejected('No se agregó: foto de Azul', 'La variante ya no existe');
+    });
+
+    it('el producto fue eliminado', async () => {
+      products.getProductById.and.returnValue(throwError(() => PRODUCT_DELETED_MESSAGE));
+      missing.notify(5, [{ label: 'foto 1', image }, { label: 'foto 2', image }]);
+      await retry();
+      expectRejected('No se agregó: foto 1, foto 2', PRODUCT_DELETED_MESSAGE);
+    });
   });
 });

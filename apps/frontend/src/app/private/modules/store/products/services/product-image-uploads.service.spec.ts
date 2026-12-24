@@ -99,6 +99,24 @@ describe('ProductImageUploads', () => {
     expect(uploads.status(photo(2))).toBe('uploading');
   });
 
+  it('salir de la página mientras se guarda no corta las fotos de ese guardado', async () => {
+    uploads.track(photo(1), photo(2));
+    const ready = uploads.settle([photo(1)]);
+    TestBed.resetTestingModule();
+    expect(sent.map((s) => s.observed)).toEqual([true, true]);
+    await finish(0, 'k1');
+    await ready;
+    expect(uploads.references()(photo(1)).value).toBe('k1');
+    // La que no se iba a guardar ya no hace falta.
+    expect(sent[1].observed).toBeFalse();
+  });
+
+  it('salir de la página sin guardar corta las subidas', () => {
+    uploads.track(photo(1));
+    TestBed.resetTestingModule();
+    expect(sent[0].observed).toBeFalse();
+  });
+
   it('la página espera la subida y después envía el producto', async () => {
     uploads.track(photo(1));
     const page = Object.create(ProductCreatePageComponent.prototype);

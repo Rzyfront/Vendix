@@ -203,10 +203,9 @@ export class S3Service {
         .webp({ quality: preset.quality })
         .toBuffer();
 
-      await Promise.all([
-        this.uploadToS3(optimizedMain, mainKey, 'image/webp'),
-        this.keepOriginal(file, mainKey),
-      ]);
+      // En orden: si la principal falla, la foto anterior conserva su original.
+      await this.uploadToS3(optimizedMain, mainKey, 'image/webp');
+      await this.keepOriginal(file, mainKey);
 
       let thumbKey: string | undefined;
       if (options.generateThumbnail && preset.thumbnail) {

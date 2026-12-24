@@ -97,6 +97,17 @@ describe('S3Service · imágenes', () => {
       await expect(service.uploadImage(await photo(900, 900).png().toBuffer(), KEY, { context: ImageContext.PRODUCT })).resolves.toMatchObject({ key: KEY });
     });
 
+    it('apagado: el original de la foto anterior solo se quita si la nueva subió', async () => {
+      const { service, send } = setup();
+      const file = await photo(900, 900).png().toBuffer();
+      const upload = jest.spyOn(service as any, 'uploadToS3').mockRejectedValueOnce(new Error('S3 caído'));
+      await expect(service.uploadImage(file, KEY, { context: ImageContext.PRODUCT })).rejects.toThrow('S3 caído');
+      expect(send).not.toHaveBeenCalled();
+      upload.mockResolvedValue(undefined);
+      await service.uploadImage(file, KEY, { context: ImageContext.PRODUCT });
+      expect(send.mock.calls.map(([command]) => (command as any).input.Key)).toEqual([ORIGINAL]);
+    });
+
     it('se borra junto con la foto', async () => {
       const { service, send } = setup();
       await service.deleteFile(KEY);
