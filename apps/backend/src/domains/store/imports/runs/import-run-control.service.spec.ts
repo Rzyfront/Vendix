@@ -13,6 +13,7 @@ import { ImportSourceArchiveService } from '../archive/import-source-archive.ser
 import { ARCHIVE_FILE, confirmService, sha, versionedS3 } from '../archive/import-archive.world-spec';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { ImportSourceArchiveReleaseService } from '../cleanup/import-source-archive-release.service';
+import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { ImportStagingRepository } from '../staging/import-staging.repository';
 import {
   JOB,
@@ -407,7 +408,15 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
     const prisma = new Proxy(client, { get: (target, prop) => (prop === 'withoutScope' ? () => client : target[prop]) });
     const alerts = { capture: jest.fn() };
     const release = new ImportSourceArchiveReleaseService(prisma, store.s3, alerts as any);
-    const archive = new ImportSourceArchiveService(prisma, store.s3, env.redis as any, release, alerts as any);
+    const archive = new ImportSourceArchiveService(
+      prisma,
+      store.s3,
+      env.redis as any,
+      release,
+      new ImportRunAccessService(prisma),
+      env.audit as any,
+      alerts as any,
+    );
     for (const s of [release, archive]) (s as any).logger = { warn: jest.fn(), error: jest.fn(), log: jest.fn() };
     const lifecycle = confirmService(prisma, archive, { launch: jest.fn(async () => undefined) });
     /** «Importar» and then the worker with the job it launched. */
@@ -466,7 +475,7 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
 
   it('u6-01 · 3 filas con error → corregir → confirmar → 3 creadas, sin volver a subir ni copiar el archivo', async () => {
     await withTwoStores(async (h) => {
-      const { w, job, child, key, fix } = await parentWithErrors(h);
+      const { w, job, run, source, child, key, fix } = await parentWithErrors(h);
       expect(await count(h, 'spec_widgets WHERE store_id = $1', h.a.store_id)).toBe(2);
       const [inherited] = await w.sourcesOf(child.id);
       expect(inherited).toMatchObject({ archive_key: key, archived_at: expect.any(Date), s3_key: null, storage_status: 'deleted' });
@@ -477,6 +486,34 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       expect(await count(h, `spec_widgets WHERE store_id = $1 AND sku LIKE 'R-%'`, h.a.store_id)).toBe(3);
       expect(w.bucket.sent.filter((c) => c.name === 'CopyObjectCommand')).toHaveLength(1);
       expect(w.bucket.liveKeys().filter((k) => k.startsWith('imports-archive/'))).toEqual([key]);
+
+      // The original, from the import and from its retry; never from store B.
+      for (const [publicId, sourceId] of [[run.public_id, source], [child.public_id, inherited.id]] as const) {
+        const file = await asAuthor(h.a, () => w.archive.download(publicId, String(sourceId)));
+        expect(sha(file.body)).toBe(sha(ARCHIVE_FILE));
+        await expect(asAuthor(h.b, () => w.archive.download(publicId, String(sourceId)))).rejects.toMatchObject({
+          errorCode: 'IMPORT_RUN_NOT_FOUND',
+        });
+      }
+      // A row of store B with the same key is not this store's to mark.
+      const foreign = await setupRun(h, h.b, skus('B', 1), { status: 'completed' });
+      await h.tx.import_sources.updateMany({
+        where: { id: foreign.source, store_id: h.b.store_id },
+        data: { archive_key: key, archived_at: new Date() },
+      });
+      // Deleting it from the retry marks both, and takes it from both.
+      await asAuthor(h.a, () => w.archive.remove(child.public_id, String(inherited.id), 'ELIMINAR'));
+      expect(w.bucket.versionsOf(key)).toHaveLength(0);
+      const marked = await h.tx.import_sources.findMany({ where: { archive_key: key }, orderBy: { id: 'asc' } });
+      expect(marked.map((s) => [s.id, s.archive_deleted_by])).toEqual([
+        [source, h.a.user_id],
+        [inherited.id, h.a.user_id],
+        [foreign.source, null],
+      ]);
+      await expect(asAuthor(h.a, () => w.archive.download(run.public_id, String(source)))).rejects.toMatchObject({
+        errorCode: 'IMPORT_SOURCE_NOT_FOUND',
+      });
+      expect(await count(h, 'spec_widgets WHERE store_id = $1', h.a.store_id)).toBe(5);
     });
   });
 

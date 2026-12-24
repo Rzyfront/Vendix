@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type Redis from 'ioredis';
 
+import { AuditService } from '@common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
@@ -14,7 +15,11 @@ import {
   importRunKeepsNoArchive,
 } from '../cleanup/import-source-archive-release.service';
 import { updateImportSourcesKeepingClock } from '../cleanup/import-source-clock';
+import { importSourceDisposalReason } from '../cleanup/import-source-disposal.service';
 import { importScopedQueryRaw, importScopedSql, importScopedTx } from '../common/import-tenant-sql';
+import { ImportRunAccessService } from '../staging/import-run-access.service';
+import type { StagingRunRecord } from '../staging/staging.types';
+import { importArchivePayrollPermissions, type ImportArchiveTable } from './import-archive-payroll';
 
 /** Files copied at once: a run holds up to 10, of up to 50 MB each. */
 const COPY_CONCURRENCY = 3;
@@ -27,6 +32,23 @@ const RELEASE_LOCK = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis
 export const IMPORT_ARCHIVE_FAILED_TEXT = 'No pudimos guardar tu archivo, así que no cargamos nada. Intenta de nuevo.';
 const FILE_GONE_TEXT = 'El archivo de esta importación ya no está disponible. Súbelo de nuevo; no cargamos nada.';
 const COPYING_TEXT = 'Ya estamos guardando tu archivo para cargarlo. Espera un momento.';
+
+const DELETED_TEXT = 'El archivo original ya se eliminó.';
+const NOT_KEPT_TEXT = 'Esta importación no tiene un archivo original guardado.';
+const LOST_TEXT = 'No encontramos el archivo original. Ya avisamos a soporte.';
+const DOWNLOAD_FAILED_TEXT = 'No pudimos leer el archivo original. Intenta de nuevo en un momento.';
+const DELETE_FAILED_TEXT = 'No pudimos eliminar el archivo original. Intenta de nuevo en un momento.';
+const STILL_LOADING_TEXT = 'La importación todavía no termina. Cuando termine puedes eliminar su archivo original.';
+
+/** What the person types to delete an original (§14 «Eliminar original»). */
+export const IMPORT_ORIGINAL_DELETE_WORD = 'ELIMINAR';
+
+/** `audit_logs.resource` and actions (§9.3). */
+const AUDIT_RESOURCE = 'import_run';
+export const IMPORT_ORIGINAL_AUDIT_ACTIONS = {
+  downloaded: 'import.original_downloaded',
+  deleted: 'import.original_deleted',
+} as const;
 
 /** What the person must know about the original of a run they just confirmed. */
 export interface ImportArchiveNotice {
@@ -60,7 +82,11 @@ interface ArchiveSource {
   archive_version_id: string | null;
   archived_at: Date | null;
   archive_deleted_at: Date | null;
+  file_name: string;
 }
+
+/** A source whose original is kept right now. */
+type KeptSource = ArchiveSource & { archive_key: string };
 
 const SOURCE_SELECT = {
   id: true,
@@ -73,6 +99,7 @@ const SOURCE_SELECT = {
   archive_version_id: true,
   archived_at: true,
   archive_deleted_at: true,
+  file_name: true,
 } as const;
 
 /** The working copy in `imports/` is not there any more: only a new upload helps. */
@@ -88,6 +115,9 @@ class ImportWorkingCopyGoneError extends Error {}
  * any of it fails nothing is loaded, the run stays `ready` and the platform
  * alert leaves at the first failure. The key is always the same for a source,
  * so a retry reuses the copy it finds.
+ *
+ * `download` and `remove` work on that copy, from the import that made it or
+ * from any retry that holds the same key.
  */
 @Injectable()
 export class ImportSourceArchiveService {
@@ -98,6 +128,8 @@ export class ImportSourceArchiveService {
     private readonly s3: S3Service,
     @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'set' | 'eval'>,
     private readonly release: ImportSourceArchiveReleaseService,
+    private readonly access: ImportRunAccessService,
+    private readonly audit: AuditService,
     @Optional() private readonly alerts?: PlatformAlertService,
   ) {}
 
@@ -135,6 +167,174 @@ export class ImportSourceArchiveService {
     } catch (error) {
       this.logger.warn(`Copies of import run ${run.id} not released (the sweep retries): ${(error as Error)?.message}`);
     }
+  }
+
+  /**
+   * The kept original, byte by byte as it was uploaded. A file with employees
+   * or payroll also asks for the read permission of that module, whichever
+   * import of the file its tables were read for.
+   */
+  async download(publicId: string, sourceId: string): Promise<{ file_name: string; body: Buffer }> {
+    const run = await this.access.visible(publicId);
+    const source = await this.keptSource(run, sourceId);
+    await this.assertPayroll(run, source);
+    let body: Buffer;
+    try {
+      body = await this.s3.downloadFile(source.archive_key);
+      if (createHash('sha256').update(body).digest('hex') !== source.sha256.toLowerCase()) {
+        throw new Error(`kept copy ${source.archive_key} does not match its sha256`);
+      }
+    } catch (error) {
+      const lost = isS3NotFoundError(error);
+      this.alertCopy(run, 'IMPORT_SOURCE_ARCHIVE_UNREADABLE', 'El importador no pudo leer un archivo original guardado', error);
+      throw lost
+        ? new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, LOST_TEXT)
+        : new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, DOWNLOAD_FAILED_TEXT);
+    }
+    await this.record(run, source, IMPORT_ORIGINAL_AUDIT_ACTIONS.downloaded);
+    return { file_name: source.file_name, body };
+  }
+
+  /**
+   * «Eliminar archivo original»: every version of the copy, for good, and
+   * every source of the store that points at it (the import and its retries).
+   * What was loaded does not change.
+   */
+  async remove(publicId: string, sourceId: string, typedConfirmation: unknown): Promise<{ source_id: number; deleted_at: string }> {
+    const run = await this.access.visible(publicId);
+    const source = await this.keptSource(run, sourceId);
+    if (typeof typedConfirmation !== 'string' || typedConfirmation.trim().toUpperCase() !== IMPORT_ORIGINAL_DELETE_WORD) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_VALIDATION_001,
+        `Escribe ${IMPORT_ORIGINAL_DELETE_WORD} para confirmar.`,
+      );
+    }
+    if (await this.stillLoading(run, source.archive_key)) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, STILL_LOADING_TEXT);
+    }
+    try {
+      const { complete } = await purgeImportArchiveKey(this.s3, run, source.archive_key);
+      if (!complete) throw new Error(`versions of ${source.archive_key} left`);
+    } catch (error) {
+      // Nothing is marked: the same action finishes the job later.
+      this.alertCopy(run, 'IMPORT_SOURCE_ARCHIVE_DELETE_FAILED', 'El importador no pudo eliminar un archivo original', error);
+      throw new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, DELETE_FAILED_TEXT);
+    }
+    const now = new Date();
+    const userId = this.access.context().user_id;
+    const marked = await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx, tenant) => {
+      // A retry being created reads its parent's row under a shared lock:
+      // either it sees the mark or it is here to be marked.
+      await importScopedQueryRaw(
+        tx,
+        importScopedSql`SELECT "id" FROM "import_sources"
+          WHERE "archive_key" = ${source.archive_key} AND ${tenant} ORDER BY "id" FOR UPDATE`,
+      );
+      return updateImportSourcesKeepingClock(
+        tx,
+        { store_id: run.store_id, archive_key: source.archive_key, archive_deleted_at: null },
+        { archive_deleted_at: now, archive_deleted_by: userId },
+      );
+    });
+    await this.record(run, source, IMPORT_ORIGINAL_AUDIT_ACTIONS.deleted, { sources: marked });
+    return { source_id: source.id, deleted_at: now.toISOString() };
+  }
+
+  // ─── Reading and deleting ───────────────────────────────────────────────
+
+  private async keptSource(run: StagingRunRecord, sourceId: string): Promise<KeptSource> {
+    const id = /^\d{1,10}$/.test(sourceId) ? Number(sourceId) : 0;
+    const source =
+      id > 0 && id <= 2_147_483_647
+        ? ((await this.prisma.import_sources.findFirst({
+            where: { id, run_id: run.id, store_id: run.store_id },
+            select: SOURCE_SELECT,
+          })) as ArchiveSource | null)
+        : null;
+    if (!source) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
+    if (source.archive_deleted_at) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, DELETED_TEXT);
+    if (!source.archive_key || !source.archived_at) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, NOT_KEPT_TEXT);
+    }
+    return source as KeptSource;
+  }
+
+  private async assertPayroll(run: StagingRunRecord, source: KeptSource): Promise<void> {
+    const ctx = this.access.context();
+    if (ctx.is_super_admin) return;
+    const holders = await this.prisma.import_sources.findMany({
+      where: { store_id: run.store_id, archive_key: source.archive_key },
+      select: { id: true },
+    });
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { store_id: run.store_id, source_id: { in: holders.map((h) => h.id) } },
+      select: { target_key: true, unsupported_kind: true, column_map: true },
+    })) as ImportArchiveTable[];
+    const granted = ctx.permissions ?? [];
+    const missing = importArchivePayrollPermissions(tables).filter((permission) => !granted.includes(permission));
+    if (missing.length === 0) return;
+    throw new VendixHttpException(
+      ErrorCodes.SYS_FORBIDDEN_001,
+      'Este archivo tiene datos de empleados o de nómina. Para descargarlo necesitas permiso para ver Nómina.',
+      { missing_permissions: missing.map((permission) => ({ permission })) },
+    );
+  }
+
+  /** Whether the import that made the copy (or a part of its «Dividir») has not ended. */
+  private async stillLoading(run: StagingRunRecord, key: string): Promise<boolean> {
+    const holders = await this.prisma.import_sources.findMany({
+      where: { store_id: run.store_id, archive_key: key },
+      select: { run_id: true },
+    });
+    const runs = (await this.prisma.import_runs.findMany({
+      where: { store_id: run.store_id, id: { in: holders.map((h) => h.run_id) } },
+      select: { id: true, public_id: true, store_id: true, organization_id: true, status: true, failure_code: true, split_group_id: true },
+    })) as (ImportArchiveRun & { status: string; failure_code: string | null })[];
+    // A retry that has not loaded yet does not block: it loads with a notice.
+    return runs.some(
+      (r) => (ownsImportArchiveKey(r, key) || r.split_group_id !== null) && importSourceDisposalReason(r) === null,
+    );
+  }
+
+  private async record(
+    run: StagingRunRecord,
+    source: KeptSource,
+    action: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
+    await this.audit.log({
+      userId: this.access.context().user_id,
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      action,
+      resource: AUDIT_RESOURCE,
+      resourceId: run.id,
+      metadata: {
+        public_id: run.public_id,
+        origin: run.origin,
+        source_id: source.id,
+        files: [{ file_name: source.file_name, sha256: source.sha256 }],
+        ...extra,
+      },
+    });
+  }
+
+  private alertCopy(run: StagingRunRecord, errorType: string, title: string, error: unknown): void {
+    const message = (error as Error)?.message ?? String(error);
+    this.logger.error(`Import run ${run.public_id}: ${title}: ${message}`);
+    this.alerts?.capture({
+      source: 'http',
+      process: '/store/imports/:public_id/sources/:source_id/original',
+      errorType,
+      severity: 'critical',
+      title,
+      message: message.slice(0, 500),
+      details: { run_id: run.id },
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      groupKey: errorType.toLowerCase().replace(/_/g, '-'),
+      context: { module: 'Importador', action: 'archivo original de una importación (D21)', origin: 'http:importador/original' },
+    });
   }
 
   // ─── Copy ───────────────────────────────────────────────────────────────

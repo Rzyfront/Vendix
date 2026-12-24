@@ -1,0 +1,287 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { ValidationPipe, type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import * as request from 'supertest';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ResponseService } from '@common/responses/response.service';
+import { importSourceArchiveKey } from '../cleanup/import-archive-key';
+import { ImportSourceArchiveController, originalDisposition } from './import-source-archive.controller';
+import { ImportSourceArchiveService } from './import-source-archive.service';
+import { ARCHIVE_FILE as FILE, buildArchiveWorld, sha } from './import-archive.world-spec';
+
+/**
+ * u6-01 · descargar y eliminar el archivo original (D21, §18.2; S14, S20).
+ *
+ * Como dueño, semanas después de cargar, quiero descargar el mismo archivo que
+ * subí, y poder eliminarlo para siempre cuando ya no lo quiera guardado, sin
+ * que cambie lo que cargué. Como administrador sin acceso a Nómina, no debo
+ * poder descargar un libro que trae empleados.
+ *
+ * Pasos en pantalla: Historial → importación #N → «Descargar archivo original»
+ * → abro el mismo archivo · «Eliminar archivo original» → escribo ELIMINAR →
+ * ya no se puede descargar, tampoco desde el reintento.
+ *
+ * Over HTTP, with the real guard, controller, service and S3 client.
+ */
+
+const READ = 'store:imports:archive:read';
+const DELETE = 'store:imports:archive:delete';
+const OWNER = ['store:imports:use', 'store:imports:read', READ, DELETE, 'store:payroll:employees:read', 'store:payroll:runs:read'];
+const ADMIN = ['store:imports:use', 'store:imports:read', READ];
+
+type World = ReturnType<typeof buildArchiveWorld>;
+
+describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
+  let w: World;
+  let app: INestApplication;
+  /** Who asks. */
+  let who: { user_id: number; store_id: number; organization_id: number; permissions: string[]; roles?: string[] };
+
+  beforeEach(async () => {
+    w = buildArchiveWorld();
+    who = { user_id: 11, store_id: 4, organization_id: 2, permissions: OWNER };
+    const module = await Test.createTestingModule({
+      controllers: [ImportSourceArchiveController],
+      providers: [{ provide: ImportSourceArchiveService, useValue: w.archive }, ResponseService],
+    }).compile();
+    app = module.createNestApplication({ logger: false });
+    app.setGlobalPrefix('api');
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+    // What the JWT guard and the context interceptor leave for the handler.
+    app.use((req: any, _res: unknown, next: () => void) => {
+      req.user = {
+        id: who.user_id,
+        roles: who.roles ?? [],
+        permissions: who.permissions.map((name) => ({ name, path: '', method: 'GET', status: 'active' })),
+      };
+      void RequestContextService.runIsolated(
+        { ...who, roles: who.roles ?? [], is_super_admin: (who.roles ?? []).includes('super_admin'), is_owner: false } as any,
+        async () => next(),
+      );
+    });
+    await app.init();
+  });
+  afterEach(() => app.close());
+
+  const url = (r: any, s: any) => `/api/store/imports/${r.public_id}/sources/${s.id}/original`;
+  const get = (r: any, s: any) =>
+    request(app.getHttpServer())
+      .get(url(r, s))
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      });
+  const del = (r: any, s: any, typed_confirmation: unknown = 'ELIMINAR') =>
+    request(app.getHttpServer()).delete(url(r, s)).send({ typed_confirmation });
+
+  /** A confirmed import that ended in `status`, with one table per entry. */
+  async function loaded(tables: Record<string, unknown>[] = [], status = 'completed') {
+    const run = w.run();
+    const source = w.source(run, FILE);
+    await w.confirm(run);
+    Object.assign(w.rowOf('import_runs', run.id), { status });
+    for (const t of tables) table(run, source, t);
+    return { run, source, key: importSourceArchiveKey(run, source.id) };
+  }
+  const table = (run: any, source: any, data: Record<string, unknown>) =>
+    w.mem.insert('import_tables', {
+      run_id: run.id,
+      store_id: run.store_id,
+      source_id: source.id,
+      target_key: null,
+      unsupported_kind: null,
+      column_map: [],
+      ...data,
+    });
+  /** «Reintentar filas con error»: same copy, no file of its own. */
+  function retry(parent: any, source: any, status = 'ready') {
+    const run = w.run({ parent_run_id: parent.id, status });
+    const row = w.rowOf('import_sources', source.id);
+    const child = w.mem.insert('import_sources', { ...row, id: row.id + 5000, run_id: run.id, s3_key: null });
+    return { run, source: child };
+  }
+
+  it('descarga el mismo archivo (mismo sha256), como adjunto con su nombre, y queda en auditoría', async () => {
+    const { run, source } = await loaded([{ target_key: 'products' }]);
+    w.rowOf('import_sources', source.id).file_name = 'Inventario año 2025 "final".csv';
+    const res = await get(run, source);
+    expect(res.status).toBe(200);
+    expect(sha(res.body)).toBe(sha(FILE));
+    expect(res.headers['content-disposition']).toBe(
+      `attachment; filename="Inventario ano 2025 _final_.csv"; filename*=UTF-8''Inventario%20a%C3%B1o%202025%20%22final%22.csv`,
+    );
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['cache-control']).toBe('no-store');
+    await get(run, source);
+    expect(w.audit.log).toHaveBeenCalledTimes(2);
+    expect(w.audit.log.mock.calls[0]).toEqual([
+      expect.objectContaining({
+        action: 'import.original_downloaded',
+        userId: 11,
+        storeId: 4,
+        organizationId: 2,
+        resourceId: run.id,
+        metadata: expect.objectContaining({ public_id: run.public_id, source_id: source.id }),
+      }),
+    ]);
+  });
+
+  it('el nombre del archivo no puede agregar cabeceras ni quedar vacío', () => {
+    expect(originalDisposition('a\r\nX-Mal: 1.csv')).not.toMatch(/[\r\n]/);
+    expect(originalDisposition('档案')).toMatch(/^attachment; filename="archivo"; filename\*=UTF-8''%/);
+  });
+
+  it('sin permiso, 403; el administrador descarga y no elimina', async () => {
+    const { run, source, key } = await loaded();
+    who.permissions = ['store:imports:use', 'store:imports:read'];
+    expect((await get(run, source)).status).toBe(403);
+    who.permissions = ADMIN;
+    expect((await get(run, source)).status).toBe(200);
+    expect((await del(run, source)).status).toBe(403);
+    expect(w.bucket.versionsOf(key)).toHaveLength(1);
+  });
+
+  it('otra tienda recibe 404 al descargar y al eliminar, y el archivo sigue', async () => {
+    const { run, source, key } = await loaded();
+    for (const other of [{ store_id: 5, organization_id: 2 }, { store_id: 5, organization_id: 3 }]) {
+      Object.assign(who, other);
+      expect((await get(run, source)).status).toBe(404);
+      expect((await del(run, source)).status).toBe(404);
+    }
+    expect(w.bucket.versionsOf(key)).toHaveLength(1);
+    expect(w.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('una fuente de otra importación, inexistente o sin copia responde 404', async () => {
+    const { run } = await loaded();
+    const other = await loaded();
+    expect((await get(run, other.source)).status).toBe(404);
+    for (const id of ['0', '999999', '99999999999999', 'x', '1;2']) {
+      expect((await get(run, { id: encodeURIComponent(id) })).status).toBe(404);
+    }
+    const draft = w.run();
+    expect((await get(draft, w.source(draft, FILE))).status).toBe(404);
+  });
+
+  describe('Nómina', () => {
+    const employees = { target_key: 'employees' };
+    const payroll = { unsupported_kind: 'payroll_history' };
+    // «Cambiar de módulo» leaves no trace of what the table was; its columns do.
+    const moved = {
+      target_key: 'customers',
+      column_map: [{ header: 'Cédula' }, { header: 'Nombre' }, { header: 'Salario base' }],
+    };
+    const movedPayroll = {
+      target_key: 'customers',
+      column_map: [{ header: 'Empleado' }, { header: 'Total devengado' }, { header: 'Neto a pagar' }],
+    };
+
+    it.each([
+      ['hoja de empleados', employees, 'store:payroll:employees:read'],
+      ['nómina liquidada', payroll, 'store:payroll:runs:read'],
+      ['empleados que alguien pasó a Clientes', moved, 'store:payroll:employees:read'],
+      ['nómina que alguien pasó a Clientes', movedPayroll, 'store:payroll:runs:read'],
+    ])('%s: el administrador sin ese permiso recibe 403; con él, 200', async (_what, sheet, permission) => {
+      const { run, source } = await loaded([{ target_key: 'products' }, sheet]);
+      who.permissions = [...ADMIN, permission === 'store:payroll:runs:read' ? 'store:payroll:employees:read' : 'store:payroll:runs:read'];
+      const denied = await get(run, source);
+      expect(denied.status).toBe(403);
+      expect(w.audit.log).not.toHaveBeenCalled();
+      who.permissions = [...ADMIN, permission];
+      expect((await get(run, source)).status).toBe(200);
+    });
+
+    it('en un reintento se miran las tablas de todo el archivo, no solo las suyas', async () => {
+      const { run, source } = await loaded([{ target_key: 'products' }, employees]);
+      const child = retry(run, source);
+      table(child.run, child.source, { target_key: 'products' });
+      who.permissions = ADMIN;
+      expect((await get(child.run, child.source)).status).toBe(403);
+      who.permissions = OWNER;
+      expect((await get(child.run, child.source)).status).toBe(200);
+    });
+
+    it('un libro sin nómina no pide nada más', async () => {
+      const { run, source } = await loaded([
+        { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'Nombre' }, { header: 'Teléfono' }] },
+        { target_key: 'inventory_adjustments', column_map: [{ header: 'SKU' }, { header: 'Saldo' }] },
+      ]);
+      who.permissions = ADMIN;
+      expect((await get(run, source)).status).toBe(200);
+    });
+  });
+
+  describe('Eliminar', () => {
+    it.each([['sin escribir nada', undefined], ['otra palabra', 'BORRAR']])('%s no elimina', async (_what, word) => {
+      const { run, source, key } = await loaded();
+      const res = await request(app.getHttpServer()).delete(url(run, source)).send({ typed_confirmation: word });
+      expect([400, 422]).toContain(res.status);
+      expect(w.bucket.versionsOf(key)).toHaveLength(1);
+    });
+
+    it('borra todas las versiones, marca la importación y sus reintentos, queda en auditoría y ya no se descarga', async () => {
+      const { run, source, key } = await loaded();
+      const child = retry(run, source, 'completed');
+      const other = await loaded();
+      w.bucket.seed(key, Buffer.from('versión anterior'));
+      await w.s3.deleteFile(key);
+      w.bucket.seed(key, FILE);
+      // From the retry: the original is one.
+      const res = await del(child.run, child.source, ' eliminar ');
+      expect(res.status).toBe(200);
+      expect(w.bucket.versionsOf(key)).toHaveLength(0);
+      for (const id of [source.id, child.source.id]) {
+        expect(w.rowOf('import_sources', id)).toMatchObject({ archive_deleted_at: expect.any(Date), archive_deleted_by: 11 });
+      }
+      expect((await get(run, source)).status).toBe(404);
+      expect((await get(child.run, child.source)).status).toBe(404);
+      expect((await del(run, source)).status).toBe(404);
+      expect(w.audit.log).toHaveBeenCalledTimes(1);
+      expect(w.audit.log.mock.calls[0]).toEqual([
+        expect.objectContaining({ action: 'import.original_deleted', metadata: expect.objectContaining({ sources: 2 }) }),
+      ]);
+      // The import itself and the other files stay.
+      expect(w.rowOf('import_runs', run.id).status).toBe('completed');
+      expect((await get(other.run, other.source)).status).toBe(200);
+    });
+
+    it.each(['ready', 'queued', 'applying'])('con la carga en %s responde 409 y el archivo sigue', async (status) => {
+      const { run, source, key } = await loaded([], status);
+      expect((await del(run, source)).status).toBe(409);
+      expect(w.bucket.versionsOf(key)).toHaveLength(1);
+    });
+
+    it('un reintento sin confirmar no lo impide', async () => {
+      const { run, source } = await loaded();
+      retry(run, source, 'ready');
+      expect((await del(run, source)).status).toBe(200);
+    });
+
+    it('S3 caído: 503, nada queda marcado y se puede repetir', async () => {
+      const { run, source } = await loaded();
+      w.hooks.before = () => {
+        throw new Error('S3 unavailable');
+      };
+      expect((await del(run, source)).status).toBe(503);
+      expect((await get(run, source)).status).toBe(503);
+      expect(w.rowOf('import_sources', source.id).archive_deleted_at).toBeNull();
+      w.hooks.before = undefined;
+      expect((await get(run, source)).status).toBe(200);
+      expect((await del(run, source)).status).toBe(200);
+    });
+  });
+
+  it('una copia que se perdió o cambió no se entrega: avisa a la plataforma', async () => {
+    const lost = await loaded();
+    const [version] = w.bucket.versionsOf(lost.key);
+    await w.s3.deleteFile(lost.key, version.versionId);
+    expect((await get(lost.run, lost.source)).status).toBe(404);
+    const changed = await loaded();
+    w.bucket.seed(changed.key, Buffer.from('otra cosa'));
+    expect((await get(changed.run, changed.source)).status).toBe(503);
+    expect(w.alerts.capture).toHaveBeenCalledTimes(2);
+    expect(w.audit.log).not.toHaveBeenCalled();
+  });
+});

@@ -8,6 +8,7 @@ import {
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
+import { ImportSourceArchiveController } from './archive/import-source-archive.controller';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
 import { ImportRunsService } from './runs/import-runs.service';
@@ -99,6 +100,8 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u6-01: the kept original (`archive/`): copied before «Importar», then
+ *   downloaded or deleted by `ImportSourceArchiveController`.
  * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
  *   loads the «Cantidad» of a Products table. Products, customers, suppliers
  *   and members register from `BulkImportModule`, which owns their writers.
@@ -126,7 +129,7 @@ import { ImportReportsService } from './reports/import-reports.service';
       { name: IMPORT_APPLY_QUEUE },
     ),
   ],
-  controllers: [ImportsController, ImportReportsController, ImportAiController],
+  controllers: [ImportsController, ImportReportsController, ImportAiController, ImportSourceArchiveController],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,

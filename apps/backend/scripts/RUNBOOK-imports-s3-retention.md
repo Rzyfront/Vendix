@@ -37,6 +37,9 @@ de este documento es ítem 5 de alto riesgo (infraestructura) y es
 | Quién no | `cancelled`, `expired` y `failed` del análisis: `ImportSourceArchiveReleaseService` borra todas las versiones al terminar el run y, como red, en el barrido horario. Si sigue fallando 5 h después, alerta `IMPORT_SOURCE_ARCHIVE_DELETE_FAILED` |
 | Hijo de «Reintentar filas con error» | No copia: hereda la clave del padre y nunca la borra. Confirmar comprueba que siga ahí |
 | «Dividir» | Una copia por grupo; se borra cuando ninguna parte se cargó ni puede cargarse |
+| Descargar | `GET store/imports/:public_id/sources/:source_id/original` (`store:imports:archive:read`). El backend lee el objeto, comprueba el sha256 y lo envía como adjunto; sin URL firmada. Si el archivo tiene empleados o nómina exige además `store:payroll:employees:read` o `store:payroll:runs:read`. Auditoría: `import.original_downloaded` |
+| Eliminar | `DELETE` en la misma ruta (`store:imports:archive:delete`, cuerpo `{ "typed_confirmation": "ELIMINAR" }`). Borra todas las versiones y marca todas las fuentes de la tienda con esa clave. No se recupera. Auditoría: `import.original_deleted` |
+| Alertas | `IMPORT_SOURCE_ARCHIVE_UNREADABLE`: falta o cambió un original guardado (S3, política del punto 1b o una regla de ciclo de vida que lo expiró, punto 4a) |
 
 ### Borrado de la copia de trabajo (u2-06, `src/domains/store/imports/cleanup/`)
 
@@ -413,3 +416,16 @@ u4-02 prueba en staging si el modelo sembrado acepta `provider.zdr = true`
    y `SELECT count(*), max((chat_attachment_s3_keys->>'attempts')::int) FROM import_sources WHERE chat_attachment_s3_keys IS NOT NULL;` → 0 o bajando.
    Un `delete_failed` con 5+ intentos tiene su alerta `IMPORT_SOURCE_DELETE_FAILED` en Superadmin: revisar
    los permisos del punto 1 (`AccessDenied` en `ListBucketVersions`/`DeleteObjectVersion` es la causa típica).
+7. **Prueba de humo de `imports-archive/` (u6-01; prerrequisito para publicar en `main`, §18.4)**, con una
+   importación pequeña de una tienda de prueba:
+   1. Confirmarla. `aws s3api head-object --bucket <bucket> --key imports-archive/<org>/<store>/<public_id>/<source_id>`
+      → `AES256` y el tamaño del archivo.
+   2. Al terminar, descargarla y comparar: `shasum -a 256` del archivo subido y del descargado → iguales.
+   3. Confirmar otra y cancelarla en cola:
+      `aws s3api list-object-versions --bucket <bucket> --prefix imports-archive/<org>/<store>/<public_id>/`
+      → sin `Versions` ni `DeleteMarkers`.
+   4. Eliminar el original de la primera (escribir ELIMINAR) → el mismo listado queda vacío y la descarga responde 404.
+   5. `aws s3api put-object` sin `--server-side-encryption AES256` sobre `imports-archive/x`, con las credenciales
+      del backend → `AccessDenied`.
+   6. Pasados 5 días, la descarga de una importación conservada sigue respondiendo el mismo archivo (la regla de
+      4 días no la alcanza).

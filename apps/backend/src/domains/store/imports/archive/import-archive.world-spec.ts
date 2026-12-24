@@ -95,7 +95,7 @@ export function buildArchiveWorld() {
   const disposal = quiet(new ImportSourceDisposalService(prisma, s3, undefined, audit as any, alerts as any));
   const cleanup = quiet(new ImportCleanupService(prisma, s3, disposal, release));
   const access = new ImportRunAccessService(prisma);
-  const archive = quiet(new ImportSourceArchiveService(prisma, s3, redis as any, release, alerts as any));
+  const archive = quiet(new ImportSourceArchiveService(prisma, s3, redis as any, release, access, audit as any, alerts as any));
   const launcher = { launch: jest.fn(async () => undefined) };
   const mode = { confirm: 'load' };
   const lifecycle = confirmService(prisma, archive, launcher, mode);
