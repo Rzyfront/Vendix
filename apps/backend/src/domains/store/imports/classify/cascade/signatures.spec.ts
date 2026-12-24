@@ -1,5 +1,5 @@
 import { decisionStatus } from './decision-rule';
-import { decisiveHeaderSignature, formatSignature, headerSignature, isSupplierDataHeader } from './signatures';
+import { decisiveHeaderSignature, formatSignature, headerSignature, isSupplierDataHeader, offModuleSignature } from './signatures';
 
 /** u2-02 · R signatures (§3.3) and the confidence × impact rule. */
 
@@ -47,8 +47,10 @@ describe('firmas del nivel R', () => {
     expect(decisiveHeaderSignature(['Prefijo', 'Número', 'Fecha', 'Referencia', 'Cantidad', 'IVA', 'Total'])).toMatchObject({
       kind: 'historical_sales',
     });
-    expect(decisiveHeaderSignature(['Comprobante', 'Fecha', 'SKU', 'Cantidad', 'Total'])).toBeNull();
-    expect(decisiveHeaderSignature(['Proveedor', 'Factura', 'Fecha', 'Total', 'CUFE'])).toBeNull();
+    // u6-00: dated lines with their total are a sale already made, and an
+    // invoice of a supplier is a purchase already made (§18.3).
+    expect(decisiveHeaderSignature(['Comprobante', 'Fecha', 'SKU', 'Cantidad', 'Total'])).toMatchObject({ kind: 'historical_sales' });
+    expect(decisiveHeaderSignature(['Proveedor', 'Factura', 'Fecha', 'Total', 'CUFE'])).toMatchObject({ kind: 'purchases_history' });
     expect(decisiveHeaderSignature(['Cliente', 'Factura', 'Fecha', 'Total', 'Saldo'])).toBeNull();
     expect(decisiveHeaderSignature(['Nombre', 'SKU', 'Precio', 'IVA', 'Cantidad'])).toBeNull();
     // Same three words without lines: a POS customer list and an AR export are not sales.
@@ -68,6 +70,60 @@ describe('firmas del nivel R', () => {
     expect(headerSignature(['Nombre', 'SKU', 'Precio'])).toBeNull();
     // A cost center inside an expense keeps the expense shape.
     expect(headerSignature(['Tipo de gasto', 'Valor', 'Centro de costos'])).toMatchObject({ kind: 'expenses' });
+  });
+});
+
+describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parecido', () => {
+  it.each([
+    ['inventory_movements', ['Fecha', 'SKU', 'Producto', 'Tipo de movimiento', 'Cantidad']],
+    ['inventory_movements', ['Código', 'Descripción', 'Saldo inicial', 'Entradas', 'Salidas', 'Saldo final']],
+    ['inventory_movements', ['Fecha', 'Código', 'Producto', 'Documento', 'Cantidad', 'Saldo']],
+    ['purchases_history', ['Fecha', 'Proveedor', 'SKU', 'Producto', 'Cantidad', 'Costo unitario']],
+    ['purchases_history', ['Factura de compra', 'Fecha', 'NIT', 'Total']],
+    ['payments_history', ['Recibo de caja', 'Fecha', 'Cliente', 'Valor']],
+    ['payments_history', ['Comprobante de egreso', 'Fecha', 'Proveedor', 'Valor']],
+    ['payments_history', ['Fecha', 'Cliente', 'Documento', 'Abono']],
+    ['credit_notes', ['Nota crédito', 'Fecha', 'Cliente', 'Total']],
+    ['cash_sessions', ['Caja', 'Cajero', 'Fecha apertura', 'Fecha cierre', 'Efectivo']],
+    ['lodging_reservations', ['Reserva', 'Huésped', 'Habitación', 'Check-in', 'Check-out', 'Total']],
+    ['commissions', ['Vendedor', 'Periodo', 'Ventas', 'Comisión']],
+    ['settled_receivables', ['Factura', 'Cliente', 'Fecha de pago', 'Valor pagado']],
+    ['historical_sales', ['Fecha', 'Producto', 'Cantidad', 'Valor unitario', 'Total']],
+  ])('%s · %j', (kind, headers) => {
+    expect(decisiveHeaderSignature(headers)).toEqual({ outcome: 'unsupported', kind, via: 'headers' });
+  });
+
+  it('el nombre de la hoja lo dice cuando los encabezados no', () => {
+    expect(decisiveHeaderSignature(['Código', 'Nombre', 'Cantidad'], 'Kardex 2025')).toMatchObject({ kind: 'inventory_movements' });
+    expect(decisiveHeaderSignature(['Fecha', 'Producto', 'Valor'], 'Ventas')).toMatchObject({ kind: 'historical_sales' });
+    // Without a date it is a list for selling, not sales.
+    expect(decisiveHeaderSignature(['Código', 'Nombre', 'Precio'], 'Ventas')).toBeNull();
+  });
+
+  it.each([
+    ['productos con stock', ['Nombre', 'SKU', 'Precio', 'Costo', 'Cantidad', 'Proveedor', 'Marca', 'IVA']],
+    ['existencias con lote', ['SKU', 'Producto', 'Cantidad', 'Lote', 'Fecha de vencimiento']],
+    ['conteo con fecha', ['Fecha', 'SKU', 'Producto', 'Cantidad']],
+    ['productos con comisión', ['Nombre', 'SKU', 'Precio', 'Comisión']],
+    ['clientes', ['Nombre', 'Cédula', 'Teléfono', 'Correo', 'Dirección', 'Fecha de registro', 'Forma de pago']],
+    ['proveedores', ['Proveedor', 'NIT', 'Contacto', 'Plazo de pago', 'Banco', 'Número de cuenta']],
+    ['cartera', ['Cliente', 'Factura', 'Fecha', 'Total', 'Saldo']],
+    ['asientos', ['Fecha', 'Comprobante', 'Cuenta', 'Tercero', 'Débito', 'Crédito']],
+    ['pedido', ['Orden de compra', 'Fecha', 'SKU', 'Cantidad', 'Costo']],
+  ])('no se confunde con %s', (_name, headers) => {
+    expect(decisiveHeaderSignature(headers)).toBeNull();
+  });
+
+  it('contabilidad y cartera solo mientras su destino está apagado', () => {
+    const off = () => true;
+    expect(offModuleSignature(['Código cuenta', 'Nombre cuenta'], off)).toBe('chart_of_accounts');
+    expect(offModuleSignature(['Cuenta', 'Nombre', 'Débito', 'Crédito'], off)).toBe('opening_balances');
+    expect(offModuleSignature(['Fecha', 'Cuenta', 'Débito', 'Crédito'], off)).toBe('journal_entries');
+    expect(offModuleSignature(['Cliente', 'Documento', 'Teléfono', 'Factura', 'Saldo'], off)).toBe('receivables_opening');
+    expect(offModuleSignature(['Proveedor', 'Factura', 'Vencimiento', 'Valor'], off)).toBe('payables_opening');
+    expect(offModuleSignature(['Código', 'Nombre', 'Precio', 'Cuenta contable'], off)).toBeNull();
+    expect(offModuleSignature(['Proveedor', 'NIT', 'Banco', 'Cuenta bancaria', 'Crédito'], off)).toBeNull();
+    expect(offModuleSignature(['Código cuenta', 'Nombre cuenta'], () => false)).toBeNull();
   });
 });
 

@@ -12,6 +12,7 @@ import {
   type ImportAnalyzeJobData,
 } from '../analysis/import-analyze.types';
 import { maskClassifierText } from '../classify/masker';
+import { assertDeclaredFormat, assertImportTablesInScope, declaredFormatRefusal } from '../common/import-scope';
 import {
   IMPORT_LIMITS,
   importCanContinueUntil,
@@ -78,6 +79,10 @@ export class ImportRunLifecycleService {
    * `IMPORT_RUN_AI_REVIEW_REQUIRED`). The «Cargar» permission of every
    * movement is re-checked here (§3.1 etapa 8, §5.5): without it, 403 and
    * the run stays `ready`.
+   *
+   * «Guardar archivo» (`confirm_mode = save_only`, §18.2): with nothing to
+   * load the run is confirmed the same way, asking for no module permission.
+   * `context.confirm.mode` tells the load which of the two it is.
    */
   async confirm(
     publicId: string,
@@ -94,10 +99,14 @@ export class ImportRunLifecycleService {
         missing_permissions: view.missing_permissions,
       });
     }
+    const tables = await this.view.tables(run.id);
     if (!view.can_confirm) {
+      const limit = this.view.loadRowLimit(tables, new Map(view.tables.map((t) => [t.table_id, t.counts])));
+      if (limit) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, limit.reason, { row_limit: limit });
+      // A draft from before the scope changed says which part is off.
+      assertImportTablesInScope(this.view.scopedTables(tables));
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'La importación todavía no está lista para cargar.');
     }
-    const tables = await this.view.tables(run.id);
     if (this.view.hasAiTables(tables) && body.ai_review_ack !== true) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_AI_REVIEW_REQUIRED);
     }
@@ -112,7 +121,11 @@ export class ImportRunLifecycleService {
         confirmed_by: ctx.user_id,
         context: {
           ...context,
-          confirm: { skip_invalid: body.skip_invalid === true, ai_review_ack: body.ai_review_ack === true },
+          confirm: {
+            mode: view.confirm_mode,
+            skip_invalid: body.skip_invalid === true,
+            ai_review_ack: body.ai_review_ack === true,
+          },
         } as Prisma.InputJsonValue,
       },
     });
@@ -153,6 +166,7 @@ export class ImportRunLifecycleService {
     if (run.status !== 'partial' || !until || until.getTime() <= Date.now()) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
+    assertImportTablesInScope(this.view.scopedTables(await this.view.tables(run.id)));
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, status: 'partial' },
       data: { status: 'queued' },
@@ -160,6 +174,12 @@ export class ImportRunLifecycleService {
     if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.confirmed_revision }, 'continue');
     return { status: 'queued' };
+  }
+
+  /** «Reintentar filas con error» copies the parent's tables: same scope as any load (§16.1). */
+  async assertRetryInScope(publicId: string): Promise<void> {
+    const run = await this.access.authored(publicId);
+    assertImportTablesInScope(this.view.scopedTables(await this.view.tables(run.id)));
   }
 
   /**
@@ -181,6 +201,10 @@ export class ImportRunLifecycleService {
     }
     const sources = await this.view.sources(run.id);
     if (sources.length === 0) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, 'Sube al menos un archivo.');
+    // One file the scope reads is enough: the analysis says which ones it does not.
+    if (sources.every((s) => declaredFormatRefusal(s.file_name, s.mime ?? ''))) {
+      assertDeclaredFormat(sources[0].file_name, sources[0].mime ?? '');
+    }
     const revision = run.revision + 1;
     const context = record(run.context);
     const moved = await this.prisma.import_runs.updateMany({
@@ -257,6 +281,7 @@ export class ImportRunLifecycleService {
     const stored = await this.ingest.storeSmallSource(this.target(run), {
       buffer: file.buffer,
       mime: file.mimetype,
+      file_name: file.originalname,
       sha256: body.sha256,
     });
     const source = await this.createSource(run, {

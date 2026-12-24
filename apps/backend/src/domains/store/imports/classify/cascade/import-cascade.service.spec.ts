@@ -1,7 +1,8 @@
 import { ClassifierClientService } from '../../../../../ai-engine/classifier/classifier-client.service';
 import { IMPORT_CLASSIFIER_PROFILE } from '../../ai/import-ai.constants';
 import { ImportClassifierQuotaService } from '../../ai/import-classifier-quota.service';
-import type { ImportDeferredKind, ImportDeferredKindEntry } from '../../contracts/imports-contract';
+import { IMPORT_DEFERRED_KINDS, type ImportDeferredKind, type ImportDeferredKindEntry } from '../../contracts/imports-contract';
+import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import { isClassifierSafeText } from '../masker';
 import { MappingCacheService } from '../mapping-cache.service';
@@ -290,9 +291,9 @@ describe('ImportCascadeService · nivel R (reglas)', () => {
     const h = harness({
       paused: true,
       deferredKinds: {
-        crm_segment_members: { label_key: 'imports.deferred.crm_segment_members', route: '/admin/crm', unit: 'u3-xx' },
-        document_lines: { label_key: 'imports.deferred.document_lines', route: '/admin/purchases', unit: 'u3-16' },
-        serial_numbers: { label_key: 'imports.deferred.serial_numbers', route: '/admin/products', unit: 'u3-xx' },
+        crm_segment_members: { label_key: 'imports.deferred.crm_segment_members', route: '/admin/crm', phase: 'O5' },
+        document_lines: { label_key: 'imports.deferred.document_lines', route: '/admin/purchases', phase: 'O5' },
+        serial_numbers: { label_key: 'imports.deferred.serial_numbers', route: '/admin/products', phase: 'O5' },
       },
     });
     const customers = [[...CUSTOMERS[0], 'Segmento'], [...CUSTOMERS[1], 'VIP'], [...CUSTOMERS[2], 'Regular']];
@@ -622,6 +623,9 @@ describe('ImportCascadeService · degradación a U sin error (D20, D3)', () => {
 });
 
 describe('ImportCascadeService · stock y contabilidad siempre preguntan (§3.3, D13)', () => {
+  // Counts and adjustments open with O2: the rule is proven with all of them.
+  useImportScope();
+
   it('tabla de inventario por regla → decisión de movimiento abierta de alto impacto con sus opciones; can_confirm = false', async () => {
     const h = harness({ paused: true });
     const rows = [['SKU', 'Cantidad'], ['A1', '10'], ['B2', '5']];
@@ -893,8 +897,8 @@ describe('ImportCascadeService · nivel C (caché de la tienda)', () => {
 
 describe('ImportCascadeService · tipos diferidos (SP4)', () => {
   const BANK: Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>> = {
-    bank_statement: { label_key: 'imports.deferred.bank_statement', route: '/admin/accounting/bank-reconciliation', unit: 'u3-14' },
-    expenses: { label_key: 'imports.deferred.expenses', route: '/admin/expenses', unit: 'u3-15' },
+    bank_statement: { label_key: 'imports.deferred.bank_statement', route: '/admin/accounting/bank-reconciliation', phase: 'O5' },
+    expenses: { label_key: 'imports.deferred.expenses', route: '/admin/expenses', phase: 'O5' },
   };
   const OFX = 'OFXHEADER:100\nDATA:OFXSGML\nVERSION:102\n<OFX><BANKMSGSRSV1>';
 
@@ -1206,4 +1210,85 @@ describe('ImportCascadeService · nivel L', () => {
 
 it('el perfil del clasificador del importador es el de K (import_classifier)', () => {
   expect(IMPORT_CLASSIFIER_PROFILE.appKey).toBe('import_classifier');
+});
+
+describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
+  const b1 = (options: Parameters<typeof harness>[0] = {}) => harness({ deferredKinds: IMPORT_DEFERRED_KINDS, ...options });
+  const cell = (header: string) =>
+    /fecha|periodo/i.test(header) ? '2025-11-03' : /cantidad|total|valor|saldo|costo|precio|entradas|salidas|abono|comisi/i.test(header) ? '1200' : 'Dato 1';
+  const rowsOf = (headers: string[]) => [headers, headers.map(cell), headers.map(cell)];
+
+  it('libro con Productos, Clientes y Ventas: las dos primeras cargan y Ventas no impide confirmar', async () => {
+    const h = b1({ respond: oddResponder });
+    const result = await h.service.classify({
+      ...RUN,
+      ai_disabled: true,
+      tables: [
+        sheet('p', PRODUCT_TEMPLATE, { sheet_name: 'Productos' }),
+        sheet('c', CUSTOMERS, { sheet_name: 'Clientes' }),
+        sheet('v', rowsOf(['Fecha', 'Producto', 'Cantidad', 'Total']), { sheet_name: 'Ventas' }),
+      ],
+    });
+    expect(table(result, 'p').target.key).toBe('products');
+    expect(table(result, 'c').target.key).toBe('customers');
+    expect(table(result, 'v')).toMatchObject({ status: 'unsupported', unsupported_kind: 'historical_sales' });
+    expect(table(result, 'v').decisions.every((d) => d.status === 'resolved')).toBe(true);
+    expect(cascadeConfirmableTables(result.tables).map((t) => t.table_id)).toEqual(['p', 'c']);
+    expect(h.http).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['inventory_movements', ['Fecha', 'SKU', 'Producto', 'Tipo de movimiento', 'Cantidad']],
+    ['inventory_movements', ['SKU', 'Producto', 'Entradas', 'Salidas', 'Cantidad']],
+    ['purchases_history', ['Fecha', 'Proveedor', 'SKU', 'Producto', 'Cantidad', 'Costo unitario']],
+    ['payments_history', ['Recibo de caja', 'Fecha', 'Cliente', 'Valor']],
+  ])('%s nunca cae en un destino operativo: %j', async (kind, headers) => {
+    const h = b1();
+    const result = await h.service.classify({
+      ...RUN,
+      ai_disabled: true,
+      // Not even when the person started from inventory adjustments.
+      context: { module: 'inventory_adjustments' },
+      tables: [sheet('s1', rowsOf(headers))],
+    });
+    expect(table(result, 's1')).toMatchObject({ status: 'unsupported', unsupported_kind: kind, target: { key: null } });
+    const cards = table(result, 's1').decisions;
+    expect(cards.every((d) => d.status === 'resolved')).toBe(true);
+    if (kind === 'inventory_movements') {
+      expect(cards.flatMap((d) => d.options.map((o) => o.value))).not.toContain('inventory_adjustments');
+    }
+  });
+
+  it('un destino apagado sale como «próxima versión», nunca como el módulo que se le parece', async () => {
+    const h = b1();
+    const result = await h.service.classify({
+      ...RUN,
+      ai_disabled: true,
+      tables: [sheet('s1', [['Código cuenta', 'Nombre cuenta'], ['1105', 'Caja'], ['1110', 'Bancos']])],
+    });
+    expect(table(result, 's1')).toMatchObject({ status: 'deferred', deferred_kind: 'chart_of_accounts', target: { key: null } });
+  });
+
+  it('productos solo crea y el inventario solo ofrece stock inicial', async () => {
+    const h = b1();
+    const result = await h.service.classify({
+      ...RUN,
+      ai_disabled: true,
+      tables: [sheet('p', PRODUCT_TEMPLATE), sheet('i', [['SKU', 'Cantidad'], ['A1', '10'], ['B2', '5']])],
+    });
+    expect(table(result, 'p').movement.kind).toBe('create');
+    const inventory = table(result, 'i');
+    expect(inventory.target.key).toBe('inventory_adjustments');
+    const card = inventory.decisions.find((d) => d.kind === 'movement');
+    if (card) expect(card.options.map((o) => o.value)).toEqual(['initial_stock']);
+    else expect(inventory.movement.kind).toBe('initial_stock');
+  });
+
+  it('con ai_disabled hay 0 llamadas al clasificador aunque R no decida', async () => {
+    const h = b1({ respond: oddResponder });
+    const result = await h.service.classify({ ...RUN, ai_disabled: true, tables: [sheet('s1', ODD_PRODUCTS)] });
+    expect(h.http).not.toHaveBeenCalled();
+    expect(h.pool.check).not.toHaveBeenCalled();
+    expect(table(result, 's1').decisions.find((d) => d.kind === 'target')).toMatchObject({ status: 'open' });
+  });
 });

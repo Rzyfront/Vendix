@@ -71,17 +71,7 @@ export const IMPORT_TARGET_DESCRIPTIONS: Readonly<Record<ImportTargetKey, string
 };
 
 /** Labels of the data the importer does not import yet («<Tipo> · aún no se importa aquí»). */
-export const IMPORT_DEFERRED_LABELS: Readonly<Record<ImportDeferredKind, string>> = {
-  bank_statement: 'Extractos bancarios',
-  document_lines: 'Líneas de documento',
-  expenses: 'Gastos',
-  rooms: 'Habitaciones',
-  serial_numbers: 'Seriales',
-  product_images_zip: 'Imágenes de productos',
-  received_documents_xml: 'Facturas recibidas en XML',
-  org_inventory_adjustments: 'Inventario de la organización',
-  crm_segment_members: 'Segmentos de clientes',
-};
+export const IMPORT_DEFERRED_LABELS: Readonly<Record<ImportDeferredKind, string>> = IMPORT_TARGET_LABELS;
 
 /** Labels of the data Vendix does not import («<Tipo> · Vendix aún no las importa»). */
 export const IMPORT_UNSUPPORTED_LABELS: Readonly<Record<ImportUnsupportedKind, string>> = {
@@ -92,6 +82,15 @@ export const IMPORT_UNSUPPORTED_LABELS: Readonly<Record<ImportUnsupportedKind, s
   bank_accounts: 'Cuentas bancarias',
   cost_centers: 'Centros de costo',
   payroll_history: 'Nómina liquidada',
+  purchases_history: 'Compras anteriores',
+  payments_history: 'Recibos y pagos anteriores',
+  credit_notes: 'Notas crédito y débito',
+  inventory_movements: 'Movimientos de inventario',
+  cash_sessions: 'Cierres de caja',
+  lodging_reservations: 'Reservas de alojamiento',
+  commissions: 'Comisiones',
+  settled_receivables: 'Cartera ya pagada',
+  hidden_sheet: 'Hoja oculta',
   other: 'Otro tipo de dato',
 };
 
@@ -104,6 +103,15 @@ export const IMPORT_UNSUPPORTED_DESCRIPTIONS: Readonly<Record<ImportUnsupportedK
   bank_accounts: 'Cuentas bancarias de la empresa.',
   cost_centers: 'Centros de costo contables.',
   payroll_history: 'Nómina ya pagada, con devengados y deducciones.',
+  purchases_history: 'Compras o facturas de proveedor ya hechas, con fecha y total.',
+  payments_history: 'Recibos de caja, comprobantes de egreso o pagos ya hechos.',
+  credit_notes: 'Notas crédito o débito ya emitidas.',
+  inventory_movements: 'Entradas y salidas de inventario con fecha, como un kardex.',
+  cash_sessions: 'Aperturas y cierres de caja ya hechos.',
+  lodging_reservations: 'Reservas de alojamiento con fecha de llegada y de salida.',
+  commissions: 'Comisiones ganadas por los vendedores.',
+  settled_receivables: 'Facturas de clientes que ya se pagaron.',
+  hidden_sheet: 'Hoja oculta del libro.',
   other: 'Datos que no son de ninguno de los módulos anteriores.',
 };
 

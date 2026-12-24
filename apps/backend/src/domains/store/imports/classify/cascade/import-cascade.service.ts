@@ -11,6 +11,7 @@ import {
   type MovementKind,
   isImportUnsupportedKind,
 } from '../../contracts/imports-contract';
+import { importMovementEnabled } from '../../contracts/import-decisions';
 import { IMPORT_CLASSIFIER_PROFILE } from '../../ai/import-ai.constants';
 import { ImportClassifierQuotaService } from '../../ai/import-classifier-quota.service';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
@@ -257,7 +258,7 @@ export class ImportCascadeService {
 
   /** Classifies every table of the run. Never throws for lack of AI. */
   async classify(input: CascadeRunInput): Promise<CascadeRunResult> {
-    const specs = this.catalog.list();
+    const specs = this.enabledSpecs();
     const results: CascadeTableResult[] = [];
     const work: WorkTable[] = [];
     const k = { calls: 0, tokens: 0, estimated: false };
@@ -399,6 +400,20 @@ export class ImportCascadeService {
     }
 
     return { tables: results, k, ...(kStopped ? { k_stopped: kStopped } : {}) };
+  }
+
+  /**
+   * The catalog with the movements the scope opens (§16.1): cards, defaults,
+   * K and the remembered mappings only ever see those.
+   */
+  private enabledSpecs(): CascadeTargetSpec[] {
+    return this.catalog.list().map((spec) => ({
+      key: spec.key,
+      fields: spec.fields,
+      required_groups: spec.required_groups,
+      movements: spec.movements.filter((movement) => importMovementEnabled(movement)),
+      impact: (movement) => spec.impact(movement),
+    }));
   }
 
   // ─── The person's target (re-analysis) ────────────────────────────────────
@@ -548,7 +563,8 @@ export class ImportCascadeService {
     // R decided another target: R wins, the remembered mapping does not apply.
     if (w.target && w.target !== hit.target_key) return;
     const spec = specs.find((s) => s.key === hit.target_key);
-    if (!spec) return;
+    // Remembered while its target was on: today it does not load (§5.6).
+    if (!spec || this.deferredKinds[spec.key]) return;
     // Deciding the target needs the same coverage R asks for: one or two
     // generic remembered headers («Nombre») never pick the module alone.
     if (!w.target && hit.columns.size < Math.max(1, w.dataColumns.length) * RULE_MIN_COVERAGE) return;
@@ -683,7 +699,13 @@ export class ImportCascadeService {
       kind: 'target',
       impact: 'low',
       status: 'resolved',
-      options: [...this.targetOptions(specs), { value, label: label ?? value }],
+      options: [
+        // §18.3: the quantities of a kardex are never an adjustment.
+        ...this.targetOptions(specs).filter(
+          (o) => value !== `${UNSUPPORTED_CHOICE_PREFIX}inventory_movements` || o.value !== 'inventory_adjustments',
+        ),
+        { value, label: label ?? value },
+      ],
       suggested: value,
       suggested_by: by,
       chosen: value,
@@ -958,7 +980,7 @@ export class ImportCascadeService {
             impact: 'high',
             status: 'open',
             options: [
-              ...STOCK_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+              ...STOCK_MOVEMENTS.filter((m) => importMovementEnabled(m)).map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
               { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
             ],
             suggested: null,
@@ -1106,7 +1128,7 @@ export class ImportCascadeService {
         impact: 'high',
         status: 'open',
         options: [
-          ...STOCK_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+          ...STOCK_MOVEMENTS.filter((m) => importMovementEnabled(m)).map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
           { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
         ],
         suggested: null,

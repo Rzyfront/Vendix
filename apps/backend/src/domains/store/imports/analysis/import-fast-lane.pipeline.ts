@@ -3,14 +3,14 @@ import type { Prisma } from '@prisma/client';
 import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
 import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { detectedFormatRefusal } from '../common/import-scope';
+import { importFormatOffMessage } from '../contracts/import-decisions';
 import type { StageProgress } from '../contracts/imports-contract';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { writeNativePageTexts } from '../extract/document/page-range.preparer';
 import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor';
 import {
-  IMPORT_REMOVE_FILE_LABEL,
-  IMPORT_SPLIT_OFFER_LABEL,
-  importRowLimitOffers,
+  IMPORT_ROW_LIMIT_OPTIONS,
   importRunRowLimit,
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
@@ -55,7 +55,7 @@ interface SourceOutcome {
 }
 
 const ALL_UNREADABLE_MESSAGE =
-  'No pudimos leer ninguno de los archivos. Revisa que no estén dañados y que sean Excel, CSV, PDF, imágenes, JSON, XML, Word, texto o ZIP.';
+  'No pudimos leer ninguno de los archivos. Revisa que no estén dañados y súbelos en Excel, CSV o texto con columnas.';
 const PDF_UNREADABLE_MESSAGE =
   'No pudimos abrir este PDF. Revisa que no esté dañado ni protegido con contraseña.';
 const NO_SOURCES_MESSAGE =
@@ -103,8 +103,10 @@ function pdfLimitMessage(error: unknown): string | null {
  *   rule of E2. `ai_consent` is never written here and the AI lane is never
  *   enqueued here: that is `POST …/ai-read` (u4-04) through
  *   `ImportAiLaneDispatcher`.
- * - Run over `IMPORT_MAX_ROWS` (§12.1): `needs_input/decisions` with the
- *   `row_limit` in `error_detail` (u2-10 offers «Dividir en 2»).
+ * - Files outside `IMPORT_ENABLED_SCOPE` (§16.1) fail here by their bytes,
+ *   before any AI work: text without columns never asks for consent.
+ * - Run over `IMPORT_MAX_ROWS` read, or over `max_rows` to load (§12.1):
+ *   `needs_input/decisions` with the `row_limit` in `error_detail`.
  *
  * - Files with columns go through stages 3–7 (`ImportTableAnalysisService`):
  *   tables, mapping, cards and rows in the staging, without AI. The run ends
@@ -206,7 +208,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     const finish = async (rowLimit?: ImportRowLimit): Promise<ImportAnalysisResult> => {
       const detail = this.errorDetail(run, kept, problems, rowLimit);
       if (!rowLimit) return { ...(await this.review(run.id, progress)), ...detail };
-      if (await this.hasStagedRows(run.id)) await this.rowLimitCard(run, rowLimit);
+      if (await this.hasTables(run.id)) await this.rowLimitCard(run, rowLimit);
       return {
         status: 'needs_input',
         needs_input_reason: 'decisions',
@@ -368,25 +370,21 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     return (await this.prisma.import_staging_rows.count({ where: { run_id: runId } })) > 0;
   }
 
+  private async hasTables(runId: number): Promise<boolean> {
+    return (await this.prisma.import_tables.count({ where: { run_id: runId } })) > 0;
+  }
+
   /**
-   * The rows of the other files are still in the preview, so the cap also
-   * needs its card: without it the run could be confirmed without the file.
+   * The run already has a preview (other files, or tables classified before
+   * the cap to load), so the cap also needs its card: without it an edit
+   * could leave the run ready without the rows of the file.
    */
   private async rowLimitCard(run: StagingRunRecord, limit: ImportRowLimit): Promise<void> {
     await this.cards.ensure(run, {
       kind: 'row_limit',
       table_id: null,
       impact: 'high',
-      // A count cut at its read cap cannot be split either.
-      options: (limit.can_split === false ? [IMPORT_REMOVE_FILE_LABEL] : importRowLimitOffers(limit.rows)).map((label) => ({
-        value:
-          label === IMPORT_SPLIT_OFFER_LABEL
-            ? 'split'
-            : label === IMPORT_REMOVE_FILE_LABEL
-              ? 'remove_file'
-              : label,
-        label,
-      })),
+      options: [...IMPORT_ROW_LIMIT_OPTIONS],
       details: { ...limit },
     });
   }
@@ -466,9 +464,16 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       lane: 'fast',
     };
     let aiWork: ImportAiWork | null = null;
-    let problem: { code: string; message: string } | null = verification.error
-      ? { code: verification.error.code, message: verification.error.message }
-      : null;
+    // Whatever its name said when it was uploaded: the bytes decide (§16.1).
+    const refusal = detectedFormatRefusal(verification.detected);
+    let problem: { code: string; message: string } | null = refusal
+      ? { code: 'format_unsupported', message: refusal.message }
+      : verification.error
+        ? {
+            code: verification.error.code,
+            message: verification.detected ? verification.error.message : importFormatOffMessage(''),
+          }
+        : null;
 
     const detectedClass = verification.detected?.detected_class;
     if (!problem && verification.format === 'pdf') {

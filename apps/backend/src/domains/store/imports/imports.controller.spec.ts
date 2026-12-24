@@ -82,6 +82,28 @@ describe('ImportsController', () => {
     });
   });
 
+  it('crear desde un módulo o para un movimiento apagados se rechaza sin crear el run (u6-00)', async () => {
+    const runs = { create: jest.fn() };
+    const controller = new ImportsController(runs as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    for (const [context, reason] of [
+      [{ module: 'employees' }, 'target_off'],
+      [{ module: 'products', movement: 'price_update' }, 'movement_off'],
+    ] as const) {
+      const error = await controller.create({ context } as any).catch((e) => e);
+      expect(error.getStatus()).toBe(422);
+      expect(error.getResponse().details.reason).toBe(reason);
+    }
+    expect(runs.create).not.toHaveBeenCalled();
+  });
+
+  it('retry-errors pasa por el alcance antes de crear el hijo (u6-00)', async () => {
+    const control = { retryErrors: jest.fn() };
+    const lifecycle = { assertRetryInScope: jest.fn(async () => Promise.reject(new Error('off'))) };
+    const controller = new ImportsController({} as any, {} as any, {} as any, {} as any, {} as any, lifecycle as any, control as any);
+    await expect(controller.retryErrors('p')).rejects.toThrow('off');
+    expect(control.retryErrors).not.toHaveBeenCalled();
+  });
+
   describe('regla de autor y tenencia', () => {
     const STORE_A = { store_id: 1, organization_id: 10 };
     const setup = () => {

@@ -22,8 +22,10 @@ import {
   formatSignature,
   decisiveHeaderSignature,
   headerSignature,
+  isInvoiceList,
   isSupplierDataHeader,
   mentionsSupplier,
+  offModuleSignature,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
 import { IMPORT_TARGET_SIGNAL_FIELDS, IMPORT_TARGET_SPECIALIZES, type CascadeTargetSpec } from './target-catalog';
@@ -200,6 +202,28 @@ function profileFormatOps(
   return ops;
 }
 
+/**
+ * The deferred target a table belongs to, or `null` when an enabled one
+ * explains it as well: it wins alone (no strong enabled target), by R's own
+ * margin, as its Vendix template, or in a tie the person's context names it.
+ */
+function bestDeferred(
+  scored: readonly RuleCandidate[],
+  options: RuleLevelOptions,
+  columns: readonly NormalizedColumn[],
+): ImportTargetKey | null {
+  const strong = scored.filter(isStrongCandidate);
+  const isOff = (c: RuleCandidate) => !!options.deferredKinds[c.key];
+  const best = strong.find(isOff);
+  if (!best) return null;
+  const enabled = strong.find((c) => !isOff(c));
+  if (!enabled || best.score - enabled.score >= RULE_MIN_MARGIN) return best.key;
+  const isTemplate = (c: RuleCandidate) => isVendixTemplate(options.catalog.find((s) => s.key === c.key)!, columns);
+  if (isTemplate(best) && !isTemplate(enabled)) return best.key;
+  const hinted = strong.find((c) => isOff(c) && c.key === options.contextHint);
+  return hinted && enabled.score - hinted.score < RULE_MIN_MARGIN ? hinted.key : null;
+}
+
 /** Default movement R picks when the table did not say (low impact first). */
 export function defaultMovement(spec: CascadeTargetSpec): MovementKind | undefined {
   const movements = spec.movements;
@@ -255,11 +279,9 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     const { profile, sheet } = match;
     if (sheet.unsupported)
       return { kind: 'unsupported', unsupported_kind: sheet.unsupported, via: 'profile', profile };
-    if (sheet.deferred) {
-      const deferred = deferrableOutcome(sheet.deferred, 'profile', options);
-      if (deferred) return { ...deferred, profile } as RuleOutcome;
-    }
-    const targetKey = sheet.target ?? (sheet.deferred as ImportTargetKey | undefined);
+    const targetKey = sheet.target ?? sheet.deferred;
+    const off = targetKey ? deferrableOutcome(targetKey, 'profile', options) : null;
+    if (off) return { ...off, profile } as RuleOutcome;
     const spec = options.catalog.find((s) => s.key === targetKey);
     if (spec) {
       // A profile also names the columns it knows but the target has no
@@ -274,7 +296,8 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
         confidence: 1,
         source_system: profile.system,
         profile,
-        movement: sheet.movement ?? defaultMovement(spec),
+        // A movement the scope does not open gives way to the default one.
+        movement: sheet.movement && spec.movements.includes(sheet.movement) ? sheet.movement : defaultMovement(spec),
         columns,
         exact: new Set(columns.keys()),
         format_ops: sheet.formats ? profileFormatOps(sheet.formats, table.columns) : [],
@@ -284,27 +307,27 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   }
 
   // 2. Vendix templates and synonyms over EVERY target (D11: no filter).
-  // A target whose kind is still deferred is not loadable here (SP4), even
-  // if a unit registered its handler before removing the key.
-  const candidates = options.catalog
-    .filter((spec) => !options.deferredKinds[spec.key as ImportDeferredKind])
+  // A deferred target is scored too: a table it explains best is that target
+  // «aún no se importa aquí», never the enabled module it resembles (§5.6).
+  const scored = options.catalog
     .map((spec) => score(spec, table.columns, table.rows))
     .filter((c) => c.columns.size > 0);
-  for (const candidate of candidates) {
+  for (const candidate of scored) {
     const general = IMPORT_TARGET_SPECIALIZES[candidate.key];
-    const base = general ? candidates.find((c) => c.key === general) : undefined;
+    const base = general ? scored.find((c) => c.key === general) : undefined;
     if (base && [...candidate.columns.keys()].every((index) => base.columns.has(index))) {
       candidate.dominated_by = base.key;
     }
   }
-  for (const candidate of candidates) {
+  for (const candidate of scored) {
     const signal = IMPORT_TARGET_SIGNAL_FIELDS[candidate.key];
     if (!signal || options.contextHint === candidate.key) continue;
     const mapped = new Set(candidate.columns.values());
     if (!signal.some((field) => mapped.has(field))) candidate.missing_signal = true;
   }
   // Demoted candidates go last: still offered to K, never a tie in R.
-  candidates.sort((a, b) => Number(isDemoted(a)) - Number(isDemoted(b)) || b.score - a.score);
+  scored.sort((a, b) => Number(isDemoted(a)) - Number(isDemoted(b)) || b.score - a.score);
+  const candidates = scored.filter((c) => !options.deferredKinds[c.key]);
 
   // 3. Header shapes of unsupported / deferred data. A shape is a few loose
   // words, so it only decides when no supported target explains the table:
@@ -312,8 +335,13 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   // costos» stays in its module (D11: classified by its content).
   // Except the decisive shapes (a CUFE, an invoice number with date and
   // total): those win even over a strong candidate.
-  const supported = candidates.some(isStrongCandidate);
-  const headerSig = decisiveHeaderSignature(headers) ?? (supported ? null : headerSignature(headers));
+  const decisive = decisiveHeaderSignature(headers, input.sheet_name);
+  const offKind = decisive
+    ? null
+    : (offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ?? bestDeferred(scored, options, table.columns));
+  if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
+  const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);
+  const headerSig = decisive ?? (supported ? null : headerSignature(headers));
   if (headerSig?.outcome === 'unsupported')
     return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers' };
   if (headerSig?.outcome === 'deferrable') {

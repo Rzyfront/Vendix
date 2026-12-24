@@ -19,6 +19,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { assertImportMovementOn, assertImportTargetOn } from './common/import-scope';
 import { IMPORT_LIMITS } from './contracts/import-decisions';
 import { IMPORT_PERMISSIONS } from './contracts/imports-contract';
 import { CreateImportRunDto } from './dto/create-import-run.dto';
@@ -106,6 +107,8 @@ export class ImportsController {
   @Post()
   @Permissions(IMPORT_PERMISSIONS.use)
   async create(@Body() dto: CreateImportRunDto) {
+    if (dto.context?.module) assertImportTargetOn(dto.context.module);
+    if (dto.context?.movement) assertImportMovementOn(dto.context.movement);
     const view = await this.runs.create({
       context: dto.context ? { module: dto.context.module, movement: dto.context.movement } : undefined,
       origin: 'ui',
@@ -141,7 +144,7 @@ export class ImportsController {
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async retryErrors(@Param('public_id') publicId: string) {
-    await this.access.authored(publicId);
+    await this.lifecycle.assertRetryInScope(publicId);
     return this.responseService.success(await this.control.retryErrors(publicId), 'Importación de reintento creada');
   }
 

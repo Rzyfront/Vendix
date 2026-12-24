@@ -54,6 +54,11 @@ class HeaderSet {
       return !!key && this.padded.some((h) => h.includes(` ${key} `));
     });
   }
+
+  /** Some header IS one of the phrases («Fecha», not «Fecha de vencimiento»). */
+  is(...phrases: string[]): boolean {
+    return phrases.some((phrase) => this.padded.includes(` ${headerKey(phrase)} `));
+  }
 }
 
 const DATE = ['fecha', 'date', 'fecha movimiento', 'fecha transaccion'];
@@ -64,6 +69,130 @@ const AMOUNT = ['valor', 'monto', 'importe', 'amount', 'total'];
 const BALANCE = ['saldo', 'balance'];
 const QUANTITY = ['cantidad', 'cant', 'unidades', 'qty', 'quantity'];
 const PRODUCT_REF = ['sku', 'codigo', 'referencia', 'producto', 'articulo', 'item'];
+
+/** The date OF the record, not one more date of a product or a customer. */
+const RECORD_DATE = [
+  ...['fecha', 'date', 'fecha y hora', 'fecha hora', 'fecha movimiento', 'fecha de movimiento', 'fecha del movimiento'],
+  ...['fecha documento', 'fecha de documento', 'fecha factura', 'fecha de factura', 'fecha emision', 'fecha de emision'],
+  ...['fecha elaboracion', 'fecha de elaboracion', 'fecha compra', 'fecha de compra', 'fecha venta', 'fecha de venta'],
+  ...['fecha pago', 'fecha de pago', 'fecha recibo', 'fecha transaccion'],
+];
+const TOTALS = ['total', 'valor total', 'subtotal', 'total factura', 'costo total', 'valor compra', 'total compra', 'total venta'];
+const INVOICE = ['factura', 'no factura', 'numero factura', 'factura de venta', 'prefijo'];
+const SUPPLIER = ['proveedor', 'proveedores', 'supplier'];
+const UNPAID = ['saldo', 'vencimiento', 'pendiente', 'por cobrar', 'por pagar'];
+const ORDER = ['remision', 'pedido', 'orden de compra', 'numero de orden', 'pop'];
+
+/** Lines of accounting (account + debit / credit) are journal entries or balances, whatever document they name. */
+const isAccounting = (h: HeaderSet): boolean =>
+  h.has('cuenta', 'codigo cuenta', 'cuenta contable', 'puc') && h.has(...DEBIT, ...CREDIT);
+
+/**
+ * History of another system (§18.3): what already happened. These shapes are
+ * decisive — they win over any module that also explains the columns —
+ * because a purchase, a payment or a kardex line looks like a product or a
+ * stock count («SKU, Producto, Cantidad, Costo») and loading it there would
+ * write figures that are not today's.
+ */
+const HISTORY_SIGNATURES: readonly { kind: ImportUnsupportedKind; test: (h: HeaderSet) => boolean }[] = [
+  {
+    // Before the kardex: a booking also has «Entrada» and «Salida».
+    kind: 'lodging_reservations',
+    test: (h) =>
+      h.has('check in', 'checkin', 'llegada', 'fecha entrada', 'fecha de entrada', 'fecha ingreso', 'entrada') &&
+      h.has('check out', 'checkout', 'salida') &&
+      h.has('habitacion', 'huesped', 'huespedes', 'reserva', 'alojamiento', 'noches'),
+  },
+  {
+    kind: 'inventory_movements',
+    test: (h) =>
+      h.has('kardex') ||
+      (h.has(...PRODUCT_REF, 'nombre') &&
+        ((h.has('entrada', 'entradas') && h.has('salida', 'salidas')) ||
+          h.has('tipo de movimiento', 'tipo movimiento', 'movimiento de inventario', 'clase de movimiento') ||
+          (h.is(...RECORD_DATE) &&
+            h.has(...QUANTITY) &&
+            h.has('movimiento', 'saldo', 'concepto', 'documento', 'comprobante', 'existencia final', 'cantidad final') &&
+            !h.has(...TOTALS, ...INVOICE, ...SUPPLIER, ...ORDER, 'cliente')))),
+  },
+  {
+    kind: 'credit_notes',
+    test: (h) =>
+      h.has('nota credito', 'nota de credito', 'nota debito', 'nota de debito', 'numero nota', 'numero de nota', 'cude') &&
+      (h.has(...DATE) || h.has(...AMOUNT)),
+  },
+  {
+    kind: 'settled_receivables',
+    test: (h) =>
+      h.has('cartera pagada', 'factura pagada', 'facturas pagadas') ||
+      (h.has(...INVOICE) &&
+        h.has('cliente') &&
+        h.has('fecha pago', 'fecha de pago', 'fecha cancelacion', 'fecha de cancelacion') &&
+        h.has('pagado', 'valor pagado', 'total pagado') &&
+        !h.has(...UNPAID, 'recibo', 'recibo de caja', 'numero de recibo')),
+  },
+  {
+    kind: 'payments_history',
+    test: (h) =>
+      !h.has('saldo') &&
+      ((h.has('recibo', 'recibo de caja', 'comprobante de egreso', 'comprobante egreso', 'numero de egreso', 'egreso') &&
+        h.has(...DATE) &&
+        h.has(...AMOUNT, 'pagado', 'abono')) ||
+        (h.is(...RECORD_DATE) &&
+          h.has('cliente', 'proveedor', 'tercero', 'factura') &&
+          (h.has('abono', 'abonos', 'pagado') || (h.has('pago', 'pagos') && h.has(...AMOUNT))) &&
+          !h.has('debito', 'cargo', 'retiro', ...QUANTITY, ...TOTALS))),
+  },
+  {
+    kind: 'cash_sessions',
+    test: (h) =>
+      h.has('cierre de caja', 'apertura de caja', 'arqueo', 'cuadre de caja', 'efectivo contado') ||
+      (h.has('caja', 'cajero') && h.has('cierre') && h.has('apertura', 'efectivo', 'diferencia', 'base', ...AMOUNT)),
+  },
+  {
+    kind: 'commissions',
+    test: (h) =>
+      h.has('comision', 'comisiones') &&
+      h.has('vendedor', 'asesor', 'empleado', 'beneficiario') &&
+      h.has(...DATE, 'periodo', 'mes', 'base', 'venta', 'ventas', 'factura', 'valor comision') &&
+      !h.has('salario', 'sueldo', 'cargo'),
+  },
+  {
+    // A supplier next to a dated invoice with its total, or dated lines bought.
+    kind: 'purchases_history',
+    test: (h) =>
+      !h.has(...UNPAID, ...ORDER) &&
+      ((h.has('factura de compra', 'factura compra', 'factura proveedor', 'factura de proveedor', 'documento de compra', 'numero de compra', 'no compra') &&
+        h.has(...DATE) &&
+        h.has(...TOTALS, ...AMOUNT, 'costo')) ||
+        (h.has(...SUPPLIER) && h.has(...INVOICE) && h.has(...DATE) && h.has(...TOTALS)) ||
+        (h.is(...RECORD_DATE) &&
+          (h.has(...SUPPLIER) || h.is('fecha compra', 'fecha de compra')) &&
+          h.has(...PRODUCT_REF) &&
+          h.has(...QUANTITY) &&
+          h.has(...TOTALS, 'costo', 'precio', 'valor'))),
+  },
+  {
+    // Sales by lines without an invoice number («Fecha, Producto, Cantidad, Valor unitario, Total»).
+    kind: 'historical_sales',
+    test: (h) =>
+      h.is(...RECORD_DATE) &&
+      h.has(...PRODUCT_REF) &&
+      h.has(...QUANTITY) &&
+      h.has(...TOTALS) &&
+      !h.has(...SUPPLIER, ...UNPAID, ...ORDER, 'costo total', 'costo unitario'),
+  },
+];
+
+/** Name of a sheet that says what its rows are, when they are dated. */
+const HISTORY_SHEET_NAMES: readonly { kind: ImportUnsupportedKind; names: readonly string[] }[] = [
+  { kind: 'historical_sales', names: ['ventas', 'facturas', 'facturas de venta', 'historico de ventas', 'historial de ventas'] },
+  { kind: 'purchases_history', names: ['compras', 'facturas de compra', 'historico de compras', 'historial de compras'] },
+  { kind: 'payments_history', names: ['pagos', 'recibos', 'recibos de caja', 'egresos', 'comprobantes de egreso', 'abonos'] },
+  { kind: 'credit_notes', names: ['notas credito', 'notas debito', 'notas credito y debito'] },
+  { kind: 'cash_sessions', names: ['cierres de caja', 'cierres', 'arqueos'] },
+  { kind: 'commissions', names: ['comisiones'] },
+];
 
 /** Ordered: the first matching shape wins. */
 const HEADER_SIGNATURES: readonly {
@@ -177,9 +306,25 @@ const HEADER_SIGNATURES: readonly {
  * data «never goes to another module by resemblance» (IMPORT_UNSUPPORTED_KINDS).
  * The invoice-number path also needs the lines (quantity + product reference).
  * Supplier or receivable words keep it out (received invoices, AR balances).
+ *
+ * The history of §18.3 ({@link HISTORY_SIGNATURES}) is decisive too, and so is
+ * the NAME of the sheet («Ventas», «Kardex») when its headers do not say it.
  */
-export function decisiveHeaderSignature(headers: readonly string[]): SignatureKind | null {
+export function decisiveHeaderSignature(headers: readonly string[], sheetName?: string): SignatureKind | null {
   const h = new HeaderSet(headers);
+  const unsupported = (kind: ImportUnsupportedKind): SignatureKind => ({ outcome: 'unsupported', kind, via: 'headers' });
+  if (isAccounting(h)) return null;
+  const sheet = headerKey(sheetName ?? '');
+  if (/\b(kardex|movimientos? de inventario)\b/.test(sheet)) return unsupported('inventory_movements');
+  const sale = saleSignature(h);
+  if (sale) return sale;
+  const history = HISTORY_SIGNATURES.find((sig) => sig.test(h));
+  if (history) return unsupported(history.kind);
+  const named = HISTORY_SHEET_NAMES.find((entry) => entry.names.includes(sheet));
+  return named && h.is(...RECORD_DATE) && !h.has(...UNPAID) ? unsupported(named.kind) : null;
+}
+
+function saleSignature(h: HeaderSet): SignatureKind | null {
   if (h.has('proveedor', 'supplier', 'saldo', 'vencimiento', 'pendiente', 'por cobrar')) return null;
   // Without a CUFE, an invoice number with date and total is decisive only
   // with its lines (quantity + product reference): a customer list («Última
@@ -193,6 +338,47 @@ export function decisiveHeaderSignature(headers: readonly string[]): SignatureKi
       h.has(...QUANTITY) &&
       h.has(...PRODUCT_REF));
   return invoice ? { outcome: 'unsupported', kind: 'historical_sales', via: 'headers' } : null;
+}
+
+const ACCOUNT = ['codigo cuenta', 'codigo de cuenta', 'cuenta contable', 'cuenta puc', 'puc', 'nombre cuenta', 'nombre de la cuenta'];
+const NOT_AN_ACCOUNT = [
+  ...['banco', 'nit', 'cedula', 'documento', 'correo', 'email', 'telefono', 'cliente', 'proveedor'],
+  ...['precio', 'costo', 'sku', 'stock', ...QUANTITY],
+];
+
+/**
+ * Accounting and open balances by their headers. They only matter while the
+ * target is off: a chart of accounts («Código cuenta, Nombre cuenta») or a
+ * receivable («Cliente, Documento, Teléfono, Factura, Saldo») explains the
+ * columns of Suppliers or Customers, and must not load there.
+ */
+const OFF_MODULE_SIGNATURES: readonly { kind: ImportDeferredKind; test: (h: HeaderSet) => boolean }[] = [
+  { kind: 'journal_entries', test: (h) => h.has('cuenta', ...ACCOUNT) && h.has(...DEBIT) && h.has(...CREDIT) && h.is(...RECORD_DATE) },
+  {
+    kind: 'opening_balances',
+    test: (h) =>
+      !h.has('banco') &&
+      ((h.has('cuenta', ...ACCOUNT) && h.has(...DEBIT) && h.has(...CREDIT)) ||
+        (h.has(...ACCOUNT) && h.has(...BALANCE) && !h.has(...NOT_AN_ACCOUNT))),
+  },
+  { kind: 'chart_of_accounts', test: (h) => h.has(...ACCOUNT) && !h.has(...NOT_AN_ACCOUNT) },
+  { kind: 'receivables_opening', test: (h) => h.has(...INVOICE) && h.has('cliente') && h.has(...UNPAID) && !h.has(...SUPPLIER) },
+  { kind: 'payables_opening', test: (h) => h.has(...INVOICE) && h.has(...SUPPLIER) && h.has(...UNPAID) },
+];
+
+/** The target that is off a table belongs to by its headers, or `null`. */
+export function offModuleSignature(
+  headers: readonly string[],
+  isOff: (kind: ImportDeferredKind) => boolean,
+): ImportDeferredKind | null {
+  const h = new HeaderSet(headers);
+  return OFF_MODULE_SIGNATURES.find((sig) => isOff(sig.kind) && sig.test(h))?.kind ?? null;
+}
+
+/** «No. factura · Fecha · Total», each one whole: a list of invoices, also with the data of their customers. */
+export function isInvoiceList(headers: readonly string[]): boolean {
+  const h = new HeaderSet(headers);
+  return h.is(...INVOICE, 'numero de factura', 'no de factura') && h.is(...RECORD_DATE) && h.is(...TOTALS);
 }
 
 /** Header shape of a deferred or unsupported kind, or `null`. */

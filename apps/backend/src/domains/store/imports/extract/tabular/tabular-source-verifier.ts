@@ -76,14 +76,12 @@ const COUNTED_BY_EXTRACTION = new Set(['sheet', 'json', 'docx', 'xml']);
  * Verifies one stored source while the run stays `uploaded`. Workbooks are
  * counted (and fingerprinted) in the parse thread; delimited text, JSON,
  * Word, XML and ZIP are counted by streaming their extractor without keeping
- * rows. Above `IMPORT_MAX_ROWS` it returns `row_limit` with `can_split: null`
- * (≤ 100.000) or `false` (more): the offer «Dividir en 2 importaciones» runs
- * in u2-10.
+ * rows. Above `IMPORT_MAX_ROWS` it returns `row_limit` with its message.
  *
  * Wiring (outside this unit's files): u2-03 calls it from the short
  * `import-analyze` job with the source in `uploaded` and persists
  * `detected_type`, `row_count_estimate` and `content_fingerprint`; u2-04
- * publishes `row_limit` in `ImportSourceView` and u2-10 sets `can_split`.
+ * publishes `row_limit` in `ImportSourceView`.
  * The caller must not start another workbook parse while iterating an
  * extractor: the parse semaphore has capacity 1 and would wait on itself.
  */

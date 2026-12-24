@@ -249,7 +249,7 @@ describe('ImportCascadePersistenceService', () => {
           table_key: 'p1',
           status: 'deferred',
           deferred_kind: 'bank_statement',
-          deferred: { label_key: 'imports.deferred.bank_statement', route: '/admin/accounting/bank-reconciliation', unit: 'u3-14' },
+          deferred: { label_key: 'imports.deferred.bank_statement', route: '/admin/accounting/bank-reconciliation', phase: 'O5' },
           target: { key: null, decided_by: 'rule', confidence: 1 },
           column_map: [],
           decisions: [],

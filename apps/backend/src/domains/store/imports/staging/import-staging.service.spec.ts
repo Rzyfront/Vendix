@@ -4,6 +4,7 @@ import { VendixHttpException } from '@common/errors';
 import { IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../contracts/imports-contract';
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY, stagingEditLease } from './import-run-access.service';
 import { ImportRunLifecycleService } from './import-run-lifecycle.service';
@@ -252,6 +253,9 @@ async function expectHttp(promise: Promise<unknown>, status: number, code?: stri
 }
 
 describe('ImportStagingService · vista previa editable (u2-04)', () => {
+  // The preview edits every module and movement (O5); B1 is pinned at the end.
+  useImportScope();
+
   // ─── Acceptance ─────────────────────────────────────────────────────────
 
   it('la página 3 de una tabla devuelve 200 filas', async () => {
@@ -1910,5 +1914,223 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(w.db.rows('import_tables', { id: tableId })[0].row_count).toBe(left);
       expect(stagingEditLease(fresh(w, run))).toBeNull();
     });
+  });
+});
+
+/**
+ * u6-00 · alcance de B1 (§16.1, §18.2, §18.4). Como dueño que sube su libro,
+ * quiero que cargue lo que ya se puede y que el resto quede guardado con su
+ * aviso, sin que me pida permisos ni decisiones por lo que no va a cargar.
+ */
+describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
+  const CREATE = { movement: 'create' };
+  const at = async (w: World, run: any, owner: { store_id: number; organization_id: number; user_id: number; permissions?: string[] } = AUTHOR) =>
+    asUser(owner, async () => w.view.view(await w.access.reload(run)));
+  const confirm = (w: World, run: any, owner: { store_id: number; organization_id: number; user_id: number; permissions?: string[] } = AUTHOR) =>
+    asUser(owner, () => w.lifecycle.confirm(run.public_id, { revision: fresh(w, run).revision }));
+  const reasonOf = (error: VendixHttpException) => (error.getResponse() as any).details.reason;
+  /** Another table of the file that does not load. */
+  const aside = (w: World, run: any, source: any, data: Record<string, unknown>) =>
+    w.db.insert('import_tables', {
+      run_id: run.id,
+      store_id: run.store_id,
+      organization_id: ORG,
+      source_id: source.id,
+      table_key: `x${w.db.rows('import_tables', {}).length}`,
+      locator: 'Ventas',
+      target_key: null,
+      movement: null,
+      row_count: 0,
+      ...data,
+    });
+  const SALES = { status: 'unsupported', unsupported_kind: 'historical_sales' };
+  /** Leaves the run with only tables that do not load. */
+  const onlyAside = async (w: World, owner: typeof AUTHOR) => {
+    const { run, source, tableId } = await analyzed(w, owner, [productRow(1)], CREATE);
+    w.db.rows('import_tables', { id: tableId })[0].status = 'skipped';
+    aside(w, run, source, SALES);
+    aside(w, run, source, { status: 'deferred', deferred_kind: 'employees' });
+    return run;
+  };
+
+  it('productos que cargan junto a una hoja de ventas: modo load y se confirma', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], CREATE);
+    aside(w, run, source, SALES);
+    expect(await at(w, run)).toMatchObject({ confirm_mode: 'load', can_confirm: true });
+    await confirm(w, run);
+    expect(fresh(w, run)).toMatchObject({ status: 'queued', context: { confirm: { mode: 'load' } } });
+  });
+
+  it('solo tablas fuera de alcance: «Guardar archivo» (save_only), sin permisos de ningún módulo', async () => {
+    const w = build();
+    const NO_LOAD = { ...AUTHOR, permissions: ['store:imports:use'] };
+    const run = await onlyAside(w, NO_LOAD);
+    expect(await at(w, run, NO_LOAD)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true, missing_permissions: [] });
+    await confirm(w, run, NO_LOAD);
+    expect(fresh(w, run)).toMatchObject({ status: 'queued', context: { confirm: { mode: 'save_only' } } });
+    expect(w.launcher.launch).toHaveBeenCalledTimes(1);
+    // The mode it was confirmed with does not change with the status.
+    expect((await at(w, run, NO_LOAD)).confirm_mode).toBe('save_only');
+  });
+
+  it('todas las filas excluidas o con error también se guardan sin cargar', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1, { name: ' ' }), productRow(2)], CREATE);
+    expect(await at(w, run)).toMatchObject({ confirm_mode: 'load' });
+    const good = rowsOf(w, tableId)[1];
+    await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, good.row_ref, run.revision, true));
+    expect(await at(w, run)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+  });
+
+  it('con una decisión que bloquea no hay «Guardar archivo» ni se confirma', async () => {
+    const w = build();
+    const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+    w.db.rows('import_tables', { id: tableId })[0].status = 'skipped';
+    const unknown = aside(w, run, source, { status: 'pending' });
+    await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), { kind: 'target', table_id: unknown.id, impact: 'low', options: [] }),
+    );
+    expect(await at(w, run)).toMatchObject({ confirm_mode: 'load', can_confirm: false });
+    await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT');
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+  });
+
+  it('dos tiendas: la otra no ve el run ni lo guarda, aunque sea el mismo usuario', async () => {
+    const w = build();
+    const run = await onlyAside(w, AUTHOR);
+    const SAME_PERSON_B = { ...STORE_B, user_id: AUTHOR.user_id, permissions: AUTHOR.permissions };
+    await expectHttp(confirm(w, run, SAME_PERSON_B), 404, 'IMPORT_RUN_NOT_FOUND');
+    await expectHttp(
+      asUser(SAME_PERSON_B, () => w.lifecycle.assertRetryInScope(run.public_id)),
+      404,
+    );
+    expect(fresh(w, run).status).toBe('ready');
+    await confirm(w, run);
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
+  it('10.000 filas por cargar se confirman; 10.001, no: 409 con cuántas y qué hacer', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+    const real = w.repo.tableCounts.bind(w.repo);
+    const withRows = (n: number) => {
+      (w.repo as any).tableCounts = async (...args: Parameters<typeof real>) =>
+        (await real(...args)).map((c: any) => (c.table_id === tableId ? { ...c, n } : c));
+    };
+    withRows(10_001);
+    const view = await at(w, run);
+    expect(view.can_confirm).toBe(false);
+    expect(view.sources[0].row_limit).toMatchObject({ rows: 10_001, max: 10_000, can_split: false });
+    const error = await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_ROW_LIMIT');
+    expect((error.getResponse() as any).message).toBe(
+      'Hay 10.001 filas por cargar y el máximo por importación es 10.000. Divide el archivo y súbelo por partes',
+    );
+    withRows(10_000);
+    await confirm(w, run);
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
+  it('tables y target: un módulo apagado se rechaza; un kardex no pasa a ajustes', async () => {
+    const w = build();
+    const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+    const revision = run.revision;
+    for (const attempt of [
+      () => w.staging.createManualTable(run.public_id, { revision, target_key: 'chart_of_accounts' }),
+      () => w.staging.moveTable(run.public_id, tableId, { revision, target_key: 'chart_of_accounts' }),
+    ]) {
+      expect(reasonOf(await expectHttp(asUser(AUTHOR, attempt), 422, 'IMPORT_ROW_INVALID'))).toBe('target_off');
+    }
+    const kardex = aside(w, run, source, { status: 'unsupported', unsupported_kind: 'inventory_movements' });
+    jest.spyOn(w.registry, 'has').mockReturnValue(true);
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.moveTable(run.public_id, kardex.id, { revision, target_key: 'inventory_adjustments' })),
+      422,
+      'IMPORT_ROW_INVALID',
+    );
+    expect(fresh(w, run).revision).toBe(revision);
+    expect(w.db.rows('import_tables', { id: tableId })[0].target_key).toBe('products');
+  });
+
+  it('movement y decisions: actualizar, contar o ajustar se rechazan; mover una tabla la deja en «crear»', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+    const revision = run.revision;
+    for (const movement of ['update', 'upsert', 'price_update']) {
+      const error = await expectHttp(
+        asUser(AUTHOR, () => w.staging.setMovement(run.public_id, tableId, { revision, movement })),
+        422,
+        'IMPORT_ROW_INVALID',
+      );
+      expect(reasonOf(error)).toBe('movement_off');
+    }
+    // Cards of a draft from before the scope: their old options no longer apply.
+    const card = (kind: 'movement' | 'column_movement' | 'target', value: string, column?: string) =>
+      asUser(AUTHOR, async () =>
+        w.decisions.ensure(await w.access.reload(run), {
+          kind,
+          table_id: tableId,
+          impact: 'low',
+          options: [{ value, label: value }],
+          ...(column ? { column } : {}),
+        }),
+      );
+    for (const [c, value, reason] of [
+      [await card('movement', 'upsert'), 'upsert', 'movement_off'],
+      [await card('column_movement', 'stock_count', '4'), 'stock_count', 'movement_off'],
+      [await card('target', 'chart_of_accounts'), 'chart_of_accounts', 'target_off'],
+    ] as const) {
+      const error = await expectHttp(asUser(AUTHOR, () => w.staging.decide(run.public_id, c.id, { revision, value })), 422);
+      expect(reasonOf(error)).toBe(reason);
+    }
+    expect(fresh(w, run).revision).toBe(revision);
+    await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision, target_key: 'suppliers' }));
+    expect(w.db.rows('import_tables', { id: tableId })[0]).toMatchObject({ target_key: 'suppliers', movement: 'create' });
+  });
+
+  it('confirm, continue y retry-errors: una tabla con destino o movimiento apagado no entra a la carga', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], { movement: 'upsert' });
+    expect(await at(w, run)).toMatchObject({ confirm_mode: 'load', can_confirm: false });
+    expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('movement_off');
+
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'chart_of_accounts', movement: 'chart_upsert' });
+    Object.assign(fresh(w, run), { status: 'partial', undo_until: new Date(Date.now() + 86_400_000) });
+    for (const attempt of [
+      () => w.lifecycle.continuePartial(run.public_id),
+      () => w.lifecycle.assertRetryInScope(run.public_id),
+    ]) {
+      expect(reasonOf(await expectHttp(asUser(AUTHOR, attempt), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('target_off');
+    }
+    expect(fresh(w, run).status).toBe('partial');
+
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'products', movement: 'create' });
+    await asUser(AUTHOR, () => w.lifecycle.assertRetryInScope(run.public_id));
+    await asUser(AUTHOR, () => w.lifecycle.continuePartial(run.public_id));
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
+  it('analyze: solo con archivos apagados se rechaza; con uno encendido sigue', async () => {
+    const w = build();
+    const run = seedRun(w, AUTHOR, { status: 'uploaded' });
+    seedSource(w, run, { file_name: 'compras.pdf', mime: 'application/pdf' });
+    const error = await expectHttp(
+      asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: 0 })),
+      415,
+      'DOCUMENT_TYPE_NOT_ALLOWED',
+    );
+    expect(reasonOf(error)).toBe('format_off');
+    expect(fresh(w, run).status).toBe('uploaded');
+    expect(w.queue.add).not.toHaveBeenCalled();
+    seedSource(w, run);
+    await asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: 0 }));
+    expect(fresh(w, run).status).toBe('analyzing');
+  });
+
+  it('available_actions nunca ofrece deshacer', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+    Object.assign(fresh(w, run), { status: 'completed', completed_at: new Date(), undo_until: new Date(Date.now() + 86_400_000) });
+    expect((await at(w, run)).available_actions.filter((a) => /revert|undo/.test(a))).toEqual([]);
   });
 });

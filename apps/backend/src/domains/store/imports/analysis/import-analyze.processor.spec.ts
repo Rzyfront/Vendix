@@ -1,6 +1,7 @@
 import { DelayedError, UnrecoverableError } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportRunsService } from '../runs/import-runs.service';
 import {
   ImportAnalysisPipeline,
@@ -406,6 +407,9 @@ describe('ImportAnalyzeProcessor', () => {
    * gastar nada de la cuota de IA de mi tienda hasta que yo acepte.
    */
   describe('carril rápido: consentimiento de IA (u2-03)', () => {
+    // PDF opens with O3.
+    useImportScope();
+
     const scannedPdf = () =>
       new ScriptedPipeline(async (ctx) => {
         const { stage_progress } = await new ImportAnalysisStubPipeline().analyze(ctx);

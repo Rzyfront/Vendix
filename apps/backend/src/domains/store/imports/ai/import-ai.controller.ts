@@ -13,6 +13,7 @@ import {
 import { ResponseService } from '@common/responses/response.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
+import { assertImportAiReadOn } from '../common/import-scope';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   IMPORT_AI_READ_MODES,
@@ -84,6 +85,8 @@ export class ImportAiController {
   @Permissions(IMPORT_PERMISSIONS.use)
   @ApiOperation({ summary: 'Aceptar (todo o por páginas) o saltar la lectura con IA' })
   async aiRead(@Param('public_id') publicId: string, @Body() dto: AiReadDto) {
+    // «Seguir sin IA» always works: it reads nothing.
+    if (dto.mode !== 'skip') assertImportAiReadOn();
     const result = await this.consent.read(publicId, {
       mode: dto.mode,
       ranges: dto.ranges?.map((r) => ({ source_id: r.source_id, from: r.from, to: r.to })),

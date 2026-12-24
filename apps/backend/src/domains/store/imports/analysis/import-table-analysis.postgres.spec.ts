@@ -1139,4 +1139,103 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     const next = await analyzed(a, { 'dos.csv': file(20) });
     expect(fieldsOf((await tablesOf(next))[0])).toMatchObject({ 'Dato raro': 'description' });
   });
+
+  // ─── u6-00 · alcance de B1 (§16.1, §18.2, §18.4) ────────────────────────
+
+  const SALES_HEADERS = ['Fecha', 'Producto', 'Cantidad', 'Total'];
+  const sales = (n: number): unknown[][] =>
+    Array.from({ length: n }, (_, i) => ['2025-11-03', `Producto ${i}`, 2, 5000 + i]);
+  const confirmRun = async (store: SpecStore, run: SpecRun) =>
+    inStore(store, async () =>
+      app.get(ImportRunLifecycleService).confirm(run.public_id, { revision: (await runOf(run)).revision }),
+    );
+
+  it('B1 · libro con Productos, Clientes y Ventas: cargan las dos primeras, Ventas sale con su aviso y se confirma', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Productos: [PRODUCT_HEADERS, ...products(3, 700)],
+        Clientes: customers(2),
+        Ventas: [SALES_HEADERS, ...sales(4)],
+      }),
+    });
+    const tables = await tablesOf(run);
+    expect(tables.map((t) => [t.target_key, t.movement, t.unsupported_kind])).toEqual([
+      ['products', 'create', null],
+      ['customers', 'create', null],
+      [null, null, 'historical_sales'],
+    ]);
+    expect(await rowsOf(run, tables[2])).toEqual([]);
+    expect(await runOf(run)).toMatchObject({ status: 'ready' });
+    expect(await review(a, run)).toMatchObject({ confirm_mode: 'load', can_confirm: true });
+    await confirmRun(a, run);
+    expect((await runOf(run)).status).toBe('queued');
+  });
+
+  it('B1 · 500 productos y 12.000 ventas pasan a Revisar: las ventas no cuentan ni ocupan el staging', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Productos: [PRODUCT_HEADERS, ...products(500, 2000)],
+        Ventas: [SALES_HEADERS, ...sales(12_000)],
+      }),
+    });
+    expect(await runOf(run)).toMatchObject({ status: 'ready' });
+    expect(await rowsOf(run)).toHaveLength(500);
+  });
+
+  it('B1 · 10.001 y 23.000 productos: tarjeta row_limit con el total, el máximo y qué hacer, sin escribir ni una fila', async () => {
+    for (const [n, shown] of [[10_001, '10.001'], [23_000, '23.000']] as const) {
+      const run = await analyzed(a, { 'lista.csv': csv([PRODUCT_HEADERS, ...products(n)]) });
+      expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      expect(await rowsOf(run)).toEqual([]);
+      const [card] = (await openCards(run)).filter((c) => c.kind === 'row_limit');
+      expect(card.options).toEqual([{ value: 'remove_file', label: 'Quitar archivo' }]);
+      const view = await review(a, run);
+      expect(view).toMatchObject({ can_confirm: false });
+      expect(view.sources[0].row_limit).toMatchObject({
+        rows: n,
+        max: 10_000,
+        can_split: false,
+        reason: `Hay ${shown} filas por cargar y el máximo por importación es 10.000. Divide el archivo y súbelo por partes`,
+      });
+    }
+  });
+
+  it('B1 · 50.001 filas leídas: row_limit antes de clasificar, aunque sean ventas', async () => {
+    const run = await analyzed(a, { 'ventas.csv': csv([SALES_HEADERS, ...sales(50_001)]) });
+    expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    expect(await tablesOf(run)).toEqual([]);
+    expect((await review(a, run)).sources[0].row_limit).toMatchObject({ rows: 50_001, max: 50_000, can_split: false });
+  });
+
+  it('B1 · un archivo solo con Ventas se confirma con «Guardar archivo»; la otra tienda no lo ve', async () => {
+    const run = await analyzed(a, { 'ventas.csv': csv([SALES_HEADERS, ...sales(5)]) });
+    expect(await review(a, run)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true, missing_permissions: [] });
+    await expect(confirmRun(b, run)).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
+    await confirmRun(a, run);
+    expect(await runOf(run)).toMatchObject({ status: 'queued', context: { confirm: { mode: 'save_only' } } });
+  });
+
+  it('B1 · un kardex con «Cantidad» nunca llega a ajustes de inventario', async () => {
+    const run = await analyzed(a, {
+      'kardex.csv': csv([
+        ['Fecha', 'SKU', 'Producto', 'Tipo de movimiento', 'Cantidad'],
+        ['2025-11-01', 'A1', 'Café', 'Entrada', 10],
+        ['2025-11-02', 'A1', 'Café', 'Salida', 3],
+      ]),
+    });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, status: 'unsupported', unsupported_kind: 'inventory_movements' });
+    await expect(
+      edit(a, run, (s, revision) => s.moveTable(run.public_id, table.id, { revision, target_key: 'inventory_adjustments' })),
+    ).rejects.toBeDefined();
+  });
+
+  it('B1 · un libro de 21 hojas se rechaza con el mensaje nuevo', async () => {
+    const sheets = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`H${i + 1}`, [PRODUCT_HEADERS, ...products(1, i)]]));
+    const run = await upload(a, { 'libro.xlsx': xlsx(sheets) });
+    await work(jobOf(a, run, 0)).catch(() => undefined);
+    expect(JSON.stringify(await runOf(run), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).toContain(
+      'El libro tiene 21 hojas y el máximo son 20. Divide el libro en varios archivos',
+    );
+  });
 });

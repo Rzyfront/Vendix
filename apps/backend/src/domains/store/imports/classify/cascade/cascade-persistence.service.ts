@@ -672,7 +672,7 @@ export class ImportCascadePersistenceService {
       movement: table.movement,
       notices: table.notices,
       ...(table.cache_hit ? { cache_hit: table.cache_hit } : {}),
-      ...(table.deferred ? { deferred: { label_key: table.deferred.label_key, route: table.deferred.route } } : {}),
+      ...(table.deferred ? { deferred: { label_key: table.deferred.label_key, ...(table.deferred.route ? { route: table.deferred.route } : {}) } } : {}),
       ...(table.classifier_payload_sha256
         ? { classifier_payload_sha256: table.classifier_payload_sha256 }
         : {}),

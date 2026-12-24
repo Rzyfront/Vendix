@@ -5,7 +5,8 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS } from '../classify/cascade/target-labels';
-import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
+import { IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
 import {
   IMPORT_LOOKUP_ENTITIES,
   IMPORT_MOVEMENT_CATALOG,
@@ -359,7 +360,7 @@ export class ImportStagingService {
    */
   async moveTable(publicId: string, tableId: bigint, body: { revision: number; target_key: string | null; movement?: string | null }): Promise<StagingEditResult> {
     const { run, table } = await this.start(publicId, tableId, body.revision);
-    const plan = this.planMove(body.target_key, body.movement ?? null);
+    const plan = this.planMove(table, body.target_key, body.movement ?? null);
     return this.access.edit(run, body.revision, async (bumped) => {
       await this.applyMove(bumped, table, plan);
       await this.decisions.settle(bumped);
@@ -508,7 +509,7 @@ export class ImportStagingService {
             column: column.ref,
             impact: 'high',
             options: [
-              ...STOCK_COLUMN_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+              ...STOCK_COLUMN_MOVEMENTS.filter((m) => importMovementEnabled(m)).map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
               { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
             ],
           });
@@ -610,6 +611,7 @@ export class ImportStagingService {
       throw invalid('Elige el módulo de la tabla.');
     }
     const target = body.target_key;
+    assertImportTargetOn(target);
     const handler = this.registry.require(target);
     const movement = body.movement ? this.assertMovement(target, body.movement) : this.defaultMovement(target);
     const sources = await this.view.sources(run.id);
@@ -751,12 +753,12 @@ export class ImportStagingService {
     const card = (await this.decisions.list(run.id)).find((d) => d.id.toString() === decisionId.toString());
     if (!card) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
     if (ACTION_CLOSED_DECISION_KINDS.includes(card.kind)) {
-      // §12.1, §14.5: these cards close by their action (split, a reduced
-      // file, discard, «Reintentar análisis»), never by an answer. Resolving
+      // §12.1, §14.5: these cards close by their action (a reduced file,
+      // discard, «Reintentar análisis»), never by an answer. Resolving
       // them here would let 52.000 rows (D6) or an unstaged run reach «Listo».
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
-        'Esta tarjeta se resuelve con su acción (dividir, subir una versión reducida o reintentar el análisis).',
+        'Esta tarjeta se resuelve con su acción (subir una versión reducida o reintentar el análisis).',
       );
     }
     const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
@@ -769,10 +771,11 @@ export class ImportStagingService {
     // Validate before the revision moves.
     let movePlan: MovePlan | null = null;
     if (table && card.kind === 'target') {
-      if (isImportTargetKey(body.value)) movePlan = this.planMove(body.value, null);
-      else if (body.value === 'skip' || body.value === 'none' || body.value === IMPORT_IGNORE_COLUMN) movePlan = this.planMove(null, null);
+      if (isImportTargetKey(body.value)) movePlan = this.planMove(table, body.value, null);
+      else if (body.value === 'skip' || body.value === 'none' || body.value === IMPORT_IGNORE_COLUMN) movePlan = this.planMove(table, null, null);
     }
     if (table && card.kind === 'movement') this.assertMovement(table.target_key, body.value);
+    if (card.kind === 'column_movement') assertImportMovementOn(body.value);
     if (table && card.kind === 'column' && body.value !== IMPORT_IGNORE_COLUMN && !this.fields(table).some((f) => f.key === body.value)) {
       // Same rule as `setColumn`: only a field of the table's module.
       throw invalid('Ese campo no existe en el módulo de esta tabla.');
@@ -929,9 +932,11 @@ export class ImportStagingService {
     await this.prisma.import_tables.updateMany({ where: { id: tableId, run_id: runId }, data: { row_count: total } });
   }
 
+  /** Movements of the module this phase leaves on (§16.1). */
   private movementsOf(target: ImportTargetKey): readonly MovementKind[] {
     const handler = this.registry.get(target);
-    return handler?.movements?.length ? handler.movements : (IMPORT_TARGET_MOVEMENTS[target] ?? []);
+    const all = handler?.movements?.length ? handler.movements : (IMPORT_TARGET_MOVEMENTS[target] ?? []);
+    return all.filter((m) => importMovementEnabled(m));
   }
 
   private defaultMovement(target: ImportTargetKey): MovementKind {
@@ -940,6 +945,7 @@ export class ImportStagingService {
   }
 
   private assertMovement(target: string | null, movement: string): MovementKind {
+    assertImportMovementOn(movement);
     if (!target || !isImportTargetKey(target) || !isImportMovementKind(movement) || !this.movementsOf(target).includes(movement)) {
       throw invalid('Ese tipo de movimiento no aplica a esta tabla.');
     }
@@ -967,9 +973,14 @@ export class ImportStagingService {
     await this.validation.revalidateTable(run, table.id);
   }
 
-  private planMove(targetKey: string | null, movement: string | null): MovePlan {
+  private planMove(table: StagingTableRecord, targetKey: string | null, movement: string | null): MovePlan {
     if (targetKey === null) return { target: null, movement: null };
     if (!isImportTargetKey(targetKey) || !this.registry.has(targetKey)) throw invalid('Ese módulo no se puede importar aquí.');
+    assertImportTargetOn(targetKey);
+    // §18.3: a kardex tells what already happened; its quantities are never stock.
+    if (targetKey === 'inventory_adjustments' && table.unsupported_kind === 'inventory_movements') {
+      throw invalid('Un historial de movimientos no se carga como ajuste: cambiaría tu stock con entradas y salidas que ya pasaron.');
+    }
     const kind = movement ? this.assertMovement(targetKey, movement) : this.defaultMovement(targetKey);
     return { target: targetKey, movement: kind, explicitMovement: !!movement };
   }
