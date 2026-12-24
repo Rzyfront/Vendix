@@ -81,6 +81,7 @@ const TYPE_LABELS: Record<string, string> = {
         />
         <app-options-dropdown
           class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
+          [adaptive]="true"
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"
           [isLoading]="loading()"

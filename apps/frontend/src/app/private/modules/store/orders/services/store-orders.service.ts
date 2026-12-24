@@ -11,6 +11,9 @@ import {
   StoreScopedCache,
   activeStoreId,
 } from '../../../../../core/utils/store-scoped-cache';
+import { STORE_TIMEZONE } from '../../../../../shared/services/store-timezone.token';
+import { currentStoreDay } from '../../../../../shared/utils/date.util';
+import { parseOrderDateRange } from '../utils/order-date-range.util';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   Order,
@@ -181,6 +184,7 @@ const storeOrdersStatsCache = new StoreScopedCache<OrderStats>(30_000);
 export class StoreOrdersService {
   private readonly apiUrl = environment.apiUrl;
   private readonly authFacade = inject(AuthFacade);
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
 
   constructor(
     private http: HttpClient,
@@ -212,101 +216,14 @@ export class StoreOrdersService {
   }
 
   /**
-   * Convierte rangos de fecha predefinidos a fechas específicas
+   * Período elegido → días (u horas) de la TIENDA; el servidor los lee en su
+   * zona horaria e incluye completo el último día o minuto.
    */
   private handleDateRange(dateRange: string, params: URLSearchParams): void {
-    const now = new Date();
-    let fromDate: Date;
-    let toDate: Date = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      23,
-      59,
-      59,
-    );
-
-    switch (dateRange) {
-      case 'today':
-        fromDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate(),
-          0,
-          0,
-          0,
-        );
-        break;
-      case 'yesterday':
-        fromDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - 1,
-          0,
-          0,
-          0,
-        );
-        toDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - 1,
-          23,
-          59,
-          59,
-        );
-        break;
-      case 'thisWeek':
-        fromDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - now.getDay(),
-          0,
-          0,
-          0,
-        );
-        break;
-      case 'lastWeek':
-        fromDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - now.getDay() - 7,
-          0,
-          0,
-          0,
-        );
-        toDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() - now.getDay(),
-          23,
-          59,
-          59,
-        );
-        break;
-      case 'thisMonth':
-        fromDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
-        break;
-      case 'lastMonth':
-        fromDate = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0);
-        toDate = new Date(now.getFullYear(), now.getMonth(), 0, 0, 0, 0);
-        break;
-      case 'thisYear':
-        fromDate = new Date(now.getFullYear(), 0, 1, 0, 0, 0);
-        break;
-      case 'lastYear':
-        fromDate = new Date(now.getFullYear() - 1, 0, 1, 0, 0, 0);
-        toDate = new Date(now.getFullYear() - 1, 11, 31, 23, 59, 59);
-        break;
-      default:
-        return; // No hacer nada si el rango no es reconocido
-    }
-
-    if (fromDate) {
-      params.append('date_from', fromDate.toISOString());
-    }
-    if (toDate) {
-      params.append('date_to', toDate.toISOString());
-    }
+    const range = parseOrderDateRange(dateRange, currentStoreDay(this.storeTimezone()));
+    if (!range) return; // Período no reconocido: no se filtra por fecha.
+    params.append('date_from', range.start_date);
+    params.append('date_to', range.end_date);
   }
 
   getOrders(query: OrderQuery = {}): Observable<PaginatedOrdersResponse> {

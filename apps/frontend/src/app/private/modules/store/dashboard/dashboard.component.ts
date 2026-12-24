@@ -184,6 +184,7 @@ interface FixedPeriodState {
               <p class="text-xs text-text-secondary">{{ dateRangeLabel() }}</p>
             </div>
             <app-options-dropdown
+              [adaptive]="true"
               [filters]="dateFilters()"
               [filterValues]="dateFilterValues()"
               [headerPin]="periodPin"
@@ -399,10 +400,15 @@ export class DashboardComponent {
       },
     ];
     if ((this.selectedPreset() as string) === 'custom') {
-      filters.push(
-        { key: 'start_date', label: 'Fecha inicio', type: 'date' },
-        { key: 'end_date', label: 'Fecha fin', type: 'date' },
-      );
+      filters.push({
+        key: 'range',
+        label: 'Fechas',
+        type: 'date-range',
+        startKey: 'start_date',
+        endKey: 'end_date',
+        calendar: true,
+        emptyWhenUnset: true,
+      });
     }
     return filters;
   });
@@ -568,6 +574,7 @@ export class DashboardComponent {
       }
       if (start) next['start_date'] = start;
       if (end) next['end_date'] = end;
+      if (values['range_preset']) next['range_preset'] = values['range_preset'];
     }
 
     this._dateFilterValues.set(next);

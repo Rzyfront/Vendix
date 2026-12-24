@@ -53,6 +53,7 @@ const stars = (v: unknown): string => {
         </h2>
         <app-options-dropdown
           class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+          [adaptive]="true"
           [filters]="filterConfigs"
           [filterValues]="filterValues()"
           (filterChange)="onFilterChange($event)"
@@ -122,6 +123,9 @@ export class OrderReviewsListComponent {
       key: 'date',
       label: 'Fecha',
       type: 'date-range',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
       startKey: 'date_from',
       endKey: 'date_to',
     },

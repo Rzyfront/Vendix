@@ -149,6 +149,7 @@ export class MovementsComponent implements OnInit, OnDestroy {
   // Filters
   current_type: MovementType | 'all' = 'all';
   search_term = signal('');
+  private date_range: { start_date: string; end_date: string } | null = null;
 
   // UI State
   readonly is_loading = signal(false);
@@ -310,6 +311,10 @@ export class MovementsComponent implements OnInit, OnDestroy {
     if (this.search_term()) {
       query['search'] = this.search_term();
     }
+    if (this.date_range) {
+      query['start_date'] = this.date_range.start_date;
+      query['end_date'] = this.date_range.end_date;
+    }
 
     const sub = this.inventoryService.getMovements(query).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (response) => {
@@ -378,12 +383,19 @@ export class MovementsComponent implements OnInit, OnDestroy {
   onFilterChange(values: FilterValues): void {
     const typeValue = values['movement_type'] as string;
     this.current_type = typeValue ? (typeValue as MovementType) : 'all';
+    // Vexi sólo manda `movement_type`: sin las claves de fecha, el rango sigue.
+    if ('start_date' in values || 'end_date' in values) {
+      const start_date = (values['start_date'] as string) || '';
+      const end_date = (values['end_date'] as string) || '';
+      this.date_range = start_date && end_date ? { start_date, end_date } : null;
+    }
     this.filters.update((f) => ({ ...f, page: 1 }));
     this.loadMovements();
   }
 
   onClearFilters(): void {
     this.current_type = 'all';
+    this.date_range = null;
     this.search_term.set('');
     this.filters.update((f) => ({ ...f, page: 1 }));
     this.loadMovements();

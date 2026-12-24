@@ -131,6 +131,7 @@ const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
           </p>
         </div>
         <app-options-dropdown
+          [adaptive]="true"
           [filters]="periodFilters()"
           [filterValues]="periodFilterValues()"
           title="Período"
@@ -391,10 +392,15 @@ export class StoresComponent implements OnInit {
       },
     ];
     if (this.selectedPreset() === 'custom') {
-      filters.push(
-        { key: 'start_date', label: 'Fecha inicio', type: 'date' },
-        { key: 'end_date', label: 'Fecha fin', type: 'date' },
-      );
+      filters.push({
+        key: 'range',
+        label: 'Fechas',
+        type: 'date-range',
+        startKey: 'start_date',
+        endKey: 'end_date',
+        calendar: true,
+        emptyWhenUnset: true,
+      });
     }
     return filters;
   });
@@ -804,6 +810,7 @@ openCreateStoreModal(): void {
     const end = (values['end_date'] as string) || '';
     if (start) next['start_date'] = start;
     if (end) next['end_date'] = end;
+    if (values['range_preset']) next['range_preset'] = values['range_preset'];
     this._periodFilterValues.set(next);
 
     const result = validateCustomRange(start, end);

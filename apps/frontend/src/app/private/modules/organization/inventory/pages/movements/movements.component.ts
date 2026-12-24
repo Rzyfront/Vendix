@@ -277,8 +277,13 @@ export class OrgMovementsComponent {
     const endDate = values['date_to'] as string | null;
 
     const storeId = storeIdRaw ? Number(storeIdRaw) : null;
-    const startMs = startDate ? Date.parse(`${startDate}T00:00:00`) : null;
-    const endMs = endDate ? Date.parse(`${endDate}T23:59:59.999`) : null;
+    // A bound with time (`YYYY-MM-DDTHH:mm`) covers its whole minute.
+    const startMs = startDate
+      ? Date.parse(startDate.includes('T') ? `${startDate}:00` : `${startDate}T00:00:00`)
+      : null;
+    const endMs = endDate
+      ? Date.parse(endDate.includes('T') ? `${endDate}:59.999` : `${endDate}T23:59:59.999`)
+      : null;
 
     return all.filter((r) => {
       // Search by product name
@@ -371,14 +376,14 @@ export class OrgMovementsComponent {
       ],
     },
     {
-      key: 'date_from',
-      label: 'Desde',
-      type: 'date',
-    },
-    {
-      key: 'date_to',
-      label: 'Hasta',
-      type: 'date',
+      key: 'date_range',
+      label: 'Fecha',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
   ]);
 

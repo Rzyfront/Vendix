@@ -8,6 +8,7 @@ import {
   ReactiveFormsModule,
 } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subscription } from 'rxjs';
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import {
   ToastService,
@@ -24,6 +25,8 @@ import {
   InputComponent,
   SelectorComponent,
   SelectorOption,
+  FilterConfig,
+  FilterValues,
 } from '../../../../shared/components/index';
 import {
   StickyHeaderComponent,
@@ -199,7 +202,10 @@ type CashRegistersTab = 'registers' | 'sessions' | 'closings';
             [placeholder]="session_view().placeholder"
             [searchValue]="sessions_search_term()"
             (termChange)="onSessionsSearchChange($event)"
-            [showOptions]="false"
+            [filters]="sessions_filter_configs"
+            [filterValues]="sessions_filter_values()"
+            (filterChange)="onSessionsFilterChange($event)"
+            (clearAllFilters)="onSessionsFilterChange({})"
           />
 
           <!-- Data View -->
@@ -239,7 +245,7 @@ type CashRegistersTab = 'registers' | 'sessions' | 'closings';
                   class="text-gray-400"
                 ></app-icon>
               </div>
-              @if (sessions_search_term()) {
+              @if (sessions_search_term() || sessions_date_params()) {
                 <p class="text-sm text-text-secondary">
                   Sin resultados
                 </p>
@@ -442,9 +448,35 @@ export class CashRegistersComponent {
   readonly closings = signal<CashRegisterSession[]>([]);
   readonly is_loading_closings = signal(false);
 
+  // Aparte de `sessions`: las tarjetas de arriba cuentan sobre las recientes y
+  // no deben cambiar al filtrar la lista por fecha.
+  private readonly sessions_in_range = signal<CashRegisterSession[] | null>(null);
+  private readonly is_loading_range = signal(false);
+  private range_request?: Subscription;
+
   // Search
   readonly registers_search_term = signal('');
   readonly sessions_search_term = signal('');
+
+  /** Rango de apertura: vale para Sesiones y Cierres, y lo filtra el servidor. */
+  readonly sessions_filter_configs: FilterConfig[] = [
+    {
+      key: 'opened_at',
+      label: 'Fecha de apertura',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
+    },
+  ];
+  readonly sessions_filter_values = signal<FilterValues>({});
+  readonly sessions_date_params = computed(() => {
+    const date_from = this.sessions_filter_values()['date_from'];
+    const date_to = this.sessions_filter_values()['date_to'];
+    return date_from && date_to ? { date_from, date_to } : null;
+  });
 
   readonly filtered_registers = computed(() => {
     const term = this.registers_search_term().toLowerCase();
@@ -461,7 +493,9 @@ export class CashRegistersComponent {
   readonly filtered_sessions = computed(() => {
     const term = this.sessions_search_term().toLowerCase();
     const data =
-      this.active_tab() === 'closings' ? this.closings() : this.sessions();
+      this.active_tab() === 'closings'
+        ? this.closings()
+        : (this.sessions_in_range() ?? this.sessions());
     if (!term) return data;
     return data.filter(
       (s) =>
@@ -826,7 +860,7 @@ export class CashRegistersComponent {
           empty: 'No hay sesiones registradas',
           columns: this.sessions_table_columns,
           card: this.sessions_card_config,
-          loading: this.is_loading_sessions(),
+          loading: this.is_loading_sessions() || this.is_loading_range(),
         },
   );
 
@@ -956,6 +990,12 @@ export class CashRegistersComponent {
     this.sessions_search_term.set(term);
   }
 
+  onSessionsFilterChange(values: FilterValues): void {
+    this.sessions_filter_values.set(values);
+    this.loadSessionsInRange();
+    if (this.active_tab() === 'closings') this.loadClosings();
+  }
+
   // ========== DATA LOADING ==========
 
   loadRegisters(): void {
@@ -977,6 +1017,7 @@ export class CashRegistersComponent {
   }
 
   loadSessions(): void {
+    this.loadSessionsInRange();
     this.is_loading_sessions.set(true);
     this.cash_register_service
       .getSessionHistory({ limit: 50 })
@@ -994,10 +1035,40 @@ export class CashRegistersComponent {
       });
   }
 
+  /** Sesiones del rango elegido; sin rango, la lista son las más recientes. */
+  private loadSessionsInRange(): void {
+    this.range_request?.unsubscribe();
+    const range = this.sessions_date_params();
+    if (!range) {
+      this.sessions_in_range.set(null);
+      this.is_loading_range.set(false);
+      return;
+    }
+    this.is_loading_range.set(true);
+    this.range_request = this.cash_register_service
+      .getSessionHistory({ limit: 50, ...range })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.sessions_in_range.set(result.data);
+          this.is_loading_range.set(false);
+        },
+        error: (error: unknown) => {
+          this.toast_service.error(extractApiErrorMessage(error));
+          this.sessions_in_range.set([]);
+          this.is_loading_range.set(false);
+        },
+      });
+  }
+
   loadClosings(): void {
     this.is_loading_closings.set(true);
     this.cash_register_service
-      .getSessionHistory({ status: 'closed', limit: 50 })
+      .getSessionHistory({
+        status: 'closed',
+        limit: 50,
+        ...this.sessions_date_params(),
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {

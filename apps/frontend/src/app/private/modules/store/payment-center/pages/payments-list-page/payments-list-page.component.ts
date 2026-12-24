@@ -176,7 +176,7 @@ export class PaymentsListPageComponent implements OnInit {
   readonly filterConfigs = computed<FilterConfig[]>(() => {
     const configs: FilterConfig[] = [
       { key: 'sort', label: 'Ordenar por', type: 'select', options: options(Object.fromEntries(Object.entries(SORTS).map(([k, v]) => [k, v.label]))), defaultValue: 'recent', countsAsActive: false },
-      { key: 'date', label: 'Fecha', type: 'date-range', startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
+      { key: 'date', label: 'Fecha', type: 'date-range', calendar: true, withTime: true, emptyWhenUnset: true, startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
       { key: 'validation_state', label: 'Estado de validación', type: 'multi-select', options: options(VALIDATION_LABELS), placeholder: 'Todos' },
       { key: 'state', label: 'Estado del pago', type: 'multi-select', options: options(this.stateOptions()), placeholder: 'Todos' },
       { key: 'source', label: 'Origen', type: 'multi-select', options: options(SOURCE_LABELS), placeholder: 'Todos' },

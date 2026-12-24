@@ -73,4 +73,23 @@ describe('CashRegistersComponent — Cajas, Sesiones y Cierres', () => {
     // Los indicadores de arriba no cambian al pasar de pestaña.
     expect(component.open_sessions_count()).toBe(1);
   });
+
+  it('el rango de apertura se le pide al servidor y no mueve los indicadores', () => {
+    const component = create();
+    const range = { date_from: '2026-12-01T08:00', date_to: '2026-12-05T17:30' };
+    component.onTabChange('sessions');
+    getSessionHistory.and.returnValue(of({ data: [closed], meta: {} }));
+    component.onSessionsFilterChange(range);
+
+    expect(getSessionHistory).toHaveBeenCalledWith({ limit: 50, ...range });
+    expect(component.filtered_sessions().map((session) => session.id)).toEqual([2]);
+    expect(component.open_sessions_count()).toBe(1);
+
+    component.onTabChange('closings');
+    expect(getSessionHistory).toHaveBeenCalledWith({ status: 'closed', limit: 50, ...range });
+
+    component.onTabChange('sessions');
+    component.onSessionsFilterChange({});
+    expect(component.filtered_sessions().map((session) => session.id)).toEqual([1, 2]);
+  });
 });

@@ -121,7 +121,7 @@ export class PaymentNoticesPageComponent implements OnInit {
       ],
       placeholder: 'Todos',
     },
-    { key: 'date', label: 'Recibido', type: 'date-range', startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
+    { key: 'date', label: 'Recibido', type: 'date-range', calendar: true, withTime: true, emptyWhenUnset: true, startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
   ];
 
   readonly columns: TableColumn[] = [

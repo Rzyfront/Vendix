@@ -341,16 +341,14 @@ export class ProviderAvailabilityComponent {
   /** Filters surfaced in the "Filtros" dropdown. */
   readonly dropdownFilters: FilterConfig[] = [
     {
-      key: 'date_from',
-      label: 'Desde',
-      type: 'date',
-      placeholder: 'Fecha inicio',
-    },
-    {
-      key: 'date_to',
-      label: 'Hasta',
-      type: 'date',
-      placeholder: 'Fecha fin',
+      key: 'date_range',
+      label: 'Fechas',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      presetRange: 'fullPeriod',
+      emptyWhenUnset: true,
     },
     {
       key: 'slot_minutes',

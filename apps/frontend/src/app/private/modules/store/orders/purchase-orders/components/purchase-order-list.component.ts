@@ -94,6 +94,7 @@ export class PurchaseOrderListComponent {
   // Filter state
   searchTerm = '';
   selectedStatus = '';
+  private dateRange: { start_date: string; end_date: string } | null = null;
 
   // Filter configuration for the options dropdown
   filterConfigs: FilterConfig[] = [
@@ -109,6 +110,16 @@ export class PurchaseOrderListComponent {
         { value: 'received', label: 'Recibida' },
         { value: 'cancelled', label: 'Cancelada' },
       ],
+    },
+    {
+      key: 'order_date',
+      label: 'Fecha de la orden',
+      type: 'date-range',
+      startKey: 'start_date',
+      endKey: 'end_date',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
     // El orden es un filtro más del dropdown. `defaultValue` es lo que el
     // padre restaura cuando el usuario pulsa "Limpiar" — nunca queda en null,
@@ -339,6 +350,10 @@ export class PurchaseOrderListComponent {
     if (this.searchTerm) {
       query.search = this.searchTerm;
     }
+    if (this.dateRange) {
+      query.start_date = this.dateRange.start_date;
+      query.end_date = this.dateRange.end_date;
+    }
 
     this.purchaseOrdersService
       .getPurchaseOrders(query)
@@ -467,6 +482,9 @@ export class PurchaseOrderListComponent {
   onFilterChange(values: FilterValues): void {
     this.filterValues = values;
     this.selectedStatus = (values['status'] as string) || '';
+    const start_date = (values['start_date'] as string) || '';
+    const end_date = (values['end_date'] as string) || '';
+    this.dateRange = start_date && end_date ? { start_date, end_date } : null;
 
     // El sort viaja como un filtro más. "Limpiar" individual lo deja en null,
     // por eso se cae al default en vez de mandar un sort_by vacío al backend.
@@ -485,6 +503,7 @@ export class PurchaseOrderListComponent {
   clearFilters(): void {
     this.searchTerm = '';
     this.selectedStatus = '';
+    this.dateRange = null;
     this.filterValues = {};
     // El listado no puede quedarse sin criterio de orden: "Limpiar" restaura
     // el default declarado en la FilterConfig y lo persiste como preferencia.
@@ -508,7 +527,7 @@ export class PurchaseOrderListComponent {
    * lista vacía dijera siempre "ajusta tus filtros" aunque no hubiera ninguno.
    */
   get hasFilters(): boolean {
-    return !!(this.searchTerm || this.selectedStatus);
+    return !!(this.searchTerm || this.selectedStatus || this.dateRange);
   }
 
   // Get empty state title based on filters
