@@ -105,6 +105,8 @@ function targetCriteria(
     criteria[`${DEFERRED_CHOICE_PREFIX}${kind}`] = `${IMPORT_DEFERRED_LABELS[kind]}: ${description}`;
   }
   for (const kind of IMPORT_UNSUPPORTED_KINDS) {
+    // Set by the reader (u6-21a), never by the content of the table.
+    if (kind === 'hidden_sheet') continue;
     criteria[`${UNSUPPORTED_CHOICE_PREFIX}${kind}`] =
       `${IMPORT_UNSUPPORTED_LABELS[kind]}: ${IMPORT_UNSUPPORTED_DESCRIPTIONS[kind]}`;
   }

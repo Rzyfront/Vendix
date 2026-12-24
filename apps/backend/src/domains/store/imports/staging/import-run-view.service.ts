@@ -6,11 +6,11 @@ import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.se
 import { maskClassifierCell } from '../classify/masker';
 import {
   IMPORT_LIMITS,
-  IMPORT_MAX_ROWS,
-  IMPORT_SPLIT_MAX_ROWS,
   importCanContinueUntil,
   importRunCanExtend,
 } from '../contracts/import-decisions';
+import { VENDIX_TEMPLATE_SYSTEM } from '../classify/cascade/rule-level';
+import { historyEvidence, isHistoryRecord, isPastStock, tableNameOf, type HistoryEvidence } from '../classify/cascade/signatures';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   IMPORT_FORMAT_CLASSES,
@@ -47,6 +47,8 @@ import {
   type RelationSpec,
 } from '../contracts/imports-contract';
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
+import { importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
+import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -72,6 +74,8 @@ import {
 import {
   STAGING_IGNORED_TABLE_STATUSES,
   STAGING_UNCONFIRMABLE_TABLE_STATUSES,
+  STOCK_HISTORY_KEY,
+  stockHistoryMessage,
   importPendingAnalysis,
   isStagingTableReplaced,
   type StagingRowRecord,
@@ -107,6 +111,7 @@ export interface StagingMissingPermission {
 export interface StagingSourceRecord {
   id: number;
   file_name: string;
+  mime?: string | null;
   size_bytes: bigint | number;
   format_class: string | null;
   storage_status: string;
@@ -281,9 +286,14 @@ export class ImportRunViewService {
       return { ...view, ...documentLinesDeliveryView(view, run, viewer) };
     });
     const openDecisions = decisions.filter((d) => d.status === 'open');
-    const canConfirm = this.canConfirm(run, tables, sources, openDecisions, countsByTable);
+    const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
+    // §18.3: the same refusal `confirm` gives, before the person tries.
+    const canConfirm =
+      this.canConfirm(run, tables, sources, openDecisions, countsByTable) &&
+      !(confirmMode === 'load' && (await this.historyToLoad(run, tables)));
     // §5.5: what the person asking cannot load blocks their «Importar».
-    const missingPermissions = isAuthor
+    // Saving the file writes in no module, so it asks for no permission (§18.2).
+    const missingPermissions = isAuthor && confirmMode === 'load'
       ? this.missingLoadPermissions(tables, countsByTable, this.access.context().permissions ?? [])
       : [];
     const ctx = record(run.context);
@@ -318,6 +328,7 @@ export class ImportRunViewService {
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
       can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run),
+      confirm_mode: confirmMode,
       missing_permissions: missingPermissions,
       close_reason: (run.close_reason as ImportRunView['close_reason']) ?? null,
       expires_at: expiresAt.toISOString(),
@@ -360,7 +371,7 @@ export class ImportRunViewService {
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
       decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
-      sources: sources.map((s) => this.sourceView(s, sourceFailuresOf(run.error_detail))),
+      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable)),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
     };
@@ -476,6 +487,59 @@ export class ImportRunViewService {
     return tableColumns(width, map, layout, headerCells);
   }
 
+  /**
+   * §18.3 · the table is history, whatever module it is in now. The analysis
+   * already said it for its tables (the person's answer to a doubtful one
+   * counts); an unmarked one is read here.
+   */
+  async isStockHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
+    const known = record(table.decided_by)[STOCK_HISTORY_KEY];
+    if (typeof known === 'boolean') return known;
+    return isPastStock(table.unsupported_kind) || this.readsAsHistory(run, table);
+  }
+
+  /** What the columns and the first rows of the table say, without looking at its mark. */
+  async readsAsHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
+    return isHistoryRecord(await this.historyEvidence(run, table));
+  }
+
+  /** The refusal of a table of history, with the column or the sheet that says it is. */
+  async stockHistoryMessage(run: StagingRunRecord, table: StagingTableRecord): Promise<string> {
+    // Set aside by the analysis: it has no rows, only the column that said it, or the name of its sheet.
+    const said = (Array.isArray(table.column_map) ? table.column_map : []).map(record).find((c) => c.history === true);
+    if (typeof said?.header === 'string') return stockHistoryMessage({ column: said.header });
+    if (table.unsupported_kind && record(record(table.decided_by).target).decided_by === 'rule' && !table.source_system) {
+      return stockHistoryMessage({ sheet: tableNameOf(table.locator) });
+    }
+    const evidence = await this.historyEvidence(run, table);
+    return stockHistoryMessage(isHistoryRecord(evidence) ? evidence.cause : {});
+  }
+
+  private async historyEvidence(run: StagingRunRecord, table: StagingTableRecord): Promise<HistoryEvidence | null> {
+    // Typed by hand, or a recognised export of another system: it is what its profile said.
+    if (table.is_manual || (table.source_system && table.source_system !== VENDIX_TEMPLATE_SYSTEM)) return null;
+    const columns = await this.columnsOf(run, table);
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const rows = (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: run.id, table_id: table.id },
+      orderBy: { row_number: 'asc' },
+      take: IMPORT_LIMITS.validatePageSize,
+    })) as StagingRowRecord[];
+    const cells = rows.flatMap((row) => {
+      const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
+      return values ? [columns.map((c) => values[c.ref] ?? '')] : [];
+    });
+    return historyEvidence(columns.map((c) => c.header ?? ''), tableNameOf(table.locator), cells);
+  }
+
+  /** The first table of history that would load, or `null`. */
+  async historyToLoad(run: StagingRunRecord, tables: StagingTableRecord[]): Promise<StagingTableRecord | null> {
+    for (const table of tables) {
+      if (this.isIncluded(table) && (await this.isStockHistory(run, table))) return table;
+    }
+    return null;
+  }
+
   /** Required fields «Datos del documento» supplies for `table` (handler hook; none by default). */
   headerCovered(table: Pick<StagingTableRecord, 'target_key' | 'document_header' | 'column_map'>): Set<string> {
     if (!table.target_key || !isImportTargetKey(table.target_key)) return new Set();
@@ -512,10 +576,13 @@ export class ImportRunViewService {
     if (importPendingAnalysis(run).length > 0) return false;
     if (open.some((d) => d.table_id === null)) return false;
     const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
+    if (this.confirmMode(run, tables, open, counts) === 'save_only') {
+      // Nothing to load: the file is kept whole, once it was read (§18.2).
+      return failedSources.size === 0 && !tables.some((t) => STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(t.status));
+    }
     const included = tables.filter((t) => this.isIncluded(t));
-    if (included.length === 0) return false;
+    if (this.scopedTables(included, counts).some((t) => importTableScopeRejection(t))) return false;
     let loadable = 0;
-    let rows = 0;
     for (const table of included) {
       if (STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(table.status)) return false;
       if (failedSources.has(table.source_id)) return false;
@@ -527,11 +594,70 @@ export class ImportRunViewService {
       if ((handler.fields as readonly FieldSpec[]).some((f) => f.required && !mapped.has(f.key) && !covered.has(f.key))) return false;
       const c = counts.get(table.id.toString());
       loadable += (c?.create ?? 0) + (c?.update ?? 0);
+    }
+    // The cap again at confirm time: it holds whatever card was answered.
+    if (this.loadRowLimit(tables, counts)) return false;
+    return loadable > 0;
+  }
+
+  /**
+   * §18.2 · `load` while a row can load or the person still has to answer
+   * something; `save_only` when all of it is out of scope, repeated,
+   * excluded or with errors. Once confirmed, the mode it was confirmed with;
+   * a run that came back to review (queue failure, retry) is asked again.
+   */
+  confirmMode(
+    run: StagingRunRecord,
+    tables: StagingTableRecord[],
+    open: { table_id: bigint | null }[],
+    counts: Map<string, ImportTableCounts>,
+  ): ImportRunView['confirm_mode'] {
+    const reviewing = this.access.isEditable(run) || run.status === 'uploaded' || run.status === 'analyzing';
+    const confirmed = reviewing ? null : record(record(run.context).confirm).mode;
+    if (confirmed === 'load' || confirmed === 'save_only') return confirmed;
+    if (run.status !== 'ready' || tables.length === 0) return 'load';
+    const live = tables.filter((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
+    const asks = open.some((d) => d.table_id === null || live.some((t) => t.id.toString() === d.table_id?.toString()));
+    const loads = live.some((t) => {
+      const c = this.isIncluded(t) ? counts.get(t.id.toString()) : undefined;
+      return (c?.create ?? 0) + (c?.update ?? 0) > 0;
+    });
+    return asks || loads ? 'load' : 'save_only';
+  }
+
+  /** `max_rows` of the scope over the rows of the tables that load (§16.1). */
+  loadRowLimit(tables: StagingTableRecord[], counts: Map<string, ImportTableCounts>): ImportRowLimit | undefined {
+    let rows = 0;
+    for (const table of tables.filter((t) => this.isIncluded(t))) {
+      const c = counts.get(table.id.toString());
       rows += (c?.total ?? 0) - (c?.excluded ?? 0);
     }
-    // D6 again at confirm time: the cap holds whatever card was answered.
-    if (rows > IMPORT_MAX_ROWS) return false;
-    return loadable > 0;
+    return importLoadRowLimit(rows);
+  }
+
+  /**
+   * What each table that loads would write, as the scope gate reads it. A
+   * table without a movement (an old draft) counts the ones its rows imply.
+   */
+  scopedTables(tables: StagingTableRecord[], counts: Map<string, ImportTableCounts>): ImportScopedTable[] {
+    return tables
+      .filter((t) => this.isIncluded(t))
+      .map((t) => ({
+        target_key: t.target_key,
+        movements: [
+          ...(isImportTargetKey(t.target_key) ? this.tableMovements(t, t.target_key, counts.get(t.id.toString())) : []),
+          ...this.tableColumnsSummary(t).map((c) => c.movement),
+        ].filter((m): m is MovementKind => !!m),
+      }));
+  }
+
+  /** `scopedTables` of a run read from the database (continue, retry). */
+  async scopedTablesOf(run: StagingRunRecord): Promise<ImportScopedTable[]> {
+    const [tables, counts] = await Promise.all([
+      this.tables(run.id),
+      this.repo.tableCounts(this.access.tenantOf(run), run.id),
+    ]);
+    return this.scopedTables(tables, this.countsByTable(counts));
   }
 
   /**
@@ -746,11 +872,28 @@ export class ImportRunViewService {
     return fields.length ? { fields } : null;
   }
 
+  /**
+   * The files with their `row_limit`: the one over the reading cap by itself,
+   * or the biggest one when what is over the cap is the run as a whole.
+   */
+  private sourceViews(run: StagingRunRecord, sources: StagingSourceRecord[], load?: ImportRowLimit): ImportSourceView[] {
+    const failures = sourceFailuresOf(run.error_detail);
+    const views = sources.map((s) => this.sourceView(s, failures));
+    const stored = record(run.error_detail).row_limit as ImportRowLimit | undefined;
+    const limit = stored ?? load;
+    if (!limit || views.some((v) => v.row_limit)) return views;
+    const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
+    const biggest = sources
+      .filter((s) => !replaced.has(String(s.id)))
+      .reduce<StagingSourceRecord | null>((top, s) => (!top || (s.row_count_estimate ?? 0) > (top.row_count_estimate ?? 0) ? s : top), null);
+    return views.map((v) => (v.source_id === biggest?.id ? { ...v, row_limit: limit } : v));
+  }
+
   private sourceView(s: StagingSourceRecord, failures: Map<number, ImportSourceErrorCode>): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
-    const rows = s.row_count_estimate ?? 0;
+    const limit = importRowLimit(s.row_count_estimate ?? 0);
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -765,17 +908,7 @@ export class ImportRunViewService {
       ...(failures.has(s.id)
         ? { status: 'failed', error: { code: failures.get(s.id) as ImportSourceErrorCode } }
         : { status: s.storage_status }),
-      ...(rows > IMPORT_MAX_ROWS
-        ? {
-            row_limit: {
-              rows,
-              max: IMPORT_MAX_ROWS,
-              split_max: IMPORT_SPLIT_MAX_ROWS,
-              can_split: rows > IMPORT_SPLIT_MAX_ROWS ? false : null,
-              ...(rows > IMPORT_SPLIT_MAX_ROWS ? { reason: 'over_split_max' } : {}),
-            },
-          }
-        : {}),
+      ...(limit ? { row_limit: limit } : {}),
     };
   }
 

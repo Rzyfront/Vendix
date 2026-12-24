@@ -6,12 +6,13 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { sourceProfileColumnSemantics } from '../classify/catalog/source-profile-catalog';
 import type { CascadeTableInput } from '../classify/cascade/cascade.types';
 import { ImportSourceProfileRegistry } from '../classify/cascade/source-profiles';
-import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../contracts/import-decisions';
 import type { RawTableChunk } from '../contracts/imports-contract';
 import {
   IMPORT_FREE_TEXT_HEADER,
   ImportExtractError,
   ImportRowLimitError,
+  importLoadRowLimit,
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
@@ -32,7 +33,12 @@ import {
 import { toImportRunContext } from '../runs/import-run.view';
 import type { ImportAnalysisStageKey } from '../runs/import-run-state';
 import type { StagingExtractedRow } from '../staging/import-staging-writer.service';
-import { STAGING_REPLACED_BY_KEY, isStagingTableReplaced, type StagingRunRecord } from '../staging/staging.types';
+import {
+  STAGING_IGNORED_TABLE_STATUSES,
+  STAGING_REPLACED_BY_KEY,
+  isStagingTableReplaced,
+  type StagingRunRecord,
+} from '../staging/staging.types';
 import type { FastLaneSourceRow } from './analysis-sources';
 import { ImportAnalysisCancelledError } from './import-analysis-pipeline';
 import {
@@ -74,7 +80,7 @@ export interface TableAnalysisResult {
   problems: SourceProblem[];
   /** `false`: the store's staging is full; the card is open and nothing was written. */
   fits: boolean;
-  /** The reading found more rows than a run admits; nothing was written. */
+  /** More rows than a run reads or loads; no row was written. */
   row_limit?: ImportRowLimit;
 }
 
@@ -96,6 +102,8 @@ interface TableLayout {
 /** A table that goes to the staging. */
 interface StagedTable extends TableLayout {
   id: bigint;
+  /** `null` while the person has not said what it is. */
+  target_key: string | null;
 }
 
 interface NormalizedPart {
@@ -182,6 +190,9 @@ export class ImportTableAnalysisService {
     const replaced = await this.pairReplaced(run, sources, layouts);
     const staged = layouts.length ? await this.classify(run, layouts, heads, replaced) : [];
     await stages.done();
+    // Second cap (§16.1), before writing a row: only what is going to load.
+    const limit = importLoadRowLimit(await this.rowsToLoad(run, sources, staged));
+    if (limit) return { problems, fits: true, row_limit: limit };
 
     // ── Stage 5: the rows ──
     // Counted by rows: one large file must not look stuck.
@@ -438,24 +449,50 @@ export class ImportTableAnalysisService {
       organization_id: run.organization_id,
       user_id: run.user_id,
       context_hint: toImportRunContext(run.context)?.module ?? null,
-      // u6-00 replaces it with the scope of the store.
-      ai_disabled: true,
+      ai_disabled: !IMPORT_ENABLED_SCOPE.classifier,
       tables,
     });
     // «Más adelante», unsupported and what the person left out get no rows.
     const ids = [...result.table_ids.values()];
     const pending = (await this.prisma.import_tables.findMany({
       where: { id: { in: ids }, run_id: run.id, status: 'pending' },
-      select: { id: true },
-    })) as { id: bigint }[];
-    const live = new Set(pending.map((t) => t.id.toString()));
+      select: { id: true, target_key: true },
+    })) as { id: bigint; target_key: string | null }[];
+    const live = new Map(pending.map((t) => [t.id.toString(), t.target_key]));
     return layouts.flatMap((layout) => {
       const id = result.table_ids.get(refOf(layout));
-      return id !== undefined && live.has(id.toString()) ? [{ ...layout, id }] : [];
+      const target = id === undefined ? undefined : live.get(id.toString());
+      return id !== undefined && target !== undefined ? [{ ...layout, id, target_key: target }] : [];
     });
   }
 
   // ─── Staging ──────────────────────────────────────────────────────────────
+
+  /**
+   * Rows the run would load: those of the tables with a module in this
+   * reading, plus what its other files already have in the preview.
+   */
+  private async rowsToLoad(
+    run: StagingRunRecord,
+    sources: readonly TabularSource[],
+    staged: readonly StagedTable[],
+  ): Promise<number> {
+    const mine = sources.flatMap((s) => [s.row.id, ...s.replaces]);
+    const held = await this.prisma.import_staging_rows.count({
+      where: {
+        run_id: run.id,
+        excluded: false,
+        table: {
+          is: {
+            source_id: { notIn: mine },
+            target_key: { not: null },
+            status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] },
+          },
+        },
+      },
+    });
+    return staged.reduce((sum, t) => sum + (t.target_key ? t.rows : 0), held);
+  }
 
   /** Room in the store's staging for this run with the rows about to be written. */
   private async reserve(
@@ -636,7 +673,8 @@ function replacedBy(table: ReplacedTable): string | null {
 /** Header keys of a stored table, in column order (the parts of a split are not columns of the file). */
 function oldHeaders(table: ReplacedTable): string[] {
   return (Array.isArray(table.column_map) ? (table.column_map as Record<string, unknown>[]) : [])
-    .filter((c) => typeof c?.column_index === 'number')
+    // The column that says a table is history is not its header row.
+    .filter((c) => typeof c?.column_index === 'number' && c.history !== true)
     .map((c) => headerKey(String(c.header ?? '')));
 }
 

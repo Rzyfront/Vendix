@@ -4,7 +4,6 @@ import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_LIMITS,
-  IMPORT_MAX_ROWS,
   importStagingBudgetOutcome,
 } from '../contracts/import-decisions';
 import {
@@ -15,10 +14,8 @@ import {
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import {
-  importRowLimit,
-  importRowLimitOffers,
-  IMPORT_REMOVE_FILE_LABEL,
-  IMPORT_SPLIT_OFFER_LABEL,
+  importLoadRowLimit,
+  IMPORT_ROW_LIMIT_OPTIONS,
 } from '../extract/tabular/tabular-limits';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
@@ -212,27 +209,23 @@ export class ImportStagingWriterService {
 
   /**
    * After an AI read closes (§12.1): the run's rows are recounted; above
-   * `IMPORT_MAX_ROWS` a `row_limit` card reopens the run in
+   * `max_rows` a `row_limit` card reopens the run in
    * `needs_input(decisions)`. Returns `true` when the cap was exceeded.
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
     const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
-    if (rows <= IMPORT_MAX_ROWS) {
-      // Back under the cap (split, reduced file): an old card no longer holds.
+    const limit = importLoadRowLimit(rows);
+    if (!limit) {
+      // Back under the cap (reduced file): an old card no longer holds.
       await this.decisions.obsolete(run.id, null, 'row_limit');
       return false;
     }
-    const limit = importRowLimit(rows);
-    const offers = importRowLimitOffers(rows);
     await this.decisions.ensure(run, {
       kind: 'row_limit',
       table_id: null,
       impact: 'high',
-      options: offers.map((label) => ({
-        value: label === IMPORT_SPLIT_OFFER_LABEL ? 'split' : label === IMPORT_REMOVE_FILE_LABEL ? 'remove_file' : label,
-        label,
-      })),
-      details: { ...(limit ?? {}), reason: 'ai_read' },
+      options: [...IMPORT_ROW_LIMIT_OPTIONS],
+      details: { ...limit },
     });
     await this.moveToDecisions(run);
     return true;

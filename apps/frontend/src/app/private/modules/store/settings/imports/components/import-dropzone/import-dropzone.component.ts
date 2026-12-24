@@ -10,10 +10,15 @@ import {
 } from '@angular/core';
 
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
-import { IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
+import {
+  IMPORT_ENABLED_SCOPE,
+  IMPORT_LIMITS,
+  type ImportEnabledScope,
+  importFormatEnabled,
+} from '../../../../../../../shared/constants/import-decisions';
 import { IMPORT_UPLOAD_COPY } from '../../constants/copy/common';
 
-/** Words of the formats line, each shown only when one of its extensions is accepted. */
+/** Words of the formats line, each shown only while the importer reads one of its extensions. */
 const FORMAT_WORDS: readonly {
   word: keyof typeof IMPORT_UPLOAD_COPY.formatWords;
   extensions: readonly string[];
@@ -31,18 +36,26 @@ const FORMAT_WORDS: readonly {
   { word: 'text', extensions: ['txt'], mobile: false },
 ];
 
-/** «Excel, CSV, PDF, fotos, JSON o texto · hasta 10 archivos», built from `IMPORT_LIMITS` (§12.1). */
-export function importFormatsLine(mobile = false): string {
-  const accepted = IMPORT_LIMITS.acceptedExtensions;
+/**
+ * «Excel, CSV o texto con columnas · hasta 10 archivos» (§14.9), built from the
+ * formats of `IMPORT_ENABLED_SCOPE`, never from a literal.
+ */
+export function importFormatsLine(
+  mobile = false,
+  scope: Pick<ImportEnabledScope, 'formats' | 'free_text'> = IMPORT_ENABLED_SCOPE,
+): string {
   const words = FORMAT_WORDS.filter(
-    (entry) => (!mobile || entry.mobile) && entry.extensions.some((ext) => accepted.includes(ext)),
-  ).map((entry) => IMPORT_UPLOAD_COPY.formatWords[entry.word]);
+    (entry) => (!mobile || entry.mobile) && entry.extensions.some((ext) => importFormatEnabled(ext, scope)),
+  ).map(
+    (entry) =>
+      IMPORT_UPLOAD_COPY.formatWords[entry.word === 'text' && !scope.free_text ? 'textColumns' : entry.word],
+  );
   const formats = IMPORT_UPLOAD_COPY.formatsJoin(words);
   return mobile ? formats : `${formats} · ${IMPORT_UPLOAD_COPY.maxFiles(IMPORT_LIMITS.maxFilesPerRun)}`;
 }
 
-/** `accept` of the hidden input: every extension the importer reads. */
-export const IMPORT_ACCEPT_ATTRIBUTE = IMPORT_LIMITS.acceptedExtensions.map((ext) => `.${ext}`).join(',');
+/** `accept` of the hidden input: every extension the importer reads today. */
+export const IMPORT_ACCEPT_ATTRIBUTE = IMPORT_ENABLED_SCOPE.formats.map((ext) => `.${ext}`).join(',');
 
 let nextDropzoneId = 0;
 

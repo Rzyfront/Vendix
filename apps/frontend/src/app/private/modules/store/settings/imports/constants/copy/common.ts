@@ -1,3 +1,4 @@
+import { importFormatOffMessage } from '../../../../../../../shared/constants/import-decisions';
 import type {
   ImportDuplicateVia,
   ImportRunActionId,
@@ -55,7 +56,7 @@ export const IMPORT_FAILURE_COPY: Readonly<
     action: 'upload_again',
   },
   file_unreadable: {
-    text: 'No podemos leer tus archivos: están dañados, protegidos con contraseña o en un formato que no leemos. Expórtalos a Excel, CSV o PDF',
+    text: 'No podemos leer tus archivos: están dañados, protegidos con contraseña o en un formato que no leemos. Expórtalos a Excel o CSV',
     action: 'upload_again',
   },
   analysis_infra: {
@@ -137,10 +138,11 @@ export const IMPORT_UPLOAD_COPY = {
   dropMobile: 'Toca para elegir archivos',
   dropOver: 'Suelta para subir',
   maxFiles: (n: number): string => `hasta ${n} archivos`,
+  /** Each example shows only while the importer reads its format (`IMPORT_ENABLED_SCOPE`). */
   examples: [
-    'Tu lista de productos en Excel',
-    'Una factura de proveedor en PDF',
-    'La exportación de tu sistema anterior',
+    { text: 'Tu lista de productos en Excel', format: 'xlsx' },
+    { text: 'Una factura de proveedor en PDF', format: 'pdf' },
+    { text: 'La exportación de tu sistema anterior', format: 'csv' },
   ] as const,
   pasteText: 'Pegar texto',
   takePhoto: 'Tomar foto',
@@ -162,19 +164,17 @@ export const IMPORT_UPLOAD_COPY = {
     `Este archivo ya se cargó el ${when} por ${IMPORT_DUPLICATE_VIA_LABELS[via]}`,
   analyzeAnyway: 'Analizar igual',
   remove: 'Quitar',
+  /** Only when the server sends no `row_limit.reason` (it writes the exact text of §14.9). */
   rowLimit: (rows: string, max: string): string =>
-    `Tu archivo tiene ${rows} filas; el máximo por importación es ${max}`,
-  rowLimitTooBig: (rows: string): string =>
-    `Tu archivo tiene ${rows} filas: es más de lo que podemos dividir. Reduce el archivo y vuelve a subirlo`,
-  split: 'Dividir en 2 importaciones',
-  splitError: 'No pudimos dividir tu archivo; intenta de nuevo',
+    `Tu archivo tiene ${rows} filas y podemos leer hasta ${max}. Divide el archivo y súbelo por partes`,
   removeSourceFile: 'Quitar archivo',
   pasteModalTitle: 'Pegar texto',
   pasteModalLabel: 'Texto a importar',
   pasteModalPlaceholder: 'Pega aquí tu lista, tabla o texto',
+  pasteModalPlaceholderColumns: 'Pega una tabla con columnas, por ejemplo copiada de Excel',
   pasteCounter: (used: string, max: string): string => `${used} de ${max} caracteres`,
   pasteOverLimit: (max: string): string =>
-    `Tu texto pasa de ${max} caracteres: al analizarlo te propondremos dividirlo`,
+    `Tu texto pasa de ${max} caracteres: divídelo o súbelo como archivo de Excel o CSV`,
   formatWords: {
     sheet: 'Excel',
     csv: 'CSV',
@@ -182,6 +182,7 @@ export const IMPORT_UPLOAD_COPY = {
     photos: 'fotos',
     json: 'JSON',
     text: 'texto',
+    textColumns: 'texto con columnas',
   },
   formatsJoin: (words: readonly string[]): string =>
     words.length <= 1 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} o ${words[words.length - 1]}`,
@@ -199,7 +200,6 @@ export const IMPORT_DUPLICATE_VIA_LABELS: Readonly<Record<ImportDuplicateVia, st
 
 /** What happened to a file and what to do (§7.4, §12.1). */
 export const IMPORT_FILE_ERROR_COPY = {
-  format: 'Este formato no se puede leer: expórtalo a PDF o Excel y vuelve a subirlo',
   tooBig: (max: string): string => `Pesa más de ${max}: divídelo o reduce su tamaño y vuelve a subirlo`,
   tooMany: (max: number): string => `Ya tienes ${max} archivos en esta importación: quita uno para agregar otro`,
   runTooBig: (max: string): string => `Entre todos tus archivos pasarías de ${max}: sube este en otra importación`,
@@ -211,7 +211,7 @@ export const IMPORT_SOURCE_ERROR_COPY: Readonly<Record<ImportSourceErrorCode, st
   heic_unsupported: 'No podemos leer fotos HEIC: tómala de nuevo en JPG o escribe sus datos a mano',
   file_unreadable:
     'No podemos leer este archivo: está dañado o protegido con contraseña. Expórtalo de nuevo y vuelve a subirlo',
-  format_unsupported: IMPORT_FILE_ERROR_COPY.format,
+  format_unsupported: importFormatOffMessage(''),
   ai_config_error: 'No pudimos leer este documento por un problema nuestro; ya lo estamos revisando',
 };
 

@@ -202,6 +202,8 @@ export interface CascadeCacheHit {
 export interface CascadeColumnDecision extends ImportColumnDecision {
   column_index: number | null;
   split_of?: number;
+  /** The one column kept of a table set aside: its header says it is history (§18.3). */
+  history?: true;
 }
 
 /** Classification of one table. */
@@ -232,6 +234,8 @@ export interface CascadeTableResult {
   /** Label and route of today's «Carga con plantilla» of a deferred table. */
   deferred?: ImportDeferredKindEntry;
   unsupported_kind?: ImportUnsupportedKind;
+  /** §18.3: whether the classified table is history; Revisar and `confirm` read it instead of the rows. */
+  stock_history?: boolean;
   decisions: CascadeDecisionDraft[];
   notices: CascadeNotice[];
   /** Columns with data the `supplier_column_not_loaded` notice is about. */

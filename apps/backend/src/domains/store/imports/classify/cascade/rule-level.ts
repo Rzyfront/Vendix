@@ -20,10 +20,18 @@ import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
   formatSignature,
-  decisiveHeaderSignature,
   headerSignature,
+  historyEvidence,
+  invoiceColumn,
+  isHistoryRecord,
+  isInvoiceList,
+  isListSheet,
+  isPastStock,
   isSupplierDataHeader,
   mentionsSupplier,
+  offModuleSignature,
+  tableNameOf,
+  type HistoryEvidence,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
 import { IMPORT_TARGET_SIGNAL_FIELDS, IMPORT_TARGET_SPECIALIZES, type CascadeTargetSpec } from './target-catalog';
@@ -70,6 +78,8 @@ export type RuleOutcome =
       kind: 'unsupported';
       unsupported_kind: ImportUnsupportedKind;
       via: 'format' | 'headers' | 'profile';
+      /** Header that says it is history (§18.3); without it, the name of the sheet does. */
+      history_column?: string;
       profile?: SourceProfile;
     }
   | {
@@ -88,6 +98,8 @@ export type RuleOutcome =
       format_ops: CascadeFormatOp[];
       /** Every target scored, best first (K reads the top ones). */
       candidates: RuleCandidate[];
+      /** It may be history (§18.3): only the person picks its module, no later level suggests one. */
+      undecided?: true;
     };
 
 export interface RuleLevelOptions {
@@ -139,6 +151,19 @@ function score(
   const withData = columns.filter((c) => hasData(c.index, rows) && !(ofProducts && isSupplierDataHeader(c.header)));
   const byHeader = new Map(withData.map((c) => [c.header, c.index]));
   const synonyms = synonymsOf(spec);
+  const present = new Set(withData.map((c) => headerKey(c.header)));
+  // «Descripción» also names a product, but next to «Nombre» it is the
+  // description: a header equal to the label of its own field stays there
+  // when the other field has a header of its own.
+  for (const field of spec.fields) {
+    const label = headerKey(field.label);
+    if (!present.has(label)) continue;
+    for (const [key, list] of Object.entries(synonyms)) {
+      const keys = list.map((s) => headerKey(s));
+      if (key === field.key || !keys.includes(label) || !keys.some((k) => k !== label && present.has(k))) continue;
+      synonyms[key] = list.filter((s) => headerKey(s) !== label);
+    }
+  }
   const names = new Set(Object.values(synonyms).flatMap((list) => list.map((s) => headerKey(s))));
   // «Precio proveedor» holds the word «precio» but it is not the sale price:
   // next to a supplier word only a whole known name maps; the rest is asked.
@@ -200,6 +225,110 @@ function profileFormatOps(
   return ops;
 }
 
+/** Names of a sheet that say which kind of product its rows are. */
+const PRODUCT_SHEET_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
+  services: /\bservicios?\b/,
+  menu_items: /\b(menus?|carta|platos)\b/,
+};
+/** Fields any list may have («Estado», «Orden»): they do not tell a service or a dish from a product. */
+const GENERIC_FIELDS: ReadonlySet<string> = new Set(['status', 'is_active', 'sort_order', 'record_kind']);
+
+/** Names of a service or a dish field that a list of products uses for its own things («Stock mínimo», «Días de garantía»). */
+const LOOSE_HEADERS: ReadonlySet<string> = new Set([
+  ...['minimo', 'maximo', 'dias', 'tipo', 'clase', 'capacidad', 'entidad', 'grupo', 'detalle', 'orden', 'posicion', 'incluye', 'salida'],
+]);
+/** Words that name a service or a dish inside a longer header («Duración (min)», «Mínimo de personas»). */
+const OWN_WORDS = /\b(servicios?|plan|estacion|duracion|noches|personas|pax|cupos?|anticipo|menu|carta|platos?|seccion)\b/;
+
+/**
+ * All a specialized target explains apart from its `base` are headers `base`
+ * also knows («Nombre» and «Descripción» both name a product), generic ones,
+ * or loose words («mínimo») found inside a header about something else.
+ */
+function lacksOwnSignal(
+  candidate: RuleCandidate,
+  base: RuleCandidate,
+  options: RuleLevelOptions,
+  columns: readonly NormalizedColumn[],
+): boolean {
+  const known = new Set(Object.values(synonymsOf(options.catalog.find((s) => s.key === base.key)!)).flat().map(headerKey));
+  return [...candidate.columns].every(
+    ([index, field]) => {
+      const header = headerKey(columns.find((c) => c.index === index)!.header);
+      if (base.columns.has(index) || GENERIC_FIELDS.has(field) || known.has(header) || LOOSE_HEADERS.has(header)) return true;
+      return !OWN_WORDS.test(header) && !candidate.exact.has(index);
+    },
+  );
+}
+
+/**
+ * The deferred target a table belongs to, or `null` when an enabled one
+ * explains it as well: it wins alone (no strong enabled target), by R's own
+ * margin, as its Vendix template, or in a tie the person's context names it.
+ * A service or a dish without a column of its own is a product, as when both
+ * targets are on, unless the name of its sheet says otherwise.
+ */
+function bestDeferred(
+  scored: readonly RuleCandidate[],
+  options: RuleLevelOptions,
+  columns: readonly NormalizedColumn[],
+  sheetName: string | undefined,
+): ImportTargetKey | null {
+  const isOff = (c: RuleCandidate) => !!options.deferredKinds[c.key];
+  const enabled = scored.find((c) => isStrongCandidate(c) && !isOff(c));
+  /** The enabled module it specializes, when that one explains the table too. */
+  const baseOf = (c: RuleCandidate) =>
+    scored.find((b) => b.key === IMPORT_TARGET_SPECIALIZES[c.key] && isStrongCandidate(b) && !isOff(b));
+  const sheet = headerKey(sheetName ?? '');
+  const named = scored.find(
+    (c) =>
+      isOff(c) &&
+      c.required_ok &&
+      c.coverage >= RULE_MIN_COVERAGE &&
+      !!baseOf(c) &&
+      PRODUCT_SHEET_NAMES[c.key]?.test(sheet),
+  );
+  if (named) return named.key;
+  // A sheet called «Productos» that Products explains is what it says.
+  if (/\bproductos?\b/.test(sheet) && scored.some((c) => c.key === 'products' && isStrongCandidate(c) && !isOff(c))) return null;
+  const strong = scored.filter((c) => {
+    const base = baseOf(c);
+    return isStrongCandidate(c) && !(base && lacksOwnSignal(c, base, options, columns));
+  });
+  const best = strong.find(isOff);
+  if (!best) return null;
+  if (!enabled || best.score - enabled.score >= RULE_MIN_MARGIN) return best.key;
+  const isTemplate = (c: RuleCandidate) => isVendixTemplate(options.catalog.find((s) => s.key === c.key)!, columns);
+  if (isTemplate(best) && !isTemplate(enabled)) return best.key;
+  const hinted = strong.find((c) => isOff(c) && c.key === options.contextHint);
+  return hinted && enabled.score - hinted.score < RULE_MIN_MARGIN ? hinted.key : null;
+}
+
+/** How sure the headers, the name and the sampled cells of a table are about it being history. */
+function historyOf(input: CascadeTableInput): HistoryEvidence | null {
+  const columns = input.table?.columns ?? [];
+  return historyEvidence(
+    columns.map((c) => c.header),
+    tableName(input),
+    (input.table?.rows ?? []).map((row) => columns.map((c) => row.cells[c.index]?.raw ?? '')),
+  );
+}
+
+/** The sheet, or the file when it has no sheets («ventas.csv»). */
+const tableName = (input: CascadeTableInput): string => input.sheet_name ?? tableNameOf(input.locator);
+
+/**
+ * §18.3 · the table says it is history, whatever module the person moved it
+ * to: it already happened, so it never loads. A recognised export of another
+ * system is what its profile says.
+ */
+export function isStockHistory(input: CascadeTableInput, profiles?: ImportSourceProfileRegistry | null): boolean {
+  if (!input.table) return false;
+  const match = profiles?.match(input.table.columns.map((c) => c.header), input.sheet_name);
+  if (match) return isPastStock(match.sheet.unsupported);
+  return isHistoryRecord(historyOf(input));
+}
+
 /** Default movement R picks when the table did not say (low impact first). */
 export function defaultMovement(spec: CascadeTargetSpec): MovementKind | undefined {
   const movements = spec.movements;
@@ -255,11 +384,9 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     const { profile, sheet } = match;
     if (sheet.unsupported)
       return { kind: 'unsupported', unsupported_kind: sheet.unsupported, via: 'profile', profile };
-    if (sheet.deferred) {
-      const deferred = deferrableOutcome(sheet.deferred, 'profile', options);
-      if (deferred) return { ...deferred, profile } as RuleOutcome;
-    }
-    const targetKey = sheet.target ?? (sheet.deferred as ImportTargetKey | undefined);
+    const targetKey = sheet.target ?? sheet.deferred;
+    const off = targetKey ? deferrableOutcome(targetKey, 'profile', options) : null;
+    if (off) return { ...off, profile } as RuleOutcome;
     const spec = options.catalog.find((s) => s.key === targetKey);
     if (spec) {
       // A profile also names the columns it knows but the target has no
@@ -274,7 +401,8 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
         confidence: 1,
         source_system: profile.system,
         profile,
-        movement: sheet.movement ?? defaultMovement(spec),
+        // A movement the scope does not open gives way to the default one.
+        movement: sheet.movement && spec.movements.includes(sheet.movement) ? sheet.movement : defaultMovement(spec),
         columns,
         exact: new Set(columns.keys()),
         format_ops: sheet.formats ? profileFormatOps(sheet.formats, table.columns) : [],
@@ -284,38 +412,52 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   }
 
   // 2. Vendix templates and synonyms over EVERY target (D11: no filter).
-  // A target whose kind is still deferred is not loadable here (SP4), even
-  // if a unit registered its handler before removing the key.
-  const candidates = options.catalog
-    .filter((spec) => !options.deferredKinds[spec.key as ImportDeferredKind])
+  // A deferred target is scored too: a table it explains best is that target
+  // «aún no se importa aquí», never the enabled module it resembles (§5.6).
+  const scored = options.catalog
     .map((spec) => score(spec, table.columns, table.rows))
     .filter((c) => c.columns.size > 0);
-  for (const candidate of candidates) {
+  for (const candidate of scored) {
     const general = IMPORT_TARGET_SPECIALIZES[candidate.key];
-    const base = general ? candidates.find((c) => c.key === general) : undefined;
+    const base = general ? scored.find((c) => c.key === general) : undefined;
     if (base && [...candidate.columns.keys()].every((index) => base.columns.has(index))) {
       candidate.dominated_by = base.key;
     }
   }
-  for (const candidate of candidates) {
+  for (const candidate of scored) {
     const signal = IMPORT_TARGET_SIGNAL_FIELDS[candidate.key];
     if (!signal || options.contextHint === candidate.key) continue;
     const mapped = new Set(candidate.columns.values());
     if (!signal.some((field) => mapped.has(field))) candidate.missing_signal = true;
   }
   // Demoted candidates go last: still offered to K, never a tie in R.
-  candidates.sort((a, b) => Number(isDemoted(a)) - Number(isDemoted(b)) || b.score - a.score);
+  scored.sort((a, b) => Number(isDemoted(a)) - Number(isDemoted(b)) || b.score - a.score);
+  const candidates = scored.filter((c) => !options.deferredKinds[c.key]);
 
   // 3. Header shapes of unsupported / deferred data. A shape is a few loose
   // words, so it only decides when no supported target explains the table:
   // a customers list with «Segmento» or an employees sheet with «Centro de
   // costos» stays in its module (D11: classified by its content).
-  // Except the decisive shapes (a CUFE, an invoice number with date and
-  // total): those win even over a strong candidate.
-  const supported = candidates.some(isStrongCandidate);
-  const headerSig = decisiveHeaderSignature(headers) ?? (supported ? null : headerSignature(headers));
-  if (headerSig?.outcome === 'unsupported')
-    return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers' };
+  // Except the history that says it is (§18.3): it wins even over a strong
+  // candidate. When it only may be, nobody decides: the person is asked.
+  const history = historyOf(input);
+  if (history?.level === 'strong') {
+    return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}) };
+  }
+  const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
+  const offKind =
+    offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ??
+    (history ? null : bestDeferred(scored, options, table.columns, input.sheet_name));
+  if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
+  if (history) return undecided;
+  const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);
+  const headerSig = supported ? null : headerSignature(headers);
+  if (headerSig?.outcome === 'unsupported') {
+    // Loose words of an invoice on a sheet called «Productos» do not decide either.
+    if (isPastStock(headerSig.kind) && isListSheet(tableName(input))) return undecided;
+    const said = isPastStock(headerSig.kind) ? invoiceColumn(headers) : undefined;
+    return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers', ...(said ? { history_column: said } : {}) };
+  }
   if (headerSig?.outcome === 'deferrable') {
     const deferred = deferrableOutcome(headerSig.kind, 'headers', options);
     if (deferred) return deferred;

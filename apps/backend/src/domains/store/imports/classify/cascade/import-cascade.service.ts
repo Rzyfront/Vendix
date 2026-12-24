@@ -11,6 +11,7 @@ import {
   type MovementKind,
   isImportUnsupportedKind,
 } from '../../contracts/imports-contract';
+import { importMovementEnabled } from '../../contracts/import-decisions';
 import { IMPORT_CLASSIFIER_PROFILE } from '../../ai/import-ai.constants';
 import { ImportClassifierQuotaService } from '../../ai/import-classifier-quota.service';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
@@ -46,10 +47,11 @@ import {
   defaultMovement,
   forcedTargetRule,
   isProductTarget,
+  isStockHistory,
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
-import { isSupplierDataHeader } from './signatures';
+import { isPastStock, isSupplierDataHeader } from './signatures';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import { CascadeTargetCatalog, type CascadeTargetSpec } from './target-catalog';
@@ -59,6 +61,7 @@ import {
   IMPORT_IGNORE_COLUMN,
   IMPORT_IGNORE_COLUMN_LABEL,
   IMPORT_MOVEMENT_LABELS,
+  IMPORT_STOCK_FIELDS as STOCK_FIELDS,
   IMPORT_TARGET_LABELS,
   IMPORT_UNSUPPORTED_LABELS,
 } from './target-labels';
@@ -71,8 +74,6 @@ import {
 export const IMPORT_CASCADE_DEFERRED_KINDS = Symbol('IMPORT_CASCADE_DEFERRED_KINDS');
 export type CascadeDeferredKinds = Readonly<Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>>>;
 
-/** Fields of a non-inventory target that move stock: `column_movement` card (§5.3.2 b). */
-const STOCK_FIELDS = new Set(['stock_quantity', 'stock', 'initial_stock', 'quantity_on_hand']);
 const STOCK_MOVEMENTS: MovementKind[] = ['initial_stock', 'stock_count', 'stock_adjustment'];
 /** Column questions offer the fields of at most this many candidate targets. */
 const K_CANDIDATE_TARGETS = 3;
@@ -257,7 +258,7 @@ export class ImportCascadeService {
 
   /** Classifies every table of the run. Never throws for lack of AI. */
   async classify(input: CascadeRunInput): Promise<CascadeRunResult> {
-    const specs = this.catalog.list();
+    const specs = this.enabledSpecs();
     const results: CascadeTableResult[] = [];
     const work: WorkTable[] = [];
     const k = { calls: 0, tokens: 0, estimated: false };
@@ -295,6 +296,9 @@ export class ImportCascadeService {
       }
       if (rule.kind === 'unsupported') {
         const out = this.unsupportedResult(result, rule.unsupported_kind, 'rule', rule.profile?.system);
+        // Its rows are not staged: the header is what lets Revisar say why it does not load.
+        const said = rule.history_column ? table.table?.columns.find((c) => c.header === rule.history_column) : undefined;
+        if (said) out.column_map = [{ column: said.header, column_index: said.index, field: null, confidence: 1, decided_by: 'rule', history: true }];
         if (correctable) out.decisions = [this.kindCard(specs, `${UNSUPPORTED_CHOICE_PREFIX}${rule.unsupported_kind}`, 'rule', 1)];
         results.push(out);
         continue;
@@ -312,13 +316,16 @@ export class ImportCascadeService {
         results.push(result);
         continue;
       }
-      const w = this.startWork(table, rule, specs, byPerson);
-      work.push(w);
+      // What says it is history never gets here (§18.3): Revisar does not read the table again.
+      result.stock_history = false;
+      work.push(this.startWork(table, rule, specs, byPerson));
       results.push(result);
     }
 
     // ── C ──
     for (const w of work) {
+      // It may be history: only the person picks its module.
+      if (w.rule.undecided) continue;
       // A settled table still looks: a confirmed choice beats R's synonym guesses.
       const guessed = [...w.state.values()].some((c) => c.decided_by === 'rule' && c.confidence !== null && c.confidence < 1);
       if (this.isSettled(w) && !guessed) continue;
@@ -401,6 +408,20 @@ export class ImportCascadeService {
     return { tables: results, k, ...(kStopped ? { k_stopped: kStopped } : {}) };
   }
 
+  /**
+   * The catalog with the movements the scope opens (§16.1): cards, defaults,
+   * K and the remembered mappings only ever see those.
+   */
+  private enabledSpecs(): CascadeTargetSpec[] {
+    return this.catalog.list().map((spec) => ({
+      key: spec.key,
+      fields: spec.fields,
+      required_groups: spec.required_groups,
+      movements: spec.movements.filter((movement) => importMovementEnabled(movement)),
+      impact: (movement) => spec.impact(movement),
+    }));
+  }
+
   // ─── The person's target (re-analysis) ────────────────────────────────────
 
   /**
@@ -440,6 +461,8 @@ export class ImportCascadeService {
       done.decisions = [personCard()];
       return { done };
     }
+    // A corrected file that turned out to be history does not follow the old choice (§18.3).
+    if (isStockHistory(table, this.profiles)) return null;
     const spec = specs.find((s) => s.key === value && !this.deferredKinds[s.key as ImportDeferredKind]);
     return spec ? { rule: forcedTargetRule(table, spec) } : null;
   }
@@ -548,7 +571,8 @@ export class ImportCascadeService {
     // R decided another target: R wins, the remembered mapping does not apply.
     if (w.target && w.target !== hit.target_key) return;
     const spec = specs.find((s) => s.key === hit.target_key);
-    if (!spec) return;
+    // Remembered while its target was on: today it does not load (§5.6).
+    if (!spec || this.deferredKinds[spec.key]) return;
     // Deciding the target needs the same coverage R asks for: one or two
     // generic remembered headers («Nombre») never pick the module alone.
     if (!w.target && hit.columns.size < Math.max(1, w.dataColumns.length) * RULE_MIN_COVERAGE) return;
@@ -581,6 +605,7 @@ export class ImportCascadeService {
 
   /** What K would be asked about this table; `null` when nothing is open. */
   private kPlan(w: WorkTable, specs: readonly CascadeTargetSpec[], hint: ImportTargetKey | null) {
+    if (w.rule.undecided) return null;
     // R's own template is enough (§3.3): never an AI call, the rest is U.
     if (w.rule.source_system === VENDIX_TEMPLATE_SYSTEM && w.targetBy === 'rule') return null;
     const askTarget = !w.target;
@@ -667,15 +692,19 @@ export class ImportCascadeService {
   /**
    * Target card of a table recognised as deferred / unsupported
    * (`deferred:<kind>` / `unsupported:<kind>`), resolved: the person can move
-   * it to a module of the catalog from Revisar. It never counts in
-   * `can_confirm` (the table is outside it).
+   * it to a module of the catalog from Revisar, unless it is history (§18.3).
+   * It never counts in `can_confirm` (the table is outside it).
    */
   private kindCard(
     specs: readonly CascadeTargetSpec[],
     value: string,
     by: 'rule' | 'classifier',
     confidence: number | null,
+    /** K is not sure: every module stays on the card. */
+    doubtful = false,
   ): CascadeDecisionDraft {
+    const kind = value.startsWith(UNSUPPORTED_CHOICE_PREFIX) ? value.slice(UNSUPPORTED_CHOICE_PREFIX.length) : null;
+    const history = !doubtful && (isPastStock(kind) || (by === 'rule' && kind === 'other'));
     const label = value.startsWith(DEFERRED_CHOICE_PREFIX)
       ? IMPORT_DEFERRED_LABELS[value.slice(DEFERRED_CHOICE_PREFIX.length) as ImportDeferredKind]
       : IMPORT_UNSUPPORTED_LABELS[value.slice(UNSUPPORTED_CHOICE_PREFIX.length) as keyof typeof IMPORT_UNSUPPORTED_LABELS];
@@ -683,7 +712,10 @@ export class ImportCascadeService {
       kind: 'target',
       impact: 'low',
       status: 'resolved',
-      options: [...this.targetOptions(specs), { value, label: label ?? value }],
+      options: [
+        ...(history ? [] : this.targetOptions(specs)),
+        { value, label: label ?? value },
+      ],
       suggested: value,
       suggested_by: by,
       chosen: value,
@@ -748,7 +780,7 @@ export class ImportCascadeService {
     if (!w.target && kindSuggestion) {
       targetOpen = true;
       result.decisions.push({
-        ...this.kindCard(specs, kindSuggestion.value, 'classifier', kindSuggestion.confidence),
+        ...this.kindCard(specs, kindSuggestion.value, 'classifier', kindSuggestion.confidence, true),
         status: 'open',
         chosen: null,
         chosen_by: null,
@@ -958,7 +990,7 @@ export class ImportCascadeService {
             impact: 'high',
             status: 'open',
             options: [
-              ...STOCK_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+              ...STOCK_MOVEMENTS.filter((m) => importMovementEnabled(m)).map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
               { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
             ],
             suggested: null,
@@ -1106,7 +1138,7 @@ export class ImportCascadeService {
         impact: 'high',
         status: 'open',
         options: [
-          ...STOCK_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+          ...STOCK_MOVEMENTS.filter((m) => importMovementEnabled(m)).map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
           { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
         ],
         suggested: null,

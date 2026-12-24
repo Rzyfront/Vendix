@@ -7,6 +7,7 @@ import { DropdownComponent } from '../../../../../../../shared/components/dropdo
 import { ExpandableCardComponent } from '../../../../../../../shared/components/expandable-card/expandable-card.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { importFormatEnabled } from '../../../../../../../shared/constants/import-decisions';
 import type { ImportFormatClass, ImportSourceView } from '../../../../../../../shared/constants/imports-contract';
 import { downloadBlob } from '../../../../../../../shared/utils/download-blob.util';
 import { ImportDropzoneComponent } from '../../components/import-dropzone/import-dropzone.component';
@@ -21,9 +22,9 @@ import {
 } from '../../constants/copy/common';
 import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
 import {
-  IMPORT_TEMPLATES,
   IMPORT_TEMPLATE_LABELS,
   type ImportTemplateEntry,
+  importEnabledTemplates,
   importTemplateFor,
 } from '../../constants/import-templates';
 import { ImportRunApi } from '../../services/import-run.api';
@@ -59,6 +60,9 @@ const FORMAT_ICONS: Readonly<Record<ImportFormatClass, string>> = {
 /** Photos, scans and free text are read with AI (§14.4 «Plan sin IA»). */
 const AI_READ_FORMATS: readonly ImportFormatClass[] = ['image', 'text'];
 
+/** What a phone camera saves: «Tomar foto» shows only while one of these is read. */
+const PHOTO_EXTENSIONS: readonly string[] = ['jpg', 'jpeg', 'png', 'webp', 'heic'];
+
 const shortDate = (iso: string): string => {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
@@ -69,8 +73,9 @@ const shortDate = (iso: string): string => {
 
 /**
  * Screen «Subir» (ODD §14.4; R3, D6, D10, D11, D19): drop zone, file list
- * with its notices, «Pegar texto», «Tomar foto», «Descargar plantilla» and
- * the «Desde: <módulo>» hint. The analysis starts on its own when the batch
+ * with its notices, «Pegar texto», «Descargar plantilla» and the «Desde:
+ * <módulo>» hint; «Tomar foto», the examples and the templates follow the
+ * scope of the phase (`IMPORT_ENABLED_SCOPE`). The analysis starts on its own when the batch
  * has no notice; otherwise «Analizar N archivos» is the primary.
  */
 @Component({
@@ -129,7 +134,7 @@ const shortDate = (iso: string): string => {
 
       @if (lines().length === 0) {
         <ul class="flex flex-col gap-1 text-xs text-text-secondary sm:flex-row sm:gap-4">
-          @for (example of copy.examples; track example) {
+          @for (example of examples; track example) {
             <li>{{ example }}</li>
           }
         </ul>
@@ -141,22 +146,24 @@ const shortDate = (iso: string): string => {
             <app-icon slot="icon" name="clipboard" [size]="14" />
             {{ copy.pasteText }}
           </app-button>
-          <span class="md:hidden">
-            <app-button variant="outline" size="sm" (clicked)="openCamera()">
-              <app-icon slot="icon" name="camera" [size]="14" />
-              {{ copy.takePhoto }}
-            </app-button>
-          </span>
-          <input
-            #camera
-            type="file"
-            accept="image/*"
-            capture="environment"
-            class="hidden"
-            tabindex="-1"
-            aria-hidden="true"
-            (change)="onCamera($event)"
-          />
+          @if (photosOn) {
+            <span class="md:hidden">
+              <app-button variant="outline" size="sm" (clicked)="openCamera()">
+                <app-icon slot="icon" name="camera" [size]="14" />
+                {{ copy.takePhoto }}
+              </app-button>
+            </span>
+            <input
+              #camera
+              type="file"
+              accept="image/*"
+              capture="environment"
+              class="hidden"
+              tabindex="-1"
+              aria-hidden="true"
+              (change)="onCamera($event)"
+            />
+          }
         }
         @if (directTemplate(); as template) {
           <app-button variant="outline" size="sm" (clicked)="download(template)">
@@ -242,17 +249,6 @@ const shortDate = (iso: string): string => {
               {{ rowLimitText(limit) }}
               @if (canEdit()) {
                 <div bannerActions class="mt-2 flex flex-wrap gap-2">
-                  @if (canSplit(limit)) {
-                    <app-button
-                      variant="outline"
-                      size="sm"
-                      [loading]="store.busy() === 'split'"
-                      (clicked)="store.split()"
-                    >
-                      <app-icon slot="icon" name="scissors" [size]="14" />
-                      {{ copy.split }}
-                    </app-button>
-                  }
                   <app-button variant="ghost" size="sm" (clicked)="store.removeSource(source.source_id)">
                     {{ copy.removeSourceFile }}
                   </app-button>
@@ -312,7 +308,11 @@ export class NewImportComponent {
   private readonly templateMenu = viewChild(DropdownComponent);
 
   readonly copy = IMPORT_UPLOAD_COPY;
-  readonly templates = IMPORT_TEMPLATES;
+  readonly templates = importEnabledTemplates();
+  readonly examples = IMPORT_UPLOAD_COPY.examples
+    .filter((example) => importFormatEnabled(example.format))
+    .map((example) => example.text);
+  readonly photosOn = PHOTO_EXTENSIONS.some((extension) => importFormatEnabled(extension));
   readonly pasteOpen = signal(false);
 
   readonly hint = this.store.contextHint;
@@ -383,14 +383,9 @@ export class NewImportComponent {
     return shortDate(iso);
   }
 
-  canSplit(limit: NonNullable<ImportSourceView['row_limit']>): boolean {
-    return limit.can_split !== false && limit.rows <= limit.split_max;
-  }
-
+  /** The server tells the reading cap from the loading cap; its text says which one. */
   rowLimitText(limit: NonNullable<ImportSourceView['row_limit']>): string {
-    const rows = importThousands(limit.rows);
-    const max = importThousands(limit.max);
-    return this.canSplit(limit) ? this.copy.rowLimit(rows, max) : this.copy.rowLimitTooBig(rows);
+    return limit.reason || this.copy.rowLimit(importThousands(limit.rows), importThousands(limit.max));
   }
 
   /**

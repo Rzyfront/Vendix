@@ -18,6 +18,7 @@ export function importRunViewFixture(patch: Partial<ImportRunView> = {}): Import
     available_actions: [],
     revision: 1,
     can_confirm: false,
+    confirm_mode: 'load',
     close_reason: null,
     expires_at: '2026-12-17T12:00:00.000Z',
     can_extend: true,

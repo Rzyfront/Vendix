@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { initialImportStageProgress } from '../runs/import-run-state';
 import { ImportAnalysisUnreadableError, type ImportAnalysisContext } from './import-analysis-pipeline';
 import { ImportFastLanePipeline } from './import-fast-lane.pipeline';
@@ -77,6 +78,7 @@ function harness(
       findMany: jest.fn(async ({ where }: Row) =>
         (opts.tables ?? []).filter((t) => where.source_id.in.includes(t.source_id)),
       ),
+      count: jest.fn(async () => (opts.tables ?? []).length),
     },
     import_staging_rows: { count: jest.fn(async () => opts.stagedRows ?? 0) },
     import_sources: {
@@ -180,6 +182,8 @@ function harness(
 }
 
 describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
+  // PDF, photos and free text open with O3: their lane is proven with all on.
+  useImportScope();
   afterEach(() => jest.restoreAllMocks());
 
   it('un PDF escaneado termina en needs_input/ai_consent con sus páginas image como trabajo L, sin tocar el pool', async () => {
@@ -393,6 +397,7 @@ describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
  * que solo se analice ese y que la revisión me diga qué falta por decidir.
  */
 describe('ImportFastLanePipeline · qué archivos analiza y cómo termina (u6-24)', () => {
+  useImportScope();
   const csv = (id: number, extra: Row = {}) => ({ ...source(id, `f${id}.csv`, 'text/csv', CSV), ...extra });
   const covered = { lane: 'fast', format_class: 'sheet', row_count_estimate: 2 };
   const downloads = (h: ReturnType<typeof harness>) => h.s3.downloadFile.mock.calls.map(([key]) => key);
@@ -520,5 +525,58 @@ describe('ImportFastLanePipeline · qué archivos analiza y cómo termina (u6-24
     const h = harness([csv(1)], { run: { status: 'cancelled' } });
     await expect(h.analyze()).rejects.toMatchObject({ name: 'ImportAnalysisCancelledError' });
     expect(h.s3.downloadFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('ImportFastLanePipeline · alcance de B1 (§16.1)', () => {
+  const csv = (id: number) => source(id, `f${id}.csv`, 'text/csv', CSV);
+
+  it.each([
+    ['un PDF', 'compras.csv', PDF_SCAN, /^Todavía no leemos PDF\. Expórtalo a Excel o CSV y súbelo$/],
+    ['una foto', 'factura.csv', PNG, /^Todavía no leemos fotos\./],
+    ['texto sin columnas', 'nota.txt', FREE_TEXT, /^Pega una tabla con columnas/],
+    ['un archivo que nadie reconoce', 'raro.csv', GARBAGE, /^Todavía no leemos este tipo de archivo\./],
+  ])('%s con otro nombre falla por sus bytes: sin trabajo de IA ni permiso', async (_name, file, bytes, message) => {
+    const h = harness([source(1, file, file.endsWith('.txt') ? 'text/plain' : 'text/csv', bytes), csv(2)]);
+    const result = await h.analyze();
+    expect(result).toMatchObject({
+      status: 'ready',
+      error_detail: { sources: [{ source_id: 1, code: 'format_unsupported', message: expect.stringMatching(message) }] },
+    });
+    expect(result).not.toHaveProperty('ai_work');
+    expect(h.pages.classifyPdfPages).not.toHaveBeenCalled();
+    expect(h.updates[0]).toMatchObject({ id: 1, lane: 'fast' });
+    expect(h.plan.forStore).not.toHaveBeenCalled();
+    expect(h.analysed()).toEqual([[2, []]]);
+  });
+
+  it('solo texto sin columnas: el run falla diciendo qué hacer, nunca needs_input(ai_consent)', async () => {
+    await expect(harness([source(1, 'nota.txt', 'text/plain', FREE_TEXT)]).analyze()).rejects.toMatchObject({
+      name: 'ImportAnalysisUnreadableError',
+      userMessage: expect.stringMatching(/^Pega una tabla con columnas/),
+    });
+  });
+
+  it('texto con columnas separadas por |, ; o tabulador se analiza', async () => {
+    const files = ['|', ';', '\t'].map((d, i) =>
+      source(i + 1, 'pegado.txt', 'text/plain', Buffer.from(`sku${d}nombre${d}precio\nA1${d}Camisa${d}10000\nA2${d}Gorra${d}5000\n`)),
+    );
+    const h = harness(files);
+    expect(await h.analyze()).toMatchObject({ status: 'ready' });
+    expect(h.analysed()).toEqual([[1, []], [2, []], [3, []]]);
+  });
+
+  it('más filas por cargar que el máximo: tarjeta sin «Dividir» y el motivo en el run', async () => {
+    const row_limit = { rows: 23_000, max: 10_000, split_max: 100_000, can_split: false, reason: 'Hay 23.000 filas por cargar' };
+    const h = harness([csv(1)], { tables: [{ source_id: 1, status: 'pending', row_count: 0 }], analysed: { row_limit } });
+    expect(await h.analyze()).toMatchObject({
+      status: 'needs_input',
+      needs_input_reason: 'decisions',
+      error_detail: { row_limit },
+    });
+    expect(h.cards.ensure).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 1 }),
+      expect.objectContaining({ kind: 'row_limit', options: [{ value: 'remove_file', label: 'Quitar archivo' }] }),
+    );
   });
 });

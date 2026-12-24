@@ -1,5 +1,6 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
+import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import type { NormalizedTable } from '../../normalize/normalize.types';
 import { ruleLevel } from '../cascade/rule-level';
@@ -97,6 +98,9 @@ function expectRecognised(fixture: SourceExportFixture, target: string) {
   expect(r.outcome.profile).toMatchObject({ system, version });
   return r;
 }
+
+// The profiles cover every module: they are proven with all of them open (O5).
+useImportScope();
 
 describe('catálogo de perfiles de origen · contrato', () => {
   it('cada perfil compila y se registra; un id repetido falla al arrancar', () => {

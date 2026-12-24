@@ -152,6 +152,22 @@ export interface StagingTableRecord {
   created_at?: Date;
 }
 
+/**
+ * `import_tables.decided_by` key: whether the table is history (§18.3), as the
+ * analysis or the last change of its header row read it. It survives a change
+ * of module and a retry. Without it, the table is read when it is needed.
+ */
+export const STOCK_HISTORY_KEY = 'stock_history';
+/** Why a table of history does not load, naming the header or the sheet that says it is. */
+export function stockHistoryMessage(cause: { column?: string; sheet?: string } = {}): string {
+  const said = cause.column
+    ? `La columna «${cause.column}» muestra que esta tabla es un historial`
+    : cause.sheet
+      ? `El nombre «${cause.sheet}» indica que esta tabla es un historial`
+      : 'Esta tabla es un historial';
+  return `${said}: lo que ya pasó no se carga como productos, clientes ni existencias. Tu archivo queda guardado.`;
+}
+
 /** `import_runs.context` key: sources added since the last analysis (§3.1 etapa 0). */
 export const IMPORT_PENDING_ANALYSIS_KEY = 'pending_analysis_sources';
 

@@ -242,7 +242,7 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     ).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ImportRowLimitError);
     expect((error as ImportRowLimitError).atLeast).toBe(false);
-    expect((error as Error).message).toBe('Tu archivo tiene 500 filas; el máximo por importación es 100');
+    expect((error as Error).message).toBe('Tu archivo tiene 500 filas y podemos leer hasta 100. Divide el archivo y súbelo por partes');
   });
 
   it('data reaching row 60.000 through blank rows extracts like it was counted (no false row limit)', async () => {

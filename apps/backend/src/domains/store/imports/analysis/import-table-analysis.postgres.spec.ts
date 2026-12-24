@@ -747,7 +747,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
 
     const book = { Clientes: customers(2), Productos: [PRODUCT_HEADERS, ...products(4)] };
     await addFile(a, run, 'lista v2.xlsx', xlsx(book), source.id);
-    const live = Object.fromEntries((await liveTables(run)).map((t) => [t.locator, t]));
+    const live: Record<string, Row> = Object.fromEntries((await liveTables(run)).map((t) => [t.locator, t]));
     expect(Object.values(live).map((t) => t.target_key).sort()).toEqual(['customers', 'products']);
     expect((await rowsOf(run, live.Productos)).map((r) => [r.data.sku, r.data.name])).toEqual([
       ['SKU-NUEVO', 'Producto 1'],
@@ -1142,5 +1142,180 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     );
     const next = await analyzed(a, { 'dos.csv': file(20) });
     expect(fieldsOf((await tablesOf(next))[0])).toMatchObject({ 'Dato raro': 'description' });
+  });
+
+  // ─── u6-00 · alcance de B1 (§16.1, §18.2, §18.4) ────────────────────────
+
+  const SALES_HEADERS = ['Fecha', 'Producto', 'Cantidad', 'Total'];
+  const sales = (n: number): unknown[][] =>
+    Array.from({ length: n }, (_, i) => ['2025-11-03', `Producto ${i}`, 2, 5000 + i]);
+  const confirmRun = async (store: SpecStore, run: SpecRun) =>
+    inStore(store, async () =>
+      app.get(ImportRunLifecycleService).confirm(run.public_id, { revision: (await runOf(run)).revision }),
+    );
+
+  it('B1 · libro con Productos, Clientes y Ventas: cargan las dos primeras, Ventas sale con su aviso y se confirma', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Productos: [PRODUCT_HEADERS, ...products(3, 700)],
+        Clientes: customers(2),
+        Ventas: [SALES_HEADERS, ...sales(4)],
+      }),
+    });
+    const tables = await tablesOf(run);
+    expect(tables.map((t) => [t.target_key, t.movement, t.unsupported_kind])).toEqual([
+      ['products', 'create', null],
+      ['customers', 'create', null],
+      [null, null, 'historical_sales'],
+    ]);
+    expect(await rowsOf(run, tables[2])).toEqual([]);
+    expect(await runOf(run)).toMatchObject({ status: 'ready' });
+    expect(await review(a, run)).toMatchObject({ confirm_mode: 'load', can_confirm: true });
+    await confirmRun(a, run);
+    expect((await runOf(run)).status).toBe('queued');
+  });
+
+  it('B1 · 500 productos y 12.000 ventas pasan a Revisar: las ventas no cuentan ni ocupan el staging', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Productos: [PRODUCT_HEADERS, ...products(500, 2000)],
+        Ventas: [SALES_HEADERS, ...sales(12_000)],
+      }),
+    });
+    expect(await runOf(run)).toMatchObject({ status: 'ready' });
+    expect(await rowsOf(run)).toHaveLength(500);
+  });
+
+  it('B1 · 10.001 y 23.000 productos: tarjeta row_limit con el total, el máximo y qué hacer, sin escribir ni una fila', async () => {
+    for (const [n, shown] of [[10_001, '10.001'], [23_000, '23.000']] as const) {
+      const run = await analyzed(a, { 'lista.csv': csv([PRODUCT_HEADERS, ...products(n)]) });
+      expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      expect(await rowsOf(run)).toEqual([]);
+      const [card] = (await openCards(run)).filter((c) => c.kind === 'row_limit');
+      expect(card.options).toEqual([{ value: 'remove_file', label: 'Quitar archivo' }]);
+      const view = await review(a, run);
+      expect(view).toMatchObject({ can_confirm: false });
+      expect(view.sources[0].row_limit).toMatchObject({
+        rows: n,
+        max: 10_000,
+        can_split: false,
+        reason: `Hay ${shown} filas por cargar y el máximo por importación es 10.000. Divide el archivo y súbelo por partes`,
+      });
+    }
+  });
+
+  it('B1 · 50.001 filas leídas: row_limit antes de clasificar, aunque sean ventas', async () => {
+    const run = await analyzed(a, { 'ventas.csv': csv([SALES_HEADERS, ...sales(50_001)]) });
+    expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    expect(await tablesOf(run)).toEqual([]);
+    expect((await review(a, run)).sources[0].row_limit).toMatchObject({ rows: 50_001, max: 50_000, can_split: false });
+  });
+
+  it('B1 · un archivo solo con Ventas se confirma con «Guardar archivo»; la otra tienda no lo ve', async () => {
+    const run = await analyzed(a, { 'ventas.csv': csv([SALES_HEADERS, ...sales(5)]) });
+    expect(await review(a, run)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true, missing_permissions: [] });
+    await expect(confirmRun(b, run)).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
+    await confirmRun(a, run);
+    expect(await runOf(run)).toMatchObject({ status: 'queued', context: { confirm: { mode: 'save_only' } } });
+  });
+
+  /** Why the table does not go to Productos by hand (the one module of this app with a stock column). */
+  const refusal = async (run: SpecRun, table: Row): Promise<string> => {
+    const error = await edit(a, run, (s, revision) =>
+      s.moveTable(run.public_id, table.id, { revision, target_key: 'products' }),
+    ).then(() => null, (e) => e);
+    expect(error).toMatchObject({ errorCode: 'IMPORT_ROW_INVALID' });
+    return error.getResponse().message;
+  };
+
+  it('B1 · un kardex con «Cantidad» nunca llega a ajustes de inventario', async () => {
+    const run = await analyzed(a, {
+      'kardex.csv': csv([
+        ['Fecha', 'SKU', 'Producto', 'Tipo de movimiento', 'Cantidad'],
+        ['2025-11-01', 'A1', 'Café', 'Entrada', 10],
+        ['2025-11-02', 'A1', 'Café', 'Salida', 3],
+      ]),
+    });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, status: 'unsupported', unsupported_kind: 'inventory_movements' });
+    expect(await refusal(run, table)).toContain('El nombre «kardex»');
+  });
+
+  it('B1 · un kardex con «Tipo» no pasa a ningún módulo, y el mensaje dice por qué', async () => {
+    const run = await analyzed(a, {
+      'movimientos.csv': csv([
+        ['Fecha', 'SKU', 'Nombre', 'Tipo', 'Cantidad', 'Bodega'],
+        ['2025-11-01', 'A1', 'Café', 'Entrada', 10, 'Principal'],
+        ['2025-11-02', 'B2', 'Té', 'Salida', 3, 'Principal'],
+      ]),
+    });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, status: 'unsupported', unsupported_kind: 'inventory_movements' });
+    expect(await refusal(run, table)).toContain('La columna «Tipo»');
+  });
+
+  it('B1 · un archivo «salidas.csv» lo dice por su nombre', async () => {
+    const run = await analyzed(a, { 'salidas.csv': csv([['SKU', 'Bodega', 'Cantidad'], ['A1', 'Principal', 10], ['B2', 'Principal', 3]]) });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, unsupported_kind: 'inventory_movements' });
+    expect(await refusal(run, table)).toContain('El nombre «salidas»');
+  });
+
+  it('B1 · una lista dudosa pregunta el módulo y respeta lo que la persona elige, también al analizar otra vez', async () => {
+    const run = await analyzed(a, {
+      'conteo.csv': csv([
+        ['SKU', 'Nombre', 'Precio', 'Cantidad', 'Factura'],
+        ['A1', 'Café', 9000, 10, 'FC-1'],
+        ['B2', 'Té', 7000, 3, 'FC-2'],
+      ]),
+    });
+    const list = async () => (await tablesOf(run))[0];
+    expect(await list()).toMatchObject({ target_key: null, unsupported_kind: null, decided_by: { stock_history: false } });
+    expect(await review(a, run)).toMatchObject({ can_confirm: false });
+    await edit(a, run, async (s, revision) => s.moveTable(run.public_id, (await list()).id, { revision, target_key: 'products' }));
+    expect(JSON.stringify((await list()).column_map)).toContain('stock_quantity');
+    await inStore(a, async () =>
+      app.get(ImportRunLifecycleService).analyze(run.public_id, { revision: (await runOf(run)).revision }),
+    );
+    await work(jobOf(a, run, (await runOf(run)).revision));
+    expect(await list()).toMatchObject({ target_key: 'products', decided_by: { stock_history: false } });
+    expect(JSON.stringify((await list()).column_map)).toContain('stock_quantity');
+  });
+
+  it('B1 · un kardex sin fecha y abreviado («Tipo Mov» ENT / SAL) tampoco llega a ajustes', async () => {
+    const run = await analyzed(a, {
+      'existencias.csv': csv([
+        ['Código', 'Producto', 'Tipo Mov', 'Cantidad', 'Bodega'],
+        ['A1', 'Café', 'ENT', 10, 'Principal'],
+        ['A1', 'Café', 'SAL', 3, 'Principal'],
+      ]),
+    });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, status: 'unsupported', unsupported_kind: 'inventory_movements' });
+    expect(await refusal(run, table)).toContain('La columna «Tipo Mov»');
+  });
+
+  it('B1 · una lista «Nombre, Descripción, Precio» carga en Productos, cada columna en su campo', async () => {
+    const run = await analyzed(a, {
+      'lista.csv': csv([
+        ['Nombre', 'Descripción', 'Precio'],
+        ['Café', 'Molido de origen', 9000],
+        ['Té', 'Verde en hojas', 7000],
+      ]),
+    });
+    expect((await tablesOf(run))[0]).toMatchObject({ target_key: 'products', deferred_kind: null });
+    expect((await rowsOf(run)).map((r) => [r.data.name, r.data.description])).toEqual([
+      ['Café', 'Molido de origen'],
+      ['Té', 'Verde en hojas'],
+    ]);
+  });
+
+  it('B1 · un libro de 21 hojas se rechaza con el mensaje nuevo', async () => {
+    const sheets = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`H${i + 1}`, [PRODUCT_HEADERS, ...products(1, i)]]));
+    const run = await upload(a, { 'libro.xlsx': xlsx(sheets) });
+    await work(jobOf(a, run, 0)).catch(() => undefined);
+    expect(JSON.stringify(await runOf(run), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).toContain(
+      'El libro tiene 21 hojas y el máximo son 20. Divide el libro en varios archivos',
+    );
   });
 });

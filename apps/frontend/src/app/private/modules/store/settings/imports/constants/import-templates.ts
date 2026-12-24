@@ -1,4 +1,9 @@
-import type { ImportTargetKey } from '../../../../../../shared/constants/imports-contract';
+import { importMovementEnabled } from '../../../../../../shared/constants/import-decisions';
+import {
+  type ImportTargetKey,
+  type MovementKind,
+  importTargetEnabled,
+} from '../../../../../../shared/constants/imports-contract';
 import { IMPORT_TEMPLATE_LABELS } from './copy/common';
 
 /**
@@ -10,6 +15,8 @@ import { IMPORT_TEMPLATE_LABELS } from './copy/common';
 export interface ImportTemplateEntry {
   /** Module the template belongs to (also the `context` that downloads it directly). */
   target: ImportTargetKey;
+  /** Movement the template is for, when the scope can turn it off on its own. */
+  movement?: MovementKind;
   /** Key of `IMPORT_TEMPLATE_LABELS`. */
   label_key: ImportTemplateLabelKey;
   /** Relative to `environment.apiUrl`, without a leading slash. */
@@ -52,6 +59,8 @@ export const IMPORT_TEMPLATES: readonly ImportTemplateEntry[] = [
   },
   {
     target: 'inventory_adjustments',
+    // It changes the stock of products the store already has.
+    movement: 'stock_adjustment',
     label_key: 'inventory_adjustments',
     path: 'store/inventory/adjustments/bulk/template/download',
     params: { mode: 'example' },
@@ -59,6 +68,12 @@ export const IMPORT_TEMPLATES: readonly ImportTemplateEntry[] = [
   },
 ];
 
-/** Template of a module, or `null` when it has none. */
+/** Templates whose data the importer loads today (`IMPORT_ENABLED_SCOPE`). */
+export const importEnabledTemplates = (): readonly ImportTemplateEntry[] =>
+  IMPORT_TEMPLATES.filter(
+    (entry) => importTargetEnabled(entry.target) && (!entry.movement || importMovementEnabled(entry.movement)),
+  );
+
+/** Template of a module, or `null` when it has none or its load is still off. */
 export const importTemplateFor = (target: ImportTargetKey | null | undefined): ImportTemplateEntry | null =>
-  (target && IMPORT_TEMPLATES.find((entry) => entry.target === target)) || null;
+  (target && importEnabledTemplates().find((entry) => entry.target === target)) || null;

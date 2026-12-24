@@ -431,6 +431,30 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
     });
   });
 
+  it('el hijo se revisa y se confirma de nuevo: no hereda el modo del padre, y un kardex lo sigue siendo (u6-00)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products', { failSku: 'K-2' })]);
+      const { run, job } = await setupRun(h, h.a, skus('K', 2), {
+        context: { module: 'products', confirm: { mode: 'save_only', skip_invalid: true } },
+      });
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET decided_by = '{"stock_history": true, "notices": []}'::jsonb WHERE run_id = $1`,
+        run.id,
+      );
+      const child = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      const [row] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT r.context, t.decided_by FROM import_runs r JOIN import_tables t ON t.run_id = r.id WHERE r.public_id = $1::uuid`,
+        child.public_id,
+      );
+      expect(row.context).toMatchObject({ module: 'products' });
+      expect(row.context).not.toHaveProperty('confirm');
+      expect(row.decided_by).toEqual({ stock_history: true });
+      const [parent] = await h.tx.$queryRawUnsafe<any[]>(`SELECT context FROM import_runs WHERE id = $1`, run.id);
+      expect(parent.context.confirm.mode).toBe('save_only');
+    });
+  });
+
   it('sin filas con error, «Reintentar» responde 409', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [widgetHandler('products')]);

@@ -221,7 +221,7 @@ function countSheet(XLSX, ws, range) {
 function visibleSheets(XLSX, wb) {
   // ods and xls carry no per-sheet ZIP entries to pre-check: the cap applies here.
   if (opts.maxSheets && wb.SheetNames.length > opts.maxSheets) {
-    throw readableError('too_many_sheets', 'El libro tiene ' + wb.SheetNames.length + ' hojas y el máximo son ' + opts.maxSheets + '. Guarda solo las hojas que necesitas e inténtalo otra vez.');
+    throw readableError('too_many_sheets', 'El libro tiene ' + wb.SheetNames.length + ' hojas y el máximo son ' + opts.maxSheets + '. Divide el libro en varios archivos');
   }
   const out = [];
   wb.SheetNames.forEach((name, i) => {
