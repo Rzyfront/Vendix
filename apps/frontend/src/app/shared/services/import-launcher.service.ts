@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { Router } from '@angular/router';
 
+import { IMPORT_ENABLED_SCOPE } from '../constants/import-decisions';
 import type { ImportTargetKey, MovementKind } from '../constants/imports-contract';
 import {
   IMPORTS_BASE_ROUTE,
@@ -24,7 +25,14 @@ export interface ImportLaunchOptions {
 export class ImportLauncher {
   private readonly router = inject(Router);
 
+  /** `true` when lists of this module may show «Importar» in this phase (§16.1). */
+  canOpen(target: ImportTargetKey): boolean {
+    return IMPORT_ENABLED_SCOPE.launch_targets.includes(target);
+  }
+
+  /** Resolves `false` without navigating when the module does not launch the importer yet. */
   open(options: ImportLaunchOptions): Promise<boolean> {
+    if (!this.canOpen(options.target)) return Promise.resolve(false);
     const returnTo = buildImportReturn(this.router.parseUrl(this.router.url));
     return this.router.navigate([IMPORTS_BASE_ROUTE, 'new'], {
       queryParams: {

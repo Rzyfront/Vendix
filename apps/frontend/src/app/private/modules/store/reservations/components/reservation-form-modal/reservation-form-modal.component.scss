@@ -52,7 +52,7 @@
   align-items: center;
   justify-content: center;
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.15);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   flex-shrink: 0;
 }
 
@@ -76,7 +76,7 @@
   white-space: nowrap;
 
   .time-arrow {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     font-weight: 600;
   }
 }
@@ -129,7 +129,7 @@
   align-items: center;
   justify-content: center;
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   margin-bottom: 4px;
 }
 
@@ -271,7 +271,7 @@
   }
 
   .selected-badge {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     flex-shrink: 0;
   }
 
@@ -293,7 +293,7 @@
 
   .duration-badge {
     background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   .price-badge {
@@ -964,7 +964,7 @@
   transition: border-color 0.15s ease, color 0.15s ease;
 
   &.active {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     border-color: var(--color-primary);
   }
 }

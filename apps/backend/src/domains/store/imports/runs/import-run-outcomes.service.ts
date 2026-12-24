@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
+import { formatStoreDate, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
 import {
@@ -10,6 +11,7 @@ import {
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
+import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import {
   IMPORT_RUN_FINISHED_EVENT,
   parseImportVexRowReservation,
@@ -78,11 +80,16 @@ export function importCompletedText(
   number: number,
   status: ImportRunStatus,
   counters: { created: number; updated: number; errors: number },
+  /** Of a partial: while there is no «Deshacer», only until when it can go on (`undo_until`). */
+  partial: { undo: boolean; until: string | null } = { undo: IMPORT_ENABLED_SCOPE.undo, until: null },
+  /** «Guardar archivo» (§18.2): there was nothing to load. */
+  saveOnly = false,
 ): { title: string; body: string } {
   const title = `Importación #${number} terminada`;
   const written = counters.created + counters.updated;
   switch (status) {
     case 'completed':
+      if (saveOnly) return { title, body: 'Tu archivo quedó guardado. No había filas para cargar.' };
       return {
         title,
         body:
@@ -91,6 +98,12 @@ export function importCompletedText(
             : `Se cargaron ${written} registros.`,
       };
     case 'partial':
+      if (!partial.undo) {
+        return {
+          title,
+          body: `Se cargó una parte. Puedes continuar${partial.until ? ` hasta el ${partial.until}` : ' la carga'}.`,
+        };
+      }
       return {
         title,
         body: `La carga quedó a medias: se cargaron ${written} registros. Puedes continuar o deshacer lo cargado.`,
@@ -110,10 +123,15 @@ interface RunFacts {
   store_id: number;
   revision: number;
   completed_at: Date | null;
+  undo_until: Date | null;
   /** Job of the load that just ended: one per «Importar» / «Continuar». */
   apply_job_id: string | null;
   counters: unknown;
+  context: unknown;
 }
+
+const isSaveOnly = (context: unknown): boolean =>
+  (context as { confirm?: { mode?: unknown } } | null)?.confirm?.mode === 'save_only';
 
 const counter = (counters: unknown, key: string): number => {
   if (!counters || typeof counters !== 'object') return 0;
@@ -218,8 +236,10 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         store_id: true,
         revision: true,
         completed_at: true,
+        undo_until: true,
         apply_job_id: true,
         counters: true,
+        context: true,
       },
     })) as RunFacts | null;
   }
@@ -275,7 +295,14 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       updated: counter(run.counters, 'updated'),
       errors: counter(run.counters, 'errors'),
     };
-    const text = importCompletedText(run.number, status, counters);
+    const until =
+      status === 'partial' && run.undo_until
+        ? formatStoreDate(
+            run.undo_until,
+            await resolveStoreTimezoneOrDefault(this.prisma.withoutScope() as unknown as StorePrismaService, run.store_id),
+          )
+        : null;
+    const text = importCompletedText(run.number, status, counters, { undo: IMPORT_ENABLED_SCOPE.undo, until }, isSaveOnly(run.context));
     const type: ImportNotificationType = 'import_completed';
     await this.dispatcher.notify({
       store_id: run.store_id,
@@ -311,8 +338,10 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         store_id: true,
         revision: true,
         completed_at: true,
+        undo_until: true,
         apply_job_id: true,
         counters: true,
+        context: true,
         status: true,
       },
     })) as (RunFacts & { status: ImportRunStatus }) | null;

@@ -11,6 +11,7 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subscription } from 'rxjs';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import {
   OptionDeltaParts,
@@ -43,23 +44,51 @@ export const EMPTY_OPTION_STATE: ProductOptionSelectorState = {
   selection: null,
 };
 
+export const OPTION_GROUPS_LOAD_FAILED_MESSAGE =
+  'No pudimos cargar las adiciones de este producto. Reintenta para agregarlo.';
+
+/** Sin saber los grupos no se puede agregar: bloquea igual que un obligatorio pendiente. */
+const LOAD_FAILED_STATE: ProductOptionSelectorState = {
+  hasGroups: true,
+  valid: false,
+  hint: OPTION_GROUPS_LOAD_FAILED_MESSAGE,
+  selection: null,
+};
+
+/** En la mesa no hay pago que frene la línea: se espera a conocer los grupos. */
+const LOADING_STATE: ProductOptionSelectorState = {
+  hasGroups: true,
+  valid: false,
+  hint: null,
+  selection: null,
+};
+
 /**
  * Selector de adiciones (grupos de opciones) de un producto en la tienda en
  * línea. Si el endpoint no devuelve grupos no pinta nada, así el detalle y la
- * vista rápida quedan exactamente como antes. Las adiciones solo se venden en
- * pedidos programados: en mesa (QR) no se cargan y el checkout exige la franja.
+ * vista rápida quedan exactamente como antes. En la mesa (QR) funciona igual
+ * cuando el comensal pide a la cuenta abierta; en los demás modos de mesa no se
+ * puede pedir y no se cargan.
  */
 @Component({
   selector: 'app-product-option-selector',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (groups().length > 0) {
+    @if (loadFailed()) {
+      <div class="pos-options" role="alert">
+        <p class="pos-options__hint">{{ loadFailedMessage }}</p>
+        <button
+          type="button"
+          class="pos-options__retry"
+          [disabled]="loading()"
+          (click)="load()"
+        >
+          {{ loading() ? 'Cargando…' : 'Reintentar' }}
+        </button>
+      </div>
+    } @else if (groups().length > 0) {
       <section class="pos-options" aria-label="Adiciones">
-        <p class="pos-options__note">
-          Las adiciones son para pedidos programados: al pagar eliges el día y
-          la hora de entrega.
-        </p>
         @for (group of groups(); track group.id) {
           <fieldset class="pos-group">
             <legend class="pos-group__title">
@@ -174,10 +203,21 @@ export const EMPTY_OPTION_STATE: ProductOptionSelectorState = {
         font-size: var(--fs-sm);
         color: var(--color-warning, var(--color-text-secondary));
       }
-      .pos-options__note {
-        margin: 0;
-        font-size: var(--fs-xs);
-        color: var(--color-text-secondary);
+      .pos-options__retry {
+        align-self: flex-start;
+        min-height: 44px;
+        padding: 0.5rem 1rem;
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        background: var(--color-surface, var(--color-background));
+        color: var(--color-text-primary);
+        font-size: var(--fs-sm);
+        font-weight: var(--fw-medium);
+        cursor: pointer;
+      }
+      .pos-options__retry:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
       }
       .pos-options__total {
         margin: 0;
@@ -201,6 +241,24 @@ export class ProductOptionSelectorComponent {
 
   readonly groups = signal<EcommerceProductOptionGroup[]>([]);
   readonly selectedIds = signal<number[]>([]);
+  /** Hay una consulta de grupos en curso (también al reintentar). */
+  readonly loading = signal(false);
+  /** La última consulta de grupos falló por red o por el servidor. */
+  private readonly loadError = signal(false);
+  /**
+   * La falla solo bloquea si el producto puede tener adiciones: las tiene, o
+   * aún no se sabe. Al ser `computed` se corrige solo si la lista llega
+   * después de la falla.
+   */
+  readonly loadFailed = computed(
+    () => this.loadError() && this.optionsService.mayHaveOptions(this.productId()),
+  );
+  /** Mesa (QR) donde no se pide a la cuenta: el producto se ve sin adiciones. */
+  private readonly skipsOptions = computed(
+    () => this.tableContext.isActive() && !this.tableContext.isOpenTab(),
+  );
+  readonly loadFailedMessage = OPTION_GROUPS_LOAD_FAILED_MESSAGE;
+  private loadSubscription?: Subscription;
 
   /** Mínimo efectivo: un grupo obligatorio exige al menos 1. */
   private requiredCount(g: EcommerceProductOptionGroup): number {
@@ -230,6 +288,14 @@ export class ProductOptionSelectorComponent {
   );
 
   readonly state = computed<ProductOptionSelectorState>(() => {
+    if (this.loadFailed()) return LOAD_FAILED_STATE;
+    if (
+      this.loading() &&
+      this.tableContext.isOpenTab() &&
+      this.optionsService.mayHaveOptions(this.productId())
+    ) {
+      return LOADING_STATE;
+    }
     const groups = this.groups();
     if (groups.length === 0) return EMPTY_OPTION_STATE;
     let hint: string | null = null;
@@ -267,25 +333,46 @@ export class ProductOptionSelectorComponent {
   });
 
   constructor() {
-    // Carga los grupos al cambiar de producto y reinicia la selección.
+    // Carga los grupos al cambiar de producto, o cuando el QR termina de
+    // resolver el modo de la mesa, y reinicia la selección.
     effect(() => {
-      const id = this.productId();
-      untracked(() => {
-        this.groups.set([]);
-        this.selectedIds.set([]);
-        // En mesa no hay pedido programado: el producto se pide sin adiciones.
-        if (this.tableContext.isActive()) return;
-        this.optionsService
-          .getForProduct(id)
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe((groups) => this.groups.set(groups));
-      });
+      this.productId();
+      this.skipsOptions();
+      untracked(() => this.load());
     });
     // Notifica al padre cada cambio de estado.
     effect(() => {
       const s = this.state();
       untracked(() => this.stateChange.emit(s));
     });
+  }
+
+  /** Carga (o reintenta) los grupos del producto actual. */
+  load(): void {
+    this.loadSubscription?.unsubscribe();
+    this.groups.set([]);
+    this.selectedIds.set([]);
+    if (this.skipsOptions()) {
+      this.loadError.set(false);
+      this.loading.set(false);
+      return;
+    }
+    // El aviso de falla (y el bloqueo) sigue hasta que un reintento responda.
+    this.loading.set(true);
+    this.loadSubscription = this.optionsService
+      .getForProduct(this.productId())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (groups) => {
+          this.groups.set(groups);
+          this.loadError.set(false);
+          this.loading.set(false);
+        },
+        error: () => {
+          this.loadError.set(true);
+          this.loading.set(false);
+        },
+      });
   }
 
   delta(value: string | number): number {

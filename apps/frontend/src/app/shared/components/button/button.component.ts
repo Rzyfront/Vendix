@@ -15,6 +15,8 @@ export type ButtonVariant =
   /** Acción de IA: gradiente + glow + shimmer al hover (Vendix AI Style). */
   | 'ai';
 export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
+/** Lado del texto en que va el ícono proyectado con `slot="icon"`. */
+export type ButtonIconPosition = 'left' | 'right';
 
 @Component({
   selector: 'app-button',
@@ -23,6 +25,7 @@ export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
   host: {
     '[class.icon-only-mobile]': 'iconOnlyMobile()',
     '[class.w-full]': 'fullWidth()',
+    '[class.icon-right]': "iconPosition() === 'right'",
   },
   template: `
     <button
@@ -74,8 +77,12 @@ export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
       }
 
       /* Contenido del botón - adaptativo */
+      /* Texto e icono SIEMPRE en una sola línea (sin salto): la altura queda
+         la del tamaño (h-8/h-9 en sm) aunque el ancho apriete. */
       .btn-content {
         display: flex;
+        flex-wrap: nowrap;
+        white-space: nowrap;
         align-items: center;
         justify-content: center;
         gap: 0.375rem;
@@ -96,6 +103,21 @@ export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
       .btn-icon {
         display: inline-flex;
         flex-shrink: 0;
+      }
+
+      /* iconPosition="right": el ícono va después del texto (y del spinner). */
+      :host.icon-right .btn-icon {
+        order: 1;
+      }
+
+      /* Red de seguridad: un <app-icon> metido en el texto (sin slot="icon")
+         no puede partir el botón en dos líneas. El svg de lucide es block
+         (preflight de Tailwind) y, dentro de un inline, fuerza un salto; como
+         inline-flex se queda en la misma línea que el texto. Solo afecta a
+         app-icon: el contenido multilínea a propósito no cambia. */
+      .btn-text ::ng-deep app-icon {
+        display: inline-flex;
+        vertical-align: middle;
       }
 
       .btn-icon:empty {
@@ -127,23 +149,23 @@ export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
 
       /* Colored glow shadows - POS style */
       .btn-shadow-primary {
-        box-shadow: 0 4px 12px rgba(var(--color-primary-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-primary-rgb), 0.3));
       }
 
       .btn-shadow-secondary {
-        box-shadow: 0 4px 12px rgba(var(--color-secondary-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-secondary-rgb), 0.3));
       }
 
       .btn-shadow-danger {
-        box-shadow: 0 4px 12px rgba(var(--color-destructive-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-destructive-rgb), 0.3));
       }
 
       .btn-shadow-success {
-        box-shadow: 0 4px 12px rgba(var(--color-success-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-success-rgb), 0.3));
       }
 
       .btn-shadow-warning {
-        box-shadow: 0 4px 12px rgba(var(--color-warning-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-warning-rgb), 0.3));
       }
 
       /* ── Outline: "hover filled" ──
@@ -159,32 +181,37 @@ export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
       .btn-outline-border {
         --btn-outline-rgb: var(--color-primary-rgb);
         --btn-outline-fill: var(--color-primary);
+        --btn-outline-text: var(--vx-primary-text, var(--color-primary));
         --btn-outline-on: var(--color-text-on-primary);
       }
 
       .btn-outline-secondary-border {
         --btn-outline-rgb: var(--color-secondary-rgb);
         --btn-outline-fill: var(--color-secondary);
-        --btn-outline-on: var(--color-text-on-primary);
+        --btn-outline-text: var(--vx-secondary-text, var(--color-secondary));
+        --btn-outline-on: var(--vx-on-secondary, var(--color-text-on-primary));
       }
 
       .btn-outline-danger-border {
-        --btn-outline-rgb: var(--color-destructive-rgb);
-        --btn-outline-fill: var(--color-destructive);
-        --btn-outline-on: var(--color-text-on-primary);
+        --btn-outline-rgb: var(--vx-danger-line-rgb, var(--color-destructive-rgb));
+        --btn-outline-fill: var(--vx-danger-fill, var(--color-destructive));
+        --btn-outline-text: var(--vx-danger-text, var(--color-destructive));
+        --btn-outline-on: var(--vx-on-semantic, var(--color-text-on-primary));
       }
 
       /* Naranja claro: el blanco no llega a contraste legible, va texto oscuro. */
       .btn-outline-warning-border {
         --btn-outline-rgb: var(--color-warning-rgb);
         --btn-outline-fill: var(--color-warning);
+        --btn-outline-text: var(--vx-warning-text, var(--color-warning));
         --btn-outline-on: var(--color-text-on-warning, #1c1917);
       }
 
       .btn-outline-success-border {
         --btn-outline-rgb: var(--color-success-rgb);
-        --btn-outline-fill: var(--color-success);
-        --btn-outline-on: var(--color-text-on-primary);
+        --btn-outline-fill: var(--vx-success-fill, var(--color-success));
+        --btn-outline-text: var(--vx-success-text, var(--color-success));
+        --btn-outline-on: var(--vx-on-semantic, var(--color-text-on-primary));
       }
 
       /* Sin background en reposo a propósito: el fondo por defecto ya es
@@ -220,6 +247,11 @@ export class ButtonComponent {
   readonly iconOnlyMobile = input(false);
   readonly customClasses = input('');
   /**
+   * Lado del ícono (`slot="icon"`) respecto al texto. Por defecto a la
+   * izquierda, como siempre; `'right'` para flechas de «Siguiente», «Ver todas»…
+   */
+  readonly iconPosition = input<ButtonIconPosition>('left');
+  /**
    * Nombre accesible del botón, para los que sólo llevan icono.
    *
    * Va en el `<button>` interno y no en el host: `aria-label` sobre
@@ -238,6 +270,8 @@ export class ButtonComponent {
 
   get buttonClasses(): string {
     const baseClasses = [
+      // Marcas que lee src/styles/ui-volume.scss (QUI-1340).
+      'vx-btn',
       'font-semibold',
       'rounded-xl',
       'transition-all',
@@ -272,6 +306,7 @@ export class ButtonComponent {
     // Variant classes — POS-inspired style
     const variantClasses = {
       primary: [
+        'vx-btn--solid',
         'bg-[var(--color-primary)]',
         'hover:brightness-110',
         'text-[var(--color-text-on-primary)]',
@@ -279,6 +314,7 @@ export class ButtonComponent {
         'btn-shadow-primary',
       ],
       secondary: [
+        'vx-btn--solid',
         'bg-[var(--color-secondary)]',
         'hover:brightness-110',
         'text-[var(--color-text-on-secondary)]',
@@ -286,51 +322,59 @@ export class ButtonComponent {
         'btn-shadow-secondary',
       ],
       outline: [
+        'vx-btn--outline',
         'btn-outline-border',
         'btn-outline-fill',
-        'text-[var(--color-primary)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-[var(--color-primary)]/50',
       ],
       'outline-secondary': [
+        'vx-btn--outline',
         'btn-outline-secondary-border',
         'btn-outline-fill',
-        'text-[var(--color-secondary)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-[var(--color-secondary)]/50',
       ],
       'outline-danger': [
+        'vx-btn--outline',
         'btn-outline-danger-border',
         'btn-outline-fill',
-        'text-[var(--color-destructive)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-[var(--color-destructive)]/50',
       ],
       'outline-warning': [
+        'vx-btn--outline',
         'btn-outline-warning-border',
         'btn-outline-fill',
-        'text-[var(--color-warning)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-orange-500/50',
       ],
       'outline-success': [
+        'vx-btn--outline',
         'btn-outline-success-border',
         'btn-outline-fill',
-        'text-[var(--color-success)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-[var(--color-success)]/50',
       ],
       ghost: [
+        'vx-btn--ghost',
         'text-[var(--color-text-primary)]',
         'hover:bg-[var(--color-background)]',
         'focus:ring-[var(--color-border)]',
       ],
       danger: [
-        'bg-[var(--color-destructive)]',
-        'hover:brightness-110',
-        'text-[var(--color-text-on-primary)]',
+        'vx-btn--solid',
+        'bg-[var(--vx-danger-fill,var(--color-destructive))]',
+        'hover:brightness-[var(--vx-semantic-hover,1.1)]',
+        'text-[color:var(--vx-on-semantic,var(--color-text-on-primary))]',
         'focus:ring-[var(--color-destructive)]/50',
         'btn-shadow-danger',
       ],
       success: [
-        'bg-[var(--color-success)]',
-        'hover:brightness-110',
-        'text-[var(--color-text-on-primary)]',
+        'vx-btn--solid',
+        'bg-[var(--vx-success-fill,var(--color-success))]',
+        'hover:brightness-[var(--vx-semantic-hover,1.1)]',
+        'text-[color:var(--vx-on-semantic,var(--color-text-on-primary))]',
         'focus:ring-[var(--color-success)]/50',
         'btn-shadow-success',
       ],

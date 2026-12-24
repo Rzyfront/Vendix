@@ -1,5 +1,6 @@
 import {
   IsArray,
+  IsBoolean,
   IsEmail,
   IsIn,
   IsNumber,
@@ -13,6 +14,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import { DOCUMENT_TYPE_CODES } from '../../../../common/constants/document-types';
 import { DocumentNumberMatchesType } from '../../../../common/validators/document-number.validator';
+import { parseConsentCell } from '../consent/customer-consent';
 
 /**
  * Re-export del shape canónico de error de carga masiva. La definición
@@ -140,6 +142,25 @@ export class BulkCustomerItemDto {
   @IsString({ message: 'El teléfono de la sede debe ser texto' })
   @MaxLength(50)
   location_phone?: string;
+
+  /**
+   * QUI-1217 · «Permiso para comunicarnos contigo» («Sí» / «No»). Vacío =
+   * sin dato (decisión 7C: cuenta como aceptado).
+   */
+  @ApiPropertyOptional({ example: 'Sí' })
+  // Raw cell (`obj[key]`): implicit conversion would turn «No» into true.
+  @Transform(({ obj, key }) => parseConsentCell((obj as Record<string, unknown>)[key]))
+  @IsOptional()
+  @IsBoolean({ message: 'El permiso de comunicación debe ser «Sí» o «No»' })
+  contact_consent?: boolean;
+
+  /** QUI-1217 · «Publicidad inteligente a tu medida» («Sí» / «No»). */
+  @ApiPropertyOptional({ example: 'Sí' })
+  // Raw cell (`obj[key]`): implicit conversion would turn «No» into true.
+  @Transform(({ obj, key }) => parseConsentCell((obj as Record<string, unknown>)[key]))
+  @IsOptional()
+  @IsBoolean({ message: 'El permiso de publicidad inteligente debe ser «Sí» o «No»' })
+  smart_ads_consent?: boolean;
 
   @ApiPropertyOptional({ example: 3 })
   @IsNumber({}, { message: 'El número de fila debe ser numérico' })

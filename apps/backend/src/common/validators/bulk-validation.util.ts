@@ -69,7 +69,7 @@ export const CONSTRAINT_SUGGESTIONS: Record<string, string> = {
   isIn:
     'Usa uno de los códigos válidos (CC, CE, NIT, TI, PA, etc.). Revisa la hoja "Instrucciones" de la plantilla.',
   DocumentNumberMatchesType:
-    'Revisa que la cantidad de dígitos coincida con el tipo de documento (CC: 6-10, NIT: 9 + dígito de verificación, etc.).',
+    'Revisa que la cantidad de dígitos coincida con el tipo de documento (CC: 6-10, NIT: 9 + dígito de verificación, PPT: solo números, 1-8, etc.).',
 };
 
 /**

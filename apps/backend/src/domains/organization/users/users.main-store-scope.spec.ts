@@ -107,6 +107,7 @@ function build() {
     staffProvisioning as never,
     {} as never,
     usernames as never,
+    { afterPasswordSet: jest.fn() } as never,
   );
   return { prisma, tx, staffProvisioning, service };
 }

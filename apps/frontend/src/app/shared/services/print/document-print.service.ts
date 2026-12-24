@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
+import { MonoTypeOperatorFunction, firstValueFrom, identity, timeout } from 'rxjs';
 
 import {
   PRINT_DEFAULTS,
@@ -8,7 +8,7 @@ import {
   PrintFormat,
   ReceiptsSettings,
 } from '../../../core/models/store-settings.interface';
-import { PrintFormatType } from '../../../core/models/print-formats.model';
+import { PrintFormatType, ResolvedPrintDocument } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { isPaperAutoPrintOn, requiresPosAutoEmit } from './pos-auto-print-policy';
@@ -50,6 +50,16 @@ const DOCUMENT_READY_TIMEOUT_MS = 3_000;
  * otherwise leave `img.decode()` pending forever and no dialog would ever open.
  */
 const IMAGE_DECODE_TIMEOUT_MS = 15_000;
+
+/**
+ * QUI-1324 — rótulo pequeño de una cuenta que todavía no se ha pagado. Lo
+ * comparten el tiquete del gateway (orden sin pagar) y el tiquete local del
+ * carrito sin orden, para que el papel diga lo mismo en los dos caminos.
+ * Estilos inline: viaja a un iframe sin las hojas de la app.
+ */
+export const PRE_BILL_NOTICE_HTML =
+  '<div class="vx-pre-bill-notice" style="text-align:center;font-family:Arial,sans-serif;' +
+  'font-size:10px;line-height:1.2;margin:0 0 4px;box-sizing:border-box;max-width:100%;">Pre-cuenta</div>';
 
 /**
  * Backstop for removing the print iframe when `afterprint` never fires (it does
@@ -324,10 +334,12 @@ export class DocumentPrintService {
    * backend only emits automatically with `auto_emit` on, so a stale `true`
    * finds no issued e-invoice to print in the POS auto-print wait.
    */
-  async canAutoPrint(formatType: PrintFormatType): Promise<boolean> {
+  async canAutoPrint(formatType: PrintFormatType, timeoutMs?: number): Promise<boolean> {
     try {
       if (requiresPosAutoEmit(formatType) && !this.posAutoEmitOn()) return false;
-      const detail = await firstValueFrom(this.gatewayClient.getFormatDetail(formatType));
+      const detail = await firstValueFrom(
+        this.gatewayClient.getFormatDetail(formatType).pipe(this.requestLimit(timeoutMs)),
+      );
       return (
         detail.is_active &&
         isPaperAutoPrintOn(formatType, detail.definition?.paper?.auto_print)
@@ -337,6 +349,11 @@ export class DocumentPrintService {
       // automatic print based on stale legacy settings.
       return false;
     }
+  }
+
+  /** Cancels a gateway request that does not answer in time (no limit by default). */
+  private requestLimit<T>(timeoutMs?: number): MonoTypeOperatorFunction<T> {
+    return timeoutMs ? timeout<T, T>({ first: timeoutMs }) : identity;
   }
 
   /** `invoicing.pos.auto_emit` of the current store (default off). */
@@ -513,8 +530,13 @@ export class DocumentPrintService {
     title?: string;
     trigger?: PrintTrigger;
     fallbackRequest?: PrintRequest;
+    /** Limit for each gateway request; past it the print counts as failed. */
+    timeoutMs?: number;
   }): Promise<PrintResult | null> {
-    if (params.trigger === 'automatic' && !(await this.canAutoPrint(params.formatType))) {
+    if (
+      params.trigger === 'automatic' &&
+      !(await this.canAutoPrint(params.formatType, params.timeoutMs))
+    ) {
       return {
         documents: 0,
         pages: 0,
@@ -525,7 +547,9 @@ export class DocumentPrintService {
 
     try {
       const response = await firstValueFrom(
-        this.gatewayClient.renderDocument(params.formatType, params.documentId, 'html'),
+        this.gatewayClient
+          .renderDocument(params.formatType, params.documentId, 'html')
+          .pipe(this.requestLimit(params.timeoutMs)),
       );
 
       if (response && response.html) {
@@ -649,6 +673,33 @@ export class DocumentPrintService {
   }
 
   /**
+   * QUI-1324 — resuelve el destino de impresión. Con `includePaymentStatus`
+   * pide además `payment_pending`. Si el backend todavía no conoce el campo
+   * (despliegue escalonado: el `ValidationPipe` rechaza propiedades no
+   * declaradas con 400), reintenta sin él: el tiquete sale sin rótulo, como
+   * con un backend anterior, en vez de dejar el botón sin imprimir.
+   */
+  private async resolveForPrint(
+    documentType: 'pos_order' | 'pos_invoice',
+    documentId: number,
+    includePaymentStatus: boolean,
+  ): Promise<ResolvedPrintDocument> {
+    if (!includePaymentStatus) {
+      return firstValueFrom(this.gatewayClient.resolveDocument(documentType, documentId, 'html'));
+    }
+    try {
+      return await firstValueFrom(
+        this.gatewayClient.resolveDocument(documentType, documentId, 'html', {
+          includePaymentStatus: true,
+        }),
+      );
+    } catch (err) {
+      if ((err as { status?: number } | null)?.status !== 400) throw err;
+      return firstValueFrom(this.gatewayClient.resolveDocument(documentType, documentId, 'html'));
+    }
+  }
+
+  /**
    * [print-fiscal-gate P3] — Single entry FE para imprimir un documento POS.
    *
    * 1. Consulta `/resolve-for-document` para que el backend decida formato y
@@ -665,9 +716,18 @@ export class DocumentPrintService {
     documentId: number;
     title?: string;
     trigger?: PrintTrigger;
+    /**
+     * QUI-1324 — «Imprimir ticket»: si el backend dice que la cuenta sigue sin
+     * pagar (`payment_pending`), el tiquete POS sale con un «Pre-cuenta»
+     * pequeño. La FE nunca se rotula. Sin la opción (post-venta, masiva) el
+     * papel sale como siempre.
+     */
+    markPreBill?: boolean;
   }): Promise<PrintResult> {
-    const resolved = await firstValueFrom(
-      this.gatewayClient.resolveDocument(params.documentType, params.documentId, 'html'),
+    const resolved = await this.resolveForPrint(
+      params.documentType,
+      params.documentId,
+      params.markPreBill === true,
     );
 
     if (params.trigger === 'automatic' && !(await this.canAutoPrint(resolved.format_type))) {
@@ -693,11 +753,22 @@ export class DocumentPrintService {
       );
     }
 
-    // Tienda FE-capaz sin factura emitida: el gate devuelve el ticket como
-    // salida honesta (`fe_pending_emission`). Rotularlo evita que el cliente
-    // lo confunda con la factura electrónica que viene después.
     if (resolved.reason === 'fe_pending_emission') {
+      // Tienda FE-capaz sin factura emitida: el gate devuelve el ticket como
+      // salida honesta (`fe_pending_emission`). Rotularlo evita que el cliente
+      // lo confunda con la factura electrónica que viene después. Se conserva
+      // también en la pre-cuenta: la leyenda del pie que dice que no es FE la
+      // puede apagar el comercio en el Hub.
       response.html = this.withPendingFeNotice(response.html);
+    }
+    // QUI-1324 — cuenta sin pagar: «Pre-cuenta» pequeño al inicio del tiquete
+    // (encima del recuadro de copia informativa cuando la tienda tiene FE).
+    const isPreBill =
+      params.markPreBill === true &&
+      resolved.payment_pending === true &&
+      resolved.format_type === 'pos_sale_ticket';
+    if (isPreBill) {
+      response.html = this.withPreBillNotice(response.html);
     }
 
     const requestedFormat = resolved.format_type as unknown as PrintFormat;
@@ -770,6 +841,14 @@ export class DocumentPrintService {
       return documentHtml.replace(/<body[^>]*>/i, (m) => `${m}${notice}`);
     }
     return `${notice}${documentHtml}`;
+  }
+
+  /** QUI-1324 — inserta el «Pre-cuenta» pequeño al inicio del `<body>`. */
+  private withPreBillNotice(documentHtml: string): string {
+    if (/<body[^>]*>/i.test(documentHtml)) {
+      return documentHtml.replace(/<body[^>]*>/i, (m) => `${m}${PRE_BILL_NOTICE_HTML}`);
+    }
+    return `${PRE_BILL_NOTICE_HTML}${documentHtml}`;
   }
 
   /**

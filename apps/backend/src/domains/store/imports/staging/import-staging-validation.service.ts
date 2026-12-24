@@ -1,14 +1,24 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   isImportTargetKey,
+  type FieldSpec,
   type ImportDecisionKind,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportStagingRow,
   type MovementKind,
 } from '../contracts/imports-contract';
+import { decideHomonyms, derivedIssues, type HomonymRow } from '../match/import-existing.core';
+import {
+  IMPORT_EXISTING_CODES,
+  hasExistingHooks,
+  importKeepsExisting,
+  type ImportExistingHooks,
+  type ImportMatchRow,
+} from '../match/import-existing.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import {
   ImportStagingDecisionsService,
@@ -25,16 +35,21 @@ import {
 import {
   compileLayout,
   entryRef,
+  fieldReadings,
   layoutRow,
   matchKeyOf,
   readColumnMap,
   readLayoutOps,
   readRaw,
   rowData,
+  virtualColumns,
+  writtenTexts,
   type CompiledLayout,
+  type FieldReading,
 } from './staging-layout';
 import {
   STAGING_IGNORED_TABLE_STATUSES,
+  isStagingTableReplaced,
   type StagingRaw,
   type StagingRowRecord,
   type StagingRowUpdate,
@@ -45,6 +60,7 @@ import {
 /** Minimal handler surface the validation needs (registry entries, F0 or v2). */
 interface ValidatingHandler {
   matchKeys: readonly (readonly string[])[];
+  fields?: readonly FieldSpec[];
   validateRows(
     rows: ImportStagingRow[],
     scope: {
@@ -62,14 +78,26 @@ interface TableValidationContext {
   table: StagingTableRecord;
   layout: CompiledLayout;
   columns: { ref: string; field: string }[];
+  /** What each field of the target expects of its cell (`rowData`). */
+  fields: ReadonlyMap<string, FieldReading>;
   handler: ValidatingHandler | null;
   lookup: ImportLookupSpec | null;
+  /** Rule of the repeated rows (§18.4.1); `null` when the target or the movement has none. */
+  existing: ImportExistingHooks | null;
+  /** What that rule says of rows that stay in the load, by row id. */
+  notices: Map<number, ImportRowIssue[]>;
   decisions: Partial<Record<ImportDecisionKind, string>>;
   /** Resolver hits of this pass, by row id (`null` = looked up, no record). */
   hits: Map<number, ImportLookupHit | null>;
+  /** Stops a long pass between pages (`revalidateTable`). */
+  checkpoint?: () => Promise<void>;
 }
 
 const PAGE = IMPORT_LIMITS.validatePageSize;
+
+/** What the homonyms of a file need of its rows. */
+const HOMONYM_COLUMNS = { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true } as const;
+type HomonymRecord = Pick<StagingRowRecord, keyof typeof HOMONYM_COLUMNS>;
 
 const DUPLICATE_OPTIONS = [
   { value: 'keep_last', label: 'Quedarme con la última' },
@@ -88,7 +116,7 @@ const issue = (code: string, message: string, severity: 'error' | 'warning' = 'w
   severity,
 });
 
-const DUPLICATE_ISSUE = issue('duplicate_in_file', 'Esta fila se repite en el archivo: se cargará la otra.');
+const DUPLICATE_ISSUE = issue('duplicate_in_file', 'Esta fila se repite en el archivo: solo se tiene en cuenta la otra.');
 const REACTIVATE_ISSUE = issue('will_reactivate', 'Se reactivará');
 const INACTIVE_ISSUE = issue('inactive_record', 'El registro existe pero está inactivo: decide si reactivarlo.');
 const INACTIVE_SKIPPED_ISSUE = issue('inactive_skipped', 'El registro está inactivo: la fila se omite.');
@@ -96,6 +124,29 @@ const ARCHIVED_NEW_ISSUE = issue(
   'archived_record_new',
   'Se creará un registro nuevo: el anterior quedó archivado.',
 );
+
+/** Issues of the repeated rows a validation of the target does not know about. */
+const EXISTING_NOTICE_CODES: ReadonlySet<string> = new Set([
+  IMPORT_EXISTING_CODES.derived,
+  IMPORT_EXISTING_CODES.conflict,
+  IMPORT_EXISTING_CODES.sameName,
+  IMPORT_EXISTING_CODES.sameNameInFile,
+]);
+
+/**
+ * What a target says about bringing back an archived record. A table that only
+ * creates never does it, so on a row with two keys of two records it would
+ * advise a movement that is off.
+ */
+const REACTIVATION_CODES: ReadonlySet<string> = new Set([
+  'will_reactivate',
+  'reactivation_keeps_data',
+  'reactivate_inactive',
+  'reactivate_needs_update',
+]);
+
+const existingNotices = (errors: unknown): ImportRowIssue[] =>
+  (Array.isArray(errors) ? (errors as ImportRowIssue[]) : []).filter((i) => EXISTING_NOTICE_CODES.has(i?.code));
 
 const statusOf = (issues: ImportRowIssue[]): 'valid' | 'warning' | 'error' =>
   issues.some((i) => i.severity === 'error')
@@ -128,9 +179,13 @@ export class ImportStagingValidationService {
     private readonly decisions: ImportStagingDecisionsService,
   ) {}
 
-  /** Whole table: after the analysis, a mapping or layout change, a move. */
-  async revalidateTable(run: StagingRunRecord, tableId: bigint): Promise<void> {
-    const ctx = await this.contextOf(run, tableId);
+  /**
+   * Whole table: after the analysis, a mapping or layout change, a move.
+   * `checkpoint` (analysis only) runs before each page and stops the work by
+   * throwing; running it again starts the table over.
+   */
+  async revalidateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
+    const ctx = { ...(await this.contextOf(run, tableId)), checkpoint };
 
     // 1. Projection, page by page (resets actions; duplicates come next).
     await this.forEachPage(ctx, async (rows) => {
@@ -145,6 +200,7 @@ export class ImportStagingValidationService {
     //    siblings it reads back from the staging) already sees the record each
     //    row matched (§3.1 etapa 6 before etapa 7).
     await this.forEachPage(ctx, async (rows) => {
+      await this.markExisting(ctx, rows);
       await this.resolvePage(ctx, rows);
     });
 
@@ -154,6 +210,12 @@ export class ImportStagingValidationService {
       personInactive += await this.validatePage(ctx, rows);
     });
     await this.syncReactivationCard(ctx, personInactive, true);
+
+    // 5. Homonyms inside the file, in the order of its sheets and rows, among
+    //    the rows that will be created (§18.4.1, R21-6): decided here once,
+    //    never at load. Also when the table is no longer of customers: the next
+    //    sheets were compared with it.
+    await this.revalidateHomonyms(run, ctx.table, checkpoint);
 
     const total = await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: tableId } });
     await this.prisma.import_tables.updateMany({
@@ -169,10 +231,33 @@ export class ImportStagingValidationService {
   async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[]): Promise<void> {
     if (rowIds.length === 0) return;
     const ctx = await this.contextOf(run, tableId);
-    const subset = await this.rowsByIds(run.id, tableId, rowIds);
+    // What the rows said before the edit also decided the ones with their name.
+    const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
+    const touched = await this.validateSubset(ctx, rowIds);
+    if (ctx.existing?.homonymOf) await this.redecideHomonyms(ctx, before, touched);
+  }
+
+  /** {@link revalidateRows} without the homonyms of the file; returns the ids it validated. */
+  private async validateSubset(ctx: TableValidationContext, rowIds: bigint[]): Promise<bigint[]> {
+    const { run } = ctx;
+    const tableId = ctx.table.id;
+    let subset = await this.rowsByIds(run.id, tableId, rowIds);
+    // The rows whose verdict depended on what these said before the edit…
+    subset = await this.withTogether(ctx, subset, subset);
     const oldKeys = subset.map((r) => r.match_key).filter((k): k is string => !!k);
-    const projected = subset.map((row) => this.project(ctx, row));
+    let projected = subset.map((row) => this.project(ctx, row));
     await this.repo.updateRows(ctx.tenant, run.id, projected);
+    if (ctx.existing) {
+      // …and on what they say now.
+      const before = subset.length;
+      const now = (await this.rowsByIds(run.id, tableId, subset.map((r) => r.id))).filter((r) => !r.excluded);
+      subset = await this.withTogether(ctx, subset, now);
+      const added = subset.slice(before);
+      oldKeys.push(...added.map((r) => r.match_key).filter((k): k is string => !!k));
+      const more = added.map((row) => this.project(ctx, row));
+      await this.repo.updateRows(ctx.tenant, run.id, more);
+      projected = [...projected, ...more];
+    }
     const newKeys = projected.map((u) => u.match_key).filter((k): k is string => !!k);
     const keys = [...new Set([...oldKeys, ...newKeys])];
 
@@ -205,16 +290,39 @@ export class ImportStagingValidationService {
     const ids = new Set(subset.map((r) => r.id.toString()));
     const seen = new Set<string>();
     const all = [
-      ...(await this.rowsByIds(run.id, tableId, rowIds)),
+      ...(await this.rowsByIds(run.id, tableId, subset.map((r) => r.id))),
       ...siblings.filter((r) => !ids.has(r.id.toString())),
     ].filter((r) => !seen.has(r.id.toString()) && !!seen.add(r.id.toString()));
     let personInactive = 0;
+    for (let i = 0; i < all.length; i += PAGE) await this.markExisting(ctx, all.slice(i, i + PAGE));
     for (let i = 0; i < all.length; i += PAGE) {
       const page = all.slice(i, i + PAGE);
       await this.resolvePage(ctx, page);
       personInactive += await this.validatePage(ctx, page);
     }
     await this.syncReactivationCard(ctx, personInactive, false);
+    return all.map((r) => r.id);
+  }
+
+  /**
+   * Homonyms of the file of `table`, after that table changed as a whole or
+   * left the load: its rows and the ones of the sheets after it, which are
+   * compared with it. A previous sheet never depends on a later one.
+   */
+  async revalidateHomonyms(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'source_id'>,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    const tables = await this.homonymTables(run, table.source_id);
+    if (!tables.some((t) => t.id >= table.id)) return;
+    for (const next of tables.filter((t) => t.id > table.id)) {
+      const kept = await this.homonymRows(run.id, { table_id: next.id, action: 'skip', matched_by: 'name', existing_id: null }, checkpoint);
+      await this.releaseHomonyms(run, next.id, kept.map((row) => row.id));
+    }
+    const rows: HomonymRecord[] = [];
+    for (const { id } of tables) rows.push(...(await this.homonymRows(run.id, { table_id: id, action: 'create' }, checkpoint)));
+    await this.markHomonyms(run, tables, rows);
   }
 
   // ─── Steps ──────────────────────────────────────────────────────────────
@@ -222,27 +330,46 @@ export class ImportStagingValidationService {
   private async contextOf(run: StagingRunRecord, tableId: bigint): Promise<TableValidationContext> {
     const table = (await this.prisma.import_tables.findFirst({
       where: { id: tableId, run_id: run.id },
+      omit: { row_ledger: true },
     })) as StagingTableRecord | null;
     if (!table) throw new Error(`import_tables ${tableId} not found in run ${run.id}`);
     const ignored = STAGING_IGNORED_TABLE_STATUSES.includes(table.status);
     const target = table.target_key && isImportTargetKey(table.target_key) ? table.target_key : null;
-    const handler =
-      !ignored && target ? ((this.registry.get(target) as unknown as ValidatingHandler | undefined) ?? null) : null;
-    const columns = readColumnMap(table.column_map)
+    const handler = this.handlerOf(table);
+    const existing = this.existingOf(table);
+    const mapped = readColumnMap(table.column_map)
       .filter((e) => !!e.field)
       .map((e) => ({ ref: entryRef(e), field: e.field as string }))
       .filter((c): c is { ref: string; field: string } => !!c.ref);
+    const columns = [...mapped, ...virtualColumns(existing?.derivedFields ?? [], mapped)];
     return {
       run,
       tenant: { store_id: run.store_id, organization_id: run.organization_id },
       table,
       layout: compileLayout(readLayoutOps(table.layout_ops)),
       columns,
+      fields: fieldReadings(handler?.fields ?? []),
       handler,
-      lookup: !ignored && target ? (IMPORT_LOOKUPS[target] ?? null) : null,
+      // With the rule of the repeated rows a record of the store, archived or
+      // not, is never reactivated nor updated by the table.
+      lookup: !ignored && target && !existing ? (IMPORT_LOOKUPS[target] ?? null) : null,
+      existing,
+      notices: new Map(),
       decisions: await this.decisions.resolvedOf(run.id, tableId),
       hits: new Map(),
     };
+  }
+
+  private handlerOf(table: StagingTableRecord): ValidatingHandler | null {
+    if (STAGING_IGNORED_TABLE_STATUSES.includes(table.status)) return null;
+    if (!table.target_key || !isImportTargetKey(table.target_key)) return null;
+    return (this.registry.get(table.target_key) as unknown as ValidatingHandler | undefined) ?? null;
+  }
+
+  /** Rule of the repeated rows of the table, or `null`. */
+  private existingOf(table: StagingTableRecord): ImportExistingHooks | null {
+    const handler = this.handlerOf(table);
+    return handler && hasExistingHooks(handler) && importKeepsExisting(table.movement) ? handler : null;
   }
 
   private async forEachPage(
@@ -261,6 +388,7 @@ export class ImportStagingValidationService {
         take: PAGE,
       })) as StagingRowRecord[];
       if (rows.length === 0) return;
+      await ctx.checkpoint?.();
       await fn(rows);
       cursor = rows[rows.length - 1].id;
       if (rows.length < PAGE) return;
@@ -290,7 +418,10 @@ export class ImportStagingValidationService {
     const wasDropped = !!raw.layout_dropped;
     const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
     if (nextRaw) delete nextRaw.layout_dropped;
-    const data = rowData(values, ctx.columns);
+    const read = rowData(values, ctx.columns, ctx.fields, writtenTexts(raw, ctx.layout));
+    // A missing SKU or supplier code comes from another cell of the row
+    // before anything compares it (R21-4).
+    const { data, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
     const match_key = ctx.handler ? matchKeyOf(data, ctx.handler.matchKeys) : null;
     if (row.excluded && !wasDropped) {
       return { id: row.id, data, match_key, status: 'excluded' };
@@ -304,7 +435,8 @@ export class ImportStagingValidationService {
       // The resolver sets it again for the current target and key: a record
       // matched under another module or an old key never travels along.
       existing_id: null,
-      errors: [],
+      matched_by: null,
+      errors: derived ? [derived] : [],
       excluded: false,
       ...(nextRaw ? { raw: nextRaw } : {}),
     };
@@ -350,21 +482,215 @@ export class ImportStagingValidationService {
       const slice = keys.slice(i, i + PAGE);
       const rows = (await this.prisma.import_staging_rows.findMany({
         where: { run_id: run.id, table_id: table.id, match_key: { in: slice }, excluded: false },
-        select: { id: true, row_number: true, match_key: true, action: true },
-      })) as Pick<StagingRowRecord, 'id' | 'row_number' | 'match_key' | 'action'>[];
+        select: { id: true, row_number: true, match_key: true, action: true, errors: true },
+      })) as Pick<StagingRowRecord, 'id' | 'row_number' | 'match_key' | 'action' | 'errors'>[];
       for (const row of rows) {
         const group = row.match_key ? byKey.get(row.match_key) : undefined;
         const loser =
           !!group &&
           ((choice === 'keep_last' && row.row_number !== group.last_row) ||
             (choice === 'keep_first' && row.row_number !== group.first_row));
-        if (loser) updates.push({ id: row.id, action: 'skip', status: 'warning', errors: [DUPLICATE_ISSUE] });
-        else if (subset && row.action === 'skip') updates.push({ id: row.id, action: 'create', status: 'valid', errors: [] });
+        const derived = derivedIssues(row.errors);
+        // `markExisting` runs next over these rows and says again what they repeat.
+        const fresh = { existing_id: null, matched_by: null };
+        if (loser) updates.push({ id: row.id, action: 'skip', status: 'warning', errors: [...derived, DUPLICATE_ISSUE], ...fresh });
+        else if (subset && row.action === 'skip') updates.push({ id: row.id, action: 'create', status: 'valid', errors: derived, ...fresh });
       }
     }
     for (let i = 0; i < updates.length; i += PAGE) {
       await this.repo.updateRows(ctx.tenant, run.id, updates.slice(i, i + PAGE));
     }
+  }
+
+  /**
+   * Repeated rows (§18.4.1): the ones that repeat a record of the store stay
+   * in the table as «Ya existe» or «Posible repetido» and are never loaded; a
+   * row with two keys of two records is an error.
+   */
+  private async markExisting(ctx: TableValidationContext, rows: StagingRowRecord[]): Promise<void> {
+    const live = rows.filter((row) => !row.excluded);
+    if (!ctx.existing || live.length === 0) return;
+    const verdicts = await ctx.existing.findExisting(live.map((row) => this.stagingRow(ctx, row)), this.scopeOf(ctx));
+    const updates: StagingRowUpdate[] = [];
+    for (const row of live) {
+      const verdict = verdicts.get(Number(row.id));
+      if (!verdict) continue;
+      // Already out as a repeated row of the file: only a record with its same
+      // key says more about it.
+      const left_out = row.action === 'skip';
+      if (verdict.kind !== 'skip') {
+        if (!left_out) ctx.notices.set(Number(row.id), [verdict.issue]);
+        continue;
+      }
+      if (left_out && verdict.matched_by === 'name') continue;
+      const update = {
+        action: 'skip' as const,
+        status: 'warning' as const,
+        matched_by: verdict.matched_by,
+        existing_id: verdict.existing_id,
+        errors: [...derivedIssues(row.errors), verdict.issue],
+      };
+      Object.assign(row, update);
+      updates.push({ id: row.id, ...update });
+    }
+    await this.repo.updateRows(ctx.tenant, ctx.run.id, updates);
+  }
+
+  /** Tables of a file whose rows are compared by name, in the order the person sees them. */
+  private async homonymTables(run: StagingRunRecord, source_id: number): Promise<StagingTableRecord[]> {
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, source_id },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    return tables.filter((table) => !isStagingTableReplaced(table) && !!this.existingOf(table)?.homonymOf);
+  }
+
+  /** Rows of the run in `where` without what the file says in their cells (`raw`). */
+  private async homonymRows(
+    runId: number,
+    where: Prisma.import_staging_rowsWhereInput,
+    checkpoint?: () => Promise<void>,
+  ): Promise<HomonymRecord[]> {
+    const out: HomonymRecord[] = [];
+    for (;;) {
+      const last = out[out.length - 1];
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: { AND: [where, last ? { id: { gt: last.id } } : {}], run_id: runId, excluded: false },
+        select: HOMONYM_COLUMNS,
+        orderBy: { id: 'asc' },
+        take: PAGE,
+      })) as HomonymRecord[];
+      if (rows.length > 0) await checkpoint?.();
+      out.push(...rows);
+      if (rows.length < PAGE) return out;
+    }
+  }
+
+  /** Rows left out for their name are validated again as new ones, before their name is decided again. */
+  private async releaseHomonyms(run: StagingRunRecord, tableId: bigint, ids: readonly bigint[]): Promise<void> {
+    if (ids.length === 0) return;
+    const ctx = await this.contextOf(run, tableId);
+    for (let i = 0; i < ids.length; i += PAGE) await this.validateSubset(ctx, ids.slice(i, i + PAGE));
+  }
+
+  /**
+   * Homonyms after an edit: every row of the file, of any of its sheets, with
+   * a name the `touched` rows had `before` or have now.
+   */
+  private async redecideHomonyms(ctx: TableValidationContext, before: StagingRowRecord[], touched: bigint[]): Promise<void> {
+    const { run, existing } = ctx;
+    if (!existing) return;
+    const tables = await this.homonymTables(run, ctx.table.source_id);
+    const now: StagingRowRecord[] = [];
+    for (let i = 0; i < touched.length; i += PAGE) now.push(...(await this.rowsByIds(run.id, ctx.table.id, touched.slice(i, i + PAGE))));
+    const named = await existing.rowsTogether([...before, ...now].map((row) => this.stagingRow(ctx, row)), {
+      ...this.scopeOf(ctx),
+      table_ids: tables.map((table) => table.id.toString()),
+    });
+    const together = [...new Set([...touched.map(Number), ...named])];
+    const read = async (where: Prisma.import_staging_rowsWhereInput): Promise<HomonymRecord[]> => {
+      const rows: HomonymRecord[] = [];
+      for (let i = 0; i < together.length; i += PAGE) {
+        rows.push(...(await this.homonymRows(run.id, { ...where, id: { in: together.slice(i, i + PAGE).map(BigInt) } })));
+      }
+      return rows;
+    };
+    const kept = await read({ action: 'skip', matched_by: 'name', existing_id: null });
+    for (const { id } of tables) {
+      await this.releaseHomonyms(run, id, kept.filter((row) => row.table_id === id).map((row) => row.id));
+    }
+    await this.markHomonyms(run, tables, await read({ action: 'create' }));
+  }
+
+  /**
+   * Same name and no key of their own, among rows of the file that will be
+   * created. Running it again over the same rows leaves them the same.
+   */
+  private async markHomonyms(
+    run: StagingRunRecord,
+    tables: readonly StagingTableRecord[],
+    rows: readonly HomonymRecord[],
+  ): Promise<void> {
+    const byId = new Map(tables.map((table) => [table.id, { sheet: table.locator, hooks: this.existingOf(table) }]));
+    const verdicts = decideHomonyms(
+      rows.flatMap((row): HomonymRow[] => {
+        const table = byId.get(row.table_id);
+        if (!table?.hooks?.homonymOf) return [];
+        const { row_ref, row_number, table_id } = row;
+        return [{ id: Number(row.id), row_ref, row_number, table_id, sheet: table.sheet, ...table.hooks.homonymOf(dataOf(row.data)) }];
+      }),
+    );
+    const updates: StagingRowUpdate[] = [];
+    for (const row of rows) {
+      const verdict = verdicts.get(Number(row.id));
+      if (verdict?.kind === 'skip') {
+        updates.push({
+          id: row.id,
+          action: 'skip',
+          status: 'warning',
+          matched_by: verdict.matched_by,
+          existing_id: verdict.existing_id,
+          errors: [...derivedIssues(row.errors), verdict.issue],
+        });
+        continue;
+      }
+      const prior = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
+      const noticed = prior.some((i) => i.code === IMPORT_EXISTING_CODES.sameNameInFile);
+      if (!verdict && !noticed) continue;
+      const errors = [...prior.filter((i) => i.code !== IMPORT_EXISTING_CODES.sameNameInFile), ...(verdict ? [verdict.issue] : [])];
+      updates.push({ id: row.id, status: statusOf(errors), errors });
+    }
+    const tenant = { store_id: run.store_id, organization_id: run.organization_id };
+    for (let i = 0; i < updates.length; i += PAGE) await this.repo.updateRows(tenant, run.id, updates.slice(i, i + PAGE));
+  }
+
+  /** `subset` plus the rows of the table whose verdict depends on `rows`. */
+  private async withTogether(
+    ctx: TableValidationContext,
+    subset: StagingRowRecord[],
+    rows: StagingRowRecord[],
+  ): Promise<StagingRowRecord[]> {
+    // The ones compared by name go apart, over the whole file (`redecideHomonyms`).
+    if (!ctx.existing || ctx.existing.homonymOf || rows.length === 0) return subset;
+    // As rows of the table, whatever their state: an excluded row still
+    // decided the others until now.
+    const asked = rows.map((row): ImportMatchRow => ({
+      ...this.stagingRow(ctx, row),
+      action: 'create',
+      status: 'valid',
+      matched_by: null,
+    }));
+    const known = new Set(subset.map((row) => row.id.toString()));
+    const others = (await ctx.existing.rowsTogether(asked, this.scopeOf(ctx))).filter((id) => !known.has(String(id)));
+    if (others.length === 0) return subset;
+    return [...subset, ...(await this.rowsByIds(ctx.run.id, ctx.table.id, [...new Set(others)].map(BigInt)))];
+  }
+
+  private stagingRow(ctx: TableValidationContext, r: StagingRowRecord): ImportMatchRow {
+    return {
+      id: Number(r.id),
+      table_id: r.table_id.toString(),
+      row_ref: r.row_ref,
+      row_number: r.row_number,
+      data: dataOf(r.data),
+      action: r.action as ImportStagingRow['action'],
+      status: r.status as ImportStagingRow['status'],
+      existing_id: this.resolvedExisting(ctx, r),
+      issues: [],
+      group_key: r.group_key,
+      match_key: r.match_key,
+      matched_by: r.matched_by ?? null,
+    };
+  }
+
+  private scopeOf(ctx: TableValidationContext) {
+    return {
+      table_id: ctx.table.id.toString(),
+      run_id: ctx.run.id,
+      ...(ctx.table.movement ? { movement: ctx.table.movement as MovementKind } : {}),
+      decisions: ctx.decisions,
+    };
   }
 
   /** Resolver + `validateRows` + reactivation for one page; returns person-inactive rows. */
@@ -385,26 +711,9 @@ export class ImportStagingValidationService {
       if (inactiveIds.length) reverted = await this.repo.revertedCreations(ctx.tenant, ctx.lookup.entity, inactiveIds, ctx.lookup.tenant);
     }
 
-    const stagingRows: ImportStagingRow[] = live.map((r) => ({
-      id: Number(r.id),
-      table_id: r.table_id.toString(),
-      row_ref: r.row_ref,
-      row_number: r.row_number,
-      data: dataOf(r.data),
-      action: r.action as ImportStagingRow['action'],
-      status: r.status as ImportStagingRow['status'],
-      existing_id: this.resolvedExisting(ctx, r),
-      issues: [],
-      group_key: r.group_key,
-      match_key: r.match_key,
-    }));
+    const stagingRows = live.map((row) => this.stagingRow(ctx, row));
     const validations: ImportRowValidation[] = ctx.handler
-      ? await ctx.handler.validateRows(stagingRows, {
-          table_id: ctx.table.id.toString(),
-          run_id: ctx.run.id,
-          ...(ctx.table.movement ? { movement: ctx.table.movement as MovementKind } : {}),
-          decisions: ctx.decisions,
-        })
+      ? await ctx.handler.validateRows(stagingRows, this.scopeOf(ctx))
       : stagingRows.map((r) => ({
           row_id: r.id,
           status: r.action === 'skip' ? 'warning' : 'valid',
@@ -413,13 +722,35 @@ export class ImportStagingValidationService {
           issues: [],
         }));
 
+    // Rows of other pages the target answered for (same key as one of these):
+    // what they repeat is already in the staging.
+    const others = new Map<number, StagingRowRecord>();
+    if (ctx.existing) {
+      const missing = validations.filter((v) => !byId.has(v.row_id)).map((v) => BigInt(v.row_id));
+      if (missing.length) {
+        for (const row of await this.rowsByIds(ctx.run.id, ctx.table.id, missing)) others.set(Number(row.id), row);
+      }
+    }
+    const answered = validations.filter((v) => {
+      const row = byId.get(v.row_id) ?? others.get(v.row_id);
+      return !(ctx.existing && row && v.action === 'skip' && (row.matched_by || !byId.has(v.row_id)));
+    });
+
     let personInactive = 0;
     const choice = ctx.decisions.reactivate_inactive ?? null;
-    const updates: StagingRowUpdate[] = validations.map((v) => {
+    const updates: StagingRowUpdate[] = answered.map((v) => {
       const row = byId.get(v.row_id);
       const hit = hits.get(v.row_id);
-      const issues = [...(v.issues ?? [])];
-      let status = v.status;
+      const kept =
+        ctx.existing && v.action !== 'skip'
+          ? row
+            ? [...derivedIssues(row.errors), ...(ctx.notices.get(v.row_id) ?? [])]
+            : existingNotices(others.get(v.row_id)?.errors)
+          : [];
+      const conflict = kept.some((i) => i.code === IMPORT_EXISTING_CODES.conflict);
+      const issues = [...kept, ...(v.issues ?? []).filter((i) => !conflict || !REACTIVATION_CODES.has(i.code))];
+      let status = kept.length > 0 ? statusOf(issues) : v.status;
+      const action = status === 'error' && v.action !== 'skip' ? 'error' : v.action;
       if (row && row.action === 'skip' && v.action === 'skip') {
         // Kept out by the duplicate card: keep its warning (and its status).
         const prior = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
@@ -428,10 +759,11 @@ export class ImportStagingValidationService {
       }
       const update: StagingRowUpdate = {
         id: BigInt(v.row_id),
-        action: v.action,
+        action,
         status,
-        // The handler decides: it received the resolver's match as input.
-        existing_id: v.existing_id ?? null,
+        // The handler decides: it received the resolver's match as input. Two
+        // keys of two records are no match, and one may be of another store.
+        existing_id: conflict ? null : (v.existing_id ?? null),
         errors: issues,
         ...(v.data ? { data: v.data } : {}),
       };
@@ -512,6 +844,11 @@ export class ImportStagingValidationService {
    * deactivated is reactivated without asking (§9.4).
    */
   private async syncReactivationCard(ctx: TableValidationContext, rows: number, complete: boolean): Promise<void> {
+    if (ctx.existing && complete) {
+      // Nothing is reactivated: a card of another movement has nothing to ask.
+      if (!ctx.decisions.reactivate_inactive) await this.decisions.obsolete(ctx.run.id, ctx.table.id, 'reactivate_inactive');
+      return;
+    }
     if (!ctx.lookup?.reactivate) return;
     if (rows > 0) {
       await this.decisions.ensure(ctx.run, {

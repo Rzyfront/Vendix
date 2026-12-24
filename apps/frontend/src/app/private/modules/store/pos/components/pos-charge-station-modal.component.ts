@@ -21,6 +21,7 @@ import {
   ModalComponent,
   SelectorComponent,
 } from '../../../../../shared/components';
+import { StationDepositLegendComponent } from '../../../../../shared/components/station-deposit-legend/station-deposit-legend.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
@@ -32,11 +33,13 @@ import {
   formatRentalDuration,
 } from '../services/pos-service-station-integration.service';
 import {
+  type DepositQuote,
   type ProviderAvailability,
   type ServiceStation,
   ServiceStationsService,
 } from '../../reservations/components/service-stations/service-stations.service';
 import {
+  openDepositLegend,
   OpenSessionDepositValue,
   openCustomerError,
   openDepositError,
@@ -95,6 +98,7 @@ export interface StationChargedEvent {
     DepositPaymentModalComponent,
     PosServiceSessionPickerComponent,
     SessionIntakeFormComponent,
+    StationDepositLegendComponent,
   ],
   template: `
     <app-modal
@@ -186,18 +190,10 @@ export interface StationChargedEvent {
               aria-labelledby="pos-open-deposit-title"
               data-testid="pos-open-deposit"
             >
-              <div>
-                <h4 id="pos-open-deposit-title" class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
-                  Anticipo {{ depositPolicy() === 'required' ? '(obligatorio)' : '(opcional)' }}
-                </h4>
-                <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                  @if (depositSuggested() > 0) {
-                    Mínimo {{ depositSuggested() | currency }}; se descuenta de los consumos de la atención.
-                  } @else {
-                    Si el cliente deja un anticipo, se descuenta de sus consumos.
-                  }
-                </p>
-              </div>
+              <h4 id="pos-open-deposit-title" class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+                Anticipo de la estación
+              </h4>
+              <app-station-deposit-legend [legend]="depositLegend()" />
               @if (deposit(); as saved) {
                 <p class="text-sm font-semibold flex items-center gap-1.5" data-testid="pos-open-deposit-saved">
                   <app-icon name="check-circle" [size]="16" class="text-[var(--color-success)]"></app-icon>
@@ -223,7 +219,7 @@ export interface StationChargedEvent {
           }
           <app-deposit-payment-modal
             [(open)]="depositModalOpen"
-            title="Anticipo de la estación"
+            [title]="depositLegend()?.title ?? 'Anticipo de la estación'"
             [subtitle]="selectedStation()?.name ?? null"
             [amount]="depositSuggested()"
             [minimum]="depositMinimum()"
@@ -448,6 +444,11 @@ export class PosChargeStationModalComponent {
   readonly depositSuggested = computed(
     () => this.depositMinimum() ?? Number(this.selectedStation()?.deposit_amount ?? 0),
   );
+  /** Last quote read, only to explain the deposit (QUI-1283). */
+  private readonly depositQuote = signal<DepositQuote | null>(null);
+  readonly depositLegend = computed(() =>
+    openDepositLegend(this.selectedStation(), this.depositQuote(), this.deposit()?.amount ?? this.depositSuggested()),
+  );
   readonly customerHelp = computed(() =>
     (this.selectedStation()?.deposit_policy ?? 'none') !== 'none'
       ? 'Obligatorio para recibir un anticipo.'
@@ -554,12 +555,14 @@ export class PosChargeStationModalComponent {
       this.quoteNonce();
       untracked(() => {
         this.deposit.set(null);
+        this.depositQuote.set(null);
         this.depositMinimum.set(null);
         this.depositQuoteFailed.set(false);
       });
       if (!station || !station.deposit_policy || station.deposit_policy === 'none') return;
       const sub = this.stationsApi.getDepositQuote(station.id, productId, variantId).subscribe({
         next: (quote) => {
+          this.depositQuote.set(quote);
           const minimum = Number(quote?.minimum_amount);
           this.depositMinimum.set(Number.isFinite(minimum) ? minimum : null);
           this.depositQuoteFailed.set(!Number.isFinite(minimum));

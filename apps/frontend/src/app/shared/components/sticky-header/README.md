@@ -30,7 +30,7 @@ Cabecera fija para paginas de modulo admin. Muestra titulo, subtitulo, icono, ba
 | title           | string                     | (requerido) | Titulo principal de la pagina                                     |
 | subtitle        | string                     | ''          | Subtitulo o descripcion                                           |
 | icon            | string                     | 'box'       | Nombre del icono de Lucide                                        |
-| variant         | StickyHeaderVariant        | 'glass'     | Variante visual: 'default' \| 'glass'                             |
+| variant         | StickyHeaderVariant        | 'glass'     | Variante visual: 'default' \| 'glass' \| 'solid'                        |
 | showBackButton  | boolean                    | false       | Mostrar boton de volver atras                                     |
 | backRoute       | string \| string[]         | '/'         | Ruta del boton de volver atras                                    |
 | metadataContent | string                     | ''          | Texto auxiliar renderizado como interpolacion                     |
@@ -75,7 +75,7 @@ interface StickyHeaderTab {
   visible?: boolean;
 }
 
-type StickyHeaderVariant = "default" | "glass";
+type StickyHeaderVariant = "default" | "glass" | "solid";
 type StickyHeaderBadgeColor = "green" | "blue" | "yellow" | "gray" | "red";
 ```
 

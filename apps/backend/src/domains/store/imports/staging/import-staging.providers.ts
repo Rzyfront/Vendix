@@ -1,4 +1,5 @@
 import type { Provider } from '@nestjs/common';
+import { ImportSourceArchiveService } from '../archive/import-source-archive.service';
 import { ImportApplyLauncher, ImportApplyLauncherPending } from './import-apply-launcher';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportRunLifecycleService } from './import-run-lifecycle.service';
@@ -11,7 +12,8 @@ import { ImportStagingService } from './import-staging.service';
 
 /**
  * Providers of the staging and the editable preview (u2-04). `ImportsModule`
- * registers them; u2-05 rebinds `ImportApplyLauncher` to the load job.
+ * registers them (and imports `ImportCleanupModule`, whose release service
+ * the archive of u6-01 needs); u2-05 rebinds `ImportApplyLauncher` to the load job.
  */
 export const IMPORT_STAGING_PROVIDERS: Provider[] = [
   ImportStagingRepository,
@@ -21,6 +23,7 @@ export const IMPORT_STAGING_PROVIDERS: Provider[] = [
   ImportRunViewService,
   ImportStagingService,
   ImportStagingWriterService,
+  ImportSourceArchiveService,
   ImportRunLifecycleService,
   { provide: ImportApplyLauncher, useClass: ImportApplyLauncherPending },
 ];

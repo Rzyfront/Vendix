@@ -10,3 +10,41 @@
   font-weight: 600;
   color: var(--color-text-secondary, #4b5563);
 }
+
+/* QUI-1212 — editor en dos paneles. Mobile-first: una columna (configuración
+   arriba, ingredientes e indicaciones abajo). Desde lg, 3/8 + 5/8: el panel
+   izquierdo queda entre un tercio y dos quintos del ancho. `minmax(0, …)`
+   deja encoger las columnas para que ningún contenido largo desborde. */
+.recipe-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.recipe-editor-panel {
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  .recipe-editor-grid {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 5fr);
+    gap: 1.5rem;
+  }
+}
+
+/* Rendimiento + unidad: lado a lado entre sm y lg (configuración a todo el
+   ancho, apilada); uno bajo el otro en celular y en el panel angosto de
+   escritorio. Media queries y no container queries: `container-type` crea un
+   contexto de apilamiento que encerraría el desplegable del selector. */
+.recipe-config-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+@media (min-width: 640px) and (max-width: 1023.98px) {
+  .recipe-config-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

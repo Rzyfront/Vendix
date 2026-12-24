@@ -622,6 +622,10 @@ const posOrder = (over: object = {}, settings: object = {}) => ({
   table_sessions: [
     { table: { id: 7, name: '4', zone: 'Terraza' }, opener: { first_name: 'Mateo', last_name: 'Sánchez' } },
   ],
+  // QUI-1284 — vendedor. El cajero del tiquete (quien cobró) sale solo con la
+  // función encendida y no se ofrece como variable: ver pos-sale-ticket-customer-name.spec.
+  users_orders_seller: { id: 11, first_name: 'Ana', last_name: 'Ruiz' },
+  users_orders_created_by: { id: 11, first_name: 'Ana', last_name: 'Ruiz' },
   payments: [
     {
       state: 'succeeded',
@@ -785,7 +789,8 @@ const posElectronicInvoice: ProviderFactory = async () => {
     orders: {
       findFirst: jest.fn().mockResolvedValue({
         tip_amount: 2000,
-        users_orders_created_by: { first_name: 'Laura', last_name: 'Gómez' },
+        users_orders_created_by: { id: 11, first_name: 'Laura', last_name: 'Gómez' },
+        users_orders_seller: { id: 11, first_name: 'Laura', last_name: 'Gómez' },
         table_sessions: [{ table: { id: 7, name: 'Mesa 04', zone: 'Terraza' } }],
       }),
     },

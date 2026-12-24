@@ -1587,6 +1587,7 @@ describe('orders.tools · contrato T4', () => {
         total_reembolso: 10000,
         techo_maximo: 59500,
         ya_reembolsado: 0,
+        propina_reembolso: 0,
         es_total: false,
         por_renglon: [
           {
@@ -1614,6 +1615,86 @@ describe('orders.tools · contrato T4', () => {
         },
       ]);
       expect(answer.next_step).toContain('techo_preview');
+    });
+
+    it('QUI-1293: devuelve la propina por defecto y la muestra; include_tip=false la omite', async () => {
+      const { deps, tools } = buildTools();
+      deps.refundFlowService.previewRefund.mockResolvedValue({
+        ...CALC,
+        total_refund: 11000,
+        tip_refund: 1000,
+      });
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+
+      const answer = await run(tools, 'preview_refund', {
+        order_id: 301,
+        items: [{ order_item_id: 1, quantity: 1 }],
+      });
+      expect(answer.cobertura.propina_reembolso).toBe(1000);
+      expect(deps.refundFlowService.previewRefund).toHaveBeenLastCalledWith(
+        301,
+        expect.objectContaining({ include_tip: true }),
+      );
+
+      await run(tools, 'preview_refund', {
+        order_id: 301,
+        items: [{ order_item_id: 1, quantity: 1 }],
+        include_tip: false,
+      });
+      expect(deps.refundFlowService.previewRefund).toHaveBeenLastCalledWith(
+        301,
+        expect.objectContaining({ include_tip: false, tip_mode: 'none' }),
+      );
+    });
+
+    it('QUI-1300: acepta tip_mode=amount con tip_amount entero y expone cobrada/devuelta/pendiente', async () => {
+      const { deps, tools } = buildTools();
+      deps.refundFlowService.previewRefund.mockResolvedValue({
+        ...CALC,
+        total_refund: 61500,
+        tip_refund: 5000,
+        tip_total: 11300,
+        tip_already_refunded: 0,
+        tip_pending: 11300,
+      });
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+
+      const answer = await run(tools, 'preview_refund', {
+        order_id: 301,
+        items: [{ order_item_id: 1, quantity: 1 }],
+        tip_mode: 'amount',
+        tip_amount: 5000,
+      });
+      expect(deps.refundFlowService.previewRefund).toHaveBeenLastCalledWith(
+        301,
+        expect.objectContaining({ tip_mode: 'amount', tip_amount: 5000, include_tip: true }),
+      );
+      expect(answer.cobertura).toMatchObject({
+        propina_reembolso: 5000,
+        propina_cobrada: 11300,
+        propina_ya_devuelta: 0,
+        propina_pendiente: 11300,
+      });
+    });
+
+    it('QUI-1287: con un abono a crédito por Wompi, original_payment no está disponible', async () => {
+      const { deps, tools } = buildTools();
+      deps.refundFlowService.previewRefund.mockResolvedValue(CALC);
+      deps.ordersService.findOne.mockResolvedValue({
+        ...FINISHED,
+        payments: [{
+          state: 'succeeded', amount: 59500, paid_at: new Date(),
+          gateway_response: { credit_payment_leg: true },
+          store_payment_method: { system_payment_method: { type: 'wompi' } },
+        }],
+      });
+
+      const answer = await run(tools, 'preview_refund', {
+        order_id: 301,
+        items: [{ order_item_id: 1, quantity: 1 }],
+      });
+      expect(answer.metodos[0]).toMatchObject({ value: 'original_payment', available: false });
+      expect(answer.metodos[0].reason_unavailable).toContain('Elige efectivo, transferencia o billetera');
     });
 
     it('(b) invitado sin pagos: original_payment y store_credit no disponibles', async () => {
@@ -1726,6 +1807,57 @@ describe('orders.tools · contrato T4', () => {
       );
     });
 
+    it.each([
+      ['en proceso', { state: 'processing' }, 'EN PROCESO'],
+      ['devuelto sin mover inventario', { state: 'completed', gateway_response: { stock_pending: true } }, 'NO volvieron al inventario'],
+    ])('QUI-1359: la nota no da por terminado un reembolso %s', async (_name, created, text) => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+      deps.refundFlowService.previewRefund.mockResolvedValue(CALC);
+      deps.refundFlowService.createRefund.mockResolvedValue({ id: 9, ...created });
+      expect((await run(tools, 'refund_order', ARGS)).nota).toContain(text);
+    });
+
+    describe('QUI-1359: Wompi ya anuló un pago de la venta', () => {
+      const VOIDED = { ...CALC, voided_payment: { amount: 59500, code: 'REFUND_PAYMENT_VOIDED_001', message: 'Wompi ya le devolvió al cliente un pago.' } };
+      const setup = () => {
+        const { deps, tools } = buildTools();
+        deps.ordersService.findOne.mockResolvedValue(FINISHED);
+        deps.refundFlowService.previewRefund.mockResolvedValue(VOIDED);
+        return { deps, tools };
+      };
+
+      it('la cotización lo cuenta', async () => {
+        const { tools } = setup();
+        const answer = await run(tools, 'preview_refund', { order_id: 301, items: ARGS.items });
+        expect(answer.pago_ya_anulado).toEqual({ monto: 59500, aviso: VOIDED.voided_payment.message });
+      });
+
+      it('sin la confirmación de la persona no propone el reembolso; con ella, la tarjeta lo advierte', async () => {
+        const { tools } = setup();
+        const blocked = await preview(tools, 'refund_order', ARGS);
+        expect(blocked.status).toBe('error');
+        expect(blocked.message).toContain('confirm_voided_payment');
+        const allowed = await preview(tools, 'refund_order', { ...ARGS, confirm_voided_payment: true });
+        expect(allowed.status).toBe('ok');
+        expect(allowed.changes.map((change) => change.field)).toContain('pago_ya_anulado');
+      });
+
+      it('la regla es del servidor: pasa la confirmación solo si vino y explica el rechazo', async () => {
+        const { deps, tools } = setup();
+        deps.refundFlowService.createRefund.mockRejectedValueOnce(
+          new VendixHttpException(ErrorCodes.REFUND_PAYMENT_VOIDED_001),
+        );
+        const answer = await run(tools, 'refund_order', ARGS);
+        expect(answer.next_step).toContain('solo si confirma');
+        expect(deps.refundFlowService.createRefund.mock.calls[0][1].confirm_voided_payment).toBeUndefined();
+
+        deps.refundFlowService.createRefund.mockResolvedValue({ id: 9, state: 'completed' });
+        await run(tools, 'refund_order', { ...ARGS, confirm_voided_payment: true });
+        expect(deps.refundFlowService.createRefund.mock.calls[1][1].confirm_voided_payment).toBe(true);
+      });
+    });
+
     it('(e) preview cita cobertura y método (lo que porta el AI_AGENT_005)', async () => {
       const { deps, tools } = buildTools();
       deps.ordersService.findOne.mockResolvedValue(FINISHED);
@@ -1750,6 +1882,63 @@ describe('orders.tools · contrato T4', () => {
         to: 'cash',
       });
       expect(deps.refundFlowService.createRefund).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1293: la propuesta y el reembolso llevan la propina por defecto y muestran su monto', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+      deps.refundFlowService.previewRefund.mockResolvedValue({
+        ...CALC,
+        total_refund: 11000,
+        tip_refund: 1000,
+      });
+      deps.refundFlowService.createRefund.mockResolvedValue({
+        id: 9,
+        total_refund: 11000,
+        state: 'completed',
+      });
+
+      const result = await preview(tools, 'refund_order', ARGS);
+      expect(result.changes).toContainEqual({
+        field: 'propina',
+        label: 'Propina devuelta (incluida en el monto)',
+        from: null,
+        to: 1000,
+      });
+      expect(result.changes).toContainEqual(
+        expect.objectContaining({ field: 'monto', to: 11000 }),
+      );
+
+      await run(tools, 'refund_order', ARGS);
+      expect(deps.refundFlowService.createRefund).toHaveBeenCalledWith(
+        301,
+        expect.objectContaining({ include_tip: true, tip_mode: 'full' }),
+      );
+    });
+
+    it('QUI-1300: refund_order reenvía tip_mode=amount y tip_amount exacto', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+      deps.refundFlowService.previewRefund.mockResolvedValue({
+        ...CALC,
+        total_refund: 61500,
+        tip_refund: 5000,
+      });
+      deps.refundFlowService.createRefund.mockResolvedValue({
+        id: 10,
+        total_refund: 61500,
+        state: 'completed',
+      });
+
+      await run(tools, 'refund_order', {
+        ...ARGS,
+        tip_mode: 'amount',
+        tip_amount: 5000,
+      });
+      expect(deps.refundFlowService.createRefund).toHaveBeenCalledWith(
+        301,
+        expect.objectContaining({ tip_mode: 'amount', tip_amount: 5000 }),
+      );
     });
 
     it('(a) sad: sin techo_preview → exige preview_refund primero', async () => {

@@ -122,6 +122,13 @@ export interface MenuItem {
    */
   hiddenWhenFiscalAreaActive?: FiscalArea | 'any';
   /**
+   * C6 (Parte C): hides the item once the fiscal setup is complete
+   * (`isFiscalSetupComplete(AuthFacade.fiscalStatus())`: some area ACTIVE/LOCKED,
+   * none WIP, no INACTIVE area with a pending signal). Used by «Asistente
+   * fiscal»; its URL keeps opening and Operación fiscal links to it.
+   */
+  hiddenWhenFiscalSetupComplete?: boolean;
+  /**
    * Marks a fiscal setup entry (activation / wizard). The inactive-area panel
    * filter removes the fiscal keys while the area is not active, which is
    * exactly when a setup entry must show, so its key is read from the raw
@@ -205,7 +212,7 @@ export interface MenuItem {
 
       <!-- Logo Section -->
       <div class="sidebar-header">
-        <div class="logo-container" [class.logo-placeholder]="!logoUrl()">
+        <div class="logo-container" data-ui-fixed [class.logo-placeholder]="!logoUrl()">
           @if (logoUrl()) {
             <img
               [src]="logoUrl()"

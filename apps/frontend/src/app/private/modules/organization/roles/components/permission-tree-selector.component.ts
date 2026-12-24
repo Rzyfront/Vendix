@@ -216,13 +216,13 @@ import {
 
     .domain-chip:hover {
       border-color: var(--color-primary);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
 
     .domain-chip.active {
       background: var(--color-primary);
       border-color: var(--color-primary);
-      color: white;
+      color: var(--color-text-on-primary);
     }
 
     .domain-chip .count {

@@ -411,69 +411,13 @@ export const uiTools: RegisteredTool[] = [
     },
   },
 
-  // ── Tours, modales, diálogos, selección y descubrimiento (U-2..U-8) ───────
+  // ── Modales, diálogos, selección y descubrimiento (U-5..U-8) ──────────────
   //
   // Mismo contrato que los comandos genéricos: declaración clientSide sin
-  // handler, resuelta en el navegador contra el host registrado, el
-  // `DialogService` o el `TourService`. Cada una responde un estado honesto
-  // (`no_open_modal`, `no_pending_confirm`, `no_selection`, `unknown_tour`)
-  // con `next_step` en español en vez de fingir.
-  {
-    name: 'ui_list_tours',
-    access: 'public',
-    accessReason:
-      'Browser command: the client dispatcher decides what the user may reach against the panel visibility chain (the sidebar), and the server never executes it.',
-    version: '1',
-    domain: 'ui',
-    clientSide: true,
-    description:
-      'Lista los recorridos guiados disponibles con su estado para este usuario (disponible, en curso, completado, saltado). Úsala cuando la persona quiera que la guíes por una pantalla. Ofrece el tour, nunca lo fuerces: si ya lo completó o lo saltó, pregúntale antes de reiniciarlo. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
-    parameters: { type: 'object', properties: {}, required: [] },
-  },
-  {
-    name: 'ui_start_tour',
-    access: 'public',
-    accessReason:
-      'Browser command: the client dispatcher decides what the user may reach against the panel visibility chain (the sidebar), and the server never executes it.',
-    version: '1',
-    domain: 'ui',
-    clientSide: true,
-    description:
-      'Inicia un recorrido guiado en la pantalla de la persona. Pásale el id que devolvió ui_list_tours. Si el tour ya fue completado o saltado no se abre: ofrécele reiniciarlo con ui_reset_tour y espera su sí. Nunca inicies un tour que la persona no pidió. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
-    parameters: {
-      type: 'object',
-      properties: {
-        tour_id: {
-          type: 'string',
-          description:
-            'Identificador del tour, tal como lo devolvió ui_list_tours.',
-        },
-      },
-      required: ['tour_id'],
-    },
-  },
-  {
-    name: 'ui_reset_tour',
-    access: 'public',
-    accessReason:
-      'Browser command: the client dispatcher decides what the user may reach against the panel visibility chain (the sidebar), and the server never executes it.',
-    version: '1',
-    domain: 'ui',
-    clientSide: true,
-    description:
-      'Resetea un recorrido completado o saltado para que pueda volver a mostrarse, solo para este usuario. Úsala únicamente cuando la persona pida repetir el tour. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.',
-    parameters: {
-      type: 'object',
-      properties: {
-        tour_id: {
-          type: 'string',
-          description:
-            'Identificador del tour, tal como lo devolvió ui_list_tours.',
-        },
-      },
-      required: ['tour_id'],
-    },
-  },
+  // handler, resuelta en el navegador contra el host registrado o
+  // el `DialogService`. Cada una responde un estado honesto (`no_open_modal`,
+  // `no_pending_confirm`, `no_selection`) con `next_step` en español en vez de
+  // fingir.
   {
     name: 'ui_close_modal',
     access: 'public',

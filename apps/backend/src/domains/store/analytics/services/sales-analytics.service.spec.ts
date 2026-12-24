@@ -1,3 +1,4 @@
+import { staffCreatorWhere } from '../../sellers/order-people.util';
 import { Prisma } from '@prisma/client';
 import { SalesAnalyticsService } from './sales-analytics.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -791,17 +792,47 @@ describe('SalesAnalyticsService', () => {
       prisma.orders.findMany.mockResolvedValue([] as any);
       await service.getSalesByUser({ page: 1, limit: 10 } as any);
 
-      expect(prisma.orders.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            users_orders_created_by: {
-              user_roles: {
-                none: { roles: { name: 'customer' } },
-              },
-            },
-          }),
-        }),
-      );
+      const { where } = prisma.orders.findMany.mock.calls[0][0] as any;
+      expect(where.store_id).toBe(1);
+      expect(where.OR).toEqual([
+        { seller_user_id: { not: null } },
+        {
+          seller_user_id: null,
+          created_by_user_id: { not: null },
+          users_orders_created_by: staffCreatorWhere(1),
+        },
+      ]);
+      expect(where.payments).toBeUndefined();
+    });
+
+    it('QUI-1284: la venta es del dueño del código, no de quien la registró, y muestra lo devuelto', async () => {
+      const ana = { id: 2, first_name: 'Ana', last_name: 'Ruiz', email: 'ana@x.co' };
+      const juan = { id: 3, first_name: 'Juan', last_name: 'Paz', email: 'juan@x.co' };
+      const base = { created_at: new Date(), order_items: [{ quantity: 1 }], created_by_user_id: 3, users_orders_created_by: juan };
+      const orders = [
+        { ...base, id: 1, grand_total: 100, seller_user_id: 2, users_orders_seller: ana, refunds: [{ amount: 30 }] },
+        { ...base, id: 2, grand_total: 50, seller_user_id: null, users_orders_seller: null, refunds: [] },
+      ];
+      prisma.orders.findMany.mockResolvedValue(orders as any);
+
+      const { data } = await service.getSalesByUser({ page: 1, limit: 10 } as any);
+      expect(data).toEqual([
+        expect.objectContaining({ user_id: 2, user_name: 'Ana Ruiz', orders_count: 1, grand_total: 100, refunded_total: 30, net_total: 70 }),
+        expect.objectContaining({ user_id: 3, user_name: 'Juan Paz', orders_count: 1, grand_total: 50, refunded_total: 0, net_total: 50 }),
+      ]);
+
+      // El archivo trae los mismos vendedores y los mismos valores.
+      const exported = await service.getSalesByUserForExport({} as any);
+      expect(exported.summary).toEqual(data);
+    });
+
+    it('QUI-1284: filtra por vendedor y por quién cobró', async () => {
+      prisma.orders.findMany.mockResolvedValue([] as any);
+      await service.getSalesByUser({ seller_user_id: [2], collected_by_user_id: [3] } as any);
+      const { where } = prisma.orders.findMany.mock.calls[0][0] as any;
+      expect(where.OR[0]).toEqual({ seller_user_id: { in: [2] } });
+      expect(where.OR[1]).toMatchObject({ seller_user_id: null, created_by_user_id: { in: [2] } });
+      expect(where.payments.some.OR[0]).toEqual({ collected_by_user_id: { in: [3] } });
     });
   });
 
@@ -909,6 +940,66 @@ describe('SalesAnalyticsService', () => {
       expect(exportData.summary[0].last_order_date).toEqual(new Date('2026-07-15T18:30:00.000Z'));
       expect(exportData.summary[0].grand_total).toBe(350);
       expect(exportData.truncated).toBe(false);
+    });
+  });
+
+  describe('getTipsByWaiter (QUI-1293: descuenta la propina devuelta)', () => {
+    const waiter = { id: 7, first_name: 'Ana', last_name: 'Mesa', email: 'ana@example.com' };
+    const tipped = (id: number, tip: number, refunds: unknown[]) => ({
+      id,
+      created_at: new Date('2026-07-08T15:30:00.000Z'),
+      tip_amount: tip,
+      tip_waiter_id: 7,
+      users_orders_tip_waiter_idTousers: waiter,
+      refunds,
+    });
+
+    it('resta lo devuelto y omite la orden cuya propina se devolvió toda', async () => {
+      prisma.orders.findMany.mockResolvedValue([
+        // Parcial 50 %: devolvió 5.650 de propina (residuo del reembolso con productos).
+        tipped(1, 11300, [
+          { amount: 62150, subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0, refund_items: [{ id: 1 }] },
+        ]),
+        // Reembolso sin propina: el mesero la conserva entera.
+        tipped(2, 1000, [
+          { amount: 5000, subtotal_refund: 5000, tax_refund: 0, shipping_refund: 0, refund_items: [{ id: 2 }] },
+        ]),
+        // Propina devuelta por completo.
+        tipped(3, 2000, [
+          { amount: 12000, subtotal_refund: 10000, tax_refund: 0, shipping_refund: 0, refund_items: [{ id: 3 }] },
+        ]),
+      ]);
+
+      const result = await service.getTipsByWaiter(QUERY as any);
+      const row = result.data.find((r) => r.waiter_id === 7)!;
+      expect(row.total_tips).toBe(5650 + 1000);
+      expect(row.tipped_orders_count).toBe(2);
+      expect(prisma.orders.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            refunds: expect.objectContaining({ where: { state: 'completed' } }),
+          }),
+        }),
+      );
+    });
+
+    it('MINOR-1: un reembolso directo del pago no quita la propina al mesero, pero un reembolso solo de propina sí', async () => {
+      prisma.orders.findMany.mockResolvedValue([
+        // Reembolso directo del pago ($50.000, sin productos y desglose en 0):
+        // supera la propina cobrada ($11.300), así que no se atribuye como propina.
+        tipped(10, 11300, [
+          { amount: 50000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+        ]),
+        // Reembolso solo de propina ($5.000 de $11.300): sí descuenta $5.000.
+        tipped(11, 11300, [
+          { amount: 5000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+        ]),
+      ]);
+
+      const result = await service.getTipsByWaiter(QUERY as any);
+      const row = result.data.find((r) => r.waiter_id === 7)!;
+      expect(row.total_tips).toBe(11300 + 6300);
+      expect(row.tipped_orders_count).toBe(2);
     });
   });
 });

@@ -15,6 +15,7 @@ interface VoucherItem {
   product_name: string;
   variant_sku?: string | null;
   variant_attributes?: string | null;
+  addons?: string[];
   notes?: string | null;
   quantity: number;
   unit_price: number;
@@ -320,6 +321,9 @@ export class GuestOrderPrintService {
                 })
                 .join(' · ');
               if (variantText) variantParts.push(this.esc(variantText));
+              for (const addon of item.addons ?? []) {
+                variantParts.push(`+ ${this.esc(addon)}`);
+              }
               const variantLine = variantParts.length
                 ? `<br><span style="font-size: 11px; color: #9ca3af;">${variantParts.join(' · ')}</span>`
                 : '';

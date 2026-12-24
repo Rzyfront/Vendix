@@ -39,58 +39,32 @@
 
   <!-- Main Content Card -->
   <app-card [padding]="false" overflow="hidden">
-    <!-- Table Header (Title, Description, Controls) -->
-    <div
-      class="p-2 md:px-6 md:py-4 border-b border-[var(--color-border)] flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between"
+    <app-list-search-bar
+      offset="none"
+      label="Tickets de soporte"
+      placeholder="Buscar tickets..."
+      (searchChange)="onSearch($event)"
+      [showOptions]="false"
     >
-      <div class="flex-1 min-w-0">
-        <h3 class="text-lg font-semibold text-text-primary">
-          Tickets de Soporte
-        </h3>
-        <p class="hidden sm:block text-xs text-text-secondary mt-0.5">
-          Gestiona todos los tickets de soporte del sistema
-        </p>
+      <div class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-32 lg:w-44">
+        <app-selector
+          placeholder="Estado"
+          [options]="statusOptions"
+          [formControl]="$any(filterForm.get('status'))"
+          size="sm"
+          variant="outline"
+        ></app-selector>
       </div>
-
-      <!-- Search & Filters -->
-      <form
-        [formGroup]="filterForm"
-        class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto"
-      >
-        <!-- Search -->
-        <div class="w-full sm:w-60">
-          <app-inputsearch
-            placeholder="Buscar tickets..."
-            [debounceTime]="300"
-            (searchChange)="onSearch($event)"
-            size="sm"
-            fullWidth="true"
-          ></app-inputsearch>
-        </div>
-
-        <!-- Status Filter -->
-        <div class="w-full sm:w-48">
-          <app-selector
-            placeholder="Estado"
-            [options]="statusOptions"
-            formControlName="status"
-            size="sm"
-            variant="outline"
-          ></app-selector>
-        </div>
-
-        <!-- Priority Filter -->
-        <div class="w-full sm:w-48">
-          <app-selector
-            placeholder="Prioridad"
-            [options]="priorityOptions"
-            formControlName="priority"
-            size="sm"
-            variant="outline"
-          ></app-selector>
-        </div>
-      </form>
-    </div>
+      <div class="order-last w-[calc(50%-0.25rem)] md:order-none md:w-32 lg:w-44">
+        <app-selector
+          placeholder="Prioridad"
+          [options]="priorityOptions"
+          [formControl]="$any(filterForm.get('priority'))"
+          size="sm"
+          variant="outline"
+        ></app-selector>
+      </div>
+    </app-list-search-bar>
 
     <!-- Table Container -->
     <div class="relative min-h-[400px] p-2 md:p-4">

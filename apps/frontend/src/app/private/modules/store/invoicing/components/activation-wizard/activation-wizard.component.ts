@@ -178,25 +178,19 @@ const NO_WRITE_PERMISSION_REASON =
 
           <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
             <app-button variant="outline" [disabled]="!hasPrevious()" (clicked)="previous()">
-              <span class="inline-flex items-center gap-2">
-                <app-icon name="chevron-left" [size]="16"></app-icon>
-                Anterior
-              </span>
+              <app-icon name="chevron-left" [size]="16" slot="icon"></app-icon>
+              Anterior
             </app-button>
 
             @if (completed() && currentStep() === 'promote') {
-              <app-button variant="primary" (clicked)="goToInvoices()">
-                <span class="inline-flex items-center gap-2">
-                  Ir a Facturación
-                  <app-icon name="arrow-right" [size]="16"></app-icon>
-                </span>
+              <app-button variant="primary" (clicked)="goToInvoices()" iconPosition="right">
+                <app-icon name="arrow-right" [size]="16" slot="icon"></app-icon>
+                Ir a Facturación
               </app-button>
             } @else {
-              <app-button variant="primary" [disabled]="!canGoNext()" (clicked)="next()">
-                <span class="inline-flex items-center gap-2">
-                  Siguiente
-                  <app-icon name="chevron-right" [size]="16"></app-icon>
-                </span>
+              <app-button variant="primary" [disabled]="!canGoNext()" (clicked)="next()" iconPosition="right">
+                <app-icon name="chevron-right" [size]="16" slot="icon"></app-icon>
+                Siguiente
               </app-button>
             }
           </div>

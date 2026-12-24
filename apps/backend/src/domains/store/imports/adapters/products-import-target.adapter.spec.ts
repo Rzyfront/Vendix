@@ -98,7 +98,9 @@ describe('ProductsImportTargetAdapter · contract', () => {
     const byKey = new Map(target.fields.map((f) => [f.key, f]));
     expect(byKey.get('stock_quantity')?.label).toBe('Cantidad');
     expect(byKey.get('name')?.required).toBe(true);
-    expect(byKey.get('supplier_name')?.synonyms).toEqual(expect.arrayContaining(['proveedor']));
+    // §18.4.1: the supplier column is not a field nor creates suppliers.
+    expect(target.fields.flatMap((f) => f.synonyms ?? []).filter((s) => /proveedor|supplier/.test(s))).toEqual([]);
+    expect(target.relations.map((r) => r.target)).not.toContain('suppliers');
     const relation = (field: string) => target.relations.find((r) => r.field === field);
     expect(relation('category_names')?.on_missing).toBe('ask_create');
     expect(relation('brand_name')?.on_missing).toBe('ask_create');
@@ -136,6 +138,22 @@ describe('ProductsImportTargetAdapter · contract', () => {
     expect(target.stockRows(rows, results)).toEqual([
       { row_id: 2, row_ref: '1:s1:3', group_key: '1:s1:3', data: { sku: 'B', quantity: 0 } },
     ]);
+  });
+
+  it('a type the writer does not know («simple» from WooCommerce) is not sent, so the row still loads (QUI-1274)', async () => {
+    const payloadTypeOf = async (product_type: string) => {
+      const row = { row_number: 1, mapped: { name: 'Camiseta', sku: 'CAM', base_price: '100', product_type } };
+      const { nodes } = buildProductTree([row], new Map(), parsers);
+      const { payload } = await (
+        target as unknown as {
+          payloadOf(...args: unknown[]): Promise<{ payload: Record<string, unknown> }>;
+        }
+      ).payloadOf({ node: nodes[0] }, { data: row.mapped }, 'create', undefined, { snapshot: { store_id: 7 } });
+      return payload.product_type;
+    };
+    expect(await payloadTypeOf('simple')).toBeUndefined();
+    expect(await payloadTypeOf('Servicio')).toBe('Servicio');
+    expect(await payloadTypeOf('Producto')).toBe('Producto');
   });
 });
 
@@ -602,7 +620,7 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       const productItems = loaded.items.filter((i) => i.entity === 'products');
       expect(productItems).toHaveLength(1);
       expect(await variantsOf(w, productItems[0].entity_id as number)).toHaveLength(2);
-      expect(loaded.items.filter((i) => i.entity === 'product_variants')).toHaveLength(2);
+      expect(loaded.items.filter((i) => (i.entity as string) === 'product_variants')).toHaveLength(2);
       // Each row's quantity is its variant's, loaded by u3-05; the writer never gets it.
       expect((w.payloads[0].variants as Record<string, unknown>[]).every((v) => !('stock_quantity' in v))).toBe(true);
       expect(w.target.stockRows(loaded.staging, loaded.results).map((r) => [r.data.sku, r.data.quantity])).toEqual(
@@ -735,7 +753,7 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
     const parent = await w.product({ sku: parentSku, name: 'Camiseta' });
     await w.variant(parent, { sku: `${parentSku}-S`, attributes: { talla: 'S' } as never });
     const loaded = await w.load('upsert', [{ parent_sku: parentSku, sku: `${parentSku}-XL`, variant_size: 'XL', ...extra }]);
-    const xl = loaded.items.find((i) => i.entity === 'product_variants') as ImportRunItem;
+    const xl = loaded.items.find((i) => (i.entity as string) === 'product_variants') as ImportRunItem;
     return { parent, loaded, xl };
   }
 
@@ -1283,7 +1301,7 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
         { name, sku: `${sku}-M`, base_price: '30000', variant_size: 'M' },
       ]);
       const product = loaded.items.find((i) => i.entity === 'products') as ImportRunItem;
-      const variants = loaded.items.filter((i) => i.entity === 'product_variants');
+      const variants = loaded.items.filter((i) => (i.entity as string) === 'product_variants');
       expect(variants).toHaveLength(2);
       await h.tx.$executeRaw(Prisma.sql`UPDATE products SET base_price = 99 WHERE id = ${product.entity_id}`);
       const outcomes = await w.revert(loaded.items);

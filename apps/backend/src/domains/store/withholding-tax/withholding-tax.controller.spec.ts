@@ -23,6 +23,7 @@ const EXPECTED: Record<string, string[]> = {
   'DELETE concepts/:id': ['withholding:delete'],
   'GET uvt-values': ['withholding:read'],
   'POST uvt-values': ['withholding:write'],
+  'DELETE uvt-values/:year': ['withholding:write'],
   'POST calculate': ['withholding:read'],
   'POST preview': [
     'withholding:read',

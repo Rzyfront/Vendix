@@ -10,6 +10,7 @@ import {
   type AiPoolStatusView,
 } from '../../../../../core/services/subscription-access.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
+import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
 import { VexApiService } from '../../vex/services/vex-api.service';
 import { AppMediaService } from '../services/app-media.service';
 import { VexPanelPresenceService } from '../../../../../shared/components/vex-floating-avatar/vex-panel-presence.service';
@@ -75,6 +76,7 @@ function createPipelineStub() {
     startTurn: jasmine.createSpy('startTurn'),
     enqueue: jasmine.createSpy('enqueue'),
     finishTurn: jasmine.createSpy('finishTurn'),
+    speakWithDevice: jasmine.createSpy('speakWithDevice').and.resolveTo({ ok: true }),
   };
 }
 
@@ -571,6 +573,74 @@ describe('VexDesignChatPanelComponent (F4)', () => {
       pipeline.activeTurnId.set('vex-main-turn-1');
       fixture.destroy();
       expect(pipeline.interrupt).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1298 (M2): con «Voz de este equipo», «Escuchar» lee localmente sin llamar a synthesizeSpeech', async () => {
+      const panelVoice = TestBed.inject(PanelVoicePreferencesService);
+      panelVoice.setMode('device');
+      vexApi.synthesizeSpeech.calls.reset();
+      pipeline.speakWithDevice.calls.reset();
+
+      fixture.componentInstance.sendPrompt('Hola');
+      stream$.next({ type: 'text', content: 'Listo, cambié la portada.' });
+      stream$.next({ type: 'done' });
+      stream$.complete();
+      fixture.detectChanges();
+
+      const listen = el().querySelector('[data-testid="vex-design-listen"]') as HTMLButtonElement;
+      listen.click();
+      await tick();
+
+      expect(vexApi.synthesizeSpeech).not.toHaveBeenCalled();
+      expect(pipeline.speakWithDevice).toHaveBeenCalledTimes(1);
+      expect(pipeline.speakWithDevice.calls.mostRecent().args[1]).toBe('Listo, cambié la portada.');
+      panelVoice.setMode('vendix');
+    });
+
+    it('QUI-1298 (M2): en automático con cupo agotado, «Escuchar» pasa a la voz del equipo con aviso único', async () => {
+      const panelVoice = TestBed.inject(PanelVoicePreferencesService);
+      panelVoice.setMode('auto');
+      pipeline.speakWithDevice.calls.reset();
+      vexApi.synthesizeSpeech.and.returnValue(
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 429,
+              error: {
+                error_code: 'voice_quota_exhausted',
+                message: 'Se acabó la lectura en voz de este mes',
+              },
+            }),
+        ),
+      );
+
+      fixture.componentInstance.sendPrompt('Hola');
+      stream$.next({ type: 'text', content: 'Portada lista.' });
+      stream$.next({ type: 'done' });
+      stream$.complete();
+      fixture.detectChanges();
+
+      const listen = el().querySelector('[data-testid="vex-design-listen"]') as HTMLButtonElement;
+      listen.click();
+      await tick();
+
+      expect(pipeline.speakWithDevice).toHaveBeenCalledTimes(1);
+      expect(panelVoice.activeSource()).toBe('device');
+      expect(fixture.componentInstance.voiceNotice()).toBe(
+        'Se acabó la lectura en voz de este mes. Leyendo con la voz de este equipo.',
+      );
+      panelVoice.setMode('vendix');
+    });
+
+    it('QUI-1298 (M2): el botón de voz en cabecera abre el selector compartido de modo de voz', () => {
+      expect(el().querySelector('[data-testid="vex-design-voice-settings"]')).toBeNull();
+      const toggle = el().querySelector(
+        '[data-testid="vex-design-voice-settings-toggle"]',
+      ) as HTMLButtonElement;
+      expect(toggle).not.toBeNull();
+      toggle.click();
+      fixture.detectChanges();
+      expect(el().querySelector('[data-testid="vex-design-voice-settings"]')).not.toBeNull();
     });
   });
 

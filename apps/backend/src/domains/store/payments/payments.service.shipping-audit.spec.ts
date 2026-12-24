@@ -27,6 +27,10 @@ describe('PaymentsService — auditoría del precio de envío manual (POS)', () 
       shipping_cost: persistedShippingCost,
     };
     return {
+      // Lock del ciclo de vida de la orden adoptada (hotfix asignar mesa).
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 41, state: 'draft' }]),
+      // La orden adoptada no tiene cuenta de mesa abierta.
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: {
         findFirst: jest.fn().mockResolvedValue(order),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),

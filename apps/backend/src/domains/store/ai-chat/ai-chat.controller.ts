@@ -30,6 +30,7 @@ import {
   UpdateConversationTitleDto,
   SaveFollowupDto,
   MuteFollowupsDto,
+  SynthesizeChatSpeechDto,
 } from './dto';
 import { VexFollowupService } from './vex-followup.service';
 
@@ -270,6 +271,20 @@ export class AIChatController {
         abort.abort();
       };
     });
+  }
+
+  /**
+   * QUI-1298 (M3): síntesis bajo demanda con la voz de Vexi (ej. «Probar voz»
+   * desde el panel). Comparte las reglas de acceso del chat de Vexi —no exige
+   * rol OWNER/ADMIN ni `VexEnabledGuard`— y aplica `realtime_voice` + cupo
+   * compartido de voz.
+   */
+  @Post('speech')
+  @UseGuards(AiAccessGuard)
+  @RequireAIFeature('realtime_voice')
+  async synthesizeSpeech(@Body() dto: SynthesizeChatSpeechDto) {
+    const result = await this.chatService.synthesizeVexiSpeech(dto.text);
+    return this.responseService.success(result, 'Audio generado');
   }
 
   @Patch('conversations/:id/archive')

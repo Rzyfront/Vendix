@@ -8,6 +8,7 @@ import {
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
+import { ImportSourceArchiveController } from './archive/import-source-archive.controller';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
 import { ImportRunsService } from './runs/import-runs.service';
@@ -16,6 +17,19 @@ import { ImportAnalyzeProcessor } from './analysis/import-analyze.processor';
 import { ImportAnalyzeAiProcessor } from './analysis/import-analyze-ai.processor';
 import { ImportAnalysisPipeline } from './analysis/import-analysis-pipeline';
 import { ImportFastLanePipeline } from './analysis/import-fast-lane.pipeline';
+import { ImportTableAnalysisService } from './analysis/import-table-analysis.service';
+import {
+  ImportAnalysisAlertPort,
+  ImportCascadePort,
+  ImportDecisionCardsPort,
+  ImportStagingWriterPort,
+  ImportStoredSourcePort,
+} from './analysis/import-analysis.ports';
+import { ImportCascadeService } from './classify/cascade/import-cascade.service';
+import { IMPORT_CASCADE_PROVIDERS } from './classify/cascade/import-cascade.providers';
+import { IMPORT_SOURCE_PROFILE_PROVIDERS } from './classify/catalog/source-profile-catalog';
+import { ImportStagingDecisionsService } from './staging/import-staging-decisions.service';
+import { ImportStagingWriterService } from './staging/import-staging-writer.service';
 import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
 import { AiEstimatePort } from './analysis/ai-estimate.port';
 import { ImportAiLaneReader } from './analysis/import-ai-lane-reader';
@@ -31,7 +45,12 @@ import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
+import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-adjustments.module';
+import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory-adjustments-import-targets.registrar';
+import { ImportCleanupModule } from './cleanup/import-cleanup.module';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { ImportIngestModule } from './ingest/import-ingest.module';
+import { ImportIngestService } from './ingest/import-ingest.service';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 import { ImportApplyLauncher } from './staging/import-apply-launcher';
 import { ImportApplyLockService } from './apply/import-apply-lock.service';
@@ -48,6 +67,10 @@ import {
 import { ImportRunTransitionHooks } from './runs/import-run-hooks';
 import { ImportRunOutcomesService } from './runs/import-run-outcomes.service';
 import { ImportRunControlService } from './runs/import-run-control.service';
+import { ImportRowOutcomesController } from './outcomes/import-row-outcomes.controller';
+import { ImportRowOutcomesService } from './outcomes/import-row-outcomes.service';
+import { ImportHistoryController } from './history/import-history.controller';
+import { ImportHistoryService } from './history/import-history.service';
 import { ImportReportsController } from './reports/import-reports.controller';
 import { ImportReportsService } from './reports/import-reports.service';
 import { ImportRevertsController } from './revert/import-reverts.controller';
@@ -70,6 +93,11 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
  *   is `ImportAiCostEstimator` (u4-04); `ImportAiLaneReader` is the
  *   generic document reader of u4-02 (`extract/document/`), and
  *   `ImportAiReadPause` only moves the run until u4-05 binds the full pause.
+ * - u6-24: stages 3–7 of the fast lane (`ImportTableAnalysisService`): the
+ *   cascade (`IMPORT_CASCADE_PROVIDERS`, on the same registry the adapters
+ *   fill) with the source-system profiles (`IMPORT_SOURCE_PROFILE_PROVIDERS`)
+ *   and the staging, through the ports of `analysis/import-analysis.ports.ts`.
+ *   With the cascade mounted, the load also remembers the confirmed mapping.
  * - u4-04: `POST …/ai-read` (`ImportAiController`, `AiConsentService`) and
  *   the live `ai_consent` of the run view.
  * - u2-04: staging, decisions and the editable preview API
@@ -91,6 +119,15 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
  *   request (`ImportRevertsController`), its job inside `import-apply`
  *   (routed by name in `ImportApplyProcessor`, same locks), the recovery of
  *   dead undos and the D-1 notice `import_undo_expiring` (worker crons).
+ * - u6-21: the result of every row and the count of a run (`outcomes/`),
+ *   written by the load and never purged with the staging.
+ * - u6-01: the kept original (`archive/`): copied before «Importar», then
+ *   downloaded or deleted by `ImportSourceArchiveController`.
+ * - u5-05: the one history of the store (`history/`): imports plus the
+ *   legacy loads, read-only.
+ * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
+ *   loads the «Cantidad» of a Products table. Products, customers, suppliers
+ *   and members register from `BulkImportModule`, which owns their writers.
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -105,13 +142,27 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
     AiIngestModule,
     ImportIngestModule,
     ImportAiModule,
+    // Release of the kept originals (`ImportSourceArchiveService`, u6-01).
+    ImportCleanupModule,
+    // Writer of the stock target (`InventoryAdjustmentsService`).
+    InventoryAdjustmentsModule,
     BullModule.registerQueue(
       { name: IMPORT_ANALYZE_QUEUE },
       { name: IMPORT_ANALYZE_AI_QUEUE },
       { name: IMPORT_APPLY_QUEUE },
     ),
   ],
-  controllers: [ImportsController, ImportReportsController, ImportAiController, ImportRevertsController],
+  // `ImportHistoryController` goes first: `GET store/imports/history` must win
+  // over `GET store/imports/:public_id` (Express resolves in order).
+  controllers: [
+    ImportHistoryController,
+    ImportsController,
+    ImportReportsController,
+    ImportAiController,
+    ImportSourceArchiveController,
+    ImportRowOutcomesController,
+    ImportRevertsController,
+  ],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,
@@ -123,6 +174,14 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
     ImportAiLaneSlotsService,
     ImportAiLaneDispatcher,
     { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },
+    ...IMPORT_CASCADE_PROVIDERS,
+    ...IMPORT_SOURCE_PROFILE_PROVIDERS,
+    ImportTableAnalysisService,
+    { provide: ImportCascadePort, useExisting: ImportCascadeService },
+    { provide: ImportStagingWriterPort, useExisting: ImportStagingWriterService },
+    { provide: ImportDecisionCardsPort, useExisting: ImportStagingDecisionsService },
+    { provide: ImportStoredSourcePort, useExisting: ImportIngestService },
+    { provide: ImportAnalysisAlertPort, useExisting: PlatformAlertService },
     { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
     AiConsentService,
     { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
@@ -145,6 +204,9 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
     ImportRevertService,
     ImportRevertRunner,
     ImportRevertRecovery,
+    ImportRowOutcomesService,
+    ImportHistoryService,
+    InventoryAdjustmentsImportTargetsRegistrar,
   ],
   exports: [
     ImportTargetRegistry,

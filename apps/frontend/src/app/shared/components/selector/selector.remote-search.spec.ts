@@ -47,4 +47,19 @@ describe('SelectorComponent remoteSearch', () => {
     fixture.componentRef.setInput('options', [options[1]]);
     expect(cmp.selectedLabel()).toBe('Aceite 20W50');
   });
+
+  it('QUI-1337: `detail` se muestra bajo el label y también se busca; sin él nada cambia', () => {
+    TestBed.configureTestingModule({ imports: [SelectorComponent] });
+    const fixture = TestBed.createComponent(SelectorComponent);
+    fixture.componentRef.setInput('options', [{ ...options[0], detail: 'Marketing\nHola' }, options[1]]);
+    fixture.componentRef.setInput('searchable', true);
+    const cmp = fixture.componentInstance;
+    cmp.toggleDropdown();
+    fixture.detectChanges();
+    const details = fixture.nativeElement.querySelectorAll('[data-testid="selector-option-detail"]');
+    expect(details.length).toBe(1);
+    expect(details[0].textContent).toBe('Marketing\nHola');
+    cmp.onSearch('hola');
+    expect(cmp.filteredOptions().map((o) => o.value)).toEqual([1]);
+  });
 });

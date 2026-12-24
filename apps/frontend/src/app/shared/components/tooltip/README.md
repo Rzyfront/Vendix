@@ -24,6 +24,7 @@ Tooltip contextual que aparece al hacer hover sobre el host. Soporta posicionami
 | color    | TooltipColor    | 'default' | Esquema de color: 'default' \| 'primary' \| 'secondary' \| 'accent' \| 'destructive' \| 'warning' \| 'ai' |
 | visible  | boolean         | false     | Control manual de visibilidad (no requerido si se usa hover automatico)                                   |
 | delay    | number          | 200       | Milisegundos de retardo antes de mostrar                                                                  |
+| openOnTap | boolean        | false     | Abre al tocar o hacer clic y cierra al tocar fuera (celular y tablet)                                     |
 
 ## Importante
 

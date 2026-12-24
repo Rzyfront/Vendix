@@ -39,6 +39,15 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- UVT oficial por año (20270423120700, QUI-1207) ---
+  // Retenciones, nómina y el centro fiscal la leen: sin la migración dan 500.
+  'official_uvt_values.value_cop',
+  // --- Vendedor y cobrador (20270410120000, QUI-1284) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, vender y
+  // listar órdenes, pagos y usuarios dan 500.
+  'orders.seller_user_id',
+  'payments.collected_by_user_id',
+  'store_users.seller_code',
   // --- Cuentas contables de raíz (PR #1836: 20270310090100, 20270310090200,
   // 20270312090000, 20270312100000 y 20270312110000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, Mapeos,
@@ -504,6 +513,21 @@ const REQUIRED_COLUMNS = [
   'products.plan_includes',
   'products.plan_excludes',
   'products.plan_recommendations',
+  // QUI-1278 — entrega por KDS (20270418090000): toda lectura de products y de
+  // tickets de cocina nombra estas columnas; sin ellas catálogo y KDS dan 500.
+  'products.kds_delivery',
+  'kitchen_ticket_items.is_delivery_only',
+  // QUI-1333 (migración 20270421090000): unidades canceladas de una comanda
+  // viva; Prisma la selecciona en toda lectura de kitchen_ticket_items (KDS).
+  'kitchen_ticket_items.cancelled_quantity',
+  // QUI-1301 — KDS híbrido (20270420100000): toda lectura de tickets de cocina
+  // nombra la columna; sin ella el KDS y el envío a cocina dan 500.
+  'kitchen_tickets.auto_printed_at',
+  // QUI-1333 (20270421100000): impresión manual de la comanda (híbrida).
+  'kitchen_tickets.manual_printed_at',
+  // QUI-1329 — tiempos de entrega y cancelación del ticket de cocina
+  'kitchen_tickets.delivered_at',
+  'kitchen_tickets.cancelled_at',
   'bookings.departure_id',
   'bookings.pax_adults',
   'bookings.pax_children',
@@ -541,6 +565,22 @@ const REQUIRED_COLUMNS = [
   'subscription_plans.is_api_plan',
   // Ticket B agenda híbrida (20270220090000): todo SELECT de products la nombra.
   'products.booking_slot_capacity',
+  // QUI-1227 (20270321120000): todo SELECT de invoice_data_requests la nombra
+  // (checkout sin cuenta, facturación y el enlace «Datos de factura»).
+  'invoice_data_requests.legal_name',
+  // QUI-1254 (20270404120000): todo SELECT de crm_notes las nombra (notas y
+  // línea de tiempo del perfil) y guardar una nota interna en la Bandeja las
+  // escribe: sin ellas, las notas del cliente y la nota del chat dan 500.
+  'crm_notes.source_conversation_id',
+  'crm_notes.source_message_id',
+  // QUI-1256 (20270405120000): todo SELECT de crm_conversations la nombra
+  // (Bandeja y webhook de WhatsApp) y cada mensaje entrante la escribe.
+  'crm_conversations.contact_name',
+  // QUI-1257 (20270406120000): mismo motivo; `store_users` la leen el login y
+  // toda lista de clientes o usuarios.
+  'crm_conversations.wa_user_id',
+  'crm_conversations.contact_username',
+  'store_users.whatsapp_username',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
@@ -598,6 +638,9 @@ const REQUIRED_TABLES = [
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).
   'cost_centers',
+  // QUI-1258 — regla «no repetir» de los flujos (20270406120000): el motor
+  // escribe aquí al iniciar solicitudes por eventos.
+  'workflow_entry_claims',
   // QUI-1113 FQ8 — gestiones de cobro de cartera (20270228090000).
   'ar_collection_activities',
 ];
@@ -651,7 +694,11 @@ const REQUIRED_ENUM_VALUES = {
 };
 
 /** La identidad única de un abono CxC manual evita refund duplicado por retry. */
-const REQUIRED_INDEXES = ['refunds_ar_payment_id_key'];
+const REQUIRED_INDEXES = [
+  'refunds_ar_payment_id_key',
+  // QUI-1258: sin el índice único, dos eventos simultáneos entran dos veces.
+  'workflow_entry_claims_store_id_definition_id_entity_entity_key',
+];
 const REQUIRED_FOREIGN_KEYS = [
   'refunds_ar_payment_id_fkey',
   'fiscal_transmissions_related_transmission_id_fkey',
@@ -716,6 +763,9 @@ const REQUIRED_VALID_INDEXES = [
   // r6 H5: búsqueda por asunto y destinatario (GIN trigram, 090500 y 090510).
   'crm_messages_email_subject_trgm_idx',
   'crm_messages_email_to_address_trgm_idx',
+  // QUI-1257: sin él, dos clientes de la tienda podrían repetir el usuario.
+  'store_users_store_id_whatsapp_username_key',
+  'crm_conversations_store_id_wa_user_id_idx',
 ];
 
 /**

@@ -3,6 +3,8 @@ import { OrganizationPrismaService } from '../../../../prisma/services/organizat
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationSettings } from '../../../organization/settings/interfaces/organization-settings.interface';
+import { RequestContextService } from '@common/context/request-context.service';
+import { resolveUvt } from '@common/services/uvt-resolver';
 import {
   PayrollRules,
   PayrollUpdateAvailable,
@@ -51,31 +53,20 @@ export class PayrollRulesService {
   }
 
   /**
-   * Resolves the UVT value (COP) for a fiscal year from uvt_values.
-   * Precedence: entity-specific row → org-level default (accounting_entity_id
-   * null). Mirrors the resolution used by
-   * PayrollFlowService.persistAcceptedRunWithholdings. The store-scoped
-   * Prisma client injects the organization filter automatically
-   * (uvt_values is org-scoped). Returns null when no value is configured.
+   * UVT (COP) of a fiscal year for the payroll entity: its own override, the
+   * organization's, the official one, or the previous year's (QUI-1207).
+   * Returns null only when there is no value at all.
    */
   async getUvtValueForYear(
     year: number,
     accounting_entity_id: number | null,
   ): Promise<number | null> {
-    const entity_uvt =
-      accounting_entity_id != null
-        ? await this.store_prisma.uvt_values.findFirst({
-            where: { accounting_entity_id, year },
-          })
-        : null;
-
-    const uvt =
-      entity_uvt ??
-      (await this.store_prisma.uvt_values.findFirst({
-        where: { accounting_entity_id: null, year },
-      }));
-
-    return uvt ? Number(uvt.value_cop) : null;
+    const uvt = await resolveUvt(this.store_prisma, {
+      organization_id: RequestContextService.getContext()!.organization_id!,
+      year,
+      accounting_entity_id,
+    });
+    return uvt?.value ?? null;
   }
 
   private mergeRules(

@@ -5,11 +5,21 @@ import {
   IsEmail,
   IsOptional,
   IsIn,
+  IsInt,
+  IsPositive,
   MinLength,
   MaxLength,
   Matches,
 } from 'class-validator';
 import { ASSIGNABLE_SYSTEM_ROLES } from '@common/utils/role-scope.util';
+import {
+  IsWhatsappUsername,
+  normalizeWhatsappUsernameInput,
+} from '@common/utils/whatsapp-username.util';
+import {
+  IsSellerCode,
+  normalizeSellerCodeInput,
+} from '../../sellers/seller-code.util';
 import { IsStrongPassword } from '../../../../common/validators/password-policy';
 
 /**
@@ -61,6 +71,18 @@ export class CreateStoreUserDto {
   })
   phone?: string | null;
 
+  /** QUI-1257 · Usuario de WhatsApp, con o sin «@». Único por tienda. */
+  @Transform(normalizeWhatsappUsernameInput)
+  @IsOptional()
+  @IsWhatsappUsername()
+  whatsapp_username?: string | null;
+
+  /** QUI-1284 · Código de vendedor. Único por tienda; vacío lo quita. */
+  @Transform(normalizeSellerCodeInput)
+  @IsOptional()
+  @IsSellerCode()
+  seller_code?: string | null;
+
   /**
    * Rol operativo a asignar. Por defecto `employee` (preserva el
    * comportamiento previo). `carrier` ⇒ app_type=STORE_DELIVERY.
@@ -68,4 +90,14 @@ export class CreateStoreUserDto {
   @IsOptional()
   @IsIn(ASSIGNABLE_STORE_USER_ROLES as unknown as string[])
   role?: string;
+
+  /**
+   * QUI-1276 — Id del rol a asignar (`GET /store/roles`): admite también roles
+   * personalizados de la tienda y heredados de la organización. Lo autoriza el
+   * servicio igual que al editar. Si llega, tiene prioridad sobre `role`.
+   */
+  @IsOptional()
+  @IsInt()
+  @IsPositive()
+  role_id?: number;
 }

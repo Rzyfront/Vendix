@@ -1,6 +1,4 @@
-import { Injectable, inject, signal } from '@angular/core';
-import { toObservable } from '@angular/core/rxjs-interop';
-import { Observable } from 'rxjs';
+import { Injectable, inject } from '@angular/core';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 
 export interface TourStep {
@@ -32,14 +30,6 @@ export interface TourConfig {
   showSkipButton?: boolean;
 }
 
-export interface TourState {
-  isActive: boolean;
-  currentTourId: string | null;
-  currentStepIndex: number;
-  completedTours: string[];
-  skippedTours: string[];
-}
-
 // Interface for tour state stored in user_settings
 export interface UserToursState {
   completedTours: string[];
@@ -51,20 +41,6 @@ export interface UserToursState {
 })
 export class TourService {
   private authFacade = inject(AuthFacade);
-
-  // Active tour state (not persisted - only for current session)
-  private activeTourState: TourState = {
-    isActive: false,
-    currentTourId: null,
-    currentStepIndex: 0,
-    completedTours: [],
-    skippedTours: [],
-  };
-
-  readonly state = signal<TourState>(this.activeTourState);
-  public state$ = toObservable(this.state);
-
-  constructor() {}
 
   /**
    * Get the tour state from user_settings
@@ -141,17 +117,6 @@ export class TourService {
 
     // Save to user_settings
     this.saveUserToursState(toursState);
-
-    // Update active tour state
-    if (this.activeTourState.currentTourId === tourId) {
-      this.activeTourState.isActive = false;
-      this.activeTourState.currentTourId = null;
-      this.activeTourState.currentStepIndex = 0;
-    }
-
-    this.activeTourState.completedTours = toursState.completedTours;
-    this.activeTourState.skippedTours = toursState.skippedTours;
-    this.notifyStateChange();
   }
 
   /**
@@ -170,110 +135,5 @@ export class TourService {
 
     // Save to user_settings
     this.saveUserToursState(toursState);
-
-    // Update active tour state
-    if (this.activeTourState.currentTourId === tourId) {
-      this.activeTourState.isActive = false;
-      this.activeTourState.currentTourId = null;
-      this.activeTourState.currentStepIndex = 0;
-    }
-
-    this.activeTourState.completedTours = toursState.completedTours;
-    this.activeTourState.skippedTours = toursState.skippedTours;
-    this.notifyStateChange();
-  }
-
-  /**
-   * Reset tour status (allow it to be shown again)
-   */
-  resetTour(tourId: string): void {
-    const currentState = this.getUserToursState();
-
-    // Create a new mutable object
-    const toursState: UserToursState = {
-      completedTours: currentState.completedTours.filter((id) => id !== tourId),
-      skippedTours: currentState.skippedTours.filter((id) => id !== tourId),
-    };
-
-    // Save to user_settings
-    this.saveUserToursState(toursState);
-
-    // Update active tour state
-    this.activeTourState.completedTours = toursState.completedTours;
-    this.activeTourState.skippedTours = toursState.skippedTours;
-    this.notifyStateChange();
-  }
-
-  /**
-   * Reset all tours (for testing purposes)
-   */
-  resetAllTours(): void {
-    const toursState: UserToursState = {
-      completedTours: [],
-      skippedTours: [],
-    };
-
-    // Save to user_settings
-    this.saveUserToursState(toursState);
-
-    // Update active tour state
-    this.activeTourState.completedTours = [];
-    this.activeTourState.skippedTours = [];
-    this.activeTourState.isActive = false;
-    this.activeTourState.currentTourId = null;
-    this.activeTourState.currentStepIndex = 0;
-
-    this.notifyStateChange();
-  }
-
-  /**
-   * Start a tour programmatically
-   */
-  startTour(tourId: string): void {
-    if (!this.canShowTour(tourId)) {
-      return;
-    }
-
-    this.activeTourState.isActive = true;
-    this.activeTourState.currentTourId = tourId;
-    this.activeTourState.currentStepIndex = 0;
-
-    const toursState = this.getUserToursState();
-    this.activeTourState.completedTours = toursState.completedTours;
-    this.activeTourState.skippedTours = toursState.skippedTours;
-
-    this.notifyStateChange();
-  }
-
-  /**
-   * End the current tour
-   */
-  endTour(): void {
-    this.activeTourState.isActive = false;
-    this.activeTourState.currentTourId = null;
-    this.activeTourState.currentStepIndex = 0;
-
-    this.notifyStateChange();
-  }
-
-  /**
-   * Get the current active tour ID
-   */
-  getCurrentTourId(): string | null {
-    return this.activeTourState.currentTourId;
-  }
-
-  /**
-   * Check if any tour is currently active
-   */
-  isAnyTourActive(): boolean {
-    return this.activeTourState.isActive;
-  }
-
-  /**
-   * Notify subscribers of state change
-   */
-  private notifyStateChange(): void {
-    this.state.set({ ...this.activeTourState });
   }
 }

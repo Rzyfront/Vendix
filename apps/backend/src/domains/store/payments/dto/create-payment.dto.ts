@@ -1,4 +1,8 @@
 import {
+  IsSellerCode,
+  normalizeSellerCodeInput,
+} from '../../sellers/seller-code.util';
+import {
   IsNumber,
   IsString,
   IsOptional,
@@ -13,7 +17,7 @@ import {
   IsInt,
   ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { payment_methods_type_enum } from '@prisma/client';
 
 /**
@@ -135,6 +139,12 @@ export class CreatePaymentDto {
   @IsInt()
   @Type(() => Number)
   bank_account_id?: number;
+
+  /** QUI-1284 · Código de vendedor digitado en el cobro. Lo valida el servidor. */
+  @Transform(normalizeSellerCodeInput)
+  @IsOptional()
+  @IsSellerCode()
+  seller_code?: string | null;
 
   /**
    * Carga OPACA de auditoría/contexto. El servidor la persiste y la pasa al

@@ -40,12 +40,15 @@
           [totalPages]="totalPages()"
           [capped]="capped()"
           [cappedLimit]="cappedLimit"
+          [categoryOptions]="categoryOptions()"
+          [categoriesStatus]="categoriesStatus()"
           [(selectedIds)]="selectedIds"
           [filters]="selectionFilters()"
           (filtersChange)="onFiltersChanged($event)"
           (selectAllFiltered)="onSelectAllFiltered()"
           (pageChanged)="onPageChanged($event)"
           (refreshRequested)="onRefresh()"
+          (retryCategories)="loadCategories()"
         />
       </div>
 

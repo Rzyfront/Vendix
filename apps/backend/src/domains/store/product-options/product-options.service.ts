@@ -62,9 +62,8 @@ export class ProductOptionsService {
   }
 
   /**
-   * Las adiciones solo se venden en pedidos programados (las descuenta la
-   * producción), así que sin `scheduled_orders.enabled` no existen para la
-   * venta: el POS y la tienda en línea no muestran el selector.
+   * QUI-1277: «Adiciones» vive por su cuenta. Se venden al momento, en mesa y
+   * en pedidos programados; «Pedidos programados» no las enciende ni las apaga.
    *
    * QUI-1001: Adiciones are a restaurant-only module. Outside restaurant they
    * do not exist for sale whatever the settings say: no groups and any option
@@ -76,7 +75,31 @@ export class ProductOptionsService {
       return false;
     }
     const settings = mergeStoreSettingsWithDefaults(row?.settings);
-    return !!settings.product_options?.enabled && !!settings.scheduled_orders?.enabled;
+    return !!settings.product_options?.enabled;
+  }
+
+  /**
+   * QUI-1277: productos que ofrecen adiciones en la tienda en línea, para que
+   * «agregar rápido» abra la ficha en vez de venderlos sin preguntar. Vacío si
+   * la tienda no las usa o no las permite en línea.
+   */
+  async onlineProductIds(store_id: number): Promise<number[]> {
+    if (!(await this.isEnabled(store_id)) || !(await this.isAllowedOnline(store_id))) return [];
+    const client = this.prisma.withoutScope() as unknown as Prisma.TransactionClient;
+    const assignments = await client.product_option_group_assignments.findMany({
+      where: { store_id, group: { store_id, is_active: true, options: { some: { is_active: true } } } },
+      select: { product_id: true, category_id: true },
+    });
+    const ids = new Set(assignments.flatMap((a) => (a.product_id ? [a.product_id] : [])));
+    const categoryIds = assignments.flatMap((a) => (a.category_id ? [a.category_id] : []));
+    if (categoryIds.length) {
+      const inCategories = await client.product_categories.findMany({
+        where: { category_id: { in: categoryIds }, products: { store_id } },
+        select: { product_id: true },
+      });
+      for (const { product_id } of inCategories) ids.add(product_id);
+    }
+    return [...ids];
   }
 
   /**

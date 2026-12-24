@@ -7,7 +7,6 @@ import {
   effect,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -18,8 +17,7 @@ import {
   StatsComponent,
   StickyHeaderComponent,
   CardComponent,
-  InputsearchComponent,
-  OptionsDropdownComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
   PaginationComponent,
   ToastService,
@@ -32,6 +30,7 @@ import type {
   TableAction,
   ItemListCardConfig,
 } from '../../../../shared/components';
+import { pqrSenderOriginLabel } from './utils/pqr-origin.util';
 import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sticky-header.component';
 
 /**
@@ -44,7 +43,10 @@ import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sti
  * single visual model across admin modules.
  *
  * Differences vs. store-admin PQR list:
- *   - Extra "Tienda" column (super-admin sees every store).
+ *   - Extra "Tienda" and "Enviada por" columns (super-admin sees every
+ *     store's PQRS, sent by the store's team or by its customers).
+ *   - PQRS addressed to a store are read-only here (`can_reply` false):
+ *     the store answers them.
  *   - Search placeholder includes "tienda" so operators can find
  *     PQRs by tenant.
  *   - "Pendientes" quick-filter maps to "open status" — matches the
@@ -59,13 +61,11 @@ import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sti
   standalone: true,
   imports: [
     CommonModule,
-    FormsModule,
     IconComponent,
     StatsComponent,
     StickyHeaderComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
   ],
@@ -130,37 +130,19 @@ import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sti
 
       <!-- ── List card ─────────────────────────────────────────────── -->
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Todas las solicitudes ({{ total() }})
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Asunto, número o tienda…"
-                (search)="onSearch($event)"
-              ></app-inputsearch>
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues"
-                [actions]="dropdownActions"
-                [isLoading]="loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearAllFilters()"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="none"
+          label="Solicitudes"
+          placeholder="Asunto, número o tienda…"
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues"
+          [actions]="dropdownActions"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearAllFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         @if (loading() && tickets().length === 0) {
         <div class="p-6 text-center">
@@ -708,6 +690,13 @@ export class SuperadminPqrsComponent {
       transform: (val: any) => val?.name || 'No registrado',
     },
     {
+      key: 'sender_origin',
+      label: 'Enviada por',
+      sortable: false,
+      priority: 2,
+      transform: (val: any) => pqrSenderOriginLabel(val),
+    },
+    {
       key: 'sla',
       label: 'SLA',
       priority: 1,
@@ -786,6 +775,12 @@ export class SuperadminPqrsComponent {
         transform: (val: any) => val?.name || 'No registrado',
       },
       {
+        key: 'sender_origin',
+        label: 'Enviada por',
+        icon: 'user',
+        transform: (val: any) => pqrSenderOriginLabel(val),
+      },
+      {
         key: 'sla',
         label: 'SLA',
         icon: 'clock',
@@ -824,6 +819,8 @@ export class SuperadminPqrsComponent {
       tooltip: 'Editar contenido (título, descripción, solicitante)',
       icon: 'edit',
       variant: 'info',
+      // The store answers the PQRS addressed to it: read-only here.
+      show: (row: any) => row?.can_reply === true,
       // Navigates to the detail page with ?edit=content so the
       // destination auto-opens the title / description / requester
       // modal. Mirrors the "Editar" entry point already on the

@@ -229,7 +229,10 @@ export class AccountingEntryFailureService {
           handler_key: event_data.source_type,
           source_type: event_data.source_type,
           source_id: event_data.source_id ?? null,
-          event_payload: event_data as unknown as Prisma.InputJsonValue,
+          event_payload: {
+            ...event_data,
+            accounts_validated: true,
+          } as unknown as Prisma.InputJsonValue,
           error_message: error.message ?? String(error),
         },
       });
@@ -280,18 +283,28 @@ export class AccountingEntryFailureService {
    *
    * Best-effort: nunca lanza. Registrar la omisión no puede tumbar la
    * operación de negocio que ya se completó.
+   *
+   * Con `transaction` (QUI-1243) la fila se escribe dentro de ella y, si no se
+   * puede escribir, lanza: la operación de negocio aún no se ha completado y
+   * la bandeja no debe hablar de algo que se revirtió.
    */
-  async recordSkip(skip: AutoEntrySkipRecord): Promise<void> {
+  async recordSkip(
+    skip: AutoEntrySkipRecord,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<void> {
     const message = `${skip.cause}: ${skip.detail}`;
     try {
       // `withoutScope()` a propósito: se registra desde listeners y jobs que
       // corren fuera de una petición; el tenant viaja en `skip`.
-      const db = this.prisma.withoutScope();
+      const db = transaction ?? this.prisma.withoutScope();
       const request_id = RequestContextService.getRequestId();
       const payload = {
         ...(typeof skip.event_payload === 'object' && skip.event_payload
           ? (skip.event_payload as Record<string, unknown>)
           : { event_payload: skip.event_payload ?? null }),
+        ...(Array.isArray((skip.event_payload as { lines?: unknown } | null)?.lines)
+          ? { accounts_validated: true }
+          : {}),
         skip_cause: skip.cause,
         // El log del contenedor se borra en cada despliegue (`docker rm`), así
         // que el identificador de correlación tiene que vivir en la fila.
@@ -345,6 +358,7 @@ export class AccountingEntryFailureService {
         } — recorded row #${row.id}, no retry queued. ${skip.detail}`,
       );
     } catch (persistError: any) {
+      if (transaction) throw persistError;
       this.logger.error(
         `Could not persist auto-entry skip (${skip.cause}) for ${skip.source_type}` +
           `#${skip.source_id ?? '?'}: ${persistError.message}`,

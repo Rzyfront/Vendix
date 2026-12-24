@@ -39,7 +39,7 @@
   color: var(--color-text-primary, #111827);
 
   app-icon {
-    color: var(--color-primary, #6366f1);
+    color: var(--vx-primary-text, var(--color-primary, #6366f1));
   }
 }
 
@@ -126,7 +126,7 @@
 }
 
 .policy-card--current .policy-card__icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .policy-card__title {

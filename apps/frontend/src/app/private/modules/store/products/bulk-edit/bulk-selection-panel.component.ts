@@ -45,9 +45,13 @@ import {
   IconComponent,
   InputsearchComponent,
   PaginationComponent,
+  MultiSelectorComponent,
   ResponsiveDataViewComponent,
+  ScrollableTabsComponent,
   SelectorComponent,
   type ItemListCardConfig,
+  type MultiSelectorOption,
+  type ScrollableTab,
   type SelectorOption,
   type TableColumn,
 } from '../../../../../shared/components/index';
@@ -63,13 +67,29 @@ export interface BulkSelectionFilters {
   search: string;
   state: string;
   product_type: string;
+  /** QUI-1364 — en cualquiera de estas categorías. Vacío = todas. */
+  category_ids: number[];
+  /** QUI-1364 — «Sin categoría»; se suma a las categorías elegidas. */
+  without_category: boolean;
 }
 
 export const EMPTY_BULK_SELECTION_FILTERS: BulkSelectionFilters = {
   search: '',
   state: '',
   product_type: '',
+  category_ids: [],
+  without_category: false,
 };
+
+/** Id de «Todas»: ninguna categoría elegida. */
+export const ALL_CATEGORIES_TAB = 'all';
+/** Id de «Sin categoría», en la fila y en el buscador de categorías. */
+export const WITHOUT_CATEGORY_VALUE = 'none';
+/** Con más categorías que estas, además de la fila se ofrece el buscador. */
+export const CATEGORY_SEARCH_THRESHOLD = 8;
+
+/** Estado de la carga de categorías para el filtro. */
+export type BulkCategoriesStatus = 'loading' | 'ready' | 'error';
 
 /** Etiqueta humana de un `product_type` crudo. Tolera nulos y valores nuevos. */
 function describeProductType(value: unknown): string {
@@ -98,8 +118,10 @@ export const BULK_SELECTION_STATE_OPTIONS: SelectorOption[] = [
     CardComponent,
     IconComponent,
     InputsearchComponent,
+    MultiSelectorComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
+    ScrollableTabsComponent,
     SelectorComponent,
   ],
   templateUrl: './bulk-selection-panel.component.html',
@@ -124,6 +146,9 @@ export class BulkSelectionPanelComponent {
   readonly capped = input<boolean>(false);
   /** Tope de ids del endpoint de ids, para redactar el aviso de recorte. */
   readonly cappedLimit = input<number>(0);
+  /** Categorías de la tienda (`value` = id), las mismas del campo «Categorías». */
+  readonly categoryOptions = input<SelectorOption[]>([]);
+  readonly categoriesStatus = input<BulkCategoriesStatus>('ready');
 
   /** Selección compartida. La página es la dueña. */
   readonly selectedIds = model<Set<string | number>>(new Set<string | number>());
@@ -136,12 +161,13 @@ export class BulkSelectionPanelComponent {
   readonly selectAllFiltered = output<void>();
   readonly pageChanged = output<number>();
   readonly refreshRequested = output<void>();
+  readonly retryCategories = output<void>();
 
   /**
    * `app-inputsearch` y `app-selector` son CVAs sin input `value`: la ÚNICA
    * forma de escribirles desde código es a través de Angular Forms. Este
    * `FormGroup` local existe para eso — para que "Quitar filtros" pueda vaciar
-   * de verdad los tres controles en vez de dejarlos mostrando un filtro que ya
+   * de verdad los controles en vez de dejarlos mostrando un filtro que ya
    * no se está aplicando. La fuente de verdad para el padre sigue siendo el
    * `model` `filters`, que se actualiza desde los `(…Change)` de cada control.
    */
@@ -149,6 +175,7 @@ export class BulkSelectionPanelComponent {
     search: new FormControl<string>('', { nonNullable: true }),
     state: new FormControl<string>('', { nonNullable: true }),
     product_type: new FormControl<string>('', { nonNullable: true }),
+    categories: new FormControl<(string | number)[]>([], { nonNullable: true }),
   });
 
   readonly stateOptions = BULK_SELECTION_STATE_OPTIONS;
@@ -159,6 +186,44 @@ export class BulkSelectionPanelComponent {
     { value: 'service', label: BULK_EDIT_PRODUCT_TYPE_LABELS['service'] },
     { value: 'prepared', label: BULK_EDIT_PRODUCT_TYPE_LABELS['prepared'] },
   ];
+
+  /** «Todas · Sin categoría | categorías», para filtrar con un toque. */
+  readonly categoryTabs = computed<ScrollableTab[]>(() => [
+    { id: ALL_CATEGORIES_TAB, label: 'Todas' },
+    { id: WITHOUT_CATEGORY_VALUE, label: 'Sin categoría' },
+    ...this.categoryOptions().map((option, index) => ({
+      id: String(option.value),
+      label: option.label,
+      truncate: true,
+      dividerBefore: index === 0,
+    })),
+  ]);
+
+  /** Lo elegido, con la forma de valor del buscador de categorías. */
+  readonly selectedCategoryValues = computed<(string | number)[]>(() => {
+    const { category_ids, without_category } = this.filters();
+    return without_category
+      ? [WITHOUT_CATEGORY_VALUE, ...category_ids]
+      : [...category_ids];
+  });
+
+  readonly activeCategoryTabs = computed<string[]>(() =>
+    this.selectedCategoryValues().map(String),
+  );
+
+  /** «Todas» solo se ve activa cuando no hay ninguna categoría elegida. */
+  readonly activeCategoryTab = computed<string>(() =>
+    this.activeCategoryTabs().length ? '' : ALL_CATEGORIES_TAB,
+  );
+
+  readonly showCategorySearch = computed<boolean>(
+    () => this.categoryOptions().length > CATEGORY_SEARCH_THRESHOLD,
+  );
+
+  readonly categorySearchOptions = computed<MultiSelectorOption[]>(() => [
+    { value: WITHOUT_CATEGORY_VALUE, label: 'Sin categoría' },
+    ...this.categoryOptions().map(({ value, label }) => ({ value, label })),
+  ]);
 
   /** Ids de la página actual. Base de las tres acciones de cliente. */
   readonly pageIds = computed<number[]>(() =>
@@ -188,7 +253,13 @@ export class BulkSelectionPanelComponent {
 
   readonly hasActiveFilters = computed<boolean>(() => {
     const filters = this.filters();
-    return Boolean(filters.search || filters.state || filters.product_type);
+    return Boolean(
+      filters.search ||
+        filters.state ||
+        filters.product_type ||
+        filters.category_ids.length ||
+        filters.without_category,
+    );
   });
 
   readonly columns: TableColumn[] = [
@@ -296,8 +367,39 @@ export class BulkSelectionPanelComponent {
     });
   }
 
+  /** Un toque agrega la categoría, otro la quita; «Todas» las quita todas. */
+  onCategoryTab(id: string): void {
+    if (id === ALL_CATEGORIES_TAB) {
+      if (this.selectedCategoryValues().length) this.onCategoriesChange([]);
+      return;
+    }
+    const current = this.selectedCategoryValues();
+    const next = current.filter((value) => String(value) !== id);
+    if (next.length === current.length) {
+      next.push(id === WITHOUT_CATEGORY_VALUE ? id : Number(id));
+    }
+    this.onCategoriesChange(next);
+  }
+
+  /** Única escritura del filtro: la fila y el buscador quedan iguales. */
+  onCategoriesChange(values: (string | number)[]): void {
+    this.filterForm.controls.categories.setValue(values);
+    this.filters.set({
+      ...this.filters(),
+      category_ids: values
+        .filter((value) => value !== WITHOUT_CATEGORY_VALUE)
+        .map(Number),
+      without_category: values.includes(WITHOUT_CATEGORY_VALUE),
+    });
+  }
+
   onClearFilters(): void {
-    this.filterForm.reset({ search: '', state: '', product_type: '' });
+    this.filterForm.reset({
+      search: '',
+      state: '',
+      product_type: '',
+      categories: [],
+    });
     this.filters.set({ ...EMPTY_BULK_SELECTION_FILTERS });
   }
 }

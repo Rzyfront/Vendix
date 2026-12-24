@@ -1,12 +1,10 @@
 import { TourConfig } from '../services/tour.service';
 
 /**
- * First-visit tour of the Vex page (`/admin/vex`).
+ * First-visit tour of the Vex page (`/admin/vex`), the only guided tour left.
  *
- * Deliberately NOT in `TOUR_CONFIG_MAP`: that map is what Vexi lists and
- * starts from the admin layout, and this tour's targets only exist on the
- * full-screen Vex page, which mounts outside that layout and owns its own
- * `app-tour-modal`.
+ * Its targets only exist on the full-screen Vex page, which owns its own
+ * `app-tour-modal`. No agent lists or starts tours.
  */
 export const VEX_TOUR_CONFIG: TourConfig = {
   id: 'vex-first-visit',

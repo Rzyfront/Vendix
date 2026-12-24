@@ -1,6 +1,7 @@
 /* Test doubles of the load runner (u2-05). The `-spec.ts` suffix keeps this
  * file out of the production build (`tsconfig.build.json` excludes
  * `**\/*spec.ts`) and out of jest's test match (`.spec.ts`). */
+import { EventEmitter } from 'events';
 import type { Prisma } from '@prisma/client';
 import type { ImportTransactionOptions } from '../contracts/import-decisions';
 import type { ImportJobSnapshot } from '../contracts/import-target-handler.types';
@@ -214,3 +215,24 @@ export class FakeClock extends ImportApplyClock {
     this.current += ms;
   }
 }
+
+/** A queue that keeps nothing: its jobs are handed to the runner by the spec. */
+class FakeQueue extends EventEmitter {
+  constructor(readonly name: string) {
+    super();
+  }
+  add = async () => ({ id: '1' });
+  getJob = async () => null;
+  upsertJobScheduler = async () => undefined;
+  run = async () => undefined;
+  close = async () => undefined;
+}
+
+/** `jest.mock('bullmq', …)`: the Nest graph with queues and no Redis. */
+export const bullmqDouble = () => ({
+  ...jest.requireActual('bullmq'),
+  Queue: FakeQueue,
+  Worker: FakeQueue,
+  QueueEvents: FakeQueue,
+  FlowProducer: FakeQueue,
+});

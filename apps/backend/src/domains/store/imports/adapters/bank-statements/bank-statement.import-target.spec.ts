@@ -902,7 +902,7 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
 
       // An organization account (store_id NULL) the store admin cannot edit.
       const shared = await account(h, h.a, { store_id: null, available_in_all_stores: true });
-      const shared2 = await withStore(h.a, () => adapter.applyPage(rows, { ...ctx, options: { ...ctx.options, decisions: { bank_account: String(shared) } } }), ['store_admin']);
+      const shared2 = await withStore(h.a, () => adapter.applyPage(rows, { ...ctx, options: { ...(ctx as any).options, decisions: { bank_account: String(shared) } } } as never), ['store_admin']);
       expect(shared2.map((r) => [r.status, r.error?.code])).toEqual([
         ['error', 'bank_account_org_managed'],
         ['error', 'bank_account_org_managed'],

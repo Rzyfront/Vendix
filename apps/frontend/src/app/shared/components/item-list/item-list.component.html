@@ -122,6 +122,7 @@
                     <span
                       [ngClass]="getBadgeClasses(item)"
                       [ngStyle]="getBadgeStyle(item)"
+                      [style.--vx-badge-ink]="getBadgeStyle(item)['color']"
                       class="status-badge-compact"
                     >
                       {{ getBadgeText(item) }}
@@ -134,7 +135,8 @@
                 cardConfig().detailKeys && cardConfig().detailKeys!.length > 0
               ) {
                 <div class="card-details-grid">
-                  @for (field of cardConfig().detailKeys; track field) {
+                  @let detailFields = getDetailFields(item);
+                  @for (field of detailFields; track field) {
                     <div
                       class="detail-item"
                       [ngClass]="
@@ -195,7 +197,7 @@
                         }
                       } @else {
                         <div class="detail-value-wrap">
-                          <span class="detail-value">{{
+                          <span class="detail-value" [ngClass]="getDetailValueClass(item, field)">{{
                             getDetailValue(item, field)
                           }}</span>
                           @if (getInfoIcon(item, field)) {
@@ -215,7 +217,7 @@
                     </div>
                   }
                   <!-- Optional Placeholder for extra detail flex alignment -->
-                  @if (cardConfig().detailKeys!.length % 3 !== 0) {
+                  @if (detailFields.length % 3 !== 0) {
                     <div class="detail-item-spacer"></div>
                   }
                 </div>
@@ -241,7 +243,8 @@
               }
               <!-- Right: Actions (Buttons + Dropdown Menu) -->
               <div class="footer-actions-wrap relative">
-                <div class="footer-actions flex gap-2">
+                <!-- Tamaño de antes en todos los niveles de la interfaz (QUI-1229). -->
+                <div class="footer-actions flex gap-2" data-ui-fixed>
                   @if (actionsDisplay() === 'buttons') {
                     <!-- First configured visible actions -->
                     @for (

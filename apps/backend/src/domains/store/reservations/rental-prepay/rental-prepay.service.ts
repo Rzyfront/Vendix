@@ -111,6 +111,8 @@ interface RegisterPrepayArgs {
   receiptS3Key?: string | null;
   receiptUploadedAt?: Date | null;
   gateway: Record<string, unknown>;
+  /** QUI-1284: store person who received the money; null when it came online. */
+  collectedByUserId: number | null;
   /** In person: refuse (STATION_BOOKING_015) a payment above what the order still owes. */
   rejectIfExceedsRemaining?: boolean;
   /**
@@ -554,6 +556,7 @@ export class RentalPrepayService {
       transactionId,
       storePaymentMethodId: method.id,
       bankAccountId,
+      collectedByUserId: userId,
       gateway: { in_person: true, method: methodType, ...(dto.reference?.trim() ? { reference: dto.reference.trim() } : {}) },
       rejectIfExceedsRemaining: true,
       maxSettledCents: paidCents + payableMaxCents,
@@ -841,6 +844,7 @@ export class RentalPrepayService {
       bankAccountId: tag.bankAccountId,
       receiptS3Key: tag.receiptS3Key,
       receiptUploadedAt: tag.receiptUploadedAt,
+      collectedByUserId: confirmer,
       gateway: { payment_request_id: event.payment_request_id, method, ...(tag.reference ? { reference: tag.reference } : {}) },
       alertLatePayment: true,
       inTx: async (tx, ctx) => {
@@ -978,6 +982,7 @@ export class RentalPrepayService {
           transaction_id: args.transactionId,
           store_payment_method_id: args.storePaymentMethodId,
           bank_account_id: args.bankAccountId,
+          collected_by_user_id: args.collectedByUserId,
           receipt_s3_key: args.receiptS3Key ?? null,
           receipt_uploaded_at: args.receiptS3Key ? (args.receiptUploadedAt ?? now) : null,
           gateway_response: { service_rental: { booking_id: bookingId, method, ...args.gateway } },

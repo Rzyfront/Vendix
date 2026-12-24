@@ -120,7 +120,11 @@
                 "input": "src/index.marketing-preview.html",
                 "output": "index.html"
               },
-              "outputPath": "dist/marketing-preview"
+              "outputPath": "dist/marketing-preview",
+              "prerender": {
+                "discoverRoutes": false,
+                "routesFile": "prerender-routes.marketing.txt"
+              }
             }
           },
           "defaultConfiguration": "production"

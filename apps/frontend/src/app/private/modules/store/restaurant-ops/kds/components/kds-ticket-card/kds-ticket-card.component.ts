@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   inject,
@@ -12,14 +13,28 @@ import { kitchenStatusVariant } from '../../../../../../../shared/utils/status-t
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { TableNotePillComponent } from '../../../../../../../shared/components/table-note-pill/table-note-pill.component';
+import { KdsElapsedComponent } from '../kds-elapsed/kds-elapsed.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
+import { KdsClockService } from '../../services/kds-clock.service';
+import { isCounting, secondsBetween } from '../../utils/kds-ticket-times.util';
+import { smallestPrepMinutes } from '../../utils/kds-urgency.util';
+import {
+  byDeliveryTurn,
+  canStationDeliver,
+  canToggleDish,
+  DELIVERY_BUTTON_CLASSES,
+  deliveryTurn,
+  dishProgress,
+  isDeliveryOnlyTicket,
+  isDishDone,
+  ticketDeliveryRank,
+} from '../../utils/kds-item-progress.util';
 import {
   itemHasActiveRecipe,
   itemInactiveRecipeId,
   KitchenTicket,
   KitchenTicketItem,
-  KitchenTicketStatus,
 } from '../../interfaces';
 
 /**
@@ -32,9 +47,9 @@ import {
  * completion. The card itself only mutates its own `isMutating` signal
  * to disable buttons while the parent is processing.
  *
- * The elapsed-time clock is driven by a single shared `now` ticker owned
- * by the board (passed in via `[now]`) — there is NO per-card timer, so
- * a board with dozens of tickets still runs exactly one `setInterval`.
+ * QUI-1329 — the ticking number lives in `KdsElapsedComponent`; the card only
+ * reads whole minutes of the shared `KdsClockService`, and only while the
+ * ticket is being cooked. A ready/closed card never re-renders by itself.
  */
 @Component({
   selector: 'app-kds-ticket-card',
@@ -46,11 +61,14 @@ import {
     IconComponent,
     AlertBannerComponent,
     TableNotePillComponent,
+    KdsElapsedComponent,
   ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './kds-ticket-card.component.html',
   styleUrl: './kds-ticket-card.component.scss',
 })
 export class KdsTicketCardComponent {
+  private readonly clock = inject(KdsClockService);
   readonly ticket = input.required<KitchenTicket>();
   readonly deliveryBadgeLabel = computed(() => {
     switch (this.ticket().order?.delivery_type) {
@@ -143,13 +161,17 @@ export class KdsTicketCardComponent {
   readonly cancelDisabledReason =
     'Solo un encargado puede cancelar tickets de cocina';
   readonly isMutating = input<boolean>(false);
+  /** QUI-1327 — platos con una marca en vuelo: solo se bloquea ese plato. */
+  readonly mutatingItemIds = input<ReadonlySet<number>>(new Set<number>());
   readonly showDelivered = input<boolean>(true);
-  /** Shared millisecond clock pushed down by the board's single ticker. */
-  readonly now = input<number>(Date.now());
 
   readonly startClicked = output<KitchenTicket>();
   readonly readyClicked = output<KitchenTicket>();
   readonly deliverClicked = output<KitchenTicket>();
+  /** QUI-1278 — «Entregar» de UNA línea «Por entregar» (un toque). */
+  readonly deliverItemClicked = output<KitchenTicketItem>();
+  /** QUI-1327 — toque en un plato: marcarlo listo o desmarcarlo. */
+  readonly toggleItemClicked = output<KitchenTicketItem>();
   readonly cancelClicked = output<KitchenTicket>();
   /**
    * Emitted from the per-dish "Crear receta" CTA shown on items without an
@@ -174,13 +196,16 @@ export class KdsTicketCardComponent {
    */
   readonly cardClicked = output<KitchenTicket>();
 
-  readonly elapsedSeconds = computed(() => {
-    const fired = this.toDate(this.ticket().fired_at);
-    if (!fired) return 0;
-    return Math.max(0, Math.floor((this.now() - fired.getTime()) / 1000));
+  /**
+   * Minutos enteros en cocina; 0 cuando el conteo ya se detuvo. Los tiempos
+   * objetivo son en minutos: con esto basta para las alertas y la tarjeta no
+   * se recalcula cada segundo.
+   */
+  readonly elapsedMinutes = computed(() => {
+    const { status, fired_at } = this.ticket();
+    if (!isCounting(status)) return 0;
+    return Math.floor((secondsBetween(fired_at, this.clock.now()) ?? 0) / 60);
   });
-
-  readonly elapsedLabel = computed(() => this.formatElapsed(this.elapsedSeconds()));
 
   /**
    * Restaurant Suite — Fase K Gap 5: smallest `preparation_time_minutes`
@@ -189,33 +214,23 @@ export class KdsTicketCardComponent {
    * default 10 min"). A value of 0 or negative is treated as the
    * default too.
    */
-  readonly smallestPrepMinutes = computed<number>(() => {
-    const DEFAULT_MIN = 10;
-    const items = this.ticket()?.items ?? [];
-    if (items.length === 0) return DEFAULT_MIN;
-    let smallest = Number.POSITIVE_INFINITY;
-    for (const item of items) {
-      const raw = item.product?.preparation_time_minutes;
-      const v = Number(raw ?? 0);
-      const minutes = v > 0 ? v : DEFAULT_MIN;
-      if (minutes < smallest) smallest = minutes;
-    }
-    return Number.isFinite(smallest) ? smallest : DEFAULT_MIN;
-  });
+  readonly smallestPrepMinutes = computed<number>(() =>
+    smallestPrepMinutes(this.ticket()),
+  );
 
-  /** Warning tier: `elapsed >= smallestPrepMinutes`. */
-  readonly isWarning = computed(() => {
-    if (this.isTerminal(this.ticket().status)) return false;
-    return this.elapsedSeconds() >= this.smallestPrepMinutes() * 60;
-  });
+  /**
+   * QUI-1278 — ticket de puras líneas «Por entregar»: no se inicia, se marca
+   * listo directo (QUI-1366), y no tiene tiempo de preparación que vigilar.
+   */
+  readonly isDeliveryOnlyTicket = computed(() => isDeliveryOnlyTicket(this.ticket()));
 
-  /** Danger tier: `elapsed >= smallestPrepMinutes + 5 min`. */
-  readonly isDanger = computed(() => {
-    if (this.isTerminal(this.ticket().status)) return false;
-    return (
-      this.elapsedSeconds() >=
-      (this.smallestPrepMinutes() + 5) * 60
-    );
+  /**
+   * Alerta del ticket: `warning` al pasar el menor tiempo de preparación y
+   * `danger` 5 minutos después. Solo mientras se cocina: listo ya no demora.
+   */
+  readonly tier = computed<'none' | 'warning' | 'danger'>(() => {
+    if (!isCounting(this.ticket().status) || this.isDeliveryOnlyTicket()) return 'none';
+    return this.tierFor(this.smallestPrepMinutes());
   });
 
   readonly statusLabel = computed(() =>
@@ -261,6 +276,17 @@ export class KdsTicketCardComponent {
   });
 
   /**
+   * HOTFIX 18-dic — mesero que abrió la orden (usuario creador), para que la
+   * cocina sepa quién está atendiendo la mesa.
+   */
+  readonly waiterName = computed<string>(() => {
+    const creator = this.ticket()?.order?.users_orders_created_by;
+    const first = creator?.first_name?.trim() ?? '';
+    const last = creator?.last_name?.trim() ?? '';
+    return `${first} ${last}`.trim();
+  });
+
+  /**
    * QUI-887 — nota global de la orden (`orders.notes`): alergias generales,
    * entrega, preparación. Trimmeada; `''` = sin nota y el @if del template
    * no renderiza nada (sin bloque residual ni espacio en blanco).
@@ -288,7 +314,9 @@ export class KdsTicketCardComponent {
    * the block proactively here instead of waiting for the failed click.
    */
   readonly hasRecipeLessItem = computed(() =>
-    (this.ticket().items ?? []).some((it) => !itemHasActiveRecipe(it)),
+    (this.ticket().items ?? []).some(
+      (it) => !it.is_delivery_only && !itemHasActiveRecipe(it),
+    ),
   );
 
   /** A ticket is startable only when every dish has an active recipe. */
@@ -296,7 +324,8 @@ export class KdsTicketCardComponent {
 
   /** Per-dish recipe presence — drives the "Sin receta" badge + CTA. */
   itemHasRecipe(item: KitchenTicketItem): boolean {
-    return itemHasActiveRecipe(item);
+    // QUI-1278 — una línea de entrega no lleva receta: nunca es «Sin receta».
+    return item.is_delivery_only === true || itemHasActiveRecipe(item);
   }
 
   /**
@@ -326,15 +355,70 @@ export class KdsTicketCardComponent {
    * Per-dish urgency tier against the SHARED elapsed clock. All items are
    * fired at the same instant, so dishes with a shorter prep time cross the
    * threshold sooner — a 2-min dish alerts while a 10-min dish is still calm.
-   * Suppressed in terminal states.
+   * Suppressed once the ticket is ready or closed.
    */
   itemUrgency(item: KitchenTicketItem): 'none' | 'warning' | 'danger' {
-    if (this.isTerminal(this.ticket().status)) return 'none';
-    const prep = this.itemPrepMinutes(item);
-    const elapsed = this.elapsedSeconds();
-    if (elapsed >= (prep + 5) * 60) return 'danger';
-    if (elapsed >= prep * 60) return 'warning';
-    return 'none';
+    if (!isCounting(this.ticket().status) || item.is_delivery_only) return 'none';
+    if (isDishDone(item)) return 'none';
+    return this.tierFor(this.itemPrepMinutes(item));
+  }
+
+  private tierFor(prepMinutes: number): 'none' | 'warning' | 'danger' {
+    const elapsed = this.elapsedMinutes();
+    if (elapsed >= prepMinutes + 5) return 'danger';
+    return elapsed >= prepMinutes ? 'warning' : 'none';
+  }
+
+  /** Una línea de entrega se puede entregar mientras espera («ready») en un ticket abierto. */
+  canDeliverItem(item: KitchenTicketItem): boolean {
+    return canStationDeliver(this.ticket(), item);
+  }
+
+  /** R48 — lo que la estación puede entregar va primero y resaltado. */
+  readonly items = computed(() => byDeliveryTurn(this.ticket()));
+  readonly canDispatch = computed(() => ticketDeliveryRank(this.ticket()) === 0);
+  /** Ya listo y con mesa abierta: falta que el mesero lo lleve. Va atenuado. */
+  readonly waitsForWaiter = computed(() => ticketDeliveryRank(this.ticket()) === 2);
+  readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
+
+  deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
+    return deliveryTurn(this.ticket(), item);
+  }
+
+  /** QUI-1327 — «N de M listos». */
+  readonly dishProgress = computed(() => dishProgress(this.ticket()));
+  readonly isDishDone = isDishDone;
+
+  /**
+   * En «Listo» la tarjeta no desmarca: devolvería todo el ticket a preparación.
+   * Esa reversa vive solo en el modal de detalle, con confirmación.
+   */
+  canToggleItem(item: KitchenTicketItem): boolean {
+    return this.ticket().status !== 'ready' && canToggleDish(this.ticket(), item);
+  }
+
+  /** R48 — línea «Por entregar» sin despachar dentro de una comanda con platos. */
+  canReadyDelivery(item: KitchenTicketItem): boolean {
+    return (
+      !this.isDeliveryOnlyTicket() &&
+      !isDishDone(item) &&
+      this.deliveryTurn(item) === 'act' &&
+      this.canToggleItem(item)
+    );
+  }
+
+  isItemBusy(item: KitchenTicketItem): boolean {
+    return this.isMutating() || this.mutatingItemIds().has(item.id);
+  }
+
+  onToggleItem(item: KitchenTicketItem): void {
+    if (this.isItemBusy(item) || !this.canToggleItem(item)) return;
+    this.toggleItemClicked.emit(item);
+  }
+
+  onDeliverItem(item: KitchenTicketItem): void {
+    if (this.isMutating() || !this.canDeliverItem(item)) return;
+    this.deliverItemClicked.emit(item);
   }
 
   onCreateRecipe(item: KitchenTicketItem): void {
@@ -382,24 +466,5 @@ export class KdsTicketCardComponent {
 
   trackByItemId(_index: number, item: { id: number }): number {
     return item.id;
-  }
-
-  isTerminal(status: KitchenTicketStatus): boolean {
-    return status === 'delivered' || status === 'cancelled' || status === 'expired';
-  }
-
-  private toDate(value: string | Date | null | undefined): Date | null {
-    if (!value) return null;
-    if (value instanceof Date) return value;
-    const d = new Date(value);
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-
-  private formatElapsed(totalSeconds: number): string {
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    const mm = String(minutes).padStart(2, '0');
-    const ss = String(seconds).padStart(2, '0');
-    return `${mm}:${ss}`;
   }
 }

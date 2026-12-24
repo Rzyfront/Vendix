@@ -25,10 +25,10 @@ export class ServiceSessionOrderCancelledListener {
   }
 
   @OnEvent(ORDER_ITEM_CANCELLED_EVENT, { async: true })
-  async handleItem(event: { store_id?: number; order_id?: number; order_item_id?: number }) {
+  async handleItem(event: { store_id?: number; order_id?: number; order_item_id?: number; units_cancelled?: number }) {
     if (!event?.order_id || !event.store_id || !event.order_item_id) return;
     await this.inStore(event.store_id, `la cancelación del ítem ${event.order_item_id} de la orden ${event.order_id} en su atención`, () =>
-      this.sessions.announceItemCancelledFromOrder(event.order_id!, event.order_item_id!),
+      this.sessions.announceItemCancelledFromOrder(event.order_id!, event.order_item_id!, event.units_cancelled),
     );
   }
 

@@ -271,6 +271,13 @@ export interface StoreSubscriptionQuery {
   billing_cycle?: string;
 }
 
+export interface StoreVoiceUsage {
+  enabled: boolean;
+  used_seconds: number;
+  cap_seconds: number | null;
+  remaining_seconds: number | null;
+}
+
 export interface StoreSubscription {
   id: string;
   store_id: string;
@@ -290,6 +297,8 @@ export interface StoreSubscription {
   partner_id: string | null;
   partner_margin_amount: number;
   created_at: string;
+  /** QUI-1297: consumo mensual compartido de voz de la tienda (en segundos). */
+  voice_usage?: StoreVoiceUsage | null;
   raw?: any;
 }
 

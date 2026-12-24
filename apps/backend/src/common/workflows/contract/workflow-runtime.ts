@@ -204,6 +204,22 @@ export function resolveTransition(
   return null;
 }
 
+/**
+ * QUI-1215 · transition of an `ai_agent` stage: the branch of its outcome,
+ * or the main path (`replied`) when that outcome has no branch of its own.
+ */
+export function resolveAgentTransition(
+  stage: WorkflowStageDef,
+  outcome: string,
+  data: Record<string, unknown>,
+  fields: WorkflowFieldDef[],
+): WorkflowTransitionDef | null {
+  return (
+    resolveTransition(stage, outcome, data, fields) ??
+    (outcome === "replied" ? null : resolveTransition(stage, "replied", data, fields))
+  );
+}
+
 export function findStage(
   def: WorkflowDefinitionV1,
   key: string,

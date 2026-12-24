@@ -40,7 +40,8 @@ export interface EvaluableConcept {
  * importa `TenantFiscalProfile` de este archivo.
  */
 export interface ResolverDbClient {
-  uvt_values: { findFirst: (args: any) => any };
+  uvt_values: { findMany: (args: any) => any };
+  official_uvt_values: { findFirst: (args: any) => any };
   withholding_concepts: { findMany: (args: any) => any };
 }
 

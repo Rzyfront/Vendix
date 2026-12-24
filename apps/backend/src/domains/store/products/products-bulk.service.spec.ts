@@ -86,6 +86,10 @@ describe('ProductsBulkService', () => {
     units_of_measure: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    // La plantilla pregunta si la tienda es restaurante (QUI-1274).
+    stores: {
+      findUnique: jest.fn().mockResolvedValue({ industries: ['retail'] }),
+    },
   };
 
   const mockProductsService = {

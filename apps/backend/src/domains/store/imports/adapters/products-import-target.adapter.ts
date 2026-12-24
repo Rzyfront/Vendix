@@ -9,10 +9,12 @@ import {
   type ParsedProductNode,
   type ProductTreeParsers,
   type ProductTreeRawRow,
+  type ProductTreeTableFacts,
   type StoreProductRef,
 } from '../../bulk-import/handlers/product-tree.util';
 import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
 import type { ProductsBulkService } from '../../products/products-bulk.service';
+import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { salesTaxTypeWhere } from '../../taxes/utils/sales-tax-type.util';
 import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
 import {
@@ -35,6 +37,31 @@ import type {
   ImportValidateScope,
   RevertCtx,
 } from '../contracts/import-target-handler.types';
+import {
+  bestCandidate,
+  changeOf,
+  decideProductGroup,
+  derivedIssue,
+  nameKey,
+  textKey,
+  type ExistingKey,
+} from '../match/import-existing.core';
+import {
+  candidatesOf,
+  loadReadScope,
+  readExistingProducts,
+  requestReadScope,
+  type ExistingRawClient,
+  type ExistingReadScope,
+} from '../match/import-existing.reader';
+import type { AdoptedRows, ImportAdoptionHook, InterruptedRows } from '../match/import-interrupted';
+import {
+  isLeftOutRow,
+  type ImportExistingDetail,
+  type ImportExistingHooks,
+  type ImportExistingVerdicts,
+  type ImportMatchRow,
+} from '../match/import-existing.types';
 import {
   IMPORT_TARGET_MOVEMENTS,
   IMPORT_TARGET_PERMISSIONS,
@@ -157,8 +184,8 @@ interface ProductFieldDef {
   required?: boolean;
   max_length?: number;
   examples?: string[];
+  unit?: string;
   description?: string;
-  extra_synonyms?: string[];
 }
 
 /**
@@ -176,13 +203,12 @@ const PRODUCT_FIELD_DEFS: readonly ProductFieldDef[] = [
   { key: 'brand_name', label: 'Marca', type: 'reference', max_length: 100 },
   { key: 'category_names', label: 'Categorías', type: 'reference', description: 'Varias separadas por coma.' },
   { key: 'description', label: 'Descripción', type: 'text' },
-  { key: 'product_type', label: 'Tipo de producto', type: 'string', description: '«Servicio» crea un servicio; cualquier otro valor, un producto físico.' },
+  { key: 'product_type', label: 'Tipo de producto', type: 'string', description: '«Servicio» crea un servicio y «Preparado», un plato (solo restaurantes); cualquier otro valor, un producto físico.' },
   { key: 'track_inventory', label: 'Controla inventario', type: 'boolean' },
   { key: 'is_on_sale', label: 'En oferta', type: 'boolean' },
   { key: 'sale_price', label: 'Precio de oferta', type: 'money' },
   { key: 'tax_category_names', label: 'Impuestos', type: 'reference', description: 'Varios separados por coma; deben existir en la tienda.' },
-  { key: 'weight', label: 'Peso', type: 'number' },
-  { key: 'supplier_name', label: 'Proveedor', type: 'reference', max_length: 255, extra_synonyms: ['proveedor', 'proveedores', 'supplier', 'vendor'] },
+  { key: 'weight', label: 'Peso', type: 'number', unit: 'kg' },
   { key: 'parent_sku', label: 'SKU padre', type: 'string', max_length: 100, description: 'Convierte la fila en variante del producto con ese SKU.' },
   { key: 'row_type', label: 'Tipo de fila', type: 'string' },
   { key: 'variant_size', label: 'Talla', type: 'string' },
@@ -198,29 +224,24 @@ const PRODUCT_FIELD_DEFS: readonly ProductFieldDef[] = [
 ];
 
 export const PRODUCTS_IMPORT_FIELDS: readonly FieldSpec[] = PRODUCT_FIELD_DEFS.map(
-  ({ extra_synonyms, required, ...def }) => ({
+  ({ required, ...def }) => ({
     ...def,
     required: required ?? false,
-    synonyms: [
-      ...new Set([
-        ...((BULK_ENTITY_PROFILES.products.synonyms as Record<string, string[]>)[def.key] ?? []),
-        ...(extra_synonyms ?? []),
-      ]),
-    ],
+    synonyms: [...((BULK_ENTITY_PROFILES.products.synonyms as Record<string, string[]>)[def.key] ?? [])],
   }),
 );
 
 /**
  * References of a product row (§2.2, §4.3). Categories and brands are created
  * after the preview shows «Se creará…» (`ask_create`); taxes must exist. The
- * supplier column forms the derived `suppliers` table (u2-04 / u3-04); the
- * product–supplier link itself arrives later (e2-07).
+ * supplier is not a field of this target: its column is not loaded nor
+ * creates suppliers (§18.4.1) and the table says so in
+ * `supplier_column_not_loaded`. The product–supplier link brings it (e2-07).
  */
 export const PRODUCTS_IMPORT_RELATIONS: readonly RelationSpec[] = [
   { field: 'category_names', target: 'categories', target_field: 'name', cardinality: 'many_to_many', on_missing: 'ask_create' },
   { field: 'brand_name', target: 'brands', target_field: 'name', cardinality: 'many_to_one', on_missing: 'ask_create' },
   { field: 'tax_category_names', target: 'tax_categories', target_field: 'name', cardinality: 'many_to_many', on_missing: 'error' },
-  { field: 'supplier_name', target: 'suppliers', target_field: 'name', cardinality: 'many_to_one', on_missing: 'create' },
 ];
 
 /** Movements of the products target (u0-03 catalogue). */
@@ -371,6 +392,8 @@ export interface ProductsPreviewGroup {
    * several sources repeats sheet row numbers.
    */
   variant_row_ids: number[];
+  /** Some variant row has an error: the product loads without it, and it still has variants. */
+  missing_variants?: boolean;
 }
 
 /** Variants of `group` that the staging row `rowId` declared. */
@@ -443,6 +466,22 @@ const hasVariantSignals = (data: Record<string, unknown>): boolean =>
   VARIANT_AXIS_FIELDS.some((f) => filled(data, f)) ||
   VARIANT_ATTR_INDEXES.some((n) => filled(data, `attr_name_${n}`) && filled(data, `attr_value_${n}`));
 
+/** `group` with only the rows in `ids`; `null` when its product row is not one of them. */
+function onlyRows(group: ProductsPreviewGroup, ids: ReadonlySet<number>): ProductsPreviewGroup | null {
+  const row_ids = group.row_ids.filter((id) => ids.has(id));
+  if (row_ids.length === group.row_ids.length) return group;
+  if (row_ids.length === 0 || (!group.node.store_parent_id && !ids.has(group.head_row_id))) return null;
+  const kept = group.variant_row_ids.map((id) => ids.has(id));
+  return {
+    ...group,
+    head_row_id: ids.has(group.head_row_id) ? group.head_row_id : row_ids[0],
+    row_ids,
+    variant_row_ids: group.variant_row_ids.filter((_, i) => kept[i]),
+    node: { ...group.node, variants: group.node.variants.filter((_, i) => kept[i]) },
+    missing_variants: kept.includes(false),
+  };
+}
+
 /** Status and action derived from the issues (the base rule). */
 function settle(validation: ImportRowValidation): ImportRowValidation {
   const hasError = validation.issues.some((i) => i.severity === 'error');
@@ -498,7 +537,7 @@ function rows<T>(db: Pick<Db, '$queryRaw'>, query: ImportScopedSql): Promise<T[]
 }
 
 /** Variant label of a message: its attribute values («XL»), else SKU or name. */
-function variantLabel(variant: { attributes?: unknown; sku?: unknown; name?: unknown }): string {
+function variantLabel(variant: Record<string, unknown>): string {
   const attrs = variant.attributes;
   if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
     const values = Object.values(attrs as Record<string, unknown>)
@@ -629,6 +668,10 @@ const STOCK_EFFECT_KINDS = ['inventory_adjustment', 'inventory_movement'];
 
 // ─── Validation (rescue of f0-07 over the base adapter) ─────────────────────
 
+/** No SKU nor barcode to take it from (R21-4): the importer never invents one. */
+const PRODUCT_KEY_REQUIRED = issue('sku', 'required', 'Falta el SKU del producto. Escribe su SKU o su código de barras.');
+const VARIANT_KEY_REQUIRED = issue('sku', 'required', 'Falta el SKU de la variante. Escribe su SKU o su código de barras.');
+
 /** Validator config: the base resolves existing products by SKU like the writer. */
 const VALIDATOR_CONFIG: BulkImportTargetAdapterConfig = {
   key: 'products',
@@ -688,6 +731,7 @@ function buildGroups(
   tableRows: readonly TableRow[],
   storeProducts: ReadonlyMap<string, StoreProductRef>,
   parsers: ProductTreeParsers,
+  table: ProductTreeTableFacts = {},
 ): { groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> } {
   const ordered = [...tableRows].sort(
     (a, b) => sourceOf(a.row_ref) - sourceOf(b.row_ref) || a.row_number - b.row_number || a.id - b.id,
@@ -697,7 +741,7 @@ function buildGroups(
     byPosition.set(i + 1, row);
     return { row_number: i + 1, mapped: toMapped(row.data) };
   });
-  const { nodes } = buildProductTree(raw, storeProducts, parsers);
+  const { nodes } = buildProductTree(raw, storeProducts, parsers, table);
   const groups: ProductsPreviewGroup[] = [];
   const roles = new Map<number, TreeRole>();
   for (const node of nodes) {
@@ -813,7 +857,9 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     if (active.length === 0) return validations;
 
     const anchor = await this.loadAnchor(rows.map((row) => row.id), scope);
-    const tree = await this.tree(active, rows, scope, anchor);
+    // A row that repeats a record of the store is not loaded, but it still
+    // counts in the tree: its variants are not left without a product.
+    const tree = await this.tree(rows.filter((row) => !isLeftOutRow(row)), rows, scope, anchor);
     const barcodeIssues = await this.findBarcodesInUse(
       active.filter((row) => {
         const role = tree.roles.get(row.id);
@@ -864,6 +910,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
             ...this.variantIssues(validation),
             ...(references.get(row.id) ?? []),
             ...this.rowShapeIssues(row, role.group),
+            ...(variantsOfRow(role.group, row.id).some((variant) => !variant.sku) ? [VARIANT_KEY_REQUIRED] : []),
             ...(inStore
               ? [
                   issue(
@@ -880,7 +927,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
 
       if (!filled(row.data, 'sku')) {
         // The writer needs a SKU to find or create the product.
-        extra.push(issue('sku', 'required', 'El campo «SKU» es obligatorio para un producto.'));
+        extra.push(PRODUCT_KEY_REQUIRED);
       }
       const barcode = barcodeIssues.get(row.id);
       if (barcode) extra.push(barcode);
@@ -898,11 +945,6 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
             issues: [...validation.issues.filter((i) => i.code !== 'not_found_for_update'), ...extra],
           });
         }
-      }
-      if (filled(row.data, 'supplier_name')) {
-        extra.push(
-          issue('supplier_name', 'supplier_link_pending', 'El vínculo producto–proveedor llega en una próxima entrega.', 'warning'),
-        );
       }
       if (scope.movement === 'price_update') {
         if (validation.existing_id == null) {
@@ -927,8 +969,8 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     loaded: ImportStagingRow[],
     scope: ImportValidateScope,
     anchor: StagingAnchor | null,
-  ): Promise<{ groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> }> {
-    const empty = { groups: [], roles: new Map<number, TreeRole>() };
+  ): Promise<{ groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole>; data: Map<number, Record<string, unknown>> }> {
+    const empty = { groups: [], roles: new Map<number, TreeRole>(), data: new Map<number, Record<string, unknown>>() };
     const local = loaded.some((row) => hasVariantSignals(row.data));
     if (!local && !(anchor && (await this.tableHasVariantSignals(anchor, scope)))) {
       return empty;
@@ -950,7 +992,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       }
     }
     const storeProducts = await this.storeParents(merged);
-    return buildGroups(merged, storeProducts, this.parsers);
+    return { ...buildGroups(merged, storeProducts, this.parsers), data: new Map(merged.map((row) => [row.id, row.data])) };
   }
 
   /** Non-archived store products whose SKU some row names as its parent. */
@@ -1204,7 +1246,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
         FROM "import_staging_rows" r
         WHERE ${tenantSql({ store_id: anchor.storeId }, 'r')} AND r."run_id" = ${anchor.runId}
           AND r."table_id"::text = ${scope.table_id}
-          AND r."status" <> 'excluded' AND coalesce(r."action", '') <> 'skip'
+          AND r."status" <> 'excluded' AND (coalesce(r."action", '') <> 'skip' OR r."matched_by" IS NOT NULL)
         ORDER BY r."row_number", r."id"`,
     );
     return found.map((r) => ({
@@ -1429,9 +1471,31 @@ async function readVariants(
   );
 }
 
+/** Current cost of the products and of their variants (not a tracked column). */
+async function readCosts(db: Db, storeId: number, productIds: number[]): Promise<Record<'products' | 'variants', Map<number, unknown>>> {
+  const ids = [...new Set(productIds)];
+  const products = await db.products.findMany({ where: { id: { in: ids }, store_id: storeId }, select: { id: true, cost_price: true } });
+  const variants = await db.product_variants.findMany({
+    where: { product_id: { in: ids }, products: { store_id: storeId } },
+    select: { id: true, cost_price: true },
+  });
+  const byId = (list: { id: number; cost_price: unknown }[]) => new Map(list.map((record) => [record.id, record.cost_price]));
+  return { products: byId(products), variants: byId(variants) };
+}
+
+/** What a column has is what the writer was given; nothing given, nothing to compare. */
+const savedText = (saved: unknown, sent: unknown): boolean => sent === undefined || nameKey(saved) === nameKey(sent);
+/** The same, but for the cents the column rounds. */
+const savedNumber = (saved: unknown, sent: unknown): boolean =>
+  sent === undefined || (saved !== null && saved !== undefined && Math.abs(Number(saved) - Number(sent)) <= 0.0051);
+/** The page that commits loads the stock and, with it, the cost the writer did not save. */
+const savedCost = (saved: unknown, sent: unknown): boolean => saved === null || savedNumber(saved, sent);
+
 // ─── Adapter ─────────────────────────────────────────────────────────────────
 
-export class ProductsImportTargetAdapter implements ImportTargetHandler {
+export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportExistingHooks, ImportAdoptionHook {
+  readonly derivedFields = ['sku'] as const;
+
   private readonly validator: ProductsRowValidator;
 
   readonly key = 'products' as const;
@@ -1467,6 +1531,204 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     return this.validator.validateRows(rows, scope);
   }
 
+  // ── Repeated rows (§18.4.1) ────────────────────────────────────────────────
+
+  /** A product or variant without a SKU takes its barcode. */
+  deriveKeys(data: Record<string, unknown>): { data: Record<string, unknown>; issue?: ImportRowIssue } {
+    const barcode = text(data.barcode);
+    if (filled(data, 'sku') || !barcode) return { data };
+    return {
+      data: { ...data, sku: barcode },
+      issue: derivedIssue('sku', `La fila no trae SKU: se usará su código de barras ${barcode}. Puedes cambiarlo.`),
+    };
+  }
+
+  async findExisting(stagingRows: ImportMatchRow[], scope: ImportValidateScope): Promise<ImportExistingVerdicts> {
+    const counted = stagingRows.filter((row) => !isLeftOutRow(row));
+    const anchor = await this.validator.loadAnchor(stagingRows.map((row) => row.id), scope);
+    const tree = await this.validator.tree(counted, stagingRows, scope, anchor);
+    return this.compareExisting(
+      this.prisma.withoutScope() as unknown as ExistingRawClient,
+      requestReadScope(this.key),
+      stagingRows,
+      tree,
+      tree.data,
+    );
+  }
+
+  async recheckExisting(stagingRows: ImportMatchRow[], ctx: ApplyCtx): Promise<ImportExistingVerdicts> {
+    if (stagingRows.length === 0) return new Map();
+    this.assertTenant(ctx);
+    return this.compareExisting(
+      ctx.tx as unknown as ExistingRawClient,
+      loadReadScope(ctx),
+      stagingRows,
+      await this.pageTree(stagingRows, ctx),
+      new Map(),
+    );
+  }
+
+  /** The other rows of the products `rows` belong to. */
+  async rowsTogether(stagingRows: ImportMatchRow[], scope: ImportValidateScope): Promise<number[]> {
+    const counted = stagingRows.filter((row) => !isLeftOutRow(row));
+    const anchor = await this.validator.loadAnchor(stagingRows.map((row) => row.id), scope);
+    const { groups } = await this.validator.tree(counted, stagingRows, scope, anchor);
+    const ids = new Set(counted.map((row) => row.id));
+    return groups.filter((group) => group.row_ids.some((id) => ids.has(id))).flatMap((group) => group.row_ids);
+  }
+
+  /**
+   * Compares whole products (the product row with its variants) with the ones
+   * of the store. `siblings` has the data of the rows of those products that
+   * are not in `stagingRows`; only the rows given get a verdict.
+   */
+  private async compareExisting(
+    db: ExistingRawClient,
+    scope: ExistingReadScope,
+    stagingRows: ImportMatchRow[],
+    tree: { groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> },
+    siblings: ReadonlyMap<number, Record<string, unknown>>,
+  ): Promise<ImportExistingVerdicts> {
+    const own = new Map(stagingRows.map((row) => [row.id, row.data]));
+    const dataOf = (id: number): Record<string, unknown> => own.get(id) ?? siblings.get(id) ?? {};
+    const grouped = tree.groups.filter((group) => group.row_ids.some((id) => own.has(id)));
+    const inGroup = new Set(grouped.flatMap((group) => group.row_ids));
+    const alone = stagingRows.filter((row) => !inGroup.has(row.id));
+    const all = [...inGroup, ...alone.map((row) => row.id)].map(dataOf);
+    const found = await readExistingProducts(db, scope, {
+      skus: all.flatMap((data) => [textKey(data.sku), textKey(data.parent_sku)]),
+      barcodes: all.map((data) => textKey(data.barcode)),
+      names: all.map((data) => nameKey(data.name)),
+    });
+    const keysOf = (id: number): { id: number; keys: ExistingKey[] } => {
+      const data = dataOf(id);
+      const keys: ExistingKey[] = [];
+      const [sku, barcode] = [textKey(data.sku), textKey(data.barcode)];
+      if (sku) keys.push({ by: 'sku', field: 'sku', value: String(text(data.sku)), derived: sku === barcode, candidates: candidatesOf(found.sku, [sku]) });
+      if (barcode) keys.push({ by: 'barcode', field: 'barcode', value: String(text(data.barcode)), candidates: candidatesOf(found.barcode, [barcode]) });
+      return { id, keys };
+    };
+    /** The product of the store the row says it is a variant of. */
+    const parentOf = (id: number) => {
+      const sku = textKey(dataOf(id).parent_sku);
+      const record = sku ? bestCandidate(candidatesOf(found.sku, [sku])) : undefined;
+      return record ? { sku: String(text(dataOf(id).parent_sku)), record } : undefined;
+    };
+    const nameOf = (id: number) => {
+      const value = text(dataOf(id).name);
+      return value ? { field: 'name', value } : null;
+    };
+
+    const out: ImportExistingVerdicts = new Map();
+    const keep = (verdicts: ImportExistingVerdicts): void => {
+      for (const [id, verdict] of verdicts) if (own.has(id)) out.set(id, verdict);
+    };
+    for (const group of grouped) {
+      const headId = group.head_row_id;
+      keep(
+        decideProductGroup({
+          rows: group.row_ids.map(keysOf),
+          name: nameOf(headId),
+          homonyms: candidatesOf(found.name, [nameKey(dataOf(headId).name)]),
+          ...(group.node.store_parent_id ? { parent: parentOf(headId) } : {}),
+        }),
+      );
+    }
+    for (const row of alone) {
+      // An orphan variant is an error of its own; an archived product of the
+      // store still counts as its product.
+      const orphan = tree.roles.get(row.id)?.kind === 'orphan';
+      const parent = orphan ? parentOf(row.id) : undefined;
+      keep(
+        decideProductGroup({
+          rows: [keysOf(row.id)],
+          name: nameOf(row.id),
+          homonyms: orphan ? [] : candidatesOf(found.name, [nameKey(row.data.name)]),
+          ...(parent ? { parent } : {}),
+        }),
+      );
+    }
+    return out;
+  }
+
+  /**
+   * What the file says different of the product, or of the variant with the
+   * row's SKU or barcode. A variant the product does not have shows its own
+   * values with nothing before.
+   */
+  async describeExisting(
+    described: Parameters<ImportExistingHooks['describeExisting']>[0],
+    ctx: ApplyCtx,
+  ): Promise<Map<number, ImportExistingDetail>> {
+    const out = new Map<number, ImportExistingDetail>();
+    if (described.length === 0) return out;
+    const products = await ctx.tx.products.findMany({
+      where: { id: { in: [...new Set(described.map((row) => row.existing_id))] }, store_id: ctx.snapshot.store_id },
+      select: {
+        id: true,
+        name: true,
+        sku: true,
+        barcode: true,
+        base_price: true,
+        cost_price: true,
+        stock_quantity: true,
+        is_on_sale: true,
+        sale_price: true,
+        description: true,
+        weight: true,
+        track_inventory: true,
+        brands: { select: { name: true } },
+        product_categories: { select: { categories: { select: { name: true } } } },
+        product_tax_assignments: { select: { tax_categories: { select: { name: true } } } },
+        product_variants: {
+          select: { id: true, sku: true, barcode: true, price_override: true, cost_price: true, stock_quantity: true, is_on_sale: true, sale_price: true },
+        },
+      },
+    });
+    const byId = new Map(products.map((product) => [product.id, product]));
+    for (const { id, existing_id, matched_by, data } of described) {
+      const product = byId.get(existing_id);
+      if (!product) continue;
+      const [sku, barcode] = [textKey(data.sku), textKey(data.barcode)];
+      const has = (record: { sku: string | null; barcode: string | null }) =>
+        (sku !== null && textKey(record.sku) === sku) || (barcode !== null && textKey(record.barcode) === barcode);
+      const money = (field: string) => this.parsers.parseMoney(data[field]);
+      const own = (record: { sku: unknown; barcode: unknown; cost_price: unknown; stock_quantity: unknown; is_on_sale: unknown; sale_price: unknown }, price: unknown) => [
+        ...changeOf('sku', record.sku, data.sku),
+        ...changeOf('barcode', record.barcode, data.barcode),
+        ...changeOf('base_price', price, money('base_price'), 'number'),
+        ...changeOf('cost_price', record.cost_price, money('cost_price'), 'number'),
+        ...changeOf('stock_quantity', record.stock_quantity, this.parsers.parseInteger(data.stock_quantity), 'number'),
+        ...changeOf('is_on_sale', record.is_on_sale, this.parsers.parseBoolean(data.is_on_sale)),
+        ...changeOf('sale_price', record.sale_price, money('sale_price'), 'number'),
+      ];
+      const variant = has(product) ? undefined : product.product_variants.find(has);
+      if (variant) {
+        out.set(id, { label: product.name, changes: own(variant, variant.price_override ?? product.base_price) });
+        continue;
+      }
+      if (!has(product) && matched_by !== 'name') {
+        const fresh = ['sku', 'barcode', ...VARIANT_AXIS_FIELDS, 'base_price', 'stock_quantity'];
+        out.set(id, { label: product.name, changes: fresh.flatMap((field) => changeOf(field, null, data[field])) });
+        continue;
+      }
+      out.set(id, {
+        label: product.name,
+        changes: [
+          ...changeOf('name', product.name, data.name),
+          ...own(product, product.base_price),
+          ...changeOf('brand_name', product.brands?.name, data.brand_name, 'list'),
+          ...changeOf('category_names', product.product_categories.map((c) => c.categories?.name).filter(Boolean), data.category_names, 'list'),
+          ...changeOf('tax_category_names', product.product_tax_assignments.map((t) => t.tax_categories?.name).filter(Boolean), data.tax_category_names, 'list'),
+          ...changeOf('description', product.description, data.description),
+          ...changeOf('weight', product.weight, money('weight'), 'number'),
+          ...changeOf('track_inventory', product.track_inventory, this.parsers.parseBoolean(data.track_inventory)),
+        ],
+      });
+    }
+    return out;
+  }
+
   /**
    * Product groups of `rows` exactly as the writer will build them (same
    * `buildProductTree`): the head row of each group is its `group_key`.
@@ -1474,7 +1736,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
    */
   async previewTree(rows: ImportStagingRow[]): Promise<ProductsPreviewGroup[]> {
     const tableRows = rows
-      .filter((row) => row.status !== 'excluded' && row.action !== 'skip')
+      .filter((row) => row.status !== 'excluded' && !isLeftOutRow(row))
       .map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
     const storeProducts = await this.validator.storeParents(tableRows);
     return buildGroups(tableRows, storeProducts, this.parsers).groups;
@@ -1513,8 +1775,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     if (loadable.length === 0) return [];
     const movement = await this.tableMovement(ctx.tx, ctx, stagingRows);
     if (!movement || movement === 'price_update') return [];
-    const tableRows = loadable.map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
-    const { roles } = buildGroups(tableRows, await this.storeParentsIn(ctx.tx, storeId, tableRows), this.parsers);
+    const { roles } = await this.pageTree(loadable, ctx);
     // Head rows of the products the page writes: the only rows whose
     // category, brand and taxes reach the writer (payloadOf).
     const productHeads = loadable.filter((row) => roles.get(row.id)?.kind === 'product');
@@ -1695,9 +1956,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     }
 
     if (loadable.length > 0 && movement) {
-      const tableRows = loadable.map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
-      const storeParents = await this.storeParentsIn(tx, storeId, tableRows);
-      const { groups, roles } = buildGroups(tableRows, storeParents, this.parsers);
+      const { groups, roles } = await this.pageTree(loadable, ctx);
       for (const row of loadable) {
         const role = roles.get(row.id);
         if (role?.kind === 'orphan') {
@@ -1705,8 +1964,19 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
         }
       }
       const rowById = new Map(loadable.map((row) => [row.id, row]));
+      // A variant without a SKU would be created with no item, no stock and
+      // no notice: its row is an error and the rest of the product loads.
+      const complete = groups.flatMap((group) => {
+        const missing = new Set(group.variant_row_ids.filter((_, i) => !group.node.variants[i].sku));
+        if (missing.size === 0) return [group];
+        for (const id of missing.has(group.head_row_id) ? group.row_ids : missing) {
+          const { code, field, message } = VARIANT_KEY_REQUIRED;
+          results.set(id, { row_id: BigInt(id), status: 'error', group_key: group.group_key, error: { code, field, message } });
+        }
+        return onlyRows(group, new Set(group.row_ids.filter((id) => !results.has(id)))) ?? [];
+      });
       const written = await this.writeGroups(
-        groups.filter((g) => g.row_ids.every((id) => !results.has(id))),
+        complete.filter((g) => g.row_ids.every((id) => !results.has(id))),
         rowById,
         movement,
         ctx,
@@ -1720,6 +1990,114 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
           status: 'error',
           error: { code: 'not_in_group', message: 'La fila no quedó en ningún producto del archivo.' },
         },
+    );
+  }
+
+  /**
+   * Products and variants an interrupted page left (§13.4), answered like
+   * {@link applyPage}: the item of the product and of each variant, and the
+   * SKU that receives the «Cantidad», which was not loaded. Variants added to
+   * a product an earlier page of the run created have no product of their
+   * own: they are looked for in that one.
+   */
+  async adoptCreated({ matched, unmatched, createdByPage }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const out: AdoptedRows = new Map();
+    this.assertTenant(ctx);
+    const storeId = ctx.snapshot.store_id;
+    const loadable = [...matched.map(({ row }) => row), ...unmatched];
+    if (loadable.length === 0) return out;
+    const recordOf = new Map(matched.map(({ row, record_id }) => [row.id, record_id]));
+    const rowById = new Map<number, ImportStagingRow>(loadable.map((row) => [row.id, row]));
+    const { groups } = await this.pageTree(loadable, ctx);
+    const owned = groups.flatMap((group) => {
+      const productId = recordOf.get(group.head_row_id) ?? group.node.store_parent_id;
+      return productId ? [{ group, productId }] : [];
+    });
+    const variants = await readVariants(ctx.tx, storeId, { productIds: [...new Set(owned.map((o) => o.productId))] });
+    const fresh = await createdByPage(PROBE_VARIANT_ENTITY, [...variants.keys()]);
+    const heads = await readProducts(ctx.tx, storeId, owned.filter(({ group }) => !group.node.store_parent_id).map((o) => o.productId));
+    const costs = await readCosts(ctx.tx, storeId, owned.map((o) => o.productId));
+    for (const { group, productId } of owned) {
+      const added = group.node.store_parent_id !== undefined;
+      const stored = new Map([...variants].filter(([, v]) => v.product_id === productId).map(([id, v]) => [keyValue(v.sku), id]));
+      const idsOf = (list: readonly { sku?: unknown }[]) => list.flatMap((v) => (keyValue(v.sku) ? [stored.get(keyValue(v.sku))] : []));
+      const variantWhole = (sent: ProductsPreviewGroup['node']['variants'][number]): boolean => {
+        const id = stored.get(keyValue(sent.sku));
+        const saved = id === undefined ? undefined : variants.get(id);
+        if (!saved) return !keyValue(sent.sku);
+        return (
+          savedText(saved.barcode, sent.barcode) &&
+          savedNumber(saved.price_override, sent.price_override) &&
+          savedNumber(saved.sale_price, sent.sale_price) &&
+          (sent.is_on_sale === undefined || saved.is_on_sale === sent.is_on_sale) &&
+          savedCost(costs.variants.get(id as number), sent.cost_price)
+        );
+      };
+      const results = await this.groupResults(
+        group,
+        productId,
+        added ? productId : null,
+        rowById,
+        new Map(),
+        new Map(added ? [...variants].filter(([id]) => !fresh.has(id)) : []),
+        'create',
+        ctx,
+      );
+      if (!added) {
+        const all = idsOf(group.node.variants);
+        const complete =
+          all.every((id) => id !== undefined && fresh.has(id)) &&
+          new Set(all).size === stored.size &&
+          group.node.variants.every(variantWhole) &&
+          (await this.productWhole(group, rowById.get(group.head_row_id) as ImportStagingRow, heads.get(productId), costs.products.get(productId), ctx));
+        for (const id of group.row_ids) out.set(id, complete ? (results.get(id) ?? null) : null);
+        continue;
+      }
+      for (const id of group.row_ids) {
+        const own = idsOf(variantsOfRow(group, id));
+        // Not written yet: the writer adds it to the product.
+        if (own.every((variant) => variant === undefined)) continue;
+        const complete = own.every((variant) => variant !== undefined && fresh.has(variant)) && variantsOfRow(group, id).every(variantWhole);
+        out.set(id, complete ? (results.get(id) ?? null) : null);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The product has everything the writer was given for it. It is compared
+   * with the payload, never with the cells: the writer finds a category by its
+   * slug and a tax without its «%», keeps each one once, takes a weight of 0 as
+   * none, and a service has neither weight nor stock.
+   */
+  private async productWhole(
+    group: ProductsPreviewGroup,
+    head: ImportStagingRow,
+    saved: Record<string, unknown> | undefined,
+    cost: unknown,
+    ctx: ApplyCtx,
+  ): Promise<boolean> {
+    const { payload } = await this.payloadOf(group, head, 'create', undefined, ctx);
+    if (!saved || !payload) return false;
+    const type = parseProductTypeCell(payload.product_type);
+    const service = saved.product_type === 'service';
+    const sameIds = (ids: unknown, sent: unknown): boolean =>
+      sent === undefined || [...(ids as number[])].sort((a, b) => a - b).join() === [...(sent as number[])].sort((a, b) => a - b).join();
+    return (
+      savedText(saved.sku, payload.sku) &&
+      savedText(saved.name, payload.name) &&
+      savedText(saved.barcode, payload.barcode) &&
+      savedText(saved.description, payload.description) &&
+      savedNumber(saved.base_price, payload.base_price) &&
+      savedNumber(saved.sale_price, payload.sale_price) &&
+      savedCost(cost, payload.cost_price) &&
+      (payload.is_on_sale === undefined || saved.is_on_sale === payload.is_on_sale) &&
+      (!type || saved.product_type === type) &&
+      (service || payload.track_inventory === undefined || saved.track_inventory === payload.track_inventory) &&
+      (service || !payload.weight || savedNumber(saved.weight, payload.weight)) &&
+      (payload.brand_id === undefined || saved.brand_id === payload.brand_id) &&
+      sameIds(saved[CATEGORY_LIST_KEY], payload.category_ids) &&
+      sameIds((saved[TAX_LIST_KEY] as { tax_category_id: number }[]).map((t) => t.tax_category_id), payload.tax_category_ids)
     );
   }
 
@@ -2185,6 +2563,85 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     return movement && (this.movements as readonly string[]).includes(movement) ? (movement as MovementKind) : null;
   }
 
+  /**
+   * The products `loadable` makes, with the shape {@link previewTree} gave
+   * them over the whole table. The tree reads more than the rows it writes:
+   * one `parent_sku` anywhere in the table changes how every row is grouped,
+   * a name repeated in another group makes its size a variant, and a row with
+   * an error still counts as a variant of its product. All of it is read from
+   * the staging rows, so a resumed page builds the same tree.
+   */
+  private async pageTree(
+    loadable: readonly ImportStagingRow[],
+    ctx: ApplyCtx,
+  ): Promise<{ groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> }> {
+    const storeId = ctx.snapshot.store_id;
+    const ids = new Set(loadable.map((row) => row.id));
+    const own: TableRow[] = loadable.map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
+    const keys = [...new Set(loadable.flatMap((row) => row.group_key ?? []))];
+    // The table of the page, in its run and store, without what the preview left out.
+    const store: ImportTenantScope = { store_id: storeId };
+    const inTable = Prisma.sql`s."run_id" = (SELECT r."id" FROM "import_runs" r
+          WHERE r."public_id" = ${ctx.run_public_id}::uuid AND ${tenantSql(store, 'r')})
+        AND s."table_id" = ${BigInt(loadable[0].table_id)} AND s."excluded" = false
+        AND s."status" <> 'excluded' AND (s."action" <> 'skip' OR s."matched_by" IS NOT NULL)`;
+    const siblings =
+      keys.length === 0
+        ? []
+        : (
+            await rows<{ id: bigint | number; row_number: number; row_ref: string; data: Record<string, unknown> | null }>(
+              ctx.tx,
+              importScopedSql`SELECT s."id", s."row_number", s."row_ref", s."data" FROM "import_staging_rows" s
+                WHERE ${tenantSql(store, 's')} AND ${inTable} AND s."status" = 'error' AND s."group_key" = ANY(${keys}::text[])`,
+            )
+          )
+            .map((row) => ({ id: Number(row.id), row_number: Number(row.row_number), row_ref: row.row_ref, data: row.data ?? {} }))
+            .filter((row) => !ids.has(row.id));
+    const tableRows = [...own, ...siblings];
+    // Only rows that look like variants are read differently.
+    const [found] = tableRows.some((row) => hasVariantSignals(row.data))
+      ? await rows<{ yes: boolean }>(
+          ctx.tx,
+          importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_staging_rows" s
+            WHERE ${tenantSql(store, 's')} AND ${inTable} AND coalesce(btrim(s."data" ->> 'parent_sku'), '') <> '') AS yes`,
+        )
+      : [];
+    const has_parent_sku = found?.yes === true;
+    // With `parent_sku` in the table names group nothing.
+    const repeated_names = has_parent_sku ? undefined : await this.namesRepeatedElsewhere(ctx.tx, store, inTable, tableRows);
+    const tree = buildGroups(tableRows, await this.storeParentsIn(ctx.tx, storeId, tableRows), this.parsers, { has_parent_sku, repeated_names });
+    return { roles: tree.roles, groups: tree.groups.flatMap((group) => onlyRows(group, ids) ?? []) };
+  }
+
+  /**
+   * Names (`headerKey`) of variant-looking rows that appear once in
+   * `tableRows` and again in some other row of the table.
+   */
+  private async namesRepeatedElsewhere(
+    tx: Db,
+    store: ImportTenantScope,
+    inTable: Prisma.Sql,
+    tableRows: readonly TableRow[],
+  ): Promise<Set<string>> {
+    const nameOf = (row: TableRow): string => headerKey(toMapped(row.data).name ?? '');
+    const counts = new Map<string, number>();
+    for (const row of tableRows) counts.set(nameOf(row), (counts.get(nameOf(row)) ?? 0) + 1);
+    const alone = new Set(tableRows.filter((row) => hasVariantSignals(row.data)).map(nameOf).filter((key) => key && counts.get(key) === 1));
+    if (alone.size === 0) return new Set();
+    // SQL narrows by the letters and digits alone; `headerKey` decides.
+    const found = await rows<{ name: string; total: bigint | number }>(
+      tx,
+      importScopedSql`SELECT s."data" ->> 'name' AS name, count(*) AS total FROM "import_staging_rows" s
+        WHERE ${tenantSql(store, 's')} AND ${inTable}
+          AND regexp_replace(lower(normalize(s."data" ->> 'name', NFD)), '[^a-z0-9]', '', 'g')
+            = ANY(${[...alone].map((key) => key.replace(/ /g, ''))}::text[])
+        GROUP BY 1`,
+    );
+    const totals = new Map<string, number>();
+    for (const { name, total } of found) totals.set(headerKey(name), (totals.get(headerKey(name)) ?? 0) + Number(total));
+    return new Set([...alone].filter((key) => (totals.get(key) ?? 0) >= 2));
+  }
+
   private async storeParentsIn(tx: Db, storeId: number, tableRows: TableRow[]): Promise<Map<string, StoreProductRef>> {
     const skus = [...new Set(tableRows.map((r) => keyValue(r.data.parent_sku)).filter((s): s is string => s !== null))];
     const out = new Map<string, StoreProductRef>();
@@ -2353,6 +2810,10 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     delete payload.brand_name;
     delete payload.category_names;
     delete payload.tax_category_names;
+    // The writer rejects a type it does not know (QUI-1274). Files of other
+    // systems bring their own («simple», «variable»): as before, the row loads
+    // without it (new product: physical; existing one: keeps its type).
+    if (parseProductTypeCell(payload.product_type) === null) delete payload.product_type;
     if (Array.isArray(payload.variants)) {
       payload.variants = (payload.variants as Record<string, unknown>[]).map((v) => {
         const { stock_quantity: _stock, ...rest } = v;
@@ -2456,7 +2917,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       // product, not a clash: «Crear» loads it like «Crear y actualizar».
       const reactivatedByRun = ownItem !== undefined && isReactivation(ownItem);
       if (movement === 'create' && existingId !== null && !group.node.store_parent_id && !reactivatedByRun) {
-        fail(group, { code: 'exists_in_store', field: 'sku', message: 'Ya existe un producto con este SKU; elige «Crear y actualizar» para actualizarlo.' });
+        fail(group, { code: 'exists_in_store', field: 'sku', message: 'Ya existe un producto con este SKU. La fila no se cargó y ese producto queda igual.' });
         continue;
       }
       if ((movement === 'update' || movement === 'price_update') && existingId === null) {
@@ -2690,7 +3151,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       const stockSku =
         rowVariants.length === 1
           ? rowVariants[0].sku
-          : group.node.variants.length === 0 && rowId === head.id && !group.node.store_parent_id
+          : group.node.variants.length === 0 && !group.missing_variants && rowId === head.id && !group.node.store_parent_id
             ? text(afterProduct?.sku)
             : null;
       const main = items[0];

@@ -1,0 +1,518 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import {
+  assertDisposableDatabase,
+  describeDestructiveE2E,
+} from '../../../testing/destructive-e2e.guard';
+import { PaymentsService } from '../payments/payments.service';
+import { WebhookHandlerService } from '../payments/services/webhook-handler.service';
+import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
+import { syncOrderBalanceFromPayments } from '../payments/utils/order-balance-sync.util';
+import { TableSessionsService } from './table-sessions.service';
+
+/**
+ * QUI-1343 — como cajero, quiero que dos equipos no puedan cobrar la misma mesa
+ * a la vez, para no cobrarle dos veces al cliente.
+ *
+ * Un mock solo prueba el orden de las llamadas. Aquí corren de verdad el bloqueo
+ * de la orden y la lectura de los pagos, en conexiones distintas.
+ */
+describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () => {
+  jest.setTimeout(60_000);
+  const TOTAL = 100_000;
+  const prisma = new StorePrismaService();
+  const db = prisma.withoutScope();
+  const run = Date.now();
+  let organizationId: number;
+  let storeId: number;
+  let userId: number;
+  let methodId: number;
+  let sequence = 0;
+
+  /** Lo que no es de este ticket (promos, cupón, propina, seriales) va fijo. */
+  const payments: any = Object.assign(Object.create(PaymentsService.prototype), {
+    assertPosTipPolicy: async () => undefined,
+    calculatePosPromotionQuote: async () => ({ total_discount: 0 }),
+    calculatePosCouponDiscount: async () => ({ discount_amount: 0 }),
+    buildPosDiscountSplit: () => undefined,
+    retaxMergedPosOrderItemsForTableClose: async () => ({
+      tax_amount: 0,
+      discount_amount_base: 0,
+    }),
+    orderHasSerializedItems: async () => false,
+  });
+
+  const notifications = { createAndBroadcast: jest.fn().mockResolvedValue(undefined) };
+  const sessions = new TableSessionsService(
+    prisma,
+    {} as any,
+    { getSettings: async () => ({}) } as any,
+    notifications as any,
+    { push: jest.fn() } as any,
+    { emit: jest.fn() } as any,
+    { assertSessionForSales: async () => undefined } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    { settlePaidTableOrder: async () => undefined } as any,
+    { record: async () => null } as any,
+    {} as any,
+    {} as any,
+  );
+
+  const webhookEvents = { emit: jest.fn() };
+  const webhook = new WebhookHandlerService(
+    prisma,
+    webhookEvents as any,
+    { runInStoreContext: (_storeId: number, fn: () => Promise<unknown>) => asStaff(fn) } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+  );
+
+  const asStaff = <T>(fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated(
+      {
+        store_id: storeId,
+        organization_id: organizationId,
+        user_id: userId,
+        is_super_admin: false,
+        is_owner: true,
+        permissions: [],
+      } as never,
+      fn,
+    );
+
+  /** Mesa abierta con una cuenta de $100.000. */
+  async function openCheck() {
+    sequence += 1;
+    const table = await db.tables.create({
+      data: {
+        store_id: storeId,
+        name: `Mesa ${run}-${sequence}`,
+        public_token: `mesa-${run}-${sequence}`,
+      },
+    });
+    const order = await db.orders.create({
+      data: {
+        store_id: storeId,
+        order_number: `MT-${run}-${sequence}`,
+        state: 'draft',
+        subtotal_amount: TOTAL,
+        grand_total: TOTAL,
+        order_items: {
+          create: [
+            { product_name: 'Almuerzo', quantity: 1, unit_price: TOTAL, total_price: TOTAL },
+          ],
+        },
+      },
+    });
+    const session = await db.table_sessions.create({
+      data: { store_id: storeId, table_id: table.id, order_id: order.id, opened_by: userId },
+    });
+    return { orderId: order.id, sessionId: session.id };
+  }
+
+  const addPayment = (orderId: number, amount: number, state: 'pending' | 'succeeded') =>
+    db.payments.create({
+      data: { order_id: orderId, amount, state, store_payment_method_id: methodId },
+    });
+
+  /** El cobro de mesa real hasta el saldo, y su pago en la misma transacción. */
+  const charge = (check: { orderId: number; sessionId: number }, expected = TOTAL) =>
+    asStaff(() =>
+      db.$transaction(
+        async (tx) => {
+          const applied = await payments.applyPosPaymentToTableSession(
+            tx,
+            { table_session_id: check.sessionId, expected_amount_due: expected },
+            { id: userId },
+            storeId,
+          );
+          await tx.payments.create({
+            data: {
+              order_id: check.orderId,
+              amount: applied.tableBalanceDue ?? TOTAL,
+              state: 'succeeded',
+              store_payment_method_id: methodId,
+            },
+          });
+        },
+        { maxWait: 10_000, timeout: 20_000 },
+      ),
+    );
+
+  const confirm = (check: { sessionId: number }, paymentId: number) =>
+    asStaff(() => sessions.confirmPayment(check.sessionId, paymentId));
+
+  /** El comensal paga en línea y Wompi lo aprueba; devuelve el pago guardado. */
+  const payOnline = async (orderId: number, amount: number, tag: string) => {
+    const reference = `vendix_${storeId}_${orderId}_${tag}`;
+    const { id } = await db.payments.create({
+      data: {
+        order_id: orderId, amount, state: 'pending',
+        store_payment_method_id: methodId, gateway_reference: reference,
+      },
+    });
+    webhookEvents.emit.mockClear();
+    await webhook.applyWompiTransaction({
+      id: `w-${run}-${tag}`, status: 'APPROVED', reference, amount_in_cents: amount * 100,
+    });
+    return db.payments.findUniqueOrThrow({ where: { id } });
+  };
+
+  const saleEntries = (): any[] =>
+    webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received').map(([, sale]) => sale);
+
+  const received = async (orderId: number) =>
+    Number(
+      (
+        await db.payments.aggregate({
+          where: { order_id: orderId, state: 'succeeded' },
+          _sum: { amount: true },
+        })
+      )._sum.amount ?? 0,
+    );
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    const org = await db.organizations.create({
+      data: { name: `Mesa ${run}`, slug: `mesa-${run}`, email: `mesa-${run}@example.com` },
+    });
+    organizationId = org.id;
+    const store = await db.stores.create({
+      data: { name: `Mesa ${run}`, slug: `mesa-${run}`, organization_id: org.id },
+    });
+    storeId = store.id;
+    const user = await db.users.create({
+      data: {
+        organization_id: org.id,
+        email: `mesero-${run}@example.com`,
+        username: `mesero-${run}`,
+        password: 'x',
+        first_name: 'Mesero',
+        last_name: 'Prueba',
+      },
+    });
+    userId = user.id;
+    const system = await db.system_payment_methods.create({
+      data: { name: `cash-${run}`, display_name: 'Efectivo', type: 'cash', provider: 'internal' },
+    });
+    const method = await db.store_payment_methods.create({
+      data: { store_id: store.id, system_payment_method_id: system.id, state: 'enabled' },
+    });
+    methodId = method.id;
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
+  });
+
+  it('dos equipos cobran la misma mesa a la vez: entra un solo pago', async () => {
+    for (let round = 0; round < 5; round++) {
+      const check = await openCheck();
+      const results = await Promise.allSettled([charge(check), charge(check)]);
+      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(lost.reason).toMatchObject({ errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED' });
+      expect(await received(check.orderId)).toBe(TOTAL);
+    }
+  });
+
+  it('«Cobrar» y «Confirmar» a la vez: entra uno solo, gane quien gane', async () => {
+    for (let round = 0; round < 8; round++) {
+      const check = await openCheck();
+      const pending = await addPayment(check.orderId, TOTAL, 'pending');
+      const confirming = confirm(check, pending.id);
+      await new Promise((resolve) => setTimeout(resolve, round * 4));
+      const results = await Promise.allSettled([confirming, charge(check)]);
+      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(lost.reason).toMatchObject({ errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED' });
+      expect(await received(check.orderId)).toBe(TOTAL);
+    }
+  });
+
+  it('QUI-1351: «Cobrar» salda la cuenta y anula solo el pago que el comensal dejó por confirmar', async () => {
+    const check = await openCheck();
+    const diner = await addPayment(check.orderId, TOTAL, 'pending');
+    await db.payments.update({
+      where: { id: diner.id },
+      data: { gateway_response: { table_session_id: check.sessionId } },
+    });
+    const other = await addPayment(check.orderId, TOTAL, 'pending');
+    await charge(check);
+    const paid = await db.payments.findFirstOrThrow({
+      where: { order_id: check.orderId, state: 'succeeded' },
+    });
+    await asStaff(() => sessions.projectOrderPaymentToTableSession(check.orderId, paid.id));
+
+    const state = async (id: number) => (await db.payments.findUniqueOrThrow({ where: { id } })).state;
+    expect(await state(diner.id)).toBe('cancelled');
+    expect(await state(other.id)).toBe('pending');
+    expect(await received(check.orderId)).toBe(TOTAL);
+    await expect(confirm(check, diner.id)).rejects.toMatchObject({
+      errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED',
+    });
+  });
+
+  it('dos pagos del comensal que juntos pasan del total: solo se confirma uno', async () => {
+    const check = await openCheck();
+    const first = await addPayment(check.orderId, 60_000, 'pending');
+    const second = await addPayment(check.orderId, 60_000, 'pending');
+    const results = await Promise.allSettled([confirm(check, first.id), confirm(check, second.id)]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(await received(check.orderId)).toBe(60_000);
+  });
+
+  it('pantalla desactualizada: rechaza el total viejo y acepta el saldo', async () => {
+    const check = await openCheck();
+    const partial = await addPayment(check.orderId, 60_000, 'pending');
+    await confirm(check, partial.id);
+    await expect(charge(check, TOTAL)).rejects.toMatchObject({
+      errorCode: 'POS_TABLE_BALANCE_CHANGED_001',
+    });
+    expect(await received(check.orderId)).toBe(60_000);
+    await charge(check, 40_000);
+    expect(await received(check.orderId)).toBe(TOTAL);
+  });
+
+  it('el detalle de la orden la tiene tomada para cobrar: la mesa no cobra ni confirma', async () => {
+    const check = await openCheck();
+    const pending = await addPayment(check.orderId, TOTAL, 'pending');
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { state: 'processing', updated_at: new Date() },
+    });
+    const busy = { errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' };
+    await expect(charge(check)).rejects.toMatchObject(busy);
+    await expect(confirm(check, pending.id)).rejects.toMatchObject(busy);
+    expect(await received(check.orderId)).toBe(0);
+  });
+
+  it('abre el pago en línea por 50.000, la cuenta sube a 60.000 y Wompi cobra 60.000: saldo 0', async () => {
+    const check = await openCheck();
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { subtotal_amount: 60_000, grand_total: 60_000 },
+    });
+    await db.order_items.updateMany({
+      where: { order_id: check.orderId },
+      data: { unit_price: 60_000, total_price: 60_000 },
+    });
+    const reference = `vendix_${storeId}_${check.orderId}_crece`;
+    const wompi = await db.payments.create({
+      data: {
+        order_id: check.orderId, amount: 50_000, state: 'pending',
+        store_payment_method_id: methodId, gateway_reference: reference,
+      },
+    });
+    webhookEvents.emit.mockClear();
+
+    await webhook.applyWompiTransaction({
+      id: `w-${run}-crece`, status: 'APPROVED', reference, amount_in_cents: 6_000_000,
+    });
+
+    expect(Number((await db.payments.findUniqueOrThrow({ where: { id: wompi.id } })).amount)).toBe(60_000);
+    const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([Number(order.total_paid), Number(order.remaining_balance)]).toEqual([60_000, 0]);
+    const entries = webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received');
+    expect(entries).toHaveLength(1);
+    expect(entries[0][1]).toMatchObject({ amount: 60_000, subtotal_amount: 60_000 });
+    await expect(charge(check, 10_000)).rejects.toMatchObject({
+      errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED',
+    });
+    webhookEvents.emit.mockClear();
+  });
+
+  it.each([
+    ['otro pago en línea por 50.000 ya entró', 50_000, 60_000, 'draft', 10_000],
+    ['la caja ya cobró toda la mesa', TOTAL, TOTAL, 'processing', 0],
+  ])('Wompi aprueba tarde y %s: el dinero queda registrado y marcado, y se asienta solo lo que se debía', async (_case, paid, online, state, booked) => {
+    const check = await openCheck();
+    if (paid < TOTAL) {
+      // $50.000 + 10.000 de IVA: la parte que falta debe llevar su impuesto.
+      const line = await db.order_items.findFirstOrThrow({ where: { order_id: check.orderId } });
+      await db.order_items.update({
+        where: { id: line.id },
+        data: {
+          unit_price: 50_000, total_price: 50_000, tax_amount_item: 10_000,
+          order_item_taxes: {
+            create: [{ tax_name: 'IVA', tax_rate: 0.2, tax_amount: 10_000, tax_type: 'iva' }],
+          },
+        },
+      });
+    }
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: {
+        state: state as any,
+        ...(paid < TOTAL ? { subtotal_amount: 50_000, tax_amount: 10_000, grand_total: 60_000 } : {}),
+      },
+    });
+    await addPayment(check.orderId, paid, 'succeeded');
+    jest.spyOn(webhook as any, 'confirmOrderPaid').mockResolvedValue(undefined);
+    const late = await payOnline(check.orderId, online, `tarde-${state}`);
+
+    expect(late.state).toBe('succeeded');
+    expect(late.gateway_response).toMatchObject({
+      reconciliation_required: true, reconciliation_reason: 'table_overpaid',
+    });
+    const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([Number(order.total_paid), Number(order.remaining_balance)]).toEqual([paid + online, 0]);
+    const entries = saleEntries();
+    expect(entries).toHaveLength(booked > 0 ? 1 : 0);
+    if (booked > 0) {
+      expect(entries[0]).toMatchObject({ payment_id: late.id, amount: booked, received_amount: online });
+      expect(entries[0].tax_amount).toBeGreaterThan(0);
+      expect(entries[0].tax_breakdown).toEqual([{ tax_type: 'iva', tax_amount: entries[0].tax_amount }]);
+      expect(entries[0].subtotal_amount + entries[0].tax_amount).toBeCloseTo(booked, 2);
+    }
+    expect(webhookEvents.emit).toHaveBeenCalledWith('table.gateway_payment_settled', expect.objectContaining({
+      table_session_id: check.sessionId, payment_id: late.id, amount: online, overpaid: true,
+      overpaid_amount: online - booked, unbooked_amount: online - booked,
+    }));
+    webhookEvents.emit.mockClear();
+  });
+
+  it.each([
+    ['sin volver a cobrar', 'created', 0, TOTAL, { late: 'charge_voided', overpaid: false, overpaid_amount: 0 }],
+    ['y la caja ya cobró de nuevo', 'processing', TOTAL, 2 * TOTAL, { late: 'charge_voided', overpaid: true, overpaid_amount: TOTAL }],
+    ['con la orden cancelada', 'cancelled', 0, 0, { late: 'order_closed', overpaid: false, overpaid_amount: 0 }],
+  ])('el pago en línea se anuló con el cobro y Wompi lo aprueba después, %s: saldo real, aviso una sola vez y sin asiento', async (_case, state, paid, totalPaid, notice) => {
+    const check = await openCheck();
+    const reference = `vendix_${storeId}_${check.orderId}_anulado`;
+    const voided = await db.payments.create({
+      data: {
+        order_id: check.orderId, amount: TOTAL, state: 'cancelled',
+        store_payment_method_id: methodId, gateway_reference: reference,
+      },
+    });
+    if (paid > 0) await addPayment(check.orderId, paid, 'succeeded');
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { state: state as any, total_paid: paid, remaining_balance: TOTAL - paid },
+    });
+    webhookEvents.emit.mockClear();
+    const approve = () => webhook.applyWompiTransaction({
+      id: `w-${run}-${state}`, status: 'APPROVED', reference, amount_in_cents: TOTAL * 100,
+    });
+    await approve();
+    await approve();
+
+    const late = await db.payments.findUniqueOrThrow({ where: { id: voided.id } });
+    expect(late.state).toBe('succeeded');
+    expect(late.gateway_response).toMatchObject({
+      reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation',
+    });
+    const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([order.state, Number(order.total_paid), Number(order.remaining_balance)])
+      .toEqual([state, totalPaid, state === 'cancelled' ? TOTAL : 0]);
+    const notices = webhookEvents.emit.mock.calls.filter(([name]) => name === 'table.gateway_payment_settled');
+    expect(notices).toEqual([[expect.any(String), expect.objectContaining({
+      payment_id: late.id, table_session_id: check.sessionId, amount: TOTAL, unbooked_amount: TOTAL, ...notice,
+    })]]);
+    expect(webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received')).toHaveLength(0);
+    webhookEvents.emit.mockClear();
+  });
+
+  it.each(['created', 'delivered'])('cobro anulado (orden en %s) y pago en línea en dos partes: saldo real y asientos que suman la venta', async (state) => {
+    const check = await openCheck();
+    await db.payments.create({
+      data: { order_id: check.orderId, amount: TOTAL, state: 'cancelled', store_payment_method_id: methodId },
+    });
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { state: state as any, total_paid: 0, remaining_balance: TOTAL },
+    });
+    const balance = async () => {
+      const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+      return [order.state, Number(order.total_paid), Number(order.remaining_balance)];
+    };
+
+    await payOnline(check.orderId, 40_000, `parte1-${state}`);
+    expect(await balance()).toEqual([state, 40_000, 60_000]);
+    expect(saleEntries()).toEqual([expect.objectContaining({ amount: 40_000, subtotal_amount: 40_000 })]);
+
+    await payOnline(check.orderId, 60_000, `parte2-${state}`);
+    expect(await balance()).toEqual([state, TOTAL, 0]);
+    expect(saleEntries()).toEqual([expect.objectContaining({ amount: 60_000, subtotal_amount: 60_000 })]);
+    webhookEvents.emit.mockClear();
+  });
+
+  it('el total guardado quedó viejo: se actualiza con la orden bloqueada, y una cuenta saldada no se toca', async () => {
+    const check = await openCheck();
+    await addPayment(check.orderId, 60_000, 'succeeded');
+    const repricer = Object.assign(Object.create(TableSessionsService.prototype), sessions, {
+      openOrderPromotion: {
+        repriceInTx: async () => ({ subtotal: TOTAL, tax_amount: 0, discount_amount: 0, items_total: 110_000 }),
+      },
+    }) as TableSessionsService;
+    await asStaff(() => repricer.refreshOpenAccountTotals(check.orderId));
+    const grown = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([Number(grown.grand_total), Number(grown.remaining_balance)]).toEqual([110_000, 50_000]);
+
+    await addPayment(check.orderId, 50_000, 'succeeded');
+    (repricer as any).openOrderPromotion.repriceInTx = async () => ({ tax_amount: 0, discount_amount: 0, items_total: 120_000 });
+    await asStaff(() => repricer.refreshOpenAccountTotals(check.orderId));
+    expect(Number((await db.orders.findUniqueOrThrow({ where: { id: check.orderId } })).grand_total)).toBe(110_000);
+  });
+
+  /**
+   * El comensal paga por QR $59.500 (50.000 + IVA 9.500), se agrega un producto
+   * de $10.000 sin impuesto y el mesero cobra el saldo con $5.000 de propina.
+   */
+  it('pago Wompi + productos + propina: el saldo reconoce solo lo que falta y la orden queda en $0', async () => {
+    const check = await openCheck();
+    const line = await db.order_items.findFirstOrThrow({ where: { order_id: check.orderId } });
+    await db.order_items.update({
+      where: { id: line.id },
+      data: {
+        unit_price: 50_000, total_price: 50_000, tax_amount_item: 9_500,
+        order_item_taxes: {
+          create: [{ tax_name: 'IVA', tax_rate: 0.19, tax_amount: 9_500, tax_type: 'iva' }],
+        },
+      },
+    });
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { subtotal_amount: 50_000, tax_amount: 9_500, grand_total: 59_500 },
+    });
+    const reference = `vendix_${storeId}_${check.orderId}_${run}`;
+    const wompi = await db.payments.create({
+      data: {
+        order_id: check.orderId, amount: 59_500, state: 'pending',
+        store_payment_method_id: methodId, gateway_reference: reference,
+      },
+    });
+
+    await webhook.applyWompiTransaction({ id: `w-${run}`, status: 'APPROVED', reference });
+
+    const entries = webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received');
+    expect(entries).toHaveLength(1);
+    expect(entries[0][1]).toMatchObject({
+      payment_id: wompi.id, amount: 59_500, subtotal_amount: 50_000, tax_amount: 9_500, tip_amount: 0,
+    });
+    const paid = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([paid.state, Number(paid.total_paid), Number(paid.remaining_balance)]).toEqual(['draft', 59_500, 0]);
+
+    await db.order_items.create({
+      data: { order_id: check.orderId, product_name: 'Postre', quantity: 1, unit_price: 10_000, total_price: 10_000 },
+    });
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { subtotal_amount: 60_000, tip_amount: 5_000, grand_total: 74_500 },
+    });
+    const balance = await addPayment(check.orderId, 15_000, 'succeeded');
+    const sale = await db.$transaction(async (tx) => {
+      await syncOrderBalanceFromPayments(tx, check.orderId);
+      return resolvePaymentReceivedSaleFields(tx, {
+        order_id: check.orderId, payment_id: balance.id, amount: 15_000,
+      });
+    });
+    expect(sale).toMatchObject({ subtotal_amount: 10_000, tax_amount: 0, tip_amount: 5_000 });
+    const closed = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([Number(closed.total_paid), Number(closed.remaining_balance)]).toEqual([74_500, 0]);
+  });
+});

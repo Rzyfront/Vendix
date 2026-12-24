@@ -376,7 +376,7 @@ interface TraceRow {
       }
 
       .vexi-step--ui .vexi-step__kind {
-        color: var(--color-primary, #2ecc71);
+        color: var(--vx-primary-text, var(--color-primary, #2ecc71));
         opacity: 1;
       }
 

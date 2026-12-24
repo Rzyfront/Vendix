@@ -167,7 +167,7 @@ export class ImportRunAccessService {
     const context = { ...contextOf(run.context), [STAGING_EDIT_LEASE_KEY]: lease };
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, revision: run.revision, status: run.status },
-      data: { revision: run.revision + 1, expires_at, context: context as Prisma.InputJsonValue },
+      data: { revision: run.revision + 1, expires_at, context: context as unknown as Prisma.InputJsonValue },
     });
     if ((moved?.count ?? 0) === 0) {
       const current = (await this.prisma.import_runs.findFirst({

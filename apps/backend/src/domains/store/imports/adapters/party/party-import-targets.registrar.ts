@@ -6,11 +6,17 @@ import { SuppliersBulkImportHandler } from '../../../bulk-import/handlers/suppli
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { CustomersImportTargetAdapter } from './customers-import-target.adapter';
 import { MembershipsImportTargetAdapter } from './memberships-import-target.adapter';
+import {
+  CustomersImportTarget,
+  MembershipsImportTarget,
+  SuppliersImportTarget,
+} from './party-import-target.handler';
 import { SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
 
 /**
  * Registers the customers, suppliers and memberships targets of the universal
- * importer (T0.4, S4 · S7) over the legacy writers of `BulkImportModule`.
+ * importer (T0.4, S4 · S7) over the legacy writers of `BulkImportModule`, as
+ * handlers of the v2 contract (§18.4).
  * Lives in that module because the writers are its providers.
  */
 @Injectable()
@@ -24,14 +30,20 @@ export class PartyImportTargetsRegistrar implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.registry.registerF0(
-      new CustomersImportTargetAdapter(this.customers, this.prisma),
+    this.registry.register(
+      new CustomersImportTarget(
+        new CustomersImportTargetAdapter(this.customers, this.prisma),
+      ),
     );
-    this.registry.registerF0(
-      new SuppliersImportTargetAdapter(this.suppliers, this.prisma),
+    this.registry.register(
+      new SuppliersImportTarget(
+        new SuppliersImportTargetAdapter(this.suppliers, this.prisma),
+      ),
     );
-    this.registry.registerF0(
-      new MembershipsImportTargetAdapter(this.memberships, this.prisma),
+    this.registry.register(
+      new MembershipsImportTarget(
+        new MembershipsImportTargetAdapter(this.memberships, this.prisma),
+      ),
     );
   }
 }

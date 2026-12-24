@@ -46,6 +46,7 @@ import {
 import {
   BulkProductAnalysisItem,
   BulkProductAnalysisResult,
+  BulkProductType,
   BulkProductUploadItemResult,
   BulkProductUploadResult,
   BulkValidationMessage,
@@ -596,6 +597,22 @@ import {
                 </div>
               </div>
 
+              <!-- Resumen por tipo -->
+              @if (typeSummary(); as summary) {
+                <div
+                  class="flex flex-wrap items-center gap-2 text-xs text-gray-600"
+                >
+                  @for (entry of summary; track entry.type) {
+                    <span
+                      class="inline-flex items-center px-2 py-0.5 rounded-full font-medium"
+                      [ngClass]="typeBadgeClass(entry.type)"
+                    >
+                      {{ entry.label }}: {{ entry.count }}
+                    </span>
+                  }
+                </div>
+              }
+
               <!-- Consentimiento de carga inicial -->
               @if (analysisResult()!.initial_load?.requires_ack) {
                 <div class="mt-3 space-y-3">
@@ -734,18 +751,9 @@ import {
                           <td class="px-3 py-2 text-sm">
                             <span
                               class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium"
-                              [ngClass]="{
-                                'bg-blue-100 text-blue-800':
-                                  item.product_type === 'service',
-                                'bg-green-100 text-green-800':
-                                  item.product_type === 'physical',
-                              }"
+                              [ngClass]="typeBadgeClass(item.product_type)"
                             >
-                              {{
-                                item.product_type === 'service'
-                                  ? 'Servicio'
-                                  : 'Producto'
-                              }}
+                              {{ typeLabel(item) }}
                             </span>
                           </td>
                           <td class="px-3 py-2 text-sm text-center">
@@ -1165,18 +1173,9 @@ import {
                       </span>
                       <span
                         class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium"
-                        [ngClass]="{
-                          'bg-blue-100 text-blue-700':
-                            item.product_type === 'service',
-                          'bg-green-100 text-green-700':
-                            item.product_type === 'physical',
-                        }"
+                        [ngClass]="typeBadgeClass(item.product_type)"
                       >
-                        {{
-                          item.product_type === 'service'
-                            ? 'Servicio'
-                            : 'Producto'
-                        }}
+                        {{ typeLabel(item) }}
                       </span>
                     </div>
                     <div
@@ -1188,6 +1187,14 @@ import {
                           class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-700"
                           >No</span
                         >
+                      } @else if (
+                        getCellState(item, 'track_inventory') === 'unchanged'
+                      ) {
+                        <span class="text-slate-400 italic">(sin cambios)</span>
+                      } @else if (
+                        getCellState(item, 'track_inventory') === 'nulled'
+                      ) {
+                        <span class="text-rose-600 font-medium">→ null</span>
                       } @else if (item.track_inventory === true) {
                         <span
                           class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-100 text-green-700"
@@ -1714,6 +1721,32 @@ export class BulkUploadModalComponent {
   }): string {
     return formatDurationUnit(item.service_duration_minutes, item.service_duration_unit) ?? '';
   }
+
+  private static readonly TYPE_LABELS: Record<BulkProductType, string> = {
+    physical: 'Físico',
+    prepared: 'Preparado',
+    service: 'Servicio',
+  };
+
+  /** «Físico», o «Preparado → Físico» cuando la carga cambia el tipo. */
+  typeLabel(
+    item: Pick<BulkProductAnalysisItem, 'product_type' | 'previous_product_type'>,
+  ): string {
+    const labels = BulkUploadModalComponent.TYPE_LABELS;
+    if (!item.product_type) return '—';
+    const label = labels[item.product_type];
+    return item.previous_product_type
+      ? `${labels[item.previous_product_type]} → ${label}`
+      : label;
+  }
+
+  typeBadgeClass(type: BulkProductType | null): string {
+    if (type === 'service') return 'bg-blue-100 text-blue-800';
+    if (type === 'prepared') return 'bg-amber-100 text-amber-800';
+    if (type === 'physical') return 'bg-green-100 text-green-800';
+    return 'bg-gray-100 text-gray-700';
+  }
+
   readonly isOpen = input(false);
   readonly isOpenChange = output<boolean>();
   readonly uploadComplete = output<void>();
@@ -1836,6 +1869,22 @@ export class BulkUploadModalComponent {
     const r = this.analysisResult();
     if (!r) return 0;
     return r.products.filter((p) => p.status !== 'error').length;
+  });
+
+  /** Cuántos físicos, preparados y servicios trae el archivo. */
+  readonly typeSummary = computed(() => {
+    const summary = this.analysisResult()?.type_summary;
+    if (!summary) return null;
+    const labels: Record<BulkProductType, string> = {
+      physical: 'Físicos',
+      prepared: 'Preparados',
+      service: 'Servicios',
+    };
+    return (Object.keys(labels) as BulkProductType[]).map((type) => ({
+      type,
+      label: labels[type],
+      count: summary[type],
+    }));
   });
 
   readonly hasUpdates = computed<boolean>(() => {

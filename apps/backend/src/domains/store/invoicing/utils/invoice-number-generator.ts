@@ -104,7 +104,7 @@ interface AllocationOutcome {
 }
 
 /**
- * Máximo de consecutivos ya tomados en la organización (P7: mismo prefijo en
+ * Máximo de consecutivos ya tomados por el emisor (P7: mismo NIT y prefijo en
  * cualquier resolución, tienda o serie compartida, o quemados) que se saltan en
  * una asignación. Se revisan por ventanas de {@link TAKEN_NUMBER_WINDOW}.
  */
@@ -1016,12 +1016,14 @@ export class InvoiceNumberGenerator {
    *
    * ## Prefijo
    *
-   * Regla 3 (revisión r2, hallazgo 3): el prefijo es único en TODA la
-   * organización, en los dos modos. La primera tienda usa el de siempre
-   * (`NCVS`/`NDVS`…); si otra tienda —de la misma entidad (ORGANIZATION) o de
-   * otra entidad de la org (STORE)— ya lo tiene, se deriva uno determinista
-   * (`derivedInternalSeriesPrefixes`) que no exista en la organización. Así dos
-   * tiendas nunca intercalan números del mismo prefijo.
+   * Regla (Rafael, 11-dic-2026): la numeración es única por EMISOR —NIT
+   * resuelto (`issuerNitsOf`: el de la configuración DIAN o, si no hay, el
+   * `tax_id`) + prefijo + tipo—, no por organización. Tiendas con NIT distinto
+   * pueden usar las dos el prefijo de siempre (`NCVS`/`NDVS`…) y cada una
+   * numera aparte. Si ya lo tiene otra tienda del MISMO emisor —de la misma
+   * entidad (ORGANIZATION) o de una entidad hermana con el mismo NIT (STORE)—,
+   * se deriva uno determinista (`derivedInternalSeriesPrefixes`), para que dos
+   * tiendas del mismo NIT nunca intercalen números del mismo prefijo.
    *
    * ## Por qué revive en vez de crear siempre
    *

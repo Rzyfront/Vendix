@@ -43,6 +43,7 @@ const campaign = (overrides: Partial<CrmCampaignDetail> = {}): CrmCampaignDetail
     sent: 8,
     delivered: 6,
     read: 4,
+    replied: 3,
     failed: 2,
     opted_out: 1,
     failed_by_reason: {},
@@ -100,6 +101,7 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
   it('keeps «Leídos» for the other channels', async () => {
     await open(campaign({ channel: 'sms', email_template_id: null, email_template_name: null }));
     expect(metrics()['Leídos']).toBe(4);
+    expect(metrics()['Respondidos']).toBe(3);
     expect(metrics()['Aperturas']).toBeUndefined();
     expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('aproximadas');
   });

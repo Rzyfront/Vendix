@@ -29,7 +29,11 @@ describe('AuthController — tope de sesiones (QUI-1093)', () => {
     },
   ];
 
-  const authService = { login: jest.fn(), refreshToken: jest.fn() };
+  const authService = {
+    login: jest.fn(),
+    loginCustomer: jest.fn(),
+    refreshToken: jest.fn(),
+  };
   const responseService = {
     success: jest.fn((data: unknown, message: string) => ({
       success: true,
@@ -90,6 +94,25 @@ describe('AuthController — tope de sesiones (QUI-1093)', () => {
   }
 
   beforeEach(() => jest.clearAllMocks());
+
+  it.each(['login', 'loginCustomer'] as const)(
+    'QUI-1264: %s con el ingreso bloqueado sale con 423 y su código',
+    async (method) => {
+      authService[method].mockRejectedValue(
+        new VendixHttpException(ErrorCodes.AUTH_ACCOUNT_LOCKED_001, 'guía'),
+      );
+
+      const error = await thrownBy(
+        controller[method]({ email: 'a@t.co', password: 'x' } as any, request),
+      );
+      const http = asHttp(error, '/api/auth/login');
+
+      expect(http.statusCode).toBe(423);
+      expect(http.body.error_code).toBe('AUTH_ACCOUNT_LOCKED_001');
+      expect(http.body.message).toBe('guía');
+      expect(responseService.error).not.toHaveBeenCalled();
+    },
+  );
 
   describe('POST /auth/login', () => {
     it('owner con el cupo lleno: 409 con AUTH_SESSION_LIMIT_OWNER_001 y la lista de sesiones', async () => {

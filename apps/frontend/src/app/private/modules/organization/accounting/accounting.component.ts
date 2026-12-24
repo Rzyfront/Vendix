@@ -202,15 +202,15 @@ const ESTABLISHMENT_TABS = new Set(['journal-entries', 'reports']);
 const TAB_DEFINITIONS: StickyHeaderTab[] = [
   {
     id: 'chart-of-accounts',
-    label: 'Plan de Cuentas',
+    label: 'Catálogo de cuentas (PUC)',
     shortLabel: 'Cuentas',
     icon: 'list-tree',
     route: '/admin/accounting/chart-of-accounts',
   },
   {
     id: 'journal-entries',
-    label: 'Asientos',
-    shortLabel: 'Asientos',
+    label: 'Movimientos contables',
+    shortLabel: 'Movim.',
     icon: 'book-open',
     route: '/admin/accounting/journal-entries',
   },
@@ -223,8 +223,8 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
   },
   {
     id: 'fiscal-periods',
-    label: 'Períodos',
-    shortLabel: 'Períodos',
+    label: 'Meses contables',
+    shortLabel: 'Meses',
     icon: 'calendar-days',
     route: '/admin/accounting/fiscal-periods',
   },
@@ -237,8 +237,8 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
   },
   {
     id: 'configuration',
-    label: 'Configuración',
-    shortLabel: 'Config.',
+    label: 'Contabilización automática',
+    shortLabel: 'Automática',
     icon: 'settings',
     route: '/admin/accounting/configuration',
   },

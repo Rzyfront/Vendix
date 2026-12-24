@@ -15,7 +15,7 @@ import {
   DialogService,
   ButtonComponent,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
   TableColumn,
   TableAction,
@@ -34,7 +34,10 @@ import {
   CashRegister,
   CashRegisterSession,
 } from '../pos/services/pos-cash-register.service';
-import { PosSessionDetailModalComponent } from '../pos/components/pos-session-detail-modal.component';
+import {
+  PosSessionDetailModalComponent,
+  takeCashSessionReturnParam,
+} from '../pos/components/pos-session-detail-modal.component';
 import { PosSessionCloseModalComponent } from '../pos/components/pos-session-close-modal.component';
 import { CashSessionReportPrintService } from '../pos/services/cash-session-report-print.service';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
@@ -53,7 +56,7 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
     StatsComponent,
     ButtonComponent,
     IconComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     StickyHeaderComponent,
     ModalComponent,
@@ -111,40 +114,24 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
       @if (active_tab() === 'registers') {
         <app-card [responsive]="true" [padding]="false">
           <!-- Sticky search header -->
-          <div
-            class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                      md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+          <app-list-search-bar
+            offset="header-tabs"
+            [title]="'Cajas Registradoras (' + filtered_registers().length + ')'"
+            placeholder="Buscar cajas..."
+            [searchValue]="registers_search_term()"
+            (termChange)="onRegistersSearchChange($event)"
+            [showOptions]="false"
           >
-            <div
-              class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
+            <app-button
+              variant="outline"
+              size="md"
+              (clicked)="openRegisterModal()"
+              customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
+              title="Nueva Caja"
             >
-              <h2
-                class="text-[13px] font-bold text-gray-600 tracking-wide
-                         md:text-lg md:font-semibold md:text-text-primary"
-              >
-                Cajas Registradoras ({{ filtered_registers().length }})
-              </h2>
-              <div class="flex items-center gap-2 w-full md:w-auto">
-                <app-inputsearch
-                  class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                  size="sm"
-                  placeholder="Buscar cajas..."
-                  [debounceTime]="300"
-                  [ngModel]="registers_search_term()"
-                  (ngModelChange)="onRegistersSearchChange($event)"
-                ></app-inputsearch>
-                <app-button
-                  variant="outline"
-                  size="md"
-                  (clicked)="openRegisterModal()"
-                  customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
-                  title="Nueva Caja"
-                >
-                  <app-icon slot="icon" name="plus" [size]="18"></app-icon>
-                </app-button>
-              </div>
-            </div>
-          </div>
+              <app-icon slot="icon" name="plus" [size]="18"></app-icon>
+            </app-button>
+          </app-list-search-bar>
 
           <!-- Data View -->
           @if (!is_loading_registers() && filtered_registers().length > 0) {
@@ -204,31 +191,14 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
       @if (active_tab() === 'sessions') {
         <app-card [responsive]="true" [padding]="false">
           <!-- Sticky search header -->
-          <div
-            class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                      md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-          >
-            <div
-              class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-            >
-              <h2
-                class="text-[13px] font-bold text-gray-600 tracking-wide
-                         md:text-lg md:font-semibold md:text-text-primary"
-              >
-                Historial de Sesiones ({{ filtered_sessions().length }})
-              </h2>
-              <div class="flex items-center gap-2 w-full md:w-auto">
-                <app-inputsearch
-                  class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                  size="sm"
-                  placeholder="Buscar sesiones..."
-                  [debounceTime]="300"
-                  [ngModel]="sessions_search_term()"
-                  (ngModelChange)="onSessionsSearchChange($event)"
-                ></app-inputsearch>
-              </div>
-            </div>
-          </div>
+          <app-list-search-bar
+            offset="header-tabs"
+            [title]="'Historial de Sesiones (' + filtered_sessions().length + ')'"
+            placeholder="Buscar sesiones..."
+            [searchValue]="sessions_search_term()"
+            (termChange)="onSessionsSearchChange($event)"
+            [showOptions]="false"
+          />
 
           <!-- Data View -->
           @if (!is_loading_sessions() && filtered_sessions().length > 0) {
@@ -864,6 +834,21 @@ export class CashRegistersComponent {
 
   constructor() {
     const fb = inject(FormBuilder);
+
+    // QUI-1288 — de vuelta de una orden abierta desde el detalle de una
+    // sesión: se reabre ese detalle (la sesión se pide con el scope de tienda).
+    const returnSessionId = takeCashSessionReturnParam();
+    if (returnSessionId) {
+      this.cash_register_service
+        .getSessionDetail(returnSessionId)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (session) => {
+            if (session) this.onViewDetail(session);
+          },
+          error: () => undefined,
+        });
+    }
     this.register_form = fb.group({
       name: ['', [Validators.required, Validators.maxLength(100)]],
       code: ['', [Validators.required, Validators.maxLength(50)]],

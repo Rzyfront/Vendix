@@ -107,17 +107,17 @@ import { LearningPathDetail, LearningPathItem } from '../models/learning-path.mo
     .lp-center { display: flex; justify-content: center; padding: 2rem 0; }
     .lp-back { display: inline-flex; align-items: center; gap: .375rem; align-self: flex-start;
       background: none; border: 0; cursor: pointer; font-size: .875rem; font-weight: 600;
-      color: var(--color-primary); padding: .25rem 0; }
+      color: var(--vx-primary-text, var(--color-primary)); padding: .25rem 0; }
     .lp-title { margin: 0; font-size: 1.25rem; font-weight: 700; color: var(--color-text-primary); }
     .lp-muted { margin: 0; font-size: .8125rem; color: var(--color-text-secondary); }
-    .lp-progress { margin: .25rem 0 0; font-size: .8125rem; font-weight: 600; color: var(--color-primary); }
+    .lp-progress { margin: .25rem 0 0; font-size: .8125rem; font-weight: 600; color: var(--vx-primary-text, var(--color-primary)); }
     .lp-player { display: flex; flex-direction: column; gap: .75rem; }
     .lp-player-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
     .lp-video-title { margin: 0; font-size: 1rem; font-weight: 600; color: var(--color-text-primary); }
     .lp-btn { display: inline-flex; align-items: center; gap: .375rem; padding: .5rem .875rem;
       border-radius: var(--radius-md); border: 1px solid var(--color-border); background: var(--color-surface);
       color: var(--color-text-primary); font-size: .8125rem; font-weight: 600; cursor: pointer; min-height: 2.5rem; }
-    .lp-btn:hover { border-color: var(--color-primary); color: var(--color-primary); }
+    .lp-btn:hover { border-color: var(--color-primary); color: var(--vx-primary-text, var(--color-primary)); }
     .lp-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
     .lp-item { border: 1px solid var(--color-border); border-radius: var(--radius-lg);
       background: var(--color-surface); overflow: hidden; }
@@ -131,7 +131,7 @@ import { LearningPathDetail, LearningPathItem } from '../models/learning-path.mo
     .lp-item-title { font-size: .9375rem; font-weight: 600; color: var(--color-text-primary); }
     .lp-done { color: var(--color-success); display: inline-flex; }
     .lp-article { display: inline-flex; align-items: center; gap: .375rem; padding: .5rem .75rem .75rem 3.5rem;
-      font-size: .8125rem; color: var(--color-primary); text-decoration: none; }
+      font-size: .8125rem; color: var(--vx-primary-text, var(--color-primary)); text-decoration: none; }
     .lp-article:hover { text-decoration: underline; }
   `],
 })

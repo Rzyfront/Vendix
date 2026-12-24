@@ -1127,7 +1127,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
 
   async applyPage(
     stagingRows: ImportStagingRow[],
-    ctx: ApplyCtx,
+    ctx: ApplyCtx & { options?: { movement?: MovementKind | null } },
   ): Promise<InventoryApplyRowResult[]> {
     const { tx, snapshot } = ctx;
     const storeId = snapshot.store_id;
@@ -1164,12 +1164,18 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     // REPLACES the stock) nor an adjustment (that ADDS to it).
     const tableMovement = new Map<string, MovementKind | null>();
     for (const tableId of tableIds) {
-      const found = await rows<{ movement: string | null }>(
+      const found = await rows<{ movement: string | null; target_key: string | null }>(
         tx,
-        importScopedSql`SELECT t."movement" FROM "import_tables" t
+        importScopedSql`SELECT t."movement", t."target_key" FROM "import_tables" t
           WHERE t."id"::text = ${tableId} AND t."run_id" = ${toId(run.id)} AND ${tenantSql(store, 't')}`,
       );
-      tableMovement.set(tableId, stockMovement(found[0]?.movement));
+      // Rows a table of another target derived (its «Cantidad», `stockRows`):
+      // the movement is the one of that column, handed over by the runner.
+      const target = found[0]?.target_key ?? this.key;
+      tableMovement.set(
+        tableId,
+        stockMovement(target === this.key ? found[0]?.movement : ctx.options?.movement),
+      );
     }
 
     const parsedRows = stagingRows.map((row) => {
@@ -1552,6 +1558,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * emitted while it is `emit_pending`; a crash between emit and mark emits
    * it again and the auto-entry idempotency by `source_type` + `source_id`
    * (`auto-entry.service.ts:1448-1462`) keeps a single entry.
+   *
+   * One at a time, waiting for each entry: the engine numbers entries with
+   * «last + 1», so a page emitted at once collides on its unique number.
    */
   async afterCommit(
     runPublicId: string,
@@ -1584,7 +1593,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     );
     let emitted = 0;
     for (const effect of pending) {
-      this.adjustments.emitInventoryAdjusted(
+      await this.adjustments.emitInventoryAdjustedAndWait(
         this.rebuildAdjustedEvent(effect),
         snapshot.organization_id,
         snapshot.user_id ?? null,

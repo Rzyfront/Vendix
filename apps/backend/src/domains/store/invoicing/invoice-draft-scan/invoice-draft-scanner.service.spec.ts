@@ -364,10 +364,10 @@ describe('InvoiceDraftScannerService', () => {
   });
 
   describe('existing customer lookup', () => {
-    it('fills existing_customer_id with a read-only lookup in the organization', async () => {
+    it('fills existing_customer_id with a read-only lookup in the store', async () => {
       customers.findByDocumentInOrganization.mockResolvedValue({ id: 321 });
       const { acquirer } = await service.scanDraftFromFiles([file('image/png')]);
-      expect(customers.findByDocumentInOrganization).toHaveBeenCalledWith(7, NIT, 'NIT');
+      expect(customers.findByDocumentInOrganization).toHaveBeenCalledWith(7, NIT, 'NIT', 3);
       expect(acquirer.existing_customer_id).toBe(321);
       // En tienda nunca se busca un adquiriente de plataforma.
       expect(acquirer.existing_acquirer).toBeNull();

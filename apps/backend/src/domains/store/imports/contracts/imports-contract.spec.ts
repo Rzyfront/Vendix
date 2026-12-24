@@ -519,11 +519,12 @@ describe('imports contracts v2 · catálogos (§5)', () => {
     expect(IMPORT_TARGET_MOVEMENTS.journal_entries).toEqual(['journal_entry']);
   });
 
-  it('deferred kinds carry label and route; unsupported is the only list and has payroll_history', () => {
+  it('deferred kinds carry label, phase and today\'s route when there is one; unsupported is the only list and has payroll_history', () => {
     for (const [key, entry] of Object.entries(IMPORT_DEFERRED_KINDS)) {
       expect(isImportTargetKey(key)).toBe(true);
       expect(entry!.label_key).toBe(`imports.deferred.${key}`);
-      expect(entry!.route.startsWith('/admin/')).toBe(true);
+      expect(['O2', 'O3', 'O4', 'O5', 'O6']).toContain(entry!.phase);
+      if (entry!.route !== undefined) expect(entry!.route.startsWith('/admin/')).toBe(true);
       (entry!.extra_routes ?? []).forEach((r) => expect(r.startsWith('/admin/')).toBe(true));
     }
     // Real frontend routes (store_admin.routes.ts: inventory/serials, orders → dispatch-notes).
@@ -533,13 +534,14 @@ describe('imports contracts v2 · catálogos (§5)', () => {
     expect(IMPORT_UNSUPPORTED_KINDS).toContain('payroll_history');
     const contract = read(SHARED_FILES[0].canonical);
     expect(contract.match(/export const IMPORT_UNSUPPORTED_KINDS\b/g)).toHaveLength(1);
-    // No other file of the importer redefines the list.
+    // No other file of the importer redefines the list (a rule that answers
+    // with one of its kinds, `kind: 'payroll_history'`, is a use of it).
     const offenders: string[] = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
         const path = join(dir, name);
         if (statSync(path).isDirectory()) walk(path);
-        else if (path.endsWith('.ts') && !path.includes('/contracts/') && readFileSync(path, 'utf8').includes("'payroll_history'")) offenders.push(path);
+        else if (path.endsWith('.ts') && !path.includes('/contracts/') && /(?<!\bkind: )'payroll_history'/.test(readFileSync(path, 'utf8'))) offenders.push(path);
       }
     };
     walk(join(__dirname, '..'));
@@ -918,6 +920,7 @@ describe('imports contracts v2 · formas (§3.5, §14.12)', () => {
       available_actions: ['resume_at_reset', 'buy_topup', 'continue_partial'],
       revision: 3,
       can_confirm: false,
+      confirm_mode: 'load',
       close_reason: null,
       expires_at: '2026-12-11T00:00:00.000Z',
       can_extend: true,
@@ -995,5 +998,9 @@ describe('imports contracts v2 · formas (§3.5, §14.12)', () => {
     ))
       chunks.push(chunk);
     expect(chunks).toHaveLength(1);
+    // u6-24: the merged ranges are optional, an extractor without them still fits.
+    expect(chunks[0].merges).toBeUndefined();
+    const merged: RawTableChunk = { ...chunks[0], merges: [{ first_row: 2, last_row: 4, first_col: 0, last_col: 0 }] };
+    expect(merged.merges).toHaveLength(1);
   });
 });

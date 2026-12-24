@@ -180,7 +180,11 @@ const fromCents = (c: number): number => c / 100;
 
         @if (isPrepaid()) {
           <p class="text-xs text-text-secondary">
-            La orden ya está pagada: no hay nada que recaudar.
+            @if (cardDue() > 0) {
+              La orden se cobra con datáfono: no hay nada que recaudar en la ruta.
+            } @else {
+              La orden ya está pagada: no hay nada que recaudar.
+            }
           </p>
         } @else {
           <p class="text-[11px] font-bold uppercase tracking-wide text-text-secondary">
@@ -238,6 +242,8 @@ export class PartialDeliveryEditorComponent {
   /** What is still owed on the stop (backend `pending_amount`). */
   readonly pendingAmount = input<number>(0);
   readonly isPrepaid = input<boolean>(false);
+  /** «Por cobrar con datáfono» (0 when it does not apply): the order is not paid yet. */
+  readonly cardDue = input<number>(0);
   /**
    * Credit sale (order `payment_form` '2'): the receivable already holds the
    * whole order, so only 'full' is offered (the backend rejects

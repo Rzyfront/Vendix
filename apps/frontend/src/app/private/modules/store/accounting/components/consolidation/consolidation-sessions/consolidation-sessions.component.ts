@@ -14,9 +14,8 @@ import { ConsolidationSession } from '../../../interfaces/accounting.interface';
 import {
   CardComponent,
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
-  OptionsDropdownComponent,
   ButtonComponent,
   ToastService,
   TableColumn,
@@ -33,9 +32,8 @@ import { SessionCreateModalComponent } from '../session-create-modal/session-cre
   imports: [
     CardComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
-    OptionsDropdownComponent,
     SessionCreateModalComponent
 ],
   template: `
@@ -81,34 +79,13 @@ import { SessionCreateModalComponent } from '../session-create-modal/session-cre
       <!-- Unified Container: Search Header + Data -->
       <app-card [responsive]="true" [padding]="false">
         <!-- Search Header -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-                    md:mt-0 md:static md:bg-transparent md:px-4 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                       md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Sesiones de Consolidacion ({{ filtered_sessions().length }})
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                placeholder="Buscar sesiones..."
-                [debounceTime]="300"
-                (searchChange)="onSearchChange($event)"
-              ></app-inputsearch>
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [actions]="dropdown_actions"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Sesiones de consolidación"
+          placeholder="Buscar sesiones..."
+          (searchChange)="onSearchChange($event)"
+          [actions]="dropdown_actions"
+          (actionClick)="onActionClick($event)"
+        />
 
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">

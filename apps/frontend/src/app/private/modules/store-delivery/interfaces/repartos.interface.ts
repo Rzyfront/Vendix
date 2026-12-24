@@ -40,6 +40,8 @@ export interface PoolItem {
   order_number: string;
   customer_name: string | null;
   total_to_collect: string;
+  /** «Por cobrar con datáfono» (string Decimal; '0' si no aplica). */
+  card_due_amount?: string;
   address: string | null;
   pooled_at: string;
   delivery_type: string;

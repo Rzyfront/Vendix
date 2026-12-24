@@ -33,6 +33,23 @@ export function formatPaymentMethods(value: unknown): string {
     .join(' · ');
 }
 
+/**
+ * QUI-1284 — desglose por método de «Cobros por usuario»
+ * («Efectivo $20.000 · Tarjeta $30.000»). Aquí el monto viene en `collected_amount`.
+ */
+export function formatCollectorMethods(value: unknown): string {
+  if (!Array.isArray(value) || value.length === 0) return '—';
+  return (value as Array<{ display_name?: string; collected_amount?: number | string | null }>)
+    .map((m) => {
+      const total = Number(m.collected_amount ?? 0);
+      const amount = Number.isNaN(total)
+        ? '0'
+        : total.toLocaleString('es-CO', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+      return `${m.display_name ?? ''} $${amount}`;
+    })
+    .join(' · ');
+}
+
 export function formatPercentFromFraction(value: unknown): string {
   if (value === null || value === undefined || value === '') return '—';
   const num = Number(value);

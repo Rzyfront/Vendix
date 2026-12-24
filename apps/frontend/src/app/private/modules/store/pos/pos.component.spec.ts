@@ -51,6 +51,8 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
       readyToPayOrder: signal({ id: 22 }),
       mode: signal('create-payment'),
       initialEntrega: signal(null),
+      hasUnfiredPreparedItems: signal(true),
+      storeTimezone: () => 'America/Bogota',
       cartSummary: () => ({ subtotal: 100, taxAmount: 0, discountAmount: 0, total: 100 }),
       toastService: { success: jasmine.createSpy('success') },
       clearCartAfterCompletedSale: jasmine.createSpy('clearCartAfterCompletedSale'),
@@ -104,6 +106,7 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
         counterEnabled: true,
       }),
     );
+    expect(component.completedOrder().kitchenExpected).toBeTrue();
   });
 
   it('passes the raw successful shipping snapshot and rejects a successful response without an order', () => {
@@ -113,6 +116,7 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     const order = { ...settledOrder(), delivery_type: 'home_delivery' };
 
     shipping.component.onShippingCompleted({ success: true, order });
+    expect(shipping.component.completedOrder().kitchenExpected).toBeTrue();
     missingPaymentOrder.component.onPaymentCompleted({ success: true });
     missingShippingOrder.component.onShippingCompleted({ success: true });
 
@@ -127,6 +131,33 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     expect(missingPaymentOrder.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
     expect(missingShippingOrder.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
   });
+});
+
+describe('QUI-1358 — el resumen sabe si la venta lleva platos a cocina', () => {
+  const harness = (prepared: boolean) => {
+    const component = Object.create(PosComponent.prototype) as any;
+    Object.assign(component, {
+      cartState: signal({ items: [] }),
+      hasUnfiredPreparedItems: signal(prepared),
+      mode: signal(null),
+      currentOrderId: signal(null),
+      currentOrderNumber: signal(null),
+      selectedCustomer: signal(null),
+      completedOrder: signal(null),
+      showOrderConfirmation: signal(false),
+      paymentTableId: signal(null),
+      restaurantIntegration: { clearTableSession: () => undefined },
+    });
+    return component;
+  };
+
+  for (const firedToKitchen of [true, false]) {
+    it(`guardar la orden: enviado a cocina = ${firedToKitchen}`, () => {
+      const component = harness(true);
+      component.onCreateOrderConfirmed({ order: { id: 5 }, fulfillment: null, tableId: null, firedToKitchen });
+      expect(component.completedOrder().kitchenExpected).toBe(firedToKitchen);
+    });
+  }
 });
 
 describe('POS Guardar al modificar un borrador', () => {

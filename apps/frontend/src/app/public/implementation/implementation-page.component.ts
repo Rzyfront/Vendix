@@ -3,6 +3,7 @@ import { DOCUMENT } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { Meta, Title } from '@angular/platform-browser';
 import { applyMarketingPageMetadata, MARKETING_PAGES } from '../marketing-page-metadata';
+import { VENDIX_WHATSAPP_DISPLAY, vendixDemoUrl, vendixWhatsappUrl } from '../vendix-whatsapp';
 
 /** Una etapa de la puesta en marcha: qué pasa, qué haces tú y qué hace el equipo. */
 export interface ImplementationStage {
@@ -14,8 +15,7 @@ export interface ImplementationStage {
 
 /** WhatsApp de ventas y soporte (respuesta 17 del 22-oct). Sin datos personales en el mensaje. */
 export const IMPLEMENTATION_WHATSAPP_URL =
-  'https://wa.me/573234668500?text=' +
-  encodeURIComponent('Hola, quiero contarles cómo trabaja mi negocio para empezar con Vendix.');
+  vendixWhatsappUrl('Hola, quiero contarles cómo trabaja mi negocio para empezar con Vendix.');
 
 /**
  * SEO-OPS-19: página «Cómo empezamos con Vendix» (/implementacion).
@@ -43,6 +43,7 @@ export class ImplementationPageComponent {
   );
 
   readonly whatsappUrl = IMPLEMENTATION_WHATSAPP_URL;
+  readonly demoUrl = vendixDemoUrl();
 
   readonly included: readonly string[] = [
     'Crear tu usuario.',
@@ -83,7 +84,7 @@ export class ImplementationPageComponent {
     },
     {
       title: 'Seguimos contigo',
-      text: 'Después del arranque nos escribes por WhatsApp al +57 323 466 8500 o a soporte@vendix.online.',
+      text: `Después del arranque nos escribes por WhatsApp al ${VENDIX_WHATSAPP_DISPLAY} o a soporte@vendix.online.`,
     },
   ];
 

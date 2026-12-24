@@ -6,11 +6,11 @@ import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.se
 import { maskClassifierCell } from '../classify/masker';
 import {
   IMPORT_LIMITS,
-  IMPORT_MAX_ROWS,
-  IMPORT_SPLIT_MAX_ROWS,
   importCanContinueUntil,
   importRunCanExtend,
 } from '../contracts/import-decisions';
+import { VENDIX_TEMPLATE_SYSTEM } from '../classify/cascade/rule-level';
+import { historyEvidence, isHistoryRecord, isPastStock, tableNameOf, type HistoryEvidence } from '../classify/cascade/signatures';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   IMPORT_FORMAT_CLASSES,
@@ -27,6 +27,7 @@ import {
   type ImportAiBatchReason,
   type ImportDecisionView,
   type ImportDocumentHeaderField,
+  type ImportExistingMatch,
   type ImportExtractedBy,
   type ImportFormatClass,
   type ImportRelationView,
@@ -40,34 +41,55 @@ import {
   type ImportSourceErrorCode,
   type ImportSourceView,
   type ImportTableCounts,
+  type ImportTableNotice,
   type ImportTableView,
   type ImportTargetKey,
   type MovementKind,
   type RelationSpec,
 } from '../contracts/imports-contract';
-import type { ApplyCtx } from '../contracts/import-target-handler.types';
+import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
+import { importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
+import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
+import {
+  IMPORT_EXISTING_CODES,
+  IMPORT_MATCHED_OTHER_STORE,
+  hasExistingHooks,
+  importKeepsExisting,
+  type ImportExistingChange,
+  type ImportExistingDetail,
+  type ImportExistingHooks,
+  type ImportMatchFilter,
+  type ImportMatchIssue,
+} from '../match/import-existing.types';
+import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
-import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingTenant } from './import-staging.repository';
+import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingRowCount, type StagingTenant } from './import-staging.repository';
 import { importProgressSummary, importRunAiTokens } from '../progress/import-progress.event';
 import {
   applyStructural,
+  cellForField,
   compileLayout,
   entryRef,
+  fieldReadings,
   layoutRow,
   readColumnMap,
   readLayoutOps,
   readRaw,
   tableColumns,
+  virtualColumns,
+  writtenTexts,
   type StagingColumn,
 } from './staging-layout';
 import {
   STAGING_IGNORED_TABLE_STATUSES,
   STAGING_UNCONFIRMABLE_TABLE_STATUSES,
+  STOCK_HISTORY_KEY,
+  stockHistoryMessage,
   importPendingAnalysis,
   isStagingTableReplaced,
   type StagingRowRecord,
@@ -83,7 +105,20 @@ export interface StagingTableColumnSummary {
 }
 
 /** `ImportTableView` plus the mapped columns (`columns[].movement`, §7.6). */
-export type StagingTableView = ImportTableView & { columns: StagingTableColumnSummary[] };
+export type StagingTableView = ImportTableView & {
+  columns: StagingTableColumnSummary[];
+  /** Rows that repeat a record and are not loaded (§18.4.1); inside `counts.skip`. */
+  existing: ImportExistingCounts;
+};
+
+export interface ImportExistingCounts {
+  /** «Ya existe». */
+  existing: number;
+  /** «Posible repetido». */
+  possible: number;
+  /** Customers of another store of the organization. */
+  other_store: number;
+}
 
 /**
  * A movement of an included table the person cannot load (§5.5 «Cargar»,
@@ -103,6 +138,7 @@ export interface StagingMissingPermission {
 export interface StagingSourceRecord {
   id: number;
   file_name: string;
+  mime?: string | null;
   size_bytes: bigint | number;
   format_class: string | null;
   storage_status: string;
@@ -121,11 +157,14 @@ export interface StagingRowsQuery {
   status?: ImportRowStatus;
   action?: ImportRowAction;
   error_code?: string;
+  match?: ImportMatchFilter;
 }
 
 export interface StagingRowCell {
   column: string;
   value: string;
+  /** Taken from another cell of the row (the barcode, the NIT); the person can write over it. */
+  derived?: true;
   /** Value of the matched record, when the update changes it. */
   before?: string;
   error?: { code: string; message: string };
@@ -143,8 +182,14 @@ export interface StagingRowView {
   issues: ImportRowIssue[];
   /** Values a reactivation replaces (`{ is_active: false }`, §9.4). */
   before?: Record<string, unknown>;
-  match?: { id: number; label?: string; code?: string };
+  /** Record an `update` row changes, or (`by`) what a repeated row matched. */
+  match?: { id: number; label?: string; code?: string } | StagingExistingMatch;
+  /** What the file says different of the record a repeated row matched; it is not written. */
+  changes?: ImportExistingChange[];
 }
+
+/** `ImportExistingMatch` without its changes, which go next to it in the row. */
+export type StagingExistingMatch = Omit<ImportExistingMatch, 'changes'>;
 
 export interface StagingRowsPageView {
   table_id: string;
@@ -171,8 +216,17 @@ export interface StagingColumnsView {
   revision: number;
   layout: 'grid' | 'raw' | null;
   columns: StagingColumnView[];
+  /** Fields without a column the row fills from another cell; their cells are editable too. */
+  derived_columns: { column: string; header: string; field: string }[];
   /** Required fields of the target without a column (§14.5 `column`). */
   required_missing: string[];
+}
+
+interface StagingRowMatches {
+  labels: Map<number, { label: string; code: string }>;
+  before: Map<number, Record<string, unknown>>;
+  /** By staging row id. */
+  existing: Map<number, ImportExistingDetail>;
 }
 
 const RELATION_SAMPLE_LIMIT = 2_000;
@@ -238,6 +292,8 @@ export class ImportRunViewService {
     private readonly capabilities: ImportPlanCapabilitiesService,
     /** u4-04: live `ai_consent` (balance, % and §8.4 actions). */
     @Optional() private readonly aiConsent?: AiConsentService,
+    /** u6-21: count of the run (absent in unit specs). */
+    @Optional() private readonly outcomes?: ImportRowOutcomesService,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -263,6 +319,7 @@ export class ImportRunViewService {
     const status = toImportRunStatus(run.status);
     const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
     const countsByTable = this.countsByTable(counts);
+    const existingByTable = this.existingByTable(counts);
     const sourceById = new Map(sources.map((s) => [s.id, s]));
     // Document lines go to the assistant of POP or Remisiones (u3-16): the
     // server builds the link («Llevar al asistente», §14.4).
@@ -273,13 +330,18 @@ export class ImportRunViewService {
       is_super_admin: !!viewerCtx.is_super_admin,
     };
     const tableViews = tables.map((t) => {
-      const view = this.tableView(t, sourceById.get(t.source_id), countsByTable);
+      const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
       return { ...view, ...documentLinesDeliveryView(view, run, viewer) };
     });
     const openDecisions = decisions.filter((d) => d.status === 'open');
-    const canConfirm = this.canConfirm(run, tables, sources, openDecisions, countsByTable);
+    const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
+    // §18.3: the same refusal `confirm` gives, before the person tries.
+    const canConfirm =
+      this.canConfirm(run, tables, sources, openDecisions, countsByTable) &&
+      !(confirmMode === 'load' && (await this.historyToLoad(run, tables)));
     // §5.5: what the person asking cannot load blocks their «Importar».
-    const missingPermissions = isAuthor
+    // Saving the file writes in no module, so it asks for no permission (§18.2).
+    const missingPermissions = isAuthor && confirmMode === 'load'
       ? this.missingLoadPermissions(tables, countsByTable, this.access.context().permissions ?? [])
       : [];
     const ctx = record(run.context);
@@ -314,6 +376,7 @@ export class ImportRunViewService {
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
       can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run),
+      confirm_mode: confirmMode,
       missing_permissions: missingPermissions,
       close_reason: (run.close_reason as ImportRunView['close_reason']) ?? null,
       expires_at: expiresAt.toISOString(),
@@ -356,9 +419,10 @@ export class ImportRunViewService {
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
       decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
-      sources: sources.map((s) => this.sourceView(s, sourceFailuresOf(run.error_detail))),
+      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable)),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
+      ...(await this.outcomes?.count(run)),
     };
   }
 
@@ -384,6 +448,15 @@ export class ImportRunViewService {
       where.errors = { array_contains: [{ code: query.error_code }] };
       where.excluded = false;
     }
+    if (query.match) {
+      where.matched_by =
+        query.match === 'possible'
+          ? 'name'
+          : query.match === 'other_store'
+            ? IMPORT_MATCHED_OTHER_STORE
+            : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
+      where.excluded = false;
+    }
 
     const [total, rows] = await Promise.all([
       this.prisma.import_staging_rows.count({ where }),
@@ -394,7 +467,7 @@ export class ImportRunViewService {
         take: pageSize,
       }) as Promise<StagingRowRecord[]>,
     ]);
-    const columns = await this.columnsOf(run, table);
+    const columns = [...(await this.columnsOf(run, table)), ...this.derivedColumnsOf(table)];
     const matches = await this.matchesOf(run, table, rows, columns);
     return {
       table_id: tableId.toString(),
@@ -418,12 +491,15 @@ export class ImportRunViewService {
       take: 50,
     })) as StagingRowRecord[];
     const samples = new Map<string, string[]>();
+    const readings = fieldReadings(this.fieldsOf(table));
     for (const row of sampleRows) {
-      const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
+      const raw = readRaw(row.raw);
+      const values = layoutRow(row.row_ref, raw, layout);
       if (!values) continue;
+      const written = writtenTexts(raw, layout);
       for (const column of columns) {
         const list = samples.get(column.ref) ?? [];
-        const v = values[column.ref];
+        const v = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
         if (v && list.length < 3) list.push(v);
         samples.set(column.ref, list);
       }
@@ -446,8 +522,31 @@ export class ImportRunViewService {
         ...(c.movement ? { movement: c.movement } : {}),
         ...(c.relation ? { relation: c.relation } : {}),
       })),
+      derived_columns: this.derivedColumnsOf(table).map((c) => ({ column: c.ref, header: c.header, field: c.field as string })),
       required_missing,
     };
+  }
+
+  /** Rule of the repeated rows of the table (§18.4.1), or `null`. */
+  private existingHooks(table: Pick<StagingTableRecord, 'target_key' | 'movement'>): ImportExistingHooks | null {
+    if (!table.target_key || !isImportTargetKey(table.target_key) || !importKeepsExisting(table.movement)) return null;
+    const handler = this.registry.get(table.target_key);
+    return hasExistingHooks(handler) ? handler : null;
+  }
+
+  /** Cells of the SKU or the supplier code when the file has no column for it (`@sku`). */
+  derivedColumnsOf(table: Pick<StagingTableRecord, 'target_key' | 'movement' | 'column_map'>): StagingColumn[] {
+    const fields = this.existingHooks(table)?.derivedFields ?? [];
+    if (fields.length === 0) return [];
+    const labels = new Map(this.fieldsOf(table).map((field) => [field.key, field.label]));
+    const mapped = readColumnMap(table.column_map).map((entry) => ({ field: entry.field ?? null }));
+    return virtualColumns(fields, mapped).map(({ ref, field }) => ({
+      ref,
+      column_index: null,
+      header: labels.get(field) ?? field,
+      field,
+      decided_by: 'rule',
+    }));
   }
 
   /** Every column of a table after its layout (shared with the edit service). */
@@ -469,10 +568,64 @@ export class ImportRunViewService {
     return tableColumns(width, map, layout, headerCells);
   }
 
+  /**
+   * §18.3 · the table is history, whatever module it is in now. The analysis
+   * already said it for its tables (the person's answer to a doubtful one
+   * counts); an unmarked one is read here.
+   */
+  async isStockHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
+    const known = record(table.decided_by)[STOCK_HISTORY_KEY];
+    if (typeof known === 'boolean') return known;
+    return isPastStock(table.unsupported_kind) || this.readsAsHistory(run, table);
+  }
+
+  /** What the columns and the first rows of the table say, without looking at its mark. */
+  async readsAsHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
+    return isHistoryRecord(await this.historyEvidence(run, table));
+  }
+
+  /** The refusal of a table of history, with the column or the sheet that says it is. */
+  async stockHistoryMessage(run: StagingRunRecord, table: StagingTableRecord): Promise<string> {
+    // Set aside by the analysis: it has no rows, only the column that said it, or the name of its sheet.
+    const said = (Array.isArray(table.column_map) ? table.column_map : []).map(record).find((c) => c.history === true);
+    if (typeof said?.header === 'string') return stockHistoryMessage({ column: said.header });
+    if (table.unsupported_kind && record(record(table.decided_by).target).decided_by === 'rule' && !table.source_system) {
+      return stockHistoryMessage({ sheet: tableNameOf(table.locator) });
+    }
+    const evidence = await this.historyEvidence(run, table);
+    return stockHistoryMessage(isHistoryRecord(evidence) ? evidence.cause : {});
+  }
+
+  private async historyEvidence(run: StagingRunRecord, table: StagingTableRecord): Promise<HistoryEvidence | null> {
+    // Typed by hand, or a recognised export of another system: it is what its profile said.
+    if (table.is_manual || (table.source_system && table.source_system !== VENDIX_TEMPLATE_SYSTEM)) return null;
+    const columns = await this.columnsOf(run, table);
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const rows = (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: run.id, table_id: table.id },
+      orderBy: { row_number: 'asc' },
+      take: IMPORT_LIMITS.validatePageSize,
+    })) as StagingRowRecord[];
+    const cells = rows.flatMap((row) => {
+      const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
+      return values ? [columns.map((c) => values[c.ref] ?? '')] : [];
+    });
+    return historyEvidence(columns.map((c) => c.header ?? ''), tableNameOf(table.locator), cells);
+  }
+
+  /** The first table of history that would load, or `null`. */
+  async historyToLoad(run: StagingRunRecord, tables: StagingTableRecord[]): Promise<StagingTableRecord | null> {
+    for (const table of tables) {
+      if (this.isIncluded(table) && (await this.isStockHistory(run, table))) return table;
+    }
+    return null;
+  }
+
   /** Required fields «Datos del documento» supplies for `table` (handler hook; none by default). */
   headerCovered(table: Pick<StagingTableRecord, 'target_key' | 'document_header' | 'column_map'>): Set<string> {
     if (!table.target_key || !isImportTargetKey(table.target_key)) return new Set();
-    const handler = this.registry.get(table.target_key);
+    // Optional hook of the v2 handler; F0 handlers never declare it.
+    const handler = this.registry.get(table.target_key) as Partial<ImportTargetHandler> | undefined;
     return new Set(handler?.headerCoveredFields?.(table) ?? []);
   }
 
@@ -484,6 +637,7 @@ export class ImportRunViewService {
   async table(runId: number, tableId: bigint): Promise<StagingTableRecord> {
     const table = (await this.prisma.import_tables.findFirst({
       where: { id: tableId, run_id: runId },
+      omit: { row_ledger: true },
     })) as StagingTableRecord | null;
     // A table replaced by a corrected file is gone from the preview.
     if (!table || isStagingTableReplaced(table)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
@@ -504,10 +658,13 @@ export class ImportRunViewService {
     if (importPendingAnalysis(run).length > 0) return false;
     if (open.some((d) => d.table_id === null)) return false;
     const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
+    if (this.confirmMode(run, tables, open, counts) === 'save_only') {
+      // Nothing to load: the file is kept whole, once it was read (§18.2).
+      return failedSources.size === 0 && !tables.some((t) => STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(t.status));
+    }
     const included = tables.filter((t) => this.isIncluded(t));
-    if (included.length === 0) return false;
+    if (this.scopedTables(included, counts).some((t) => importTableScopeRejection(t))) return false;
     let loadable = 0;
-    let rows = 0;
     for (const table of included) {
       if (STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(table.status)) return false;
       if (failedSources.has(table.source_id)) return false;
@@ -519,11 +676,70 @@ export class ImportRunViewService {
       if ((handler.fields as readonly FieldSpec[]).some((f) => f.required && !mapped.has(f.key) && !covered.has(f.key))) return false;
       const c = counts.get(table.id.toString());
       loadable += (c?.create ?? 0) + (c?.update ?? 0);
+    }
+    // The cap again at confirm time: it holds whatever card was answered.
+    if (this.loadRowLimit(tables, counts)) return false;
+    return loadable > 0;
+  }
+
+  /**
+   * §18.2 · `load` while a row can load or the person still has to answer
+   * something; `save_only` when all of it is out of scope, repeated,
+   * excluded or with errors. Once confirmed, the mode it was confirmed with;
+   * a run that came back to review (queue failure, retry) is asked again.
+   */
+  confirmMode(
+    run: StagingRunRecord,
+    tables: StagingTableRecord[],
+    open: { table_id: bigint | null }[],
+    counts: Map<string, ImportTableCounts>,
+  ): ImportRunView['confirm_mode'] {
+    const reviewing = this.access.isEditable(run) || run.status === 'uploaded' || run.status === 'analyzing';
+    const confirmed = reviewing ? null : record(record(run.context).confirm).mode;
+    if (confirmed === 'load' || confirmed === 'save_only') return confirmed;
+    if (run.status !== 'ready' || tables.length === 0) return 'load';
+    const live = tables.filter((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
+    const asks = open.some((d) => d.table_id === null || live.some((t) => t.id.toString() === d.table_id?.toString()));
+    const loads = live.some((t) => {
+      const c = this.isIncluded(t) ? counts.get(t.id.toString()) : undefined;
+      return (c?.create ?? 0) + (c?.update ?? 0) > 0;
+    });
+    return asks || loads ? 'load' : 'save_only';
+  }
+
+  /** `max_rows` of the scope over the rows of the tables that load (§16.1). */
+  loadRowLimit(tables: StagingTableRecord[], counts: Map<string, ImportTableCounts>): ImportRowLimit | undefined {
+    let rows = 0;
+    for (const table of tables.filter((t) => this.isIncluded(t))) {
+      const c = counts.get(table.id.toString());
       rows += (c?.total ?? 0) - (c?.excluded ?? 0);
     }
-    // D6 again at confirm time: the cap holds whatever card was answered.
-    if (rows > IMPORT_MAX_ROWS) return false;
-    return loadable > 0;
+    return importLoadRowLimit(rows);
+  }
+
+  /**
+   * What each table that loads would write, as the scope gate reads it. A
+   * table without a movement (an old draft) counts the ones its rows imply.
+   */
+  scopedTables(tables: StagingTableRecord[], counts: Map<string, ImportTableCounts>): ImportScopedTable[] {
+    return tables
+      .filter((t) => this.isIncluded(t))
+      .map((t) => ({
+        target_key: t.target_key,
+        movements: [
+          ...(isImportTargetKey(t.target_key) ? this.tableMovements(t, t.target_key, counts.get(t.id.toString())) : []),
+          ...this.tableColumnsSummary(t).map((c) => c.movement),
+        ].filter((m): m is MovementKind => !!m),
+      }));
+  }
+
+  /** `scopedTables` of a run read from the database (continue, retry). */
+  async scopedTablesOf(run: StagingRunRecord): Promise<ImportScopedTable[]> {
+    const [tables, counts] = await Promise.all([
+      this.tables(run.id),
+      this.repo.tableCounts(this.access.tenantOf(run), run.id),
+    ]);
+    return this.scopedTables(tables, this.countsByTable(counts));
   }
 
   /**
@@ -592,16 +808,18 @@ export class ImportRunViewService {
     })) as StagingSourceRecord[];
   }
 
+  /** Without `row_ledger`: it may weigh several MB and only the count reads it (`outcomes/`). */
   async tables(runId: number): Promise<StagingTableRecord[]> {
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: runId },
+      omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     return tables.filter((t) => !isStagingTableReplaced(t));
   }
 
   countsByTable(
-    rows: { table_id: bigint; action: string; status: string; excluded: boolean; n: number }[],
+    rows: StagingRowCount[],
   ): Map<string, ImportTableCounts> {
     const out = new Map<string, ImportTableCounts>();
     for (const row of rows) {
@@ -621,6 +839,20 @@ export class ImportRunViewService {
     return out;
   }
 
+  /** Repeated rows of each table by what they matched. */
+  existingByTable(rows: readonly StagingRowCount[]): Map<string, ImportExistingCounts> {
+    const out = new Map<string, ImportExistingCounts>();
+    for (const row of rows) {
+      if (row.excluded || !row.matched_by) continue;
+      const c = out.get(row.table_id.toString()) ?? { existing: 0, possible: 0, other_store: 0 };
+      if (row.matched_by === IMPORT_MATCHED_OTHER_STORE) c.other_store += row.n;
+      else if (row.matched_by === 'name') c.possible += row.n;
+      else c.existing += row.n;
+      out.set(row.table_id.toString(), c);
+    }
+    return out;
+  }
+
   // ─── Pieces ─────────────────────────────────────────────────────────────
 
   private extractedBy(table: StagingTableRecord, source: StagingSourceRecord | undefined): ImportExtractedBy {
@@ -635,10 +867,12 @@ export class ImportRunViewService {
     table: StagingTableRecord,
     source: StagingSourceRecord | undefined,
     counts: Map<string, ImportTableCounts>,
+    existing: Map<string, ImportExistingCounts>,
   ): StagingTableView {
     const decidedBy = record(table.decided_by);
     const ignored = decidedBy.ignored_reason;
     const header = this.documentHeaderView(table);
+    const notices = (Array.isArray(decidedBy.notices) ? decidedBy.notices : []) as ImportTableNotice[];
     return {
       table_id: table.id.toString(),
       source_id: table.source_id,
@@ -668,7 +902,9 @@ export class ImportRunViewService {
         warning: 0,
         excluded: 0,
       },
+      existing: existing.get(table.id.toString()) ?? { existing: 0, possible: 0, other_store: 0 },
       columns: this.tableColumnsSummary(table),
+      ...(notices.length ? { notices } : {}),
     };
   }
 
@@ -736,11 +972,34 @@ export class ImportRunViewService {
     return fields.length ? { fields } : null;
   }
 
-  private sourceView(s: StagingSourceRecord, failures: Map<number, ImportSourceErrorCode>): ImportSourceView {
+  /**
+   * The files with their `row_limit`: the one over the reading cap by itself,
+   * or the biggest one when what is over the cap is the run as a whole.
+   */
+  private sourceViews(run: StagingRunRecord, sources: StagingSourceRecord[], load?: ImportRowLimit): ImportSourceView[] {
+    const failures = sourceFailuresOf(run.error_detail);
+    const pending = new Set(importPendingAnalysis(run));
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id)));
+    const stored = record(run.error_detail).row_limit as ImportRowLimit | undefined;
+    const limit = stored ?? load;
+    if (!limit || views.some((v) => v.row_limit)) return views;
+    const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
+    const biggest = sources
+      .filter((s) => !replaced.has(String(s.id)))
+      .reduce<StagingSourceRecord | null>((top, s) => (!top || (s.row_count_estimate ?? 0) > (top.row_count_estimate ?? 0) ? s : top), null);
+    return views.map((v) => (v.source_id === biggest?.id ? { ...v, row_limit: limit } : v));
+  }
+
+  private sourceView(
+    s: StagingSourceRecord,
+    failures: Map<number, ImportSourceErrorCode>,
+    /** Saved and waiting for «Analizar». */
+    pending: boolean,
+  ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
-    const rows = s.row_count_estimate ?? 0;
+    const limit = importRowLimit(s.row_count_estimate ?? 0);
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -754,18 +1013,8 @@ export class ImportRunViewService {
       // run offers «Escribir a mano» (`actionsOf`).
       ...(failures.has(s.id)
         ? { status: 'failed', error: { code: failures.get(s.id) as ImportSourceErrorCode } }
-        : { status: s.storage_status }),
-      ...(rows > IMPORT_MAX_ROWS
-        ? {
-            row_limit: {
-              rows,
-              max: IMPORT_MAX_ROWS,
-              split_max: IMPORT_SPLIT_MAX_ROWS,
-              can_split: rows > IMPORT_SPLIT_MAX_ROWS ? false : null,
-              ...(rows > IMPORT_SPLIT_MAX_ROWS ? { reason: 'over_split_max' } : {}),
-            },
-          }
-        : {}),
+        : { status: pending && s.storage_status === 'stored' ? 'pending_analysis' : s.storage_status }),
+      ...(limit ? { row_limit: limit } : {}),
     };
   }
 
@@ -935,11 +1184,12 @@ export class ImportRunViewService {
     table: StagingTableRecord,
     rows: StagingRowRecord[],
     columns: StagingColumn[],
-  ): Promise<{ labels: Map<number, { label: string; code: string }>; before: Map<number, Record<string, unknown>> }> {
+  ): Promise<StagingRowMatches> {
     const labels = new Map<number, { label: string; code: string }>();
     const before = new Map<number, Record<string, unknown>>();
+    const existing = await this.existingOf(run, table, rows);
     const updates = rows.filter((r) => r.action === 'update' && r.existing_id !== null);
-    if (updates.length === 0 || !table.target_key) return { labels, before };
+    if (updates.length === 0 || !table.target_key) return { labels, before, existing };
     const lookup = IMPORT_LOOKUPS[table.target_key];
     if (lookup) {
       const keys = updates
@@ -967,7 +1217,29 @@ export class ImportRunViewService {
         this.logger.debug(`before of ${table.target_key} not available: ${(err as Error)?.message}`);
       }
     }
-    return { labels, before };
+    return { labels, before, existing };
+  }
+
+  /** Label and changes of the records the rows of the page repeat, as they are now. */
+  private async existingOf(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    rows: StagingRowRecord[],
+  ): Promise<Map<number, ImportExistingDetail>> {
+    const hooks = this.existingHooks(table);
+    const matched = rows.flatMap((row) =>
+      row.matched_by && row.existing_id !== null
+        ? [{ id: Number(row.id), existing_id: row.existing_id, matched_by: row.matched_by, data: record(row.data) }]
+        : [],
+    );
+    if (!hooks || matched.length === 0) return new Map();
+    try {
+      return await hooks.describeExisting(matched, this.readCtx(run));
+    } catch (err) {
+      // The row still says what it repeats; only the comparison is missing.
+      this.logger.warn(`existing records of ${table.target_key} not available: ${(err as Error)?.message}`);
+      return new Map();
+    }
   }
 
   /**
@@ -997,12 +1269,17 @@ export class ImportRunViewService {
     row: StagingRowRecord,
     table: StagingTableRecord,
     columns: StagingColumn[],
-    matches: { labels: Map<number, { label: string; code: string }>; before: Map<number, Record<string, unknown>> },
+    matches: StagingRowMatches,
   ): StagingRowView {
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const raw = readRaw(row.raw);
     const values = layoutRow(row.row_ref, raw, layout) ?? {};
-    const issues = Array.isArray(row.errors) ? [...(row.errors as ImportRowIssue[])] : [];
+    const written = writtenTexts(raw, layout);
+    const readings = fieldReadings(this.fieldsOf(table));
+    const stored = Array.isArray(row.errors) ? (row.errors as ImportMatchIssue[]) : [];
+    const issues: ImportRowIssue[] = stored.map(({ match: _match, ...issue }) => issue);
+    const data = record(row.data);
+    const derivedFields = new Set(stored.filter((i) => i.code === IMPORT_EXISTING_CODES.derived).map((i) => i.field));
     // The extractor's doubt (AI page still cut, value not recovered, §7.2)
     // lives in `raw` because revalidation rebuilds `errors`.
     if (raw.doubt && !issues.some((i) => i.code === raw.doubt!.code)) {
@@ -1011,18 +1288,28 @@ export class ImportRunViewService {
     const prior = row.existing_id !== null ? matches.before.get(row.existing_id) : undefined;
     const reactivated = record(raw.before);
     const cells: StagingRowCell[] = columns.map((column) => {
-      const value = values[column.ref] ?? '';
+      // As it will be loaded: a code that looks like a date shows the code.
+      const read = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
+      const derived = !read && !!column.field && derivedFields.has(column.field);
+      const value = derived ? String(data[column.field as string] ?? '') : read;
       const error = column.field ? issues.find((i) => i.field === column.field && i.severity === 'error') : undefined;
       const was = column.field && prior ? prior[column.field] : undefined;
       return {
         column: column.ref,
         value,
+        ...(derived ? { derived: true as const } : {}),
         ...(was !== undefined && was !== null && String(was) !== value ? { before: String(was) } : {}),
         ...(error ? { error: { code: error.code, message: error.message } } : {}),
       };
     });
-    const match =
-      row.existing_id !== null
+    const detail = matches.existing.get(Number(row.id));
+    const match = row.matched_by
+      ? {
+          ...(stored.find((i) => i.match)?.match ?? { by: row.matched_by as StagingExistingMatch['by'] }),
+          ...(row.existing_id !== null ? { existing_id: row.existing_id } : {}),
+          ...(detail ? { label: detail.label } : {}),
+        }
+      : row.existing_id !== null
         ? {
             id: row.existing_id,
             ...(matches.labels.get(row.existing_id) ?? {}),
@@ -1040,6 +1327,8 @@ export class ImportRunViewService {
       issues,
       ...(Object.keys(reactivated).length ? { before: reactivated } : {}),
       ...(match ? { match } : {}),
+      // A key taken from another cell is not something the file says.
+      ...(detail ? { changes: detail.changes.filter((change) => !derivedFields.has(change.field)) } : {}),
     };
   }
 }

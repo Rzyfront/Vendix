@@ -8,7 +8,6 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import {
   ButtonComponent,
@@ -19,9 +18,8 @@ import {
   FilterConfig,
   FilterValues,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   SpinnerComponent,
@@ -91,14 +89,12 @@ function isFilter(value: unknown): value is SireFilter {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    FormsModule,
     RouterLink,
     ButtonComponent,
     CardComponent,
     EmptyStateComponent,
     IconComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     SpinnerComponent,
@@ -151,56 +147,38 @@ function isFilter(value: unknown): value is SireFilter {
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Sticky search header -->
-        <div
-          class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          offset="header-tabs"
+          [label]="listTitle()"
+          [total]="total()"
+          itemsName="movimientos"
+          placeholder="Buscar huésped, documento o reserva..."
+          [searchValue]="search()"
+          (termChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="onFilterChange({})"
+          (actionClick)="onActionClick($event)"
         >
-          <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
-            >
-              {{ listTitle() }}
-              <span class="text-text-secondary font-normal">({{ total() }})</span>
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar huésped, documento o reserva..."
-                [debounceTime]="300"
-                [ngModel]="search()"
-                (ngModelChange)="onSearch($event)"
-              />
-              <app-button
-                variant="primary"
-                size="md"
-                [iconOnlyMobile]="true"
-                customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
-                class="shrink-0"
-                [disabled]="exporting()"
-                [loading]="exporting()"
-                [ariaLabel]="'Descargar planilla'"
-                (clicked)="export()"
-                data-testid="sire-download"
-              >
-                <app-icon slot="icon" name="download" [size]="18" />
-                Descargar planilla
-              </app-button>
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions"
-                [isLoading]="loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="onFilterChange({})"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+          <app-button
+            variant="primary"
+            size="md"
+            [iconOnlyMobile]="true"
+            customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
+            class="shrink-0"
+            [disabled]="exporting()"
+            [loading]="exporting()"
+            [ariaLabel]="'Descargar planilla'"
+            (clicked)="export()"
+            data-testid="sire-download"
+          >
+            <app-icon slot="icon" name="download" [size]="18" />
+            Descargar planilla
+          </app-button>
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4 space-y-3">
           <!-- How it works and whether it is on: informative, never blocking (D14) -->

@@ -11,6 +11,10 @@ import {
   isNumericText,
 } from './value-parsers';
 
+/** What a report writes under its table, never the title of the next one. */
+const FOOTER_TEXT =
+  /^((reporte |informe |documento |archivo )?(generado|impreso|exportado|elaborado) (por|el|en|desde)|fecha (y hora )?de (impresion|generacion)|pagina \d+|fin del? (reporte|informe|listado))\b/;
+
 /** One source row as text cells, with its 1-based number. */
 export interface SourceLine {
   row_number: number;
@@ -245,6 +249,14 @@ export function isTotalLine(cells: readonly string[]): boolean {
   const key = normalizeLabel(label);
   if (TOTAL_LABEL.test(key)) return true;
   return figures >= 2 && QUALIFIED_TOTAL_LABEL.test(key);
+}
+
+/** «Generado por…», «Página 1 de 3»: a one-cell row that closes a report. */
+export function isFooterLine(cells: readonly string[]): boolean {
+  return (
+    nonEmptyCount(cells) === 1 &&
+    FOOTER_TEXT.test(normalizeLabel(cells.find((c) => c !== '') ?? ''))
+  );
 }
 
 /**

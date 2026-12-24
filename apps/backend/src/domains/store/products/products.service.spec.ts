@@ -93,6 +93,8 @@ describe('ProductsService', () => {
     product_tax_assignments: {
       createMany: jest.fn(),
       deleteMany: jest.fn(),
+      // C3 (Parte C): update lee las asignaciones actuales antes del validador.
+      findMany: jest.fn().mockResolvedValue([]),
     },
     stock_levels: {
       createMany: jest.fn(),
@@ -671,12 +673,13 @@ describe('ProductsService', () => {
       // it found against the requested ids and names the missing ones, so an
       // unmocked findMany makes it fail on `.length` of undefined before ever
       // reaching product_tax_assignments.createMany.
-      // P1-4: tipos distintos y compatibles (INC + ICA). Dos categorías sin
+      // P1-4: tipos distintos y compatibles (INC + IBUA; C3 Parte C: el ICA
+      // ya no se asigna a productos nuevos). Dos categorías sin
       // tipo contarían ambas como IVA y el create las rechazaría. (INC y no
       // IVA: el doble no configura fiscal_data y el gate F4 bloquearía IVA.)
       mockPrismaService.tax_categories.findMany.mockResolvedValue([
         { id: 3, tax_type: 'inc', tax_rates: [{ store_id: 1 }] },
-        { id: 4, tax_type: 'ica', tax_rates: [{ store_id: null }] },
+        { id: 4, tax_type: 'ibua', tax_rates: [{ store_id: null }] },
       ]);
       mockPrismaService.$transaction.mockImplementation((callback) => {
         return callback(mockPrismaService);
@@ -1283,6 +1286,47 @@ describe('ProductsService', () => {
       ).not.toHaveBeenCalled();
     });
 
+    // C3 (Parte C, D6) — una ICA legada que el producto YA tenía no hace
+    // fallar la edición; una ICA nueva sí se rechaza.
+    it.each([
+      ['ya asignada: se acepta', [{ tax_category_id: 7, is_inclusive: false }], false],
+      ['nueva: 400 TAX_ICA_NOT_SALES_TAX_001', [], true],
+    ])('update con ICA legada %s', async (_label, previous, rejects) => {
+      const existingProduct = {
+        id: 1,
+        store_id: 1,
+        name: 'Original Product',
+        base_price: 99.99,
+        state: ProductState.ACTIVE,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+      mockPrismaService.products.findFirst.mockResolvedValue(existingProduct);
+      mockPrismaService.products.update.mockResolvedValue(existingProduct);
+      mockPrismaService.tax_categories.findMany.mockResolvedValue([
+        { id: 7, name: 'ICA Bogotá', tax_type: 'ica', tax_rates: [] },
+      ]);
+      mockPrismaService.product_tax_assignments.findMany.mockResolvedValue(
+        previous,
+      );
+      txPassthrough();
+
+      const err: any = await service
+        .update(1, { tax_category_ids: [7] })
+        .catch((e) => e);
+
+      if (rejects) {
+        expect(err).toBeInstanceOf(VendixHttpException);
+        expect(err.errorCode).toBe('TAX_ICA_NOT_SALES_TAX_001');
+      } else {
+        // Positive outcome: the update succeeds and persists the product.
+        expect(err).not.toBeInstanceOf(Error);
+        expect(mockPrismaService.products.update).toHaveBeenCalled();
+      }
+    });
+
     // QUI-911 — el payload de la edición masiva de impuestos (solo ids y mapa)
     // no apaga ni reescribe la oferta de un producto de venta.
     it.each([
@@ -1376,8 +1420,8 @@ describe('ProductsService', () => {
       });
       const calls = mockAutoEntryService.validateProductAccountCodes.mock.calls;
       expect(calls).toEqual([
-        [1, ['110505'], { already_stored: ['110505'] }],
-        [1, ['425050'], { already_stored: ['425050'] }],
+        [1, ['110505'], { already_stored: ['110505'], store_id: 1 }],
+        [1, ['425050'], { already_stored: ['425050'], store_id: 1 }],
       ]);
     });
 
@@ -1395,8 +1439,8 @@ describe('ProductsService', () => {
       expect(
         mockAutoEntryService.validateProductAccountCodes.mock.calls,
       ).toEqual([
-        [1, ['110505'], { already_stored: [] }],
-        [1, ['110505'], { already_stored: [null] }],
+        [1, ['110505'], { already_stored: [], store_id: 1 }],
+        [1, ['110505'], { already_stored: [null], store_id: 1 }],
       ]);
     });
 
@@ -1419,7 +1463,7 @@ describe('ProductsService', () => {
       expect(mockAutoEntryService.validateProductAccountCodes).toHaveBeenCalledWith(
         1,
         ['413505'],
-        { already_stored: [] },
+        { already_stored: [], store_id: 1 },
       );
     });
   });
@@ -3617,6 +3661,64 @@ describe('ProductsService', () => {
       const where = await run({ without_brand: true, category_id: 5 });
       expect(where.brand_id).toBeNull();
       expect(where.product_categories).toEqual({ some: { category_id: 5 } });
+    });
+  });
+
+  // QUI-1364 — «Seleccionar los N del filtro» debe tomar los mismos productos
+  // que la lista: un filtro ignorado por findIds editaría productos de más.
+  describe('filtro category_ids: findIds usa el mismo where que findAll', () => {
+    const inCategories = {
+      product_categories: { some: { category_id: { in: [3, 7] } } },
+    };
+    const wheres = async (extra: Partial<ProductQueryDto>) => {
+      const { findMany, count } = mockPrismaService.products;
+      findMany.mockResolvedValue([]);
+      count.mockResolvedValue(0);
+      findMany.mockClear();
+      count.mockClear();
+      await service.findAll({ page: 1, limit: 10, ...extra } as ProductQueryDto);
+      const list = findMany.mock.calls[0][0].where;
+      findMany.mockClear();
+      count.mockClear();
+      await service.findIds(extra as ProductQueryDto);
+      expect(findMany.mock.calls[0][0].where).toEqual(list);
+      expect(count.mock.calls[0][0].where).toEqual(list);
+      return list;
+    };
+
+    it('varias categorías: en cualquiera de ellas', async () => {
+      const where = await wheres({ category_ids: [3, 7] });
+      expect(where.AND.slice(1)).toEqual([inCategories]);
+    });
+
+    it('con «Sin categoría» une, no intersecta', async () => {
+      const where = await wheres({ category_ids: [3, 7], without_category: true });
+      expect(where.AND.slice(1)).toEqual([
+        { OR: [inCategories, { product_categories: { none: {} } }] },
+      ]);
+      expect(where.AND[0]).not.toHaveProperty('product_categories');
+    });
+
+    it('se suma a la búsqueda, el estado, el tipo y la naturaleza', async () => {
+      const where = await wheres({
+        category_ids: [3, 7],
+        search: 'cafe',
+        state: 'active' as any,
+        product_type: 'physical' as any,
+        usage_nature: 'sale' as any,
+      });
+      expect(where.AND[0]).toMatchObject({
+        state: 'active',
+        product_type: 'physical',
+        OR: expect.any(Array),
+      });
+      expect(where.AND).toHaveLength(3);
+      expect(where.AND[1]).toEqual(inCategories);
+    });
+
+    it('vacío no filtra', async () => {
+      const where = await wheres({ category_ids: [] });
+      expect(where).not.toHaveProperty('AND');
     });
   });
 
@@ -5821,6 +5923,30 @@ describe('ProductsService', () => {
         expect(c.sql).not.toContain('p.brand_id IS NULL');
         expect(c.sql).not.toContain('NOT EXISTS (SELECT 1 FROM public.product_categories');
       }
+    });
+
+    it('category_ids llega al SQL de findIds y findAll, y a la clave de caché (QUI-1364)', async () => {
+      const { calls } = primeTx([{ id: 11 }], 1);
+      mockPrismaService.products.findMany.mockResolvedValue([]);
+      const query = { search: 'cafe', category_ids: [3, 7], without_category: true };
+      await RequestContextService.run(CTX_1, () => service.findIds(query as any));
+      await RequestContextService.run(CTX_1, () =>
+        service.findAll({ ...query, page: 1, limit: 10 } as any),
+      );
+      const raw = calls.filter((c) => c.method === 'query');
+      expect(raw).toHaveLength(4);
+      for (const c of raw) {
+        expect(c.sql).toMatch(
+          /\(EXISTS \(SELECT 1 FROM public\.product_categories pc WHERE pc\.product_id = p\.id AND pc\.category_id = ANY\(\$\d+::int\[\]\)\) OR NOT EXISTS/,
+        );
+      }
+
+      const key = (q: any) =>
+        (service as any).buildSmartSearchCacheKey(1, 'cafe', q);
+      expect(key({ category_ids: [3] })).not.toBe(key({}));
+      expect(key({ category_ids: [3] })).not.toBe(key({ category_ids: [3, 7] }));
+      expect(key({ category_ids: [7, 3] })).toBe(key({ category_ids: [3, 7] }));
+      expect(key({ category_ids: [] })).toBe(key({}));
     });
 
     it('clave de caché L2 difiere con/sin without_* y sin filtros no cambia', () => {

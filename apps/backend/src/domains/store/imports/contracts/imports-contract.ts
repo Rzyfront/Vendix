@@ -565,6 +565,10 @@ export const IMPORT_PERMISSIONS = {
   read: 'store:imports:read',
   /** Undo (plus the target «Deshacer» column). */
   revert: 'store:imports:revert',
+  /** Download the kept original file (D21, §18.2): owner and admin. */
+  archive_read: 'store:imports:archive:read',
+  /** Delete the kept original file (D21, §18.2): owner only. */
+  archive_delete: 'store:imports:archive:delete',
 } as const;
 
 export type ImportPermission =
@@ -880,88 +884,138 @@ export function importHandlerPermissionProblems(
 // ─── Deferred and unsupported kinds (§5.6) ──────────────────────────────────
 
 /**
- * Construction scaffolding (§2.4, SP4): a target whose handler is not
- * integrated yet is recognised and shown as «<Tipo> · aún no se importa aquí»
- * with the link to today's load; 0 rows, at most one AI batch. Each handler
- * unit (u3-14 … u3-20) removes its key with one parent line; the list is EMPTY
- * when E1 closes (u5-16).
+ * The ONE list of targets that are off (§5.6): a target is on when it is NOT
+ * here. A table recognised as one of them is shown as «<Tipo>: aún no se
+ * importa aquí» and stays in the saved file: 0 rows, no AI, never moved to
+ * another module by similarity. The phase that switches a target on removes
+ * its key with one line (§16.1); the list is EMPTY when E1 closes (u5-16).
  */
-export type ImportDeferredKind =
-  | 'bank_statement'
-  | 'document_lines'
-  | 'expenses'
-  | 'rooms'
-  | 'serial_numbers'
-  | 'product_images_zip'
-  | 'received_documents_xml'
-  | 'org_inventory_adjustments'
-  | 'crm_segment_members';
+export type ImportDeferredKind = ImportTargetKey;
 
 export interface ImportDeferredKindEntry {
   label_key: string;
-  /** Frontend route of today's «Carga con plantilla» for this data. */
-  route: string;
+  /** Delivery that switches the target on (`ImportScopePhase`, §16.1). */
+  phase: 'O2' | 'O3' | 'O4' | 'O5' | 'O6';
+  /** Frontend route of today's «Carga con plantilla», when there is one (D4). */
+  route?: string;
   /** Other modules that also take this data today (e.g. dispatch notes). */
   extra_routes?: readonly string[];
-  /** Unit that removes the key when its handler is integrated. */
-  unit: string;
 }
 
 export const IMPORT_DEFERRED_KINDS: Readonly<
   Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>>
 > = {
-  bank_statement: {
-    label_key: 'imports.deferred.bank_statement',
-    route: '/admin/accounting/bank-reconciliation',
-    unit: 'u3-14',
+  chart_of_accounts: {
+    label_key: 'imports.deferred.chart_of_accounts',
+    phase: 'O5',
   },
-  expenses: {
-    label_key: 'imports.deferred.expenses',
-    route: '/admin/expenses',
-    unit: 'u3-15',
-  },
-  document_lines: {
-    label_key: 'imports.deferred.document_lines',
-    route: '/admin/inventory/pop',
-    extra_routes: ['/admin/orders/dispatch-notes'],
-    unit: 'u3-16',
-  },
-  serial_numbers: {
-    label_key: 'imports.deferred.serial_numbers',
-    route: '/admin/inventory/serials',
-    unit: 'u3-17',
-  },
-  product_images_zip: {
-    label_key: 'imports.deferred.product_images_zip',
-    route: '/admin/products',
-    unit: 'u3-17',
-  },
-  rooms: {
-    label_key: 'imports.deferred.rooms',
-    route: '/admin/hospitality/rooms',
-    unit: 'u3-18',
-  },
-  received_documents_xml: {
-    label_key: 'imports.deferred.received_documents_xml',
-    route: '/admin/invoicing/received-documents',
-    unit: 'u3-18',
-  },
-  org_inventory_adjustments: {
-    label_key: 'imports.deferred.org_inventory_adjustments',
-    /** Organization panel (org_admin.routes.ts → inventory → adjustments). */
-    route: '/admin/inventory/adjustments',
-    unit: 'u3-19',
+  memberships: {
+    label_key: 'imports.deferred.memberships',
+    phase: 'O5',
   },
   crm_segment_members: {
     label_key: 'imports.deferred.crm_segment_members',
+    phase: 'O5',
     route: '/admin/customers/segments',
-    unit: 'u3-20',
+  },
+  employees: {
+    label_key: 'imports.deferred.employees',
+    phase: 'O5',
+    route: '/admin/payroll/employees',
+  },
+  service_stations: {
+    label_key: 'imports.deferred.service_stations',
+    phase: 'O5',
+  },
+  services: {
+    label_key: 'imports.deferred.services',
+    phase: 'O5',
+    route: '/admin/products',
+  },
+  menu_items: {
+    label_key: 'imports.deferred.menu_items',
+    phase: 'O5',
+  },
+  recipes: {
+    label_key: 'imports.deferred.recipes',
+    phase: 'O5',
+  },
+  price_tier_overrides: {
+    label_key: 'imports.deferred.price_tier_overrides',
+    phase: 'O5',
+  },
+  serial_numbers: {
+    label_key: 'imports.deferred.serial_numbers',
+    phase: 'O5',
+    route: '/admin/inventory/serials',
+  },
+  product_images_zip: {
+    label_key: 'imports.deferred.product_images_zip',
+    phase: 'O5',
+    route: '/admin/products',
+  },
+  rooms: {
+    label_key: 'imports.deferred.rooms',
+    phase: 'O5',
+    route: '/admin/hospitality/rooms',
+  },
+  org_inventory_adjustments: {
+    label_key: 'imports.deferred.org_inventory_adjustments',
+    phase: 'O5',
+    /** Organization panel (org_admin.routes.ts → inventory → adjustments). */
+    route: '/admin/inventory/adjustments',
+  },
+  purchase_orders: {
+    label_key: 'imports.deferred.purchase_orders',
+    phase: 'O5',
+    route: '/admin/inventory/pop',
+  },
+  expenses: {
+    label_key: 'imports.deferred.expenses',
+    phase: 'O5',
+    route: '/admin/expenses',
+  },
+  bank_statement: {
+    label_key: 'imports.deferred.bank_statement',
+    phase: 'O5',
+    route: '/admin/accounting/bank-reconciliation',
+  },
+  receivables_opening: {
+    label_key: 'imports.deferred.receivables_opening',
+    phase: 'O5',
+  },
+  payables_opening: {
+    label_key: 'imports.deferred.payables_opening',
+    phase: 'O5',
+  },
+  opening_balances: {
+    label_key: 'imports.deferred.opening_balances',
+    phase: 'O5',
+  },
+  journal_entries: {
+    label_key: 'imports.deferred.journal_entries',
+    phase: 'O5',
+  },
+  document_lines: {
+    label_key: 'imports.deferred.document_lines',
+    phase: 'O5',
+    route: '/admin/inventory/pop',
+    extra_routes: ['/admin/orders/dispatch-notes'],
+  },
+  received_documents_xml: {
+    label_key: 'imports.deferred.received_documents_xml',
+    phase: 'O5',
+    route: '/admin/invoicing/received-documents',
   },
 };
 
 export const isImportDeferredKind = (value: unknown): value is ImportDeferredKind =>
   typeof value === 'string' &&
   Object.prototype.hasOwnProperty.call(IMPORT_DEFERRED_KINDS, value);
+
+/** `true` when the current delivery loads this target (not in the deferred list). */
+export const importTargetEnabled = (target: string): boolean =>
+  !isImportDeferredKind(target);
 
 /**
  * Data Vendix does NOT import (the ONE list, §3.3, §5.6): table `status =
@@ -976,6 +1030,20 @@ export const IMPORT_UNSUPPORTED_KINDS = [
   'bank_accounts',
   'cost_centers',
   'payroll_history',
+  /** Purchases and supplier invoices already made: never purchase orders (D18). */
+  'purchases_history',
+  /** Cash receipts, payment vouchers: never payments of a receivable. */
+  'payments_history',
+  /** Credit and debit notes: never sent to DIAN. */
+  'credit_notes',
+  /** Kardex: never a stock adjustment, even with a «Cantidad» column. */
+  'inventory_movements',
+  'cash_sessions',
+  'lodging_reservations',
+  'commissions',
+  'settled_receivables',
+  /** A hidden sheet with data: set by the reader (u6-21a), never by a rule. */
+  'hidden_sheet',
   'other',
 ] as const;
 
@@ -1151,6 +1219,14 @@ export interface RawTable {
   confidence: number;
 }
 
+/** A merged range of a sheet: 1-based source rows, 0-based columns, inclusive. */
+export interface RawTableMergedRange {
+  first_row: number;
+  last_row: number;
+  first_col: number;
+  last_col: number;
+}
+
 /** One chunk of an extractor (≤ 1.000 rows), written to staging one by one. */
 export interface RawTableChunk {
   /** Opaque: `s<n>` per sheet, `p<n>` per page, `ai-…` for L tables. */
@@ -1160,6 +1236,16 @@ export interface RawTableChunk {
   rows: unknown[][];
   first_row_number: number;
   done: boolean;
+  /**
+   * Merged ranges of the WHOLE table (spreadsheets), only in its first chunk:
+   * the normalizer needs them before the first row.
+   */
+  merges?: RawTableMergedRange[];
+  /**
+   * 0-based columns whose «d.ddd» figures are all numbers of the workbook
+   * («1.250» is 1.25 there, never 1250), only in the first chunk.
+   */
+  native_decimals?: number[];
 }
 
 export interface ImportColumnDecision {
@@ -1228,6 +1314,8 @@ export interface FieldSpec {
   /** Allowed values when `type === 'enum'`. */
   enum_values?: string[];
   max_length?: number;
+  /** Unit its figure is kept in («kg»): a cell in another unit is not converted in silence. */
+  unit?: string;
   description?: string;
 }
 
@@ -1667,6 +1755,108 @@ export interface ImportDocumentHeaderField {
   required: boolean;
 }
 
+/**
+ * What happened (or will happen) to one received row. Every row of the file
+ * ends in exactly one of them (§18.1).
+ */
+export const IMPORT_ROW_OUTCOMES = [
+  'created',
+  'updated',
+  'unchanged',
+  /** Already in the store, or a possible duplicate: not loaded (§18.4.1). */
+  'existing',
+  'excluded',
+  'error',
+  'pending',
+  /** Its table does not load in this delivery (deferred or unsupported). */
+  'out_of_scope',
+  /** Totals, blank or repeated header rows the reader dropped. */
+  'discarded',
+] as const;
+
+export type ImportRowOutcome = (typeof IMPORT_ROW_OUTCOMES)[number];
+
+/** Data of a row that matched a record of the store (§18.4.1). */
+export type ImportExistingMatchBy =
+  | 'sku'
+  | 'barcode'
+  | 'document'
+  | 'email'
+  | 'code'
+  | 'nit'
+  | 'name';
+
+export interface ImportExistingMatch {
+  by: ImportExistingMatchBy;
+  value?: string;
+  existing_id?: number;
+  label?: string;
+  /** Customer of another store of the organization: no name, id nor link. */
+  other_store?: true;
+  /** The row repeats another row of the same file. */
+  same_file_row?: ImportRowRef;
+  /** What the file would change in the existing record. */
+  changes?: { field: string; before: string | null; after: string | null }[];
+}
+
+/** Count of one table: `received` = sum of `outcomes` (§18.1). */
+export interface ImportTableTally {
+  table_id: string;
+  source_id: number;
+  /** `null`: analysed before its rows were counted; it has to be analysed again. */
+  received: number | null;
+  outcomes: Record<ImportRowOutcome, number> | null;
+  /** Created without the stock the file brought; outside the sum. */
+  created_without_stock: number;
+  /** Only the rows a retry took from its parent. */
+  retry?: true;
+}
+
+/** One table of the count, as the screen shows it. */
+export interface ImportTableTallyView extends ImportTableTally {
+  file_name: string;
+  /** Name of the sheet (or place) in the file. */
+  locator: string;
+  /** Module it loads into, or why it does not load («Hoja oculta»). */
+  label: string;
+  /** Why some products were created without their stock. */
+  stock_reasons: { code: string; count: number; text: string }[];
+  /** Present when the table has no count. */
+  notice?: string;
+}
+
+/** Count of a run (§18.1), the same a month later. */
+export interface ImportRunTallyView {
+  tables: ImportTableTallyView[];
+  /** Sum of the tables that were counted. */
+  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number };
+  /** Tables that say nothing until they are analysed again. */
+  uncounted_tables: number;
+}
+
+/** «3 reintentadas en la importación #N»: the other run of a retry. Their counts are never added. */
+export interface ImportRetryLink {
+  public_id: string;
+  number: number;
+  rows: number;
+  text: string;
+}
+
+export interface ImportRunCountView {
+  /** `null` until the load ends. */
+  tally: ImportRunTallyView | null;
+  /** Run whose rows this one retries. */
+  retry_of: ImportRetryLink | null;
+  /** Runs that retried rows of this one. */
+  retries: ImportRetryLink[];
+}
+
+/** A non-blocking notice of a table: copy key and its parameters (§14.9). */
+export interface ImportTableNotice {
+  key: string;
+  params?: Record<string, string>;
+}
+
 export interface ImportTableView {
   table_id: string;
   source_id: number;
@@ -1691,6 +1881,8 @@ export interface ImportTableView {
   /** Built by the server. */
   handoff_url?: string;
   counts: ImportTableCounts;
+  /** What the analysis wants to say about the table without asking (`imports.notice.*`). */
+  notices?: ImportTableNotice[];
 }
 
 export interface ImportRelationView {
@@ -1721,7 +1913,8 @@ export interface ImportSplitView {
   blocked_by_part?: 1;
 }
 
-export interface ImportRunView {
+/** The count (`tally`, `retry_of`, `retries`) comes in `GET store/imports/:public_id`. */
+export interface ImportRunView extends Partial<ImportRunCountView> {
   public_id: string;
   /** «Importación #123»: per-store sequence (`import_runs.number`). */
   number: number;
@@ -1734,6 +1927,13 @@ export interface ImportRunView {
   available_actions: ImportRunActionId[];
   revision: number;
   can_confirm: boolean;
+  /**
+   * `load`: at least one row to load. `save_only`: none (all out of scope,
+   * repeated, excluded or with errors) and no decision blocks; confirming
+   * only saves the file («Guardar archivo», §18.2) and needs no permission of
+   * the target modules.
+   */
+  confirm_mode: 'load' | 'save_only';
   close_reason: ImportRunCloseReason | null;
   expires_at: string;
   can_extend: boolean;
@@ -1783,13 +1983,13 @@ export interface ImportSourceView {
   };
   row_limit?: {
     rows: number;
-    /** 50.000 */
+    /** 50.000 rows read, or the rows to load of the delivery (`max_rows`). */
     max: number;
     /** 100.000 */
     split_max: number;
-    /** `null` = decided when stage 5 closes; `false` = over `split_max`. */
+    /** `null` = decided when stage 5 closes; `false` = cannot be split. */
     can_split: boolean | null;
-    /** Only with `false`. */
+    /** Only with `false`: the text to show (§14.9). */
     reason?: string;
   };
 }

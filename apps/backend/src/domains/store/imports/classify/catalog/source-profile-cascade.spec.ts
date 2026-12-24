@@ -1,4 +1,5 @@
 import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
+import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { ClassifierClientService } from '../../../../../ai-engine/classifier/classifier-client.service';
 import { ImportClassifierQuotaService } from '../../ai/import-classifier-quota.service';
 import { TableNormalizer } from '../../normalize/table-normalizer';
@@ -112,6 +113,9 @@ function detected(t: CascadeTableResult): string | null {
   const notice = t.notices.find((n) => n.key === IMPORT_CASCADE_NOTICES.sourceSystemDetected);
   return notice ? sourceSystemDetectedText(notice.params as { system: string; target: string }) : null;
 }
+
+// The profiles cover every module: they are proven with all of them open (O5).
+useImportScope();
 
 describe('perfiles de origen en la cascada · aceptación u2-12', () => {
   it('Siigo productos y Alegra terceros (exportación completa): nivel R, 0 llamadas de IA, «Detectado…» y ClassifiedTable mapeada y normalizada', async () => {

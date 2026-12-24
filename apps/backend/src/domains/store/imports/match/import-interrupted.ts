@@ -1,0 +1,340 @@
+import { Prisma } from '@prisma/client';
+import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import type { ApplyCtx, ApplyRowResult } from '../contracts/import-target-handler.types';
+import type { ImportTargetKey } from '../contracts/imports-contract';
+import { nameKey, phoneKey } from './import-existing.core';
+import { customerNames, loadReadScope, notOfRun, sameLetters, visibleSupplierSql, type ExistingRawClient } from './import-existing.reader';
+import { hasExistingHooks, type ImportExistingChange, type ImportExistingHooks, type ImportMatchRow } from './import-existing.types';
+
+/**
+ * Loads cut in the middle of a page (odd/tasks/importador-universal.md §13.4,
+ * D21/R6; u6-26).
+ *
+ * Como dueño de una tienda, quiero pulsar «Continuar» cuando la carga se
+ * interrumpió y que lo que ya se había creado salga como creado, para no
+ * encontrar nada repetido ni sin inventario.
+ *
+ * The writers of these targets commit on their own connection: a page that
+ * dies leaves records without items. The mark (`import_tables.page_mark`)
+ * says which rows had no record when the page started, so a record that
+ * matches one of them was created by that page.
+ */
+
+/** `import_tables.page_mark`: ids and times only, never values of the file. */
+export interface ImportPageMark {
+  /** Cursor of the page (`apply_cursor.last_row_id` before it). */
+  last_row_id: string | null;
+  /** When each attempt of the page started (ISO). */
+  at: string[];
+  /** Rows whose strong key (SKU, document, code…) no record had. */
+  missing: number[];
+  /** Rows without a strong key. */
+  keyless: number[];
+}
+
+/**
+ * How long after its mark an attempt may still create records: the catalogue
+ * phase with its retries plus the page. What someone creates by hand hours
+ * later, before «Continuar», is not of the page.
+ */
+export const IMPORT_PAGE_MARK_WINDOW_MINUTES = 10;
+
+const ids = (value: unknown): number[] =>
+  Array.isArray(value) ? value.filter((id): id is number => Number.isSafeInteger(id)) : [];
+
+/** The stored mark; `null` only when there is none. */
+export function readPageMark(value: unknown): ImportPageMark | null {
+  if (value === null || value === undefined) return null;
+  const mark = value as Partial<Record<keyof ImportPageMark, unknown>>;
+  return {
+    last_row_id: typeof mark.last_row_id === 'string' ? mark.last_row_id : null,
+    at: Array.isArray(mark.at) ? mark.at.filter((at): at is string => typeof at === 'string' && Number.isFinite(Date.parse(at))) : [],
+    missing: ids(mark.missing),
+    keyless: ids(mark.keyless),
+  };
+}
+
+/** `true` when an earlier attempt of the page may have created the record of `rowId`. */
+export const isMarked = (mark: ImportPageMark | null, rowId: number): boolean =>
+  !!mark && (mark.missing.includes(rowId) || mark.keyless.includes(rowId));
+
+/** Mark of a new attempt over `rows`; what an earlier attempt marked stays until its page commits. */
+export function nextPageMark(
+  previous: ImportPageMark | null,
+  rows: readonly ImportMatchRow[],
+  handler: unknown,
+  lastRowId: string | null,
+  now: Date,
+): ImportPageMark {
+  const homonymOf = hasExistingHooks(handler) ? handler.homonymOf?.bind(handler) : undefined;
+  const keyless = rows.filter((row) => homonymOf && !homonymOf(row.data).strong).map((row) => row.id);
+  const union = (a: readonly number[] = [], b: readonly number[]) => [...new Set([...a, ...b])];
+  return {
+    last_row_id: lastRowId,
+    at: [...(previous?.at ?? []), now.toISOString()],
+    missing: union(previous?.missing, rows.filter((row) => !keyless.includes(row.id)).map((row) => row.id)),
+    keyless: union(previous?.keyless, keyless),
+  };
+}
+
+/** What is left of the mark once the page of `rows` commits: rows a smaller page did not reach. */
+export function remainingMark(mark: ImportPageMark | null, rows: readonly { id: number }[]): ImportPageMark | null {
+  if (!mark) return null;
+  const done = new Set(rows.map((row) => row.id));
+  const missing = mark.missing.filter((id) => !done.has(id));
+  const keyless = mark.keyless.filter((id) => !done.has(id));
+  return missing.length + keyless.length > 0 ? { ...mark, missing, keyless } : null;
+}
+
+// ─── Adoption ───────────────────────────────────────────────────────────────
+
+/** Records an interrupted page may have left. */
+export type InterruptedEntity = 'products' | 'product_variants' | 'customers' | 'suppliers';
+
+export interface InterruptedRows {
+  /** Rows with the one record that carries their key, created by the page. */
+  matched: readonly { row: ImportMatchRow; record_id: number }[];
+  /** Marked rows no record was found for. */
+  unmatched: readonly ImportMatchRow[];
+  /** Of `recordIds`, the ones the page created: in its time and in no import. */
+  createdByPage(entity: InterruptedEntity, recordIds: readonly number[]): Promise<Set<number>>;
+}
+
+/**
+ * Answers for the rows of an interrupted page as `applyPage` would have:
+ * `null` = its record is there but not whole or changed. A matched row
+ * without an answer counts as `null`; an unmatched one goes to the writer.
+ */
+export type AdoptedRows = Map<number, ApplyRowResult | null>;
+
+/** Hook of the targets whose writer commits outside the page and can be recognised afterwards. */
+export interface ImportAdoptionHook {
+  adoptCreated(rows: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows>;
+}
+
+export type ImportAdoptingHandler = ImportExistingHooks & ImportAdoptionHook & { key: ImportTargetKey };
+
+export const hasAdoptionHook = <T>(handler: T): handler is T & ImportAdoptingHandler =>
+  hasExistingHooks(handler) && typeof (handler as Partial<ImportAdoptionHook>).adoptCreated === 'function';
+
+/** Two amounts that only differ by the cents the column rounds. */
+const sameAmount = (a: string | null, b: string | null): boolean =>
+  a !== null && b !== null && a.trim() !== '' && b.trim() !== '' && Math.abs(Number(a) - Number(b)) <= 0.0051;
+
+/**
+ * The file would change nothing in the record. Capitals, accents and spaces
+ * do not count (the writers store names their own way), nor the rounding of
+ * the amounts, nor the `except`ed fields.
+ */
+export const isWhole = (changes: readonly ImportExistingChange[], except: readonly string[] = []): boolean =>
+  changes.every((change) => except.includes(change.field) || nameKey(change.before) === nameKey(change.after) || sameAmount(change.before, change.after));
+
+export interface ReconciledRows {
+  adopted: Map<number, ApplyRowResult>;
+  /** Their record is there but cannot be told apart, is not whole or changed. */
+  rejected: Set<number>;
+}
+
+/**
+ * Reads what the interrupted attempts of a page left for its marked `rows`,
+ * before anything else decides them. A row in neither set was not written.
+ * A target that cannot recognise its records rejects them all: writing them
+ * again could repeat them.
+ */
+export async function reconcileInterrupted(
+  handler: unknown,
+  rows: readonly ImportMatchRow[],
+  mark: ImportPageMark,
+  ctx: ApplyCtx,
+): Promise<ReconciledRows> {
+  const out: ReconciledRows = { adopted: new Map(), rejected: new Set() };
+  const marked = rows.filter((row) => isMarked(mark, row.id));
+  if (marked.length === 0) return out;
+  const reject = (part: readonly { id: number }[]) => part.forEach((row) => out.rejected.add(row.id));
+  if (!hasAdoptionHook(handler)) {
+    reject(marked);
+    return out;
+  }
+  const db = ctx.tx as unknown as ExistingRawClient;
+  const createdByPage = (entity: InterruptedEntity, recordIds: readonly number[]) => createdInWindow(db, ctx, entity, recordIds, mark.at);
+
+  // A product goes with its variants; any other row stands alone.
+  const units = new Map<string, ImportMatchRow[]>();
+  for (const row of marked.filter((r) => !mark.keyless.includes(r.id))) {
+    const key = row.group_key ?? `row:${row.id}`;
+    units.set(key, [...(units.get(key) ?? []), row]);
+  }
+  const verdicts = await handler.recheckExisting([...marked], ctx);
+  const matched = new Map<ImportMatchRow[], number>();
+  const claimed = new Set<number>();
+  const unmatched: ImportMatchRow[] = [];
+  for (const unit of units.values()) {
+    const found = unit.flatMap((row) => verdicts.get(row.id) ?? []);
+    const hits = found.flatMap((v) => (v.kind === 'skip' && v.matched_by !== 'name' ? [v.existing_id] : []));
+    const records = [...new Set(hits)];
+    if (found.some((v) => v.kind === 'error') || records.includes(null) || records.length > 1) {
+      reject(unit);
+    } else if (records.length === 0 || claimed.has(records[0] as number)) {
+      // Another row of the page created it: the writer answers this one as in any load.
+      unmatched.push(...unit);
+    } else {
+      claimed.add(records[0] as number);
+      matched.set(unit, records[0] as number);
+    }
+  }
+  const entity = handler.key as InterruptedEntity;
+  const created = await createdByPage(entity, [...matched.values()]);
+  for (const [unit, id] of [...matched]) {
+    if (created.has(id)) continue;
+    matched.delete(unit);
+    reject(unit);
+  }
+
+  const keyless = marked.filter((row) => mark.keyless.includes(row.id));
+  if (keyless.length > 0 && handler.homonymOf) {
+    const identities = new Map(keyless.map((row) => [row.id, handler.homonymOf!(row.data)]));
+    const people = await homonymsOfStore(db, ctx, [...identities.values()].flatMap((i) => i.names), mark.at);
+    const sharesName = (row: ImportMatchRow, person: Homonym) => identities.get(row.id)!.names.some((name) => person.names.includes(name));
+    const own = new Map(
+      keyless.map((row) => [
+        row,
+        people.filter((p) => p.by_page && !claimed.has(p.id) && sharesName(row, p) && p.phone === identities.get(row.id)!.phone),
+      ]),
+    );
+    const wanted = [...own.values()].flat().map((p) => p.id);
+    for (const [row, candidates] of own) {
+      if (candidates.length === 0) continue;
+      const [person] = candidates;
+      if (candidates.length > 1 || wanted.filter((id) => id === person.id).length > 1) reject([row]);
+      else matched.set([row], person.id);
+      candidates.forEach((c) => claimed.add(c.id));
+    }
+    for (const [row, candidates] of own) {
+      if (candidates.length > 0) continue;
+      // Nobody had this name when the page started: the record of someone else
+      // or of another import, or one half-written. Writing the row would repeat it.
+      if (people.some((p) => !claimed.has(p.id) && sharesName(row, p))) reject([row]);
+      else unmatched.push(row);
+    }
+  }
+
+  const answers = await handler.adoptCreated(
+    {
+      matched: [...matched].flatMap(([unit, record_id]) => unit.map((row) => ({ row, record_id }))),
+      unmatched,
+      createdByPage,
+    },
+    ctx,
+  );
+  for (const unit of matched.keys()) {
+    if (unit.every((row) => answers.get(row.id))) unit.forEach((row) => out.adopted.set(row.id, answers.get(row.id)!));
+    else reject(unit);
+  }
+  for (const row of unmatched) {
+    const answer = answers.get(row.id);
+    if (answer) out.adopted.set(row.id, answer);
+    else if (answer === null) reject([row]);
+  }
+  return out;
+}
+
+// ─── What the page created ──────────────────────────────────────────────────
+
+/** `created_at` (UTC without zone) inside the window of one of the attempts. */
+const inWindow = (attempts: readonly string[]): Prisma.Sql =>
+  attempts.length === 0
+    ? Prisma.sql`false`
+    : Prisma.sql`(${Prisma.join(
+        attempts.map(
+          (at) => Prisma.sql`r."created_at" BETWEEN (${at}::timestamptz AT TIME ZONE 'UTC')
+            AND (${at}::timestamptz AT TIME ZONE 'UTC') + make_interval(mins => ${IMPORT_PAGE_MARK_WINDOW_MINUTES}::int)`,
+        ),
+        ' OR ',
+      )})`;
+
+/** In no import of the organization, this one included. */
+const inNoImport = (ctx: ApplyCtx, entity: InterruptedEntity): Prisma.Sql =>
+  Prisma.sql`NOT EXISTS (SELECT 1 FROM "import_run_items" i
+    WHERE ${tenantSql({ organization_id: ctx.snapshot.organization_id }, 'i')} AND i."entity" = ${entity} AND i."entity_id" = r."id")`;
+
+const inStore = (ctx: ApplyCtx): Prisma.Sql =>
+  Prisma.sql`EXISTS (SELECT 1 FROM "store_users" su WHERE su."user_id" = r."id" AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 'su')})`;
+
+async function createdInWindow(
+  db: ExistingRawClient,
+  ctx: ApplyCtx,
+  entity: InterruptedEntity,
+  recordIds: readonly number[],
+  attempts: readonly string[],
+): Promise<Set<number>> {
+  if (recordIds.length === 0) return new Set();
+  const { store_id, organization_id } = ctx.snapshot;
+  const store = tenantSql({ store_id }, entity === 'product_variants' ? 'p' : 'r');
+  const organization = tenantSql({ organization_id }, 'r');
+  const active = Prisma.sql`r."state"::text <> 'archived'`;
+  const sources: Record<InterruptedEntity, { from: Prisma.Sql; tenant: Prisma.Sql; and: Prisma.Sql }> = {
+    products: { from: Prisma.sql`"products" r`, tenant: store, and: active },
+    product_variants: {
+      from: Prisma.sql`"product_variants" r JOIN "products" p ON p."id" = r."product_id"`,
+      tenant: store,
+      and: Prisma.sql`p."state"::text <> 'archived'`,
+    },
+    customers: { from: Prisma.sql`"users" r`, tenant: organization, and: Prisma.sql`${active} AND ${inStore(ctx)}` },
+    suppliers: {
+      from: Prisma.sql`"suppliers" r`,
+      tenant: organization,
+      and: Prisma.sql`${active} AND ${visibleSupplierSql({ store_id, organization_id }, 'r')}`,
+    },
+  };
+  const { from, tenant, and } = sources[entity];
+  const found = await importScopedQueryRaw<{ id: number }[]>(
+    db,
+    importScopedSql`SELECT r."id"::int AS id FROM ${from} WHERE ${tenant} AND ${and}
+      AND r."id" = ANY(${[...recordIds]}::int[]) AND ${inWindow(attempts)} AND ${inNoImport(ctx, entity)}`,
+  );
+  return new Set(found.map((row) => Number(row.id)));
+}
+
+interface Homonym {
+  id: number;
+  names: string[];
+  phone: string | null;
+  /** Created in the time of the page, in no import, with no document nor email of its own. */
+  by_page: boolean;
+}
+
+/**
+ * Customers of the store with one of `names`, without the ones this run
+ * already recorded: the same ones the rule of the repeated rows sees.
+ */
+async function homonymsOfStore(
+  db: ExistingRawClient,
+  ctx: ApplyCtx,
+  names: readonly string[],
+  attempts: readonly string[],
+): Promise<Homonym[]> {
+  if (names.length === 0) return [];
+  const scope = loadReadScope(ctx);
+  const { organization_id } = scope;
+  const found = await importScopedQueryRaw<
+    { id: number; first_name: string | null; last_name: string | null; legal_name: string | null; phone: string | null; by_page: boolean }[]
+  >(
+    db,
+    importScopedSql`
+      SELECT r."id"::int AS id, r."first_name", r."last_name", r."legal_name", r."phone",
+        (${inWindow(attempts)} AND ${inNoImport(ctx, 'customers')} AND r."state"::text <> 'archived'
+          AND coalesce(btrim(r."document_number"), '') = '' AND coalesce(btrim(r."email"), '') = '') AS by_page
+      FROM "users" r
+      WHERE ${tenantSql({ organization_id }, 'r')} AND ${inStore(ctx)}
+        AND EXISTS (SELECT 1 FROM "user_roles" ur JOIN "roles" ro ON ro."id" = ur."role_id"
+          WHERE ur."user_id" = r."id" AND ro."name" = 'customer')
+        ${notOfRun(scope, 'customers', 'r."id"')}
+        AND ${sameLetters([`coalesce(r."first_name", '') || ' ' || coalesce(r."last_name", '')`, 'r."legal_name"'], names)}`,
+  );
+  return found.map((row) => ({
+    id: Number(row.id),
+    names: customerNames(row),
+    phone: phoneKey(row.phone),
+    by_page: row.by_page === true,
+  }));
+}

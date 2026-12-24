@@ -47,6 +47,9 @@ describe('WithholdingTaxService (store) — RQ5.1 absolute apiUrl', () => {
     service.createUvtValue({ year: 2026, value_cop: 52374 }).subscribe();
     expectCall('POST', `${base}/uvt-values`);
 
+    service.inheritUvtValue(2026).subscribe();
+    expectCall('DELETE', `${base}/uvt-values/2026`);
+
     service.calculateWithholding({}).subscribe();
     expectCall('POST', `${base}/calculate`);
 

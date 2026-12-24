@@ -8,21 +8,17 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom, map } from 'rxjs';
 import {
   ButtonComponent,
-  CardComponent,
   EmptyStateComponent,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
-  StatsComponent,
-  StickyHeaderComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type {
@@ -52,13 +48,13 @@ import {
 import {
   EMAIL_STATUS_BADGE_COLOR,
   INBOX_ROUTE,
-  INBOX_TABS,
   countSentEmailFilters,
   emailOriginLabel,
   emailRecipientLabel,
   emailStatusMeta,
   emailSubjectLabel,
   emailTemplateLabel,
+  figureLabel,
   parseCustomerParam,
   personName,
   dateFilterValues,
@@ -66,6 +62,11 @@ import {
   toSentEmailFilters,
   withStoreDateFilter,
 } from '../inbox/crm-inbox.utils';
+import {
+  InboxFigure,
+  InboxHeaderComponent,
+} from '../inbox/components/inbox-header.component';
+import { FillScreenDirective } from '../inbox/fill-screen.directive';
 import { EmailDetailModalComponent } from '../inbox/components/email-detail-modal.component';
 import { CrmAutomaticBadgeComponent } from '../shared/crm-automatic-badge.component';
 import { CrmInboxFiltersState } from '../inbox/crm-inbox-filters.state';
@@ -74,12 +75,10 @@ import {
   SENT_EMAILS_FILTERS,
   SENT_EMAILS_MAX_PAGE,
   SENT_EMAILS_PAGE_SIZE,
-  SENT_EMAILS_STATS_ERROR_TEXT,
   buildSentEmailsCardConfig,
   sentEmailsEmptyDescription,
   sentEmailsEmptyTitle,
   sentEmailsExportTitle,
-  sentEmailsOpenedHint,
 } from './sent-emails.config';
 
 export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
@@ -87,102 +86,38 @@ export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
 /**
  * Clientes → Bandeja → «Correos enviados» (QUI-1198, plan S11): every email
  * the store sent to its customers, flat and newest first, to audit automatic
- * and bulk sends. Same layout as Reseñas (standard module).
+ * and bulk sends. QUI-1338: same compact header as the conversations, and the
+ * list scrolls inside down to the bottom of the screen.
  */
 @Component({
   selector: 'app-crm-sent-emails',
   standalone: true,
   imports: [
-    FormsModule,
     ButtonComponent,
-    CardComponent,
     EmptyStateComponent,
     IconComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     OptionsDropdownComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
-    StatsComponent,
-    StickyHeaderComponent,
+    InboxHeaderComponent,
     EmailDetailModalComponent,
     CrmAutomaticBadgeComponent,
   ],
-  styles: [
-    `
-      :host {
-        display: block;
-        width: 100%;
-      }
-    `,
-  ],
+  hostDirectives: [FillScreenDirective],
+  host: { class: 'flex w-full flex-col overflow-hidden pb-1 md:pb-2' },
   template: `
-    <app-sticky-header
-      title="Bandeja"
-      subtitle="Correos que tu tienda envió a sus clientes."
-      icon="inbox"
-      [tabs]="tabs"
-      activeTab="emails"
-      tabsAriaLabel="Vista de la Bandeja"
+    <app-crm-inbox-header
+      view="emails"
+      [figures]="figures()"
       [actions]="headerActions()"
-      (tabChanged)="onTab($event)"
+      (figureClicked)="onFigure($event)"
       (actionClicked)="onHeaderAction($event)"
-    ></app-sticky-header>
+    ></app-crm-inbox-header>
 
-    <div
-      class="stats-container sticky top-header-tabs z-20 bg-background md:static md:bg-transparent"
-    >
-      <app-stats
-        title="Enviados"
-        [value]="statValue('sent')"
-        [smallText]="statsError() ? statsErrorText : 'Aceptados para entrega'"
-        iconName="send"
-        [loading]="statsLoading()"
-      ></app-stats>
-      <app-stats
-        title="Entregados"
-        [value]="statValue('delivered')"
-        [smallText]="statsError() ? statsErrorText : 'Llegaron al buzón'"
-        iconName="mail-check"
-        iconBgColor="bg-success/10"
-        iconColor="text-success"
-        [loading]="statsLoading()"
-      ></app-stats>
-      <app-stats
-        title="Fallidos o rebotados"
-        [value]="statValue('failed_or_bounced')"
-        [smallText]="statsError() ? statsErrorText : 'Toca para verlos'"
-        iconName="alert-triangle"
-        iconBgColor="bg-error/10"
-        iconColor="text-error"
-        [loading]="statsLoading()"
-        [clickable]="true"
-        role="button"
-        tabindex="0"
-        aria-label="Ver los correos fallidos o rebotados"
-        (click)="setStatus('failed_or_bounced')"
-        (keydown.enter)="setStatus('failed_or_bounced')"
-        (keydown.space)="$event.preventDefault(); setStatus('failed_or_bounced')"
-      ></app-stats>
-      <app-stats
-        title="Abiertos"
-        [value]="statValue('opened')"
-        [smallText]="statsError() ? statsErrorText : openedHint()"
-        iconName="eye"
-        [loading]="statsLoading()"
-        [clickable]="openedMeasured()"
-        [attr.role]="openedMeasured() ? 'button' : null"
-        [attr.tabindex]="openedMeasured() ? 0 : null"
-        [attr.aria-label]="openedMeasured() ? 'Ver los correos abiertos de campañas' : null"
-        [attr.aria-disabled]="openedMeasured() ? null : 'true'"
-        data-testid="sent-emails-opened-card"
-        (click)="showOpened()"
-        (keydown.enter)="showOpened()"
-        (keydown.space)="$event.preventDefault(); showOpened()"
-      ></app-stats>
-    </div>
     @if (statsError()) {
       <div
-        class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-error/25 px-4 py-2 text-sm text-error"
+        class="mb-1 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-dashed border-error/25 px-3 py-1 text-xs text-error"
         role="alert"
       >
         <span>No pudimos cargar los conteos; la lista de abajo sí está al día.</span>
@@ -193,85 +128,79 @@ export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
       </div>
     }
 
-    <app-card [responsive]="true" [padding]="false">
-      <div
-        class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-1
-               md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+    <div
+      class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-surface"
+    >
+      <app-list-search-bar
+        offset="none"
+        label="Correos enviados"
+        [total]="total()"
+        itemsName="correos"
+        placeholder="Buscar por asunto o destinatario"
+        searchLabel="Buscar correos enviados"
+        [debounceTime]="350"
+        [searchValue]="search()"
+        (searchChange)="search.set($event)"
+        [showOptions]="false"
       >
-        <div
-          class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4"
-        >
-          <h2
-            class="text-sm font-bold tracking-wide text-text-secondary
-                   md:text-lg md:font-semibold md:text-text-primary"
-          >
-            Correos enviados ({{ total() }})
-          </h2>
-          <div class="flex w-full items-center gap-2 md:w-auto">
-            <app-inputsearch
-              class="flex-1 rounded-xl shadow-2xs md:w-72 md:shadow-none"
-              placeholder="Buscar por asunto o destinatario"
-              ariaLabel="Buscar correos enviados"
-              [debounceTime]="350"
-              [ngModel]="search()"
-              (searchChange)="search.set($event)"
-            ></app-inputsearch>
-            <app-options-dropdown
-              class="rounded-xl shadow-2xs md:shadow-none"
-              title="Filtrar correos"
-              triggerLabel="Filtros"
-              triggerIcon="filter"
-              [filters]="filterConfigs()"
-              [filterValues]="filterValues()"
-              [panelFit]="true"
-              (filterChange)="filters.set(toFilters($event))"
-              (clearAllFilters)="filters.set({})"
-            ></app-options-dropdown>
-          </div>
-        </div>
-
-        @if (activeFilters() > 0 || customerId() !== null) {
-          <div
-            class="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-secondary"
-          >
-            @if (customerId() !== null) {
-              <span
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3"
-              >
-                <app-icon name="user" [size]="14"></app-icon>
-                {{ customerLabel() }}
+        <app-options-dropdown
+          class="rounded-xl shadow-2xs md:shadow-none"
+          title="Filtrar correos"
+          triggerLabel="Filtros"
+          triggerIcon="filter"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [panelFit]="true"
+          (filterChange)="filters.set(toFilters($event))"
+          (clearAllFilters)="filters.set({})"
+        ></app-options-dropdown>
+        <ng-container ngProjectAs="[barBelow]">
+          @if (activeFilters() > 0 || customerId() !== null) {
+            <div
+              class="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-secondary"
+            >
+              @if (customerId() !== null) {
+                <span
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3"
+                >
+                  <app-icon name="user" [size]="14"></app-icon>
+                  {{ customerLabel() }}
+                  <button
+                    type="button"
+                    class="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-border"
+                    aria-label="Ver los correos de todos los clientes"
+                    (click)="clearCustomer()"
+                  >
+                    <app-icon name="x" [size]="14"></app-icon>
+                  </button>
+                </span>
+              }
+              @if (activeFilters() > 0) {
+                <span>
+                  {{
+                    activeFilters() === 1
+                      ? '1 filtro activo'
+                      : activeFilters() + ' filtros activos'
+                  }}
+                </span>
                 <button
                   type="button"
-                  class="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-border"
-                  aria-label="Ver los correos de todos los clientes"
-                  (click)="clearCustomer()"
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3 font-semibold text-primary hover:bg-primary/5"
+                  (click)="filters.set({})"
                 >
                   <app-icon name="x" [size]="14"></app-icon>
+                  Limpiar
                 </button>
-              </span>
-            }
-            @if (activeFilters() > 0) {
-              <span>
-                {{
-                  activeFilters() === 1
-                    ? '1 filtro activo'
-                    : activeFilters() + ' filtros activos'
-                }}
-              </span>
-              <button
-                type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3 font-semibold text-primary hover:bg-primary/5"
-                (click)="filters.set({})"
-              >
-                <app-icon name="x" [size]="14"></app-icon>
-                Limpiar
-              </button>
-            }
-          </div>
-        }
-      </div>
+              }
+            </div>
+          }
+        </ng-container>
+      </app-list-search-bar>
 
-      <div class="px-2 pb-2 pt-3 md:p-4">
+      <div
+        class="min-h-0 flex-1 overflow-y-auto px-2 pb-2 pt-3 md:p-4"
+        data-testid="sent-emails-scroll"
+      >
         @if (error(); as message) {
           <div class="mx-auto max-w-md py-6">
             <app-empty-state
@@ -319,7 +248,7 @@ export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
           }
         }
       </div>
-    </app-card>
+    </div>
 
     <app-crm-email-detail-modal
       [(isOpen)]="detailOpen"
@@ -361,7 +290,6 @@ export class SentEmailsComponent {
   private readonly settings = inject(StoreSettingsFacade);
   private readonly customers = inject(CustomersService);
 
-  protected readonly tabs = INBOX_TABS;
   protected readonly filterConfigs = computed(() =>
     withStoreDateFilter(SENT_EMAILS_FILTERS, this.settings.timezone() ?? null),
   );
@@ -390,9 +318,8 @@ export class SentEmailsComponent {
   protected readonly error = signal<string | null>(null);
   protected readonly stats = signal<CrmEmailStats | null>(null);
   protected readonly statsLoading = signal(false);
-  /** The counters failed: the cards show «—», never a 0 that reads as «none» (r4 H7). */
+  /** The counters failed: the figures show «—», never a 0 that reads as «none» (r4 H7). */
   protected readonly statsError = signal(false);
-  protected readonly statsErrorText = SENT_EMAILS_STATS_ERROR_TEXT;
   /** Name of the `?customer=` filter when the list has no row to read it from (r4 H9). */
   private readonly customerName = signal('');
   protected readonly exporting = signal(false);
@@ -408,14 +335,54 @@ export class SentEmailsComponent {
     () =>
       this.auth.hasPermission('store:crm_inbox:manage') || this.auth.isOwner(),
   );
-  protected readonly openedHint = computed(() => sentEmailsOpenedHint(this.filters().origin));
   /**
    * r9 N6: opens are only measured for campaigns. With another origin the
-   * card is informative only: clicking it would leave an empty list.
+   * figure is informative only: pressing it would leave an empty list.
    */
   protected readonly openedMeasured = computed(() => {
     const origin = this.filters().origin;
     return !origin || origin === 'campaign';
+  });
+  /** QUI-1338 · The figures of the header line; the same ones filter as before. */
+  protected readonly figures = computed<InboxFigure[]>(() => {
+    const measured = this.openedMeasured();
+    const status = this.filters().status;
+    const sent = this.statValue('sent');
+    const delivered = this.statValue('delivered');
+    const failed = this.statValue('failed_or_bounced');
+    const opened = this.statValue('opened');
+    return [
+      {
+        id: 'sent',
+        value: sent,
+        label: figureLabel(sent, 'enviado', 'enviados'),
+        hint: 'Aceptados para entrega',
+      },
+      {
+        id: 'delivered',
+        value: delivered,
+        label: figureLabel(delivered, 'entregado', 'entregados'),
+        hint: 'Llegaron al buzón',
+      },
+      {
+        id: 'failed_or_bounced',
+        value: failed,
+        label: figureLabel(failed, 'fallido', 'fallidos'),
+        hint: 'Ver los correos fallidos o rebotados',
+        clickable: true,
+        active: status === 'failed_or_bounced',
+      },
+      {
+        id: 'opened',
+        value: measured ? opened : '—',
+        label: measured ? figureLabel(opened, 'abierto', 'abiertos') : 'abiertos (no se mide)',
+        hint: measured
+          ? 'Solo se mide en campañas. Ver los correos abiertos'
+          : 'No se mide en este origen',
+        clickable: measured,
+        active: measured && status === 'read',
+      },
+    ];
   });
   protected readonly activeFilters = computed(() =>
     countSentEmailFilters(this.filters()),
@@ -555,17 +522,17 @@ export class SentEmailsComponent {
   }
 
   protected statValue(key: keyof CrmEmailStats): number | string {
-    const stats = this.stats();
-    if (stats) return stats[key];
-    return this.statsError() ? '—' : 0;
+    if (this.statsLoading()) return '…';
+    return this.stats()?.[key] ?? '—';
   }
 
   protected retryStats(): void {
     void this.loadStats();
   }
 
-  protected onTab(id: string): void {
-    if (id === 'conversations') void this.router.navigateByUrl(INBOX_ROUTE);
+  protected onFigure(id: string): void {
+    if (id === 'failed_or_bounced') this.setStatus('failed_or_bounced');
+    if (id === 'opened') this.showOpened();
   }
 
   protected onHeaderAction(id: string): void {

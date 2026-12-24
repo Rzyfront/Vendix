@@ -427,4 +427,29 @@ describe('ServiceSessionPageComponent — QUI-1169 r2 charge with a held anticip
     const dto = ordersApi.flowPayOrder.calls.mostRecent().args[1] as { amount?: number };
     expect(dto.amount).toBeUndefined();
   });
+
+  // QUI-1362 — la cuenta de $100.000 vuelve con la propina de $10.000 del cobro anulado.
+  describe('propina de un cobro anulado', () => {
+    const charge = (extra: Record<string, unknown>) => {
+      const c = setup(0, 110000);
+      c.order.update((order) => ({ ...order!, subtotal_amount: 100000, tip_amount: 10000 }));
+      c.onPaymentSubmitted({ ...(submit(110000) as object), ...extra } as never);
+      return ordersApi.flowPayOrder.calls.mostRecent().args[1] as { tip_amount?: number; amount?: number };
+    };
+
+    it('«Quitar propina» envía 0 para que el servidor la descuente', () => {
+      const dto = charge({ removesPriorTip: true });
+      expect(dto.tip_amount).toBe(0);
+      expect(dto.amount).toBeUndefined();
+    });
+
+    it('una propina nueva la reemplaza', () => {
+      (TestBed.inject(StoreSettingsFacade) as unknown as { tipPolicy: unknown }).tipPolicy = signal({ manualEnabled: true, suggested: null });
+      expect(charge({ tip: 4000, tipType: 'fixed', tipValue: 4000 }).tip_amount).toBe(4000);
+    });
+
+    it('si no se toca, no envía propina y se cobra la que ya trae la cuenta', () => {
+      expect('tip_amount' in charge({})).toBeFalse();
+    });
+  });
 });

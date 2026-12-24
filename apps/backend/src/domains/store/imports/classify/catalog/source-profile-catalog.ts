@@ -157,17 +157,14 @@ export function sourceSystemDetectedTextFor(label: string, target: ImportTargetK
 /**
  * Fills `ImportSourceProfileRegistry` with the built-in profiles at boot.
  *
- * HANDOFF to whoever mounts `IMPORT_CASCADE_PROVIDERS` (the analysis lane,
- * u2-03 / u2-04): nothing is wired in production by this unit.
- * 1. Add `IMPORT_SOURCE_PROFILE_PROVIDERS` next to `IMPORT_CASCADE_PROVIDERS`;
- *    without it the registry stays empty and R recognises no export.
- * 2. Declared types need the headers, which the normalizer finds itself
- *    (exports carry title rows): normalize once, take
- *    `columns.map((c) => c.header)`, call `sourceProfileColumnSemantics`
- *    and, when it is not empty, normalize again with `column_semantics`
- *    (`declaredInput` in `source-profile-cascade.spec.ts` is that path).
- *    Without step 2 the inference still reads the columns and R emits the
- *    profile's `format` ops for the ambiguous ones.
+ * Mounted in `imports.module.ts` next to `IMPORT_CASCADE_PROVIDERS`: without
+ * these providers the registry stays empty and R recognises no export.
+ * Declared types need the headers, which the normalizer finds itself (exports
+ * carry title rows), so `ImportTableAnalysisService` normalizes once, calls
+ * `sourceProfileColumnSemantics` with those headers and, when it is not
+ * empty, normalizes again with `column_semantics`. Without that second pass
+ * the inference still reads the columns and R emits the profile's `format`
+ * ops for the ambiguous ones.
  */
 @Injectable()
 export class ImportSourceProfileCatalog implements OnModuleInit {

@@ -1,4 +1,5 @@
 import { MarketingPageMetadata } from '../marketing-page-metadata';
+import { vendixDemoMessage, vendixWhatsappUrl } from '../vendix-whatsapp';
 
 /**
  * Plantilla de páginas de sector y solución de la web comercial (SEO-TECH-08, SEO-OPS-17).
@@ -41,7 +42,7 @@ export interface SectorPageContent {
   intro: string;
   /** Título del recorrido (por defecto «Así se mueve un pedido»). */
   stepsHeading?: string;
-  /** Texto del botón de WhatsApp (por defecto «Ver la demo»). */
+  /** Texto del botón de WhatsApp (por defecto «Pedir una demo»). */
   primaryCtaLabel?: string;
   /** Título de los límites (por defecto «Lo que debes saber antes de elegir»). */
   limitsHeading?: string;
@@ -202,7 +203,7 @@ const RESTAURANTES: SectorPageContent = {
       evidence: 'product-truth 2026-10-21 (restaurante = Disponible)',
     },
   ],
-  whatsappText: 'Hola, tengo un restaurante y quiero ver la demo de mesa a cobro.',
+  whatsappText: vendixDemoMessage('para mi restaurante'),
 };
 
 const DEMO_13_OCT_POS = 'Demos 13 y 14-oct-2026 (seguimiento: evidencias/cupon-valido-demo-2026-10-13, cupon-invalido-revalidacion-2026-10-14, tarifa-cafe-demo-2026-10-13, promocion-producto-demo-2026-10-13)';
@@ -337,7 +338,7 @@ const SOFTWARE_POS: SectorPageContent = {
       evidence: 'Decisión comercial del 10-nov-2026 (Adel); /pricing «Antes de elegir tu plan»',
     },
   ],
-  whatsappText: 'Hola, tengo un comercio y quiero ver la demo del punto de venta.',
+  whatsappText: vendixDemoMessage('para mi comercio'),
 };
 
 const QA_13_NOV =
@@ -550,5 +551,5 @@ export function sectorPageByPath(path: string): SectorPageContent | null {
 
 /** WhatsApp de ventas (respuesta 17 del 22-oct). */
 export function sectorWhatsappUrl(page: SectorPageContent): string {
-  return 'https://wa.me/573234668500?text=' + encodeURIComponent(page.whatsappText);
+  return vendixWhatsappUrl(page.whatsappText);
 }

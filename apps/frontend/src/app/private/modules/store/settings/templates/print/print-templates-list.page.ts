@@ -200,7 +200,7 @@ const FORMAT_MODULE_ROUTE: Partial<Record<string, string>> = {
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <app-list-search-bar
           offset="header-tabs"
-          [title]="'Formatos y plantillas (' + visibleCards().length + ')'"
+          label="Formatos y plantillas"
           placeholder="Buscar por nombre o documento..."
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"

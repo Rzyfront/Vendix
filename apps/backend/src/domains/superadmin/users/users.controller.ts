@@ -23,6 +23,7 @@ import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { UserRole } from '../../auth/enums/user-role.enum';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { ResponseService } from 'src/common/responses/response.service';
+import { RequestContextService } from '@common/context/request-context.service';
 import { UsernameAvailabilityQueryDto } from '@common/dto/username-availability-query.dto';
 
 @ApiTags('Admin Users')
@@ -248,7 +249,10 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'User unlocked successfully' })
   @ApiResponse({ status: 404, description: 'User not found' })
   async unlock(@Param('id') id: string) {
-    const result = await this.usersService.unlock(+id);
+    const result = await this.usersService.unlock(
+      +id,
+      RequestContextService.getContext()?.user_id,
+    );
     return this.responseService.success(result, 'User unlocked successfully');
   }
 }

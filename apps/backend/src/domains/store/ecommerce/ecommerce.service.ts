@@ -19,6 +19,7 @@ import {
   EcommerceSettings,
 } from '../settings/interfaces/store-settings.interface';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
+import { sanitizeSliderProfileLogo } from './slider-profile-logo.util';
 
 @Injectable()
 export class EcommerceService {
@@ -263,6 +264,12 @@ export class EcommerceService {
           return sanitizedPhoto;
         },
       );
+    }
+
+    // QUI-1310: logo del slider con forma garantizada (un valor que no es
+    // objeto no se guarda).
+    if (preparedSettings.slider) {
+      sanitizeSliderProfileLogo(preparedSettings.slider);
     }
 
     if (preparedSettings.inicio?.logo_url) {

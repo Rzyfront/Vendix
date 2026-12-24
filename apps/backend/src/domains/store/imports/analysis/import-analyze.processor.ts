@@ -19,6 +19,7 @@ import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import {
   ImportAnalysisCancelledError,
   ImportAnalysisPipeline,
+  ImportAnalysisStorageError,
   ImportAnalysisUnreadableError,
   type ImportAnalysisResult,
 } from './import-analysis-pipeline';
@@ -30,6 +31,8 @@ import {
   IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS,
   IMPORT_ANALYZE_MAX_SLOT_WAIT_MS,
   IMPORT_ANALYZE_SLOT_RETRY_MS,
+  IMPORT_ANALYZE_STORAGE_RETRIES,
+  IMPORT_ANALYZE_STORAGE_RETRY_MS,
   type ImportAnalyzeJobData,
   type ImportAnalyzeOutcome,
 } from './import-analyze.types';
@@ -76,7 +79,9 @@ class ImportAnalysisTimeoutError extends Error {
  * Limits: global concurrency `IMPORT_LIMITS.analyzeQueueConcurrency`, at most
  * `maxConcurrentAnalysesPerStore` per store (Redis slots with TTL; a job
  * without a slot is delayed, not failed) and `analysisTimeoutMs` per analysis,
- * after which the run is `failed` with what was reached visible.
+ * after which the run is `failed` with what was reached visible. When S3 does
+ * not answer the job is delayed too, `IMPORT_ANALYZE_STORAGE_RETRIES` times,
+ * with the run still `analyzing`; only then it fails.
  * `VENDIX_PROCESS_ROLE=api` leaves this worker dormant (main.ts).
  *
  * Progress (§13.1, S6): every report gets its ETA from `ImportProgressCadence`,
@@ -293,6 +298,13 @@ export class ImportAnalyzeProcessor extends WorkerHost {
         );
         if (!failed) return 'cancelled';
         throw new UnrecoverableError('IMPORT_ANALYSIS_TIMEOUT');
+      }
+      const retries = data.storage_retries ?? 0;
+      if (error instanceof ImportAnalysisStorageError && retries < IMPORT_ANALYZE_STORAGE_RETRIES) {
+        this.logger.warn(`[ImportAnalyze] run=${data.public_id} waits for S3 (retry ${retries + 1}): ${error.message}`);
+        await job.updateData({ ...data, storage_retries: retries + 1 });
+        await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_STORAGE_RETRY_MS * (retries + 1), token);
+        throw new DelayedError();
       }
       this.logger.error(
         `[ImportAnalyze] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,

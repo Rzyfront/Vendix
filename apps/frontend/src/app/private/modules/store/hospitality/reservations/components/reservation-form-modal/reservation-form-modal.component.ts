@@ -209,7 +209,7 @@ export function formatShortDate(date: string): string {
                     [ariaLabel]="'Quitar habitación ' + (i + 1)"
                     (clicked)="removeRoom(i)"
                   >
-                    <app-icon name="trash-2" [size]="16" />
+                    <app-icon name="trash-2" [size]="16" slot="icon"></app-icon>
                   </app-button>
                 }
               </div>

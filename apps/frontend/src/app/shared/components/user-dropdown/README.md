@@ -4,6 +4,8 @@ Dropdown de usuario con cuatro opciones: «Mi perfil», «Pantalla completa», �
 
 «Mi perfil» es la única opción de configuración del usuario: perfil, notificaciones y preferencias son pestañas de esa vista (`../my-profile/my-profile-sections.ts`). Una configuración nueva del usuario se agrega como sección ahí, nunca como opción nueva del menú.
 
+Única excepción, pedida por Rafael (QUI-1229): la fila **«Tamaño»** con botones − / + y el nombre del nivel. Es un atajo de la misma preferencia de Mi perfil → Preferencias (`preferences.ui_scale`, ver `UiScaleService`): cambia al instante, no cierra el menú y guarda en la cuenta (sin aviso) 400 ms después del último toque; si el guardado falla, vuelve al nivel anterior. − se deshabilita en «Más pequeño» y + en «Grande».
+
 ## Uso
 
 ```html

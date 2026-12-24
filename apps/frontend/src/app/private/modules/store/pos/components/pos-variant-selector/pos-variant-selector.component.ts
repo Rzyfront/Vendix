@@ -1,165 +1,224 @@
-import { Component, input, output, inject } from '@angular/core';
-import { IconComponent } from '../../../../../../shared/components';
+import {
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  DestroyRef,
+  DOCUMENT,
+  ElementRef,
+  inject,
+  input,
+  output,
+  viewChild,
+} from '@angular/core';
+import { BadgeComponent, IconComponent } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { Product, PosProductVariant } from '../../services/pos-product.service';
 import { PosCartService } from '../../services/pos-cart.service';
 import { PriceResolverService } from '../../../../../../shared/services/pricing';
 import { PosProductMissingVariantsBannerComponent } from '../pos-product-missing-variants-banner/pos-product-missing-variants-banner.component';
 
+/** Stock state of one variant, already resolved for the template. */
+type VariantStockState = 'untracked' | 'in-stock' | 'low' | 'sold-out';
+
+interface VariantView {
+  variant: PosProductVariant;
+  label: string;
+  /** Tapping adds it to the cart (sold out only when the store allows overselling). */
+  selectable: boolean;
+  stockState: VariantStockState;
+  /** Sold out but still sellable because the store allows overselling. */
+  oversell: boolean;
+  finalPrice: number;
+  compareAtPrice: number | null;
+  onSale: boolean;
+  inCartQty: number;
+}
+
+/**
+ * POS variant selector (QUI-1211 redesign).
+ *
+ * Tapping a variant adds it to the cart right away, as before. Phones get a
+ * list; tablet and desktop (`md:`, 768 px and up, the POS phone breakpoint)
+ * get a card grid. Sold-out variants
+ * carry the «Agotado» badge and are tappable only when the store allows
+ * overselling (`PosCartService.allowNegativeStock`). Closes with the visible
+ * close button, the Escape key or a tap on the backdrop. Focus is trapped in
+ * the dialog and returns to the element that opened it when it goes away.
+ */
 @Component({
   selector: 'app-pos-variant-selector',
   standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    BadgeComponent,
     IconComponent,
     CurrencyPipe,
     PosProductMissingVariantsBannerComponent,
   ],
+  host: {
+    '(document:keydown.escape)': 'onClose()',
+    '(document:keydown)': 'onTrapFocus($event)',
+  },
   template: `
-    <!-- Backdrop -->
     <div
       class="fixed inset-0 z-50 flex items-center justify-center p-4"
-      (click)="onBackdropClick($event)"
+      data-testid="variant-selector-overlay"
+      (click)="onClose()"
     >
       <div class="absolute inset-0 bg-black/50 backdrop-blur-sm"></div>
 
-      <!-- Modal -->
+      <!-- max-h-[85vh]: no height token exists for modals (sibling POS modals use the same vh cap). -->
       <div
-        class="relative bg-surface rounded-2xl shadow-2xl border border-border w-full max-w-md max-h-[80vh] flex flex-col overflow-hidden z-10"
+        class="relative bg-surface rounded-2xl shadow-lg border border-border w-full max-w-md md:max-w-2xl lg:max-w-3xl max-h-[85vh] flex flex-col overflow-hidden z-10"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pos-variant-selector-title"
+        #dialog
+        data-testid="variant-selector-dialog"
         (click)="$event.stopPropagation()"
       >
-        <!-- Header -->
-        <div
-          class="px-5 py-4 border-b border-border flex items-center justify-between"
-        >
-          <div>
-            <h3 class="text-lg font-semibold text-text-primary">
-              Seleccionar variante
-            </h3>
-            <p class="text-sm text-text-secondary mt-0.5">
+        <!-- Header: the product -->
+        <div class="px-4 md:px-5 py-4 border-b border-border flex items-start gap-3">
+          <div
+            data-testid="variant-selector-product-thumb"
+            class="w-12 h-12 shrink-0 rounded-xl overflow-hidden bg-surface-secondary border border-border flex items-center justify-center"
+          >
+            @if (productImage(); as src) {
+              <img [src]="src" [alt]="product().name" class="w-full h-full object-cover" />
+            } @else {
+              <app-icon name="layers" [size]="20" class="text-text-secondary"></app-icon>
+            }
+          </div>
+
+          <div class="flex-1 min-w-0">
+            <h3
+              id="pos-variant-selector-title"
+              class="text-base md:text-lg font-bold text-text-primary leading-snug line-clamp-2 break-words"
+              [title]="product().name"
+            >
               {{ product().name }}
+            </h3>
+            <p class="text-xs text-text-secondary mt-0.5" data-testid="variant-selector-summary">
+              {{ summary() }}
             </p>
           </div>
+
           <button
-            (click)="onClose()"
+            #closeButton
             type="button"
+            (click)="onClose()"
             aria-label="Cerrar selección de variante"
-            class="w-8 h-8 rounded-full bg-muted hover:bg-muted/80 flex items-center justify-center transition-colors"
+            title="Cerrar (Esc)"
+            data-testid="variant-selector-close"
+            class="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-md border border-border bg-surface text-text-primary hover:border-text-secondary hover:bg-text-secondary/10 active:scale-95 motion-reduce:transform-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
           >
-            <app-icon
-              name="x"
-              [size]="18"
-              class="text-text-secondary"
-            ></app-icon>
+            <app-icon name="x" [size]="16" class="text-text-primary"></app-icon>
           </button>
         </div>
 
-        <!-- Variant List -->
-        <div class="flex-1 overflow-y-auto p-3">
+        <!-- Options -->
+        <div class="flex-1 overflow-y-auto p-3 md:p-4">
           @if (variants().length === 0) {
             <app-pos-product-missing-variants-banner
               [productName]="product().name"
               [showEditButton]="true"
               (editClick)="onEditProduct()"
             />
+          } @else {
+            <p id="pos-variant-selector-hint" class="text-xs font-semibold text-text-secondary mb-2 md:mb-3">
+              Toca una variante para agregarla al carrito
+            </p>
           }
-          <div class="flex flex-col gap-2">
-            @for (variant of variants(); track variant.id) {
-              <button
-                class="w-full flex items-center gap-3 p-3 rounded-xl border transition-all text-left relative"
-                [class]="
-                  isVariantAvailable(variant)
-                    ? 'border-border hover:border-primary hover:bg-primary/5 cursor-pointer active:scale-[0.98]'
-                    : 'border-border/50 opacity-50 cursor-not-allowed'
-                "
-                [disabled]="!isVariantAvailable(variant)"
-                (click)="onSelectVariant(variant)"
-              >
-                <!-- Sale Badge -->
-                @if (isVariantOnSale(variant)) {
-                  <span
-                    class="absolute top-2 right-2 px-1.5 py-0.5 bg-error text-white text-[10px] font-bold rounded"
-                  >
-                    OFERTA
-                  </span>
-                }
 
-                <!-- Variant Image or Icon -->
+          <div
+            data-testid="variant-selector-options"
+            class="flex flex-col gap-2 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-3"
+          >
+            @for (view of variantViews(); track view.variant.id) {
+              <button
+                type="button"
+                data-testid="variant-option"
+                class="relative w-full flex items-center gap-3 p-3 rounded-2xl border bg-surface text-left transition md:flex-col md:items-stretch md:gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                [class]="optionStateClasses(view)"
+                [disabled]="!view.selectable"
+                aria-describedby="pos-variant-selector-hint"
+                (click)="onSelectVariant(view.variant)"
+              >
+                <!-- Image (always on phones, on cards only when the product has variant images) -->
                 <div
-                  class="w-14 h-14 rounded-lg bg-muted/50 flex-shrink-0 overflow-hidden"
+                  data-testid="variant-option-thumb"
+                  class="w-14 h-14 shrink-0 rounded-xl overflow-hidden bg-surface-secondary border border-border flex items-center justify-center md:w-full md:h-auto md:aspect-video"
+                  [class]="hasVariantImages() ? '' : 'md:hidden'"
                 >
-                  @if (variant.image_url) {
+                  @if (view.variant.image_url) {
                     <img
-                      [src]="variant.image_url"
-                      [alt]="getVariantLabel(variant)"
+                      [src]="view.variant.image_url"
+                      [alt]="view.label"
                       class="w-full h-full object-cover"
+                      [class.grayscale]="view.stockState === 'sold-out'"
+                      loading="lazy"
                     />
                   } @else {
-                    <div class="w-full h-full flex items-center justify-center">
-                      <app-icon
-                        name="package"
-                        [size]="20"
-                        class="text-text-muted"
-                      ></app-icon>
-                    </div>
+                    <app-icon name="package" [size]="20" class="text-text-secondary"></app-icon>
                   }
                 </div>
 
-                <!-- Variant Info -->
-                <div class="flex-1 min-w-0">
-                  <p class="font-medium text-sm text-text-primary truncate">
-                    {{ getVariantLabel(variant) }}
+                <!-- Name, SKU and badges (badges live here so they wrap instead of squeezing the name) -->
+                <div class="flex-1 min-w-0" data-testid="variant-option-info">
+                  <p
+                    class="text-sm font-semibold text-text-primary leading-snug line-clamp-2 break-words"
+                    [title]="view.label"
+                  >
+                    {{ view.label }}
                   </p>
-                  @if (variant.sku) {
-                    <p class="text-xs text-text-muted font-mono mt-0.5">
-                      SKU: {{ variant.sku }}
+                  @if (view.variant.sku) {
+                    <p class="text-xs text-text-secondary font-mono mt-0.5 truncate" [title]="view.variant.sku">
+                      {{ view.variant.sku }}
                     </p>
                   }
+                  <div class="mt-1.5 flex flex-wrap items-center gap-1" data-testid="variant-option-badges">
+                    @switch (view.stockState) {
+                      @case ('sold-out') {
+                        <app-badge variant="error" size="xs" data-testid="variant-option-sold-out">Agotado</app-badge>
+                        @if (view.oversell) {
+                          <app-badge variant="warning" size="xs">Sobreventa</app-badge>
+                        }
+                      }
+                      @case ('low') {
+                        <app-badge variant="warning" size="xs">Últimas {{ view.variant.stock }}</app-badge>
+                      }
+                      @case ('in-stock') {
+                        <app-badge variant="success" size="xs">{{ view.variant.stock }} disp.</app-badge>
+                      }
+                      @default {
+                        <app-badge variant="info" size="xs">Disponible</app-badge>
+                      }
+                    }
+                    @if (view.onSale) {
+                      <app-badge variant="success" size="xs">Oferta</app-badge>
+                    }
+                    @if (view.inCartQty > 0) {
+                      <span
+                        data-testid="variant-option-in-cart"
+                        class="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary-on-tint"
+                      >
+                        <app-icon name="shopping-cart" [size]="12" class="text-primary"></app-icon>
+                        {{ view.inCartQty }} en carrito
+                      </span>
+                    }
+                  </div>
                 </div>
 
-                <!-- Price & Stock -->
-                <div class="flex flex-col items-end flex-shrink-0">
-                  @if (getVariantPriceResolution(variant); as resolution) {
-                    <div class="flex items-center gap-2">
-                      <span
-                        class="font-bold text-sm"
-                        [class]="
-                          resolution.isOnSale
-                            ? 'text-error'
-                            : 'text-text-primary'
-                        "
-                      >
-                        {{ getVariantFinalPrice(variant) | currency }}
-                      </span>
-                    </div>
-                    @if (getVariantCompareAtPrice(variant); as compareAt) {
-                      <span
-                        class="text-[10px] text-text-muted line-through mt-0.5"
-                      >
-                        {{ compareAt | currency }}
-                      </span>
-                    }
-                  }
-                  @if (doesVariantTrackInventory(variant)) {
-                    @if (isVariantOversellCandidate(variant)) {
-                      <span class="text-xs text-warning font-medium mt-0.5">Sobreventa · {{ variant.stock }} disp.</span>
-                    } @else if (isVariantAvailable(variant)) {
-                      <span
-                        class="text-xs mt-0.5"
-                        [class]="
-                          isVariantLowStock(variant)
-                            ? 'text-warning'
-                            : 'text-text-muted'
-                        "
-                      >
-                        {{ variant.stock }} disp.
-                      </span>
-                    } @else {
-                      <span class="text-xs text-error font-medium mt-0.5"
-                        >Agotado</span
-                      >
-                    }
-                  } @else {
-                    <span class="text-xs text-info mt-0.5">Disponible</span>
+                <!-- Price: neutral like the POS product grid; the strikethrough is the sale signal -->
+                <div class="flex flex-col items-end shrink-0 md:items-start" data-testid="variant-option-price">
+                  <span class="text-base font-bold text-text-primary">
+                    {{ view.finalPrice | currency }}
+                  </span>
+                  @if (view.compareAtPrice; as compareAt) {
+                    <span class="text-xs text-text-secondary line-through">
+                      {{ compareAt | currency }}
+                    </span>
                   }
                 </div>
               </button>
@@ -187,26 +246,123 @@ export class PosVariantSelectorComponent {
   readonly closed = output<void>();
   readonly editProductRequested = output<string | number>();
 
-  /** Group variants by their first attribute for visual sections */
-  get groupedAttributes(): { name: string; variants: PosProductVariant[] }[] {
-    if (!this.variants()?.length) return [];
-    // Only group if there are multiple attribute types
-    const firstVariant = this.variants()[0];
-    if (!firstVariant?.attributes || firstVariant.attributes.length <= 1)
-      return [];
-    const groups: Record<string, PosProductVariant[]> = {};
-    for (const v of this.variants()) {
-      const groupKey = v.attributes?.[0]?.attribute_value || 'Otros';
-      if (!groups[groupKey]) groups[groupKey] = [];
-      groups[groupKey].push(v);
+  private readonly closeButton =
+    viewChild<ElementRef<HTMLButtonElement>>('closeButton');
+  private readonly dialog = viewChild<ElementRef<HTMLElement>>('dialog');
+  private readonly document = inject(DOCUMENT);
+
+  constructor() {
+    // Remember who opened the dialog (product card, search box) so focus goes
+    // back there instead of <body>: on <body>, Enter would open checkout (R7).
+    const document = this.document;
+    const opener = document.activeElement;
+    inject(DestroyRef).onDestroy(() => {
+      if (
+        opener instanceof HTMLElement &&
+        opener !== document.body &&
+        opener.isConnected
+      ) {
+        opener.focus();
+      }
+    });
+    // Keyboard users land on the dialog (Escape / Enter work without hunting).
+    afterNextRender(() => this.closeButton()?.nativeElement.focus());
+  }
+
+  /**
+   * Keeps Tab / Shift+Tab inside the dialog (same approach as `app-modal`).
+   * Hand-rolled on purpose: `CdkTrapFocus` (`@angular/cdk/a11y`) pushed the
+   * production AOT build over the compiler worker heap limit (OOM in CI).
+   */
+  onTrapFocus(event: KeyboardEvent): void {
+    if (event.key !== 'Tab') return;
+    const dialog = this.dialog()?.nativeElement;
+    if (!dialog) return;
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((element) => element.getClientRects().length > 0);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
     }
-    const groupName = firstVariant.attributes[0]?.attribute_name || 'Tipo';
-    return Object.entries(groups).map(
-      ([name, variants]: [string, PosProductVariant[]]) => ({
-        name: `${groupName}: ${name}`,
-        variants,
-      }),
-    );
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = this.document.activeElement;
+    const inside = active instanceof HTMLElement && dialog.contains(active);
+    if (event.shiftKey ? active === first || !inside : active === last || !inside) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  }
+
+  readonly productImage = computed<string | null>(() => {
+    const product = this.product();
+    return product.image_url || product.image || null;
+  });
+
+  readonly hasVariantImages = computed(() =>
+    (this.variants() ?? []).some((variant) => !!variant.image_url),
+  );
+
+  /** "3 variantes · Talla, Color" — what the cashier is choosing between. */
+  readonly summary = computed(() => {
+    const variants = this.variants() ?? [];
+    const count = variants.length;
+    const countLabel = `${count} ${count === 1 ? 'variante' : 'variantes'}`;
+    const attributeNames: string[] = [];
+    for (const variant of variants) {
+      for (const attribute of variant.attributes ?? []) {
+        const name = attribute.attribute_name?.trim();
+        if (name && !attributeNames.includes(name)) attributeNames.push(name);
+      }
+    }
+    return attributeNames.length
+      ? `${countLabel} · ${attributeNames.join(', ')}`
+      : countLabel;
+  });
+
+  /** Quantity already in the cart per variant id of this product. */
+  private readonly inCartByVariantId = computed(() => {
+    const productId = String(this.product().id);
+    const map = new Map<number, number>();
+    for (const item of this.cartService.cartItems()) {
+      if (item.itemType === 'custom') continue;
+      if (String(item.product?.id ?? '') !== productId) continue;
+      const variantId = Number(item.variant_id ?? 0);
+      if (!variantId) continue;
+      map.set(variantId, (map.get(variantId) ?? 0) + (Number(item.quantity) || 0));
+    }
+    return map;
+  });
+
+  readonly variantViews = computed<VariantView[]>(() => {
+    const inCart = this.inCartByVariantId();
+    return (this.variants() ?? []).map((variant) => {
+      const stockState = this.getStockState(variant);
+      const resolution = this.getVariantPriceResolution(variant);
+      return {
+        variant,
+        label: this.getVariantLabel(variant),
+        selectable: this.isVariantAvailable(variant),
+        stockState,
+        oversell: stockState === 'sold-out' && this.cartService.allowNegativeStock(),
+        finalPrice: this.getVariantFinalPrice(variant),
+        compareAtPrice: this.getVariantCompareAtPrice(variant),
+        onSale: resolution.isOnSale,
+        inCartQty: inCart.get(Number(variant.id)) ?? 0,
+      };
+    });
+  });
+
+  optionStateClasses(view: VariantView): string {
+    if (!view.selectable) {
+      return 'border-border opacity-60 cursor-not-allowed';
+    }
+    const inCart =
+      view.inCartQty > 0 ? 'border-primary ring-1 ring-primary/25' : 'border-border';
+    return `${inCart} cursor-pointer hover:border-primary hover:shadow-sm active:scale-95 motion-reduce:transform-none`;
   }
 
   /** Check if a variant is available considering track_inventory */
@@ -217,11 +373,6 @@ export class PosVariantSelectorComponent {
       return variant.is_available;
     }
     return variant.stock > 0;
-  }
-
-  isVariantOversellCandidate(variant: PosProductVariant): boolean {
-    return this.cartService.allowNegativeStock() &&
-      this.doesVariantTrackInventory(variant) && Number(variant.stock ?? 0) <= 0;
   }
 
   doesVariantTrackInventory(variant: PosProductVariant): boolean {
@@ -239,17 +390,23 @@ export class PosVariantSelectorComponent {
     );
   }
 
+  private getStockState(variant: PosProductVariant): VariantStockState {
+    if (!this.doesVariantTrackInventory(variant)) return 'untracked';
+    // Without overselling, "sold out" is exactly "not tappable" (backend
+    // is_available wins); with overselling it is "no stock left".
+    const outOfStock = Number(variant.stock ?? 0) <= 0;
+    const soldOut = this.cartService.allowNegativeStock()
+      ? outOfStock
+      : typeof variant.is_available === 'boolean'
+        ? !variant.is_available
+        : outOfStock;
+    if (soldOut) return 'sold-out';
+    return this.isVariantLowStock(variant) ? 'low' : 'in-stock';
+  }
+
   private getProductLowStockThreshold(): number {
     const threshold = Number(this.product().minStock);
     return Number.isFinite(threshold) && threshold >= 0 ? threshold : 10;
-  }
-
-  /** Check if a specific variant is on sale */
-  isVariantOnSale(variant: PosProductVariant): boolean {
-    const productLike = this.toProductLike(this.product());
-    const variantLike = this.toVariantLike(variant);
-    const resolution = this.priceResolver.resolve(productLike, variantLike);
-    return resolution.isOnSale;
   }
 
   /** Get price resolution for a variant using PriceResolverService */
@@ -295,12 +452,6 @@ export class PosVariantSelectorComponent {
   onEditProduct(): void {
     this.editProductRequested.emit(this.product().id);
     this.onClose();
-  }
-
-  onBackdropClick(event: MouseEvent): void {
-    if (event.target === event.currentTarget) {
-      this.onClose();
-    }
   }
 
   /** Convert Product to ProductLike */

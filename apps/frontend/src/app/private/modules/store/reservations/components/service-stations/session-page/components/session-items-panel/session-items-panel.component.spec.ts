@@ -163,6 +163,20 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(q(el, 'deliver-8')).not.toBeNull();
   });
 
+  it('QUI-1366: una bebida que sale por la Barra no ofrece «Entregar» hasta que la marcan lista', () => {
+    const row = kdsRow('pending');
+    row.is_delivery_only = true;
+    row.kitchen_ticket.kds = { name: 'Barra' };
+    let el = render([line({ kitchen_ticket_items: [row] })]);
+    expect(q(el, 'deliver-7')).toBeNull();
+    expect(q(el, 'session-item-7')?.textContent).toContain('En Barra');
+    expect(q(el, 'session-item-7')?.textContent).toContain('Esperando Barra');
+    sse.tickets.set([{ order_id: 200, items: [{ order_item_id: 7, status: 'ready' }] }]);
+    fixture.detectChanges();
+    el = fixture.nativeElement;
+    expect(q(el, 'deliver-7')).not.toBeNull();
+  });
+
   it('con cocina física un plato enviado se entrega a mano desde pendiente', () => {
     physical = true;
     const el = render([dish({ kitchen_ticket_items: [kdsRow('pending')] })]);

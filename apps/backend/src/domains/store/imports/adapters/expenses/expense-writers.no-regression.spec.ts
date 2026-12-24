@@ -58,7 +58,7 @@ describe('ExpensesService.create · no regression without tx', () => {
       expense_categories: { findFirst: jest.fn() },
       organizationWhere: { organization_id: 12 },
     };
-    const gateInput = { operation: 'expense.approve', entity_id: 77, amount: 1000, context: {} };
+    const gateInput = { operation: 'expense.approve', entity_id: 77, amount: 1000, context: {} } as never;
     jest.spyOn(expenseGate, 'expenseApprovalGateInput').mockImplementation(async (...args: unknown[]) => {
       order.push(`gateInput:${args.length > 2 && args[2] !== undefined ? 'tx' : 'scoped'}`);
       return gateInput;

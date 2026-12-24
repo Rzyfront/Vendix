@@ -2,7 +2,7 @@ import {
   WorkflowFieldDef,
   WorkflowTriggerEvent,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
-import { actionTokenOptions, eventTokenOptions } from '../../workflow-editor-triggers.utils';
+import { DataWarning, actionTokenOptions, eventTokenOptions } from '../../workflow-editor-triggers.utils';
 import { FIELD_TYPE_TEXT } from '../../workflow-editor.utils';
 
 /** One insertable `{{token}}`. */
@@ -10,6 +10,8 @@ export interface VariableOption {
   token: string;
   label: string;
   hint?: string;
+  /** QUI-1258: some trigger leaves it empty at this step. */
+  warning?: string;
 }
 
 export interface VariableGroup {
@@ -22,18 +24,28 @@ export interface VariableGroup {
  * Token groups for free text. Only scalar fields resolve in `resolveTokens`
  * (file and multi-select values become an empty string), so those are not
  * offered. `events` adds the context of the flow's trigger events; pass it
- * only where the runtime supplies `{{event.*}}`.
+ * only where the runtime supplies `{{event.*}}`. `warning` marks the data
+ * some trigger of the flow does not bring to the step.
  */
 export function buildVariableGroups(
   fields: readonly WorkflowFieldDef[],
   events: readonly WorkflowTriggerEvent[] = [],
+  warning: DataWarning = () => null,
 ): VariableGroup[] {
   const scalar = fields.filter((f) => f.type !== 'file' && f.type !== 'multiselect');
-  const asOption = (f: WorkflowFieldDef): VariableOption => ({
-    token: `{{fields.${f.key}}}`,
-    label: f.label || f.key,
-    hint: f.compute ? `Calculado · ${FIELD_TYPE_TEXT[f.type]}` : FIELD_TYPE_TEXT[f.type],
-  });
+  const marked = (option: VariableOption, data: string): VariableOption => {
+    const text = warning(data);
+    return text ? { ...option, warning: text } : option;
+  };
+  const asOption = (f: WorkflowFieldDef): VariableOption =>
+    marked(
+      {
+        token: `{{fields.${f.key}}}`,
+        label: f.label || f.key,
+        hint: f.compute ? `Calculado · ${FIELD_TYPE_TEXT[f.type]}` : FIELD_TYPE_TEXT[f.type],
+      },
+      f.key,
+    );
   const eventOptions = new Map<string, VariableOption>();
   for (const event of events) {
     for (const o of eventTokenOptions(event)) {
@@ -46,7 +58,7 @@ export function buildVariableGroups(
     {
       id: 'instance',
       label: 'Solicitud',
-      options: actionTokenOptions([]).map((o) => ({ token: o.value, label: o.label })),
+      options: actionTokenOptions([]).map((o) => marked({ token: o.value, label: o.label }, o.value.slice(2, -2))),
     },
     { id: 'event', label: 'Evento', options: [...eventOptions.values()] },
   ];

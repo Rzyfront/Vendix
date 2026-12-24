@@ -84,6 +84,14 @@ export class OrgWithholdingTaxService {
     );
   }
 
+  /** Quita el valor propio del año y vuelve a heredar el oficial. */
+  inheritUvtValue(year: number, query?: Record<string, any>): Observable<unknown> {
+    return this.http.delete(
+      `${this.apiUrl}/organization/withholding-tax/uvt-values/${year}`,
+      { params: this.toParams(query) },
+    );
+  }
+
   calculateWithholding(
     dto: Record<string, any>,
     query?: Record<string, any>,

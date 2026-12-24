@@ -392,6 +392,13 @@ describe('PaymentsService fire-to-kitchen vs pedidos programados (QUI-989)', () 
             prepareFireContext: jest.fn(),
             fireOrderItemsInTx: jest.fn(),
             emitKitchenFiredAfterCommit: jest.fn(),
+            // QUI-1278: con la entrega por KDS en «No» no hay nada que enviar.
+            sendDeliveryLinesInTx: jest.fn().mockResolvedValue({
+              createdTicketIds: [],
+              joinedTicketIds: [],
+              orderItemIds: [],
+            }),
+            emitDeliveryTicketsAfterCommit: jest.fn().mockResolvedValue(undefined),
           },
         },
         {
@@ -791,6 +798,26 @@ describe('PaymentsService fire-to-kitchen vs pedidos programados (QUI-989)', () 
     expect(kitchenPendingArg(statusSpy)).toBe(false);
   });
 
+  it('QUI-1278: un pedido programado sin platos pero con una bebida de entrega por KDS queda abierto', async () => {
+    arrange(true, false);
+    (kitchenFire as any).sendDeliveryLinesInTx.mockResolvedValueOnce({
+      createdTicketIds: [],
+      joinedTicketIds: [],
+      orderItemIds: [77],
+    });
+    const statusSpy = jest
+      .spyOn(service, 'updateOrderPaymentStatus')
+      .mockResolvedValue(undefined as any);
+    await service.processPosPayment(dto(), posUser);
+    expect((kitchenFire as any).sendDeliveryLinesInTx).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Number),
+      expect.any(Number),
+      { allowScheduled: true, onlyScheduled: true, dryRun: true },
+    );
+    expect(kitchenPendingArg(statusSpy)).toBe(true);
+  });
+
   it('una venta no programada que dispara a cocina sigue quedando abierta', async () => {
     arrange(false);
     const statusSpy = jest
@@ -851,7 +878,7 @@ describe('PaymentsService fire-to-kitchen vs pedidos programados (QUI-989)', () 
               order: { id: 10, store_id: 1, stores: { organization_id: 55 } },
             }),
           }),
-          payments: model({ findFirst: jest.fn().mockResolvedValue(null) }),
+          $queryRaw: jest.fn().mockResolvedValue([{ id: 10 }]),
           orders: model({ update: jest.fn().mockResolvedValue(updated) }),
           order_items: model({
             findMany: jest.fn(async (args: any) => {

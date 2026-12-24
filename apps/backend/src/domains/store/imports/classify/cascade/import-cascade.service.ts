@@ -11,6 +11,7 @@ import {
   type MovementKind,
   isImportUnsupportedKind,
 } from '../../contracts/imports-contract';
+import { importMovementEnabled } from '../../contracts/import-decisions';
 import { IMPORT_CLASSIFIER_PROFILE } from '../../ai/import-ai.constants';
 import { ImportClassifierQuotaService } from '../../ai/import-classifier-quota.service';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
@@ -45,10 +46,13 @@ import {
   VENDIX_TEMPLATE_SYSTEM,
   defaultMovement,
   forcedTargetRule,
+  isProductTarget,
+  isStockHistory,
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
-import { SUPPLIER_DOCUMENT_HEADERS, SUPPLIER_NAME_HEADERS, findHeader } from './signatures';
+import { hasPayrollHeaders, hiddenSheetMayBePayroll, isPastStock, isSupplierDataHeader } from './signatures';
+import { maskClassifierText } from '../masker';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import { CascadeTargetCatalog, type CascadeTargetSpec } from './target-catalog';
@@ -58,6 +62,7 @@ import {
   IMPORT_IGNORE_COLUMN,
   IMPORT_IGNORE_COLUMN_LABEL,
   IMPORT_MOVEMENT_LABELS,
+  IMPORT_STOCK_FIELDS as STOCK_FIELDS,
   IMPORT_TARGET_LABELS,
   IMPORT_UNSUPPORTED_LABELS,
 } from './target-labels';
@@ -70,8 +75,6 @@ import {
 export const IMPORT_CASCADE_DEFERRED_KINDS = Symbol('IMPORT_CASCADE_DEFERRED_KINDS');
 export type CascadeDeferredKinds = Readonly<Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>>>;
 
-/** Fields of a non-inventory target that move stock: `column_movement` card (§5.3.2 b). */
-const STOCK_FIELDS = new Set(['stock_quantity', 'stock', 'initial_stock', 'quantity_on_hand']);
 const STOCK_MOVEMENTS: MovementKind[] = ['initial_stock', 'stock_count', 'stock_adjustment'];
 /** Column questions offer the fields of at most this many candidate targets. */
 const K_CANDIDATE_TARGETS = 3;
@@ -95,7 +98,7 @@ interface ColumnState {
   field: string | null;
   decided_by: Decider;
   confidence: number | null;
-  /** Pre-decided outside the target (derived supplier columns, empty columns). */
+  /** Pre-decided outside the target (supplier columns of products, empty columns). */
   fixed?: boolean;
 }
 
@@ -127,7 +130,8 @@ interface WorkTable {
   forced?: CascadeTableResult['status'];
   forcedKind?: string;
   payload: ReturnType<typeof buildClassifierPayload> | null;
-  supplierColumns: { name: number; document: number };
+  /** Indexes of the columns that name a supplier (§18.4.1). */
+  supplierColumns: number[];
 }
 
 function hasData(index: number, rows: readonly NormalizedRow[]): boolean {
@@ -151,6 +155,7 @@ function emptyResult(input: CascadeTableInput): CascadeTableResult {
     notices: [],
     classifier_payload: null,
     classifier_payload_sha256: null,
+    ...(input.row_ledger ? { row_ledger: input.row_ledger } : {}),
   };
 }
 
@@ -201,6 +206,8 @@ export class ImportCascadeService {
       organization_id: input.organization_id,
       user_id: input.user_id,
     };
+    // A corrected file starts from what the person decided in the old one.
+    if (this.persistence) await this.persistence.inheritCorrected(ref, input.tables);
     // A re-analysis classifies the tables whose target the person already
     // chose for THAT target (movement, columns, format), never another one.
     let effective = input;
@@ -242,7 +249,8 @@ export class ImportCascadeService {
         store_id: input.store_id,
         organization_id: input.organization_id,
         headers: table.headers,
-        format: table.format,
+        // The files inside a ZIP are looked up as the sheets they are.
+        format: table.format === 'zip' ? 'sheet' : table.format,
         target_key: table.target_key,
         movement: table.movement,
         columns,
@@ -252,7 +260,7 @@ export class ImportCascadeService {
 
   /** Classifies every table of the run. Never throws for lack of AI. */
   async classify(input: CascadeRunInput): Promise<CascadeRunResult> {
-    const specs = this.catalog.list();
+    const specs = this.enabledSpecs();
     const results: CascadeTableResult[] = [];
     const work: WorkTable[] = [];
     const k = { calls: 0, tokens: 0, estimated: false };
@@ -265,6 +273,10 @@ export class ImportCascadeService {
     // ── R ──
     for (const table of input.tables) {
       const result = emptyResult(table);
+      if (table.set_aside) {
+        results.push(this.setAsideResult(result, table));
+        continue;
+      }
       const person = this.personOutcome(result, table, input, specs);
       if (person?.done) {
         results.push(person.done);
@@ -290,6 +302,9 @@ export class ImportCascadeService {
       }
       if (rule.kind === 'unsupported') {
         const out = this.unsupportedResult(result, rule.unsupported_kind, 'rule', rule.profile?.system);
+        // Its rows are not staged: the header is what lets Revisar say why it does not load.
+        const said = rule.history_column ? table.table?.columns.find((c) => c.header === rule.history_column) : undefined;
+        if (said) out.column_map = [{ column: said.header, column_index: said.index, field: null, confidence: 1, decided_by: 'rule', history: true }];
         if (correctable) out.decisions = [this.kindCard(specs, `${UNSUPPORTED_CHOICE_PREFIX}${rule.unsupported_kind}`, 'rule', 1)];
         results.push(out);
         continue;
@@ -307,13 +322,16 @@ export class ImportCascadeService {
         results.push(result);
         continue;
       }
-      const w = this.startWork(table, rule, specs, byPerson);
-      work.push(w);
+      // What says it is history never gets here (§18.3): Revisar does not read the table again.
+      result.stock_history = false;
+      work.push(this.startWork(table, rule, specs, byPerson));
       results.push(result);
     }
 
     // ── C ──
     for (const w of work) {
+      // It may be history: only the person picks its module.
+      if (w.rule.undecided) continue;
       // A settled table still looks: a confirmed choice beats R's synonym guesses.
       const guessed = [...w.state.values()].some((c) => c.decided_by === 'rule' && c.confidence !== null && c.confidence < 1);
       if (this.isSettled(w) && !guessed) continue;
@@ -390,11 +408,24 @@ export class ImportCascadeService {
     // ── Assemble (U for what is left) ──
     for (const w of work) {
       const index = results.findIndex((r) => r.table_id === w.input.table_id);
-      const assembled = this.assemble(results[index], w, input, specs);
-      results.splice(index, 1, ...assembled);
+      results[index] = this.assemble(results[index], w, input, specs);
     }
 
     return { tables: results, k, ...(kStopped ? { k_stopped: kStopped } : {}) };
+  }
+
+  /**
+   * The catalog with the movements the scope opens (§16.1): cards, defaults,
+   * K and the remembered mappings only ever see those.
+   */
+  private enabledSpecs(): CascadeTargetSpec[] {
+    return this.catalog.list().map((spec) => ({
+      key: spec.key,
+      fields: spec.fields,
+      required_groups: spec.required_groups,
+      movements: spec.movements.filter((movement) => importMovementEnabled(movement)),
+      impact: (movement) => spec.impact(movement),
+    }));
   }
 
   // ─── The person's target (re-analysis) ────────────────────────────────────
@@ -436,6 +467,8 @@ export class ImportCascadeService {
       done.decisions = [personCard()];
       return { done };
     }
+    // A corrected file that turned out to be history does not follow the old choice (§18.3).
+    if (isStockHistory(table, this.profiles)) return null;
     const spec = specs.find((s) => s.key === value && !this.deferredKinds[s.key as ImportDeferredKind]);
     return spec ? { rule: forcedTargetRule(table, spec) } : null;
   }
@@ -456,13 +489,7 @@ export class ImportCascadeService {
       if (!dataColumns.includes(column.index))
         state.set(column.index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
     }
-    const headers = columns.map((c) => c.header);
-    // `findHeader` returns the array position; the column keeps its own index.
-    const indexAt = (position: number) => (position >= 0 ? columns[position].index : -1);
-    const supplierColumns = {
-      name: indexAt(findHeader(headers, SUPPLIER_NAME_HEADERS)),
-      document: indexAt(findHeader(headers, SUPPLIER_DOCUMENT_HEADERS)),
-    };
+    const supplierColumns = columns.filter((c) => isSupplierDataHeader(c.header)).map((c) => c.index);
     const w: WorkTable = {
       input,
       columns,
@@ -516,11 +543,12 @@ export class ImportCascadeService {
     w.target = target;
     w.targetBy = by;
     w.targetConfidence = confidence;
-    // Supplier columns of a products table derive the suppliers table
-    // (§5.3.1); suppliers need a name, so a lone «NIT proveedor» does not.
-    if (target === 'products' && w.supplierColumns.name >= 0 && specs.some((s) => s.key === 'suppliers')) {
-      for (const index of [w.supplierColumns.name, w.supplierColumns.document]) {
-        if (index >= 0) w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
+    // §18.4.1: the supplier of a product is not loaded from its column (no
+    // suppliers table is derived from it). The columns stay unmapped, without
+    // a card, and the table says how to load suppliers.
+    if (isProductTarget(target)) {
+      for (const index of w.supplierColumns) {
+        w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
       }
     }
   }
@@ -549,7 +577,8 @@ export class ImportCascadeService {
     // R decided another target: R wins, the remembered mapping does not apply.
     if (w.target && w.target !== hit.target_key) return;
     const spec = specs.find((s) => s.key === hit.target_key);
-    if (!spec) return;
+    // Remembered while its target was on: today it does not load (§5.6).
+    if (!spec || this.deferredKinds[spec.key]) return;
     // Deciding the target needs the same coverage R asks for: one or two
     // generic remembered headers («Nombre») never pick the module alone.
     if (!w.target && hit.columns.size < Math.max(1, w.dataColumns.length) * RULE_MIN_COVERAGE) return;
@@ -582,6 +611,7 @@ export class ImportCascadeService {
 
   /** What K would be asked about this table; `null` when nothing is open. */
   private kPlan(w: WorkTable, specs: readonly CascadeTargetSpec[], hint: ImportTargetKey | null) {
+    if (w.rule.undecided) return null;
     // R's own template is enough (§3.3): never an AI call, the rest is U.
     if (w.rule.source_system === VENDIX_TEMPLATE_SYSTEM && w.targetBy === 'rule') return null;
     const askTarget = !w.target;
@@ -659,6 +689,26 @@ export class ImportCascadeService {
     };
   }
 
+  /**
+   * A table nobody classifies (u6-21a). Its headers only go through the
+   * signatures of employees and payroll, for the permission of the download,
+   * and are not stored; those of a hidden sheet, with its name and, when it has
+   * no header, the text of its first rows. The name of a hidden sheet is
+   * stored masked: nobody sees it in the workbook.
+   */
+  private setAsideResult(result: CascadeTableResult, table: CascadeTableInput): CascadeTableResult {
+    const headers = (table.table?.columns ?? []).map((c) => c.header);
+    if (table.set_aside !== 'hidden_sheet') {
+      return { ...result, is_payroll: hasPayrollHeaders(headers), status: 'skipped', ignored_reason: 'totals' };
+    }
+    const is_payroll = hiddenSheetMayBePayroll({
+      headers,
+      sheet: table.sheet_name ?? table.locator,
+      rows: (table.table?.rows ?? []).map((row) => row.cells.map((cell) => cell.raw)),
+    });
+    return { ...this.unsupportedResult({ ...result, is_payroll }, 'hidden_sheet', 'rule'), locator: maskClassifierText(table.locator) };
+  }
+
   private targetOptions(specs: readonly CascadeTargetSpec[]): ImportDecisionOption[] {
     return specs
       .filter((s) => !this.deferredKinds[s.key as ImportDeferredKind])
@@ -668,15 +718,19 @@ export class ImportCascadeService {
   /**
    * Target card of a table recognised as deferred / unsupported
    * (`deferred:<kind>` / `unsupported:<kind>`), resolved: the person can move
-   * it to a module of the catalog from Revisar. It never counts in
-   * `can_confirm` (the table is outside it).
+   * it to a module of the catalog from Revisar, unless it is history (§18.3).
+   * It never counts in `can_confirm` (the table is outside it).
    */
   private kindCard(
     specs: readonly CascadeTargetSpec[],
     value: string,
     by: 'rule' | 'classifier',
     confidence: number | null,
+    /** K is not sure: every module stays on the card. */
+    doubtful = false,
   ): CascadeDecisionDraft {
+    const kind = value.startsWith(UNSUPPORTED_CHOICE_PREFIX) ? value.slice(UNSUPPORTED_CHOICE_PREFIX.length) : null;
+    const history = !doubtful && (isPastStock(kind) || (by === 'rule' && kind === 'other'));
     const label = value.startsWith(DEFERRED_CHOICE_PREFIX)
       ? IMPORT_DEFERRED_LABELS[value.slice(DEFERRED_CHOICE_PREFIX.length) as ImportDeferredKind]
       : IMPORT_UNSUPPORTED_LABELS[value.slice(UNSUPPORTED_CHOICE_PREFIX.length) as keyof typeof IMPORT_UNSUPPORTED_LABELS];
@@ -684,7 +738,10 @@ export class ImportCascadeService {
       kind: 'target',
       impact: 'low',
       status: 'resolved',
-      options: [...this.targetOptions(specs), { value, label: label ?? value }],
+      options: [
+        ...(history ? [] : this.targetOptions(specs)),
+        { value, label: label ?? value },
+      ],
       suggested: value,
       suggested_by: by,
       chosen: value,
@@ -698,7 +755,7 @@ export class ImportCascadeService {
     w: WorkTable,
     input: CascadeRunInput,
     specs: readonly CascadeTargetSpec[],
-  ): CascadeTableResult[] {
+  ): CascadeTableResult {
     const result: CascadeTableResult = { ...base, decisions: [], notices: [] };
     if (w.payload) {
       result.classifier_payload = w.payload;
@@ -722,7 +779,7 @@ export class ImportCascadeService {
           const out = this.deferredResult(result, kind, entry, 'classifier');
           out.target.confidence = confidence;
           out.decisions = [this.kindCard(specs, value, 'classifier', confidence)];
-          return [out];
+          return out;
         }
         if (entry) kindSuggestion = { value, confidence };
       }
@@ -732,7 +789,7 @@ export class ImportCascadeService {
           const out = this.unsupportedResult(result, kind, 'classifier');
           out.target.confidence = confidence;
           out.decisions = [this.kindCard(specs, value, 'classifier', confidence)];
-          return [out];
+          return out;
         }
         if (isImportUnsupportedKind(kind)) kindSuggestion = { value, confidence };
       }
@@ -749,7 +806,7 @@ export class ImportCascadeService {
     if (!w.target && kindSuggestion) {
       targetOpen = true;
       result.decisions.push({
-        ...this.kindCard(specs, kindSuggestion.value, 'classifier', kindSuggestion.confidence),
+        ...this.kindCard(specs, kindSuggestion.value, 'classifier', kindSuggestion.confidence, true),
         status: 'open',
         chosen: null,
         chosen_by: null,
@@ -959,7 +1016,7 @@ export class ImportCascadeService {
             impact: 'high',
             status: 'open',
             options: [
-              ...STOCK_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+              ...STOCK_MOVEMENTS.filter((m) => importMovementEnabled(m)).map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
               { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
             ],
             suggested: null,
@@ -1024,6 +1081,15 @@ export class ImportCascadeService {
       result.doubtful_columns.push(doubt.header);
     }
 
+    // A date column nobody ordered is staged in the order it was read with;
+    // that order travels as a suggestion, so its dates are always ISO in the
+    // preview and whoever knows better only changes the order (§7.7).
+    for (const doubt of w.doubts) {
+      if (doubt.kind !== 'date_order' || formatOps.some((op) => op.column_index === doubt.index)) continue;
+      const order = w.columns.find((c) => c.index === doubt.index)?.date_order;
+      if (order) formatOps.push({ op: 'date_order', column: doubt.header, column_index: doubt.index, order });
+    }
+
     result.column_map = columnMap;
     result.format_ops = formatOps;
 
@@ -1051,14 +1117,13 @@ export class ImportCascadeService {
     }
     if (result.doubtful_columns.length) notices.push({ key: IMPORT_CASCADE_NOTICES.doubtfulFormat });
 
-    const out: CascadeTableResult[] = [result];
-    const derived = this.derivedSuppliers(result, w, specs);
-    if (derived) {
-      notices.push({ key: IMPORT_CASCADE_NOTICES.productSupplierLinkLater });
-      out.push(derived);
+    const suppliers = w.target && isProductTarget(w.target) ? w.supplierColumns.filter((index) => w.dataColumns.includes(index)) : [];
+    if (suppliers.length) {
+      notices.push({ key: IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded });
+      result.supplier_columns = suppliers;
     }
     result.notices = notices;
-    return out;
+    return result;
   }
 
   /** The second column of an accepted split, mapped by the target's synonyms. */
@@ -1099,7 +1164,7 @@ export class ImportCascadeService {
         impact: 'high',
         status: 'open',
         options: [
-          ...STOCK_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+          ...STOCK_MOVEMENTS.filter((m) => importMovementEnabled(m)).map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
           { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
         ],
         suggested: null,
@@ -1126,58 +1191,5 @@ export class ImportCascadeService {
         chosen_by: null,
       });
     }
-  }
-
-  /**
-   * A products table with a «Proveedor» column derives a suppliers table:
-   * its distinct values are matched by NIT or name, or created (§5.3.1). The
-   * product–supplier link itself arrives later (e2-07).
-   */
-  private derivedSuppliers(
-    parent: CascadeTableResult,
-    w: WorkTable,
-    specs: readonly CascadeTargetSpec[],
-  ): CascadeTableResult | null {
-    if (parent.target.key !== 'products') return null;
-    const suppliers = specs.find((s) => s.key === 'suppliers');
-    if (!suppliers) return null;
-    const { name, document } = w.supplierColumns;
-    // `suppliers` requires a name: without it nothing could be created.
-    if (name < 0) return null;
-    const fields = new Set(suppliers.fields.map((f) => f.key));
-    const nameField = fields.has('name') ? 'name' : null;
-    if (!nameField) return null;
-    const documentField = ['tax_id', 'document_number'].find((f) => fields.has(f)) ?? null;
-    const headerOf = (index: number) => w.columns.find((c) => c.index === index)!.header;
-    const columnMap: CascadeColumnDecision[] = [];
-    const matchBy: string[] = [];
-    const fromColumns: string[] = [];
-    if (document >= 0 && documentField) {
-      columnMap.push({ column_index: document, column: headerOf(document), field: documentField, confidence: 1, decided_by: 'rule' });
-      matchBy.push(documentField);
-      fromColumns.push(headerOf(document));
-    }
-    {
-      columnMap.push({ column_index: name, column: headerOf(name), field: nameField, confidence: 1, decided_by: 'rule' });
-      matchBy.push(nameField);
-      fromColumns.push(headerOf(name));
-    }
-    const movement = defaultMovement(suppliers) ?? null;
-    return {
-      ...emptyResult(w.input),
-      table_id: `${parent.table_id}~suppliers`,
-      table_key: `${parent.table_key}.suppliers`.slice(0, 64),
-      target: { key: 'suppliers', decided_by: 'rule', confidence: 1 },
-      movement: {
-        kind: movement,
-        decided_by: movement ? 'rule' : null,
-        confidence: null,
-        alternatives: suppliers.movements.filter((m) => m !== movement),
-      },
-      column_map: columnMap,
-      derived: { from_table_id: parent.table_id, from_columns: fromColumns, match_by: matchBy, on_missing: 'create' },
-      notices: [{ key: IMPORT_CASCADE_NOTICES.productSupplierLinkLater }],
-      required_groups: suppliers.required_groups.map((g) => [...g]),
-    };
   }
 }

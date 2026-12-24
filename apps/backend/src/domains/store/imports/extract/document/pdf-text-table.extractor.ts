@@ -1130,7 +1130,9 @@ export class PdfTextTableExtractor implements Extractor {
   ) {}
 
   canHandle(src: ImportSourceMeta): boolean {
-    return src.format === 'pdf_text' || src.format === 'pdf_scan';
+    // Upload classes, finer than `ImportFormatClass` ('pdf'); not wired yet.
+    const format: string = src.format;
+    return format === 'pdf_text' || format === 'pdf_scan';
   }
 
   /**

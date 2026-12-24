@@ -33,6 +33,8 @@ export interface PaymentReceivedEvent {
   order_id: number;
   order_number: string;
   amount: number;
+  /** What really entered, when `amount` only carries the part that is booked. */
+  received_amount?: number;
   currency: string;
   payment_method: string;
 }

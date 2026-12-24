@@ -34,6 +34,7 @@ describe('StoreUserManagementService — minimal user columns in responses', () 
           throw error;
         }),
       } as never,
+      { afterPasswordSet: jest.fn() } as never,
     );
     jest.spyOn(service, 'findOne').mockResolvedValue({} as never);
   });
