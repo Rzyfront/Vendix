@@ -2412,6 +2412,7 @@ model payments {
   // Hospitality Suite (H3.5) — the deposit applied to a folio with this payment.
   lodging_deposit         lodging_deposits?
   service_deposit         service_deposits?
+  bank_reconciliation_matches bank_reconciliation_matches[]
 
   /// QUI-1284: persona de la tienda que recibió este pago. NULL en los pagos sin
   /// persona (en línea, webhooks, automáticos) y en los anteriores a la columna.
@@ -4803,6 +4804,7 @@ model expenses {
   expense_items      expense_items[]
   received_document_links received_document_links[] @relation("received_document_link_expense")
   received_document_match_allocations received_document_match_allocations[]
+  bank_reconciliation_matches bank_reconciliation_matches[]
 
   @@index([store_id, expense_date])
   @@index([organization_id, expense_date])
@@ -12025,6 +12027,13 @@ model bank_reconciliations {
   created_by   users?                        @relation("bank_reconciliations_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   matches      bank_reconciliation_matches[]
 
+  // QUI-1330: con qué se comparó el banco al cerrar. 'ledger' = saldo en
+  // libros; 'sales' = ventas y gastos (tienda sin contabilidad). NULL = abierta
+  // o cerrada con el método anterior.
+  closing_basis String?  @db.VarChar(10)
+  /// Saldo en libros al cerrar (solo 'ledger').
+  book_balance  Decimal? @db.Decimal(14, 2)
+
   @@index([bank_account_id, period_start])
 }
 
@@ -12038,14 +12047,23 @@ model bank_reconciliation_matches {
   notes               String?                             @db.VarChar(500)
   matched_at          DateTime?                           @default(now()) @db.Timestamp(6)
   matched_by_user_id  Int?
+  // QUI-1330: soporte cuando la tienda no lleva contabilidad.
+  payment_id          Int?
+  expense_id          Int?
 
   reconciliation   bank_reconciliations @relation(fields: [reconciliation_id], references: [id], onDelete: Cascade)
   bank_transaction bank_transactions    @relation(fields: [bank_transaction_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   accounting_entry accounting_entries?  @relation(fields: [accounting_entry_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   matched_by       users?               @relation("bank_reconciliation_matches_matched_by", fields: [matched_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
+  payment          payments?            @relation(fields: [payment_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  expense          expenses?            @relation(fields: [expense_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
   @@unique([reconciliation_id, bank_transaction_id])
   @@index([reconciliation_id])
+  @@index([accounting_entry_id])
+  @@index([payment_id])
+  @@index([expense_id])
 }
 
 // ===== FIXED ASSETS DOMAIN =====
