@@ -6,6 +6,11 @@ import {
   DocumentTypeCode,
 } from '@common/constants/document-types';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { resolveLineTotals } from '../../../common/money-kernel/tax-inclusive-math';
+import {
+  extractTypedRates,
+  TypedTaxRate,
+} from '../../../domains/store/taxes/utils/final-price.util';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import {
   cleanString,
@@ -196,21 +201,6 @@ function fullName(user: {
   return [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
 }
 
-/**
- * Suma de todas las tarifas de todas las categorías de impuesto asignadas.
- * Idéntica a `ProductsService.calculateFinalPrice`: el precio que Vexi cita
- * tiene que ser el mismo que muestra el catálogo, no una segunda opinión.
- */
-function totalTaxRate(assignments: any[] | undefined | null): number {
-  let rate = 0;
-  for (const assignment of assignments ?? []) {
-    for (const tax of assignment?.tax_categories?.tax_rates ?? []) {
-      rate += Number(tax.rate ?? 0);
-    }
-  }
-  return rate;
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // 2 y 5. PRODUCTOS — update_product_price, create_product
 // ─────────────────────────────────────────────────────────────────────────────
@@ -231,7 +221,7 @@ interface PriceTarget {
   newPrice: number;
   basePrice: number;
   activatesSale: boolean;
-  taxRate: number;
+  rates: TypedTaxRate[];
 }
 
 /** State kept by `update_product_price.compensate.capture`. */
@@ -244,10 +234,28 @@ interface PriceUndoSnapshot {
 }
 
 const PRICE_FIELD_LABELS: Record<PriceField, string> = {
-  base_price: 'Precio base (sin impuestos)',
-  sale_price: 'Precio de oferta (sin impuestos)',
-  price_override: 'Precio de la variante (sin impuestos)',
+  base_price: 'Precio base',
+  sale_price: 'Precio de oferta',
+  price_override: 'Precio de la variante',
 };
+
+/** El rótulo dice si el precio guardado ya trae el impuesto adentro. */
+function priceLabel(target: PriceTarget): string {
+  const charged = target.rates.filter((row) => Number(row.rate) > 0);
+  const included = charged.filter((row) => row.is_inclusive).length;
+  const taxes =
+    included === 0
+      ? 'sin impuestos'
+      : included === charged.length
+        ? 'impuestos incluidos'
+        : 'una parte del impuesto ya va incluida';
+  return `${PRICE_FIELD_LABELS[target.field]} (${taxes})`;
+}
+
+/** Lo que paga el cliente: la misma cuenta del catálogo y de la caja. */
+function publicPriceOf(target: PriceTarget): number {
+  return round2(resolveLineTotals(target.newPrice, target.rates).total);
+}
 
 export function createProductWriteTools(
   deps: ProductWriteToolDeps,
@@ -469,7 +477,7 @@ export function createProductWriteTools(
         newPrice,
         basePrice: referenceBase,
         activatesSale: applyTo === 'sale' && !isOnSale,
-        taxRate: totalTaxRate(product.product_tax_assignments),
+        rates: extractTypedRates(product),
       },
     };
   }
@@ -726,7 +734,7 @@ export function createProductWriteTools(
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Cambia el precio de venta de un producto o de una variante. Úsala para «sube el café a 4.500» o «bájale 15 % a las camisetas talla M». No la uses para descuentos por promoción (create_promotion) ni para precios por volumen o empaque (manage_product_price_tiers). Requiere el product_id (de find_products); si una variante tiene precio propio hay que indicar cuál; no puede haber stock apartado por pedidos en curso; la oferta debe ser menor que el precio normal. Acepta precio exacto (new_price) o porcentaje (percent_change); apply_to "sale" cambia la oferta y activa la promoción. Los precios van SIN impuestos. Devuelve el precio anterior, el nuevo y el precio al público. Ejemplo: product_id 12, percent_change 5.',
+        'Cambia el precio de venta de un producto o de una variante. Úsala para «sube el café a 4.500» o «bájale 15 % a las camisetas talla M». No la uses para descuentos por promoción (create_promotion) ni para precios por volumen o empaque (manage_product_price_tiers). Requiere el product_id (de find_products); si una variante tiene precio propio hay que indicar cuál; no puede haber stock apartado por pedidos en curso; la oferta debe ser menor que el precio normal. Acepta precio exacto (new_price) o porcentaje (percent_change); apply_to "sale" cambia la oferta y activa la promoción. El precio va como se guarda: si el producto tiene el impuesto incluido, es el precio al público y NO se le quita el impuesto; si el impuesto se suma, va sin impuestos. Devuelve el precio anterior, el nuevo y el precio al público. Ejemplo: product_id 12, percent_change 5.',
       parameters: {
         type: 'object',
         properties: {
@@ -742,7 +750,7 @@ export function createProductWriteTools(
           new_price: {
             type: 'number',
             description:
-              'Precio exacto SIN impuestos. Excluyente con percent_change.',
+              'Precio exacto, como se guarda: con impuesto incluido es lo que paga el cliente. Excluyente con percent_change.',
           },
           percent_change: {
             type: 'number',
@@ -773,7 +781,7 @@ export function createProductWriteTools(
         const changes: ToolPreview['changes'] = [
           {
             field: target.field,
-            label: PRICE_FIELD_LABELS[target.field],
+            label: priceLabel(target),
             from: target.currentPrice,
             to: target.newPrice,
           },
@@ -795,7 +803,6 @@ export function createProductWriteTools(
                   100,
               )
             : null;
-        const publicPrice = round2(target.newPrice * (1 + target.taxRate));
 
         const notes: string[] = [];
         if (variationPct !== null) {
@@ -804,8 +811,8 @@ export function createProductWriteTools(
           );
         }
         notes.push(
-          target.taxRate > 0
-            ? `Precio al público con impuestos: ${publicPrice}.`
+          target.rates.some((row) => Number(row.rate) > 0)
+            ? `Precio al público con impuestos: ${publicPriceOf(target)}.`
             : 'El producto no tiene impuestos asignados: el precio al público es el mismo.',
         );
 
@@ -865,16 +872,14 @@ export function createProductWriteTools(
           }
 
           return JSON.stringify({
-            summary: `${target.label}: ${PRICE_FIELD_LABELS[target.field]} ${target.currentPrice} → ${target.newPrice}.`,
+            summary: `${target.label}: ${priceLabel(target)} ${target.currentPrice} → ${target.newPrice}.`,
             data: {
               product_id: target.productId,
               product_variant_id: target.variantId,
               field: target.field,
               previous_price: target.currentPrice,
               new_price: target.newPrice,
-              public_price_with_tax: round2(
-                target.newPrice * (1 + target.taxRate),
-              ),
+              public_price_with_tax: publicPriceOf(target),
             },
             note: 'El precio se aplicó sobre el valor vigente en el momento de confirmar.',
           });
