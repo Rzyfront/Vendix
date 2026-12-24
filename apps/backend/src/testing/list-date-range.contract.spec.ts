@@ -1,3 +1,5 @@
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { RequestContextService } from '@common/context/request-context.service';
 import { MovementsService } from '../domains/store/inventory/movements/movements.service';
 import { PurchaseOrdersService } from '../domains/store/orders/purchase-orders/purchase-orders.service';
@@ -9,6 +11,7 @@ import { MembershipAccessService } from '../domains/store/membership-access/memb
 import { ReviewsService } from '../domains/store/reviews/reviews.service';
 import { ManufacturingOrdersService } from '../domains/store/manufacturing/orders/manufacturing-orders.service';
 import { resolveCreatedRange } from '../domains/store/customers/crm/conversations/crm-email-filters';
+import { OrgMovementQueryDto } from '../domains/organization/inventory/movements/dto/org-movement-query.dto';
 import { OrgMovementsService } from '../domains/organization/inventory/movements/org-movements.service';
 import { OrganizationOrdersService } from '../domains/organization/orders/organization-orders.service';
 import { OrganizationAuditService } from '../domains/organization/audit/audit.service';
@@ -36,6 +39,7 @@ function table(seen: Where[]) {
       return [];
     },
     count: async () => 0,
+    groupBy: async () => [],
   };
 }
 
@@ -48,7 +52,7 @@ const settings = {
   },
 };
 
-function client(name: string, seen: Where[]) {
+function client(name: string, seen: Where[]): Record<string, any> {
   return {
     ...settings,
     withoutScope: () => ({ ...settings, [name]: table(seen) }),
@@ -170,6 +174,62 @@ describe('Rango de fechas de las listas', () => {
       { gte: GTE_DAY, lte: LTE_DAY },
       { gte: GTE_HOUR, lte: LTE_HOUR },
     ]);
+  });
+
+  it('movimientos de la organización: tienda, tipos y búsqueda se cumplen a la vez', async () => {
+    const seen: Where[] = [];
+    const orgPrisma = client('inventory_movements', seen);
+    orgPrisma.inventory_movements = {
+      ...table(seen),
+      groupBy: async (args: { where: Where }) => {
+        seen.push(args.where);
+        return [
+          { movement_type: 'sale', _count: { _all: 30 } },
+          { movement_type: 'return', _count: { _all: 2 } },
+        ];
+      },
+    };
+    const query = plainToInstance(
+      OrgMovementQueryDto,
+      { store_id: '7', movement_type: 'sale,return', search: 'café' },
+      { enableImplicitConversion: true },
+    );
+    expect(validateSync(query)).toEqual([]);
+
+    const result = await bare(OrgMovementsService, {
+      orgPrisma: { ...orgPrisma, getScopedWhere: async () => ({ store_id: 7 }) },
+    }).findAll(query);
+
+    const [list, cards] = seen;
+    expect(cards).toEqual(list);
+    expect(list.movement_type).toEqual({ in: ['sale', 'return'] });
+    expect(list.OR).toBeUndefined();
+    expect(list.AND).toEqual([
+      {
+        OR: expect.arrayContaining([
+          { products: { name: { contains: 'café', mode: 'insensitive' } } },
+        ]),
+      },
+      {
+        OR: [
+          { from_location: { store_id: 7 } },
+          { to_location: { store_id: 7 } },
+        ],
+      },
+    ]);
+    expect(result.meta).toMatchObject({
+      total: 32,
+      by_type: { sale: 30, return: 2 },
+    });
+  });
+
+  it('movimientos de la organización: un tipo inventado se rechaza', () => {
+    const query = plainToInstance(
+      OrgMovementQueryDto,
+      { movement_type: 'sale,inventado' },
+      { enableImplicitConversion: true },
+    );
+    expect(validateSync(query)).toHaveLength(1);
   });
 
   it('órdenes de compra: por hora, y las guardadas sólo con el día cuentan en su día', async () => {
