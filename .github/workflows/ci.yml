@@ -1042,6 +1042,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/common/services/operating-scope-migration.postgres.integration.spec.ts
+      # Limpieza de fotos sin guardar: la consulta que decide qué se borra recorre
+      # unas 50 columnas; solo la base real muestra si alguna da error.
+      - name: Jest — limpieza de fotos sin guardar contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/common/public-images/unsaved-images.postgres.integration.spec.ts
       # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
       # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
       # Postgres, el trigger del candado, los únicos parciales y la carrera.
@@ -1392,6 +1399,13 @@ jobs:
           --include='**/ecommerce/pages/home/home.component.spec.ts'
           --include='**/ecommerce/utils/slider-profile-logo.util.spec.ts'
           --include='**/store/ecommerce/slider-profile-logo-save.spec.ts'
+          --include='**/shared/utils/compress-image.spec.ts'
+          --include='**/shared/services/image-upload.service.spec.ts'
+          --include='**/shared/components/image-source-modal/image-source-modal.component.spec.ts'
+          --include='**/store/products/services/product-image-uploads.service.spec.ts'
+          --include='**/store/products/services/products.service.bulk-images.spec.ts'
+          --include='**/store/products/utils/lighten-image-zip.spec.ts'
+          --include='**/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts'
           --include='**/workflows/pages/board-all-page/board-all-page.component.spec.ts'
           --include='**/workflows/pages/board-all-page/board-all.utils.spec.ts'
           --include='**/workflows/pages/templates-gallery-page/templates-gallery-page.component.spec.ts'
