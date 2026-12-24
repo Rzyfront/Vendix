@@ -4,6 +4,7 @@ import {
   conceptOf,
   explainLines,
   isAcquirer,
+  namesBankCost,
 } from './statement-causes.util';
 import {
   ReconciliationSupport,
@@ -68,6 +69,11 @@ describe('conceptOf · lo que dice la descripción', () => {
     ['SERVICIO PAGO A PROVEEDORES', 'bank_fee'],
     ['IVA SERVICIO BANCARIO', 'bank_fee_vat'],
     ['COMISION RETIRO CAJERO OTRO BANCO 0123', 'bank_fee'],
+    ['CUOTA MANEJO TARJETA VISA CLASICA 1234', 'bank_fee'],
+    ['CUOTA DE MANEJO NOVIEMBRE', 'bank_fee'],
+    ['CUOTA DE MANEJO TARJ DEB XXXX1234', 'bank_fee'],
+    ['INTERESES CREDITO ROTATIVO NO 123', 'interest_expense'],
+    ['INTERESES DE MORA', 'interest_expense'],
   ])('%s → %s', (description, concept) => {
     expect(conceptOf({ description, type: 'debit' })).toBe(concept);
   });
@@ -99,10 +105,40 @@ describe('conceptOf · lo que dice la descripción', () => {
     ['COSTO SERVICIO DE GRUA', 'debit'],
     ['IVA SERVICIO DE GRUA', 'debit'],
     ['SERVICIO PAGO A PROVEEDORES CARLOS RUIZ', 'debit'],
+    ['CUOTA MANEJO CREDITO JUAN PEREZ', 'debit'],
+    ['INTERESES CREDITO PEDRO GOMEZ', 'debit'],
     ['', 'debit'],
   ] as const)('ante la duda no hay causa: «%s»', (description, type) => {
     expect(conceptOf({ description, type })).toBeNull();
   });
+});
+
+describe('namesBankCost · cómo llama una persona al gasto', () => {
+  it.each([
+    'Cuota de manejo',
+    'Pago cuota de manejo noviembre',
+    'Comisiones bancarias noviembre 2026',
+    'Comisión Bancolombia',
+    'Comisión datáfono',
+    'Comisión Wompi',
+    'Gastos bancarios',
+    'Gasto 4x1000',
+    'Pago de gastos financieros',
+    'Financieros',
+  ])('%s: sí', (name) => expect(namesBankCost(name)).toBe(true));
+
+  it.each([
+    'Taxi mensajería',
+    'Fotocopias',
+    'Comisión Juan Pérez',
+    'Comisión vendedor noviembre',
+    'Asesoría financiera',
+    'Banco de alimentos',
+    'Pago',
+    'Gasto',
+    '',
+    null,
+  ])('%s: no', (name) => expect(namesBankCost(name)).toBe(false));
 });
 
 describe('isAcquirer', () => {

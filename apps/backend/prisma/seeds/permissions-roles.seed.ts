@@ -5865,7 +5865,7 @@ export async function seedPermissionsAndRoles(
       !p.name.startsWith('store:security:') &&
       // QUI-1284: corregir el vendedor sigue a la gestión de usuarios.
       p.name !== 'store:orders:seller:update' &&
-      // QUI-1330 (P11): reabrir lo conciliado es del dueño o del contador.
+      // QUI-1330 (P11): reabrir lo conciliado es del dueño, el administrador o el contador.
       p.name !== 'store:accounting:bank_reconciliation:reopen' &&
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
       // (PLAN-CRM §4.1).

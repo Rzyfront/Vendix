@@ -563,9 +563,17 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       id: number,
       date: string,
       amount: number,
-      { description = 'Cuota de manejo', paid = true, from = CASH } = {},
+      {
+        description = 'Cuota de manejo',
+        paid = true,
+        from = CASH,
+        category = null as Row | null,
+      } = {},
     ) => {
-      world.expense(id, date, amount, { description });
+      world.expense(id, date, amount, {
+        description,
+        expense_categories: category,
+      });
       const entry = (step: number, source: string, rows: Row[]) =>
         world.entry(id * 100 + step, date, 0, {
           source_type: source,
@@ -659,10 +667,110 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect(balance(CASH)).toBe(0);
     });
 
+    it.each([
+      ['COMISION TRANSFERENCIA', 'bank_fee', '2026-11-06', true],
+      ['COMISION TRANSFERENCIA', 'bank_fee', '2027-09-06', false],
+      ['4X1000', 'gmf', '2026-11-06', true],
+    ])(
+      'un taxi del mismo valor no reemplaza «%s» (%s, gasto del %s)',
+      async (description, concept, date, noticed) => {
+        world.reconciliation({ statement_balance: -15_000 });
+        fee(1, '2026-11-05', 15_000, description);
+        expense(12, date, 15_000, { description: 'Taxi mensajería' });
+        const key = `${concept}:debit:2026-11`;
+        const { proposals } = await overview();
+        expect(proposals).toMatchObject([{ key, amount: -15_000 }]);
+        expect(proposals[0].notice).toEqual(
+          noticed
+            ? expect.stringContaining(
+                'Gasto #12 · Taxi mensajería (06/11/2026)',
+              )
+            : undefined,
+        );
+        await world.adjustments.approve(1, [await choose(key)]);
+        // El taxi y la comisión: los dos gastos, y Caja sigue descontada.
+        expect(balance(FEES) + balance(GMF)).toBe(30_000);
+        expect(balance(CASH)).toBe(-15_000);
+        expect(balance(BANK_LEDGER_ACCOUNT)).toBe(-15_000);
+      },
+    );
+
+    it('un gasto cualquiera que suma varios cobros, o sin pagar, tampoco', async () => {
+      world.reconciliation({ statement_balance: -17_850 });
+      fee(1, '2026-11-05', 15_000, 'COMISION TRANSFERENCIA');
+      fee(2, '2026-11-05', 2_850, 'IVA COMISION TRANSFERENCIA');
+      expense(12, '2026-11-30', 17_850, { description: 'Papelería' });
+      expense(13, '2026-11-06', 15_000, { description: 'Taxi', paid: false });
+      expect(
+        (await overview()).proposals.map((item) => [item.concept, item.amount]),
+      ).toEqual([
+        ['bank_fee', -15_000],
+        ['bank_fee_vat', -2_850],
+      ]);
+    });
+
+    it.each([
+      { name: 'Gastos bancarios', account_code: null },
+      { name: 'Varios', account_code: '530505' },
+    ])('la categoría también dice que es del banco: %j', async (category) => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 15_000);
+      expense(12, '2026-11-06', 15_000, { description: 'Noviembre', category });
+      expect((await overview()).proposals).toMatchObject([
+        {
+          key: 'expense:1202',
+          recorded: [{ label: 'Gasto #12', date: '2026-11-06' }],
+        },
+      ]);
+    });
+
+    it('una cuota de manejo de otro mes avisa y no propone', async () => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 15_000);
+      expense(12, '2026-12-15', 15_000);
+      expect(await overview()).toMatchObject({
+        proposals: [],
+        causes: [
+          {
+            kind: 'already_recorded',
+            reason: expect.stringContaining('otra fecha'),
+          },
+        ],
+      });
+    });
+
+    it('con un solo NIT el dinero vuelve a la Caja de la tienda que pagó', async () => {
+      world.fiscal_scope = 'ORGANIZATION';
+      world.tables.bank_accounts[0].store_id = null;
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 15_000);
+      expense(12, '2026-11-06', 15_000);
+      for (const entry of entries()) entry.store_id = SISTER_STORE;
+      await world.adjustments.approve(1, [await choose('expense:1202')]);
+      expect(entries().at(-1)).toMatchObject({
+        store_id: null,
+        accounting_entry_lines: [
+          { account_id: CASH, debit_amount: 15_000, store_id: SISTER_STORE },
+          { account_id: BANK_LEDGER_ACCOUNT, store_id: null },
+        ],
+      });
+    });
+
+    it('con NIT por tienda, lo que registró la organización dice quién lo corrige', async () => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 15_000);
+      expense(12, '2026-11-06', 15_000);
+      for (const entry of entries()) entry.store_id = null;
+      expect(await overview()).toMatchObject({
+        proposals: [],
+        causes: [{ reason: expect.stringContaining('Pide a quien lleva su') }],
+      });
+    });
+
     it('si no era ese gasto, al descartarlo vuelve la comisión', async () => {
       world.reconciliation({ statement_balance: -15_000 });
       fee(1, '2026-11-05', 15_000);
-      expense(12, '2026-11-06', 15_000, { description: 'Taxi' });
+      expense(12, '2026-11-06', 15_000);
       const { key, bank_transaction_ids } = await choose('expense:1202');
       await world.adjustments.discard(1, { key, bank_transaction_ids });
       expect((await overview()).proposals).toMatchObject([
@@ -1609,6 +1717,19 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       await expect(world.statement.reopen(1, 'motivo')).rejects.toMatchObject(
         code(ErrorCodes.BANK_RECONCILIATION_REOPEN_NOT_ALLOWED),
       );
+    });
+
+    it('manda la tienda dueña de la cuenta, aunque la persona esté en otra', async () => {
+      world.fiscal_scope = 'ORGANIZATION';
+      world.locked_stores.add(STORE);
+      as({ store_id: SISTER_STORE });
+      expect((await findOne()).can_reopen).toBe(false);
+      await expect(world.statement.reopen(1, 'motivo')).rejects.toMatchObject(
+        code(ErrorCodes.BANK_RECONCILIATION_REOPEN_NOT_ALLOWED),
+      );
+      world.locked_stores.clear();
+      world.locked_stores.add(SISTER_STORE);
+      expect((await findOne()).can_reopen).toBe(true);
     });
 
     it('solo la última: con un mes posterior conciliado se reabre primero ese', async () => {

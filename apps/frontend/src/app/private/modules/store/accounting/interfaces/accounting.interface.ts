@@ -687,6 +687,16 @@ export interface AdjustmentProposal {
   account_fixed: boolean;
   /** Traslado: el movimiento del otro banco. */
   counterpart?: { bank_account_name: string; date: string; description: string };
+  /** El gasto que ya está en los libros y se pasa a este banco. */
+  recorded?: {
+    id: number;
+    label: string;
+    description: string;
+    date: string;
+    amount: number;
+  }[];
+  /** Otro registro por el mismo valor que conviene revisar antes de aprobar. */
+  notice?: string;
   /** Descuento de tarjetas: se reparte según el soporte antes de aprobar. */
   parts?: AdjustmentPart[];
 }

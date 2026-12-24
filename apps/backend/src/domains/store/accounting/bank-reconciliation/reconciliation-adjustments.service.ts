@@ -36,6 +36,8 @@ import {
   cardFeePartLabel,
   explainLines,
   money,
+  namesBankCost,
+  similarNotice,
 } from './statement-causes.util';
 import {
   NEIGHBOR_DAYS,
@@ -93,6 +95,8 @@ interface EntryPart {
   account_id: number;
   label: string;
   cents: number;
+  /** Solo si no es la del asiento. */
+  store_id?: number | null;
 }
 
 const signed = (line: Pick<StatementLine, 'type' | 'amount'>): number =>
@@ -197,6 +201,17 @@ export class ReconciliationAdjustmentsService {
             description: draft.counterpart.description,
           },
         }),
+        /** El gasto que ya está en los libros, para comparar los dos. */
+        ...(draft.recorded && {
+          recorded: draft.recorded.map((item) => ({
+            id: item.id,
+            label: item.label,
+            description: item.description,
+            date: item.date,
+            amount: item.amount,
+          })),
+        }),
+        ...(draft.similar && { notice: similarNotice(draft.similar) }),
         /** Se aprueba repartido, con los valores del soporte. */
         ...(draft.concept === 'card_fee' && {
           parts: CARD_FEE_PARTS.map((concept) => ({
@@ -786,6 +801,9 @@ export class ReconciliationAdjustmentsService {
           cents,
           origin: hidden ? 'hidden' : 'later',
           account_id: null,
+          store_id: null,
+          // Ya mueve este banco: no importa cómo se llame.
+          bank_cost: true,
         }),
       ];
     });
@@ -864,7 +882,12 @@ export class ReconciliationAdjustmentsService {
         source_type: true,
         source_id: true,
         accounting_entry_lines: {
-          select: { account_id: true, debit_amount: true, credit_amount: true },
+          select: {
+            account_id: true,
+            store_id: true,
+            debit_amount: true,
+            credit_amount: true,
+          },
         },
       },
     });
@@ -903,7 +926,12 @@ export class ReconciliationAdjustmentsService {
           organization_id,
           id: { in: live.map(({ expense_id }) => expense_id) },
         },
-        select: { id: true, description: true, expense_date: true },
+        select: {
+          id: true,
+          description: true,
+          expense_date: true,
+          expense_categories: { select: { name: true, account_code: true } },
+        },
       }),
       all.bank_accounts.findMany({
         where: {
@@ -928,7 +956,12 @@ export class ReconciliationAdjustmentsService {
       entry: Entry,
       paid: boolean,
       cents: number,
-      text: { label: string; description: string | null; date: Date },
+      text: {
+        label: string;
+        description: string | null;
+        date: Date;
+        bank_cost: boolean;
+      },
     ): RecordedCost[] => {
       const left = cents - (spent.get(entry.id) ?? 0);
       const accounts = credited(entry);
@@ -940,23 +973,25 @@ export class ReconciliationAdjustmentsService {
       ) {
         return [];
       }
+      const own =
+        policy.fiscal_scope === 'ORGANIZATION' || entry.store_id === own_store;
+      const source = entry.accounting_entry_lines.find(
+        (line) => toCents(line.credit_amount) > 0,
+      );
       return [
         this.recordedCost({
           id: entry.id,
           ...text,
           cents: -left,
-          origin: !paid
-            ? 'unpaid'
-            : accounts.some((id) => bank_ids.has(id))
-              ? 'other_bank'
-              : 'paid',
-          account_id:
-            paid &&
-            accounts.length === 1 &&
-            (policy.fiscal_scope === 'ORGANIZATION' ||
-              entry.store_id === own_store)
-              ? accounts[0]
-              : null,
+          origin: !own
+            ? 'organization'
+            : !paid
+              ? 'unpaid'
+              : accounts.some((id) => bank_ids.has(id))
+                ? 'other_bank'
+                : 'paid',
+          account_id: own && paid && accounts.length === 1 ? accounts[0] : null,
+          store_id: entryLineStoreId(source?.store_id, entry.store_id),
         }),
       ];
     };
@@ -974,6 +1009,10 @@ export class ReconciliationAdjustmentsService {
             label: `Gasto #${expense_id}`,
             description: expense?.description ?? null,
             date: expense?.expense_date ?? entry.entry_date,
+            bank_cost:
+              namesBankCost(expense?.description) ||
+              namesBankCost(expense?.expense_categories?.name) ||
+              !!expense?.expense_categories?.account_code?.startsWith('5305'),
           },
         );
       }),
@@ -997,6 +1036,8 @@ export class ReconciliationAdjustmentsService {
               label: entry.entry_number,
               description: entry.description,
               date: entry.entry_date,
+              // Su cuenta contable ya dice que es un costo del banco.
+              bank_cost: true,
             },
           ),
         ),
@@ -1030,7 +1071,10 @@ export class ReconciliationAdjustmentsService {
     description,
     cents,
     ...cost
-  }: Pick<RecordedCost, 'id' | 'label' | 'origin' | 'account_id'> & {
+  }: Pick<
+    RecordedCost,
+    'id' | 'label' | 'origin' | 'account_id' | 'store_id' | 'bank_cost'
+  > & {
     date: Date;
     description: string | null;
     /** Con el signo del banco. */
@@ -1309,9 +1353,21 @@ export class ReconciliationAdjustmentsService {
           ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT,
         );
       }
-      return [
-        { account_id, label: CONCEPT_LABELS[draft.concept], cents: total },
-      ];
+      const label = CONCEPT_LABELS[draft.concept];
+      // El dinero vuelve a la caja de la tienda que pagó cada gasto.
+      const by_store = new Map<number | null, number>();
+      for (const { store_id, amount } of draft.recorded ?? []) {
+        const cents = draft.recorded!.length === 1 ? total : toCents(amount);
+        by_store.set(store_id, (by_store.get(store_id) ?? 0) + cents);
+      }
+      return by_store.size === 0
+        ? [{ account_id, label, cents: total }]
+        : [...by_store].map(([store_id, cents]) => ({
+            account_id,
+            label,
+            cents,
+            store_id,
+          }));
     }
     const parts = (item.parts ?? []).map((part) => ({
       account_id: part.account_id,
@@ -1439,7 +1495,7 @@ export class ReconciliationAdjustmentsService {
     const line = (part: EntryPart, side: 'debit' | 'credit') => ({
       entry_id: entry.id,
       description: part.label,
-      store_id: entryLineStoreId(null, store_id),
+      store_id: entryLineStoreId(part.store_id, store_id),
       account_id: part.account_id,
       debit_amount: side === 'debit' ? part.cents / 100 : 0,
       credit_amount: side === 'credit' ? part.cents / 100 : 0,

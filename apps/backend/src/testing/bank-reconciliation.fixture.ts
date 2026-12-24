@@ -37,6 +37,8 @@ export class BankReconciliationWorld {
   enabled = true;
   /** P11: sin clave, se puede reabrir. */
   allow_reopen: boolean | undefined = undefined;
+  /** Tiendas que no dejan reabrir, además de lo anterior. */
+  readonly locked_stores = new Set<number>();
   accounting = true;
   fiscal_scope: 'STORE' | 'ORGANIZATION' = 'STORE';
   store_id = STORE;
@@ -646,18 +648,24 @@ export class BankReconciliationWorld {
         };
       },
     };
-    client.store_settings = {
-      findFirst: async () => ({
-        settings: {
-          bank_reconciliation: {
-            enabled: this.enabled,
-            ...(this.allow_reopen !== undefined && {
-              allow_reopen: this.allow_reopen,
-            }),
-          },
+    const settingsOf = (store_id: number) => ({
+      settings: {
+        bank_reconciliation: {
+          enabled: this.enabled,
+          ...(this.allow_reopen !== undefined && {
+            allow_reopen: this.allow_reopen,
+          }),
+          ...(this.locked_stores.has(store_id) && { allow_reopen: false }),
         },
-        stores: { timezone: 'America/Bogota' },
-      }),
+      },
+      stores: { timezone: 'America/Bogota' },
+    });
+    // El cliente de la tienda solo lee la configuración de la suya.
+    client.store_settings = {
+      findFirst: async () => settingsOf(this.store_id),
+    };
+    unscoped.store_settings = {
+      findFirst: async ({ where }: Row) => settingsOf(where.store_id),
     };
     unscoped.ai_engine_applications = {
       findUnique: async () => ({ is_active: this.ai_active }),

@@ -35,21 +35,28 @@ export class BankReconciliationAccessService {
     return (await this.settings())?.enabled === true;
   }
 
-  /** P11: la tienda puede decidir que nadie reabre. */
-  async allowsReopen(): Promise<boolean> {
-    const settings = await this.settings();
+  /**
+   * P11: la tienda puede decidir que nadie reabre. En una cuenta con dueña
+   * manda ella, aunque la persona esté en otra tienda.
+   */
+  async allowsReopen(owner_store_id?: number | null): Promise<boolean> {
+    const settings = await this.settings(owner_store_id);
     return settings !== null && settings.allow_reopen !== false;
   }
 
   /** `null` = no se pudo leer. */
-  private async settings(): Promise<{
+  private async settings(owner_store_id?: number | null): Promise<{
     enabled?: unknown;
     allow_reopen?: unknown;
   } | null> {
-    const store_id = RequestContextService.getContext()?.store_id;
+    const current = RequestContextService.getContext()?.store_id;
+    const store_id = owner_store_id ?? current;
     if (!store_id) return null;
     try {
-      const row = await this.prisma.store_settings.findFirst({
+      // Quien llama ya comprobó que la cuenta de esa tienda está a su cargo.
+      const db =
+        store_id === current ? this.prisma : this.prisma.withoutScope();
+      const row = await db.store_settings.findFirst({
         where: { store_id },
         select: { settings: true },
       });

@@ -115,6 +115,12 @@ const cents = (value: number): number => Math.round(value * 100);
               } @else {
                 <span class="block text-xs text-text-secondary">{{ item.reason }}</span>
               }
+              @if (item.notice) {
+                <span class="mt-1 flex items-start gap-1 text-xs font-semibold text-text-primary" data-testid="notice">
+                  <app-icon name="alert-triangle" [size]="14" class="shrink-0 text-warning"></app-icon>
+                  {{ item.notice }}
+                </span>
+              }
             </span>
             <span
               class="whitespace-nowrap text-sm font-bold"
@@ -125,7 +131,7 @@ const cents = (value: number): number => Math.round(value * 100);
           </div>
 
           @if (card.lines.length + item.supports.length > 0) {
-            @if (!item.counterpart) {
+            @if (!comparable(item)) {
               <button
                 type="button"
                 class="flex min-h-11 w-full items-center gap-2 border-t border-border px-3 text-left text-xs font-semibold text-text-secondary"
@@ -139,7 +145,7 @@ const cents = (value: number): number => Math.round(value * 100);
                 {{ detailLabel(card) }}
               </button>
             }
-            @if (item.counterpart || isOpen(item.key)) {
+            @if (comparable(item) || isOpen(item.key)) {
               <ul class="max-h-72 overflow-y-auto border-t border-border bg-surface-secondary/50">
                 @for (row of card.lines; track row.line.id) {
                   <li>
@@ -155,7 +161,7 @@ const cents = (value: number): number => Math.round(value * 100);
                       <span class="min-w-0 flex-1">
                         <span
                           class="block text-sm text-text-primary"
-                          [class]="item.counterpart ? 'break-words' : 'truncate'"
+                          [class]="comparable(item) ? 'break-words' : 'truncate'"
                           >{{ row.line.description }}</span
                         >
                         <span class="block text-xs text-text-secondary">{{
@@ -180,6 +186,21 @@ const cents = (value: number): number => Math.round(value * 100);
                     </span>
                     <span class="whitespace-nowrap text-sm text-text-primary">{{
                       signed(-item.amount)
+                    }}</span>
+                  </li>
+                }
+                @for (expense of item.recorded; track expense.id) {
+                  <li class="flex min-h-11 items-center gap-3 px-3 py-1.5" data-testid="recorded">
+                    <span class="min-w-0 flex-1">
+                      <span class="block break-words text-sm text-text-primary">{{
+                        expense.description || expense.label
+                      }}</span>
+                      <span class="block text-xs text-text-secondary">
+                        {{ expense.label }} · {{ expense.date | date: 'dd/MM/yyyy' : 'UTC' }}
+                      </span>
+                    </span>
+                    <span class="whitespace-nowrap text-sm text-text-primary">{{
+                      money(expense.amount)
                     }}</span>
                   </li>
                 }
@@ -409,6 +430,11 @@ export class ReconciliationAdjustmentsComponent {
 
   isSelected(card: ProposalCard): boolean {
     return card.ready && this.selected().has(card.proposal.key);
+  }
+
+  /** Con los dos lados a la vista: la persona los compara antes de aprobar. */
+  comparable(item: AdjustmentProposal): boolean {
+    return !!item.counterpart || !!item.recorded?.length;
   }
 
   isOpen(key: string): boolean {

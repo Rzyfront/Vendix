@@ -1414,6 +1414,45 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(other).toContain('+$10');
     });
 
+    it('E3 · un gasto ya registrado se ve junto al movimiento del banco sin abrir nada', () => {
+      renderAdjustments({
+        proposals: [
+          fee({
+            key: 'expense:1202',
+            concept: 'recorded_expense',
+            bank_transaction_ids: [1],
+            amount: -10,
+            account_fixed: true,
+            recorded: [
+              {
+                id: 1202,
+                label: 'Gasto #12',
+                description: 'Cuota de manejo',
+                date: '2026-11-06',
+                amount: 10,
+              },
+            ],
+          }),
+        ],
+      });
+      tab('Ajustes');
+      const text = all('proposal')[0].textContent;
+      expect(text).toContain('Cuota 1');
+      expect(text).not.toContain('1 movimiento');
+      const expense = all('recorded')[0].textContent;
+      expect(expense).toContain('Cuota de manejo');
+      expect(expense).toContain('Gasto #12 · 06/11/2026');
+      expect(all('notice').length).toBe(0);
+    });
+
+    it('E3 · avisa de un gasto por el mismo valor', () => {
+      renderAdjustments({
+        proposals: [fee({ notice: 'Mismo valor que Gasto #12 · Taxi (06/11/2026)' })],
+      });
+      tab('Ajustes');
+      expect(all('notice')[0].textContent).toContain('Gasto #12 · Taxi');
+    });
+
     it('E3 · doble toque en aprobar envía una sola vez', async () => {
       renderAdjustments({ proposals: [fee()] });
       tab('Ajustes');

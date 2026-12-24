@@ -1172,8 +1172,10 @@ export class StatementReconciliationService {
     if (this.isPreviousMethod(reconciliation)) {
       return 'Se cerró con el método anterior y no se puede reabrir.';
     }
-    if (!(await this.access.allowsReopen())) {
-      return 'Esta tienda no permite reabrir conciliaciones.';
+    if (
+      !(await this.access.allowsReopen(reconciliation.bank_account.store_id))
+    ) {
+      return 'La tienda de esta cuenta no permite reabrir conciliaciones.';
     }
     const later = await db.bank_reconciliations.findFirst({
       where: {
