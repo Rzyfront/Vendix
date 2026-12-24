@@ -21,7 +21,6 @@ export const PUBLIC_IMAGE_PREFIX = 'public/img/';
 const STORE_FOLDERS: ReadonlyArray<readonly [string, PublicImageKind]> = [
   ['products/', 'photo'],
   ['categories/', 'photo'],
-  ['lodging/', 'photo'],
   ['ecommerce/slider/', 'banner'],
   ['brands/', 'logo'],
   ['logos/', 'logo'],

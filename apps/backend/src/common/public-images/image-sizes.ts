@@ -39,6 +39,17 @@ export interface BuiltImageSizes {
 /** La imagen no se puede convertir (dañada, animada…): se queda como está. */
 export class UnsupportedPublicImageError extends Error {}
 
+/**
+ * El archivo original ya es WebP, está derecho y no trae datos ocultos: se puede
+ * publicar tal cual. (`exif` y `xmp` pueden llevar la ubicación GPS.)
+ */
+const isCleanWebp = (meta: import('sharp').Metadata): boolean =>
+  meta.format === 'webp' &&
+  !meta.exif &&
+  !meta.xmp &&
+  !meta.iptc &&
+  (meta.orientation ?? 1) === 1;
+
 /** Anchos a crear: los de la receta por debajo de la original, y la original. */
 export function pickWidths(kind: PublicImageKind, original: number): number[] {
   const max = WIDTHS[kind][WIDTHS[kind].length - 1];
@@ -58,6 +69,9 @@ export function imageFingerprint(source_key: string, source: Buffer): string {
 /**
  * Crea los tamaños WebP de una imagen. `rotate()` endereza las fotos de celular
  * y sharp descarta los metadatos (también la ubicación GPS) al no pedirlos.
+ *
+ * Volver a comprimir una imagen que ya venía liviana puede dejarla más pesada:
+ * ningún tamaño publicado pesa más que el original si este se puede publicar.
  */
 export async function buildImageSizes(
   source_key: string,
@@ -95,5 +109,12 @@ export async function buildImageSizes(
       .toBuffer();
     files.push({ width: target, buffer });
   }
-  return { width, height, hash: imageFingerprint(source_key, source), files };
+  const hash = imageFingerprint(source_key, source);
+  if (!isCleanWebp(meta)) return { width, height, hash, files };
+
+  const lighter = files.filter((file) => file.buffer.length < source.length);
+  if (lighter[lighter.length - 1]?.width !== files[files.length - 1].width) {
+    lighter.push({ width, buffer: source });
+  }
+  return { width, height, hash, files: lighter };
 }

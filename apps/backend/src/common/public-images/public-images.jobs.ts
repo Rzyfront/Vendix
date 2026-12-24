@@ -3,11 +3,14 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Cron } from '@nestjs/schedule';
 import { Job, Queue } from 'bullmq';
-import { createHash } from 'crypto';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { S3_FILE_DELETED, S3_IMAGE_UPLOADED, S3Service } from '../services/s3.service';
 import { IMAGE_SIZES_RECIPE } from './image-sizes';
-import { PublicImageReferenceDb, backfillPublicImages } from './public-image-backfill';
+import {
+  PublicImageCleanupDb,
+  backfillPublicImages,
+  removeUnusedPublicImages,
+} from './public-image-backfill';
 import { classifyPublicImage } from './public-image-policy';
 import { PublicImagesService } from './public-images.service';
 
@@ -42,8 +45,8 @@ export class PublicImagesListener {
         'build',
         { key },
         {
-          // BullMQ no admite `:` en el id; la ruta puede traerlo.
-          jobId: createHash('sha1').update(key).digest('hex'),
+          // Sin `jobId`: BullMQ descartaría la segunda subida en la misma ruta
+          // si la primera está en curso o falló, y quedaría la foto vieja.
           attempts: 3,
           backoff: { type: 'exponential', delay: 10_000 },
           removeOnComplete: true,
@@ -83,6 +86,7 @@ export class PublicImagesProcessor extends WorkerHost {
 /**
  * Repaso nocturno de las tiendas encendidas: recoge lo que la cola no alcanzó y
  * las fotos creadas con Vex, que son públicas solo al usarse en un producto.
+ * Antes quita las copias de imágenes que ya nadie usa, de cualquier tienda.
  */
 @Injectable()
 export class PublicImagesNightlyJob {
@@ -98,15 +102,17 @@ export class PublicImagesNightlyJob {
   /** 2:30 a. m. en Colombia. Como todo `@Cron`, no corre en el rol `api`. */
   @Cron('30 7 * * *', { timeZone: 'UTC' })
   async handle(): Promise<void> {
-    if (this.running || !this.images.config.base_url) return;
+    if (this.running) return;
     this.running = true;
     try {
+      await this.removeUnused();
+      if (!this.images.config.base_url) return;
       const stores = await this.prisma.stores.findMany({ select: { id: true } });
       const store_ids = stores.map((s) => s.id).filter((id) => this.images.config.allows(id));
       if (store_ids.length === 0) return;
       const report = await backfillPublicImages(
         {
-          db: this.prisma as unknown as PublicImageReferenceDb,
+          db: this.prisma as unknown as PublicImageCleanupDb,
           bucket: this.s3.getBucketName(),
           recipe: IMAGE_SIZES_RECIPE,
           generate: (key, options) => this.images.generate(key, options),
@@ -121,6 +127,20 @@ export class PublicImagesNightlyJob {
       this.logger.error(`Falló el repaso de imágenes: ${(error as Error)?.message}`);
     } finally {
       this.running = false;
+    }
+  }
+
+  /** Corre aunque la entrega esté apagada: lo que ya no se usa no sigue público. */
+  private async removeUnused(): Promise<void> {
+    try {
+      const removed = await removeUnusedPublicImages(
+        this.prisma as unknown as PublicImageCleanupDb,
+        this.s3.getBucketName(),
+        (key) => this.images.remove(key),
+      );
+      if (removed > 0) this.logger.log(`Copias públicas sin uso quitadas: ${removed}`);
+    } catch (error) {
+      this.logger.error(`Falló la limpieza de copias sin uso: ${(error as Error)?.message}`);
     }
   }
 }

@@ -20,7 +20,6 @@ export interface PublicImageReferenceDb {
   brands: { findMany(args: object): Promise<{ logo_url: string | null }[]> };
   stores: { findMany(args: object): Promise<{ logo_url: string | null }[]> };
   store_settings: { findMany(args: object): Promise<{ settings: unknown }[]> };
-  lodging_unit_types: { findMany(args: object): Promise<{ images: string[] }[]> };
   public_image_sizes: {
     findMany(args: object): Promise<({ source_key: string; recipe: string } & StoreRow)[]>;
   };
@@ -75,7 +74,7 @@ export async function listPublicImageReferences(
     if (rows.length < PAGE) break;
     last = rows[rows.length - 1].id;
   }
-  const [categories, brands, stores, settings, rooms] = [
+  const [categories, brands, stores, settings] = [
     await db.categories.findMany({ where: { ...store, image_url: { not: null } }, select: { image_url: true } }),
     await db.brands.findMany({ where: { ...store, logo_url: { not: null } }, select: { logo_url: true } }),
     await db.stores.findMany({
@@ -83,15 +82,65 @@ export async function listPublicImageReferences(
       select: { logo_url: true },
     }),
     await db.store_settings.findMany({ where: store, select: { settings: true } }),
-    await db.lodging_unit_types.findMany({ where: store, select: { images: true } }),
   ];
   categories.forEach((row) => add(row.image_url));
   brands.forEach((row) => add(row.logo_url));
   stores.forEach((row) => add(row.logo_url));
   settings.forEach((row) => settingsImages(row.settings).forEach((url) => add(url)));
-  rooms.forEach((row) => row.images.forEach((url) => add(url)));
 
   return [...found].map(([key, used_by_product]) => ({ key, used_by_product }));
+}
+
+/** Lo que además hace falta para saber si una imagen sigue en uso. */
+export interface PublicImageCleanupDb extends PublicImageReferenceDb {
+  organizations: { findMany(args: object): Promise<{ logo_url: string | null }[]> };
+  organization_settings: { findMany(args: object): Promise<{ settings: unknown }[]> };
+  domain_settings: { findMany(args: object): Promise<{ config: unknown }[]> };
+}
+
+/** Todos los textos de una configuración, a cualquier profundidad. */
+function textsIn(node: unknown): string[] {
+  if (typeof node === 'string') return [node];
+  if (node === null || typeof node !== 'object') return [];
+  return Object.values(node).flatMap(textsIn);
+}
+
+/** Una foto recién subida puede no estar guardada aún en su formulario. */
+const UNUSED_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Quita la copia pública de las imágenes que ya nadie usa: al cambiar la foto
+ * de una categoría, marca, logo o banner, la anterior no debe seguir pública.
+ * Revisa el uso en todas las tiendas y nunca toca la original. Si se equivocara,
+ * la pantalla usa la foto completa y el repaso vuelve a crear la copia.
+ */
+export async function removeUnusedPublicImages(
+  db: PublicImageCleanupDb,
+  bucket: string,
+  remove: (key: string) => Promise<void>,
+  now = Date.now(),
+): Promise<number> {
+  const rows = await db.public_image_sizes.findMany({
+    where: { updated_at: { lt: new Date(now - UNUSED_AFTER_MS) } },
+    select: { source_key: true },
+  });
+  if (rows.length === 0) return 0;
+
+  const used = new Set((await listPublicImageReferences(db, bucket, null)).map((ref) => ref.key));
+  const settings = [
+    ...(await db.organizations.findMany({ select: { logo_url: true } })),
+    ...(await db.organization_settings.findMany({ select: { settings: true } })),
+    ...(await db.domain_settings.findMany({ select: { config: true } })),
+    ...(await db.store_settings.findMany({ select: { settings: true } })),
+  ];
+  for (const text of settings.flatMap(textsIn)) {
+    const key = extractS3KeyFromUrl(text, bucket);
+    if (key) used.add(key);
+  }
+
+  const unused = rows.filter((row) => !used.has(row.source_key));
+  for (const row of unused) await remove(row.source_key);
+  return unused.length;
 }
 
 export interface BackfillOptions {

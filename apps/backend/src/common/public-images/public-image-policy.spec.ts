@@ -8,7 +8,6 @@ describe('lista permitida de imágenes públicas', () => {
     [`${STORE}/products/pizza-1.webp`, 'photo', 94],
     [`${STORE}/products/12/pizza-1.webp`, 'photo', 94],
     [`${STORE}/categories/1-bebidas.webp`, 'photo', 94],
-    [`${STORE}/lodging/1-suite.webp`, 'photo', 94],
     [`${STORE}/ecommerce/slider/1-promo.webp`, 'banner', 94],
     [`${STORE}/brands/1-marca.webp`, 'logo', 94],
     [`${STORE}/logos/1-logo.png`, 'logo', 94],
@@ -25,6 +24,8 @@ describe('lista permitida de imágenes públicas', () => {
     [`${STORE}/marketing/anuncios/1.webp`],
     [`${STORE}/marketing/email-templates/1.png`],
     [`${STORE}/favicons/1.png`],
+    // Ninguna pantalla usa aún la copia de las habitaciones.
+    [`${STORE}/lodging/1-suite.webp`],
     [`${STORE}/branding/pwa/icon-192.png`],
     ['organizations/acme-1/users/7/avatars/1.webp'],
     ['organizations/acme-1/support/3/1.webp'],

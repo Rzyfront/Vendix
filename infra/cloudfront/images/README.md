@@ -81,10 +81,10 @@ node dist/src/scripts/images/build-public-images.js --stores=94,34 --sample=20
 node dist/src/scripts/images/build-public-images.js --stores=94,34 --run --limit=5
 ```
 
-Toma una huella creada (`select hash from public_image_sizes limit 1`) y un comprobante **de prueba**:
+Toma una huella y un ancho creados (`select hash, widths[1] from public_image_sizes where width > 0 limit 1`) y un comprobante **de prueba**:
 
 ```bash
-./verify.sh "https://$IMAGE_HOST/img/<huella>/160.webp" "<ruta del comprobante de prueba>"
+./verify.sh "https://$IMAGE_HOST/img/<huella>/<ancho>.webp" "<ruta del comprobante de prueba>"
 ```
 
 Todo debe salir con ✔. Si un archivo privado abre, no sigas: ve a «Volver atrás».
@@ -115,6 +115,8 @@ node dist/src/scripts/images/build-public-images.js --all --run --limit=2000
 ```
 
 Repite hasta que diga 0 convertidas. Luego usa `PUBLIC_IMAGES_STORES=all` y reinicia. Desde ahí, cada foto nueva se convierte al subirla y un repaso nocturno (2:30 a. m. en Colombia) recoge lo pendiente de las tiendas encendidas.
+
+El mismo repaso borra las copias de fotos que ya nadie usa (por ejemplo, un banner cambiado), un día después de creadas o más. CloudFront puede seguir mostrando una copia borrada a quien tenga el enlace, mientras dure su caché. Si una foto debe salir ya, después de borrarla invalida `/img/<huella>/*`.
 
 ## Costo
 

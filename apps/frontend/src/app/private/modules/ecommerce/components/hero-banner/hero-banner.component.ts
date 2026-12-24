@@ -147,11 +147,11 @@ export class HeroBannerComponent implements OnInit {
     };
   }
 
-  /** Altos del banner en hero-banner.component.scss (el mayor, con logo). */
+  /** Altos máximos del banner en hero-banner.component.scss, con y sin logo. */
   protected heroDisplay(): string {
     return coverDisplay(this.banner_config.image_url_sizes, [
       { media: '(min-width: 768px)', height: 448 },
-      { height: 212 },
+      { height: this.profileLogo() ? 212 : 176 },
     ]);
   }
 

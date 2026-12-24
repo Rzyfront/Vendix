@@ -19,7 +19,8 @@ const SIZES_HOST = 'img-lab.vendix.online';
 const DISHES = 153; // tamaño de la carta que se midió en el plan
 const SIZES = {
   foto: { widths: [160, 320, 480, 800, 1200], width: 1200, height: 1200 },
-  banner: { widths: [160, 320, 480, 800, 1200], width: 1200, height: 520 },
+  // Medidas y peso del banner de ejemplo del plan: ya llega bien comprimido.
+  banner: { widths: [160, 320, 480, 800, 1200, 1531], width: 1531, height: 656 },
   logo: { widths: [160, 240], width: 240, height: 120 },
 };
 const TYPES = {
@@ -40,7 +41,9 @@ function makeCertificate(dir) {
   return { key: fs.readFileSync(key), cert: pem, spkiHash: createHash('sha256').update(spki).digest('base64') };
 }
 
-/** Fotos inventadas con el peso de las reales (~147 kB a 1200 px). */
+const BANNER_BYTES = 61_500;
+
+/** Fotos inventadas con el peso de las reales (~147 kB a 1200 px; banner ~61 kB). */
 async function makePhotos() {
   const sharp = require('sharp');
   const cells = 150;
@@ -55,9 +58,16 @@ async function makePhotos() {
     for (const w of widths) sizes[`${kind}/${w}`] = await sharp(source).resize({ width: w }).webp({ alphaQuality: 100, ...options }).toBuffer();
   };
   const webp = (w, h, quality) => sharp(base).resize(w, h, { fit: 'cover' }).webp({ quality }).toBuffer();
-  const [full, banner, logo] = [await webp(1200, 1200, 72), await webp(1200, 520, 85), await webp(240, 120, 80)];
+  const [full, logo] = [await webp(1200, 1200, 72), await webp(240, 120, 80)];
+  let banner;
+  for (let quality = 85; quality > 0 && !(banner?.length <= BANNER_BYTES); quality -= 5) banner = await webp(1531, 656, quality);
   await build('foto', full, SIZES.foto.widths, { quality: 65 });
   await build('banner', banner, SIZES.banner.widths, { quality: 78, smartSubsample: true });
+  // Como el backend: ningún tamaño pesa más que un original que ya venía liviano.
+  const heavy = SIZES.banner.widths.filter((w) => sizes[`banner/${w}`].length >= banner.length);
+  heavy.forEach((w) => delete sizes[`banner/${w}`]);
+  if (heavy.includes(SIZES.banner.width)) sizes[`banner/${SIZES.banner.width}`] = banner;
+  SIZES.banner.widths = SIZES.banner.widths.filter((w) => sizes[`banner/${w}`]);
   await build('logo', logo, SIZES.logo.widths, { quality: 90, smartSubsample: true });
   return { full, banner, logo, sizes };
 }

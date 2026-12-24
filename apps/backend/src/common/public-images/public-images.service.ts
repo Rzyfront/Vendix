@@ -7,6 +7,7 @@ import {
   IMAGE_SIZES_RECIPE,
   UnsupportedPublicImageError,
   buildImageSizes,
+  imageFingerprint,
 } from './image-sizes';
 import { PUBLIC_IMAGE_PREFIX, classifyPublicImage } from './public-image-policy';
 import { PublicImagesConfig, readPublicImagesConfig } from './public-images.config';
@@ -66,6 +67,8 @@ export class PublicImagesService {
       select: { source_key: true, hash: true, width: true, height: true, widths: true },
     });
     for (const row of rows) {
+      // Sin anchos = imagen que no se puede convertir: se ve como hoy.
+      if (row.widths.length === 0) continue;
       found.set(row.source_key, {
         // CloudFront antepone `/public`: su origen no alcanza otra carpeta.
         base: `${base_url}/img/${row.hash}/`,
@@ -132,10 +135,34 @@ export class PublicImagesService {
       };
     } catch (error) {
       if (error instanceof UnsupportedPublicImageError) {
+        await this.markUnsupported(key, image.store_id, source);
+        // Si antes había otra foto en esta ruta, su copia ya no corresponde.
+        if (previous) await this.deleteSizes(previous);
         return { status: 'skipped', reason: error.message };
       }
       throw error;
     }
+  }
+
+  /** Anota que no se puede convertir, para no descargarla otra vez cada noche. */
+  private async markUnsupported(
+    key: string,
+    store_id: number | null,
+    source: Buffer,
+  ): Promise<void> {
+    const data = {
+      store_id,
+      recipe: IMAGE_SIZES_RECIPE,
+      hash: imageFingerprint(key, source),
+      width: 0,
+      height: 0,
+      widths: [],
+    };
+    await this.prisma.public_image_sizes.upsert({
+      where: { source_key: key },
+      create: { source_key: key, ...data },
+      update: data,
+    });
   }
 
   /** Quita la copia pública cuando se borra la imagen original. */

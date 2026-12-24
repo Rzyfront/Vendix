@@ -57,6 +57,51 @@ describe('tamaños de imagen', () => {
     expect(await hash(`${KEY}2`, red)).not.toBe(base);
   });
 
+  describe('imagen que ya venía liviana', () => {
+    const BANNER = KEY.replace('products', 'ecommerce/slider');
+    /** Ruido suave a calidad baja: recomprimirlo a 78 pesa más. */
+    const lightBanner = async (width: number, height: number) => {
+      const seed = Buffer.alloc(120 * 50 * 3);
+      for (let i = 0, n = 7; i < seed.length; i += 1) seed[i] = (n = (n * 48271) % 2147483647) % 256;
+      const png = await sharp(seed, { raw: { width: 120, height: 50, channels: 3 } })
+        .resize(width, height, { fit: 'fill', kernel: 'cubic' })
+        .png()
+        .toBuffer();
+      return sharp(png).webp({ quality: 20 });
+    };
+
+    it('publica el mismo archivo y ningún tamaño pesa más que él', async () => {
+      const source = await (await lightBanner(1531, 656)).toBuffer();
+      const again = await sharp(source).webp({ quality: 78, smartSubsample: true }).toBuffer();
+      expect(again.length).toBeGreaterThan(source.length);
+
+      const { files } = await buildImageSizes(BANNER, source, 'banner');
+      const last = files[files.length - 1];
+      expect(last.width).toBe(1531);
+      expect(last.buffer.equals(source)).toBe(true);
+      expect(files.length).toBeGreaterThan(1);
+      expect(files.slice(0, -1).every((file) => file.buffer.length < source.length)).toBe(true);
+    });
+
+    it('si es más ancha que la receta, se publica con su ancho real', async () => {
+      const source = await (await lightBanner(1920, 800)).toBuffer();
+      const { files } = await buildImageSizes(BANNER, source, 'banner');
+      expect(files[files.length - 1].width).toBe(1920);
+      expect(files.every((file) => file.buffer.length <= source.length)).toBe(true);
+    });
+
+    it('con datos ocultos o girada nunca se publica tal cual', async () => {
+      const source = await (await lightBanner(1531, 656))
+        .withExif({ IFD3: { GPSLatitudeRef: 'N' } })
+        .toBuffer();
+      const { files } = await buildImageSizes(BANNER, source, 'banner');
+      for (const file of files) {
+        expect(file.buffer.equals(source)).toBe(false);
+        expect((await sharp(file.buffer).metadata()).exif).toBeUndefined();
+      }
+    });
+  });
+
   it('una imagen dañada se rechaza con un error propio', async () => {
     await expect(buildImageSizes(KEY, Buffer.from('no soy una foto'), 'photo')).rejects.toBeInstanceOf(
       UnsupportedPublicImageError,

@@ -129,6 +129,16 @@ describe('HeroBannerComponent — logo como foto de perfil (QUI-1310)', () => {
     expect(img().getAttribute('src')).toBe('https://cdn.test/logo.png');
   });
 
+  it('el banner se pide según su alto real: menor si no hay logo', async () => {
+    const url_sizes = { base: 'https://img.invalid/img/b/', widths: [800, 1200, 1531], width: 1531, height: 656 };
+    const slides = [{ ...SLIDES[0], url_sizes }];
+    const phone = (el: HTMLElement) =>
+      el.querySelector('img.hero-background')!.getAttribute('sizes')!.split(', max(').pop();
+    expect(phone(await render(null, slides))).toBe('100vw, 411px)');
+    fixture.destroy();
+    expect(phone(await render({ url: 'l.png', shape: 'circle', position: 'left' }, slides))).toBe('100vw, 495px)');
+  });
+
   it('el banner es una imagen prioritaria que llena el marco', async () => {
     const el = await render(null);
     const banner = el.querySelector<HTMLImageElement>('img.hero-background')!;

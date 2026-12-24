@@ -1,5 +1,5 @@
 import { parsePublicImagesArgs } from '../../scripts/images/build-public-images.args';
-import { BackfillDeps, backfillPublicImages } from './public-image-backfill';
+import { BackfillDeps, backfillPublicImages, removeUnusedPublicImages } from './public-image-backfill';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const sharp: typeof import('sharp').default = require('sharp');
 
@@ -28,7 +28,6 @@ function setup(done: string[] = []) {
         { settings: null },
       ]),
     },
-    lodging_unit_types: none,
     public_image_sizes: {
       findMany: jest.fn(async (_: any) => done.map((source_key) => ({ source_key, recipe: 'v1', store_id: 94 }))),
     },
@@ -90,6 +89,47 @@ describe('conversión de las imágenes actuales', () => {
     let calls = 0;
     const stopped = await backfillPublicImages({ ...paused.deps, shouldStop: () => (calls += 1) > 3 }, { store_ids: null, run: true });
     expect(stopped).toMatchObject({ stopped: true, converted: 3 });
+  });
+});
+
+describe('limpieza de copias sin uso', () => {
+  const NOW = Date.parse('2026-12-23T12:00:00Z');
+  const run = async (keys: string[]) => {
+    const { db } = setup(keys);
+    const all = {
+      ...db,
+      organizations: { findMany: jest.fn(async () => [{ logo_url: 'organizations/acme-1/logos/org.webp' }]) },
+      organization_settings: { findMany: jest.fn(async () => [{ settings: { branding: { logo_url: 'organizations/acme-1/logos/marca.webp' } } }]) },
+      domain_settings: { findMany: jest.fn(async () => [{ config: null }]) },
+    };
+    const remove = jest.fn(async (_key: string) => undefined);
+    const removed = await removeUnusedPublicImages(all as any, 'bucket', remove, NOW);
+    return { all, removed, keys: remove.mock.calls.map(([key]) => key) };
+  };
+
+  it('quita la foto reemplazada de categoría, marca, logo y banner; conserva las que se usan', async () => {
+    const old = ['categories', 'brands', 'logos', 'ecommerce/slider'].map((folder) => `${S}/${folder}/vieja.webp`);
+    const used = [
+      `${S}/products/b.webp`, `${S}/categories/e.webp`, `${S}/logos/f.webp`, `${S}/ecommerce/slider/g.webp`,
+      'vexi-generated/stores/94/d.webp', 'organizations/acme-1/logos/org.webp', 'organizations/acme-1/logos/marca.webp',
+    ];
+    const { keys, removed } = await run([...used, ...old]);
+    expect(keys).toEqual(old);
+    expect(removed).toBe(4);
+  });
+
+  it('revisa el uso en todas las tiendas y espera un día antes de quitar', async () => {
+    const { all } = await run([`${S}/logos/vieja.webp`]);
+    expect(all.public_image_sizes.findMany.mock.calls[0][0].where).toEqual({
+      updated_at: { lt: new Date('2026-12-22T12:00:00Z') },
+    });
+    expect(all.categories.findMany.mock.calls[0][0].where).not.toHaveProperty('store_id');
+  });
+
+  it('sin copias no consulta nada más', async () => {
+    const { all, removed } = await run([]);
+    expect(removed).toBe(0);
+    expect(all.product_images.findMany).not.toHaveBeenCalled();
   });
 });
 

@@ -87,6 +87,20 @@ describe('PublicImagesService', () => {
     expect((await service.generate(KEY)).status).toBe('skipped');
   });
 
+  it('lo que no se puede convertir se anota: no se descarga otra vez ni se anuncia', async () => {
+    const { service, s3, rows } = setup();
+    await service.generate(KEY);
+    const { hash, widths } = rows.get(KEY);
+    // La foto se reemplazó por un archivo que no se puede convertir.
+    s3.downloadFile.mockResolvedValueOnce(Buffer.from('roto'));
+    expect((await service.generate(KEY, { force: true })).status).toBe('skipped');
+    expect(s3.deleteFile.mock.calls.map(([key]) => key)).toEqual(widths.map((w: number) => `public/img/${hash}/${w}.webp`));
+    expect((await service.describe([KEY])).size).toBe(0);
+    s3.downloadFile.mockClear();
+    expect(await service.generate(KEY)).toEqual({ status: 'ready' });
+    expect(s3.downloadFile).not.toHaveBeenCalled();
+  });
+
   it('describe entrega el enlace por tamaño solo de tiendas encendidas', async () => {
     const { service, rows } = setup();
     await service.generate(KEY);
@@ -132,6 +146,15 @@ describe('PublicImagesListener', () => {
     expect(queue.add).not.toHaveBeenCalled();
     await on.onUploaded({ key: KEY });
     expect(queue.add).toHaveBeenCalledWith('build', { key: KEY }, expect.objectContaining({ attempts: 3 }));
+  });
+
+  it('dos subidas seguidas en la misma ruta se convierten las dos', async () => {
+    const { queue, listener: on } = listener();
+    await on.onUploaded({ key: KEY });
+    await on.onUploaded({ key: KEY });
+    expect(queue.add).toHaveBeenCalledTimes(2);
+    // Con un `jobId` repetido, BullMQ ignora la segunda.
+    for (const [, , options] of queue.add.mock.calls) expect(options.jobId).toBeUndefined();
   });
 
   it('si la tienda está apagada, reemplazar el archivo quita la copia vieja', async () => {

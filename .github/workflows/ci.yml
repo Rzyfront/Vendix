@@ -338,6 +338,7 @@ jobs:
           src/common/public-images/image-sizes.interceptor.spec.ts
           src/common/public-images/public-image-backfill.spec.ts
           src/common/public-images/public-images.module.spec.ts
+          src/domains/ecommerce/invoice-data/ecommerce-invoice-data.controller.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
