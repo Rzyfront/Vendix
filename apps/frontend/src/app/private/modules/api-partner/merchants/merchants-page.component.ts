@@ -24,6 +24,7 @@ import {
   merchantStatus,
   PAY_TO_EMIT_NOTICE,
 } from './merchant-status.util';
+import { ListUrlConfig, ListUrlStateService } from '../../../../shared/services/list-url-state.service';
 
 type MerchantRow = MerchantListItem & {
   nit_label: string;
@@ -31,6 +32,8 @@ type MerchantRow = MerchantListItem & {
   status_text: string;
   cutoff_label: string;
 };
+
+const LIST_URL: ListUrlConfig = { path: '/admin/merchants', rules: {} };
 
 /**
  * «Comercios» (S4, B1, B2, D10): every comercio of the partner, searchable by
@@ -115,6 +118,7 @@ export class PartnerMerchantsPageComponent implements OnInit {
   private readonly merchants = inject(PartnerMerchantsService);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly items = signal<MerchantListItem[]>([]);
@@ -199,6 +203,9 @@ export class PartnerMerchantsPageComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    const { search, page } = this.listUrl.read(LIST_URL);
+    this.search.set(search);
+    this.filters.update((f) => ({ ...f, page }));
     this.load();
   }
 
@@ -210,11 +217,16 @@ export class PartnerMerchantsPageComponent implements OnInit {
   onSearch(term: string): void {
     this.search.set(term ?? '');
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.load();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
+    this.saveAndLoad();
+  }
+
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, { search: this.search(), page: this.filters().page, values: {} });
     this.load();
   }
 

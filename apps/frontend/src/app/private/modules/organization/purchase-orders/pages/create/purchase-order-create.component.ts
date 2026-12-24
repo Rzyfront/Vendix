@@ -33,6 +33,7 @@ import { OrgInventoryService } from '../../../inventory/services/org-inventory.s
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { PopPreBulkModalComponent } from '../../../../store/inventory/pop/components/pop-prebulk-modal.component';
 import { PreBulkData } from '../../../../store/inventory/pop/interfaces/pop-cart.interface';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 interface StockOption {
   id: number;
@@ -92,6 +93,7 @@ interface CartLine {
       >
         <a
           routerLink="/admin/purchase-orders"
+          [queryParams]="listParams"
           class="text-sm text-text-secondary hover:underline flex items-center gap-1"
         >
           <app-icon name="arrow-left" [size]="16" />
@@ -663,6 +665,7 @@ interface CartLine {
           }
           <a
             routerLink="/admin/purchase-orders"
+            [queryParams]="listParams"
             class="text-error hover:text-error/80 transition-colors p-1"
             title="Cancelar"
           >
@@ -683,6 +686,8 @@ interface CartLine {
 export class OrgPurchaseOrderCreateComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly service = inject(OrgPurchaseOrdersService);
+  /** Búsqueda con la que se dejó el listado, para «Volver» y «Cancelar». */
+  readonly listParams = inject(ListUrlStateService).returnParams('/admin/purchase-orders');
   private readonly inventoryService = inject(OrgInventoryService);
   private readonly errors = inject(ApiErrorService);
   private readonly destroyRef = inject(DestroyRef);

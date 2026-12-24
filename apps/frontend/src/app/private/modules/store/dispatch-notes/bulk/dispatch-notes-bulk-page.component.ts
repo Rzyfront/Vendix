@@ -60,6 +60,7 @@ import {
 import { isShippingDispatchNote } from '../utils/dispatch-shipping.util';
 import { DispatchNotePrintService } from '../services/dispatch-note-print.service';
 import { DispatchNotesService } from '../services/dispatch-notes.service';
+import { ListUrlStateService } from '../../../../../shared/services/list-url-state.service';
 
 /** Máximo de remisiones por operación masiva. */
 export const MAX_BULK_DISPATCH_NOTES = 100;
@@ -168,6 +169,7 @@ type ModalStage = 'confirm' | 'running' | 'done';
 })
 export class DispatchNotesBulkPageComponent {
   private readonly notesService = inject(DispatchNotesService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly printService = inject(DispatchNotePrintService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly authFacade = inject(AuthFacade);
@@ -497,7 +499,9 @@ export class DispatchNotesBulkPageComponent {
 
   onHeaderAction(actionId: string): void {
     if (actionId === 'back') {
-      void this.router.navigate(['/admin/orders/dispatch-notes']);
+      void this.router.navigate(['/admin/orders/dispatch-notes'], {
+        queryParams: this.listUrl.returnParams('/admin/orders/dispatch-notes'),
+      });
     } else if (actionId === 'print') {
       void this.runPrint();
     }
