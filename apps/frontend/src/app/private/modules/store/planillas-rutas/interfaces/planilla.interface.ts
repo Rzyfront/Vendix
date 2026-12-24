@@ -450,7 +450,8 @@ export interface QuickCloseRow {
   needs_withholding: boolean;
   card_due_amount: number;
   refund_due: number;
-  credit_keeps_debt: boolean;
+  /** Credit sale: value that came back and the debt still includes. */
+  credit_undiscounted: number;
   items: QuickCloseItemRow[];
   error: string | null;
 }

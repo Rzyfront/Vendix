@@ -3,6 +3,7 @@ import {
   nextOrderBalance,
   quickCloseToken,
   QuickCloseRow,
+  refundOfReturned,
   returnedUnitsByLine,
   summarizeQuickClose,
   undeliveredLineCents,
@@ -30,7 +31,7 @@ const row = (over: Partial<QuickCloseRow> = {}): QuickCloseRow => ({
   needs_withholding: false,
   card_due_amount: 0,
   refund_due: 0,
-  credit_keeps_debt: false,
+  credit_undiscounted: 0,
   items: [
     {
       id: 1,
@@ -70,6 +71,19 @@ describe('Cierre rápido: reglas de cálculo (QUI-1376)', () => {
     expect(nextOrderBalance(20_000, { ...settle, is_credit: false })).toBe(12_500);
     expect(nextOrderBalance(20_000, { ...settle, is_credit: true })).toBe(12_000);
     expect(nextOrderBalance(1_000, { ...settle, is_credit: false })).toBe(0);
+  });
+
+  it('lo que volvió paga primero lo que se debe; solo el resto se devuelve', () => {
+    const back = (returned: number, written_off = 0) => ({ returned, written_off });
+    // Ya pagada; con abono; sin pagar.
+    expect(refundOfReturned([back(50)], 0)).toEqual([50]);
+    expect(refundOfReturned([back(50)], 30)).toEqual([20]);
+    expect(refundOfReturned([back(50)], 100)).toEqual([0]);
+    // Parcial registrada antes: lo ya descontado del saldo no se devuelve.
+    expect(refundOfReturned([back(50, 20)], 0)).toEqual([30]);
+    // Dos remisiones de la orden: nunca suma más de lo pagado de más.
+    expect(refundOfReturned([back(100), back(33.33)], 0.03)).toEqual([100, 33.3]);
+    expect(refundOfReturned([], 0)).toEqual([]);
   });
 
   it('solo cuenta como recaudo lo entregado y no pagado antes, por medio de pago', () => {

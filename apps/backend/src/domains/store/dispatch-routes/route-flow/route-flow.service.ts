@@ -73,6 +73,7 @@ import {
   nextOrderBalance,
   noteLineTotal,
   quickCloseToken,
+  refundOfReturned,
   returnedUnitsByLine,
   summarizeQuickClose,
   toCents as moneyToCents,
@@ -82,6 +83,7 @@ import { activeStopWhere, isActiveStop } from '../utils/active-stop';
 import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
   CardTerminalDueOrder,
+  resolveCardTerminalDue,
   resolveNoteCardTerminalDue,
 } from '../utils/card-terminal-due';
 import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
@@ -2543,6 +2545,8 @@ export class RouteFlowService {
       }
     }
 
+    await this.assignReturnedMoney(stops, rows, initial_balances);
+
     return {
       route,
       rows,
@@ -2552,6 +2556,175 @@ export class RouteFlowService {
       initial_balances,
       final_balances,
     };
+  }
+
+  /**
+   * Sets `refund_due` and `credit_undiscounted` of every row. Per ORDER, not per
+   * remisión: an advance belongs to the order, so rejecting one remisión while
+   * another one collects its full value leaves money to give back. Only informs;
+   * the close neither refunds nor adjusts the receivable.
+   */
+  private async assignReturnedMoney(
+    stops: ReadonlyArray<SettleStopRecord>,
+    rows: ReadonlyArray<QuickCloseRow>,
+    initial_balances: ReadonlyMap<number, number>,
+  ): Promise<void> {
+    const facts = await this.readRegisteredReturns(stops);
+    const groups = new Map<
+      string,
+      {
+        owed: number;
+        is_credit: boolean;
+        lines: Array<{ row: QuickCloseRow; returned: number; written_off: number }>;
+      }
+    >();
+    rows.forEach((row, i) => {
+      const stop = stops[i];
+      const note = stop.dispatch_note;
+      const is_credit = note.order?.payment_form === '2';
+      const quick = row.source === 'quick';
+      const balance =
+        note.order_id != null ? initial_balances.get(note.order_id) : undefined;
+      const key = balance !== undefined ? `order:${note.order_id}` : `stop:${stop.id}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          owed:
+            balance !== undefined
+              ? moneyToCents(balance) + moneyToCents(resolveCardTerminalDue(note.order))
+              : // Without an order balance the remisión answers for itself.
+                quick || row.action !== 'deliver'
+                ? moneyToCents(derivePendingAmount(stop))
+                : 0,
+          is_credit,
+          lines: [],
+        };
+        groups.set(key, group);
+      }
+      if (quick) {
+        group.owed -=
+          moneyToCents(row.collected_amount) + moneyToCents(row.withholding_amount);
+      } else if (balance !== undefined && !is_credit) {
+        // Only a credit sale takes the withholding off the order balance.
+        group.owed -= moneyToCents(row.withholding_amount);
+      }
+      const returned = quick
+        ? row.action === 'reject'
+          ? row.grand_total
+          : row.action === 'deliver'
+            ? row.undelivered_amount
+            : 0
+        : this.registeredReturnedValue(stop, row, facts.replaced);
+      if (!(returned > 0)) return;
+      group.lines.push({
+        row,
+        returned,
+        written_off:
+          !quick && stop.partial_collection_mode === 'delivered_only'
+            ? (facts.written_off.get(stop.id) ?? returned)
+            : 0,
+      });
+    });
+
+    for (const [key, { owed, is_credit, lines }] of groups) {
+      if (lines.length === 0) continue;
+      // What the store already gave back for the registered returns.
+      const refunded = facts.refunded.get(key) ?? 0;
+      const refunds = refundOfReturned(lines, fromCents(Math.max(owed, 0)) + refunded);
+      lines.forEach(({ row, returned }, i) => {
+        row.refund_due = refunds[i];
+        if (is_credit) {
+          row.credit_undiscounted = fromCents(
+            Math.max(moneyToCents(returned) - moneyToCents(refunds[i]), 0),
+          );
+        }
+      });
+    }
+  }
+
+  /** Value a stop settled before (detailed path) gave back to the store. */
+  private registeredReturnedValue(
+    stop: SettleStopRecord,
+    row: QuickCloseRow,
+    replaced: ReadonlySet<number>,
+  ): number {
+    if (row.action === 'reject') {
+      // A rejected remisión may have been delivered later by another way.
+      return ['delivered', 'invoiced'].includes(stop.dispatch_note.status)
+        ? 0
+        : row.grand_total;
+    }
+    if (stop.status !== 'partial' || replaced.has(stop.return_dispatch_note_id)) {
+      return 0;
+    }
+    // «Recaudar el total»: the operator charged it on purpose, to send the
+    // missing goods later. Prepaid and credit stops never had that choice.
+    const chose_full =
+      stop.partial_collection_mode === 'full' &&
+      !row.is_prepaid &&
+      stop.dispatch_note.order?.payment_form !== '2';
+    return chose_full ? 0 : row.undelivered_amount;
+  }
+
+  /**
+   * What happened to the returns of the stops settled before: balance written
+   * off by stop, money already refunded by order, and returns the store answered
+   * with a replacement (those goods are owed, not their money).
+   */
+  private async readRegisteredReturns(stops: ReadonlyArray<SettleStopRecord>) {
+    const written_off = new Map<number, number>();
+    const refunded = new Map<string, number>();
+    const replaced = new Set<number>();
+    const settled = stops.filter((s) => ['partial', 'rejected'].includes(s.status));
+    const settledAt = new Map<number, Date>();
+    for (const stop of settled) {
+      const order_id = stop.dispatch_note.order_id;
+      if (order_id == null || !stop.settled_at) continue;
+      const first = settledAt.get(order_id);
+      if (!first || stop.settled_at < first) settledAt.set(order_id, stop.settled_at);
+    }
+    const order_ids = [...settledAt.keys()];
+    const return_ids = settled
+      .map((s) => s.return_dispatch_note_id)
+      .filter((id): id is number => id != null);
+
+    if (order_ids.length > 0) {
+      const [adjustments, refunds] = await Promise.all([
+        this.prisma.order_events.findMany({
+          where: { order_id: { in: order_ids }, event_type: 'balance_adjusted' },
+          select: { amount: true, payload: true },
+        }),
+        this.prisma.refunds.findMany({
+          where: {
+            order_id: { in: order_ids },
+            state: { notIn: ['failed', 'cancelled'] },
+          },
+          select: { order_id: true, amount: true, requested_at: true },
+        }),
+      ]);
+      for (const event of adjustments) {
+        const stop_id = (event.payload as { stop_id?: number } | null)?.stop_id;
+        if (stop_id != null) written_off.set(stop_id, Number(event.amount ?? 0));
+      }
+      for (const refund of refunds) {
+        const since = settledAt.get(refund.order_id);
+        if (!since || !refund.requested_at || refund.requested_at < since) continue;
+        const key = `order:${refund.order_id}`;
+        refunded.set(key, (refunded.get(key) ?? 0) + Number(refund.amount));
+      }
+    }
+    if (return_ids.length > 0) {
+      const replacements = await this.prisma.dispatch_notes.findMany({
+        where: {
+          related_dispatch_id: { in: return_ids },
+          reason: 'replacement_shipment',
+          status: { not: 'voided' },
+        },
+        select: { related_dispatch_id: true },
+      });
+      for (const note of replacements) replaced.add(note.related_dispatch_id);
+    }
+    return { written_off, refunded, replaced };
   }
 
   /** The stop as the detailed path would read it now, with this order balance. */
@@ -2663,8 +2836,9 @@ export class RouteFlowService {
       is_prepaid,
       needs_withholding: false,
       card_due_amount: delivered ? card_due : 0,
+      // Both need the whole order: see `assignReturnedMoney`.
       refund_due: 0,
-      credit_keeps_debt: false,
+      credit_undiscounted: 0,
       items: this.quickCloseItems(
         stop,
         returnedUnitsByLine(
@@ -2770,18 +2944,9 @@ export class RouteFlowService {
       is_prepaid,
       needs_withholding,
       card_due_amount: delivering ? card_due : 0,
-      refund_due:
-        action !== 'release' && !is_credit
-          ? fromCents(
-              Math.max(
-                moneyToCents(delivering ? undelivered_amount : base.grand_total) -
-                  moneyToCents(pending) -
-                  moneyToCents(card_due),
-                0,
-              ),
-            )
-          : 0,
-      credit_keeps_debt: is_partial && is_credit,
+      // Both need the whole order: see `assignReturnedMoney`.
+      refund_due: 0,
+      credit_undiscounted: 0,
       items,
       error: null,
     };

@@ -145,7 +145,8 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     product?: number;
     /** Pagado antes de la ruta (por orden; cuenta el de la primera). */
     paid?: number;
-    credit?: boolean;
+    /** A crédito por cuotas, o libre (se cobra completo al entregar). */
+    credit?: boolean | 'free';
     agent?: boolean;
   };
   type Shop = {
@@ -259,7 +260,10 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
           grand_total: total,
           total_paid: paid,
           remaining_balance: total - paid,
-          ...(own[0].credit ? { payment_form: '2', credit_type: 'installments' } : {}),
+          ...(own[0].credit ? {
+                payment_form: '2',
+                credit_type: own[0].credit === 'free' ? 'free' : 'installments',
+              } : {}),
           order_items: {
             create: lines.map(({ l, product }) => ({
               product_id: product.id,
@@ -269,7 +273,7 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
               total_price: l[0] * l[1],
             })),
           },
-          ...(own[0].credit
+          ...(own[0].credit && own[0].credit !== 'free'
             ? {
                 order_installments: {
                   create: [1, 2].map((n) => ({
@@ -827,6 +831,95 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
       items_delivered: 4,
       items_returned: 2,
       expected_total: 8_000,
+    });
+  });
+
+  describe('dinero por devolver', () => {
+    const money = async (shop: Shop, decisions: Record<number, Decision>) => {
+      const { stops, summary } = await asStaff(shop, () =>
+        routes.previewQuickClose(shop.routeId, { stops: toChoices(shop, decisions) }),
+      );
+      expect(stops.filter((s) => s.error)).toEqual([]);
+      expect(summary.refund_due_total).toBe(stops.reduce((a, s) => a + s.refund_due, 0));
+      return stops.map((s) => [s.refund_due, s.credit_undiscounted]);
+    };
+
+    it('a crédito avisa igual que de contado lo que el cliente ya pagó', async () => {
+      const lines: Array<[number, number]> = [[2, 50]];
+      const shop = await openRoute([
+        { order: 'a', lines, paid: 100 }, // de contado, pagada
+        { order: 'b', lines, paid: 100, credit: true }, // a crédito, pagada
+        { order: 'c', lines, paid: 100, credit: true }, // pagada y rechazada
+        { order: 'd', lines, paid: 70, credit: true }, // con abono: debe 30
+        { order: 'e', lines, credit: true }, // sin abono
+        { order: 'f', lines, paid: 40, credit: 'free' }, // libre: se cobran 60
+      ]);
+      const back: Decision = { action: 'deliver', back: [1] };
+      const unpaid: Decision = { ...back, collected_amount: 0 };
+      expect(
+        await money(shop, { 0: back, 1: back, 2: { action: 'reject' }, 3: unpaid, 4: unpaid, 5: back }),
+      ).toEqual([
+        [50, 0],
+        [50, 0],
+        [100, 0],
+        [20, 30],
+        [0, 50],
+        [50, 0],
+      ]);
+    });
+
+    it('con abono y dos remisiones, rechazar una avisa lo que la otra cobra de más', async () => {
+      const seeds: NoteSeed[] = [
+        { order: 'a', lines: [[1, 100]], paid: 100 },
+        { order: 'a', lines: [[1, 100]], product: 1 },
+      ];
+      const shop = await openRoute(seeds);
+      expect(await money(shop, { 0: { action: 'reject' } })).toEqual([[100, 0], [0, 0]]);
+      // La otra queda para después: el abono la cubre y no hay que devolver.
+      expect(await money(shop, { 0: { action: 'reject' }, 1: { action: 'release' } })).toEqual([
+        [0, 0],
+        [0, 0],
+      ]);
+    });
+
+    it('lo devuelto antes por el detallado también cuenta, hasta que se devuelve', async () => {
+      const shop = await openRoute([
+        { order: 'a', lines: [[2, 50]], paid: 100 }, // pagada
+        { order: 'b', lines: [[2, 50]], paid: 80 }, // debía 20 y volvieron 50
+        { order: 'c', lines: [[2, 50]] }, // cobró solo lo entregado
+        { order: 'd', lines: [[2, 50]] }, // cobró todo: se repone después
+        { order: 'e', lines: [[1, 10]] },
+      ]);
+      const settle = async (index: number, collected: number, mode: 'full' | 'delivered_only') => {
+        await asStaff(shop, () =>
+          routes.settleStop(shop.routeId, shop.stopIds[index], {
+            result: 'partial',
+            collected_amount: collected,
+            change_amount: 0,
+            payment_method: index === 0 ? 'prepaid' : 'cash',
+            partial_collection_mode: mode,
+            partial_items: [
+              {
+                dispatch_note_item_id: shop.itemIds[index][0],
+                undelivered_quantity: 1,
+                reason: 'rejected_by_customer',
+                disposition: 'restock',
+              },
+            ],
+          }),
+        );
+        await drain();
+      };
+      await settle(0, 0, 'full');
+      await settle(1, 0, 'delivered_only');
+      await settle(2, 50, 'delivered_only');
+      await settle(3, 100, 'full');
+      expect((await money(shop, {})).map(([refund]) => refund)).toEqual([50, 30, 0, 0, 0]);
+
+      await db.refunds.create({
+        data: { order_id: shop.orderIds[0], amount: 50, state: 'completed', requested_at: new Date() },
+      });
+      expect((await money(shop, {})).map(([refund]) => refund)).toEqual([0, 30, 0, 0, 0]);
     });
   });
 

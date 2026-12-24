@@ -105,6 +105,34 @@ export function nextOrderBalance(
   return fromCents(Math.max(cents, 0));
 }
 
+/**
+ * Money to give back for what the remisiones of ONE order returned, one figure
+ * per line. What returned pays first what the order still owes; only the rest
+ * was already paid by the customer.
+ */
+export function refundOfReturned(
+  lines: ReadonlyArray<{
+    returned: number;
+    /** Part already taken off the order balance when it was registered. */
+    written_off: number;
+  }>,
+  /** Balance of the order once the route is collected, without write-offs. */
+  still_owed: number,
+): number[] {
+  const own = lines.map((l) =>
+    Math.max(toCents(l.returned) - toCents(l.written_off), 0),
+  );
+  let left = Math.max(
+    own.reduce((a, cents) => a + cents, 0) - Math.max(toCents(still_owed), 0),
+    0,
+  );
+  return own.map((cents) => {
+    const refund = Math.min(cents, left);
+    left -= refund;
+    return fromCents(refund);
+  });
+}
+
 export interface QuickCloseItemRow {
   id: number;
   name: string;
@@ -146,8 +174,8 @@ export interface QuickCloseRow {
   card_due_amount: number;
   /** Money to give back: the customer had paid what came back to stock. */
   refund_due: number;
-  /** Credit sale with undelivered items: the receivable keeps the whole debt. */
-  credit_keeps_debt: boolean;
+  /** Credit sale: value that came back and the customer's debt still includes. */
+  credit_undiscounted: number;
   items: QuickCloseItemRow[];
   /** Why this remisión cannot be closed as chosen. */
   error: string | null;

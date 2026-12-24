@@ -347,12 +347,13 @@ const toCents = (value: number): number => Math.round((Number(value) || 0) * 100
               @if (row.refund_due > 0) {
                 <p class="px-3 pb-2 text-sm text-text-primary md:pl-11" data-testid="refund">
                   <app-icon name="alert-triangle" [size]="14" class="mr-1 inline-block text-warning"></app-icon>
-                  Ya estaba pagado: hay que devolverle {{ row.refund_due | currency }} al cliente.
+                  Hay que devolverle {{ row.refund_due | currency }} al cliente por lo que volvió.
                 </p>
               }
-              @if (row.credit_keeps_debt) {
-                <p class="px-3 pb-2 text-sm text-text-secondary md:pl-11">
-                  Venta a crédito: el cliente sigue debiendo el valor completo.
+              @if (row.credit_undiscounted > 0) {
+                <p class="px-3 pb-2 text-sm text-text-secondary md:pl-11" data-testid="credit-debt">
+                  Venta a crédito: la deuda sigue incluyendo
+                  {{ row.credit_undiscounted | currency }} de lo que volvió.
                 </p>
               }
               @if (row.error && synced()) {
@@ -851,8 +852,12 @@ export class PlanillaQuickCloseComponent implements OnInit {
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: ({ already_closed }) => {
           this.submitting.set(false);
+          if (already_closed) {
+            this.onAlreadyClosed();
+            return;
+          }
           this.toast.success('Ruta cerrada');
           this.closed.emit();
         },
@@ -863,18 +868,21 @@ export class PlanillaQuickCloseComponent implements OnInit {
       });
   }
 
+  /** Another device closed it first: nothing of this screen was applied. */
+  private onAlreadyClosed(): void {
+    this.toast.info('Esta ruta ya estaba cerrada. Revisa cómo quedó.');
+    this.closed.emit();
+  }
+
   private onError(e: unknown, reload = false): void {
     const parsed = parseApiError(e);
     if (parsed.errorCode === 'DISPATCH_ROUTE_ALREADY_CLOSED') {
-      this.toast.info('Esta ruta ya estaba cerrada');
-      this.closed.emit();
+      this.onAlreadyClosed();
       return;
     }
-    // The server says which remisión failed and why; it goes before the
-    // generic copy of the code.
-    this.notice.set(
-      parsed.devMessage || parsed.userMessage || 'No se pudo completar el cierre.',
-    );
+    // `userMessage` keeps the server text (which remisión failed and why) when
+    // it is written for the user, and never shows a technical one.
+    this.notice.set(parsed.userMessage);
     if (reload || parsed.errorCode === 'DISPATCH_ROUTE_QUICK_CLOSE_STALE') this.reload();
   }
 

@@ -33,7 +33,7 @@ const row = (id: number, over: Partial<QuickCloseRow> = {}): QuickCloseRow => ({
   needs_withholding: false,
   card_due_amount: 0,
   refund_due: 0,
-  credit_keeps_debt: false,
+  credit_undiscounted: 0,
   items: [
     {
       id: id * 10,
@@ -301,6 +301,41 @@ describe('PlanillaQuickCloseComponent (QUI-1376)', () => {
       error: { error_code: 'DISPATCH_ROUTE_ALREADY_CLOSED', message: 'cerrada' },
     });
     expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('si otro equipo la cerró antes, no dice que valió lo de esta pantalla', async () => {
+    await open();
+    service.quickClose.and.returnValue(of({ already_closed: true, route: {} as any }));
+    submitBtn().click();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledOnceWith(
+      'Esta ruta ya estaba cerrada. Revisa cómo quedó.',
+    );
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('un error sin texto propio sale en español, no el técnico', async () => {
+    await open();
+    service.quickClose.and.returnValue(
+      httpError(
+        'DISPATCH_ROUTE_CASH_SESSION_INVALID',
+        'The selected cash session is not open or does not belong to this store',
+      ),
+    );
+    submitBtn().click();
+    await paint();
+    expect(el('notice')!.textContent).toContain('La caja elegida ya no está abierta');
+  });
+
+  it('avisa cuánto devolver y qué parte de la deuda a crédito no baja', async () => {
+    await open(
+      previewOf([row(1, { refund_due: 5_000 }), row(2, { credit_undiscounted: 3_000 })], 0),
+    );
+    expect(el('row-1')!.textContent).toContain('devolverle $5000');
+    expect(el('row-1')!.textContent).not.toContain('Venta a crédito');
+    expect(el('row-2')!.textContent).toContain('sigue incluyendo');
+    expect(el('row-2')!.textContent).toContain('$3000');
+    expect(el('row-2')!.textContent).not.toContain('devolverle');
   });
 
   it('con el teclado: flechas entre filas y Supr para sacar', async () => {
