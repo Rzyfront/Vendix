@@ -105,6 +105,11 @@ export type EvaluateParams =
       appliesTo?: string | string[];
       /** Qué usar cuando no hay concepto de `appliesTo`. */
       fallback?: OperationFallback;
+      /**
+       * Valor que se compara con la base mínima; sin él, `base`. Es la compra
+       * completa cuando un mismo concepto cubre sus bienes y sus servicios.
+       */
+      thresholdBase?: number;
       tenant: TenantFiscalProfile;
       supplier: SupplierFiscalProfile;
     }
@@ -201,6 +206,8 @@ export class WithholdingResolverService {
     const ivaAmount = Number(params.ivaAmount ?? 0);
     const appliesToSet = this.normalizeAppliesTo(params.appliesTo);
     const fallbackSets = this.resolveFallback(params, appliesToSet);
+    const threshold_base =
+      (params.role === 'practiced' ? params.thresholdBase : undefined) ?? base;
     // Collect every concept that passes the gates, then keep AT MOST ONE per
     // withholding_type (deterministic selection below) to avoid double-applying
     // e.g. two retefuente concepts to the same operation.
@@ -221,7 +228,7 @@ export class WithholdingResolverService {
 
       // Gate: minimum UVT threshold in COP.
       const threshold_cop = concept.min_uvt_threshold * uvtValue;
-      if (base < threshold_cop) {
+      if (threshold_base < threshold_cop) {
         continue;
       }
 
@@ -362,6 +369,8 @@ export class WithholdingResolverService {
           on_date?: string;
           appliesTo?: string | string[];
           fallback?: OperationFallback;
+          /** Ver `EvaluateParams`. */
+          thresholdBase?: number;
           tenant: TenantFiscalProfile;
           supplier: SupplierFiscalProfile;
           client?: ResolverDbClient;
@@ -454,6 +463,7 @@ export class WithholdingResolverService {
         concepts,
         appliesTo: context.appliesTo,
         fallback: context.fallback,
+        thresholdBase: context.thresholdBase,
         tenant: context.tenant,
         supplier: context.supplier,
       });

@@ -536,26 +536,47 @@ export class WithholdingFlowService {
       supplier.person_type,
     );
 
+    const operations = splitPracticedOperations(params);
     // Secuencial a propósito: `client` suele ser un `tx` interactivo.
+    const resolveOperations = async (
+      thresholdBase?: number,
+    ): Promise<WithholdingLine[][]> => {
+      const result: WithholdingLine[][] = [];
+      for (const operation of operations) {
+        result.push(
+          await this.resolver.resolve({
+            role: 'practiced',
+            organization_id: params.organization_id,
+            base: operation.base,
+            ivaAmount: operation.ivaAmount,
+            year,
+            on_date,
+            appliesTo: operation.appliesTo,
+            fallback: operation.fallback,
+            thresholdBase,
+            tenant,
+            supplier: {
+              tax_regime: supplier.tax_regime,
+              person_type: supplier.person_type,
+              is_self_withholder: supplier.is_self_withholder,
+            },
+            client: params.client,
+          }),
+        );
+      }
+      return result;
+    };
+
+    let by_operation = await resolveOperations();
+    if (operations.length > 1) {
+      by_operation = this.shareMinimumBase(
+        by_operation,
+        await resolveOperations(Number(params.base) || 0),
+      );
+    }
+
     const lines: WithholdingLine[] = [];
-    for (const operation of splitPracticedOperations(params)) {
-      const resolved = await this.resolver.resolve({
-        role: 'practiced',
-        organization_id: params.organization_id,
-        base: operation.base,
-        ivaAmount: operation.ivaAmount,
-        year,
-        on_date,
-        appliesTo: operation.appliesTo,
-        fallback: operation.fallback,
-        tenant,
-        supplier: {
-          tax_regime: supplier.tax_regime,
-          person_type: supplier.person_type,
-          is_self_withholder: supplier.is_self_withholder,
-        },
-        client: params.client,
-      });
+    for (const resolved of by_operation) {
       for (const line of resolved) {
         // Un mismo concepto (reteIVA) puede cubrir bienes y servicios: una sola
         // línea, porque el cálculo es único por compra y concepto.
@@ -609,6 +630,32 @@ export class WithholdingFlowService {
             Number(i.base) > 0,
         ),
     };
+  }
+
+  /**
+   * QUI-1208 — base mínima de una compra mixta. Si el mismo concepto cubre los
+   * bienes y los servicios (un único reteIVA o reteICA), la operación es la
+   * compra completa y rige `whole`. Con un concepto para cada parte, cada una se
+   * compara sola y rige `separate`.
+   */
+  private shareMinimumBase(
+    separate: WithholdingLine[][],
+    whole: WithholdingLine[][],
+  ): WithholdingLine[][] {
+    const [first, ...rest] = whole;
+    const shared = new Set(
+      first
+        .filter((line) =>
+          rest.every((lines) =>
+            lines.some((l) => l.concept_id === line.concept_id),
+          ),
+        )
+        .map((line) => line.withholding_type),
+    );
+    return separate.map((lines, index) => [
+      ...lines.filter((l) => !shared.has(l.withholding_type)),
+      ...whole[index].filter((l) => shared.has(l.withholding_type)),
+    ]);
   }
 
   /** Conceptos activos de retefuente que sirven para el tipo de proveedor. */

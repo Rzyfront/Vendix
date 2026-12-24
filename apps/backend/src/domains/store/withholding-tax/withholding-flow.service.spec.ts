@@ -533,6 +533,51 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
     ).resolves.toEqual([['RETEIVA', 570_000, 85_500]]);
   });
 
+  describe('base mínima de una compra mixta', () => {
+    const RETEICA = concept(7, 'RETEICA', 'other', 0.01, { withholding_type: 'reteica' });
+    const RETEIVA_COMPRAS = { ...RETEIVA, id: 8, code: 'RETEIVA_COMPRAS', applies_to: 'purchase' };
+    const mixed = (goods_base: number, service_base: number) => ({
+      base: goods_base + service_base,
+      ivaAmount: (goods_base + service_base) * 0.19,
+      items: [
+        { ...goods(goods_base), ivaAmount: goods_base * 0.19 },
+        { ...service(service_base), ivaAmount: service_base * 0.19 },
+      ],
+    });
+
+    it.each([
+      ['una parte por debajo', 1_000_000, 200_000, 34_200, 12_000],
+      ['las dos partes por debajo', 400_000, 400_000, 22_800, 8_000],
+    ])('un único reteIVA y reteICA se compara con la compra completa: %s', async (_case, g, s, iva, ica) => {
+      await expect(practiced([RETEIVA, RETEICA], mixed(g, s))).resolves.toEqual([
+        ['RETEIVA', (g + s) * 0.19, iva],
+        ['RETEICA', g + s, ica],
+      ]);
+    });
+
+    it('si la compra completa no llega a la base mínima, no retiene', async () => {
+      await expect(practiced([RETEIVA, RETEICA], mixed(300_000, 200_000))).resolves.toEqual([]);
+    });
+
+    it('con un concepto para cada parte, cada una se compara sola', async () => {
+      await expect(
+        practiced([RETEIVA, RETEIVA_COMPRAS, COMPRAS, ARRIENDO], mixed(1_000_000, 200_000)),
+      ).resolves.toEqual([
+        ['COMPRAS', 1_000_000, 25_000],
+        ['RETEIVA_COMPRAS', 190_000, 28_500],
+      ]);
+    });
+
+    it('un renglón a mano y un servicio con el mismo concepto suman su base', async () => {
+      await expect(
+        practiced([ARRIENDO], {
+          base: 800_000,
+          items: [{ product_type: null, base: 400_000 }, service(400_000)],
+        }),
+      ).resolves.toEqual([['ARRIENDO_INMUEBLES', 800_000, 28_000]]);
+    });
+  });
+
   it('sin saber qué se compró: Compras si existe; si no, el concepto que haya', async () => {
     const items = [{ product_type: null, base: 2_000_000 }];
     await expect(
