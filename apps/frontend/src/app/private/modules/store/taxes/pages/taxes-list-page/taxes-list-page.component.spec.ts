@@ -227,7 +227,10 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
     const ORG = { basePath: '/organization/taxes', readOnly: false, scope: 'organization' as const };
     const ALL = ['organization:taxes:create', 'organization:taxes:update', 'organization:taxes:delete'];
 
-    beforeEach(() => permissions.set([]));
+    beforeEach(() => {
+      permissions.set([]);
+      owner.set(true);
+    });
 
     it('fiscal_scope ORGANIZATION: lee las del NIT, sin selector y sin store_id', async () => {
       fiscalScope.set('ORGANIZATION');
@@ -335,7 +338,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       expect(fixture.nativeElement.querySelector('[data-testid="org-fiscal-store-select"]')).toBeNull();
       expect(component.readOnly).toBeFalse();
       expect(component.headerActions().map((a) => a.id)).toEqual(['create']);
-      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh', 'toggle-archived', 'seed', 'create']);
+      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh', 'toggle-archived', 'tax-excel', 'seed', 'create']);
       expect(component.tableActions().map((a) => a.label)).toEqual(['Editar', 'Archivar']);
     });
 
