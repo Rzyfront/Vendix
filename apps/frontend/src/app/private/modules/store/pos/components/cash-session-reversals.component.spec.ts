@@ -115,8 +115,8 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
 
   it('muestra cantidad y valor, y no pide el listado hasta desplegarlo', async () => {
     await open();
-    expect(text()).toContain('Canceladas (21) $ 90000');
-    expect(text()).toContain('Devueltas (1) $ 10000');
+    expect(text()).toContain('Canceladas (21)$ 90000');
+    expect(text()).toContain('Devueltas (1)$ 10000');
     expect(text()).toContain('Cancelado sin cobrar (nunca entró)$ 80000');
     expect(api.getSessionReversals).not.toHaveBeenCalled();
     await click(byId('reversals-toggle-cancellation')!);

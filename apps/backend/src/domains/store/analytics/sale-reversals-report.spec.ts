@@ -559,11 +559,12 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         prisma.cash_register_sessions.findFirst.mockResolvedValueOnce({ ...(SESSION as object), status: 'open' });
         await expect(service.getSummary(session as never)).rejects.toMatchObject({ status: 403 });
         prisma.cash_register_sessions.findFirst.mockResolvedValueOnce({ ...(SESSION as object), status: 'closed' });
-        await expect(
-          answering('s\\.opened_by', [window, other], () =>
-            answering('AS origin', [link(1, 77)], () => service.getSummary(session as never)),
-          ),
-        ).resolves.toBeDefined();
+        await answering('s\\.opened_by', [window, other], () =>
+          answering('AS origin', [link(1, 77)], async () => {
+            const { refunds } = await service.getSummary(session as never);
+            expect(refunds).toMatchObject({ count: 1 });
+          }),
+        );
       } finally {
         prisma.store_settings.findFirst.mockResolvedValue(null);
       }
