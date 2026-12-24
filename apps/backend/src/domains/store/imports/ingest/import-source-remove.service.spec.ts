@@ -1,0 +1,653 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { randomUUID } from 'crypto';
+import type { ConfigService } from '@nestjs/config';
+import { VendixHttpException } from '@common/errors';
+import { S3PathHelper } from '@common/helpers/s3-path.helper';
+import { S3Service } from '@common/services/s3.service';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
+import { SavepointTransactions } from '../apply/import-apply.fakes-spec';
+import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
+import { importLoadRowLimit, importRowLimit, IMPORT_ROW_LIMIT_OPTIONS } from '../extract/tabular/tabular-limits';
+import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/import-run-access.service';
+import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
+import { ImportRunViewService } from '../staging/import-run-view.service';
+import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { MemoryDb, MemoryStagingRepository, asUser, fakeHandler, fakeRegistry, memoryPrisma } from '../staging/testing/staging-memory.double';
+import { ImportSourceRemoveService } from './import-source-remove.service';
+import { InMemoryS3Double } from './testing/in-memory-s3.double';
+
+/**
+ * u6-27 · «Quitar archivo» (odd/tasks/importador-universal.md §14.4, §14.9, §18.4).
+ *
+ * Como dueño que subió dos archivos y uno pasa el máximo de filas, quiero
+ * tocar «Quitar archivo» en el aviso para que desaparezca solo ese y pueda
+ * analizar el otro, sin empezar de nuevo.
+ *
+ * Pasos en pantalla: Importar → subir dos archivos → aviso «Tu archivo tiene
+ * 60.000 filas…» → «Quitar archivo» → el aviso se va y queda el otro →
+ * Analizar.
+ *
+ * Memory doubles of Prisma (transactions roll back, foreign keys are
+ * `Restrict`) and of a versioned bucket; the last block runs the same service
+ * on a disposable Postgres (`VENDIX_DESTRUCTIVE_E2E=1`).
+ */
+
+const STORE_A = { store_id: 1, organization_id: 10 };
+const STORE_B = { store_id: 2, organization_id: 10 };
+const AUTHOR = { ...STORE_A, user_id: 100 };
+
+const SHA = { big: 'a'.repeat(64), small: 'b'.repeat(64), third: 'c'.repeat(64) };
+const BIG_LIMIT = importRowLimit(60_000)!;
+
+/** `$transaction` over `MemoryDb`: a failure leaves everything as it was. */
+function transactionalPrisma(db: MemoryDb) {
+  const prisma = memoryPrisma(db);
+  const restrict = (model: string, children: [string, string][]) => {
+    const { deleteMany } = prisma[model];
+    prisma[model].deleteMany = async (args: any) => {
+      const ids = db.rows(model, args.where).map((r) => String(r.id));
+      for (const [child, column] of children) {
+        if (db.tables[child].some((r) => ids.includes(String(r[column])))) throw new Error(`FK ${child}.${column} → ${model}`);
+      }
+      return deleteMany(args);
+    };
+  };
+  restrict('import_sources', [['import_tables', 'source_id']]);
+  restrict('import_tables', [['import_staging_rows', 'table_id'], ['import_decisions', 'table_id']]);
+  const statements: string[] = [];
+  prisma.$queryRaw = async (query: { strings?: string[]; sql: string }) => {
+    statements.push(query.sql ?? query.strings?.join('?') ?? '');
+    return [];
+  };
+  prisma.$transaction = async (fn: (tx: any) => Promise<unknown>) => {
+    const before = structuredClone(db.tables);
+    try {
+      return await fn(prisma);
+    } catch (error) {
+      for (const [model, rows] of Object.entries(before)) {
+        db.remove(model, {});
+        for (const row of rows) db.insert(model, row);
+      }
+      throw error;
+    }
+  };
+  return { prisma, statements };
+}
+
+function bucketOf() {
+  const env: Record<string, string> = {
+    AWS_REGION: 'us-east-1',
+    AWS_ACCESS_KEY_ID: 'AKIATESTKEY',
+    AWS_SECRET_ACCESS_KEY: 'test-secret',
+    AWS_S3_BUCKET: 'test-bucket',
+  };
+  const s3 = new S3Service({ get: (k: string) => env[k] } as unknown as ConfigService, new S3PathHelper());
+  const bucket = new InMemoryS3Double({ versioned: true });
+  bucket.installOn(s3);
+  return { s3, bucket };
+}
+
+function build() {
+  const db = new MemoryDb();
+  const { prisma, statements } = transactionalPrisma(db);
+  const { s3, bucket } = bucketOf();
+  const audit = { log: jest.fn(async () => undefined) };
+  const service = new ImportSourceRemoveService(prisma, s3, audit as any);
+  const access = new ImportRunAccessService(prisma);
+
+  // The screen: the real view and the real «Analizar».
+  const repo = new MemoryStagingRepository(db);
+  const registry = fakeRegistry([
+    fakeHandler({ key: 'products', fields: [{ key: 'sku', label: 'SKU', type: 'string', required: true, synonyms: ['sku'] }] }),
+  ]);
+  const decisions = new ImportStagingDecisionsService(prisma);
+  const pool = { getStatus: async () => ({ windows: [{ key: 'month', tokens_cap: 1000 }] }) };
+  const view = new ImportRunViewService(prisma, repo as any, registry, decisions, access, new ImportPlanCapabilitiesService(pool as any) as any);
+  const queue = { add: jest.fn(async () => undefined) };
+  const lifecycle = new ImportRunLifecycleService(prisma, queue as any, access, view, decisions, {} as any, {} as any, {} as any);
+  return { db, prisma, statements, s3, bucket, audit, service, access, view, lifecycle, queue };
+}
+type World = ReturnType<typeof build>;
+
+let runNumber = 0;
+function seedRun(w: World, data: Record<string, unknown> = {}) {
+  const now = new Date();
+  return w.db.insert('import_runs', {
+    public_id: randomUUID(),
+    ...AUTHOR,
+    number: ++runNumber,
+    origin: 'importer',
+    status: 'uploaded',
+    revision: 3,
+    created_at: now,
+    expires_at: new Date(now.getTime() + 24 * 3_600_000),
+    completed_at: null,
+    error_detail: null,
+    stage_progress: [],
+    split_group_id: null,
+    ...data,
+  });
+}
+
+function seedSource(w: World, run: any, sha256: string, data: Record<string, unknown> = {}) {
+  const s3_key = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/${sha256}`;
+  w.bucket.seed(s3_key, Buffer.from(sha256));
+  return w.db.insert('import_sources', {
+    run_id: run.id,
+    store_id: run.store_id,
+    organization_id: run.organization_id,
+    s3_key,
+    sha256,
+    file_name: `${sha256[0]}.xlsx`,
+    size_bytes: BigInt(1000),
+    format_class: 'sheet',
+    lane: 'fast',
+    mime: 'text/csv',
+    storage_status: 'stored',
+    row_count_estimate: null,
+    archive_key: null,
+    ...data,
+  });
+}
+
+/** A table of `source` with its rows in the preview and one card. */
+function seedTable(w: World, source: any, rows: number, data: Record<string, unknown> = {}) {
+  const tenant = { run_id: source.run_id, store_id: source.store_id, organization_id: source.organization_id };
+  const table = w.db.insert('import_tables', {
+    ...tenant,
+    source_id: source.id,
+    table_key: 's1',
+    target_key: 'products',
+    movement: 'create',
+    status: 'ready',
+    row_count: rows,
+    ...data,
+  });
+  for (let n = 1; n <= rows; n++) {
+    w.db.insert('import_staging_rows', { ...tenant, table_id: table.id, row_ref: `${source.id}:s1:${n}`, row_number: n, data: { sku: `S${n}` } });
+  }
+  w.db.insert('import_decisions', { ...tenant, table_id: table.id, kind: 'column', impact: 'low', status: 'resolved' });
+  return table;
+}
+
+const seedLimitCard = (w: World, run: any) =>
+  w.db.insert('import_decisions', {
+    run_id: run.id,
+    store_id: run.store_id,
+    organization_id: run.organization_id,
+    table_id: null,
+    kind: 'row_limit',
+    impact: 'high',
+    options: [...IMPORT_ROW_LIMIT_OPTIONS],
+    suggested: { value: null, column: null, details: { ...BIG_LIMIT } },
+  });
+
+/** `DELETE …/sources/:source_id`, as the controller calls it. */
+const remove = (w: World, run: any, sourceId: number, revision?: number, user: any = AUTHOR) =>
+  asUser(user, async () => w.service.remove(await w.access.authored(run.public_id), sourceId, revision));
+const runOf = (w: World, run: any) => w.db.rows('import_runs', { id: run.id })[0];
+const sourceIds = (w: World, run: any) => w.db.rows('import_sources', { run_id: run.id }).map((s) => s.id);
+const screen = (w: World, run: any) => asUser(AUTHOR, async () => w.view.view(await w.access.visible(run.public_id)));
+
+async function refused(promise: Promise<unknown>, status: number, code: string): Promise<VendixHttpException> {
+  const error = await promise.then(
+    () => null,
+    (e) => e,
+  );
+  expect(error).toBeInstanceOf(VendixHttpException);
+  expect([error.getStatus(), error.getResponse().error_code]).toEqual([status, code]);
+  return error;
+}
+
+describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
+  it('aceptación: uno de dos pasa el máximo de filas; lo quito, el aviso se va y analizo el otro', async () => {
+    const w = build();
+    // As the analysis leaves it: no table written, the notice in `error_detail`.
+    const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: BIG_LIMIT } });
+    const big = seedSource(w, run, SHA.big, { row_count_estimate: 60_000 });
+    const small = seedSource(w, run, SHA.small, { row_count_estimate: 30 });
+    expect((await screen(w, run)).sources.map((s) => !!s.row_limit)).toEqual([true, false]);
+
+    expect(await remove(w, run, big.id, 3)).toEqual({ revision: 4 });
+
+    const view = await screen(w, run);
+    expect(view.sources.map((s) => s.source_id)).toEqual([small.id]);
+    expect(view.sources[0].row_limit).toBeUndefined();
+    // Its rows were never read: it cannot be confirmed until it is analyzed.
+    expect(view).toMatchObject({ status: 'ready', needs_input_reason: null, revision: 4, can_confirm: false });
+    expect(w.bucket.versionsOf(big.s3_key)).toEqual([]);
+    expect(w.bucket.liveKeys()).toEqual([small.s3_key]);
+
+    await asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: view.revision }));
+    expect(runOf(w, run)).toMatchObject({ status: 'analyzing', revision: 5, context: { analysis_sources: [small.id] } });
+    expect(w.queue.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin análisis previo (Subir): se va solo ese archivo y el run sigue en «uploaded»', async () => {
+    const w = build();
+    const run = seedRun(w);
+    const one = seedSource(w, run, SHA.big);
+    const two = seedSource(w, run, SHA.small);
+    expect(await remove(w, run, one.id)).toEqual({ revision: 4 });
+    expect(sourceIds(w, run)).toEqual([two.id]);
+    expect(runOf(w, run)).toMatchObject({ status: 'uploaded', revision: 4, context: null });
+    expect(w.statements.some((sql) => /import_runs.*store_id.*FOR UPDATE/s.test(sql))).toBe(true);
+    expect(w.audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'import.source_deleted', storeId: 1, resourceId: run.id }),
+    );
+  });
+
+  it('con el análisis hecho: se van sus filas, tablas y tarjetas; las del otro quedan y se puede seguir', async () => {
+    const w = build();
+    const run = seedRun(w, { status: 'ready' });
+    const gone = seedSource(w, run, SHA.big, { row_count_estimate: 3 });
+    const stays = seedSource(w, run, SHA.small, { row_count_estimate: 2 });
+    seedTable(w, gone, 3);
+    const table = seedTable(w, stays, 2);
+    await remove(w, run, gone.id, 3);
+    expect(w.db.tables.import_tables.map((t) => t.id)).toEqual([table.id]);
+    expect(w.db.tables.import_staging_rows.map((r) => r.table_id)).toEqual([table.id, table.id]);
+    expect(w.db.tables.import_decisions.map((d) => d.table_id)).toEqual([table.id]);
+    expect(runOf(w, run)).toMatchObject({ status: 'ready', revision: 4, context: { pending_analysis_sources: [] } });
+  });
+
+  it('la pregunta que bloqueaba era del archivo quitado: queda listo; si es del otro, sigue preguntando', async () => {
+    for (const [asked, status] of [['gone', 'ready'], ['stays', 'needs_input']] as const) {
+      const w = build();
+      const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions' });
+      const gone = seedSource(w, run, SHA.big);
+      const stays = seedSource(w, run, SHA.small);
+      const tables = { gone: seedTable(w, gone, 1), stays: seedTable(w, stays, 1) };
+      w.db.insert('import_decisions', { run_id: run.id, ...STORE_A, table_id: tables[asked].id, kind: 'target', impact: 'high' });
+      await remove(w, run, gone.id);
+      expect(runOf(w, run)).toMatchObject({ status, needs_input_reason: status === 'ready' ? null : 'decisions' });
+    }
+  });
+
+  it('row_limit con tarjeta: se cierra y lo ya leído del otro sigue; el que nunca se leyó espera «Analizar»', async () => {
+    const w = build();
+    const run = seedRun(w, {
+      status: 'needs_input',
+      needs_input_reason: 'decisions',
+      error_detail: { row_limit: BIG_LIMIT, sources: [{ source_id: 999, code: 'file_unreadable', message: 'x' }] },
+    });
+    const read = seedSource(w, run, SHA.small, { row_count_estimate: 2 });
+    const big = seedSource(w, run, SHA.big, { row_count_estimate: 60_000 });
+    const unread = seedSource(w, run, SHA.third, { row_count_estimate: 5 });
+    seedTable(w, read, 2);
+    // Classified before the cap to load: columns without their rows.
+    seedTable(w, unread, 0, { status: 'pending' });
+    const card = seedLimitCard(w, run);
+    await remove(w, run, big.id);
+    expect(w.db.rows('import_decisions', { id: card.id })[0].status).toBe('obsolete');
+    expect(runOf(w, run)).toMatchObject({ status: 'ready', needs_input_reason: null });
+    expect(runOf(w, run).error_detail).toEqual({ sources: [{ source_id: 999, code: 'file_unreadable', message: 'x' }] });
+    expect(runOf(w, run).context.pending_analysis_sources).toEqual([unread.id]);
+  });
+
+  it('si los que quedan siguen pasando el máximo, el aviso sigue con las filas que quedan', async () => {
+    const w = build();
+    const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: importRowLimit(90_000) } });
+    const one = seedSource(w, run, SHA.big, { row_count_estimate: 30_000 });
+    const two = seedSource(w, run, SHA.small, { row_count_estimate: 31_000 });
+    const three = seedSource(w, run, SHA.third, { row_count_estimate: 29_000 });
+    const card = seedLimitCard(w, run);
+    await remove(w, run, one.id);
+    expect(runOf(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    expect(w.db.rows('import_decisions', { id: card.id })[0]).toMatchObject({ status: 'open', suggested: { details: { rows: 60_000 } } });
+    const view = await screen(w, run);
+    expect(view.sources.find((s) => s.source_id === two.id)?.row_limit?.rows).toBe(60_000);
+    expect(view.sources.find((s) => s.source_id === three.id)?.row_limit).toBeUndefined();
+  });
+
+  describe('el máximo de filas por cargar (10.000)', () => {
+    /** The analysis stopped at the loading cap: classified, no rows written. */
+    const overLoad = (estimates: (number | null)[], loadable: number) => {
+      const w = build();
+      const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: importLoadRowLimit(loadable) } });
+      const sources = estimates.map((row_count_estimate, i) => {
+        const source = seedSource(w, run, Object.values(SHA)[i], { row_count_estimate });
+        seedTable(w, source, 0, { status: 'pending' });
+        return source;
+      });
+      return { w, run, sources, card: seedLimitCard(w, run) };
+    };
+
+    it('sigue pasándolo sin ese archivo: el aviso queda, con las filas que quedan', async () => {
+      const { w, run, sources, card } = overLoad([5_000, 15_000], 20_000);
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: { rows: 15_000, max: 10_000 } } });
+      expect(w.db.rows('import_decisions', { id: card.id })[0]).toMatchObject({ status: 'open', suggested: { details: { rows: 15_000 } } });
+      expect((await screen(w, run)).sources.map((s) => s.row_limit?.rows)).toEqual([15_000]);
+      expect(runOf(w, run).context.pending_analysis_sources).toEqual([sources[1].id]);
+    });
+
+    it.each([
+      ['lo que queda cabe', [15_000, 5_000], 20_000],
+      ['no todo lo del otro se cargaba: puede caber', [12_000, 15_000], 20_000],
+      ['no se sabe cuántas filas tenía', [null, 15_000], 20_000],
+    ])('%s: el aviso se va y «Analizar» vuelve a contar', async (_case, estimates, loadable) => {
+      const { w, run, sources, card } = overLoad(estimates, loadable);
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run)).toMatchObject({ status: 'ready', needs_input_reason: null, error_detail: {} });
+      expect(w.db.rows('import_decisions', { id: card.id })[0].status).toBe('obsolete');
+      const view = await screen(w, run);
+      expect(view.sources[0].row_limit).toBeUndefined();
+      expect(view.can_confirm).toBe(false);
+    });
+
+    it('quitar una versión ya reemplazada no resta filas: no estaba en la cuenta', async () => {
+      const { w, run, sources } = overLoad([12_000, 12_000], 12_000);
+      w.db.rows('import_sources', { id: sources[1].id })[0].origin_ref = `replaces_source:${sources[0].id}`;
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run).error_detail).toMatchObject({ row_limit: { rows: 12_000 } });
+    });
+
+    it('del aviso de lectura no se deduce el de carga: se va, y sin analizar no se puede confirmar', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: importRowLimit(75_000) } });
+      const big = seedSource(w, run, SHA.big, { row_count_estimate: 60_000 });
+      const stays = seedSource(w, run, SHA.small, { row_count_estimate: 15_000 });
+      await remove(w, run, big.id);
+      expect(runOf(w, run)).toMatchObject({ status: 'ready', error_detail: {}, context: { pending_analysis_sources: [stays.id] } });
+      expect((await screen(w, run)).can_confirm).toBe(false);
+    });
+  });
+
+  it('las filas de un archivo que no se pudo leer no cuentan para el máximo', async () => {
+    const w = build();
+    const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions' });
+    const big = seedSource(w, run, SHA.big, { row_count_estimate: 60_000 });
+    const good = seedSource(w, run, SHA.small, { row_count_estimate: 10_000 });
+    const bad = seedSource(w, run, SHA.third, { row_count_estimate: 45_000 });
+    const failure = { source_id: bad.id, code: 'format_unsupported', message: 'x' };
+    runOf(w, run).error_detail = { row_limit: importRowLimit(70_000), sources: [failure] };
+    await remove(w, run, big.id);
+    expect(runOf(w, run)).toMatchObject({ status: 'ready', needs_input_reason: null });
+    expect(runOf(w, run).error_detail).toEqual({ sources: [failure] });
+    expect(runOf(w, run).context.pending_analysis_sources).toEqual([good.id]);
+  });
+
+  it('el archivo que no se pudo leer se lleva su error', async () => {
+    const w = build();
+    const run = seedRun(w, { status: 'ready', error_detail: null });
+    const bad = seedSource(w, run, SHA.big);
+    const good = seedSource(w, run, SHA.small);
+    seedTable(w, good, 1);
+    runOf(w, run).error_detail = { sources: [{ source_id: bad.id, code: 'file_unreadable', message: 'x' }] };
+    await remove(w, run, bad.id);
+    expect(runOf(w, run).error_detail).toEqual({});
+    expect(runOf(w, run).context.pending_analysis_sources).toEqual([]);
+  });
+
+  it('quitar la versión corregida: vuelve a contar la original, que espera «Analizar»', async () => {
+    const w = build();
+    const run = seedRun(w, { status: 'ready', context: { module: 'products' } });
+    const original = seedSource(w, run, SHA.big);
+    const corrected = seedSource(w, run, SHA.small, { origin_ref: `replaces_source:${original.id}` });
+    const fresh = seedTable(w, corrected, 2);
+    seedTable(w, original, 0, { status: 'skipped', decided_by: { replaced_by: String(fresh.id) } });
+    await remove(w, run, corrected.id);
+    expect(w.db.tables.import_tables).toEqual([]);
+    expect(runOf(w, run).context).toEqual({ module: 'products', pending_analysis_sources: [original.id] });
+  });
+
+  it('quitar una versión intermedia no revive la original: la última corrige a la primera', async () => {
+    const w = build();
+    const run = seedRun(w, { status: 'ready' });
+    const first = seedSource(w, run, SHA.big);
+    const second = seedSource(w, run, SHA.small, { origin_ref: `replaces_source:${first.id}` });
+    const third = seedSource(w, run, SHA.third, { origin_ref: `replaces_source:${second.id}` });
+    const live = seedTable(w, third, 1);
+    seedTable(w, second, 0, { status: 'skipped', decided_by: { replaced_by: String(live.id) } });
+    seedTable(w, first, 0, { status: 'skipped', decided_by: { replaced_by: String(live.id) } });
+    await remove(w, run, second.id);
+    expect(w.db.rows('import_sources', { id: third.id })[0].origin_ref).toBe(`replaces_source:${first.id}`);
+    expect(runOf(w, run).context.pending_analysis_sources).toEqual([]);
+    await remove(w, run, first.id);
+    expect(w.db.rows('import_sources', { id: third.id })[0].origin_ref).toBeNull();
+    expect(w.db.tables.import_staging_rows).toHaveLength(1);
+  });
+
+  it('esperando a la IA: sale de la espera solo si ya nadie tiene páginas pendientes', async () => {
+    for (const [others, reason] of [[[], null], [[2], 'ai_consent']] as const) {
+      const w = build();
+      const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'ai_consent' });
+      const scan = seedSource(w, run, SHA.big, { lane: 'ai', format_class: 'pdf', pages_pending: [1] });
+      const stays = seedSource(w, run, SHA.small, others.length ? { lane: 'ai', format_class: 'pdf', pages_pending: [...others] } : {});
+      seedTable(w, stays, 1);
+      await remove(w, run, scan.id);
+      expect(runOf(w, run)).toMatchObject({ status: reason ? 'needs_input' : 'ready', needs_input_reason: reason });
+    }
+  });
+
+  describe('lo que se rechaza no cambia nada', () => {
+    const untouched = (w: World, run: any, sources: number) => {
+      expect(sourceIds(w, run)).toHaveLength(sources);
+      expect(runOf(w, run).revision).toBe(3);
+      expect(w.bucket.liveKeys()).toHaveLength(sources);
+      expect(w.audit.log).not.toHaveBeenCalled();
+    };
+
+    it('el único archivo → 409 y dice qué hacer', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const only = seedSource(w, run, SHA.big);
+      const error = await refused(remove(w, run, only.id), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      expect(JSON.stringify(error.getResponse())).toContain('descarta la importación');
+      untouched(w, run, 1);
+    });
+
+    it('el único que se pudo leer → 409 y dice qué hacer; con una tabla escrita a mano en el otro, sí se quita', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const good = seedSource(w, run, SHA.big);
+      const bad = seedSource(w, run, SHA.small);
+      seedTable(w, good, 2);
+      runOf(w, run).error_detail = { sources: [{ source_id: bad.id, code: 'file_unreadable', message: 'x' }] };
+      const error = await refused(remove(w, run, good.id), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      expect(JSON.stringify(error.getResponse())).toContain('único archivo que pudimos leer');
+      expect(w.db.tables.import_staging_rows).toHaveLength(2);
+      untouched(w, run, 2);
+
+      const manual = seedTable(w, bad, 1, { is_manual: true, table_key: 'm1' });
+      await remove(w, run, good.id);
+      expect(sourceIds(w, run)).toEqual([bad.id]);
+      expect(w.db.tables.import_tables.map((t) => t.id)).toEqual([manual.id]);
+    });
+
+    it.each([
+      ['analyzing', null],
+      ['queued', null],
+      ['applying', null],
+      ['needs_input', 'approval'],
+      ['needs_input', 'subscription_state'],
+      ['completed', null],
+      ['partial', null],
+      ['partially_reverted', null],
+      ['reverting', null],
+      ['reverted', null],
+      ['failed', null],
+      ['cancelled', null],
+      ['expired', null],
+    ])('%s (%s) → 409', async (status, needs_input_reason) => {
+      const w = build();
+      const run = seedRun(w, { status, needs_input_reason });
+      const one = seedSource(w, run, SHA.big);
+      seedSource(w, run, SHA.small);
+      await refused(remove(w, run, one.id), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      untouched(w, run, 2);
+    });
+
+    it('revisión vieja → 409 con la actual', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const one = seedSource(w, run, SHA.big);
+      seedSource(w, run, SHA.small);
+      const error = await refused(remove(w, run, one.id, 2), 409, 'IMPORT_RUN_REVISION_CONFLICT');
+      expect((error.getResponse() as any).details).toMatchObject({ revision: 3 });
+      untouched(w, run, 2);
+    });
+
+    it('cambió de estado entre la lectura y el bloqueo → 409: manda lo que dice la fila bloqueada', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const one = seedSource(w, run, SHA.big);
+      seedSource(w, run, SHA.small);
+      const loaded = await asUser(AUTHOR, () => w.access.authored(run.public_id));
+      runOf(w, run).status = 'queued';
+      await refused(asUser(AUTHOR, () => w.service.remove(loaded, one.id)), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      untouched(w, run, 2);
+    });
+
+    it('mientras otra edición se está guardando → 409', async () => {
+      const w = build();
+      const lease = { token: 't', revision: 3, until: new Date(Date.now() + 60_000).toISOString() };
+      const run = seedRun(w, { status: 'ready', context: { [STAGING_EDIT_LEASE_KEY]: lease } });
+      const one = seedSource(w, run, SHA.big);
+      seedSource(w, run, SHA.small);
+      await refused(remove(w, run, one.id), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      untouched(w, run, 2);
+    });
+
+    it('un archivo de otra importación o de otra tienda → 404; la importación de otra tienda → 404; de otra persona → 403', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const mine = seedSource(w, run, SHA.big);
+      seedSource(w, run, SHA.small);
+      const other = seedRun(w);
+      const ofOther = seedSource(w, other, SHA.third);
+      const foreign = seedRun(w, { ...STORE_B, user_id: 300 });
+      const ofForeign = seedSource(w, foreign, SHA.third);
+      seedSource(w, foreign, SHA.small);
+      await refused(remove(w, run, ofOther.id), 404, 'IMPORT_SOURCE_NOT_FOUND');
+      await refused(remove(w, run, ofForeign.id), 404, 'IMPORT_SOURCE_NOT_FOUND');
+      await refused(remove(w, foreign, ofForeign.id), 404, 'IMPORT_RUN_NOT_FOUND');
+      const colleague = { ...STORE_A, user_id: 200, permissions: ['store:imports:use', 'store:imports:read'] };
+      await refused(remove(w, run, mine.id, undefined, colleague), 403, 'IMPORT_RUN_AUTHOR_ONLY');
+      expect(w.db.tables.import_sources).toHaveLength(5);
+      expect(w.bucket.liveKeys()).toHaveLength(5);
+    });
+
+    it('si algo falla a mitad, la transacción deja todo como estaba y S3 no se toca', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const one = seedSource(w, run, SHA.big);
+      seedSource(w, run, SHA.small);
+      seedTable(w, one, 3);
+      w.prisma.import_runs.updateMany = async () => {
+        throw new Error('connection lost');
+      };
+      await expect(remove(w, run, one.id)).rejects.toThrow('connection lost');
+      expect(w.db.tables.import_staging_rows).toHaveLength(3);
+      expect(w.db.tables.import_tables).toHaveLength(1);
+      untouched(w, run, 2);
+    });
+  });
+
+  describe('la copia de trabajo en S3', () => {
+    it('no se borra mientras otro archivo use la misma clave; con el último sí', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const one = seedSource(w, run, SHA.big);
+      const same = seedSource(w, run, SHA.big);
+      seedSource(w, run, SHA.small);
+      await remove(w, run, one.id);
+      expect(w.bucket.liveKeys()).toContain(same.s3_key);
+      expect(w.audit.log).not.toHaveBeenCalled();
+      await remove(w, run, same.id);
+      expect(w.bucket.versionsOf(same.s3_key)).toEqual([]);
+    });
+
+    it('si S3 falla, el archivo sigue quitado y se responde bien', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const one = seedSource(w, run, SHA.big);
+      const two = seedSource(w, run, SHA.small);
+      jest.spyOn(w.s3, 'deleteFile').mockRejectedValue(new Error('S3 down'));
+      expect(await remove(w, run, one.id)).toEqual({ revision: 4 });
+      expect(sourceIds(w, run)).toEqual([two.id]);
+      expect(w.audit.log).not.toHaveBeenCalled();
+    });
+
+    it('nunca toca imports-archive/ ni una clave fuera de la tienda', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const archive_key = `imports-archive/10/1/${run.public_id}/7`;
+      const outside = `imports/10/2/${run.public_id}/${SHA.third}`;
+      w.bucket.seed(archive_key, Buffer.from('kept'));
+      const kept = seedSource(w, run, SHA.big, { archive_key });
+      const odd = seedSource(w, run, SHA.third, { s3_key: outside });
+      seedSource(w, run, SHA.small);
+      w.bucket.seed(outside, Buffer.from('of store 2'));
+      await remove(w, run, kept.id);
+      await remove(w, run, odd.id);
+      expect(w.bucket.liveKeys()).toEqual(expect.arrayContaining([archive_key, outside]));
+    });
+  });
+});
+
+describeTwoStores('u6-27 · quitar un archivo contra Postgres (llaves reales, dos tiendas)', () => {
+  jest.setTimeout(120_000);
+  afterAll(() => closeTwoStoreHarness());
+
+  /** A run of two analyzed files, with rows and cards. */
+  async function analyzedRun(h: TwoStoreHarness, store: HarnessStore) {
+    const run = await h.createRun(store, { status: 'needs_input', needs_input_reason: 'decisions', completed_at: null, applied_at: null, undo_until: null, error_detail: { row_limit: { ...BIG_LIMIT } } });
+    const tenant = { run_id: run.id, store_id: store.store_id, organization_id: store.organization_id };
+    const [{ source_id: first }] = await h.tx.$queryRawUnsafe<{ source_id: number }[]>('SELECT source_id FROM import_tables WHERE id = $1', run.table_id);
+    const second = (await h.insert('import_sources', { ...tenant, file_name: 'b.xlsx', sha256: SHA.small, size_bytes: 1 })) as number;
+    const other = (await h.insert('import_tables', { ...tenant, source_id: second, table_key: 's1', status: 'ready', row_count: 2 })) as number;
+    for (const table_id of [run.table_id, other]) {
+      for (const n of [1, 2]) {
+        await h.insert('import_staging_rows', { ...tenant, table_id, row_ref: `${table_id}:${n}`, row_number: n, action: 'create', status: 'valid' });
+      }
+      await h.insert('import_decisions', { ...tenant, table_id, kind: 'column', impact: 'low', status: 'resolved' });
+    }
+    await h.insert('import_decisions', { ...tenant, kind: 'row_limit', impact: 'high' });
+    return { run, first, second, other };
+  }
+
+  const serviceOf = (h: TwoStoreHarness) => {
+    const savepoints = new SavepointTransactions(h.tx);
+    const prisma = { import_sources: h.tx.import_sources, $transaction: (fn: any, options: any) => savepoints.run(fn, options) };
+    return new ImportSourceRemoveService(prisma as any, bucketOf().s3, { log: async () => undefined } as any);
+  };
+  const counts = async (h: TwoStoreHarness, runId: number) => {
+    const [row] = await h.tx.$queryRawUnsafe<Record<string, number>[]>(
+      `SELECT (SELECT count(*)::int FROM import_sources WHERE run_id = $1) AS sources,
+              (SELECT count(*)::int FROM import_tables WHERE run_id = $1) AS tables,
+              (SELECT count(*)::int FROM import_staging_rows WHERE run_id = $1) AS rows,
+              (SELECT count(*)::int FROM import_decisions WHERE run_id = $1 AND status <> 'obsolete') AS cards`,
+      runId,
+    );
+    return row;
+  };
+
+  it('borra en orden filas, tarjetas, tablas y fuente; la otra tienda queda igual', async () => {
+    await withTwoStores(async (h) => {
+      const a = await analyzedRun(h, h.a);
+      const b = await analyzedRun(h, h.b);
+      const loaded = (await h.tx.import_runs.findFirstOrThrow({ where: { id: a.run.id } })) as any;
+      expect(await serviceOf(h).remove(loaded, a.first)).toEqual({ revision: loaded.revision + 1 });
+      expect(await counts(h, a.run.id)).toEqual({ sources: 1, tables: 1, rows: 2, cards: 1 });
+      expect(await counts(h, b.run.id)).toEqual({ sources: 2, tables: 2, rows: 4, cards: 3 });
+      expect(await h.tx.import_runs.findFirstOrThrow({ where: { id: a.run.id } })).toMatchObject({
+        status: 'ready',
+        needs_input_reason: null,
+        error_detail: {},
+        context: { pending_analysis_sources: [] },
+      });
+      await refused(serviceOf(h).remove(loaded, b.first), 404, 'IMPORT_SOURCE_NOT_FOUND');
+      // The run of B asked with the store of A: the lock and every read carry the store.
+      await refused(serviceOf(h).remove({ ...loaded, id: b.run.id }, b.first), 404, 'IMPORT_RUN_NOT_FOUND');
+      expect(await counts(h, b.run.id)).toEqual({ sources: 2, tables: 2, rows: 4, cards: 3 });
+    });
+  });
+});

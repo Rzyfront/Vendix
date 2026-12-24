@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { randomUUID } from 'crypto';
 import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import { Reflector } from '@nestjs/core';
 import { VendixHttpException } from '@common/errors';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
@@ -30,6 +31,7 @@ describe('ImportsController', () => {
     'uploadUrl',
     'uploadSmall',
     'attachVex',
+    'removeSource',
     'excludePages',
     'createManualTable',
     'moveTable',
@@ -63,6 +65,30 @@ describe('ImportsController', () => {
     expect(routes.sort()).toEqual([...READS, ...MUTATIONS].sort());
   });
 
+  it('«Quitar archivo» sin store:imports:use → 403 (guard real); con él pasa', () => {
+    const guard = new PermissionsGuard(new Reflector());
+    const request = (name: string) =>
+      ({
+        getHandler: () => ImportsController.prototype.removeSource,
+        getClass: () => ImportsController,
+        switchToHttp: () => ({
+          getRequest: () => ({
+            method: 'DELETE',
+            route: { path: '/api/store/imports/:public_id/sources/:source_id' },
+            user: { id: 1, roles: ['employee'], permissions: [{ name, status: 'active' }] },
+          }),
+        }),
+      }) as any;
+    let status = 0;
+    try {
+      guard.canActivate(request('store:imports:read'));
+    } catch (error) {
+      status = (error as VendixHttpException).getStatus();
+    }
+    expect(status).toBe(403);
+    expect(guard.canActivate(request('store:imports:use'))).toBe(true);
+  });
+
   it('«rows/bulk» se declara antes de «rows/:row_ref» (Express resuelve en orden)', () => {
     const order = Object.getOwnPropertyNames(ImportsController.prototype);
     expect(order.indexOf('bulk')).toBeLessThan(order.indexOf('editRow'));
@@ -72,7 +98,7 @@ describe('ImportsController', () => {
   it('crea el run con origen «ui» y el contexto del botón, ignorando cualquier otro origen', async () => {
     const runs = { create: jest.fn(async () => ({ public_id: 'p' })) };
     const response = { success: jest.fn((data: unknown) => ({ success: true, data })) };
-    const controller = new ImportsController(runs as any, response as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const controller = new ImportsController(runs as any, response as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
 
     await controller.create({ context: { module: 'customers' } } as any);
 
@@ -84,7 +110,7 @@ describe('ImportsController', () => {
 
   it('crear desde un módulo o para un movimiento apagados se rechaza sin crear el run (u6-00)', async () => {
     const runs = { create: jest.fn() };
-    const controller = new ImportsController(runs as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const controller = new ImportsController(runs as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
     for (const [context, reason] of [
       [{ module: 'employees' }, 'target_off'],
       [{ module: 'products', movement: 'price_update' }, 'movement_off'],
@@ -99,7 +125,7 @@ describe('ImportsController', () => {
   it('retry-errors pasa por el alcance antes de crear el hijo (u6-00)', async () => {
     const control = { retryErrors: jest.fn() };
     const lifecycle = { assertRetryInScope: jest.fn(async () => Promise.reject(new Error('off'))) };
-    const controller = new ImportsController({} as any, {} as any, {} as any, {} as any, {} as any, lifecycle as any, control as any);
+    const controller = new ImportsController({} as any, {} as any, {} as any, {} as any, {} as any, lifecycle as any, control as any, {} as any);
     await expect(controller.retryErrors('p')).rejects.toThrow('off');
     expect(control.retryErrors).not.toHaveBeenCalled();
   });
@@ -111,12 +137,13 @@ describe('ImportsController', () => {
       const access = new ImportRunAccessService(memoryPrisma(db));
       const runs = {};
       const control = { cancel: jest.fn(async () => 'moved') };
+      const removal = { remove: jest.fn(async () => ({ revision: 4 })) };
       const views = {
         view: jest.fn(async (run: any) => ({ public_id: run.public_id, status: run.status })),
         decisionsOf: jest.fn(async (run: any) => ({ revision: run.revision ?? 0, decisions: [{ id: '7', kind: 'column_movement' }] })),
       };
       const response = { success: jest.fn((data: unknown) => ({ success: true, data })) };
-      const controller = new ImportsController(runs as any, response as any, access, views as any, {} as any, {} as any, control as any);
+      const controller = new ImportsController(runs as any, response as any, access, views as any, {} as any, {} as any, control as any, removal as any);
       const run = db.insert('import_runs', {
         public_id: randomUUID(),
         ...STORE_A,
@@ -125,7 +152,7 @@ describe('ImportsController', () => {
         status: 'ready',
         created_at: new Date(),
       });
-      return { controller, control, views, run };
+      return { controller, control, removal, views, run };
     };
 
     it('descartar (cancel) por otro usuario de la tienda → 403 y no cancela', async () => {
@@ -143,6 +170,26 @@ describe('ImportsController', () => {
       const res: any = await asUser({ ...STORE_A, user_id: 100 }, () => controller.cancel(run.public_id));
       expect(control.cancel).toHaveBeenCalledWith(run.public_id);
       expect(res.data.public_id).toBe(run.public_id);
+    });
+
+    it('«Quitar archivo»: el autor lo quita, con o sin la revisión que veía', async () => {
+      const { controller, removal, run } = setup();
+      const res: any = await asUser({ ...STORE_A, user_id: 100 }, () => controller.removeSource(run.public_id, '12'));
+      expect(res.data).toEqual({ revision: 4 });
+      expect(removal.remove).toHaveBeenLastCalledWith(expect.objectContaining({ id: run.id }), 12, undefined);
+      await asUser({ ...STORE_A, user_id: 100 }, () => controller.removeSource(run.public_id, '12', '3'));
+      expect(removal.remove).toHaveBeenLastCalledWith(expect.objectContaining({ id: run.id }), 12, 3);
+    });
+
+    it('«Quitar archivo»: otro usuario → 403, otra tienda → 404, id o revisión inválidos → 404 y 422, sin tocar el servicio', async () => {
+      const { controller, removal, run } = setup();
+      const attempt = (user: any, ...args: [string, string?]) =>
+        asUser(user, () => controller.removeSource(run.public_id, ...args)).catch((e) => e.getStatus());
+      expect(await attempt({ ...STORE_A, user_id: 200, permissions: ['store:imports:use', 'store:imports:read'] }, '12')).toBe(403);
+      expect(await attempt({ store_id: 2, organization_id: 10, user_id: 100 }, '12')).toBe(404);
+      expect(await attempt({ ...STORE_A, user_id: 100 }, 'abc')).toBe(404);
+      expect(await attempt({ ...STORE_A, user_id: 100 }, '12', 'x')).toBe(422);
+      expect(removal.remove).not.toHaveBeenCalled();
     });
 
     it('GET: 200 para un lector con :read, 404 para otra tienda', async () => {
