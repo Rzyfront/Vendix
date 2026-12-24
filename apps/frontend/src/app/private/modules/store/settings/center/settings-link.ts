@@ -54,12 +54,15 @@ export function settingsTabRoute(sectionId: string, tabId: string): string {
   return `${SETTINGS_CENTER_ROUTE}/${sectionId}/${tabId}`;
 }
 
-/** Where a setting opens: its page in Configuración, or the screen of its module. */
+/** Where a setting opens: on its row in Configuración, or in the screen of its module. */
 export function settingLink({ id, sectionId, group }: SettingEntry): SettingsLink {
-  return group.hosted
-    ? {
-        route: settingsTabRoute(sectionId, settingsTabOf(group).id),
-        queryParams: { [SETTING_QUERY_PARAM]: id },
-      }
-    : { route: group.route, queryParams: group.queryParams, fragment: group.fragment };
+  const asked = { [SETTING_QUERY_PARAM]: id };
+  if (group.hosted) {
+    return { route: settingsTabRoute(sectionId, settingsTabOf(group).id), queryParams: asked };
+  }
+  const { route, queryParams, fragment } = group;
+  // A section with its own page, like Comercio electrónico.
+  return route.startsWith(SETTINGS_CENTER_ROUTE)
+    ? { route, queryParams: { ...queryParams, ...asked }, fragment }
+    : { route, queryParams, fragment };
 }

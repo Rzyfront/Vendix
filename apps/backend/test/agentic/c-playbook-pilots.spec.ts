@@ -147,7 +147,11 @@ function fixture(directory: string) {
       findAll: jest.fn(async () => [
         {
           product_id: 900001,
-          products: { name: 'Producto sintético', sku: 'SYNTH-1' },
+          products: {
+            name: 'Producto sintético',
+            sku: 'SYNTH-1',
+            track_inventory: true,
+          },
           inventory_locations: { name: 'Bodega sintética', type: 'warehouse' },
           quantity_on_hand: 8,
           quantity_reserved: 3,
@@ -155,6 +159,7 @@ function fixture(directory: string) {
           reorder_point: 10,
         },
       ]),
+      getImplicitLocationForAgent: jest.fn(async () => null),
       getSourcingSuggestion: jest.fn(async () => ({
         suggestion: 'purchase',
         requested_quantity: 10,
@@ -178,7 +183,10 @@ function fixture(directory: string) {
         },
       ]),
     },
-    adjustmentsService: { create: jest.fn() },
+    adjustmentsService: {
+      create: jest.fn(),
+      loadStockControlForAgent: jest.fn(async () => []),
+    },
     movementsService: { findAll: jest.fn() },
     locationsService: {},
     transfersService: { create: jest.fn() },

@@ -187,6 +187,7 @@ describe('variants.tools · contrato canónico T4', () => {
           product_variant_id: 2,
           sku: 'COCA-1L',
           name: 'Pet 1L',
+          manages_inventory: true,
         },
         next_step:
           'Si la variante lleva stock en varias bodegas, muévelo con create_stock_transfer.',
@@ -507,6 +508,7 @@ describe('variants.tools · contrato canónico T4', () => {
           product_id: 101,
           product_variant_id: 2,
           updated_fields: ['price_override'],
+          manages_inventory: true,
         },
       });
     });

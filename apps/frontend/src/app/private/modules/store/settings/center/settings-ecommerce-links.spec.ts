@@ -46,9 +46,9 @@ describe('Configuración · enlaces a Tienda en línea', () => {
     return fixture;
   }
 
-  it('cada grupo apunta a un bloque que existe en la pantalla', async () => {
+  it('lo visual sigue en Tienda en línea y su enlace llega a un bloque que existe', async () => {
     const fixture = await open(null);
-    expect(groups.length).toBe(5);
+    expect(groups.map((group) => group.id)).toEqual(['diseno-linea']);
     for (const group of groups) {
       expect(group.fragment).withContext(group.id).toBeTruthy();
       expect((fixture.nativeElement as HTMLElement).querySelector(`#${group.fragment}`)).withContext(group.id).not.toBeNull();

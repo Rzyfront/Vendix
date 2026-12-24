@@ -2,6 +2,7 @@ import type { Routes } from '@angular/router';
 
 import { settingsCenterGuard } from './settings-center.guard';
 import { SETTINGS_HOSTED_ROUTES } from './settings-hosted.routes';
+import { settingsLeaveGuard } from './settings-leave.guard';
 
 /**
  * QUI-1228 · `/admin/configuracion`: the list of sections, and one page per
@@ -23,6 +24,14 @@ export const SETTINGS_CENTER_ROUTES: Routes = [
         title: 'Configuración - Vendix',
         canActivate: [settingsCenterGuard],
         loadComponent: () => import('./pages/settings-home.page').then((c) => c.SettingsHomePage),
+      },
+      {
+        path: 'comercio',
+        title: 'Comercio electrónico - Vendix',
+        data: { section: 'comercio' },
+        canActivate: [settingsCenterGuard],
+        canDeactivate: [settingsLeaveGuard],
+        loadComponent: () => import('./pages/ecommerce-rules.page').then((c) => c.EcommerceRulesPage),
       },
       {
         path: ':section',

@@ -25,7 +25,7 @@ import { SETTING_QUERY_PARAM } from '../settings-link';
   host: { class: 'block' },
   template: `
     <div
-      class="flex min-h-16 justify-between px-4 py-3 transition-colors"
+      class="flex min-h-16 justify-between rounded-2xl px-4 py-3 transition-colors"
       [class]="rowClass()"
       [class.bg-primary/10]="highlighted()"
       [attr.data-highlighted]="highlighted() || null"

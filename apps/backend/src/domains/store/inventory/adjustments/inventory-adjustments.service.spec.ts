@@ -367,7 +367,8 @@ describe('InventoryAdjustmentsService — u0-06 characterization', () => {
     withoutScope: () => ({ stores: { findFirst: async () => null } }),
     stock_levels: { findFirst: jest.fn() },
     $queryRaw: jest.fn().mockResolvedValue([]),
-    products: { findFirst: jest.fn() },
+    // Sin filas: el control de inventario se prueba en su propio spec.
+    products: { findFirst: jest.fn(), findMany: async () => [] },
     inventory_adjustments: { findUnique: jest.fn(), update: jest.fn() },
     $transaction: jest.fn(),
   };

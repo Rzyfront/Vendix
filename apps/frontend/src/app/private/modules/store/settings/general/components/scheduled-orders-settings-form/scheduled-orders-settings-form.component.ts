@@ -158,8 +158,6 @@ export class ScheduledOrdersSettingsForm {
 
   readonly settings = input<ScheduledOrdersSettings | undefined>();
   readonly productOptions = input<ProductOptionsSettings | undefined>();
-  /** Off where «Adiciones» has its own place (Configuración → Comercio electrónico). */
-  readonly showProductOptions = input(true);
   readonly settingsChange = output<ScheduledOrdersPayload>();
   readonly productOptionsChange = output<ProductOptionsSettings>();
 
