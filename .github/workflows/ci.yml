@@ -746,6 +746,10 @@ jobs:
           src/ai-engine/ai-logging.app-health.spec.ts
           src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
           src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
+          src/domains/store/memberships/memberships.renew-tax.spec.ts
+          src/domains/store/membership-plans/membership-plans.service.spec.ts
+          src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
+          src/domains/store/payments/counter-charge-taxes.spec.ts
           src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
           src/domains/received-documents/services/received-document-pages.service.spec.ts
           src/domains/store/documents/checks/document-check-normalizers.spec.ts
@@ -949,6 +953,7 @@ jobs:
           src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
           src/ai-engine/tools/domains/store-list.factory.spec.ts
           src/ai-engine/tools/domains/store-lists.tools.spec.ts
+          src/ai-engine/tools/domains/memberships.tools.spec.ts
           src/common/access/store-module-gate.service.spec.ts
           src/ai-engine/tools/domains/set-prices.tools.spec.ts
           src/ai-engine/tools/domains/bulk-purchase-orders.tools.spec.ts
@@ -1778,6 +1783,8 @@ jobs:
           --include='**/store/cash-registers/cash-registers.component.spec.ts'
           --include='**/settings/center/**/*.spec.ts'
           --include='**/memberships/access/components/access-settings-forms.spec.ts'
+          --include='**/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts'
+          --include='**/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts'
           --include='**/invoicing/pages/tax-setup-page/tax-setup-page.component.spec.ts'
           --include='**/settings/general/components/hospitality-settings-form/hospitality-settings-form.component.spec.ts'
           --include='**/private/layouts/store-admin/settings-menu.util.spec.ts'

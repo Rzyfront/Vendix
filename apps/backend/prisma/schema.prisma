@@ -4529,6 +4529,7 @@ model tax_categories {
   service_stations_rental_tax service_stations[] @relation("service_stations_rental_tax_category")
 
   service_stations_reservation_fee service_stations[] @relation("service_stations_reservation_fee_tax_category")
+  membership_plans        membership_plans[]
 
   @@index([organization_id])
   @@index([store_id, archived_at])
@@ -6859,6 +6860,11 @@ model membership_plans {
   // industria viven aquí: { access_limit_per_period, class_limit_per_period, ... }.
   features      Json?
   product_id    Int?
+  // Impuesto opcional: NULL = se cobra `price` tal cual. El modo se congela en el
+  // plan (`true` = `price` ya lo trae dentro; `false` = se suma al cobrar).
+  tax_category_id  Int?
+  tax_category     tax_categories? @relation(fields: [tax_category_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  tax_is_inclusive Boolean         @default(false)
   is_active     Boolean              @default(true)
   sort_order    Int                  @default(0)
   created_at    DateTime             @default(now())
@@ -6868,6 +6874,7 @@ model membership_plans {
   @@index([store_id])
   @@index([store_id, is_active])
   @@index([store_id, kind])
+  @@index([tax_category_id])
 }
 
 enum template_assignment_scope_enum {

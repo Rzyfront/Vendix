@@ -165,8 +165,13 @@ export class MembershipDetailPageComponent implements OnInit {
     return m?.plan?.name ?? (m ? `Plan #${m.plan_id}` : '');
   });
 
+  readonly planTax = computed(() => this.membership()?.plan?.tax_breakdown ?? null);
+
+  /** Lo que se cobra: con el impuesto del plan, si lleva. */
   readonly planPrice = computed<number>(
-    () => Number(this.membership()?.plan?.price ?? 0) || 0,
+    () =>
+      this.planTax()?.total ??
+      (Number(this.membership()?.plan?.price ?? 0) || 0),
   );
 
   readonly planPriceDisplay = computed(() =>
