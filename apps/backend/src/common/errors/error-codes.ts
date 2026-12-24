@@ -1064,6 +1064,17 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Access denied',
   },
+  AUTH_PERM_ADJUSTMENTS_001: {
+    code: 'AUTH_PERM_ADJUSTMENTS_001',
+    httpStatus: 403,
+    devMessage: 'Solo el dueño o el contador pueden aprobar ajustes.',
+  },
+  AUTH_PERM_PAYMENT_METHODS_001: {
+    code: 'AUTH_PERM_PAYMENT_METHODS_001',
+    httpStatus: 403,
+    devMessage:
+      'No tienes permiso para configurar Métodos de pago. Pídeselo al dueño de la tienda.',
+  },
   AUTH_STORE_INACTIVE_001: {
     code: 'AUTH_STORE_INACTIVE_001',
     httpStatus: 403,
@@ -1696,6 +1707,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'Un producto solo se elimina (archiva) con la opción Eliminar: así se da de baja su inventario y queda registrado.',
+  },
+  PROD_TAX_APPROVE_001: {
+    code: 'PROD_TAX_APPROVE_001',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño o el contador pueden aprobar cambios de impuestos de varios productos.',
   },
   PROD_BULK_INITIAL_LOAD_ACK_001: {
     code: 'PROD_BULK_INITIAL_LOAD_ACK_001',
@@ -9593,6 +9610,91 @@ export const ErrorCodes = {
     code: 'NOTIFICATION_FLOW_BULK_EMPTY',
     httpStatus: 400,
     devMessage: 'Indica qué quieres cambiar en el grupo.',
+  },
+
+  // QUI-1379 · destinatarios elegidos por la tienda para un aviso
+  NOTICE_RECIPIENT_NOT_FOUND: {
+    code: 'NOTICE_RECIPIENT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese destinatario ya no está en la lista.',
+  },
+  NOTICE_RECIPIENT_FLOW_INVALID: {
+    code: 'NOTICE_RECIPIENT_FLOW_INVALID',
+    httpStatus: 422,
+    devMessage: 'Este aviso no se puede enviar a destinatarios elegidos.',
+  },
+  NOTICE_RECIPIENT_ADDRESS_INVALID: {
+    code: 'NOTICE_RECIPIENT_ADDRESS_INVALID',
+    httpStatus: 422,
+    devMessage: 'Escribe un correo o un número de WhatsApp válido.',
+    field: 'address',
+  },
+  NOTICE_RECIPIENT_USER_INVALID: {
+    code: 'NOTICE_RECIPIENT_USER_INVALID',
+    httpStatus: 422,
+    devMessage: 'Esa persona no pertenece al personal activo de la tienda o no tiene correo.',
+    field: 'user_id',
+  },
+  NOTICE_RECIPIENT_EXISTS: {
+    code: 'NOTICE_RECIPIENT_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ese destinatario ya está en la lista.',
+  },
+  NOTICE_RECIPIENT_LIMIT: {
+    code: 'NOTICE_RECIPIENT_LIMIT',
+    httpStatus: 422,
+    devMessage: 'Este aviso ya tiene el máximo de destinatarios.',
+  },
+  NOTICE_RECIPIENT_FILTERS_INVALID: {
+    code: 'NOTICE_RECIPIENT_FILTERS_INVALID',
+    httpStatus: 422,
+    devMessage: 'Elige cajas de esta tienda.',
+    field: 'filters',
+  },
+  NOTICE_RECIPIENT_NOT_CONFIRMED: {
+    code: 'NOTICE_RECIPIENT_NOT_CONFIRMED',
+    httpStatus: 409,
+    devMessage: 'Ese destinatario todavía no ha confirmado.',
+  },
+  NOTICE_RECIPIENT_CONFIRMATION_WAIT: {
+    code: 'NOTICE_RECIPIENT_CONFIRMATION_WAIT',
+    httpStatus: 429,
+    devMessage: 'Ya le enviamos la confirmación. Espera unos minutos antes de repetirla.',
+  },
+  NOTICE_RECIPIENT_CONFIRMATION_LIMIT: {
+    code: 'NOTICE_RECIPIENT_CONFIRMATION_LIMIT',
+    httpStatus: 429,
+    devMessage: 'Ya se enviaron todas las confirmaciones permitidas a destinatarios nuevos.',
+  },
+  NOTICE_RECIPIENT_WHATSAPP_NOT_READY: {
+    code: 'NOTICE_RECIPIENT_WHATSAPP_NOT_READY',
+    httpStatus: 422,
+    devMessage: 'WhatsApp todavía no está listo para enviar este aviso. Puedes usar el correo.',
+  },
+  NOTICE_DELIVERY_SOURCE_INVALID: {
+    code: 'NOTICE_DELIVERY_SOURCE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Solo se puede enviar un cierre de una caja ya cerrada.',
+  },
+  NOTICE_DELIVERY_FLOW_OFF: {
+    code: 'NOTICE_DELIVERY_FLOW_OFF',
+    httpStatus: 409,
+    devMessage: 'Activa «Enviar cada cierre» para poder reenviarlo.',
+  },
+  NOTICE_DELIVERY_NO_RECIPIENTS: {
+    code: 'NOTICE_DELIVERY_NO_RECIPIENTS',
+    httpStatus: 422,
+    devMessage: 'Ningún destinatario confirmado puede recibir este cierre.',
+  },
+  NOTICE_DELIVERY_IN_PROGRESS: {
+    code: 'NOTICE_DELIVERY_IN_PROGRESS',
+    httpStatus: 409,
+    devMessage: 'Este cierre ya se está enviando.',
+  },
+  NOTICE_DELIVERY_WAIT: {
+    code: 'NOTICE_DELIVERY_WAIT',
+    httpStatus: 429,
+    devMessage: 'Este cierre se acaba de enviar. Espera 5 minutos para reenviarlo.',
   },
 
   // Help Center

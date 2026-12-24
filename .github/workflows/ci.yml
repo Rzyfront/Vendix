@@ -353,6 +353,7 @@ jobs:
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/domains/auth/store-security-permission.spec.ts
           src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
+          src/domains/auth/fin-accesos-permissions.spec.ts
           src/domains/auth/attendance-permissions.spec.ts
           src/domains/store/attendance/attendance-rules.spec.ts
           src/domains/superadmin/users/users.remove.spec.ts
@@ -604,6 +605,14 @@ jobs:
           npx jest --ci --runInBand --config jest.isolated.config.js
           --runTestsByPath
           src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+          src/domains/store/notifications/external/notice-links.service.spec.ts
+          src/domains/store/notifications/external/notice-recipients.service.spec.ts
+          src/domains/store/notifications/external/notice-deliveries.service.spec.ts
+          src/domains/store/notifications/external/notice-deliveries.job.spec.ts
+          src/domains/store/notifications/external/notice-delivery-status.spec.ts
+          src/domains/store/notifications/external/notice-whatsapp-templates.spec.ts
+          src/domains/store/cash-registers/close-notice/close-notice.spec.ts
+          src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 
   # Lo que un doble en memoria no prueba del motor de Flujos: concurrencia,
   # SKIP LOCKED, idempotencia, triggers de evidencia y outbox transaccional.
@@ -1080,6 +1089,7 @@ jobs:
           src/domains/store/products/tax-review/product-tax-review.service.spec.ts
           src/domains/store/products/tax-review/product-tax-excel.service.spec.ts
           src/domains/store/products/tax-review/product-taxes.controller.spec.ts
+          src/domains/store/products/products-bulk-edit.controller.spec.ts
           src/domains/store/reservations/reservations.service.spec.ts
           src/domains/store/workflows/engine/actions/operations.actions.spec.ts
           src/domains/store/workflows/engine/actions/people.actions.spec.ts
@@ -1697,6 +1707,9 @@ jobs:
           --include='**/products/components/tax-excel-modal/tax-excel-modal.component.spec.ts'
           --include='**/products/products.component.url-filters.spec.ts'
           --include='**/products/bulk-edit/bulk-selection-panel.categories.spec.ts'
+          --include='**/products/bulk-edit/bulk-editable-fields.constant.spec.ts'
+          --include='**/taxes/pages/taxes-list-page/taxes-list-page.component.spec.ts'
+          --include='**/organization/shared/components/org-fiscal-scope-selector.component.spec.ts'
           --include='**/products/utils/product-list-url.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.retried-photo.spec.ts'
@@ -1803,6 +1816,8 @@ jobs:
           --include='**/address-map-picker/address-map-picker.component.spec.ts'
           --include='**/settings/users/components/store-user-edit-modal.component.spec.ts'
           --include='**/my-profile/my-profile-sections.spec.ts'
+          --include='**/settings/general/components/notice-recipients/notice-recipients.component.spec.ts'
+          --include='**/store/pos/components/pos-session-detail-modal.component.spec.ts'
           --include='**/memberships/access/components/access-settings-forms.spec.ts'
           --include='**/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts'
           --include='**/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts'

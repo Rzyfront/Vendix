@@ -20,6 +20,9 @@ import { InvoicingService } from '../../invoicing/services/invoicing.service';
 import { StoreSettingsService } from '../general/services/store-settings.service';
 import { SettingFieldComponent, parseSettingNumber } from './components/setting-field.component';
 import { BrandEditor } from './editors/brand.editor';
+import { NoticeRecipientsService } from '../general/services/notice-recipients.service';
+import type { NotificationFlow, NotificationFlowsView } from '../general/components/notification-flows/notification-flows.interface';
+import { NotificationFlowsService } from '../general/services/notification-flows.service';
 import { CashRulesEditor } from './editors/cash-rules.editor';
 import { FieldsEditor } from './editors/fields.editor';
 import { HoursEditor } from './editors/hours.editor';
@@ -40,6 +43,8 @@ describe('Configuración · editores de General', () => {
   let openSessions: () => Observable<{ data: { register: { name: string } }[]; meta: unknown }>;
   let fields: SettingsFieldsGroup;
   let invoices: boolean;
+  let flows: jasmine.SpyObj<NotificationFlowsService>;
+  let recipients: jasmine.SpyObj<NoticeRecipientsService>;
 
   const drafts = (): SettingsDraftService => TestBed.inject(SettingsDraftService);
 
@@ -77,6 +82,18 @@ describe('Configuración · editores de General', () => {
     api.uploadStoreLogo.and.returnValue(of({ key: 'stores/1/logo.jpg', url: 'https://cdn/nuevo.png' }));
     api.uploadStoreFavicon.and.returnValue(of({ key: 'stores/1/icono.jpg', url: 'https://cdn/icono.png' }));
     api.checkSlugAvailability.and.returnValue(of({ available: true }));
+    flows = jasmine.createSpyObj<NotificationFlowsService>('NotificationFlowsService', ['list', 'update']);
+    flows.list.and.returnValue(
+      of({ flows: [{ key: 'cash_close_report', enabled: false }] } as unknown as NotificationFlowsView),
+    );
+    flows.update.and.callFake((key, patch) => of({ key, ...patch } as unknown as NotificationFlow));
+    recipients = jasmine.createSpyObj<NoticeRecipientsService>('NoticeRecipientsService', ['list']);
+    recipients.list.and.returnValue(
+      of({
+        flow_key: 'cash_close_report', recipients: [], max_recipients: 20, filter_options: {},
+        whatsapp: { state: 'not_connected', templates: [] },
+      }),
+    );
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     TestBed.configureTestingModule({
       providers: [
@@ -96,10 +113,12 @@ describe('Configuración · editores de General', () => {
         { provide: InvoicingService, useValue: { getDianEmissionStatus: () => of({ data: { is_live: invoices } }) } },
         { provide: PosTicketService, useValue: { buildSampleTicketHTML: () => Promise.resolve('<p>Muestra</p>') } },
         { provide: PosCashRegisterService, useValue: { getSessionHistory: () => openSessions() } },
+        { provide: NotificationFlowsService, useValue: flows },
+        { provide: NoticeRecipientsService, useValue: recipients },
         {
           provide: AuthFacade,
           useValue: {
-            isRestaurant: signal(false), isOwner: signal(true), isAdmin: signal(false), hasAnyRole: () => false,
+            isRestaurant: signal(false), isOwner: signal(true), isAdmin: signal(false), hasAnyRole: () => false, hasAnyPermission: () => false,
             updateStoreLogo: () => undefined, updateStoreSlug: () => undefined,
           },
         },
@@ -208,8 +227,10 @@ describe('Configuración · editores de General', () => {
   it('cada campo pertenece a un ajuste del buscador de su pestaña', () => {
     const groups = new Map(SETTINGS_SECTIONS.flatMap((section) => section.groups).map((group) => [group.id, group]));
     for (const [id, list] of Object.entries(SETTINGS_FIELDS)) {
-      // The formats of «Recibos» are rows of their editor, not fields.
-      const settings = (groups.get(id)?.settings ?? []).map(({ id: setting }) => setting).filter((setting) => setting !== 'formato-recibo');
+      // The formats of «Recibos» and «Enviar cada cierre» are rows of their editor, not fields.
+      const settings = (groups.get(id)?.settings ?? [])
+        .map(({ id: setting }) => setting)
+        .filter((setting) => !['formato-recibo', 'enviar-cierre'].includes(setting));
       expect([...new Set<string>(list.map((field) => field.setting))].sort()).withContext(id).toEqual([...settings].sort());
     }
   });
@@ -359,6 +380,16 @@ describe('Configuración · editores de General', () => {
     await settle(fixture);
     expect(dialog.confirm).toHaveBeenCalledOnceWith(jasmine.objectContaining({ title: 'Hay caja abierta' }));
     expect(store.value<boolean>('pos.cash_register.enabled')).toBeTrue();
+    expect(store.dirty()).toBeFalse();
+  });
+
+  it('«Enviar cada cierre» se guarda al tocarlo y abre a quién le llega', async () => {
+    const { fixture, store, el } = await open(CashRulesEditor);
+    expect(el.querySelector('app-notice-recipients')).toBeNull();
+    row(el, 'Enviar cada cierre').querySelector('button')!.click();
+    await settle(fixture);
+    expect(flows.update).toHaveBeenCalledOnceWith('cash_close_report', { enabled: true });
+    expect(el.querySelector('app-notice-recipients')!.textContent).toContain('Aún no hay destinatarios');
     expect(store.dirty()).toBeFalse();
   });
 

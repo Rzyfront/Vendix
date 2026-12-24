@@ -18,6 +18,7 @@ import {
   ModalComponent,
   ToastService,
 } from '../../../../../../shared/components';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
   parseApiError,
   parseApiErrorAsync,
@@ -97,6 +98,14 @@ type Busy = 'download' | 'read' | 'apply' | 'revert' | null;
                 : 'El archivo no trae cambios'
             }}
           </p>
+          @if (plan.changes.length && !canApprove()) {
+            <p
+              class="m-0 text-sm text-text-secondary"
+              data-testid="tax-excel-needs-approver"
+            >
+              Solo el dueño o el contador pueden aplicar estos cambios.
+            </p>
+          }
           @if (plan.changes.length) {
             <ul class="m-0 flex list-none flex-col gap-1 p-0">
               @for (group of groups(); track group.to) {
@@ -247,7 +256,7 @@ type Busy = 'download' | 'read' | 'apply' | 'revert' | null;
                       <span class="shrink-0 text-xs text-text-secondary"
                         >Deshecho</span
                       >
-                    } @else if (row.batch_id) {
+                    } @else if (row.batch_id && canApprove()) {
                       <app-button
                         class="shrink-0"
                         variant="outline"
@@ -283,7 +292,7 @@ type Busy = 'download' | 'read' | 'apply' | 'revert' | null;
           >
             Volver
           </app-button>
-          @if (plan.changes.length) {
+          @if (plan.changes.length && canApprove()) {
             <app-button
               variant="primary"
               [loading]="busy() === 'apply'"
@@ -314,11 +323,19 @@ type Busy = 'download' | 'read' | 'apply' | 'revert' | null;
 export class TaxExcelModalComponent {
   private readonly service = inject(ProductTaxesService);
   private readonly toast = inject(ToastService);
+  private readonly auth = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly isOpen = model<boolean>(false);
   /** Algún producto cambió de impuesto: el listado debe recargarse. */
   readonly changed = output<void>();
+
+  /** T37.5: preparar lo hace quien edita en lista; aprobar, dueño o contador. */
+  protected readonly canApprove = computed(
+    () =>
+      this.auth.isOwner() ||
+      this.auth.hasPermission('store:products:taxes:approve'),
+  );
 
   protected readonly busy = signal<Busy>(null);
   protected readonly error = signal<string | null>(null);
@@ -421,7 +438,7 @@ export class TaxExcelModalComponent {
 
   protected apply(): void {
     const plan = this.preview();
-    if (!plan?.changes.length || this.busy()) return;
+    if (!plan?.changes.length || this.busy() || !this.canApprove()) return;
     const chunks: (typeof plan.changes)[] = [];
     for (let i = 0; i < plan.changes.length; i += TAX_APPLY_CHUNK) {
       chunks.push(plan.changes.slice(i, i + TAX_APPLY_CHUNK));
@@ -460,7 +477,7 @@ export class TaxExcelModalComponent {
   }
 
   protected revert(batch_id: string): void {
-    if (this.busy()) return;
+    if (this.busy() || !this.canApprove()) return;
     this.start('revert');
     this.reverting.set(batch_id);
     this.service

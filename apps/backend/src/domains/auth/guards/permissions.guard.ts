@@ -8,7 +8,26 @@ import {
 import { Reflector } from '@nestjs/core';
 import { PERMISSIONS_KEY } from '../decorators/permissions.decorator';
 import { UserRole } from '../enums/user-role.enum';
-import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import {
+  VendixHttpException,
+  ErrorCodes,
+  type ErrorCodeEntry,
+} from 'src/common/errors';
+
+/** T37.6 y T37.7: rechazos que dicen quién puede, en vez del genérico. */
+const DENIED_ERRORS: Record<string, ErrorCodeEntry | undefined> = {
+  'store:accounting:bank_reconciliation:approve_adjustments':
+    ErrorCodes.AUTH_PERM_ADJUSTMENTS_001,
+  'store:payment_methods:manage': ErrorCodes.AUTH_PERM_PAYMENT_METHODS_001,
+};
+
+/** Solo cuando la ruta pide ese único permiso; con alternativas, el genérico. */
+function deniedError(required: string[]): ErrorCodeEntry {
+  return (
+    (required.length === 1 ? DENIED_ERRORS[required[0]] : undefined) ??
+    ErrorCodes.AUTH_PERM_001
+  );
+}
 
 @Injectable()
 export class PermissionsGuard implements CanActivate {
@@ -46,7 +65,7 @@ export class PermissionsGuard implements CanActivate {
 
     if (!user.permissions || user.permissions.length === 0) {
       this.logDenied(requiredPermissions, user, request);
-      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+      throw new VendixHttpException(deniedError(requiredPermissions));
     }
 
     // Verificar si el usuario tiene permisos para esta ruta y método específico
@@ -102,7 +121,7 @@ export class PermissionsGuard implements CanActivate {
 
     if (!hasPermission && !hasNamedPermission) {
       this.logDenied(requiredPermissions, user, request);
-      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+      throw new VendixHttpException(deniedError(requiredPermissions));
     }
 
     return true;

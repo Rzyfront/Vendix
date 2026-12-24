@@ -201,6 +201,7 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
     render?: jest.Mock;
     send?: jest.Mock;
     flowEmail?: boolean;
+    enqueuedEmails?: jest.Mock;
   } = {}) => {
     const sendEmail =
       overrides.send ?? jest.fn().mockResolvedValue({ success: true });
@@ -233,7 +234,9 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
     const storeContext = {
       runInStoreContext: jest.fn((_id: number, cb: () => Promise<unknown>) => cb()),
     };
-    const moduleRef = { get: jest.fn().mockReturnValue({ getCloseReport }) };
+    const enqueuedEmails =
+      overrides.enqueuedEmails ?? jest.fn().mockResolvedValue(new Set());
+    const moduleRef = { get: jest.fn().mockReturnValue({ getCloseReport, enqueuedEmails }) };
     // Flujo `cash_blind_close_email` sin configuración: el correo sale (como hoy).
     const resolveFlow = jest
       .fn()
@@ -255,6 +258,7 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
       getCloseReport,
       storeContext,
       resolveFlow,
+      enqueuedEmails,
     };
   };
 
@@ -366,6 +370,24 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
     await expect(listener.handle(EVENT)).resolves.toBeUndefined();
     expect(usersFindMany).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1379: el dueño que ya tiene «Enviar cada cierre» no recibe este; los demás sí', async () => {
+    const { listener, sendEmail, enqueuedEmails } = setup({
+      owners: [{ email: 'A@x.co' }, { email: 'b@x.co' }],
+      enqueuedEmails: jest.fn().mockResolvedValue(new Set(['a@x.co'])),
+    });
+    await listener.handle(EVENT);
+    expect(enqueuedEmails).toHaveBeenCalledWith('cash_close_report', 10, 77, { blind_close: true });
+    expect(sendEmail.mock.calls.map((c) => c[0])).toEqual(['b@x.co']);
+  });
+
+  it('QUI-1379: si no se puede saber quién tiene el nuevo, el correo sale a todos', async () => {
+    const { listener, sendEmail } = setup({
+      enqueuedEmails: jest.fn().mockRejectedValue(new Error('sin base')),
+    });
+    await listener.handle(EVENT);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
   });
 
   it('no repite el correo a un mismo dueño', async () => {
