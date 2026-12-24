@@ -74,6 +74,15 @@ interface ClaimedTransmission {
   was_uncertain: boolean;
 }
 
+type ClaimResult =
+  | ClaimedTransmission
+  | { skipped: true; reason: string }
+  | {
+      skipped: false;
+      transmission: ClaimedTransmission['transmission'];
+      already_accepted: true;
+    };
+
 interface VendorDocForFiscal {
   id: number;
   organization_id: number;
@@ -702,17 +711,11 @@ export class VendorSupportFiscalService {
     platform: { organization_id: number; accounting_entity_id: number },
     manual: boolean,
     control: ProviderInvoiceData['control'],
-  ): Promise<
-    | ClaimedTransmission
-    | { skipped: true; reason: string }
-    | {
-        skipped: false;
-        transmission: ClaimedTransmission['transmission'];
-        already_accepted: true;
-      }
-  > {
+  ): Promise<ClaimResult> {
     try {
-      return await this.prisma.withoutScope().$transaction(async (tx: any) => {
+      return await this.prisma.withoutScope().$transaction(async (
+        tx: any,
+      ): Promise<ClaimResult> => {
         await tx.$executeRawUnsafe(
           'SELECT id FROM vendor_support_documents WHERE id = $1 FOR UPDATE',
           document_id,
