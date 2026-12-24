@@ -29,6 +29,7 @@ import {
   hasStoredAuthState,
   isPanelAppType,
 } from '../utils/panel-session.util';
+import { takeDomainPreload } from '../utils/domain-preload.util';
 
 // Alias for backwards compatibility
 const AppEnvironment = AppType;
@@ -330,11 +331,13 @@ export class AppConfigService {
   private async resolveDomainFromAPI(
     hostname: string,
   ): Promise<DomainResolution> {
+    const url = `${environment.apiUrl}/public/domains/resolve/${hostname}`;
+    const early = await takeDomainPreload<DomainResolutionResponse>(url);
+    if (early?.data) return early.data;
+
     const response = await firstValueFrom(
       this.http
-        .get<DomainResolutionResponse>(
-          `${environment.apiUrl}/public/domains/resolve/${hostname}`,
-        )
+        .get<DomainResolutionResponse>(url)
         .pipe(
           // Reintentar SOLO ante error transitorio (red/CORS/cert, 5xx,
           // timeout). Un 404 es definitivo: se re-lanza de inmediato sin

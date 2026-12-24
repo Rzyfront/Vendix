@@ -139,6 +139,7 @@ jobs:
           node infra/cloudfront/spa-rewrite.test.cjs
           node --test infra/cloudfront/images/images.test.cjs
           node --test infra/s3/merge-lifecycle.test.cjs
+          node --test apps/frontend/scripts/domain-preload.test.cjs
 
   backend-build:
     name: Backend Build (prisma + nest)
@@ -1300,6 +1301,7 @@ jobs:
           --include='**/service-stations/session-page/utils/session-pre-bill.util.spec.ts'
           --include='**/super-admin/dashboard/dashboard.stats-layout.spec.ts'
           --include='**/shared/directives/app-image.directive.spec.ts'
+          --include='**/core/utils/domain-preload.util.spec.ts'
           --include='**/global-user-modals/global-user-modals.component.spec.ts'
           --include='**/ecommerce/services/catalog.service.shared-requests.spec.ts'
           --include='**/ecommerce/components/quick-filters-bar/quick-filters-bar.component.spec.ts'
