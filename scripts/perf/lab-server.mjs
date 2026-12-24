@@ -14,8 +14,14 @@ const require = createRequire(import.meta.url);
 export const STORE_HOST = 'tienda-lab.vendix.online';
 const API_HOST = 'api.vendix.online';
 const PHOTO_HOST = 'fotos-lab.vendix.online';
+const SIZES_HOST = 'img-lab.vendix.online';
 
 const DISHES = 153; // tamaño de la carta que se midió en el plan
+const SIZES = {
+  foto: { widths: [160, 320, 480, 800, 1200], width: 1200, height: 1200 },
+  banner: { widths: [160, 320, 480, 800, 1200], width: 1200, height: 520 },
+  logo: { widths: [160, 240], width: 240, height: 120 },
+};
 const TYPES = {
   '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png',
@@ -43,20 +49,29 @@ async function makePhotos() {
   for (let i = 0; i < seed.length; i += 1) seed[i] = (n = (n * 48271) % 2147483647) % 256;
   const base = await sharp(seed, { raw: { width: cells, height: cells, channels: 3 } })
     .resize(1200, 1200, { kernel: 'cubic' }).modulate({ saturation: 0.6 }).png().toBuffer();
-  const webp = (w, h, quality) => sharp(base).resize(w, h, { fit: 'cover' }).webp({ quality }).toBuffer();
-  return {
-    full: await webp(1200, 1200, 72),
-    banner: await webp(1200, 520, 85),
-    logo: await webp(240, 120, 80),
+  // Tamaños livianos con los mismos anchos y calidad del backend (public-images/image-sizes.ts).
+  const sizes = {};
+  const build = async (kind, source, widths, options) => {
+    for (const w of widths) sizes[`${kind}/${w}`] = await sharp(source).resize({ width: w }).webp({ alphaQuality: 100, ...options }).toBuffer();
   };
+  const webp = (w, h, quality) => sharp(base).resize(w, h, { fit: 'cover' }).webp({ quality }).toBuffer();
+  const [full, banner, logo] = [await webp(1200, 1200, 72), await webp(1200, 520, 85), await webp(240, 120, 80)];
+  await build('foto', full, SIZES.foto.widths, { quality: 65 });
+  await build('banner', banner, SIZES.banner.widths, { quality: 78, smartSubsample: true });
+  await build('logo', logo, SIZES.logo.widths, { quality: 90, smartSubsample: true });
+  return { full, banner, logo, sizes };
 }
 
-function buildApi({ improved }) {
+/** `sizedShare`: parte de las fotos que ya tiene tamaños livianos (0 a 1). */
+function buildApi({ improved, sizedShare }) {
   const signed = (name) => `https://${PHOTO_HOST}/${name}?X-Amz-Signature=${randomBytes(32).toString('hex')}&X-Amz-Credential=lab&X-Amz-Expires=86400`;
+  // Reparto fijo: la foto 7 siempre tiene, o nunca tiene, tamaños.
+  const sized = (field, kind, n = 0) => ((n * 37) % 100) / 100 < sizedShare
+    ? { [`${field}_sizes`]: { base: `https://${SIZES_HOST}/img/${createHash('sha256').update(`${kind}${n}`).digest('hex').slice(0, 32)}/${kind}/`, ...SIZES[kind] } } : {};
   const section = (enabled, sort_order) => ({ enabled, sort_order });
   const ecommerce = {
     catalog: { enable_quick_filters: true, products_per_page: 12 },
-    slider: { enable: true, photos: [{ url: signed('banner-1.webp'), title: '', caption: '' }] },
+    slider: { enable: true, photos: [{ url: signed('banner-1.webp'), ...sized('url', 'banner'), title: '', caption: '' }] },
     home_sections: {
       slider: section(true, 10), categories: section(true, 30), brands: section(false, 40),
       featured_products: section(true, 50), menus: { ...section(true, 20), limit: 8 },
@@ -64,12 +79,12 @@ function buildApi({ improved }) {
     footer: { store_info: { about_us: 'Tienda de laboratorio', support_email: 'lab@example.com' } },
   };
   const categories = Array.from({ length: 12 }, (_, i) => ({
-    id: i + 1, name: `Categoría ${i + 1}`, slug: `categoria-${i + 1}`, description: null, is_featured: false, image_url: signed(`foto-c${i}.webp`),
+    id: i + 1, name: `Categoría ${i + 1}`, slug: `categoria-${i + 1}`, description: null, is_featured: false, image_url: signed(`foto-c${i}.webp`), ...sized('image_url', 'foto', 1000 + i),
   }));
   const dish = (id) => ({
     id, name: `Plato de prueba ${id}`, slug: `plato-${id}`, base_price: 10000 + id * 100, sale_price: null, is_on_sale: false,
     final_price: 10000 + id * 100, regular_final_price: 10000 + id * 100, is_combo: false, has_variants: false, variant_count: 0,
-    image_url: signed(`foto-${id}.webp`),
+    image_url: signed(`foto-${id}.webp`), ...sized('image_url', 'foto', id),
   });
   const product = (id) => ({
     ...dish(id), ...(improved ? { thumbnail_url: signed(`thumb_foto-${id}.webp`) } : {}), description: 'Producto de prueba', sku: `LAB-${id}`, stock_quantity: 10, available_stock: 10, is_available: true,
@@ -93,8 +108,8 @@ function buildApi({ improved }) {
     if (p.startsWith('/public/domains/resolve/')) {
       return { id: 1, hostname: STORE_HOST, organization_id: 1, store_id: 1, app: 'STORE_ECOMMERCE', domain_type: 'ecommerce', status: 'active',
         ssl_status: 'issued', is_primary: true, organization_name: 'Laboratorio', organization_slug: 'laboratorio', store_name: 'Tienda Lab',
-        store_slug: 'tienda-lab', store_logo_url: signed('logo.webp'), created_at: now, updated_at: now, ecommerce,
-        branding: { name: 'Tienda Lab', primary_color: '#2F6F4E', logo_url: signed('logo.webp') },
+        store_slug: 'tienda-lab', store_logo_url: signed('logo.webp'), ...sized('store_logo_url', 'logo'), created_at: now, updated_at: now, ecommerce,
+        branding: { name: 'Tienda Lab', primary_color: '#2F6F4E', logo_url: signed('logo.webp'), ...sized('logo_url', 'logo') },
         currency: { code: 'COP', symbol: '$', decimal_places: 0, name: 'Peso' } };
     }
     if (p === '/ecommerce/catalog/config/public') return settings;
@@ -111,10 +126,10 @@ function buildApi({ improved }) {
  * `improved` = API de esta entrega (comprimida, CORS recordado, categorías marcadas).
  * `requests` acumula lo que pidió el navegador, para contar repetidos.
  */
-export async function startLab({ dist, improved, tmp }) {
+export async function startLab({ dist, improved, sizedShare = 0, tmp }) {
   const { key, cert, spkiHash } = makeCertificate(tmp);
   const photos = await makePhotos();
-  const api = buildApi({ improved });
+  const api = buildApi({ improved, sizedShare });
   const requests = [];
   const compressed = new Map();
   const index = path.join(dist, 'index.html');
@@ -137,6 +152,13 @@ export async function startLab({ dist, improved, tmp }) {
       if (!improved || body.length < 1024) { res.writeHead(200, headers); return res.end(body); }
       res.writeHead(200, { ...headers, 'content-encoding': 'br' });
       return res.end(zlib.brotliCompressSync(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } }));
+    }
+    // Dominio de imágenes: HTTP/2, caché de un año y enlace que no cambia.
+    if (url.hostname === SIZES_HOST) {
+      const body = photos.sizes[url.pathname.split('/').slice(-2).join('/').replace('.webp', '')];
+      if (!body) { res.writeHead(403); return res.end(); }
+      res.writeHead(200, { 'content-type': 'image/webp', 'content-length': body.length, 'cache-control': 'public, max-age=31536000, immutable' });
+      return res.end(body);
     }
     // App: archivos del build; cualquier otra ruta es la SPA, como en CloudFront.
     let file = path.join(dist, path.normalize(decodeURIComponent(url.pathname)));

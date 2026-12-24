@@ -12,7 +12,7 @@ const { values: opt } = parseArgs({ options: {
   url: { type: 'string' }, dist: { type: 'string' }, api: { type: 'string', default: 'new' },
   paths: { type: 'string', default: '/,/cartas' }, runs: { type: 'string', default: '5' },
   network: { type: 'string', default: '4g' }, out: { type: 'string' }, label: { type: 'string', default: '' },
-  scroll: { type: 'boolean', default: false }, screenshot: { type: 'string' },
+  sizes: { type: 'string', default: '1' }, scroll: { type: 'boolean', default: false }, screenshot: { type: 'string' },
 } });
 if (!opt.url === !opt.dist) {
   console.error('Indica --url <tienda publicada> o --dist <carpeta browser del build>.');
@@ -137,10 +137,10 @@ const summarize = (list) => ({
 });
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vendix-perf-'));
-const lab = opt.dist ? await startLab({ dist: path.resolve(opt.dist), improved: opt.api !== 'old', tmp }) : null;
+const lab = opt.dist ? await startLab({ dist: path.resolve(opt.dist), improved: opt.api !== 'old', sizedShare: opt.api === 'old' ? 0 : Number(opt.sizes), tmp }) : null;
 const browser = await launch(lab?.chromeArgs ?? []);
 const report = { label: opt.label, date: new Date().toISOString(), network: { name: opt.network, ...network }, runs: Number(opt.runs),
-  source: lab ? `laboratorio (API ${opt.api === 'old' ? 'anterior' : 'nueva'})` : opt.url, pages: {} };
+  source: lab ? `laboratorio (API ${opt.api === 'old' ? 'anterior' : `nueva, ${Number(opt.sizes) * 100} % de fotos con tamaños livianos`})` : opt.url, pages: {} };
 try {
   for (const page of opt.paths.split(',')) {
     const url = new URL(page, lab?.url ?? opt.url).href;
