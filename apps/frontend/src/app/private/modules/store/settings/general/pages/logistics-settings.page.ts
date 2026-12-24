@@ -1,7 +1,6 @@
 import { Component, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
-import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { SettingToggleComponent } from '../../../../../../shared/components/setting-toggle/setting-toggle.component';
 import { CarrierSettingsForm } from '../components/carrier-settings-form/carrier-settings-form.component';
 import { DispatchSettingsForm } from '../components/dispatch-settings-form/dispatch-settings-form.component';
@@ -23,7 +22,6 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
   standalone: true,
   imports: [
     FormsModule,
-    IconComponent,
     SettingToggleComponent,
     SettingsSectionComponent,
     InventorySettingsForm,
@@ -33,18 +31,6 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
   ],
   template: `
     <div class="settings-page">
-      <div class="page-intro">
-        <div class="page-intro__icon">
-          <app-icon name="truck" size="16"></app-icon>
-        </div>
-        <p class="page-intro__text">
-          <span class="page-intro__lead">Mueve la mercancía.</span>
-          Estos ajustes deciden cuándo se descuenta el stock, cuánto tarda una
-          preparación, en qué momento una orden pasa a entregada y cuánto se le
-          liquida al repartidor.
-        </p>
-      </div>
-
       <!-- Inventario -->
       <app-settings-section
         anchorId="section-inventory"

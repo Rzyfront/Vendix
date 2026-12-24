@@ -4,7 +4,6 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
@@ -147,10 +146,6 @@ describe('PrintTemplatesListPage (QUI-1199 P7)', () => {
         {
           provide: AuthFacade,
           useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
-        },
-        {
-          provide: MenuFilterService,
-          useValue: { isPanelPathVisible: () => false, diagnose: () => ({ visible: false }) },
         },
       ],
     }).compileComponents();
