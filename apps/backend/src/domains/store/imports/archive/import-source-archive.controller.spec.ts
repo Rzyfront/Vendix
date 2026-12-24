@@ -7,6 +7,7 @@ import { ResponseService } from '@common/responses/response.service';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { ImportCascadePersistenceService } from '../classify/cascade/cascade-persistence.service';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
+import { SETTLED_PAYROLL } from '../classify/cascade/signatures';
 import { RegistryCascadeTargetCatalog } from '../classify/cascade/target-catalog';
 import { TableNormalizer } from '../normalize/table-normalizer';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
@@ -226,6 +227,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       ['empleados', STAFF],
       ['empleados sin «Salario»', STAFF_BASIC],
       ['nómina liquidada', [['Empleado', 'Total devengado', 'Neto a pagar'], ['Ana Ruiz', '2000000', '1800000']]],
+      ['empleados sin salario ni seguridad social', [['Código empleado', 'Nombres', 'Apellidos', 'Número documento', 'Cargo'], ['E-1', 'Ana', 'Ruiz', '1020304050', 'Cajera']]],
     ])('una hoja oculta con encabezados de %s: 403 sin permiso de nómina; con él, 200', async (_what, rows) => {
       const { run, source } = await loaded();
       const [, hidden] = await analyze(run, source, [PRODUCTS, rows], 1);
@@ -235,9 +237,14 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
 
-    it('una hoja oculta sin esos encabezados se descarga con archive:read', async () => {
+    it.each([
+      ['de costos', [['Código', 'Costo'], ['A-1', '3000']]],
+      // One sign alone may be of anything: the contact of a customer, who sold.
+      ['de contactos', [['Contacto', 'Cargo', 'Celular'], ['Ana Ruiz', 'Compras', '3001234567']]],
+      ['de ventas', [['Fecha', 'Empleado', 'Zona'], ['2026-01-02', 'Ana Ruiz', 'Norte']]],
+    ])('una hoja oculta %s, sin esos encabezados, se descarga con archive:read', async (_what, rows) => {
       const { run, source } = await loaded();
-      const [, hidden] = await analyze(run, source, [PRODUCTS, [['Código', 'Costo'], ['A-1', '3000']]], 1);
+      const [, hidden] = await analyze(run, source, [PRODUCTS, rows], 1);
       expect(hidden).toMatchObject({ unsupported_kind: 'hidden_sheet', is_payroll: false });
       expect(await status(run, source)).toBe(200);
     });
@@ -273,7 +280,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
 
     it.each([
       ['Empleados ya encendido (O5)', { target_key: 'employees' }, EMPLOYEES],
-      ['nómina liquidada', { unsupported_kind: 'payroll_history' }, PAYROLL],
+      ['nómina liquidada', { unsupported_kind: SETTLED_PAYROLL.kind }, PAYROLL],
       // Moved before there was a card: only its columns say what it was.
       ['empleados pasados a Clientes', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'Básico' }] }, EMPLOYEES],
       ['pensión', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'AFP' }] }, EMPLOYEES],

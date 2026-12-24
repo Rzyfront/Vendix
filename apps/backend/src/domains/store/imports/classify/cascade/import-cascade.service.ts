@@ -51,8 +51,7 @@ import {
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
-import { isPastStock, isSupplierDataHeader } from './signatures';
-import { hasPayrollHeaders } from '../../archive/import-archive-payroll';
+import { hasPayrollHeaders, isPastStock, isSupplierDataHeader } from './signatures';
 import { maskClassifierText } from '../masker';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';

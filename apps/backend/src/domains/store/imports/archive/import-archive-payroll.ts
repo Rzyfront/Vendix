@@ -1,25 +1,12 @@
-import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
-import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
 import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from '../classify/cascade/classifier-level';
-import { headerSignature } from '../classify/cascade/signatures';
-import type { ImportUnsupportedKind } from '../contracts/imports-contract';
+import { SETTLED_PAYROLL, headerSignature, isEmployeeHeader } from '../classify/cascade/signatures';
 import { IMPORT_TARGET_READ_PERMISSIONS } from '../reports/import-report-permissions';
 
 /** Read permissions of the payroll module a kept original may ask for (§18.2). */
 const EMPLOYEES_READ = IMPORT_TARGET_READ_PERMISSIONS.employees[0];
 const PAYROLL_RUNS_READ = 'store:payroll:runs:read';
 const EMPLOYEES = 'employees';
-const PAYROLL_KIND: ImportUnsupportedKind = 'payroll_history';
-
-/** Words only the headers of a list of employees have. */
-const EMPLOYEE_HEADER =
-  /\b(salario|sueldo|salary|eps|arl|afp|cesantias|fondo (de )?pension(es)?|caja (de )?compensacion)\b/;
-/** Names of the salary and the pension that are loose words inside a longer header («Precio básico»). */
-const EMPLOYEE_HEADERS: ReadonlySet<string> = new Set(
-  (['base_salary', 'pension_fund'] as const).flatMap((field) =>
-    BULK_ENTITY_PROFILES.employees.synonyms[field].map((name) => headerKey(name)),
-  ),
-);
+const PAYROLL_KIND = SETTLED_PAYROLL.kind;
 
 /** A table of the file, whichever import it was read for. */
 export interface ImportArchiveTable {
@@ -43,17 +30,7 @@ function headersOf(columnMap: unknown): string[] {
   return (columnMap as { header?: unknown }[]).flatMap((c) => (typeof c?.header === 'string' ? [c.header] : []));
 }
 
-const isEmployeeHeader = (header: string): boolean => {
-  const key = headerKey(header);
-  return EMPLOYEE_HEADERS.has(key) || EMPLOYEE_HEADER.test(key);
-};
-
 const isPayroll = (headers: readonly string[]): boolean => headerSignature(headers)?.kind === PAYROLL_KIND;
-
-/** `import_tables.is_payroll`: the headers of a table nobody classifies are of employees or payroll. */
-export function hasPayrollHeaders(headers: readonly string[]): boolean {
-  return isPayroll(headers) || headers.some(isEmployeeHeader);
-}
 
 /** The modules or kinds a card names. A guess the analysis was not sure of recognizes nothing. */
 function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
