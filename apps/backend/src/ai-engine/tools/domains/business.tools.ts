@@ -28,7 +28,7 @@ export function createBusinessTools({
       domain: 'business',
       readOnly: true,
       description:
-        'Devuelve la identidad del comercio: nombre, organización, industrias, tipo de tienda, moneda y zona horaria. Úsala cuando necesites saber en qué negocio estás operando o cuando el usuario pregunte por la configuración de su tienda.',
+        'Muestra los datos básicos del negocio. Úsala para «¿en qué moneda trabajo?» o «¿qué tipo de tienda es esta?», y cuando necesites saber en qué negocio estás operando. No la uses para las cifras del negocio (get_business_snapshot) ni para la configuración detallada (get_store_settings). No tiene requisitos. Devuelve nombre, organización, industrias, tipo de tienda, moneda, zona horaria y la fecha y hora actuales.',
       parameters: { type: 'object', properties: {}, required: [] },
       handler: async () => {
         const snapshot = await vexiContext.buildSnapshot();
@@ -45,7 +45,7 @@ export function createBusinessTools({
       domain: 'business',
       readOnly: true,
       description:
-        'Resumen completo del estado del comercio: identidad, métricas del último corte semanal cerrado, módulos habilitados y estado de la suscripción. Úsala para preguntas amplias del tipo "¿cómo va el negocio?". Ojo: las métricas son del último corte semanal, NO del día de hoy — para cifras de hoy usa las herramientas de ventas u órdenes.',
+        'Muestra un resumen amplio del estado del negocio. Úsala para «¿cómo va el negocio?» o «hazme un diagnóstico completo del negocio». No la uses para cifras de hoy (get_sales_report, list_orders) ni para solo los datos de la tienda (get_store_profile). No tiene requisitos. Devuelve los datos del negocio, las métricas del último corte semanal cerrado, los módulos habilitados y el estado de la suscripción. Ojo: las métricas NO son del día de hoy, dilo al presentarlas.',
       parameters: { type: 'object', properties: {}, required: [] },
       handler: async () => {
         const snapshot = await vexiContext.buildSnapshot();

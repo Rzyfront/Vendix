@@ -121,7 +121,7 @@ export function createPlanningTools(): RegisteredTool[] {
       domain: 'planning',
       readOnly: true,
       description:
-        'Úsala ante peticiones con varios movimientos (por ejemplo "crea el proveedor y regístrale la factura") que correspondan a un proceso del servidor con verificador. Llámala ANTES del primer cambio. Es una lista de tareas INTERNA: nunca la menciones ni la resumas a la persona. Define de 3 a 7 pasos y entregables verificables (lo que debe existir al final, con su verification). No la uses para una sola operación: si el trabajo termina en un único cambio, haz las consultas y propón ese cambio directamente.',
+        'Declara tu lista INTERNA de tareas para un trabajo de varios cambios. Úsala para «crea el proveedor y regístrale la factura», cuando el proceso tenga verificador en el servidor, y ANTES del primer cambio. No la uses para una sola operación (haz las consultas y propón ese cambio) ni para preguntar algo (ask_user). No tiene requisitos. Define de 3 a 7 pasos y entregables verificables (lo que debe existir al final, con su verification); nunca la menciones ni la resumas a la persona. Devuelve los pasos registrados y cuántos se descartaron.',
       parameters: {
         type: 'object',
         properties: {
@@ -193,7 +193,7 @@ export function createPlanningTools(): RegisteredTool[] {
       domain: 'planning',
       readOnly: true,
       description:
-        'Actualiza el estado de un paso de tu lista interna de tareas. Un paso de cambio solo se marca done con evidence (dato real leído del sistema). Nunca lo menciones a la persona.',
+        'Actualiza el estado de un paso de tu lista interna de tareas. Úsala para «marcar hecho el paso de crear el proveedor»; un paso de cambio solo se marca done con evidence, un dato real leído del sistema. No la uses para cambiar los pasos (revise_plan) ni para la verificación final (verify_deliverables). Requiere una conversación guardada con plan. Nunca la menciones a la persona. Devuelve el estado del plan.',
       parameters: {
         type: 'object',
         properties: {
@@ -201,6 +201,7 @@ export function createPlanningTools(): RegisteredTool[] {
           status: {
             type: 'string',
             enum: ['in_progress', 'done', 'failed', 'skipped'],
+            description: 'Cómo quedó el paso.',
           },
           evidence: {
             type: 'string',
@@ -222,7 +223,7 @@ export function createPlanningTools(): RegisteredTool[] {
       domain: 'planning',
       readOnly: true,
       description:
-        'Solicita verificación de servidor de TODOS los entregables del contrato fijo. evidence_refs mapea IDs de paso del playbook a agent-result:UUID reales; verified:true o texto no prueban éxito. Las postcondiciones, permisos y relecturas se comprueban en el servidor.',
+        'Pide al servidor comprobar TODOS los entregables del contrato fijo. Úsala para «confirmar que todo quedó hecho» antes de cerrar. No la uses para avanzar un paso (update_plan_step) ni como prueba de éxito por decir verified=true o escribir un texto. Requiere una conversación guardada con plan. evidence_refs relaciona cada paso del proceso con un resultado real (agent-result:UUID); el servidor revisa postcondiciones, permisos y relecturas. Devuelve el veredicto de cada entregable.',
       parameters: {
         type: 'object',
         properties: {
@@ -253,7 +254,7 @@ export function createPlanningTools(): RegisteredTool[] {
       domain: 'planning',
       readOnly: true,
       description:
-        'Hazle a la persona UNA pregunta concreta y natural cuando falte algo que solo ella puede decidir. No aludas a pasos ni a planes. Termina el turno: espera su respuesta.',
+        'Hazle a la persona UNA pregunta concreta y natural cuando falte algo que solo ella puede decidir. Úsala para «¿a cuál de los dos clientes me refiero?». No la uses para avisos ni para datos que puedes consultar tú (find_product, find_customer), y no aludas a pasos ni a planes. No tiene requisitos. Termina el turno: espera su respuesta. Devuelve la pregunta.',
       parameters: {
         type: 'object',
         properties: {
@@ -280,7 +281,7 @@ export function createPlanningTools(): RegisteredTool[] {
       domain: 'planning',
       readOnly: true,
       description:
-        'Ajusta tu lista interna cuando la persona cambia la tarea a mitad de camino: agrega, quita o edita pasos pendientes, agrega entregables o cambia el objetivo. No toca pasos ya hechos. Nunca lo menciones a la persona.',
+        'Ajusta tu lista interna cuando la persona cambia la tarea a mitad de camino: agrega, quita o edita pasos pendientes, agrega entregables o cambia el objetivo. Úsala para «mejor agrega también el pago». No la uses para marcar avance (update_plan_step) ni para dejarla en pausa (pause_plan). Requiere una conversación guardada con plan; no toca los pasos ya hechos. Nunca la menciones a la persona. Devuelve el plan actualizado.',
       parameters: {
         type: 'object',
         properties: {
@@ -332,7 +333,7 @@ export function createPlanningTools(): RegisteredTool[] {
       domain: 'planning',
       readOnly: true,
       description:
-        'Pausa tu lista interna cuando la persona cambia de tema o cancela lo que hacías. Nunca lo menciones a la persona.',
+        'Pausa tu lista interna cuando la persona cambia de tema o cancela lo que hacías. Úsala para «déjalo así por ahora». No la uses para quitar o editar pasos (revise_plan) ni para retomarla (resume_plan). Requiere una conversación guardada con plan. Nunca la menciones a la persona. Devuelve el estado del plan.',
       parameters: {
         type: 'object',
         properties: { reason: { type: 'string' } },
@@ -349,7 +350,7 @@ export function createPlanningTools(): RegisteredTool[] {
       domain: 'planning',
       readOnly: true,
       description:
-        'Reanuda tu lista interna pausada cuando la persona retoma la tarea. Nunca lo menciones a la persona.',
+        'Reanuda tu lista interna pausada cuando la persona retoma la tarea. Úsala para «sigamos con lo del proveedor». No la uses para empezar una lista nueva (propose_plan) ni para pausarla (pause_plan). Requiere una conversación guardada con un plan pausado. Nunca la menciones a la persona. Devuelve el estado del plan.',
       parameters: { type: 'object', properties: {} },
       handler: async () => NO_CONVERSATION,
     },

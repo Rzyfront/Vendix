@@ -88,6 +88,38 @@ describe('expenses.tools · gastos', () => {
     );
   });
 
+  it('list_expenses dice el total real cuando hay más páginas', async () => {
+    const { deps, byName } = buildTools();
+    deps.expensesService.findAll.mockResolvedValueOnce({
+      data: [PENDING],
+      meta: { total: 30, page: 1, limit: 10, total_pages: 3 },
+    });
+    const out = await run(byName.list_expenses, {});
+    expect(out.total).toBe(30);
+    expect(out.has_more).toBe(true);
+    expect(out.aviso).toContain('page=2');
+  });
+
+  it('los correos solo salen con detail en get_expense y nunca en la lista', async () => {
+    const { deps, byName } = buildTools();
+    const expense = {
+      ...PENDING,
+      created_by_user: { id: 1, first_name: 'Ana', email: 'ana@tienda.co' },
+    };
+    deps.expensesService.findOne.mockResolvedValue(expense);
+    deps.expensesService.findAll.mockResolvedValue({
+      data: [expense],
+      meta: { total: 1, page: 1, limit: 10 },
+    });
+    const list = await run(byName.list_expenses, {});
+    expect(JSON.stringify(list)).not.toContain('ana@tienda.co');
+    const short = await run(byName.get_expense, { expense_id: 9 });
+    expect(JSON.stringify(short)).not.toContain('ana@tienda.co');
+    expect(short.state).toBe('pending');
+    const full = await run(byName.get_expense, { expense_id: 9, detail: true });
+    expect(full.created_by_user.email).toBe('ana@tienda.co');
+  });
+
   it('list_expenses rechaza date_from inválida sin tocar deps', async () => {
     const { deps, byName } = buildTools();
     const out = await run(byName.list_expenses, { date_from: 'ayer' });
@@ -136,9 +168,9 @@ describe('expenses.tools · gastos', () => {
     });
     const prev = await preview(byName.approve_expense, { expense_id: 9 });
     expect(prev.status).toBe('error');
-    expect(prev.message).toContain('pending');
+    expect(prev.message).toContain('pendiente (pending)');
     const out = await run(byName.approve_expense, { expense_id: 9 });
-    expect(out.error).toContain('pending');
+    expect(out.error).toContain('ya no está pendiente');
     expect(deps.expenseFlowService.approve).not.toHaveBeenCalled();
   });
 

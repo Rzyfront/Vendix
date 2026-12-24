@@ -13,6 +13,7 @@ import type {
   BulkDryRunDto,
   BulkMapColumnsDto,
 } from '../../../domains/store/bulk-import/dto/bulk-import.dto';
+import { toolFailure } from '../tool-error-guide';
 
 export interface BulkImportToolDeps {
   bulkImport: BulkImportService;
@@ -177,10 +178,7 @@ function buildEntityTool(
         return JSON.stringify({
           validated: false,
           entity: config.entity,
-          error:
-            error?.response?.message ??
-            error?.message ??
-            `No pude validar la carga masiva de ${config.entity}.`,
+          ...toolFailure(error, 'bulk_import'),
         });
       }
     },
@@ -208,14 +206,14 @@ export function createBulkImportTools(
       accessReason:
         'Inspects only headers and sample rows of a file the caller attached in this chat; performs no business reads or writes.',
       description:
-        'Inspecciona un Excel/CSV adjunto (o filas inline) y mapea automáticamente columnas desordenadas al formato de la entidad objetivo usando sinónimos en español y detección por contenido. Detecta columnas faltantes, duplicados y posibles instrucciones ocultas dentro del archivo. Nunca escribe nada.',
+        'Revisa las columnas de un Excel/CSV y las relaciona con los campos de la tienda. Úsala para «mira qué trae este archivo» o «a qué corresponde cada columna». No la uses para validar fila por fila (bulk_products y las demás bulk_) ni para leer un documento cualquiera (read_attachment). Requiere entity y el archivo adjunto (list_attachments) o filas pegadas. Devuelve columnas mapeadas y faltantes, duplicados, posibles instrucciones ocultas y una muestra; nunca escribe nada.',
       parameters: {
         type: 'object',
         properties: {
           entity: {
             type: 'string',
             enum: [...BULK_IMPORT_ENTITIES],
-            description: 'Entidad objetivo del mapeo.',
+            description: 'Qué se va a cargar.',
           },
           attachment_id: {
             type: 'string',
@@ -223,7 +221,7 @@ export function createBulkImportTools(
           },
           sheet: {
             type: 'string',
-            description: 'Hoja específica del Excel.',
+            description: 'Hoja del Excel (por defecto la primera).',
           },
           rows: {
             type: 'array',
@@ -232,11 +230,11 @@ export function createBulkImportTools(
           },
           row_offset: {
             type: 'number',
-            description: 'Inicio de ventana (0-based).',
+            description: 'Desde qué fila empezar, contando desde 0 (por defecto 0).',
           },
           row_limit: {
             type: 'number',
-            description: 'Cantidad de filas a inspeccionar (hasta 500).',
+            description: 'Cuántas filas revisar (por defecto y máximo 500).',
           },
         },
         required: ['entity'],
@@ -264,12 +262,7 @@ export function createBulkImportTools(
             note: 'Solo inspección de encabezados y muestra. Para validar fila por fila contra la tienda llama a la herramienta bulk_<entidad>.',
           });
         } catch (error: any) {
-          return JSON.stringify({
-            error:
-              error?.response?.message ??
-              error?.message ??
-              'No pude inspeccionar las columnas del archivo.',
-          });
+          return JSON.stringify(toolFailure(error, 'bulk_import'));
         }
       },
     },
@@ -282,7 +275,7 @@ export function createBulkImportTools(
       accessReason:
         'Reads only the caller’s own bulk-import session scoped to (store_id, user_id); performs no business writes.',
       description:
-        'Consulta el estado, avance por páginas, conteos aplicados/fallidos y decisiones pendientes de una sesión de carga masiva ya creada en este chat.',
+        'Consulta cómo va una carga masiva ya preparada en este chat. Úsala para «ya terminó de cargar» o «cuántos quedaron mal». No la uses para validar un archivo nuevo (bulk_map_columns, bulk_products y las demás bulk_) ni para aplicar la carga (write_endpoint). Requiere el session_id de la carga. Devuelve estado, avance por tandas, aplicados y fallidos y las decisiones pendientes.',
       parameters: {
         type: 'object',
         properties: {
@@ -300,12 +293,7 @@ export function createBulkImportTools(
           );
           return JSON.stringify(status);
         } catch (error: any) {
-          return JSON.stringify({
-            error:
-              error?.response?.message ??
-              error?.message ??
-              'No encontré esa sesión de carga masiva.',
-          });
+          return JSON.stringify(toolFailure(error, 'bulk_import'));
         }
       },
     },
@@ -315,7 +303,7 @@ export function createBulkImportTools(
       domain: 'products',
       requiredPermissions: ['store:products:create'],
       description:
-        'Valida y prepara una carga masiva de productos (hasta 500 por operación) desde un Excel/CSV adjunto o filas inline SIN escribir nada. Mapea columnas desordenadas, detecta SKU duplicados con propuesta de sufijos, y soporta productos con variantes (SKU Padre, bloques contiguos, expansión de tallas/colores, variantes huérfanas sin inventar padre y exclusividad con tarifas por cantidad). Tras aprobación humana, se aplica con write_endpoint sobre store/bulk-import/products/apply.',
+        'Valida una carga masiva de productos, hasta 500 por tanda, sin escribir nada. Úsala para «sube estos productos del Excel». No la uses para un solo producto (create_product) ni para ajustar cantidades de los que ya existen (adjust_stock). Detecta SKU repetidos (propone sufijos) y admite variantes (SKU Padre, bloques contiguos, tallas y colores, huérfanas sin inventar padre, no junto con precios por cantidad). Si trae cantidades, confirma con la persona y solo con su sí manda initial_load_ack=true: el stock entra a la bodega por defecto. Requiere el archivo adjunto o las filas pegadas. Devuelve columnas, filas válidas y rechazadas con motivo y decisiones pendientes; tras aprobación humana se aplica con write_endpoint sobre store/bulk-import/products/apply.',
       extraProperties: {
         orphan_variant_policy: {
           type: 'string',
@@ -331,7 +319,7 @@ export function createBulkImportTools(
       domain: 'customers',
       requiredPermissions: ['store:customers:create'],
       description:
-        'Valida y prepara una carga masiva de clientes (hasta 500 por operación) desde un Excel/CSV adjunto o filas inline SIN escribir nada. Reutiliza las reglas DIAN de documento, correo, teléfonos y direcciones. Tras aprobación humana, se aplica con write_endpoint sobre store/bulk-import/customers/apply.',
+        'Valida una carga masiva de clientes, hasta 500 por tanda, sin escribir nada. Úsala para «importa mi lista de clientes». No la uses para un solo cliente (upsert_customer) ni para buscarlos (find_customer). Aplica las reglas DIAN de documento, correo, teléfonos y direcciones. Requiere el archivo adjunto o las filas pegadas. Devuelve columnas, filas válidas y rechazadas con motivo y decisiones pendientes; tras aprobación humana se aplica con write_endpoint sobre store/bulk-import/customers/apply.',
     }),
     buildEntityTool(deps, {
       name: 'bulk_suppliers',
@@ -339,7 +327,7 @@ export function createBulkImportTools(
       domain: 'inventory',
       requiredPermissions: ['store:inventory:suppliers:create'],
       description:
-        'Valida y prepara una carga masiva de proveedores (hasta 500 por operación) desde un Excel/CSV adjunto o filas inline SIN escribir nada. Verifica código único, correo, DV, categoría y dirección respetando el alcance de la organización/tienda. Tras aprobación humana, se aplica con write_endpoint sobre store/bulk-import/suppliers/apply.',
+        'Valida una carga masiva de proveedores, hasta 500 por tanda, sin escribir nada. Úsala para «importa mis proveedores». No la uses para un solo proveedor (manage_suppliers) ni para buscarlo (find_supplier). Revisa código único, correo, dígito de verificación, categoría y dirección. Requiere el archivo adjunto o las filas pegadas. Devuelve columnas, filas válidas y rechazadas con motivo y decisiones pendientes; tras aprobación humana se aplica con write_endpoint sobre store/bulk-import/suppliers/apply.',
     }),
     buildEntityTool(deps, {
       name: 'bulk_menu_items',
@@ -347,7 +335,7 @@ export function createBulkImportTools(
       domain: 'menus',
       requiredPermissions: ['store:menus:update'],
       description:
-        'Valida y prepara una carga masiva de platos, menús y secciones (hasta 500 por operación) SIN escribir nada. Valida naturaleza de venta (rechaza insumos puros y unidades de hospedaje) y duplicados por sección. Tras aprobación humana, se aplica con write_endpoint sobre store/bulk-import/menu-items/apply.',
+        'Valida una carga masiva de platos, cartas y secciones, hasta 500 por tanda, sin escribir nada. Úsala para «sube mi carta desde este Excel». No la uses para un cambio suelto de la carta (manage_menu) ni para las recetas (bulk_recipes). Rechaza insumos puros y hospedaje y revisa repetidos por sección. Requiere el archivo adjunto o las filas pegadas. Devuelve columnas, filas válidas y rechazadas con motivo y decisiones pendientes; tras aprobación humana se aplica con write_endpoint sobre store/bulk-import/menu-items/apply.',
       extraProperties: {
         default_menu_name: {
           type: 'string',
@@ -372,7 +360,7 @@ export function createBulkImportTools(
       domain: 'recipes',
       requiredPermissions: ['store:recipes:create'],
       description:
-        'Valida y prepara una carga masiva de recetas con ingredientes (hasta 500 filas por operación) SIN escribir nada. Agrupa ingredientes por plato/variante, valida existencia de insumos, prohibición de variantes en insumos y detección de ciclos BOM. Tras aprobación humana, se aplica con write_endpoint sobre store/bulk-import/recipes/apply.',
+        'Valida una carga masiva de recetas con ingredientes, hasta 500 filas por tanda, sin escribir nada. Úsala para «importa las recetas de este archivo». No la uses para una sola receta (manage_recipe) ni para los platos de la carta (bulk_menu_items). Revisa que los insumos existan, que no tengan variantes y que no haya recetas en círculo. Requiere el archivo adjunto o las filas pegadas. Devuelve columnas, filas válidas y rechazadas con motivo y decisiones pendientes; tras aprobación humana se aplica con write_endpoint sobre store/bulk-import/recipes/apply.',
     }),
     buildEntityTool(deps, {
       name: 'bulk_services',
@@ -380,7 +368,7 @@ export function createBulkImportTools(
       domain: 'reservations',
       requiredPermissions: ['store:products:create'],
       description:
-        'Valida y prepara una carga masiva de servicios (planes de servicio o estaciones de servicio, hasta 500 por operación) SIN escribir nada. Detecta si son planes o estaciones y entrega el endpoint exacto de apply (store/bulk-import/services/apply o store/bulk-import/service-stations/apply).',
+        'Valida una carga masiva de planes o estaciones de servicio, hasta 500 por tanda, sin escribir nada. Úsala para «importa mis servicios de este archivo». No la uses para uno solo (manage_service_plan) ni para productos (bulk_products). Detecta si son planes o estaciones. Requiere el archivo adjunto o las filas pegadas. Devuelve filas válidas y rechazadas y la ruta exacta para aplicar con write_endpoint tras aprobación humana (store/bulk-import/services/apply o store/bulk-import/service-stations/apply).',
       extraProperties: {
         service_kind: {
           type: 'string',
@@ -396,7 +384,7 @@ export function createBulkImportTools(
       domain: 'payroll',
       requiredPermissions: ['store:payroll:employees:bulk:upload'],
       description:
-        'Valida y prepara una carga masiva de empleados de nómina SIN escribir nada. Desde Vex el archivo completo puede tener hasta 500 filas: si trae más, no se procesa por tandas y la persona debe usar la pantalla de importación. Normaliza contratos, frecuencias de pago, salarios y datos de seguridad social. Tras aprobación humana, se aplica con write_endpoint sobre store/bulk-import/employees/apply.',
+        'Valida una carga masiva de empleados de nómina sin escribir nada. Úsala para «importa los empleados de este archivo». No la uses para uno solo (create_employee) ni para liquidar nómina (create_payroll_run). El archivo completo no puede pasar de 500 filas: si trae más no se procesa por tandas y la persona debe usar la pantalla de importación. Normaliza contratos, frecuencias de pago, salarios y seguridad social. Requiere el archivo adjunto o las filas pegadas. Devuelve columnas, filas válidas y rechazadas con motivo y decisiones pendientes; tras aprobación humana se aplica con write_endpoint sobre store/bulk-import/employees/apply.',
       maxTotalRows: BULK_IMPORT_MAX_RECORDS,
     }),
     buildEntityTool(deps, {
@@ -405,7 +393,7 @@ export function createBulkImportTools(
       domain: 'memberships',
       requiredPermissions: ['store:memberships:bulk_import'],
       description:
-        'Valida y prepara una carga masiva de socios y membresías (hasta 500 por operación) desde un Excel/CSV adjunto o filas inline SIN escribir nada. Resuelve planes existentes o nuevos y cruza clientes. Tras aprobación humana, se aplica con write_endpoint sobre store/bulk-import/memberships/apply.',
+        'Valida una carga masiva de socios y membresías, hasta 500 por tanda, sin escribir nada. Úsala para «importa mis socios». No la uses para vender una membresía suelta (sell_membership) ni para listar las que hay (list_memberships). Usa planes existentes o nuevos y cruza clientes. Requiere el archivo adjunto o las filas pegadas. Devuelve columnas, filas válidas y rechazadas con motivo y decisiones pendientes; tras aprobación humana se aplica con write_endpoint sobre store/bulk-import/memberships/apply.',
     }),
   ];
 }

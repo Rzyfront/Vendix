@@ -172,6 +172,24 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       );
     });
 
+    it('dice el total real cuando hay más páginas', async () => {
+      const { tools } = buildTools({
+        purchaseOrdersService: {
+          findAll: jest.fn().mockResolvedValue({
+            data: [PO_ROW],
+            meta: { total: 25, page: 1, limit: 10, total_pages: 3 },
+          }),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'list_purchase_orders').handler!({}, CONTEXT),
+      );
+
+      expect(answer.total).toBe(25);
+      expect(answer.has_more).toBe(true);
+      expect(answer.aviso).toContain('page=2');
+    });
+
     it('sad: status inválido no llama al servicio', async () => {
       const { tools, deps } = buildTools();
       const tool = getTool(tools, 'list_purchase_orders');
@@ -185,6 +203,46 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
   });
 
   describe('get_purchase_order (O-34)', () => {
+    it('trae todas las líneas (recibir exige cada line_id) y con limit va por partes', async () => {
+      const { tools } = buildTools({
+        purchaseOrdersService: {
+          findOne: jest.fn().mockResolvedValue({
+            ...PO_ROW,
+            purchase_order_items: Array.from({ length: 130 }, (_, i) => ({
+              ...PO_ROW.purchase_order_items[0],
+              id: 130 - i,
+            })),
+          }),
+          getReceptions: jest.fn().mockResolvedValue([
+            {
+              id: 1,
+              items: Array.from({ length: 101 }, () => ({
+                purchase_order_item_id: 1,
+                quantity_received: 1,
+              })),
+            },
+          ]),
+          getCostSummary: jest.fn().mockResolvedValue(null),
+        },
+      });
+      const read = async (args: Record<string, any>) =>
+        JSON.parse(
+          await getTool(tools, 'get_purchase_order').handler!(
+            { purchase_order_id: 501, ...args },
+            CONTEXT,
+          ),
+        );
+
+      const all = await read({});
+      expect(all.orden.lineas).toHaveLength(130);
+      expect(all.orden.has_more).toBeUndefined();
+      expect(all.recepciones[0].items_omitidas).toBe(1);
+
+      const rest = await read({ limit: 100, offset: 20 });
+      expect(rest.orden.lineas[0].line_id).toBe(21);
+      expect(rest.orden).toMatchObject({ lineas_total: 130, has_more: true });
+    });
+
     it('happy: detalle + recepciones + costos en una respuesta', async () => {
       const { tools } = buildTools({
         purchaseOrdersService: {
@@ -755,12 +813,12 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
           },
         ],
         message:
-          'La recepción mueve stock real a la bodega y recalcula costos. Guarda PO_VARIANT_001: una línea sin variante sobre un producto con variantes rechaza la recepción.',
+          'La recepción mueve stock real a la bodega y recalcula costos. Una línea sin variante sobre un producto con variantes rechaza la recepción: cancela la orden y créala con la variante.',
         domain: 'purchasing',
       });
       expect(preview.status).toBe('warning');
       expect(JSON.stringify(preview.changes)).toMatch(/pendiente 60/);
-      expect(preview.message).toMatch(/PO_VARIANT_001/);
+      expect(preview.message).toMatch(/sin variante/);
     });
 
     it('preview receive sobre borrador aborta sin token', async () => {

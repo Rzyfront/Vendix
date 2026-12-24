@@ -1,7 +1,6 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { RecipesService } from '../../../domains/store/recipes/recipes.service';
 import { CreateRecipeDto } from '../../../domains/store/recipes/dto/create-recipe.dto';
 import { UpdateRecipeDto } from '../../../domains/store/recipes/dto/update-recipe.dto';
@@ -39,6 +38,7 @@ import {
   planStockControl,
   stockControlResult,
 } from './stock-control.helper';
+import { describeToolError } from '../tool-error-guide';
 
 export interface RecipeToolDeps {
   recipesService: RecipesService;
@@ -103,23 +103,16 @@ function previewError(target: string, message: string): ToolPreview {
   return { status: 'error', target, changes: [], message, domain: 'menus' };
 }
 
+const FIX_DATA = 'Corrige ese dato antes de proponer el cambio.';
+const FIX_RECIPE = 'Revisa el plato y sus insumos con get_product.';
+const FIX_MENU = 'Toma ese número de la carta en el módulo de menús.';
+const FIX_ORDER = 'Toma ese número de la orden en el módulo de producción.';
+
 function noStore(what: string): string {
   return guidedError(
     `Sin tienda en contexto: ${what} siempre vive dentro de una tienda.`,
+    'Entra a una tienda y pídelo desde ahí.',
   );
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -202,7 +195,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'menus',
       description:
-        'Crea y edita recetas (BOM) de platos preparados: create (cabecera para un producto), update (rendimiento/merma/notas), set-items (reemplaza todos los insumos), add-item/update-item/remove-item (líneas sueltas) y delete (eliminar la receta; no se puede deshacer). Lee PRIMERO el plato y los insumos con get_product (por nombre humano). Cantidades en unidades enteras mínimas (gramos/ml/unidades): los decimales se rechazan. Un insumo que cierre un ciclo de sub-recetas se rechaza con RECIPE_CYCLE_DETECTED.',
+        'Crea, edita o elimina la receta de un plato preparado y sus insumos. Úsala para «ponle la receta a la bandeja paisa» o «cambia la cantidad de queso». No la uses para cargar muchas recetas de una vez (bulk_recipes) ni para producir un lote (manage_production_order). Requiere leer antes el plato y sus insumos con get_product; solo hay una receta por producto o variante, una receta activa no puede quedar sin insumos y un insumo con variantes se rechaza. Acciones: create (solo la cabecera), update (rendimiento, merma, notas), set-items (reemplaza TODOS los insumos), add-item, update-item, remove-item y delete (no se puede deshacer). Las cantidades van en unidades enteras mínimas (gramos, ml o unidades): los decimales se rechazan, igual que una sub-receta que se contenga a sí misma. Devuelve un resumen y el número de la receta. Ejemplo: {"action":"add-item","recipe_id":21,"component_product_id":703,"quantity":50}',
       parameters: {
         type: 'object',
         properties: {
@@ -215,7 +208,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
           recipe_id: {
             type: 'number',
             description:
-              'ID de la receta (requerido en todo salvo create).',
+              'Número de la receta (requerido en todo salvo create).',
           },
           product_id: {
             type: 'number',
@@ -278,7 +271,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
           item_id: {
             type: 'number',
             description:
-              'ID de la línea (requerido en update-item y remove-item).',
+              'Número de la línea (requerido en update-item y remove-item).',
           },
         },
         required: ['action'],
@@ -338,7 +331,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
           if (!recipeId) {
             return previewError(
               'Receta',
-              `${action} exige recipe_id.`,
+              `${action} exige recipe_id. ${FIX_RECIPE}`,
             );
           }
           const recipe = await recipesService.findOne(recipeId);
@@ -372,7 +365,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             if (!fields.length) {
               return previewError(
                 label,
-                'update exige al menos un campo: yield_quantity, yield_unit, waste_percent, preparation_notes o is_active.',
+                `update exige al menos un campo: yield_quantity, yield_unit, waste_percent, preparation_notes o is_active. ${FIX_DATA}`,
               );
             }
             return {
@@ -393,7 +386,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             if (!items.length) {
               return previewError(
                 label,
-                'set-items exige al menos 1 insumo en items.',
+                `set-items exige al menos 1 insumo en items. ${FIX_RECIPE}`,
               );
             }
             for (const [index, line] of items.entries()) {
@@ -423,7 +416,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
                 },
               ],
               message:
-                'Reemplaza TODOS los insumos: las líneas actuales se pierden. El servicio rechaza ciclos (RECIPE_CYCLE_DETECTED).',
+                'Reemplaza TODOS los insumos: las líneas actuales se pierden. Se rechaza un insumo que se contenga a sí mismo a través de sub-recetas.',
               domain: 'menus',
             };
           }
@@ -459,7 +452,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
           if (!itemId) {
             return previewError(
               label,
-              `${action} exige item_id.`,
+              `${action} exige item_id. ${FIX_RECIPE}`,
             );
           }
           if (action === 'remove-item') {
@@ -499,8 +492,8 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
             domain: 'menus',
           };
         } catch (error) {
-          const info = describeError(error);
-          return previewError('Receta', info.message);
+          const info = describeToolError(error);
+          return previewError('Receta', `${info.message} ${FIX_RECIPE}`);
         }
       },
       handler: async (args, context) => {
@@ -509,6 +502,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
         if (!RECIPE_ACTIONS.includes(action))
           return guidedError(
             `action "${action}" inválida. Usa ${RECIPE_ACTIONS.join(', ')}.`,
+            FIX_DATA,
           );
 
         try {
@@ -534,7 +528,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
                 ? { is_active: Boolean(args.is_active) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             const created = await recipesService.create(checked.dto);
             return JSON.stringify({
               resumen: `Receta #${(created as any)?.id} creada para el producto #${args.product_id}. Agrega insumos con set-items o add-item.`,
@@ -579,7 +573,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
                 ? { is_active: Boolean(args.is_active) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             await recipesService.update(recipeId, checked.dto);
             return JSON.stringify({
               resumen: `${label}: receta actualizada.`,
@@ -590,7 +584,10 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
           if (action === 'set-items') {
             const items = Array.isArray(args.items) ? args.items : [];
             if (!items.length) {
-              return guidedError('set-items exige al menos 1 insumo en items.');
+              return guidedError(
+                'set-items exige al menos 1 insumo en items.',
+                FIX_RECIPE,
+              );
             }
             for (const [index, line] of items.entries()) {
               const problem = assertIntegerQuantity(line?.quantity);
@@ -636,6 +633,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
                 .join('; ');
               return guidedError(
                 `Los datos no pasaron la validación: ${details || 'revisa los insumos enviados'}.`,
+                FIX_DATA,
               );
             }
             await recipesService.replaceItems(recipeId, lines);
@@ -675,7 +673,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
                 ? { is_optional: Boolean(args.is_optional) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             await recipesService.addItem(recipeId, checked.dto);
             return JSON.stringify({
               resumen: `${label}: insumo #${args.component_product_id} x${args.quantity} agregado.`,
@@ -685,7 +683,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
 
           const itemId = toPositiveInt(args.item_id);
           if (!itemId) {
-            return guidedError(`${action} exige item_id.`);
+            return guidedError(`${action} exige item_id.`, FIX_RECIPE);
           }
           if (action === 'remove-item') {
             await recipesService.removeItem(recipeId, itemId);
@@ -721,7 +719,7 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
                 ? { is_optional: Boolean(args.is_optional) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             await recipesService.updateItem(recipeId, itemId, checked.dto);
             return JSON.stringify({
               resumen: `${label}: línea #${itemId} actualizada.`,
@@ -731,9 +729,10 @@ export function createRecipeTools(deps: RecipeToolDeps): RegisteredTool[] {
 
           return guidedError(
             `action "${action}" inválida. Usa ${RECIPE_ACTIONS.join(', ')}.`,
+            FIX_DATA,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'RECIPE_CYCLE_DETECTED') {
             return guidedError(
               `RECIPE_CYCLE_DETECTED: ${info.message || 'ese insumo cierra un ciclo de sub-recetas y no se puede agregar.'}`,
@@ -807,7 +806,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'menus',
       description:
-        'Crea y edita la carta: create-menu/update-menu/delete-menu (cartas), create-section/update-section/delete-section (secciones), add-item/remove-item (platos por sección, con get_product para ubicarlos) y add-window/update-window/delete-window (disponibilidad por día HH:mm en la hora de la tienda). El preview muestra el cambio from→to y el handler re-lee la carta antes de mutar.',
+        'Crea y edita la carta: cartas, secciones, platos de cada sección y horarios de disponibilidad. Úsala para «agrega la limonada a las bebidas» o «el almuerzo solo de 12 a 3». No la uses para cargar muchos platos de una vez (bulk_menu_items) ni para sus insumos (manage_recipe). Requiere para agregar un plato ubicarlo con get_product y que sea un producto de venta (no un insumo, de uso interno ni hospedaje); al agregarlo queda vendible y publicado en la tienda en línea. Acciones: create-menu, update-menu, delete-menu, create-section, update-section, delete-section, add-item, remove-item, add-window, update-window y delete-window, con horas HH:mm en la hora de la tienda. Eliminar es irreversible. Devuelve un resumen y los números de la carta y de lo creado.',
       parameters: {
         type: 'object',
         properties: {
@@ -820,7 +819,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           menu_id: {
             type: 'number',
             description:
-              'ID de la carta (requerido en todo salvo create-menu).',
+              'Número de la carta (requerido en todo salvo create-menu).',
           },
           name: { type: 'string', description: 'Nombre (carta o sección).' },
           is_active: {
@@ -830,7 +829,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           section_id: {
             type: 'number',
             description:
-              'ID de la sección (requerido en update/delete-section, add/remove-item y ventanas por sección).',
+              'Número de la sección (requerido en update/delete-section, add/remove-item y horarios por sección).',
           },
           sort_order: {
             type: 'number',
@@ -843,12 +842,12 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           },
           item_id: {
             type: 'number',
-            description: 'ID del plato en la sección (remove-item).',
+            description: 'Número del plato en la sección (remove-item).',
           },
           window_id: {
             type: 'number',
             description:
-              'ID de la ventana (requerido en update/delete-window).',
+              'Número del horario (requerido en update/delete-window).',
           },
           day_of_week: {
             type: 'number',
@@ -890,7 +889,10 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           if (action === 'create-menu') {
             const name = String(args.name ?? '').trim();
             if (!name) {
-              return previewError('Creación de carta', 'create-menu exige name.');
+              return previewError(
+                'Creación de carta',
+                'create-menu exige name. Indica el nombre de la carta.',
+              );
             }
             return {
               status: 'ok',
@@ -906,7 +908,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           if (!menuId) {
             return previewError(
               'Carta',
-              `${action} exige menu_id.`,
+              `${action} exige menu_id. ${FIX_MENU}`,
             );
           }
           const menu = await menusService.findOne(menuId);
@@ -920,7 +922,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             if (!fields.length) {
               return previewError(
                 label,
-                'update-menu exige name o is_active.',
+                `update-menu exige name o is_active. ${FIX_DATA}`,
               );
             }
             return {
@@ -955,7 +957,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           if (action === 'create-section') {
             const name = String(args.name ?? '').trim();
             if (!name) {
-              return previewError(label, 'create-section exige name.');
+              return previewError(label, `create-section exige name. ${FIX_DATA}`);
             }
             return {
               status: 'ok',
@@ -974,7 +976,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           if (action === 'update-section' || action === 'delete-section') {
             const sectionId = toPositiveInt(args.section_id);
             if (!sectionId) {
-              return previewError(label, `${action} exige section_id.`);
+              return previewError(label, `${action} exige section_id. ${FIX_MENU}`);
             }
             return {
               status: action === 'delete-section' ? 'warning' : 'ok',
@@ -997,7 +999,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           if (action === 'add-item' || action === 'remove-item') {
             const sectionId = toPositiveInt(args.section_id);
             if (!sectionId) {
-              return previewError(label, `${action} exige section_id.`);
+              return previewError(label, `${action} exige section_id. ${FIX_MENU}`);
             }
             if (action === 'add-item' && !toPositiveInt(args.product_id)) {
               return previewError(
@@ -1006,7 +1008,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
               );
             }
             if (action === 'remove-item' && !toPositiveInt(args.item_id)) {
-              return previewError(label, 'remove-item exige item_id.');
+              return previewError(label, `remove-item exige item_id. ${FIX_MENU}`);
             }
             return {
               status: 'ok',
@@ -1028,7 +1030,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
 
           if (action === 'delete-window') {
             if (!toPositiveInt(args.window_id)) {
-              return previewError(label, 'delete-window exige window_id.');
+              return previewError(label, `delete-window exige window_id. ${FIX_MENU}`);
             }
             return {
               status: 'warning',
@@ -1045,7 +1047,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             };
           }
           if (action === 'update-window' && !toPositiveInt(args.window_id)) {
-            return previewError(label, 'update-window exige window_id.');
+            return previewError(label, `update-window exige window_id. ${FIX_MENU}`);
           }
           const day =
             args.day_of_week !== undefined
@@ -1057,7 +1059,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           ) {
             return previewError(
               label,
-              'add-window exige day_of_week (0-6, domingo-sábado).',
+              `add-window exige day_of_week (0-6, domingo-sábado). ${FIX_DATA}`,
             );
           }
           const windowLabel =
@@ -1079,8 +1081,8 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             domain: 'menus',
           };
         } catch (error) {
-          const info = describeError(error);
-          return previewError('Carta', info.message);
+          const info = describeToolError(error);
+          return previewError('Carta', `${info.message} ${FIX_MENU}`);
         }
       },
       handler: async (args, context) => {
@@ -1095,7 +1097,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
                 ? { is_active: Boolean(args.is_active) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             const created = await menusService.create(checked.dto);
             return JSON.stringify({
               resumen: `Carta "${(created as any)?.name}" creada (#${(created as any)?.id}). Agrega secciones con create-section.`,
@@ -1123,7 +1125,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
                 ? { is_active: Boolean(args.is_active) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             await menusService.update(menuId, checked.dto);
             return JSON.stringify({
               resumen: `${label}: carta actualizada.`,
@@ -1145,7 +1147,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
                 ? { sort_order: Number(args.sort_order) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             const created = await menuSectionsService.createSection(
               menuId,
               checked.dto,
@@ -1159,7 +1161,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           if (action === 'update-section' || action === 'delete-section') {
             const sectionId = toPositiveInt(args.section_id);
             if (!sectionId) {
-              return guidedError(`${action} exige section_id.`);
+              return guidedError(`${action} exige section_id.`, FIX_MENU);
             }
             if (action === 'delete-section') {
               await menuSectionsService.deleteSection(menuId, sectionId);
@@ -1176,7 +1178,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
                 ? { sort_order: Number(args.sort_order) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             await menuSectionsService.updateSection(
               menuId,
               sectionId,
@@ -1191,12 +1193,12 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           if (action === 'add-item' || action === 'remove-item') {
             const sectionId = toPositiveInt(args.section_id);
             if (!sectionId) {
-              return guidedError(`${action} exige section_id.`);
+              return guidedError(`${action} exige section_id.`, FIX_MENU);
             }
             if (action === 'remove-item') {
               const itemId = toPositiveInt(args.item_id);
               if (!itemId) {
-                return guidedError('remove-item exige item_id.');
+                return guidedError('remove-item exige item_id.', FIX_MENU);
               }
               await menuSectionsService.removeItem(menuId, sectionId, itemId);
               return JSON.stringify({
@@ -1212,7 +1214,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
                 ? { sort_order: Number(args.sort_order) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             const added = await menuSectionsService.addItem(
               menuId,
               sectionId,
@@ -1227,7 +1229,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           if (action === 'delete-window') {
             const windowId = toPositiveInt(args.window_id);
             if (!windowId) {
-              return guidedError('delete-window exige window_id.');
+              return guidedError('delete-window exige window_id.', FIX_MENU);
             }
             await menuAvailabilityService.delete(windowId);
             return JSON.stringify({
@@ -1238,7 +1240,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
           if (action === 'update-window') {
             const windowId = toPositiveInt(args.window_id);
             if (!windowId) {
-              return guidedError('update-window exige window_id.');
+              return guidedError('update-window exige window_id.', FIX_MENU);
             }
             const checked = toValidatedDto(UpdateAvailabilityWindowDto, {
               ...(args.day_of_week !== undefined
@@ -1251,7 +1253,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
                 ? { end_time: String(args.end_time) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             await menuAvailabilityService.update(windowId, checked.dto);
             return JSON.stringify({
               resumen: `${label}: ventana #${windowId} actualizada (hora de tienda).`,
@@ -1273,7 +1275,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
                 ? { menu_section_id: Number(args.section_id) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             const created = await menuAvailabilityService.create(
               menuId,
               checked.dto,
@@ -1288,12 +1290,13 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
 
           return guidedError(
             `action "${action}" inválida. Usa ${MENU_ACTIONS.join(', ')}.`,
+            FIX_DATA,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude gestionar la carta: ${info.message}`,
-            'Verifica la carta y la sección en el módulo de menús y reintenta.',
+            'Revisa la carta y la sección en el módulo de menús antes de proponer otro cambio.',
           );
         }
       },
@@ -1306,7 +1309,7 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
       domain: 'menus',
       readOnly: true,
       description:
-        'Analiza la carta con la matriz BCG: clasifica cada plato en estrella (vende y deja margen), caballo (vende pero deja poco), puzzle (vende poco pero deja margen) o perro (ni vende ni deja). Popularidad por unidades vendidas en el rango y margen con costo de receta cuando el plato la tiene. Solo lectura: para actuar usa manage_menu o manage_recipe.',
+        'Analiza qué platos se venden y cuáles dejan margen. Úsala para «¿qué platos me dejan plata?» o «¿cuál debería quitar de la carta?». No la uses para cambiar la carta (manage_menu) ni para el ranking general de productos vendidos (get_top_products). No tiene requisitos. Clasifica cada plato en estrella (vende y deja margen), caballo (vende pero deja poco), puzzle (vende poco pero deja margen) o perro (ni vende ni deja), según las unidades vendidas en el rango y el margen con costo de receta cuando existe. Devuelve rango, totales, umbrales, conteo y los platos de cada grupo, hasta 20 por grupo.',
       parameters: {
         type: 'object',
         properties: {
@@ -1340,9 +1343,12 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             100,
           );
           const groups: Record<string, unknown[]> = {};
+          const cut: Record<string, number> = {};
           for (const [quadrant, products] of Object.entries(
             (report as any)?.groups ?? {},
           )) {
+            const total = (products as any[] | null)?.length ?? 0;
+            if (total > limit) cut[quadrant] = total;
             groups[quadrant] = ((products as any[]) ?? [])
               .slice(0, limit)
               .map((product: any) => ({
@@ -1360,11 +1366,16 @@ export function createMenuTools(deps: MenuToolDeps): RegisteredTool[] {
             umbrales: (report as any)?.thresholds ?? null,
             conteo: (report as any)?.counts ?? null,
             cuadrantes: groups,
+            ...(Object.keys(cut).length > 0 && {
+              has_more: true,
+              totales_por_cuadrante: cut,
+              aviso: `Solo se muestran ${limit} platos por cuadrante: pide un limit mayor (máximo 100).`,
+            }),
             next_step:
               'Para mover un plato de cuadrante ajusta su precio, su receta (manage_recipe) o su visibilidad en carta (manage_menu).',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude analizar la carta: ${info.message}`,
             'Verifica el rango de fechas (YYYY-MM-DD) y que la tienda tenga ventas en el período.',
@@ -1416,7 +1427,7 @@ export function createProductionTools(
       version: '1',
       domain: 'menus',
       description:
-        'Gestiona órdenes de producción de sub-recetas en lote: create (producto + receta + cantidad planeada), update (notas), start (borrador → en proceso), complete (consume insumos y da de alta el producto terminado en una transacción; exige produced_qty) y cancel (cancela; una completada ya no se cancela). Lee PRIMERO la sub-receta con get_product. El handler re-verifica el estado antes de start/complete/cancel.',
+        'Maneja órdenes de producción en lote de sub-recetas: crear, anotar, iniciar, completar o cancelar. Úsala para «vamos a hacer 10 litros de salsa» o «ya salió la salsa, fueron 9». No la uses para definir la receta (manage_recipe) ni para corregir existencias (adjust_stock). Requiere para crear un producto de producción por lotes, ubicado con get_product, con su receta activa y una cantidad que sea múltiplo de su rendimiento; para iniciar o completar, una sesión de producción abierta hoy. create deja la orden en borrador; start la pone en proceso; complete exige produced_qty, consume los insumos y da de alta el producto terminado, y es irreversible; una completada ya no se cancela. Una orden de planta parcialmente finalizada se termina en Manufactura › Órdenes. Devuelve un resumen y el número de la orden.',
       parameters: {
         type: 'object',
         properties: {
@@ -1428,7 +1439,7 @@ export function createProductionTools(
           order_id: {
             type: 'number',
             description:
-              'ID de la orden (requerido en todo salvo create).',
+              'Número de la orden (requerido en todo salvo create).',
           },
           product_id: {
             type: 'number',
@@ -1506,7 +1517,10 @@ export function createProductionTools(
 
           const orderId = toPositiveInt(args.order_id);
           if (!orderId) {
-            return previewError('Producción', `${action} exige order_id.`);
+            return previewError(
+              'Producción',
+              `${action} exige order_id. ${FIX_ORDER}`,
+            );
           }
           const order = await productionOrdersService.findOne(orderId);
           const label = `Orden #${orderId} (${(order as any)?.product?.name ?? `producto #${(order as any)?.product_id ?? '?'}`})`;
@@ -1516,7 +1530,7 @@ export function createProductionTools(
             if (args.notes === undefined) {
               return previewError(
                 label,
-                'update solo edita notes en este flujo.',
+                `update solo edita notes en este flujo. ${FIX_DATA}`,
               );
             }
             return {
@@ -1537,7 +1551,7 @@ export function createProductionTools(
             if (status !== 'draft') {
               return previewError(
                 label,
-                `Solo un borrador se inicia (está en ${status}).`,
+                `Solo un borrador se inicia (está en ${status}). Revisa la orden en el módulo de producción.`,
               );
             }
             return {
@@ -1562,7 +1576,10 @@ export function createProductionTools(
               );
             }
             if (status === 'cancelled') {
-              return previewError(label, 'Esa orden ya está cancelada.');
+              return previewError(
+                label,
+                'Esa orden ya está cancelada: no hay nada que hacer. Revísala en el módulo de producción.',
+              );
             }
             return {
               status: 'warning',
@@ -1582,13 +1599,13 @@ export function createProductionTools(
           if (!(Number(args.produced_qty) > 0)) {
             return previewError(
               label,
-              'complete exige produced_qty (rendimiento real tras merma) mayor a 0.',
+              `complete exige produced_qty (rendimiento real tras merma) mayor a 0. ${FIX_DATA}`,
             );
           }
           if (status === 'completed' || status === 'cancelled') {
             return previewError(
               label,
-              `Esa orden ya está ${status}: no se puede completar.`,
+              `Esa orden ya está ${status}: no se puede completar. Revísala en el módulo de producción.`,
             );
           }
           const { off } = await productionControl(order);
@@ -1613,8 +1630,11 @@ export function createProductionTools(
             domain: 'menus',
           };
         } catch (error) {
-          const info = describeError(error);
-          return previewError('Producción', info.message);
+          const info = describeToolError(error);
+          return previewError(
+            'Producción',
+            `${info.message} Revisa la orden en el módulo de producción.`,
+          );
         }
       },
       handler: async (args, context) => {
@@ -1635,7 +1655,7 @@ export function createProductionTools(
                 : {}),
               ...(args.notes ? { notes: String(args.notes) } : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             const created = await productionOrdersService.create(checked.dto);
             return JSON.stringify({
               resumen: `Orden de producción #${(created as any)?.id} creada en borrador (producto #${args.product_id} x${args.planned_qty}). Iníciala con start.`,
@@ -1661,7 +1681,7 @@ export function createProductionTools(
                 ? { notes: String(args.notes) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             await productionOrdersService.update(orderId, checked.dto);
             return JSON.stringify({
               resumen: `${label}: notas actualizadas.`,
@@ -1685,6 +1705,7 @@ export function createProductionTools(
             if (status === 'completed') {
               return guidedError(
                 'Una orden completada no puede cancelarse: usa un ajuste de inventario manual.',
+                'Corrige las existencias con adjust_stock.',
               );
             }
             await productionOrdersService.cancel(orderId);
@@ -1720,7 +1741,7 @@ export function createProductionTools(
                 : {}),
               ...(args.notes ? { notes: String(args.notes) } : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) return guidedError(checked.message, FIX_DATA);
             const control = await productionControl(order);
             const completed = await productionOrdersService.complete(
               orderId,
@@ -1741,9 +1762,10 @@ export function createProductionTools(
 
           return guidedError(
             `action "${action}" inválida. Usa ${PRODUCTION_ACTIONS.join(', ')}.`,
+            FIX_DATA,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'PRODUCTION_ORDER_INVALID_STATE') {
             return guidedError(
               `La orden cambió de estado: ${info.message}`,
@@ -1752,7 +1774,7 @@ export function createProductionTools(
           }
           return guidedError(
             `No pude gestionar la orden: ${info.message}`,
-            'Revisa la orden en el módulo de producción y reintenta.',
+            'Revisa el estado de la orden en el módulo de producción antes de proponer otro cambio.',
           );
         }
       },

@@ -558,6 +558,9 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       expect(estimateAffectedRecords({})).toBe(1);
       expect(estimateAffectedRecords({ product_ids: [1, 2, 3], ids: [1] })).toBe(3);
       expect(estimateAffectedRecords({ tags: [1, 2, 3, 4] })).toBe(1);
+      expect(
+        estimateAffectedRecords({ items: [{ product_id: 1 }, { product_id: 2 }] }),
+      ).toBe(2);
     });
   });
 

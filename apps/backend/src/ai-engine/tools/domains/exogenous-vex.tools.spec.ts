@@ -568,3 +568,36 @@ describe('configure_exogenous_mapping · vista previa + confirmación', () => {
       expect(confirmations.issue).not.toHaveBeenCalled();
     }));
 });
+
+describe('validate_exogenous_readiness · lista larga', () => {
+  it('corta los bloqueantes y dice el total real', () =>
+    scope(async () => {
+      const blocking = Array.from({ length: 45 }, (_, i) => ({
+        message: `Bloqueante ${i}`,
+        fix: { kind: 'account', label: 'Asignar cuenta', ref: null },
+      }));
+      const { registry } = build({
+        preview: {
+          preview: jest.fn().mockResolvedValue({
+            fiscal_year: 2025,
+            format: { code: '1001', name: 'Pagos' },
+            validations: { blocking, warnings: [] },
+            review_clean: false,
+            can_generate: false,
+            generate_blocked_reason: 'Hay bloqueantes.',
+          }),
+        },
+      });
+      const answer = await read(registry, 'validate_exogenous_readiness', {
+        fiscal_year: 2025,
+        format_code: '1001',
+      });
+
+      expect(answer.blocking).toHaveLength(30);
+      expect(answer.blocking_total).toBe(45);
+      expect(answer.has_more).toBe(true);
+      expect(answer.summary).toBe(
+        'Hay 45 bloqueante(s): no se puede generar hasta corregirlos.',
+      );
+    }));
+});

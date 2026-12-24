@@ -23,7 +23,7 @@ export function createSkillTools(deps: SkillToolsDeps): RegisteredTool[] {
       domain: 'skills',
       readOnly: true,
       description:
-        'Busca guías publicadas de «cómo se hace X en Vendix» por significado (cierre de caja, crear producto, emitir factura…). Devuelve clave, título, módulo y puntaje; usa load_skill para leer la guía. Úsala cuando pregunten cómo se hace un proceso.',
+        'Busca guías publicadas de cómo se hace un proceso en Vendix. Úsala para «¿cómo se hace el cierre de caja?» o «enséñame a emitir una factura». No la uses para artículos y videos de ayuda (search_help) ni para procesos publicados (search_playbooks) ni para procedimientos guardados (search_recipes). No tiene requisitos. Devuelve la clave, el título, el módulo y el puntaje de cada guía; léela con load_skill. Ejemplo: {"query":"cerrar la caja","limit":3}',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -33,7 +33,12 @@ export function createSkillTools(deps: SkillToolsDeps): RegisteredTool[] {
             maxLength: 500,
             description: 'Pregunta o proceso que la persona quiere aprender.',
           },
-          limit: { type: 'integer', minimum: 1, maximum: 10 },
+          limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 10,
+            description: 'Cuántas guías devolver (por defecto 5, máximo 10).',
+          },
         },
         required: ['query'],
       },
@@ -56,12 +61,16 @@ export function createSkillTools(deps: SkillToolsDeps): RegisteredTool[] {
       domain: 'skills',
       readOnly: true,
       description:
-        'Carga el cuerpo de una guía publicada por su clave (la que devuelve search_skills): pantallas, pasos, errores comunes y herramientas candidatas. Máximo 2000 tokens. Las herramientas candidatas son pistas, no permisos.',
+        'Lee una guía publicada: pantallas, pasos, errores comunes y herramientas sugeridas. Úsala para «explícame esa guía» después de encontrarla. No la uses para buscarla (search_skills) ni para procedimientos guardados (load_recipe). Requiere la clave que devuelve search_skills. Las herramientas sugeridas son pistas, no permisos. Devuelve el texto de la guía.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          key: { type: 'string', maxLength: 120 },
+          key: {
+            type: 'string',
+            maxLength: 120,
+            description: 'Clave de la guía, de search_skills.',
+          },
         },
         required: ['key'],
       },

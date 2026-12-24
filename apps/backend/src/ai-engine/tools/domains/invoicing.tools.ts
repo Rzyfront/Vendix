@@ -1,10 +1,8 @@
-import { HttpException } from '@nestjs/common';
 import {
   RegisteredTool,
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { InvoicingService } from '../../../domains/store/invoicing/invoicing.service';
 import { InvoiceFlowService } from '../../../domains/store/invoicing/invoice-flow/invoice-flow.service';
 import { DianEventsService } from '../../../domains/store/invoicing/services/dian-events.service';
@@ -16,6 +14,8 @@ import { buildDianCertificateS3Key } from '../../../domains/store/invoicing/dian
 import { S3Service } from '../../../common/services/s3.service';
 import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
 import { emissionDocumentFor } from '../../../domains/store/invoicing/services/invoice-emission-gate.service';
+import { toolErrorMessage } from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
 import { resolveDianPartyTaxScheme } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-codes';
 import { toDianTaxLevelCode } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-level-codes';
 
@@ -66,24 +66,7 @@ function toIsoDate(value: unknown): string | null {
 
 /** Traduce una excepción del dominio a texto que el modelo pueda narrar. */
 function describeReadError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as { message?: unknown } | string;
-    if (typeof response === 'string') return response;
-    const raw = response?.message;
-    return Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-  }
-  if (error instanceof Error) return error.message;
-  return 'Error desconocido';
+  return toolErrorMessage(error);
 }
 
 /** Respuesta de fallo de un handler de lectura. Nunca se lanza. */
@@ -104,11 +87,11 @@ function writeToolError(message: string, nextStep?: string): string {
  * ninguna emisión sin pre-vuelo. El modelo la cita antes de proponer emitir.
  */
 const EMISSION_CHAIN = {
-  send_tool: 'send_invoice_dian (F-30)',
+  send_tool: 'send_invoice_dian',
   requires: [
-    'get_emit_readiness con emittable=true (F-32)',
-    'get_dian_status con emission.is_live=true (F-35)',
-    'list_invoice_resolutions con una resolución activa y saldo disponible (F-34)',
+    'get_emit_readiness con emittable=true',
+    'get_dian_status con emission.is_live=true',
+    'list_invoice_resolutions con una resolución activa y saldo disponible',
     'identidad del emisor responsable del impuesto del documento (assertCanChargeVat)',
   ],
 } as const;
@@ -212,15 +195,15 @@ function decodeP12Base64(raw: unknown): Buffer | null {
 function describeCertificateError(error: unknown): string {
   const text = typeof error === 'string' ? error : '';
   if (text.includes('tax identifier')) {
-    return 'el certificado no pertenece al NIT de esta configuración (DIAN_CERT_004)';
+    return 'el certificado no pertenece al NIT de esta configuración';
   }
   if (text.includes('expired')) {
-    return 'el certificado está vencido (DIAN_CERT_003)';
+    return 'el certificado está vencido';
   }
   if (text.includes('password')) {
-    return 'la contraseña no abre este certificado (DIAN_CERT_002)';
+    return 'la contraseña no abre este certificado';
   }
-  return text || 'el archivo no es un .p12 válido (DIAN_CERT_001)';
+  return text || 'el archivo no es un .p12 válido';
 }
 
 function projectCertificateInfo(validation: CertificateValidationResult) {
@@ -279,7 +262,7 @@ export function createInvoicingTools(
         ok: false,
         message: `No se pudo leer la factura ${invoiceId}: ${describeReadError(error)}`,
         next_step:
-          'Verifica que el id exista con get_invoice_status (F-28) en esta tienda.',
+          'Verifica que el id exista con get_invoice_status en esta tienda.',
       };
     }
 
@@ -288,9 +271,9 @@ export function createInvoicingTools(
     if (status !== 'validated' && !is_resend) {
       const guidance =
         status === 'draft'
-          ? 'Valídala primero con validate_invoice (F-29).'
+          ? 'Valídala primero con validate_invoice.'
           : status === 'sent'
-            ? 'Ya está enviada: consulta su estado con get_invoice_status (F-28) o resuélvela con accept_invoice (F-31).'
+            ? 'Ya está enviada: consulta su estado con get_invoice_status o resuélvela con accept_invoice.'
             : status === 'accepted'
               ? 'Ya fue aceptada por la DIAN: no se reenvía, se corrige con una nota crédito.'
               : 'Está en estado terminal y no admite emisión.';
@@ -308,7 +291,7 @@ export function createInvoicingTools(
       return {
         ok: false,
         message: `No se pudo evaluar la factura ${invoiceId}: ${describeReadError(error)}`,
-        next_step: 'Revisa el pre-vuelo con get_emit_readiness (F-32).',
+        next_step: 'Revisa el pre-vuelo con get_emit_readiness.',
       };
     }
     if (readiness?.emittable !== true) {
@@ -321,7 +304,7 @@ export function createInvoicingTools(
         ok: false,
         message: `La factura ${invoiceId} no es emisible${first ? `: ${first}` : ''}${blockers.length > 1 ? ` (+${blockers.length - 1} bloqueantes más)` : ''}.`,
         next_step:
-          'Corrige los bloqueantes que lista get_emit_readiness (F-32) antes de proponer la emisión.',
+          'Corrige los bloqueantes que lista get_emit_readiness antes de proponer la emisión.',
       };
     }
 
@@ -360,7 +343,7 @@ export function createInvoicingTools(
       return {
         ok: false,
         message: `No se pudo leer el estado DIAN: ${describeReadError(error)}`,
-        next_step: 'Revisa la operación DIAN con get_dian_status (F-35).',
+        next_step: 'Revisa la operación DIAN con get_dian_status.',
       };
     }
     if (emission?.is_live !== true) {
@@ -368,7 +351,7 @@ export function createInvoicingTools(
         ok: false,
         message: `La DIAN no está en vivo: ${emission?.reason ?? 'sin motivo reportado'}.`,
         next_step:
-          'Resuelve los bloqueantes de get_dian_status (F-35) antes de emitir.',
+          'Resuelve los bloqueantes de get_dian_status antes de emitir.',
       };
     }
 
@@ -379,7 +362,7 @@ export function createInvoicingTools(
       return {
         ok: false,
         message: `No se pudieron leer las resoluciones: ${describeReadError(error)}`,
-        next_step: 'Revisa la numeración con list_invoice_resolutions (F-34).',
+        next_step: 'Revisa la numeración con list_invoice_resolutions.',
       };
     }
     const withSaldo = (rows ?? [])
@@ -394,7 +377,7 @@ export function createInvoicingTools(
         message:
           'Ninguna resolución activa tiene saldo de numeración disponible.',
         next_step:
-          'Solicita una nueva resolución ante la DIAN y regístrala; verifica el saldo con list_invoice_resolutions (F-34).',
+          'Solicita una nueva resolución ante la DIAN y regístrala; verifica el saldo con list_invoice_resolutions.',
       };
     }
 
@@ -419,13 +402,17 @@ export function createInvoicingTools(
       domain: 'invoicing',
       readOnly: true,
       description:
-        'Estado de una factura electrónica: número, estado del documento, totales, cliente, resolución usada y eventos DIAN/RADIAN registrados. Requiere invoice_id.',
+        'Muestra una factura electrónica y lo que ha pasado con ella. Úsala para «¿la DIAN ya aceptó la factura de Ana?». No la uses para buscar facturas (list_invoices) ni para saber si se puede emitir (get_emit_readiness). Requiere el número interno de la factura (lo da list_invoices). Devuelve número, estado, totales, cliente sin correo (con detail=true lo incluye), numeración usada y eventos DIAN registrados.',
       parameters: {
         type: 'object',
         properties: {
           invoice_id: {
             type: 'number',
-            description: 'ID de la factura a consultar.',
+            description: 'Número interno de la factura a consultar.',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Incluir el correo del cliente (por defecto false).',
           },
         },
         required: ['invoice_id'],
@@ -469,7 +456,9 @@ export function createInvoicingTools(
                   .join(' ') ||
                   null),
               person_type: invoice.customer.person_type ?? null,
-              email: invoice.customer.email ?? null,
+              ...(args.detail === true
+                ? { email: invoice.customer.email ?? null }
+                : {}),
             }
           : null;
 
@@ -519,13 +508,13 @@ export function createInvoicingTools(
       domain: 'invoicing',
       readOnly: true,
       description:
-        'Pre-vuelo de emisión de una factura: veredicto emittable con bloqueantes y advertencias, sin cambiar nada ni gastar el consecutivo. Es la primera lectura obligatoria antes de proponer send_invoice_dian (F-30). Requiere invoice_id.',
+        'Revisa si una factura está lista para emitirse, sin cambiar nada ni gastar el consecutivo. Úsala para «¿puedo mandar esta factura a la DIAN?» y siempre antes de proponer send_invoice_dian. No la uses para saber en qué va una factura ya enviada (get_invoice_status) ni para ver si la DIAN está en producción (get_dian_status). Requiere el número interno de la factura. Devuelve si es emitible, lo que la bloquea, advertencias y las acciones posibles.',
       parameters: {
         type: 'object',
         properties: {
           invoice_id: {
             type: 'number',
-            description: 'ID de la factura a evaluar.',
+            description: 'Número interno de la factura a evaluar.',
           },
         },
         required: ['invoice_id'],
@@ -575,7 +564,7 @@ export function createInvoicingTools(
       domain: 'invoicing',
       readOnly: true,
       description:
-        'Resoluciones de facturación DIAN de la entidad fiscal con su saldo de numeración disponible (remaining). La ClTec nunca viaja: solo se reporta si está cargada y su longitud. Tercera lectura obligatoria antes de proponer send_invoice_dian (F-30).',
+        'Lista las resoluciones de numeración DIAN de la tienda y cuántos números quedan en cada una. Úsala para «¿me quedan números de factura?» y siempre antes de proponer send_invoice_dian. No la uses para registrar o cambiar una resolución (pantalla Facturación › Impuestos y numeración) ni para el estado de la DIAN (get_dian_status). No tiene requisitos. Devuelve rango, saldo, vigencia y si está activa; la clave técnica nunca se muestra, solo si está cargada.',
       parameters: {
         type: 'object',
         properties: {
@@ -584,6 +573,7 @@ export function createInvoicingTools(
             description:
               'Si es true, solo resoluciones activas. Por defecto trae todas.',
           },
+          ...pageParameters(30),
         },
         required: [],
       },
@@ -631,9 +621,12 @@ export function createInvoicingTools(
             };
           });
 
+        const { rows: shown, page } = pageRows(items, args, 30);
+
         return JSON.stringify({
           count: items.length,
-          resolutions: items,
+          ...page,
+          resolutions: shown,
           emission_chain: EMISSION_CHAIN,
         });
       },
@@ -646,7 +639,7 @@ export function createInvoicingTools(
       domain: 'invoicing',
       readOnly: true,
       description:
-        'Estado operativo DIAN de la tienda: si está emitiendo en producción ahora mismo (emission.is_live), motivo y bloqueantes cuando no, más actividad reciente y estado del certificado. Segunda lectura obligatoria antes de proponer send_invoice_dian (F-30).',
+        'Dice si la tienda está emitiendo en producción ante la DIAN ahora mismo. Úsala para «¿está activa mi facturación electrónica?» y antes de proponer send_invoice_dian. No la uses para una factura concreta (get_invoice_status) ni para el detalle del paso a producción (get_production_readiness). No tiene requisitos. Devuelve si emite, motivos cuando no, el número de la configuración (emission.configuration_id), actividad reciente y estado del certificado.',
       parameters: {
         type: 'object',
         properties: {},
@@ -699,13 +692,13 @@ export function createInvoicingTools(
       version: '1',
       domain: 'invoicing',
       description:
-        'Valida un borrador de factura (draft → validated) tras comprobar su pre-vuelo: habilita la emisión con send_invoice_dian (F-30). Lee primero get_invoice_status (F-28) para el estado y get_emit_readiness (F-32) para los bloqueantes. Requiere invoice_id.',
+        'Valida un borrador de factura para dejarlo listo para emitir. Úsala para «valida la factura de Ana». No la uses para enviarla a la DIAN (send_invoice_dian) ni para crearla desde una venta (create_invoice_from_order). Requiere un borrador con líneas, la orden de contado pagada (una venta a crédito se factura sin pago), el periodo fiscal abierto y que get_emit_readiness no muestre bloqueos; mira antes su estado con get_invoice_status. Devuelve número, estado y total.',
       parameters: {
         type: 'object',
         properties: {
           invoice_id: {
             type: 'number',
-            description: 'ID del borrador a validar.',
+            description: 'Número interno del borrador a validar.',
           },
         },
         required: ['invoice_id'],
@@ -721,7 +714,7 @@ export function createInvoicingTools(
             target: 'Validar factura',
             changes: [],
             message:
-              'invoice_id inválido: debe ser un entero positivo. Revisa el id con get_invoice_status (F-28).',
+              'invoice_id inválido: debe ser un entero positivo. Revisa el id con get_invoice_status.',
           };
         }
         let invoice: any;
@@ -732,7 +725,7 @@ export function createInvoicingTools(
             status: 'error',
             target: 'Validar factura',
             changes: [],
-            message: `No se pudo leer la factura ${invoiceId}: ${describeReadError(error)}. Verifica el id con get_invoice_status (F-28).`,
+            message: `No se pudo leer la factura ${invoiceId}: ${describeReadError(error)}. Verifica el id con get_invoice_status.`,
           };
         }
         if (invoice?.status !== 'draft') {
@@ -751,7 +744,7 @@ export function createInvoicingTools(
             status: 'error',
             target: `Validar ${invoiceSubject(invoice)}`,
             changes: [],
-            message: `No se pudo evaluar la factura: ${describeReadError(error)}. Revisa el pre-vuelo con get_emit_readiness (F-32).`,
+            message: `No se pudo evaluar la factura: ${describeReadError(error)}. Revisa el pre-vuelo con get_emit_readiness.`,
           };
         }
         if (readiness?.emittable !== true) {
@@ -760,7 +753,7 @@ export function createInvoicingTools(
             status: 'error',
             target: `Validar ${invoiceSubject(invoice)}`,
             changes: [],
-            message: `El borrador tiene ${count} bloqueante(s) y no es validable. Corrige lo que lista get_emit_readiness (F-32) antes de proponer la validación.`,
+            message: `El borrador tiene ${count} bloqueante(s) y no es validable. Corrige lo que lista get_emit_readiness antes de proponer la validación.`,
           };
         }
         const warnings: any[] = readiness?.warnings ?? [];
@@ -778,7 +771,7 @@ export function createInvoicingTools(
               field: 'efecto',
               label: 'Efecto',
               from: null,
-              to: 'habilita la emisión con send_invoice_dian (F-30)',
+              to: 'habilita la emisión con send_invoice_dian',
             },
           ],
           ...(warnings.length
@@ -792,7 +785,7 @@ export function createInvoicingTools(
         if (!invoiceId) {
           return writeToolError(
             'invoice_id inválido: debe ser un entero positivo.',
-            'Revisa el id con get_invoice_status (F-28).',
+            'Revisa el id con get_invoice_status.',
           );
         }
         let invoice: any;
@@ -801,13 +794,13 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo leer la factura ${invoiceId}: ${describeReadError(error)}`,
-            'Verifica el id con get_invoice_status (F-28).',
+            'Verifica el id con get_invoice_status.',
           );
         }
         if (invoice?.status !== 'draft') {
           return writeToolError(
             `La factura ${invoiceId} ya no está en borrador (estado '${invoice?.status ?? 'desconocido'}').`,
-            'Lee su estado actual con get_invoice_status (F-28).',
+            'Lee su estado actual con get_invoice_status.',
           );
         }
         let readiness: any;
@@ -816,13 +809,13 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo re-verificar la factura ${invoiceId}: ${describeReadError(error)}`,
-            'Revisa el pre-vuelo con get_emit_readiness (F-32).',
+            'Revisa el pre-vuelo con get_emit_readiness.',
           );
         }
         if (readiness?.emittable !== true) {
           return writeToolError(
             `La factura ${invoiceId} dejó de ser validable desde el preview.`,
-            'Revisa los bloqueantes con get_emit_readiness (F-32).',
+            'Revisa los bloqueantes con get_emit_readiness.',
           );
         }
         let validated: any;
@@ -831,7 +824,7 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo validar la factura ${invoiceId}: ${describeReadError(error)}`,
-            'Revisa los bloqueantes con get_emit_readiness (F-32).',
+            'Revisa los bloqueantes con get_emit_readiness.',
           );
         }
         return JSON.stringify({
@@ -839,7 +832,7 @@ export function createInvoicingTools(
           invoice_number: validated?.invoice_number ?? null,
           status: validated?.status ?? 'validated',
           total_amount: toNumberOrNull(validated?.total_amount),
-          enables: 'send_invoice_dian (F-30)',
+          enables: 'send_invoice_dian',
           // C opt-in: only the explicit domain result is an effect receipt.
           // Fallback IDs/status above preserve the legacy display ABI, not proof.
           ...(validated?.success !== false &&
@@ -858,13 +851,13 @@ export function createInvoicingTools(
       version: '1',
       domain: 'invoicing',
       description:
-        'IRREVERSIBLE: transmite una factura validada a la DIAN y gasta su consecutivo (validated → sent; rejected → sent como reenvío). La cadena habilitante se verifica antes de proponer: get_emit_readiness (F-32) emisible, emisor con O-48 (sin O-48 nunca emitir), get_dian_status (F-35) en vivo y resolución con saldo (F-34). Requiere invoice_id.',
+        'Envía una factura validada a la DIAN. Es IRREVERSIBLE y gasta el consecutivo; una rechazada se puede reenviar. Úsala para «manda la factura a la DIAN». No la uses para validar el borrador (validate_invoice) ni para aceptar, rechazar o anular (accept_invoice). Requiere factura validada o rechazada, orden de contado pagada (a crédito no hace falta), periodo abierto, área de facturación activa y plan con emisión. Antes se revisa: get_emit_readiness sin bloqueos, emisor responsable del impuesto (sin eso nunca emitir), get_dian_status en vivo y resolución con saldo (list_invoice_resolutions). Devuelve estado, CUFE y numeración usada.',
       parameters: {
         type: 'object',
         properties: {
           invoice_id: {
             type: 'number',
-            description: 'ID de la factura validada a emitir.',
+            description: 'Número interno de la factura validada a emitir.',
           },
         },
         required: ['invoice_id'],
@@ -881,7 +874,7 @@ export function createInvoicingTools(
             target: 'Emitir factura ante la DIAN',
             changes: [],
             message:
-              'invoice_id inválido: debe ser un entero positivo. Revisa el id con get_invoice_status (F-28).',
+              'invoice_id inválido: debe ser un entero positivo. Revisa el id con get_invoice_status.',
           };
         }
         // FV0 · TV0.5: el plan primero (mismo orden y texto que F2), con el
@@ -941,7 +934,7 @@ export function createInvoicingTools(
               to: gate.issuer_dian.tax_level_code,
             },
           ],
-          message: `${INVOICING_IRREVERSIBLE_PHRASE} Cadena verificada: F-32 emisible + emisor responsable + F-35 en vivo + F-34 con saldo.${gate.is_resend ? ' Es un reenvío: el primer rechazo ya dejó un hueco en la numeración.' : ''}`,
+          message: `${INVOICING_IRREVERSIBLE_PHRASE} Verificado: factura emisible, emisor responsable, DIAN en vivo y numeración con saldo.${gate.is_resend ? ' Es un reenvío: el primer rechazo ya dejó un hueco en la numeración.' : ''}`,
           domain: 'invoicing',
         };
       },
@@ -950,7 +943,7 @@ export function createInvoicingTools(
         if (!invoiceId) {
           return writeToolError(
             'invoice_id inválido: debe ser un entero positivo.',
-            'Revisa el id con get_invoice_status (F-28).',
+            'Revisa el id con get_invoice_status.',
           );
         }
         const gate = await resolveEmissionGate(invoiceId);
@@ -963,7 +956,7 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo emitir la factura ${invoiceId}: ${describeReadError(error)}`,
-            'Revisa el estado actual con get_invoice_status (F-28); si la DIAN la rechazó, corrige y reenvía.',
+            'Revisa el estado actual con get_invoice_status; si la DIAN la rechazó, corrige y reenvía.',
           );
         }
         return JSON.stringify({
@@ -998,19 +991,19 @@ export function createInvoicingTools(
       version: '1',
       domain: 'invoicing',
       description:
-        'Resuelve una factura enviada o descarta un documento: accept/reject sobre sent, cancel sobre draft/validated, void sobre rejected. Un documento aceptado por la DIAN no se toca: se corrige con nota crédito. La nota opcional solo se adhiere en borrador (máx 500 caracteres). Lee primero get_invoice_status (F-28). Requiere invoice_id y action.',
+        'Resuelve una factura enviada o descarta un documento: accept o reject si está enviada, cancel si es borrador o validada, void si fue rechazada. Úsala para «anula esa factura rechazada». No la uses para enviarla (send_invoice_dian) ni para corregir una ya aceptada por la DIAN, que se corrige con nota crédito. Requiere mirar antes get_invoice_status; la nota opcional solo entra en borrador (máximo 500 caracteres) y accept/reject exigen un plan con eventos de facturación. Devuelve el nuevo estado.',
       parameters: {
         type: 'object',
         properties: {
           invoice_id: {
             type: 'number',
-            description: 'ID de la factura a resolver.',
+            description: 'Número interno de la factura a resolver.',
           },
           action: {
             type: 'string',
             enum: ['accept', 'reject', 'cancel', 'void'],
             description:
-              'accept: acepta una enviada (dispara asientos). reject: rechaza una enviada (admite reenvío). cancel: descarta sin transmitir (gasta el consecutivo). void: anula una rechazada por la DIAN.',
+              'accept: acepta una enviada (genera los asientos). reject: rechaza una enviada (admite reenvío). cancel: descarta sin enviar (gasta el consecutivo). void: anula una rechazada por la DIAN.',
           },
           note: {
             type: 'string',
@@ -1032,7 +1025,7 @@ export function createInvoicingTools(
             target: 'Resolver factura',
             changes: [],
             message:
-              'invoice_id inválido: debe ser un entero positivo. Revisa el id con get_invoice_status (F-28).',
+              'invoice_id inválido: debe ser un entero positivo. Revisa el id con get_invoice_status.',
           };
         }
         const action = args.action as AcceptInvoiceAction;
@@ -1042,7 +1035,7 @@ export function createInvoicingTools(
             target: 'Resolver factura',
             changes: [],
             message:
-              'action inválida: usa accept, reject, cancel o void según el estado que muestra get_invoice_status (F-28).',
+              'action inválida: usa accept, reject, cancel o void según el estado que muestra get_invoice_status.',
           };
         }
 
@@ -1066,7 +1059,7 @@ export function createInvoicingTools(
             status: 'error',
             target: 'Resolver factura',
             changes: [],
-            message: `No se pudo leer la factura ${invoiceId}: ${describeReadError(error)}. Verifica el id con get_invoice_status (F-28).`,
+            message: `No se pudo leer la factura ${invoiceId}: ${describeReadError(error)}. Verifica el id con get_invoice_status.`,
           };
         }
         // FV0 · TV0.5 (DT-72): aceptar o rechazar ante la DIAN pide el plan.
@@ -1093,7 +1086,7 @@ export function createInvoicingTools(
             status: 'error',
             target: `${ACCEPT_INVOICE_LABELS[action]} ${invoiceSubject(invoice)}`,
             changes: [],
-            message: `${hint} Revisa las acciones disponibles con get_invoice_status (F-28).`,
+            message: `${hint} Revisa las acciones disponibles con get_invoice_status.`,
           };
         }
         if (note && invoice?.status !== 'draft') {
@@ -1126,7 +1119,7 @@ export function createInvoicingTools(
             ? ` ${INVOICING_IRREVERSIBLE_PHRASE} El consecutivo queda como hueco irrecuperable en la numeración autorizada.`
             : action === 'accept'
               ? ' Al aceptar se emiten los asientos contables de la venta.'
-              : ' Al rechazar, el documento admite reenvío con send_invoice_dian (F-30).';
+              : ' Al rechazar, el documento admite reenvío con send_invoice_dian.';
         return {
           status: action === 'void' || action === 'cancel' ? 'warning' : 'ok',
           target: `${ACCEPT_INVOICE_LABELS[action]} ${invoiceSubject(invoice)}`,
@@ -1140,14 +1133,14 @@ export function createInvoicingTools(
         if (!invoiceId) {
           return writeToolError(
             'invoice_id inválido: debe ser un entero positivo.',
-            'Revisa el id con get_invoice_status (F-28).',
+            'Revisa el id con get_invoice_status.',
           );
         }
         const action = args.action as AcceptInvoiceAction;
         if (!(action in ACCEPT_INVOICE_TARGETS)) {
           return writeToolError(
             'action inválida: usa accept, reject, cancel o void.',
-            'Revisa el estado con get_invoice_status (F-28).',
+            'Revisa el estado con get_invoice_status.',
           );
         }
         const note =
@@ -1166,7 +1159,7 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo leer la factura ${invoiceId}: ${describeReadError(error)}`,
-            'Verifica el id con get_invoice_status (F-28).',
+            'Verifica el id con get_invoice_status.',
           );
         }
         const target = ACCEPT_INVOICE_TARGETS[action];
@@ -1176,7 +1169,7 @@ export function createInvoicingTools(
         if (!exits.includes(target)) {
           return writeToolError(
             `La factura ${invoiceId} está en '${invoice?.status ?? 'desconocido'}' y ya no admite '${target}'.`,
-            'Lee las acciones disponibles con get_invoice_status (F-28).',
+            'Lee las acciones disponibles con get_invoice_status.',
           );
         }
         if (note) {
@@ -1201,7 +1194,7 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo ${target} la factura ${invoiceId}: ${describeReadError(error)}`,
-            'Revisa el estado actual con get_invoice_status (F-28).',
+            'Revisa el estado actual con get_invoice_status.',
           );
         }
         return JSON.stringify({
@@ -1221,13 +1214,13 @@ export function createInvoicingTools(
       domain: 'invoicing',
       irreversible: true,
       description:
-        'Crea el borrador de factura de una orden de venta (excluye líneas canceladas para no romper la igualdad fiscal). Lee primero get_order para el estado de la orden; tras crear, el pre-vuelo es get_emit_readiness (F-32). Requiere order_id.',
+        'Crea el borrador de factura de una venta, sin las líneas canceladas. Úsala para «factúrame la orden de Juan». No la uses para enviarla a la DIAN (send_invoice_dian) ni para validar el borrador (validate_invoice). Requiere el número de la orden (find_order), que tenga valor a cobrar, que no esté ya facturada y un plan con facturación electrónica; mírala antes con get_order y revisa el borrador después con get_emit_readiness. Devuelve número, estado y totales.',
       parameters: {
         type: 'object',
         properties: {
           order_id: {
             type: 'number',
-            description: 'ID de la orden de venta a facturar.',
+            description: 'Número de la orden de venta a facturar.',
           },
         },
         required: ['order_id'],
@@ -1273,7 +1266,7 @@ export function createInvoicingTools(
             },
           ],
           message:
-            'La orden debe existir y no estar ya facturada (el servicio lo verifica al aplicar). Tras crear, evalúa el borrador con get_emit_readiness (F-32).',
+            'La orden debe existir y no estar ya facturada (el servicio lo verifica al aplicar). Tras crear, evalúa el borrador con get_emit_readiness.',
           domain: 'invoicing',
         };
       },
@@ -1317,7 +1310,7 @@ export function createInvoicingTools(
           ),
           tax_amount: toNumberOrNull(created?.tax_amount),
           total_amount: toNumberOrNull(created?.total_amount),
-          next_step: 'Evalúa el borrador con get_emit_readiness (F-32).',
+          next_step: 'Evalúa el borrador con get_emit_readiness.',
           ...(created?.success !== false &&
           !created?.error &&
           toPositiveInt(created?.id) !== null &&
@@ -1343,13 +1336,13 @@ export function createInvoicingTools(
       domain: 'invoicing',
       readOnly: true,
       description:
-        'Checklist de paso a producción de una configuración DIAN: veredicto ready, requisitos faltantes (missing) y resoluciones evaluadas. La clave técnica nunca viaja (solo su unicidad evaluada). Es la lectura habilitante de promote_dian_to_production (F-37). Requiere config_id.',
+        'Revisa si la configuración DIAN ya puede pasar a producción. Úsala para «¿qué me falta para facturar de verdad?». No la uses para saber si ya se está emitiendo (get_dian_status) ni para hacer el cambio (promote_dian_to_production). Requiere el número de la configuración, que da get_dian_status en emission.configuration_id. Devuelve si está lista, lo que falta, advertencias y las resoluciones evaluadas; la clave técnica nunca se muestra.',
       parameters: {
         type: 'object',
         properties: {
           config_id: {
             type: 'number',
-            description: 'ID de la configuración DIAN a evaluar.',
+            description: 'Número de la configuración DIAN a evaluar.',
           },
         },
         required: ['config_id'],
@@ -1395,7 +1388,7 @@ export function createInvoicingTools(
             is_expired: row.is_expired ?? null,
             is_exhausted: row.is_exhausted ?? null,
           })),
-          enables: 'promote_dian_to_production (F-37)',
+          enables: 'promote_dian_to_production',
         });
       },
     },
@@ -1407,13 +1400,13 @@ export function createInvoicingTools(
       domain: 'invoicing',
       irreversible: true,
       description:
-        'IRREVERSIBLE: pasa una configuración DIAN de habilitación a producción (environment=production, enablement_status=enabled). El servicio exige el checklist completo: lee primero get_production_readiness (F-36) y get_dian_status (F-35). Requiere config_id.',
+        'Pasa la configuración DIAN de habilitación a producción. Es IRREVERSIBLE: cambia todo lo que se emita después. Úsala para «ya pasé las pruebas, actívame producción». No la uses para revisar requisitos (get_production_readiness) ni para subir el certificado (upload_dian_certificate). Requiere el checklist completo: léelo con get_production_readiness y mira get_dian_status. Devuelve ambiente, estado de habilitación y fecha.',
       parameters: {
         type: 'object',
         properties: {
           config_id: {
             type: 'number',
-            description: 'ID de la configuración DIAN a promover.',
+            description: 'Número de la configuración DIAN a promover.',
           },
         },
         required: ['config_id'],
@@ -1440,7 +1433,7 @@ export function createInvoicingTools(
             status: 'error',
             target: 'Promover DIAN a producción',
             changes: [],
-            message: `No se pudo evaluar la configuración ${configId}: ${describeReadError(error)}. Verifica con get_production_readiness (F-36).`,
+            message: `No se pudo evaluar la configuración ${configId}: ${describeReadError(error)}. Verifica con get_production_readiness.`,
           };
         }
         if (report?.ready !== true) {
@@ -1449,7 +1442,7 @@ export function createInvoicingTools(
             status: 'error',
             target: `Promover la configuración DIAN #${configId} a producción`,
             changes: [],
-            message: `Faltan ${missing.length} requisito(s): ${missing.join(', ') || 'ver el checklist'}. Complétalos (get_production_readiness F-36) antes de proponer la promoción.`,
+            message: `Faltan ${missing.length} requisito(s): ${missing.join(', ') || 'ver el checklist'}. Complétalos (míralos con get_production_readiness) antes de proponer la promoción.`,
           };
         }
         return {
@@ -1469,7 +1462,7 @@ export function createInvoicingTools(
               to: 'enabled',
             },
           ],
-          message: `${DIAN_CONFIG_IRREVERSIBLE_PHRASE} Checklist F-36 completo y F-35 en vivo verificados.`,
+          message: `${DIAN_CONFIG_IRREVERSIBLE_PHRASE} Requisitos de producción completos verificados.`,
           domain: 'invoicing',
         };
       },
@@ -1487,13 +1480,13 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo re-verificar la configuración ${configId}: ${describeReadError(error)}`,
-            'Revisa el checklist con get_production_readiness (F-36).',
+            'Revisa el checklist con get_production_readiness.',
           );
         }
         if (report?.ready !== true) {
           return writeToolError(
             `La configuración ${configId} dejó de estar lista: faltan ${(report?.missing ?? []).join(', ') || 'requisitos'}.`,
-            'Completa el checklist con get_production_readiness (F-36).',
+            'Completa el checklist con get_production_readiness.',
           );
         }
         let updated: any;
@@ -1502,7 +1495,7 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo promover la configuración ${configId}: ${describeReadError(error)}`,
-            'Revisa el checklist con get_production_readiness (F-36).',
+            'Revisa el checklist con get_production_readiness.',
           );
         }
         return JSON.stringify({
@@ -1521,14 +1514,14 @@ export function createInvoicingTools(
       domain: 'invoicing',
       irreversible: true,
       description:
-        'Sube y activa el certificado digital .p12 que firma los documentos DIAN de una configuración: valida el archivo (NIT, vigencia, contraseña) antes de guardar nada. La contraseña y el archivo nunca se devuelven ni se narran. Lee primero get_dian_status (F-35) para el estado del certificado actual. Requiere config_id, p12_base64 y password.',
+        'Sube y activa el certificado digital .p12 que firma los documentos ante la DIAN. Úsala para «cambia mi certificado de facturación». No la uses para pasar a producción (promote_dian_to_production) ni para ver su estado (get_dian_status). Requiere el número de la configuración, el archivo y su contraseña, y que el .p12 sea del NIT de esa configuración y esté vigente; se valida antes de guardar nada. La contraseña y el archivo nunca se devuelven ni se narran. Devuelve los datos del certificado activado.',
       parameters: {
         type: 'object',
         properties: {
           config_id: {
             type: 'number',
             description:
-              'ID de la configuración DIAN que firmará con este certificado.',
+              'Número de la configuración DIAN que firmará con este certificado.',
           },
           p12_base64: {
             type: 'string',
@@ -1563,7 +1556,7 @@ export function createInvoicingTools(
             target: 'Subir certificado DIAN',
             changes: [],
             message:
-              'password es obligatoria: sin ella no se puede validar el certificado (DIAN_CERT_002).',
+              'password es obligatoria: sin ella no se puede validar el certificado.',
           };
         }
         const p12 = decodeP12Base64(args.p12_base64);
@@ -1584,7 +1577,7 @@ export function createInvoicingTools(
             status: 'error',
             target: 'Subir certificado DIAN',
             changes: [],
-            message: `No se pudo leer la configuración ${configId}: ${describeReadError(error)}. Verifica con get_dian_status (F-35).`,
+            message: `No se pudo leer la configuración ${configId}: ${describeReadError(error)}. Verifica con get_dian_status.`,
           };
         }
         let validation: CertificateValidationResult;
@@ -1661,7 +1654,7 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo leer la configuración ${configId}: ${describeReadError(error)}`,
-            'Verifica con get_dian_status (F-35).',
+            'Verifica con get_dian_status.',
           );
         }
         let validation: CertificateValidationResult;
@@ -1709,7 +1702,7 @@ export function createInvoicingTools(
         } catch (error) {
           return writeToolError(
             `No se pudo activar el certificado: ${describeReadError(error)}`,
-            'Revisa la configuración con get_dian_status (F-35).',
+            'Revisa la configuración con get_dian_status.',
           );
         }
         return JSON.stringify({

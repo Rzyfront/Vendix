@@ -522,9 +522,14 @@ describe('withholding.tools · contrato canónico T4', () => {
       expect(answer.calculations[1].customer).toEqual({
         id: 9,
         name: 'Ana Ríos',
-        email: 'ana@example.com',
       });
       expect(answer.stats).toBeUndefined();
+      expect(JSON.stringify(answer)).not.toContain('ana@example.com');
+
+      const detailed = await run(tools, 'list_withholding_calculations', {
+        detail: true,
+      });
+      expect(detailed.calculations[1].customer.email).toBe('ana@example.com');
     });
 
     it('include_stats=true agrega el resumen mensual/anual + UVT', async () => {
@@ -719,6 +724,25 @@ describe('withholding.tools · contrato canónico T4', () => {
       ).toHaveBeenCalledWith(4, 2025);
     });
 
+    it('corta el detalle mensual largo y dice cuántas filas hay', async () => {
+      const { deps, tools } = buildTools();
+      deps.withholdingTaxService.generateCertificate.mockResolvedValue({
+        total_withheld: 125000,
+        monthly_breakdown: Array.from({ length: 75 }, (_, i) => ({ month: i })),
+      });
+
+      const answer = await run(tools, 'get_withholding_certificate', {
+        kind: 'practiced',
+        supplier_id: 4,
+        year: 2025,
+      });
+
+      expect(answer.monthly_breakdown).toHaveLength(60);
+      expect(answer.total).toBe(75);
+      expect(answer.has_more).toBe(true);
+      expect(answer.total_withheld).toBe(125000);
+    });
+
     it('suffered y employee rutean a su generador', async () => {
       const { deps, tools } = buildTools();
       deps.withholdingTaxService.generateSufferedCertificate.mockResolvedValue(
@@ -890,7 +914,7 @@ describe('withholding.tools · contrato canónico T4', () => {
         report_id: 0,
       });
       expect(answer.error).toContain('report_id inválido');
-      expect(answer.next_step).toContain('F-43');
+      expect(answer.next_step).toContain('list_exogenous_reports');
       expect(deps.exogenousService.findOne).not.toHaveBeenCalled();
     });
   });

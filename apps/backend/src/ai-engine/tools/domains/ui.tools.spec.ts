@@ -257,7 +257,7 @@ describe('ui.tools · ui_explain_screen (U-8)', () => {
 
   it('la descripción fija composición + causa de ocultos + no clicar lo invisible', () => {
     const tool = byName('ui_explain_screen');
-    expect(tool.description).toContain('una sola llamada');
+    expect(tool.description).toContain('Explica la pantalla actual');
     expect(tool.description).toContain('desbloquearlo');
     expect(tool.description).toContain('nunca invites a clicar lo invisible');
   });

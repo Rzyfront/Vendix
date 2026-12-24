@@ -415,6 +415,25 @@ describe('payroll.tools · contrato canónico T4', () => {
       ],
     };
 
+    it('trae a todos (la verificación los compara con employee_count) y con limit va por partes', async () => {
+      const { deps, tools } = buildTools();
+      deps.payrollRunsService.findOne.mockResolvedValue({
+        ...detailRow,
+        payroll_items: Array.from({ length: 31 }, () => detailRow.payroll_items[0]),
+      });
+
+      const all = await run(tools, 'get_payroll_run', { payroll_run_id: 12 });
+      expect(all.items).toHaveLength(31);
+      expect(all.has_more).toBe(false);
+
+      const part = await run(tools, 'get_payroll_run', {
+        payroll_run_id: 12,
+        limit: 10,
+      });
+      expect(part.items).toHaveLength(10);
+      expect(part).toMatchObject({ employee_count: 31, total: 31, has_more: true });
+    });
+
     it('(b) happy: estado + totales + resumen por empleado, JSON-safe', async () => {
       const { deps, tools } = buildTools();
       deps.payrollRunsService.findOne.mockResolvedValue(detailRow);
@@ -452,6 +471,8 @@ describe('payroll.tools · contrato canónico T4', () => {
             dian_status: 'not_applicable',
           },
         ],
+        total: 1,
+        has_more: false,
       });
     });
 
@@ -529,6 +550,25 @@ describe('payroll.tools · contrato canónico T4', () => {
     });
   });
 
+  describe('list_pila_submissions (F-70)', () => {
+    it('elige campos, da el total real y avisa que hay más', async () => {
+      const { deps, tools } = buildTools();
+      deps.pilaReportService.getSubmissionHistory.mockResolvedValue({
+        data: [{ id: 1, status: 'exported', metadata: { a: 1 } }],
+        total: 12,
+        page: 1,
+        limit: 1,
+      });
+
+      const out = await run(tools, 'list_pila_submissions', { limit: 1 });
+
+      expect(out.total).toBe(12);
+      expect(out.has_more).toBe(true);
+      expect(out.aviso).toMatch(/page=2/);
+      expect(out.data[0]).not.toHaveProperty('metadata');
+    });
+  });
+
   // ─── F-68: get_pila_report ─────────────────────────────────────────────
   describe('get_pila_report (F-68)', () => {
     const report = {
@@ -586,6 +626,21 @@ describe('payroll.tools · contrato canónico T4', () => {
       expect(out.totals).toEqual(report.totals);
       expect(out.employees).toEqual(report.employees);
       expect(out.layout_warning).toMatch(/no está validado contra un operador/);
+    });
+
+    it('corta los cotizantes y dice el total', async () => {
+      const { deps, tools } = buildTools();
+      deps.pilaReportService.getContributionsForPeriod.mockResolvedValue({
+        ...report,
+        employees: Array.from({ length: 31 }, () => report.employees[0]),
+      });
+
+      const out = await run(tools, 'get_pila_report', { year: 2026, month: 8 });
+
+      expect(out.employees).toHaveLength(30);
+      expect(out.employee_count).toBe(31);
+      expect(out.total).toBe(31);
+      expect(out.has_more).toBe(true);
     });
 
     it('(a) sad: mes fuera de rango no toca el service', async () => {
@@ -701,7 +756,7 @@ describe('payroll.tools · contrato canónico T4', () => {
           to: 'IBC, salud/pensión/ARL, provisiones y retefuente por empleado',
         },
       ]);
-      expect(card.message).toMatch(/F-51.*draft/);
+      expect(card.message).toMatch(/borrador/);
       expect(card.domain).toBe('payroll');
     });
 
@@ -755,7 +810,7 @@ describe('payroll.tools · contrato canónico T4', () => {
 
       expect(deps.payrollFlowService.calculate).not.toHaveBeenCalled();
       expect(out.error).toMatch(/paid/);
-      expect(out.next_step).toMatch(/F-51/);
+      expect(out.next_step).toMatch(/get_payroll_run/);
     });
   });
 
@@ -783,7 +838,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         from: null,
         to: 4368000,
       });
-      expect(card.message).toMatch(/F-51.*calculated/);
+      expect(card.message).toMatch(/calculada/);
     });
 
     it('(b) happy: aprueba y estampa fecha', async () => {
@@ -815,7 +870,7 @@ describe('payroll.tools · contrato canónico T4', () => {
 
       expect(deps.payrollFlowService.approve).not.toHaveBeenCalled();
       expect(out.error).toMatch(/draft/);
-      expect(out.next_step).toMatch(/F-51/);
+      expect(out.next_step).toMatch(/get_payroll_run/);
     });
   });
 
@@ -840,7 +895,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         from: 'approved',
         to: 'paid',
       });
-      expect(card.message).toMatch(/F-51.*approved\/sent/);
+      expect(card.message).toMatch(/aprobada o enviada/);
     });
 
     it('(b) happy: paga desde sent', async () => {
@@ -894,7 +949,7 @@ describe('payroll.tools · contrato canónico T4', () => {
       expect(card.target).toContain('NOM-2026-0012');
       expect(card.target).toContain('1 empleados');
       expect(card.message).toContain(IRREVERSIBLE_DOMAINS.payroll);
-      expect(card.message).toMatch(/F-51.*F-56|F-56.*F-51/);
+      expect(card.message).toMatch(/get_payroll_dian_status/);
       expect(card.domain).toBe('payroll');
     });
 
@@ -936,7 +991,7 @@ describe('payroll.tools · contrato canónico T4', () => {
           all_success: true,
           message: 'Aceptado',
         },
-        next_step: 'Verifica el estado con get_payroll_dian_status (F-56).',
+        next_step: 'Verifica el estado con get_payroll_dian_status.',
       });
     });
 
@@ -953,7 +1008,7 @@ describe('payroll.tools · contrato canónico T4', () => {
 
       expect(deps.payrollFlowService.sendToDian).not.toHaveBeenCalled();
       expect(out.error).toMatch(/ítems/);
-      expect(out.next_step).toMatch(/F-52/);
+      expect(out.next_step).toMatch(/calculate_payroll/);
     });
   });
 
@@ -1076,8 +1131,24 @@ describe('payroll.tools · contrato canónico T4', () => {
       expect(deps.employeesService.findOne).toHaveBeenCalledWith(4);
       expect(out.id).toBe(4);
       expect(out.name).toBe('Ana Ríos');
-      expect(out.bank_name).toBe('Bancolombia');
       expect(out.stores).toHaveLength(1);
+      expect(out).not.toHaveProperty('bank_name');
+      expect(out).not.toHaveProperty('bank_account_number');
+      expect(out).not.toHaveProperty('email');
+      expect(out).not.toHaveProperty('phone');
+    });
+
+    it('con detail=true entrega la cuenta bancaria', async () => {
+      const { deps, tools } = buildTools();
+      deps.employeesService.findOne.mockResolvedValue(activeEmployee);
+
+      const out = await run(tools, 'get_employee', {
+        employee_id: 4,
+        detail: true,
+      });
+
+      expect(out.bank_name).toBe('Bancolombia');
+      expect(out.bank_account_number).toBe('12345678901');
     });
 
     it('(a) sad: id inválido no toca el service', async () => {
@@ -1087,7 +1158,7 @@ describe('payroll.tools · contrato canónico T4', () => {
 
       expect(deps.employeesService.findOne).not.toHaveBeenCalled();
       expect(out.error).toMatch(/employee_id inválido/);
-      expect(out.next_step).toMatch(/F-58/);
+      expect(out.next_step).toMatch(/list_employees/);
     });
   });
 
@@ -1156,7 +1227,7 @@ describe('payroll.tools · contrato canónico T4', () => {
       });
 
       expect(out.error).toMatch(/#999/);
-      expect(out.next_step).toMatch(/F-58/);
+      expect(out.next_step).toMatch(/list_employees/);
     });
   });
 
@@ -1252,7 +1323,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         from: null,
         to: 4,
       });
-      expect(card.message).toMatch(/F-59/);
+      expect(card.message).toMatch(/empleado está activo/);
     });
 
     it('(e) preview error con empleado inactivo', async () => {
@@ -1402,7 +1473,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         from: null,
         to: 400000,
       });
-      expect(card.message).toMatch(/F-63/);
+      expect(card.message).toMatch(/anticipo admite/);
     });
 
     it('(b) happy: aprueba y delega al service dueño', async () => {
@@ -1480,7 +1551,7 @@ describe('payroll.tools · contrato canónico T4', () => {
 
       expect(deps.advancesService.approve).not.toHaveBeenCalled();
       expect(out.error).toMatch(/paid/);
-      expect(out.next_step).toMatch(/F-63/);
+      expect(out.next_step).toMatch(/list_employee_advances/);
     });
   });
 
@@ -1537,8 +1608,8 @@ describe('payroll.tools · contrato canónico T4', () => {
         from: null,
         to: 'voluntary_resignation',
       });
-      expect(card.message).toMatch(/F-59/);
-      expect(card.message).toMatch(/F-66.*F-67/);
+      expect(card.message).toMatch(/empleado está activo/);
+      expect(card.message).toMatch(/pasos aparte/);
     });
 
     it('(b) happy: calcula y proyecta prestaciones + neto', async () => {
@@ -1669,7 +1740,7 @@ describe('payroll.tools · contrato canónico T4', () => {
 
       expect(deps.settlementFlowService.approve).not.toHaveBeenCalled();
       expect(out.error).toMatch(/paid/);
-      expect(out.next_step).toMatch(/F-65/);
+      expect(out.next_step).toMatch(/calculate_settlement|Liquidaciones/);
     });
   });
 
@@ -1699,7 +1770,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         from: 'active',
         to: 'terminated',
       });
-      expect(card.message).toMatch(/terminado/);
+      expect(card.message).toMatch(/queda retirado/);
     });
 
     it('(b) happy: paga desde approved', async () => {
@@ -1728,7 +1799,7 @@ describe('payroll.tools · contrato canónico T4', () => {
 
       expect(deps.settlementFlowService.pay).not.toHaveBeenCalled();
       expect(out.error).toMatch(/calculated/);
-      expect(out.next_step).toMatch(/F-66/);
+      expect(out.next_step).toMatch(/approve_settlement|Liquidaciones/);
     });
   });
 
@@ -1759,6 +1830,20 @@ describe('payroll.tools · contrato canónico T4', () => {
       expect(out.layout_warning).toMatch(/no está validado contra un operador/);
     });
 
+    it('un plano grande sale entero en la primera llamada: repetirla lo registraría dos veces', async () => {
+      const { deps, tools } = buildTools();
+      const content = 'x'.repeat(20_000);
+      deps.pilaReportService.generateFlatFile.mockResolvedValue({
+        filename: 'pila.txt',
+        content,
+        cotizantes: 90,
+      });
+
+      const out = await run(tools, 'get_pila_flatfile', { year: 2026, month: 8 });
+
+      expect(out.content).toBe(content);
+    });
+
     it('(a) sad: mes inválido no toca el service', async () => {
       const { deps, tools } = buildTools();
 
@@ -1784,7 +1869,7 @@ describe('payroll.tools · contrato canónico T4', () => {
             period_year: 2026,
             period_month: 8,
             status: 'exported',
-            cotizantes: 1,
+            employees_count: 1,
           },
         ],
         total: 1,
@@ -1807,7 +1892,7 @@ describe('payroll.tools · contrato canónico T4', () => {
           period_year: 2026,
           period_month: 8,
           status: 'exported',
-          cotizantes: 1,
+          employees_count: 1,
         },
       ]);
     });
