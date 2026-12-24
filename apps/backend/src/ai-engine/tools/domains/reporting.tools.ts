@@ -608,7 +608,9 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
         if (accounting) {
           return guidedError(
             `El reporte de ${entry.label} se lee por periodo fiscal y no por aquí.`,
-            `Usa ${accounting.read}, con las mismas fechas.`,
+            args.report_id === 'balance-sheet'
+              ? `Usa ${accounting.read}: sale al cierre del periodo fiscal que cubre la fecha, no a una fecha intermedia. Dile ese cierre.`
+              : `Usa ${accounting.read}, con las mismas fechas.`,
           );
         }
 

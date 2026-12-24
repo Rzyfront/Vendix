@@ -601,6 +601,16 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
         expect(answer.next_step).toContain('get_trial_balance');
         expect(fetchMock).not.toHaveBeenCalled();
       });
+
+      it('balance general: no promete cortar en la fecha pedida', async () => {
+        const answer = await run(buildTools().tools, 'analyze_report', {
+          report_id: 'balance-sheet',
+          date_to: '2026-11-15',
+        });
+        expect(answer.next_step).toContain('get_balance_sheet');
+        expect(answer.next_step).toContain('cierre del periodo fiscal');
+        expect(answer.next_step).not.toContain('mismas fechas');
+      });
     });
 
     it('(a) sad: report_id desconocido → error y cero fetch', async () => {
