@@ -3,7 +3,10 @@ import { AuditService } from '../../../common/audit/audit.service';
 import { CustomersService } from '../../../domains/store/customers/customers.service';
 import { CrmTagsService } from '../../../domains/store/customers/crm/tags/crm-tags.service';
 import { CustomerCrmService } from '../../../domains/store/customers/crm/profile/customer-crm.service';
-import { CrmSegmentMembersService } from '../../../domains/store/customers/crm/segments/crm-segment-members.service';
+import {
+  CrmSegmentMembersService,
+  type CustomerCrmMemberships,
+} from '../../../domains/store/customers/crm/segments/crm-segment-members.service';
 import {
   CreateCrmTagDto,
   UpdateCrmTagDto,
@@ -253,7 +256,7 @@ function readSavedTag(deps: CrmTagToolDeps, id: number) {
 function readSavedCustomerTags(deps: CrmTagToolDeps, ids: number[]) {
   return readBack(
     async () => {
-      const rows = [];
+      const rows: CustomerCrmMemberships[] = [];
       for (let i = 0; i < ids.length; i += MEMBERSHIPS_CHUNK) {
         rows.push(
           ...(await deps.segmentMembersService.membershipsOf(

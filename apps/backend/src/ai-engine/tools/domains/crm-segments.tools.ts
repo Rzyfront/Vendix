@@ -1,6 +1,9 @@
 import { AuditService } from '../../../common/audit/audit.service';
 import { CustomersService } from '../../../domains/store/customers/customers.service';
-import { CrmSegmentMembersService } from '../../../domains/store/customers/crm/segments/crm-segment-members.service';
+import {
+  CrmSegmentMembersService,
+  type CustomerCrmMemberships,
+} from '../../../domains/store/customers/crm/segments/crm-segment-members.service';
 import { CrmSegmentQueryService } from '../../../domains/store/customers/crm/segments/crm-segment-query.service';
 import { CrmSegmentsService } from '../../../domains/store/customers/crm/segments/crm-segments.service';
 import {
@@ -460,7 +463,7 @@ export function createCrmSegmentTools(
   function readSavedMembers(segmentId: number, ids: number[]) {
     return readBack(
       async () => {
-        const rows = [];
+        const rows: CustomerCrmMemberships[] = [];
         for (let i = 0; i < ids.length; i += MEMBERSHIP_CHUNK) {
           rows.push(
             ...(await segmentMembersService.membershipsOf(
@@ -925,7 +928,7 @@ export function createCrmSegmentTools(
               () => crmSegmentsService.list(),
               (all) => ({
                 segment_id: segmentId,
-                existe: all.some((row) => row.id === segmentId),
+                existe: (all as SegmentRow[]).some((row) => row.id === segmentId),
               }),
               'list_crm_segments',
             ),

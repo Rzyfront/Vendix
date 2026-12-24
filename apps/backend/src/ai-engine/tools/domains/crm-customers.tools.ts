@@ -128,7 +128,8 @@ export function createCrmCustomerTools(
   function readSavedOwners(ids: number[]) {
     return readBack(
       () => customerCrmService.ownersOf(ids),
-      ({ owners }) => {
+      (saved) => {
+        const owners = saved.owners as Map<number, OwnerRef | null>;
         const found = ids.filter((id) => owners.has(id));
         return {
           comprobados: found.length,
