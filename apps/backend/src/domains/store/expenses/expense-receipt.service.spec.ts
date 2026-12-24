@@ -74,6 +74,16 @@ describe('ExpenseReceiptService (QUI-1369)', () => {
     await expect(service.getReceipt(7)).resolves.toMatchObject({ url: `https://signed/${IMAGE}` });
   });
 
+  it('abre el comprobante que Vexi guardó con la ruta antigua', async () => {
+    const key = 'vexi-attachments/stores/3/185f2709-aaaa-bbbb-cccc-000000000000.png';
+    const { service } = setup(key, { contentType: 'image/png', contentLength: 10 });
+    await expect(service.getReceipt(7)).resolves.toMatchObject({
+      kind: 'image',
+      name: 'comprobante-gasto-7.png',
+      url: `https://signed/${key}`,
+    });
+  });
+
   it('un enlace a otro sitio se devuelve tal cual, solo para abrirlo', async () => {
     const { service, s3 } = setup('https://drive.example.com/x.pdf');
     await expect(service.getReceipt(7)).resolves.toMatchObject({
@@ -90,6 +100,9 @@ describe('ExpenseReceiptService (QUI-1369)', () => {
     ['id que solo termina igual', 'organizations/mi-org-12/stores/otra-33/receipts/a.pdf'],
     ['otra organización', 'organizations/x-13/stores/y-3/receipts/a.pdf'],
     ['otra carpeta de la tienda', 'organizations/mi-org-12/stores/mi-tienda-3/payroll/a.pdf'],
+    ['Vexi antiguo de otra tienda', 'vexi-attachments/stores/4/a.png'],
+    ['Vexi antiguo con id que solo empieza igual', 'vexi-attachments/stores/33/a.png'],
+    ['Vexi antiguo dentro de otra ruta', 'x/vexi-attachments/stores/3/a.png'],
     ['ruta con ..', `${FOLDER}/../payroll/a.pdf`],
     ['no es una llave ni un enlace', 'javascript:alert(1)'],
   ])('no firma un archivo ajeno: %s', async (_name, key) => {

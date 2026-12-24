@@ -21,6 +21,8 @@ const PREVIEW_MAX_SCALE = 4;
  * the client sends, so nothing outside them is ever signed.
  */
 const RECEIPT_FOLDERS = '(?:receipts|ai-attachments)';
+/** Where Vexi kept its documents until November 2026; those expenses still open. */
+const OLD_VEXI_FOLDER = 'vexi-attachments/stores';
 
 export type ExpenseReceiptKind = 'image' | 'pdf' | 'other';
 
@@ -197,7 +199,7 @@ export function isReceiptKeyOf(
   return (
     isSafeS3Key(key) &&
     new RegExp(
-      `^organizations/[^/]+-${organizationId}/stores/[^/]+-${storeId}/${RECEIPT_FOLDERS}/.+`,
+      `^(?:organizations/[^/]+-${organizationId}/stores/[^/]+-${storeId}/${RECEIPT_FOLDERS}|${OLD_VEXI_FOLDER}/${storeId})/.+`,
     ).test(key)
   );
 }
