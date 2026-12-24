@@ -35,6 +35,7 @@ import {
   startWith,
   switchMap,
   take,
+  tap,
 } from 'rxjs/operators';
 
 import { environment } from '../../../../../../../../environments/environment';
@@ -507,6 +508,16 @@ export class PlatformInvoiceCreateComponent implements OnInit {
     AbstractControl,
     { conceptId: number; ratePercent: number }
   >();
+
+  /** Se están pidiendo las tarifas de la fecha del documento. */
+  private readonly withholdingRatesLoading = signal(false);
+  /**
+   * QUI-1208 — con retenciones puestas, no se crea la factura hasta tener las
+   * tarifas de su fecha: saldría con la de la fecha anterior.
+   */
+  readonly withholdingRatesPending = computed(
+    () => this.withholdingRatesLoading() && this.withholdingsValue().length > 0,
+  );
 
   readonly withholdingConceptOptions = computed<SelectorOption[]>(() =>
     this.withholdingConcepts().map((c) => ({
@@ -1208,6 +1219,7 @@ export class PlatformInvoiceCreateComponent implements OnInit {
         map((value) => String(value ?? '')),
         filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date)),
         distinctUntilChanged(),
+        tap(() => this.withholdingRatesLoading.set(true)),
         switchMap((date) => this.fetchWithholdingConcepts(date)),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -1240,6 +1252,7 @@ export class PlatformInvoiceCreateComponent implements OnInit {
    * Mismo comportamiento que la factura manual de la tienda.
    */
   private applyWithholdingConcepts(concepts: PlatformWithholdingConcept[]): void {
+    this.withholdingRatesLoading.set(false);
     // La fecha solo cambia las tarifas, no qué conceptos hay: si ya había, una
     // lista vacía es una recarga fallida.
     if (concepts.length === 0 && this.withholdingConcepts().length > 0) {
@@ -1395,14 +1408,15 @@ export class PlatformInvoiceCreateComponent implements OnInit {
     }),
   );
 
-  /** Tarifa de catálogo del concepto elegido, para contrastarla con la escrita. */
+  /** Tarifa (%) del concepto en la fecha de la factura, para contrastarla. */
   readonly catalogRateForBound = (index: number): string | null => {
+    if (this.withholdingRatesLoading()) return null;
     const row = this.withholdingControls()[index];
     if (!row) return null;
     const conceptId = Number(row.get('concept_id')?.value);
     const concept = this.withholdingConcepts().find((c) => c.id === conceptId);
     if (!concept || concept.rate == null) return null;
-    return `${(concept.rate * 100).toFixed(2)}%`;
+    return String(Number((concept.rate * 100).toFixed(4)));
   };
 
   /**
@@ -2869,7 +2883,7 @@ export class PlatformInvoiceCreateComponent implements OnInit {
   async submit(): Promise<void> {
     // Guarda de doble clic: el botón se deshabilita con `submitting`, pero un
     // segundo clic puede entrar antes de que la plantilla se repinte.
-    if (this.submitting()) return;
+    if (this.submitting() || this.withholdingRatesPending()) return;
     // Faltantes en pantalla ANTES de ir al backend: se lleva al operador al
     // primero en vez de dejar que la DIAN lo rechace.
     const missing = this.emitMissing();

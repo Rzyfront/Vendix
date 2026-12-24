@@ -89,6 +89,8 @@ describe('PlatformInvoiceCreateComponent · resumen y FacturIA (render)', () => 
           provide: CurrencyFormatService,
           useValue: {
             loadCurrency: () => undefined,
+            currencyFormatStyle: () => 'dot_comma',
+            currencyDecimals: () => 0,
             format: (value: number) => `$${value}`,
           },
         },
@@ -199,7 +201,7 @@ describe('PlatformInvoiceCreateComponent · resumen y FacturIA (render)', () => 
         return index;
       };
       setDate('2026-12-23');
-      return { page, reply, setDate, rate, pickConcept };
+      return { fixture, page, reply, setDate, rate, pickConcept };
     };
 
     it('cambiar la fecha de la factura trae la tarifa de esa fecha a la fila ya puesta', () => {
@@ -229,6 +231,48 @@ describe('PlatformInvoiceCreateComponent · resumen y FacturIA (render)', () => 
       expect(page.withholdingConcepts().length).toBe(1);
       expect(rate(index)).toBe(2.5);
       expect(warning).toHaveBeenCalledTimes(1);
+    });
+
+    it('no emite mientras llegan las tarifas de la nueva fecha', async () => {
+      const { fixture, page, reply, rate, pickConcept } = start();
+      const index = pickConcept();
+      const missing = spyOn(
+        page as unknown as { focusMissing: (item: unknown) => void },
+        'focusMissing',
+      );
+      const emitButton = () => {
+        fixture.detectChanges();
+        return fixture.debugElement
+          .queryAll(By.directive(ButtonComponent))
+          .find((b) => b.nativeElement.textContent.includes('Emitir Factura'))!
+          .componentInstance as ButtonComponent;
+      };
+      page.invoiceForm.get('issue_date')?.setValue('2027-01-01');
+      expect(emitButton().disabled()).toBeTrue();
+      await page.submit();
+      expect(missing).not.toHaveBeenCalled();
+
+      reply('2027-01-01');
+      expect(rate(index)).toBe(3);
+      expect(emitButton().disabled()).toBeFalse();
+      await page.submit();
+      expect(missing).toHaveBeenCalled();
+    });
+
+    it('avisa la tarifa de la fecha solo si la fila trae otra', () => {
+      const { fixture, page, setDate } = start();
+      const notice = () => {
+        fixture.detectChanges();
+        return /Tarifa a la fecha de la factura: [\d,]+ %/.exec(fixture.nativeElement.textContent)?.[0];
+      };
+      page.sectionExpanded.update((s) => ({ ...s, retenciones: true }));
+      page.addWithholding();
+      page.withholdingsArray.at(0).patchValue({ concept_id: 5, rate: 2.5 });
+      expect(notice()).toBeUndefined();
+      setDate('2027-01-01');
+      expect(notice()).toBe('Tarifa a la fecha de la factura: 3 %');
+      page.withholdingsArray.at(0).get('rate')?.setValue(3);
+      expect(notice()).toBeUndefined();
     });
 
     it('el documento leído se cruza con los conceptos de su fecha', () => {

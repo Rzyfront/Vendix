@@ -1353,6 +1353,7 @@ jobs:
           --include='**/shared/official-fiscal/official-fiscal.model.spec.ts'
           --include='**/store/withholding-tax/components/official-concepts-modal.component.spec.ts'
           --include='**/store/invoicing/components/invoice-create/invoice-withholding-catalog.service.spec.ts'
+          --include='**/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts'
           --include='**/store/taxes/components/reference-documents-card/reference-documents-card.component.spec.ts'
           --include='**/store/products/components/fiscal-category-picker.component.spec.ts'
           --include='**/store/inventory/pop/services/pop-cart.service.spec.ts'

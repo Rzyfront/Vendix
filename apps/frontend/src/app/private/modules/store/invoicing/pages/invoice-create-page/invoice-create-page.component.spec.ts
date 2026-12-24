@@ -22,7 +22,10 @@ import { ExchangeRateService } from '../../services/exchange-rate.service';
 import { InvoiceProfileService } from '../../services/invoice-profile.service';
 import { InvoiceTaxCatalogService } from '../../components/invoice-create/invoice-tax-catalog.service';
 import { InvoiceAiuSettingsService } from '../../components/invoice-create/invoice-aiu-settings.service';
-import { InvoiceWithholdingCatalogService } from '../../components/invoice-create/invoice-withholding-catalog.service';
+import {
+  InvoiceWithholdingCatalogService,
+  WithholdingConceptOption,
+} from '../../components/invoice-create/invoice-withholding-catalog.service';
 import { DialogService } from '../../../../../../shared/components/index';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
@@ -2092,6 +2095,49 @@ describe('invoice-create-page · volver a buscar el mismo número (QUI-1266)', (
 
       expect(rate(typed)).toBe(1);
       expect(rate(from_profile)).toBe(2.5);
+    });
+
+    it('no crea la factura mientras llegan las tarifas de la nueva fecha', () => {
+      const index = pickConcept();
+      const pending = new Subject<WithholdingConceptOption[]>();
+      const blockers = spyOn(
+        page as unknown as { collectBlockers: () => unknown[] },
+        'collectBlockers',
+      ).and.returnValue([{}]);
+      spyOn(page as unknown as { presentBlockers: () => void }, 'presentBlockers');
+      withholdingCatalog.load.and.returnValue(pending);
+      page.invoiceForm.get('issue_date')?.setValue('2027-01-01');
+
+      expect(page.withholdingRatesPending()).toBeTrue();
+      page.onSubmit();
+      expect(blockers).not.toHaveBeenCalled();
+
+      conceptsOn('2027-01-01').subscribe((rows) => pending.next(rows));
+      expect(rate(index)).toBe(3);
+      expect(page.withholdingRatesPending()).toBeFalse();
+      page.onSubmit();
+      expect(blockers).toHaveBeenCalled();
+    });
+
+    it('sin retenciones, o si la carga falla, se puede crear', () => {
+      withholdingCatalog.load.and.returnValue(new Subject<WithholdingConceptOption[]>());
+      page.invoiceForm.get('issue_date')?.setValue('2027-01-01');
+      expect(page.withholdingRatesPending()).toBeFalse();
+
+      pickConcept();
+      expect(page.withholdingRatesPending()).toBeTrue();
+      withholdingCatalog.load.and.returnValue(of([]));
+      page.invoiceForm.get('issue_date')?.setValue('2027-01-02');
+      expect(page.withholdingRatesPending()).toBeFalse();
+    });
+
+    it('entrega la tarifa de la fecha para contrastar la que trajo un perfil', () => {
+      page.addWithholding();
+      expect(page.catalogRateForBound(0)).toBeNull();
+      page.withholdingsArray.at(0).patchValue({ concept_id: 5, rate: 2.5 });
+      page.invoiceForm.get('issue_date')?.setValue('2027-01-01');
+      expect(page.catalogRateForBound(0)).toBe('3');
+      expect(rate(0)).toBe(2.5);
     });
 
     it('el documento leído se cruza con los conceptos de su fecha', () => {
