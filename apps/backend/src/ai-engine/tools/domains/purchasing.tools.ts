@@ -349,6 +349,17 @@ export function createPurchasingTools(
     };
   }
 
+  /** Deja guardado «no lleva IVA» para que aprobar no lo vuelva a preguntar. */
+  async function saveNoTax(order: any, args: Record<string, any>): Promise<void> {
+    if (args.no_tax_confirmed !== true) return;
+    const lines = (order.purchase_order_items ?? []).filter(hasUnconfirmedTax);
+    if (!lines.length) return;
+    await purchaseOrdersService.confirmLineTaxes(
+      order.id,
+      lines.map((line: any) => ({ line_id: line.id, tax_rate: 0 })),
+    );
+  }
+
   /** Líneas que se reciben de verdad, con su control de inventario. */
   function receptionControl(order: any, args: Record<string, any>) {
     const received = new Set(
@@ -1173,7 +1184,7 @@ export function createPurchasingTools(
           if (approval?.will_request) {
             return approvalRequestPreview(
               `Pedir aprobación de ${label}`,
-              `Un flujo de la tienda exige aprobación para esta orden: esto solo envía la solicitud. La orden sigue en borrador hasta que la aprueben${action === 'approve_and_receive' ? ' y no se recibe mercancía' : ''}.`,
+              `Un flujo de la tienda exige aprobación para esta orden: esto solo envía la solicitud. La orden sigue en borrador hasta que la aprueben${action === 'approve_and_receive' ? ' y no se recibe mercancía' : ''}.${taxes.note ? ` ${taxes.note}` : ''}`,
             );
           }
 
@@ -1326,6 +1337,7 @@ export function createPurchasingTools(
             }
             const taxes = unconfirmedTaxes(fresh, action, args);
             if (taxes.blocked) return toolError(taxes.blocked, taxes.nextStep);
+            await saveNoTax(fresh, args);
             const requested = await approveOrRequest(fresh, purchaseOrderId, false);
             if (requested) return requested;
             return JSON.stringify({
@@ -1363,6 +1375,7 @@ export function createPurchasingTools(
               }
               const taxes = unconfirmedTaxes(fresh, action, args);
               if (taxes.blocked) return toolError(taxes.blocked, taxes.nextStep);
+              await saveNoTax(fresh, args);
               const requested = await approveOrRequest(fresh, purchaseOrderId, true);
               if (requested) return requested;
             } else {

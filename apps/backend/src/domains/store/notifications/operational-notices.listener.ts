@@ -304,11 +304,17 @@ export class OperationalNoticesListener {
     supplier_name?: string | null;
     total_amount?: number | null;
     pending_approval?: boolean;
+    /** Tienda con aprobación de compras: la solicitud espera a confirmar el IVA. */
+    tax_unconfirmed?: boolean;
   }): Promise<void> {
     await this.safely('purchase_order.created', async () => {
       const label = event.order_number ?? `#${event.purchase_order_id}`;
       const supplier = event.supplier_name ? ` a ${event.supplier_name}` : '';
-      const status = event.pending_approval ? ' y está pendiente de aprobación' : '';
+      const status = event.pending_approval
+        ? ' y está pendiente de aprobación'
+        : event.tax_unconfirmed
+          ? ' y falta confirmar si lleva IVA para aprobarla'
+          : '';
       await this.notify(
         event.store_id,
         'purchase_order_created',
