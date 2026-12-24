@@ -468,8 +468,8 @@ export class StoreEcommerceLayoutComponent {
           'Tienda';
         this.store_name.set(resolvedName);
 
-        // SEO: el nombre real de la tienda (no el slug) y su descripción reemplazan
-        // los metadatos de Vendix que trae el index.html compartido.
+        // SEO: el nombre real de la tienda (no el slug) y su descripción. El
+        // index.html compartido es neutro: sin esto la tienda queda sin metadatos.
         const seoName =
           this.domain_service.getCurrentStore()?.name || resolvedName;
         if (seoName && seoName !== 'Tienda') {

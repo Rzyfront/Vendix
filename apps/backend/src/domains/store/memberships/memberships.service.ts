@@ -34,7 +34,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  *
  * Renewal delegates the charge to `PaymentsService.processPaymentWithOrder`
  * (which creates an order and processes payment); the accounting entry is
- * inherited from the `payment.received` event — NOT re-implemented here. On a
+ * inherited from the `payment.received` event — NOT re-implemented here (only
+ * renewals of a plan WITH tax announce it when charged at the counter). On a
  * confirmed charge the period is extended one cycle and status set to `active`.
  *
  * Payment invariant (fix H3): a membership is BORN `pending_payment` with a
@@ -546,7 +547,12 @@ export class MembershipsService {
 
     const plan = await this.membershipPlansService.findOne(membership.plan_id);
 
-    const amount = dto.amount ?? Number(plan.price);
+    // Con impuesto en el plan: precio + impuesto. Un `amount` escrito a mano sigue
+    // siendo el total que paga la persona; el impuesto sale de adentro.
+    const charge = plan.tax_category_id
+      ? await this.membershipPlansService.chargeFor(plan, dto.amount)
+      : null;
+    const amount = charge?.total ?? dto.amount ?? Number(plan.price);
     const currency = dto.currency ?? plan.currency ?? 'COP';
 
     const customer = await this.prisma.users.findFirst({
@@ -558,24 +564,27 @@ export class MembershipsService {
       dto.customer_name ??
       `${customer?.first_name ?? ''} ${customer?.last_name ?? ''}`.trim();
 
-    // Order line: backed by the plan's product when set, otherwise ad-hoc.
+    // Order line: backed by the plan's product when set, otherwise ad-hoc. The
+    // line keeps the NET price; the plan's tax rules over the product's own.
+    const linePrice = {
+      quantity: 1,
+      unitPrice: charge?.base ?? amount,
+      totalPrice: charge?.base ?? amount,
+      ...(charge && { taxRate: charge.row.rate, taxAmountItem: charge.tax }),
+    };
     const items: any[] =
       plan.product_id != null
         ? [
             {
               productId: plan.product_id,
               productName: plan.name,
-              quantity: 1,
-              unitPrice: amount,
-              totalPrice: amount,
+              ...linePrice,
             },
           ]
         : [
             {
               productName: `Membresía: ${plan.name}`,
-              quantity: 1,
-              unitPrice: amount,
-              totalPrice: amount,
+              ...linePrice,
             },
           ];
 
@@ -602,6 +611,28 @@ export class MembershipsService {
     const paymentResult: any = await this.paymentsService.processPaymentWithOrder(
       payload as any,
       user,
+      ...(charge
+        ? [
+            {
+              lineTaxes: [
+                {
+                  final_unit_price: charge.total,
+                  order_item_taxes: [
+                    {
+                      tax_rate_id: charge.row.tax_rate_id,
+                      tax_name: charge.row.name,
+                      tax_rate: charge.row.rate,
+                      tax_amount: charge.tax,
+                      tax_type: charge.row.tax_type,
+                      is_compound: false,
+                      is_inclusive: charge.row.is_inclusive,
+                    },
+                  ],
+                },
+              ],
+            },
+          ]
+        : []),
     );
 
     const status: string | undefined = paymentResult?.data?.status;
@@ -627,10 +658,14 @@ export class MembershipsService {
         where: {
           OR: [{ transaction_id: txnId }, { gateway_reference: txnId }],
         },
-        select: { order_id: true },
+        select: { id: true, order_id: true },
         orderBy: { id: 'desc' },
       });
       if (pay?.order_id != null) sourceOrderId = pay.order_id;
+      // El impuesto cobrado tiene que llegar al libro. Sin impuesto queda igual.
+      if (charge && pay) {
+        await this.paymentsService.announceCounterPayment(pay.id, user?.id);
+      }
     }
 
     // Extend from the later of "now" and the current period end.
@@ -700,6 +735,8 @@ export class MembershipsService {
           price: true,
           currency: true,
           duration_days: true,
+          tax_category_id: true,
+          tax_is_inclusive: true,
         },
       }),
       this.prisma.users.findMany({
@@ -714,7 +751,16 @@ export class MembershipsService {
       }),
     ]);
 
-    const planMap = new Map(plans.map((p) => [p.id, p]));
+    const taxed = plans.some((p) => p.tax_category_id)
+      ? await this.membershipPlansService.withTax(plans)
+      : plans;
+    // La categoría es de uso interno: la pantalla lee `tax_breakdown`.
+    const planMap = new Map(
+      taxed.map(({ tax_category_id: _id, tax_is_inclusive: _mode, ...p }) => [
+        p.id,
+        p,
+      ]),
+    );
     const customerMap = new Map(customers.map((c) => [c.id, c]));
 
     return rows.map((r) => ({

@@ -745,6 +745,10 @@ jobs:
           src/ai-engine/ai-logging.app-health.spec.ts
           src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
           src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
+          src/domains/store/memberships/memberships.renew-tax.spec.ts
+          src/domains/store/membership-plans/membership-plans.service.spec.ts
+          src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
+          src/domains/store/payments/counter-charge-taxes.spec.ts
           src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
           src/domains/received-documents/services/received-document-pages.service.spec.ts
           src/domains/store/documents/checks/document-check-normalizers.spec.ts
@@ -948,6 +952,7 @@ jobs:
           src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
           src/ai-engine/tools/domains/store-list.factory.spec.ts
           src/ai-engine/tools/domains/store-lists.tools.spec.ts
+          src/ai-engine/tools/domains/memberships.tools.spec.ts
           src/common/access/store-module-gate.service.spec.ts
           src/ai-engine/tools/domains/set-prices.tools.spec.ts
           src/ai-engine/tools/domains/bulk-purchase-orders.tools.spec.ts
@@ -983,6 +988,7 @@ jobs:
           src/ai-engine/tools/domains/settings-admin.tools.spec.ts
           src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
           src/ai-engine/tools/domains/payments.tools.spec.ts
+          src/ai-engine/tools/domains/dispatch.tools.spec.ts
           src/ai-engine/tools/domains/reporting.tools.spec.ts
           src/ai-engine/tools/tool-sheets.spec.ts
           src/ai-engine/tools/tool-error-guide.spec.ts
@@ -992,6 +998,8 @@ jobs:
           src/ai-engine/tools/tool-router.service.spec.ts
           src/ai-engine/tools/tool-router.agent-core.spec.ts
           src/ai-engine/sandbox/codemode-allowlist.spec.ts
+          src/ai-engine/sandbox/codemode-bridge.service.spec.ts
+          src/ai-engine/tools/domains/code-execution.code-mode.spec.ts
           src/ai-engine/tools/domains/inventory.tools.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
@@ -1250,6 +1258,10 @@ jobs:
           --include='**/core/utils/marketing-surface.util.spec.ts'
           --include='**/core/utils/keyboard-modality.util.spec.ts'
           --include='**/store/store-scoped-stats-caches.spec.ts'
+          --include='**/core/services/route-manager.service.title.spec.ts'
+          --include='**/core/utils/vendix-document-title.util.spec.ts'
+          --include='**/vendix-landing/vendix-landing.navigation.spec.ts'
+          --include='**/guides/sector-guide.component.spec.ts'
           --include='**/core/services/breadcrumb.service.super-admin.spec.ts'
           --include='**/core/services/breadcrumb.service.org-admin.spec.ts'
           --include='**/legal/document-viewer/legal-document-metadata.spec.ts'
@@ -1539,6 +1551,7 @@ jobs:
           --include='**/shared/services/image-upload.service.spec.ts'
           --include='**/shared/components/image-source-modal/image-source-modal.component.spec.ts'
           --include='**/store/products/services/product-image-uploads.service.spec.ts'
+          --include='**/store/products/services/product-missing-photos.service.spec.ts'
           --include='**/store/products/services/products.service.bulk-images.spec.ts'
           --include='**/store/products/utils/lighten-image-zip.spec.ts'
           --include='**/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts'
@@ -1664,6 +1677,7 @@ jobs:
           --include='**/products/bulk-edit/bulk-selection-panel.categories.spec.ts'
           --include='**/products/utils/product-list-url.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
+          --include='**/products/pages/product-create-page/product-create-page.retried-photo.spec.ts'
           --include='**/products/utils/reserved-inventory-change.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'
           --include='**/products/utils/variant-stock-requirements.util.spec.ts'
@@ -1764,6 +1778,8 @@ jobs:
           --include='**/store/cash-registers/cash-registers.component.spec.ts'
           --include='**/settings/center/**/*.spec.ts'
           --include='**/memberships/access/components/access-settings-forms.spec.ts'
+          --include='**/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts'
+          --include='**/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts'
           --include='**/invoicing/pages/tax-setup-page/tax-setup-page.component.spec.ts'
           --include='**/settings/general/components/hospitality-settings-form/hospitality-settings-form.component.spec.ts'
           --include='**/private/layouts/store-admin/settings-menu.util.spec.ts'

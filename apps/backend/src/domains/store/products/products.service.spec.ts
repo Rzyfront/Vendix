@@ -85,6 +85,9 @@ describe('ProductsService', () => {
       findMany: jest.fn(),
       findUnique: jest.fn(),
       updateMany: jest.fn(),
+      deleteMany: jest.fn(),
+      createMany: jest.fn(),
+      count: jest.fn(),
     },
     product_categories: {
       createMany: jest.fn(),
@@ -2241,6 +2244,50 @@ describe('ProductsService', () => {
           base_price: updateDto.base_price,
         }),
       });
+    });
+
+    // PR 2123 · «Reintentar» cambia la foto de la galería que una variante también usa.
+    it('al cambiar la galería conserva el archivo que usa una variante y borra el que nadie usa', async () => {
+      const key = (name: string) =>
+        `organizations/acme-1/stores/tienda-1/products/${name}.webp`;
+      const row = {
+        id: 1, store_id: 1, name: 'Camisa', slug: 'camisa', state: ProductState.ACTIVE,
+        stock_levels: [], product_variants: [], product_images: [],
+        _count: { product_variants: 1, product_images: 3, reviews: 0 },
+      };
+      // La fila de la variante sigue; la consulta de la galería no la incluye.
+      let rows = [
+        { image_url: key('compartida'), ofVariant: true },
+        { image_url: key('compartida'), ofVariant: false },
+        { image_url: key('suelta'), ofVariant: false },
+      ];
+      const images = mockPrismaService.product_images;
+      images.findMany.mockImplementation(async () => rows.filter((r) => !r.ofVariant));
+      images.deleteMany.mockImplementation(async () => {
+        rows = rows.filter((r) => r.ofVariant);
+      });
+      images.createMany.mockImplementation(async ({ data }: any) => {
+        rows.push(...data.map((d: any) => ({ image_url: d.image_url, ofVariant: false })));
+      });
+      images.count.mockImplementation(
+        async ({ where }: any) => rows.filter((r) => r.image_url === where.image_url).length,
+      );
+      mockPrismaService.products.findFirst.mockResolvedValue(row);
+      mockPrismaService.products.update.mockResolvedValue(row);
+      mockPrismaService.$transaction.mockImplementation((callback) => callback(mockPrismaService));
+      mockS3Service.deleteFile.mockReset().mockResolvedValue(undefined);
+      jest.spyOn(service as any, 'getStoreWithOrgContext').mockResolvedValue({ org: {}, store: {} });
+      jest
+        .spyOn(service as any, 'handleImageUploads')
+        .mockImplementation(async (list: any) => list);
+
+      await service.update(1, { images: [{ image_url: key('nueva'), is_main: true }] });
+
+      expect(rows.map((r) => r.image_url)).toEqual([key('compartida'), key('nueva')]);
+      expect(mockS3Service.deleteFile.mock.calls.map(([k]) => k)).toEqual([
+        key('suelta'),
+        key('thumb_suelta'),
+      ]);
     });
 
     // QUI-1119 — borrar el SKU y guardar decía "guardado" pero no lo borraba.

@@ -443,8 +443,14 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
 
     it.each([
       [
-        'rechazo antes de crear la venta',
+        'caja cerrada con la orden quizá creada',
         NEW_ORDER_ARGS,
+        ErrorCodes.CASH_SESSION_REQUIRED_001,
+        'unknown',
+      ],
+      [
+        'caja cerrada al cobrar una orden que ya existía',
+        EXISTING_ARGS,
         ErrorCodes.CASH_SESSION_REQUIRED_001,
         'not_applied',
       ],
@@ -491,6 +497,33 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
         );
       },
     );
+
+    it('venta nueva con la caja recién cerrada: manda a buscar la orden, no a repetirla', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPaymentWithOrder: jest
+            .fn()
+            .mockRejectedValue(
+              new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001),
+            ),
+        },
+        storePaymentMethodsService: {
+          findOne: jest.fn().mockResolvedValue(CASH_METHOD),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'create_pos_payment').handler!(
+          NEW_ORDER_ARGS,
+          CONTEXT,
+        ),
+      );
+
+      expect(answer.error).toMatch(/caja/i);
+      expect(answer.next_step).toMatch(/pudo quedar creada sin pagar/);
+      expect(answer.next_step).toMatch(/find_order/);
+      expect(answer.next_step).toMatch(/open_cash_session/);
+      expect(answer.next_step).toMatch(/existing_order/);
+    });
 
     it('handler re-verifica el medio: si se deshabilitó, no cobra', async () => {
       const { tools, deps } = buildTools({

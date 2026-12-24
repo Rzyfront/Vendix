@@ -17,8 +17,9 @@ import {
   SECTOR_GUIDES_ENABLED,
   isPublishedSectorGuide,
 } from './sector-guides.config';
-import { applyMarketingPageMetadata } from '../../marketing-page-metadata';
+import { applyMarketingPageMetadata, marketingOrigin } from '../../marketing-page-metadata';
 import { vendixDemoUrl } from '../../vendix-whatsapp';
+import { GUIDE_JSON_LD_ID, buildGuideJsonLd } from './sector-guide-json-ld';
 
 /** Enlaces del bloque «Sigue preparando tu operación», en este orden. */
 const RELATED_GUIDES: ReadonlyArray<{ key: string; label: string }> = [
@@ -89,6 +90,21 @@ export class SectorGuideComponent {
             canonicalPath: `/guias/${this.guideKey()}`,
           }),
         );
+      });
+      // JSON-LD de la guía (Article): solo en el host comercial. Ya viene en el HTML
+      // prerenderizado de /guias/<guía> (lo exige check-marketing-preview.cjs); aquí se
+      // reemplaza por el mismo bloque y se quita al salir de la guía.
+      effect((onCleanup) => {
+        const guide = this.guide();
+        const origin = marketingOrigin(this.document);
+        if (!guide || origin === null) return;
+        const script = this.document.createElement('script');
+        script.type = 'application/ld+json';
+        script.id = GUIDE_JSON_LD_ID;
+        script.textContent = JSON.stringify(buildGuideJsonLd(guide, this.guideKey(), origin));
+        this.document.getElementById(GUIDE_JSON_LD_ID)?.remove();
+        this.document.head.appendChild(script);
+        onCleanup(() => script.remove());
       });
       return;
     }
