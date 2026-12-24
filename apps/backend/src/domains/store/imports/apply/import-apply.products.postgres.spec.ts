@@ -93,6 +93,8 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
   let signals: ManualSignals;
   let a: SpecStore;
   let b: SpecStore;
+  /** Undoes what a test changed on the database itself. */
+  let restore: (() => Promise<unknown>) | undefined;
 
   const db = () => prisma.withoutScope() as any;
 
@@ -282,7 +284,11 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     );
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await restore?.();
+    restore = undefined;
+  });
 
   afterAll(async () => {
     await prisma?.$disconnect();
@@ -402,8 +408,34 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(1);
   });
 
+  it('a size whose name repeats in another product is still a variant when that row is on another page or has an error', async () => {
+    const [far, near, ...rest] = products(130);
+    const rows = [
+      { ...far, name: `Camisón ${far.name}`, variant_size: 'S' },
+      { ...near, variant_size: 'S' },
+      { ...near, sku: `${near.sku}-B` },
+      ...rest,
+      // Same name for the tree (accents, case and spaces do not count), no size.
+      { ...far, name: `CAMISON  ${far.name}`, sku: `${far.sku}-B` },
+    ];
+    const job = await createRun(a, rows, { errors: [2] });
+    const staged = (await rowsOf(job)).map((r) => ({ ...r, id: Number(r.id) }));
+    const preview = (await inStore(a, () => (handlerOf('products') as any).previewTree(staged))) as { node: { sku: string; variants: { sku: string }[] } }[];
+    expect(await execute(a, job)).toBe('completed');
+    const saved = await productsOf(a, [far, near]);
+    for (const { sku } of [far, near]) {
+      const expected = preview.find((g) => g.node.sku === sku)!.node.variants.map((v) => v.sku);
+      expect(expected).toEqual([`${sku}-S`]);
+      const product = saved.find((p) => p.sku === sku);
+      expect(product.product_variants.map((v: any) => v.sku)).toEqual(expected);
+      const stock = product.stock_levels.filter((s: any) => Number(s.quantity_on_hand) > 0);
+      expect(stock.map((s: any) => s.product_variant_id)).toEqual([product.product_variants[0].id]);
+    }
+  });
+
   it('10,000 rows Postgres has no statistics of yet: fixing the groups and finding every page stays fast', async () => {
     await db().$executeRawUnsafe('ALTER TABLE "import_staging_rows" SET (autovacuum_enabled = false)');
+    restore = () => db().$executeRawUnsafe('ALTER TABLE "import_staging_rows" RESET (autovacuum_enabled)');
     const tag = uid();
     const job = await createRun(a, Array.from({ length: 10_000 }, (_, i) => ({ sku: `V-${tag}-${i}` })));
     const repo = new ImportApplyRepository();
@@ -622,6 +654,75 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     expect(await noticesOf(job)).toEqual({});
     expect(await adjustmentIds(job)).toHaveLength(2);
     expect(await entriesOf(a, job, 2)).toHaveLength(2);
+  });
+
+  /**
+   * A second transaction crosses the load on a model query (`P2034`): it holds
+   * the second product and waits for what `held` locks inside the load.
+   */
+  async function crossedLoad(rows: Data[], held: (first: any) => { model: string; id: number }) {
+    const service = app.get(InventoryAdjustmentsService, { strict: false });
+    const real = service.createAdjustmentInTransaction.bind(service);
+    let call = 0;
+    let sale: Promise<unknown> | undefined;
+    let failure: any;
+    jest.spyOn(service, 'createAdjustmentInTransaction').mockImplementation(async (...args: any[]) => {
+      call += 1;
+      if (call === 2) {
+        const tx = args.find((arg) => arg?.$executeRawUnsafe);
+        const [first, second] = await Promise.all(rows.map((r) => db().products.findFirstOrThrow({ where: { sku: r.sku, store_id: a.store_id } })));
+        const wanted = held(first);
+        const touch = (client: any, model: string, id: number) => client[model].update({ where: { id }, data: { updated_at: new Date() } });
+        await touch(tx, wanted.model, wanted.id);
+        await new Promise<void>((locked, failed) => {
+          sale = db().$transaction(
+            async (other: any) => {
+              // Whoever looks first for the deadlock is the one Postgres ends: the load.
+              await other.$executeRawUnsafe(`SET LOCAL deadlock_timeout = '20s'`);
+              await touch(other, 'products', second.id);
+              locked();
+              await touch(other, wanted.model, wanted.id);
+            },
+            { timeout: 15_000 },
+          );
+          sale.catch(failed);
+        });
+        await touch(tx, 'products', second.id).catch((error: unknown) => {
+          failure = error;
+          throw error;
+        });
+      }
+      return (real as any)(...args);
+    });
+    const job = await load(a, rows);
+    await sale;
+    expect(failure?.code).toBe('P2034');
+    return job;
+  }
+
+  it('a real deadlock on a model query (P2034) is retried once the other transaction can go on', async () => {
+    const rows = products(2);
+    const tag = uid();
+    const brand = await db().brands.create({ data: { store_id: a.store_id, name: `Cruce ${tag}`, slug: `cruce-${tag}`.toLowerCase() } });
+    const job = await crossedLoad(rows, () => ({ model: 'brands', id: brand.id }));
+    expect(await noticesOf(job)).toEqual({});
+    expect(await itemsOf(job, 'products')).toHaveLength(2);
+    expect(await adjustmentIds(job)).toHaveLength(2);
+    expect(await entriesOf(a, job, 2)).toHaveLength(2);
+  });
+
+  it('a product another transaction keeps busy loads without its stock and says so: the page and the other rows stay', async () => {
+    const rows = products(2);
+    // The other transaction waits for the first product, whose stock the load
+    // already wrote: only the end of the page lets it go.
+    const job = await crossedLoad(rows, (first) => ({ model: 'products', id: first.id }));
+    const notices = await noticesOf(job);
+    expect(Object.keys(notices)).toEqual(['2']);
+    expect(notices[2]).toMatchObject({ severity: 'warning', reason: 'stock_busy' });
+    expect((await rowsOf(job)).map((r) => r.status)).toEqual(['valid', 'valid']);
+    expect(await itemsOf(job, 'products')).toHaveLength(2);
+    expect(await adjustmentIds(job)).toHaveLength(1);
+    expect(await entriesOf(a, job, 1)).toHaveLength(1);
   });
 
   it('without a movement for «Cantidad» no stock is written, and every row says so', async () => {
