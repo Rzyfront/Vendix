@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { MAX_USER_QUESTIONS } from '../interfaces/agent-plan.interface';
+import { WHOLE_LIST_MAX_CHARS } from '../tools/surface-tools';
 
 /**
  * What Vex already read and already asked in ONE task of the person (E6).
@@ -19,9 +21,11 @@ export const REPEATED_READ_MAX_AGE_MS = 5 * 60_000;
 /** Past this, an earlier read is not offered to the next turn. */
 export const CARRIED_READ_MAX_AGE_MS = 60 * 60_000;
 const MAX_READINGS = 12;
-const MAX_READING_CHARS = 6_000;
-const MAX_TOTAL_CHARS = 16_000;
-const MAX_ASKED = 40;
+/** A whole list the model may see fits, with the arguments that asked for it. */
+const MAX_READING_CHARS = WHOLE_LIST_MAX_CHARS + 4_000;
+const MAX_TOTAL_CHARS = 32_000;
+/** The longest round of questions and the one before it. */
+const MAX_ASKED = 2 * MAX_USER_QUESTIONS;
 
 export interface TaskReading {
   tool: string;
@@ -265,14 +269,20 @@ export class AgentProgressGuard {
   private emptyRounds = 0;
 
   recordRound(
-    round: Array<{ tool: string; args: string; content: string }>,
+    round: Array<{
+      tool: string;
+      args: string;
+      content: string;
+      /** Digest of the full data when `content` is only a reference to it. */
+      data_hash?: string;
+    }>,
   ): 'ok' | 'warn' | 'stop' {
     if (!round.length) return 'ok';
     let news = false;
     let allRepeated = true;
-    for (const { tool, args, content } of round) {
+    for (const { tool, args, content, data_hash } of round) {
       const call = `${tool}|${answerHash(args)}`;
-      const answer = `${tool}|${answerHash(content)}`;
+      const answer = `${tool}|${data_hash ?? answerHash(content)}`;
       const repeated = this.calls.get(call) === answer;
       if (!repeated) allRepeated = false;
       if (!repeated && !this.answers.has(answer)) news = true;

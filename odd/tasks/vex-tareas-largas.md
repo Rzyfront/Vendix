@@ -10,7 +10,7 @@
 - S2 · Una pregunta ya hecha en la tarea no se repite, salvo que la respuesta no se entienda.
 - S3 · Lo leído sirve en el turno siguiente de la misma tarea y se relee una vez justo antes de proponer. Si cambió, se recalcula. Otro pedido empieza limpio.
 - S4 · Ya no hay tope de 10 lecturas. El turno cierra tras 3 rondas seguidas con la misma consulta y la misma respuesta, o 6 sin nada nuevo.
-- S5 · Una tarea con plan abierto que no cupo en el turno continúa aunque la ventana esté cerrada, máximo 3 veces seguidas; después pide «sigue».
+- S5 · Una tarea con plan abierto que no cupo en el turno continúa a la vista de la persona, y también con la ventana cerrada, máximo 3 veces seguidas; después pide «sigue».
 - S6 · Aprobaciones, permisos y separación entre tiendas no cambian.
 
 **Archivos críticos.** `ai-engine/tasks/agent-task-memory.ts` (nuevo), `agent-durable-session.service.ts`, `ai-agent.service.ts`, `planning.tools.ts`, `vexi-plan-state.service.ts`, `ai-chat.service.ts`.
@@ -28,4 +28,5 @@
 ## Log
 
 - 24-dic · **Causa:** preguntar sin plan interno se rechazaba y solo cabía una pregunta; la respuesta de la persona abría un objetivo nuevo sin lo leído; el freno de 10 lecturas no actuaba en el chat porque ese camino siempre trae plan; continuar dependía del navegador.
+- 24-dic · Revisión r1: la pantalla de Vex no mostraba la continuación; ahora la encadena, se engancha si el servidor fue primero y lo indica al abrir el chat entre dos turnos (`turn.resuming`). El freno compara los datos completos de una respuesta resumida; se recuerdan listas de hasta 16.000 caracteres y todas las preguntas; «Detener» y «sigue» no pierde lo leído.
 - 24-dic · Falta el recorrido con Vex en vivo: se hace en una tienda demo después de publicar.

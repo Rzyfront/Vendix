@@ -522,12 +522,15 @@ export class AgentDurableSession {
     this.accept(objective);
     return stored.id;
   }
-  /** Kept for the next turn of the same task; the answer never depends on it. */
-  async saveTaskMemory(): Promise<void> {
+  /**
+   * Kept for the next turn of the same task; the answer never depends on it.
+   * `inherited`: saved when the turn opens, in case it never gets to its end.
+   */
+  async saveTaskMemory(inherited = false): Promise<void> {
     const record = this.taskMemory.record();
     if (!record) return;
     await this.repo.appendToolResult(this.objective_id, this.lease, {
-      tool_call_id: `${this.turn_id}:task-memory`,
+      tool_call_id: `${this.turn_id}:task-memory${inherited ? ':inherited' : ''}`,
       tool_name: TASK_MEMORY_TOOL,
       args_hash: objectiveArgsHash({}),
       receipt: toolReceipt({
@@ -798,6 +801,7 @@ export class AgentDurableSessionService {
       previous?.awaiting_answer === true ||
       isAffirmativeReply(options.humanMessage ?? '');
     const memory = new AgentTaskMemory(sameTask ? previous : null);
+    const previousId = row.id;
     if (freshGoal && !createdNow && row.semantic_status === 'awaiting_approval')
       row = await this.withdrawProposal(row);
     if (row.semantic_status === 'completed_verified') {
@@ -835,7 +839,7 @@ export class AgentDurableSessionService {
         max_chars: 10_000,
         max_results: 8,
       });
-      return new AgentDurableSession(
+      const session = new AgentDurableSession(
         row,
         facts.context,
         this.repo,
@@ -843,6 +847,15 @@ export class AgentDurableSessionService {
         facts.playbook_pins ?? [],
         memory,
       );
+      // «Detener» or a failure skips the save at the end, and nobody reads the
+      // previous objective again: without this, «sigue» would start from zero.
+      if (sameTask && previous && row.id !== previousId)
+        await session.saveTaskMemory(true).catch((error: unknown) => {
+          this.logger.warn(
+            `Inherited task memory not saved: ${error instanceof Error ? error.message : 'unknown error'}`,
+          );
+        });
+      return session;
     } catch (error) {
       await this.repo.releaseLease(row.id, row);
       throw error;

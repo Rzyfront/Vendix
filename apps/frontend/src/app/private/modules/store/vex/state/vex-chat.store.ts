@@ -97,6 +97,8 @@ const RECOVER_MAX_ATTEMPTS = 24;
  */
 const RECOVER_UNKNOWN_MS = 10_000;
 const TURN_BUSY_CODE = 'AI_CHAT_008';
+/** Turns this page chains since the person last acted; the server's limit too. */
+const MAX_TASK_RESUMES = 3;
 const TURN_INTERRUPTED_CODE = 'AI_CHAT_009';
 
 type BatchDecision = 'approved' | 'rejected';
@@ -482,6 +484,7 @@ export class VexChatStore {
     message_id: string;
   } | null = null;
   private readonly resumed_batch_ids = new Set<string>();
+  private task_resumes = 0;
   /**
    * Card decisions that arrived while a turn was open (QUI-1295): starting
    * their continuation then would cancel that turn, so they wait here and run
@@ -2024,6 +2027,36 @@ export class VexChatStore {
     });
   }
 
+  /**
+   * The turn ran out of time with the task open: asks for the next one, so the
+   * person keeps seeing Vex at work. The server also starts it on its own if
+   * nobody does; whoever arrives second is shown the turn that is running.
+   */
+  private resumeTask(
+    numeric: number,
+    conversation_id: string,
+    anchor_message_id: string,
+  ): void {
+    if (this.isAway(conversation_id)) return;
+    if (this.task_resumes >= MAX_TASK_RESUMES) {
+      // A turn that wrote nothing left no bubble: «Continuar» goes on the last.
+      const answer = this.lastAgentMessageId(conversation_id);
+      if (answer)
+        this.patchMessage(conversation_id, answer, {
+          pending_continuation: true,
+        });
+      return;
+    }
+    const last = this.findMessage(conversation_id, anchor_message_id);
+    if (last && this.isEmptyMessage(last))
+      this.removeMessage(conversation_id, anchor_message_id);
+    this.openStream(numeric, conversation_id, anchor_message_id, {
+      continuation: 'resume',
+      skipUserMessage: true,
+      speak: this._voice_mode(),
+    });
+  }
+
   private turnInFlight(): boolean {
     return (
       this._is_agent_typing() || (!!this.stream_sub && !this.stream_sub.closed)
@@ -2077,8 +2110,8 @@ export class VexChatStore {
   }
 
   /**
-   * Another turn holds this conversation's batch continuation: another tab,
-   * or the turn a reload just cut, still winding down on the server. Shows
+   * Another turn holds this conversation's next one (a batch continuation or
+   * the rest of a task): another tab, the server on its own, or the turn a reload just cut, still winding down on the server. Shows
    * Vex working (the person can still write: it is a resuming turn) and reads
    * the conversation again until that turn lands its answer or frees the batch.
    */
@@ -2361,6 +2394,12 @@ export class VexChatStore {
       row.pending_batch_continuation,
       wait_in_flight,
     );
+    if (turn?.resuming && !this.turnInFlight()) {
+      // The server says so and keeps its own limit.
+      this.task_resumes = 0;
+      this.resumeTask(numeric, id, adapted.at(-1)?.message.id ?? '');
+      return;
+    }
     if (turn && this._active_id() === id && !this.turnInFlight())
       this.showCutTurn(id, row, turn);
   }
@@ -2676,6 +2715,7 @@ export class VexChatStore {
   ): Promise<void> {
     this.voiceSafety.invalidate();
     this.closeStream();
+    this.task_resumes = 0;
     const generation = this.stream_generation;
     this._error.set(null);
     this._is_agent_typing.set(true);
@@ -3036,6 +3076,8 @@ export class VexChatStore {
       return;
     }
     this.closeStream();
+    this.task_resumes =
+      options.continuation === 'resume' ? this.task_resumes + 1 : 0;
     const generation = this.stream_generation;
     const speak = options.speak === true;
     if (speak) this.voice.primeAudio?.();
@@ -3085,6 +3127,20 @@ export class VexChatStore {
       })
       .catch((error) => {
         if (generation !== this.stream_generation) return;
+        const status = (error as { status?: number } | null)?.status ?? 0;
+        if (
+          options.continuation === 'resume' &&
+          (parseApiError(error).errorCode === TURN_BUSY_CODE ||
+            status === 0 ||
+            status >= 500)
+        ) {
+          // The turn before it is still closing, or the server went first: it
+          // did not count, and the conversation is read again in a moment.
+          this.task_resumes--;
+          this.removeMessage(conversation_id, message_id);
+          this.awaitBatchContinuation(conversation_id, numeric);
+          return;
+        }
         if (parseApiError(error).errorCode === TURN_BUSY_CODE) {
           this.requeueBatch(options, conversation_id);
           this.yieldToRunningTurn(conversation_id, message_id, undefined, error);
@@ -3142,6 +3198,8 @@ export class VexChatStore {
     let target = message_id;
     let reconcileRequired = false;
     let ended = false;
+    let plan_continue = false;
+    let resume_task = false;
     let voiceFinished = false;
     let voiceNoticeMessage: string | null = null;
     const liveAudioSegments: VexSpeechSegment[] = [];
@@ -3187,6 +3245,7 @@ export class VexChatStore {
           )
             return;
           reconcileRequired ||= chunk.reconcile_required === true;
+          plan_continue ||= chunk.type === 'plan_continue';
           if (
             adopt_server_id &&
             chunk.message_id !== undefined &&
@@ -3243,6 +3302,8 @@ export class VexChatStore {
               can_continue: true,
             });
           if (chunk.type === 'done') {
+            // Read again below, the thread says by itself that the task goes on.
+            resume_task = plan_continue && !reconcileRequired;
             const finalText = this.findMessageContent(conversation_id, target);
             if (voiceComplete && liveAudioSegments.length > 0 && finalText) {
               const ordered = [...liveAudioSegments]
@@ -3310,7 +3371,17 @@ export class VexChatStore {
             recover(STREAM_CUT_MESSAGE);
             return;
           }
-          // A card decided during this turn runs now that the stream closed.
+          // A card decided during this turn runs now that the stream closed;
+          // that turn also goes on with whatever was left of the task.
+          if (
+            resume_task &&
+            !this.queued_batch_decisions.some(
+              (q) => q.conversation_id === conversation_id,
+            )
+          ) {
+            this.resumeTask(numeric, conversation_id, target);
+            return;
+          }
           this.scheduleBatchDecisionDrain();
         },
       });

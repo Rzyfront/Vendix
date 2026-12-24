@@ -158,6 +158,27 @@ describe('Vex E6: freno de «no avanza»', () => {
     expect((result as any).success).toBe(true);
   });
 
+  it('una respuesta grande que viaja resumida también cuenta como repetida', async () => {
+    const f = build();
+    f.executeTool.mockResolvedValue(
+      JSON.stringify({ data: { text: 'x'.repeat(9000) } }),
+    );
+    f.chat.mockImplementation(
+      stubborn((n) =>
+        ok({ tool_calls: [call(`c${n}`, 'list_products', { page: 1 })] }),
+      ),
+    );
+    let saved = 0;
+    await f.drain({
+      agent_key: 'vex',
+      max_iterations: 40,
+      conversation_id: 7,
+      block_sink: { save: async () => `block-${++saved}` },
+    });
+    expect(saved).toBe(4);
+    expect(f.executeTool).toHaveBeenCalledTimes(4);
+  });
+
   it('consultas distintas que siempre responden lo mismo también cierran', async () => {
     const f = build();
     f.executeTool.mockResolvedValue('{"data":[]}');

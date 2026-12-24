@@ -215,6 +215,8 @@ export interface VexBackendTurn {
   error?: string;
   error_code?: string;
   seen?: boolean;
+  /** It ended with the task open: another turn is about to go on with it. */
+  resuming?: boolean;
 }
 
 export interface VexBackendMessage {
@@ -237,6 +239,8 @@ export interface VexStreamChunk {
     | 'tool_result'
     | 'ui_block'
     | 'plan_approval'
+    // The turn ran out of time with the task open: another one goes on with it.
+    | 'plan_continue'
     | 'done'
     | 'error'
     | 'audio'

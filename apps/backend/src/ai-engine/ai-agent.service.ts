@@ -2816,6 +2816,8 @@ export class AIAgentService {
       );
     // E6: what each round of this Vex turn brought, and whether it closed it.
     const progress = isVex ? new AgentProgressGuard() : null;
+    // A compacted answer carries a new reference every time: compare its data.
+    const compactedHashes = new Map<string, string>();
     let noProgress = false;
     // Time spent blocked on the browser (`ui_*` results). It is the person's
     // screen latency, not the model's work, so it must not eat the turn budget.
@@ -4933,7 +4935,14 @@ export class AIAgentService {
               // Compaction is transport: the full result is persisted behind a
               // reference, so the receipt stays `observed` (no `truncated`, no
               // recovery instruction, no incomplete_data).
-              if (normalized && result !== safeRaw) normalized.compacted = true;
+              if (normalized && result !== safeRaw) {
+                normalized.compacted = true;
+                if (progress)
+                  compactedHashes.set(
+                    toolCall.id,
+                    taskDataHash(normalized.data),
+                  );
+              }
               if (
                 normalized.status === 'ok' &&
                 normalized.freshness === 'observed' &&
@@ -5488,6 +5497,7 @@ export class AIAgentService {
               tool: this.toolRegistry.canonicalName(call.function.name),
               args: call.function.arguments,
               content: String(answers.get(call.id) ?? ''),
+              data_hash: compactedHashes.get(call.id),
             })),
           );
           if (verdict !== 'ok')

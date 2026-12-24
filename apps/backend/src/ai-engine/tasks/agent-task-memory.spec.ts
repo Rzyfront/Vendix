@@ -75,12 +75,26 @@ describe('AgentTaskMemory', () => {
 
   it('stays bounded, newest first, and never cuts an answer', () => {
     const memory = new AgentTaskMemory();
-    memory.remember('get_order', { id: 0 }, 'x'.repeat(7000), {}, NOW + 99);
+    memory.remember('get_order', { id: 0 }, 'x'.repeat(21_000), {}, NOW + 99);
     for (let id = 1; id <= 30; id++)
-      memory.remember('get_order', { id }, 'x'.repeat(2000), {}, NOW + id);
+      memory.remember('get_order', { id }, 'x'.repeat(4000), {}, NOW + id);
     const { readings } = memory.record(NOW)!;
     expect(readings.map((r) => r.args.id)).toEqual([24, 25, 26, 27, 28, 29, 30]);
-    expect(readings.every((r) => r.content.length === 2000)).toBe(true);
+    expect(readings.every((r) => r.content.length === 4000)).toBe(true);
+  });
+
+  it('keeps a whole product list with doubts, the largest the model may see', () => {
+    const memory = new AgentTaskMemory();
+    const args = { items: Array.from({ length: 34 }, (_, n) => `producto ${n}`) };
+    memory.remember('find_products', args, 'x'.repeat(16_000), {}, NOW);
+    expect(next(memory).render(all, NOW)).toContain('x'.repeat(16_000));
+  });
+
+  it('remembers every question of the longest round', () => {
+    const memory = new AgentTaskMemory();
+    const questions = Array.from({ length: 50 }, (_, n) => `¿Duda ${n}?`);
+    memory.noteAsked(questions);
+    expect(next(memory).repeatedQuestions(questions)).toEqual(questions);
   });
 
   it('ignores a malformed stored row', () => {
@@ -115,6 +129,22 @@ describe('AgentProgressGuard', () => {
       round({}, { data: 1, evidence_refs: [`tool_call:${n}`] }),
     );
     expect(verdicts).toEqual(['ok', 'ok', 'warn', 'stop']);
+  });
+
+  it('compares the data of a summarized answer, not its reference', () => {
+    const summarized = (hash: (n: number) => string) => (n: number) => [
+      {
+        ...round({}, { data: { artifact_ref: { result_id: `r${n}` } } })[0],
+        data_hash: hash(n),
+      },
+    ];
+    expect(
+      run(new AgentProgressGuard(), 4, summarized(() => 'same')),
+    ).toEqual(['ok', 'ok', 'warn', 'stop']);
+    // The summary looks alike, but the data behind it is moving.
+    expect(
+      run(new AgentProgressGuard(), 40, summarized((n) => `h${n}`)),
+    ).not.toContain('stop');
   });
 
   it('gives different queries with nothing new more room', () => {

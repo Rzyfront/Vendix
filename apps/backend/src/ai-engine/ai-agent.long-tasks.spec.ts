@@ -147,7 +147,16 @@ function setup() {
       };
     });
   };
-  return { db, repo, state, read, costs, propose, turn };
+  /** The person answered and the turn ended before it could save anything. */
+  const stopped = (message: string) =>
+    RequestContextService.runIsolated(STORE, async () => {
+      const session = (await sessions.open(STORE.store_id, 'vex', message, {
+        humanMessage: message,
+      }))!;
+      await session.close();
+      return session.objective_id;
+    });
+  return { db, repo, state, read, costs, propose, turn, stopped };
 }
 
 afterEach(() => jest.restoreAllMocks());
@@ -230,6 +239,19 @@ describe('E6: a long task with one round of questions', () => {
       expect(second.first).toContain('LO QUE YA CONSULTASTE');
       expect(second.objective === first.objective).toBe(!next);
     }
+  });
+
+  it('«Detener» right after answering and then «sigue» keeps it all', async () => {
+    const f = setup();
+    await f.turn('Crea estas 5 recetas', [
+      [call(READ, { id: 1 })],
+      [call('ask_user', { questions: DOUBTS })],
+    ]);
+    const stopped = await f.stopped('1 el rallado, 2 de trigo');
+    const third = await f.turn('sigue', ['Sigo.']);
+    expect(third.objective).not.toBe(stopped);
+    expect(third.first).toContain('cheese');
+    expect(third.first).toContain('¿La harina es de trigo o de maíz?');
   });
 
   it('a repeated read in the same turn does not reach the database again', async () => {

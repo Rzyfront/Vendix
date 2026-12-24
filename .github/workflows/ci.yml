@@ -923,6 +923,10 @@ jobs:
           src/ai-engine/ai-agent.long-tasks.spec.ts
           src/ai-engine/ai-agent.no-progress.spec.ts
           src/ai-engine/tasks/agent-task-memory.spec.ts
+          src/ai-engine/ai-agent.service.spec.ts
+          src/ai-engine/tasks/agent-durable-session.service.spec.ts
+          src/ai-engine/tools/domains/planning.tools.spec.ts
+          src/domains/store/vexi/vexi-plan-state.service.spec.ts
           src/domains/store/ai-chat/chat-turn-journal.spec.ts
           src/ai-engine/tasks/agent-recovery.service.spec.ts
           src/ai-engine/tools/domains/orders.tools.spec.ts

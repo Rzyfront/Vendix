@@ -357,6 +357,8 @@ export interface ChatTurnView {
   error?: string;
   error_code?: string;
   seen?: boolean;
+  /** It ended with the task open: another turn is about to go on with it. */
+  resuming?: boolean;
 }
 
 export interface ChatTurnListItem {
@@ -1292,10 +1294,21 @@ export class AIChatService {
   ): Promise<ConversationWithMessages & { turn: ChatTurnView | null }> {
     // Record first: if the turn ends in between, the messages already have its
     // answer and the state below is corrected to `done`.
+    // The wait goes first of all: when the turn it announces has already begun,
+    // the record read after it says `running`.
     const owner = this.turnOwner();
+    const resuming =
+      owner && (await this.turnJournal?.awaitsNext(id, PLAN_RESUME_KEY));
     const record = owner ? await this.turnJournal?.read(id, owner) : null;
     const conversation = await this.getConversation(id);
-    return { ...conversation, turn: this.turnView(conversation, record) };
+    const turn = this.turnView(conversation, record);
+    return {
+      ...conversation,
+      turn:
+        turn && resuming && turn.status !== 'running'
+          ? { ...turn, resuming: true }
+          : turn,
+    };
   }
 
   private turnOwner(): { store_id: number; user_id: number } | null {

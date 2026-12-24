@@ -827,7 +827,15 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
         const id = await ask(blue);
         await collect(blue.sendMessageStream(7, id));
         expect(await green.listTurns()).toMatchObject([{ status: 'running' }]);
+        // Whoever opens it now is told that it goes on, not that it is over.
+        expect((await green.getConversationWithTurn(7)).turn).toMatchObject({
+          status: 'done',
+          resuming: true,
+        });
         await jest.advanceTimersByTimeAsync(40_000);
+        expect(
+          (await green.getConversationWithTurn(7)).turn?.resuming,
+        ).toBeUndefined();
         expect(world.agent).toHaveBeenCalledTimes(3);
         // The first turn greets; the ones that follow never do.
         expect(answers(world.messages)).toEqual([
