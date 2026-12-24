@@ -34,6 +34,9 @@ describe('marketing.tools · promociones y cupones', () => {
           meta: { total: 1, page: 1, limit: 10, total_pages: 1 },
         }),
         findOne: jest.fn().mockResolvedValue(PROMO),
+        resolveDraftTargets: jest
+          .fn()
+          .mockResolvedValue({ targets: [], skipped: [], code_problem: null }),
         create: jest.fn().mockResolvedValue({ ...PROMO, id: 9 }),
         activate: jest
           .fn()
@@ -144,6 +147,119 @@ describe('marketing.tools · promociones y cupones', () => {
     });
     expect(out.error).toContain('100');
     expect(deps.promotionsService.create).not.toHaveBeenCalled();
+  });
+
+  describe('D2 · promoción por productos o categorías', () => {
+    const BASE = {
+      name: 'Cafés',
+      type: 'percentage',
+      value: 15,
+      start_date: '2026-10-01',
+    };
+    const withTargets = (resolved: Record<string, any>) => ({
+      promotionsService: {
+        resolveDraftTargets: jest.fn().mockResolvedValue({
+          targets: [],
+          skipped: [],
+          code_problem: null,
+          ...resolved,
+        }),
+        create: jest.fn().mockResolvedValue({ ...PROMO, id: 9, name: 'Cafés' }),
+        findOne: jest.fn().mockResolvedValue({
+          ...PROMO,
+          id: 9,
+          name: 'Cafés',
+          scope: 'product',
+          promotion_products: [{ product_id: 5, products: { name: 'Café 500g' } }],
+        }),
+      },
+    });
+
+    it('la tarjeta nombra los productos y todo lo que se va a guardar', async () => {
+      const { byName } = buildTools(
+        withTargets({
+          targets: [
+            { id: 5, name: 'Café 500g' },
+            { id: 6, name: 'Café 1kg' },
+          ],
+        }),
+      );
+      const prev = await preview(byName.create_promotion, {
+        ...BASE,
+        product_ids: [5, 6],
+        end_date: '2026-10-31',
+        usage_limit: 40,
+      });
+      expect(prev.status).toBe('ok');
+      expect(prev.changes.map((c) => [c.label, c.to])).toEqual([
+        ['Nombre', 'Cafés'],
+        ['Tipo', 'percentage'],
+        ['Valor', 15],
+        ['Aplica a', 'Productos elegidos'],
+        ['Producto', 'Café 500g'],
+        ['Producto', 'Café 1kg'],
+        ['Inicio', '2026-10-01'],
+        ['Fin', '2026-10-31'],
+        ['Usos totales', 40],
+      ]);
+    });
+
+    it('aparta lo que no sirve, crea con el resto y responde lo que quedó', async () => {
+      const skipped = [{ item: 'producto #77', reason: 'no existe en esta tienda' }];
+      const { deps, byName } = buildTools(
+        withTargets({ targets: [{ id: 5, name: 'Café 500g' }], skipped }),
+      );
+      const args = { ...BASE, scope: 'product', product_ids: [5, 77] };
+      const prev = await preview(byName.create_promotion, args);
+      expect(prev.status).toBe('warning');
+      expect(prev.message).toContain('producto #77 (no existe en esta tienda)');
+
+      const out = await run(byName.create_promotion, args);
+      expect(deps.promotionsService.create).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'product', product_ids: [5] }),
+      );
+      expect(out.apartados).toEqual(skipped);
+      expect(out.verificado).toBe(true);
+      expect(out.quedo.productos).toEqual(['Café 500g']);
+    });
+
+    it.each([
+      ['scope product sin productos', { scope: 'product' }, /product_ids/],
+      ['scope category sin categorías', { scope: 'category' }, /category_ids/],
+      ['productos con scope order', { scope: 'order', product_ids: [5] }, /toda la compra/],
+      ['productos y categorías a la vez', { product_ids: [5], category_ids: [2] }, /no por ambos/],
+      ['fin antes del inicio', { end_date: '2026-09-01' }, /antes de empezar/],
+      [
+        'más de 100 productos',
+        { product_ids: Array.from({ length: 101 }, (_, i) => i + 1) },
+        /máximo por aprobación es 100/,
+      ],
+    ])('rechaza antes de aprobar: %s', async (_name, extra, message) => {
+      const { deps, byName } = buildTools();
+      const args = { ...BASE, ...(extra as Record<string, any>) };
+      const prev = await preview(byName.create_promotion, args);
+      expect(prev.status).toBe('error');
+      expect(prev.message).toMatch(message);
+      expect((await run(byName.create_promotion, args)).error).toMatch(message);
+      expect(deps.promotionsService.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['código repetido', { code_problem: 'El código «CAFE» ya lo usa otro.' }, /ya lo usa/],
+      [
+        'ningún producto válido',
+        { skipped: [{ item: 'Café viejo', reason: 'está archivado' }] },
+        /Café viejo \(está archivado\)/,
+      ],
+    ])('rechaza antes de aprobar: %s', async (_name, resolved, message) => {
+      const { deps, byName } = buildTools(withTargets(resolved));
+      const args = { ...BASE, code: 'CAFE', product_ids: [5] };
+      const prev = await preview(byName.create_promotion, args);
+      expect(prev.status).toBe('error');
+      expect(prev.message).toMatch(message);
+      expect((await run(byName.create_promotion, args)).error).toMatch(message);
+      expect(deps.promotionsService.create).not.toHaveBeenCalled();
+    });
   });
 
   it('activate_promotion advierte y activa', async () => {

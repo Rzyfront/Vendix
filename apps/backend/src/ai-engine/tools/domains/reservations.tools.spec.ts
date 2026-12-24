@@ -35,6 +35,7 @@ describe('reservations.tools · contrato T4', () => {
         noShow: jest.fn(),
         checkIn: jest.fn(),
         reschedule: jest.fn(),
+        assertNotBeforeStoreToday: jest.fn().mockResolvedValue(undefined),
         approveRescheduleRequest: jest.fn(),
         rejectRescheduleRequest: jest.fn(),
         getRescheduleRequestForAgent: jest.fn(),
@@ -1022,7 +1023,9 @@ describe('reservations.tools · contrato T4', () => {
   describe('transition_booking', () => {
     it('(b) happy: confirma y devuelve antes/después', async () => {
       const { deps, tools } = buildTools();
-      deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      deps.reservationsService.findOne
+        .mockResolvedValueOnce(BOOKING_ROW)
+        .mockResolvedValue({ ...BOOKING_ROW, status: 'confirmed' });
       deps.reservationsService.confirm.mockResolvedValue({
         ...BOOKING_ROW,
         status: 'confirmed',
@@ -1040,6 +1043,8 @@ describe('reservations.tools · contrato T4', () => {
           estado_anterior: 'pending',
           estado: 'confirmed',
         },
+        verificado: true,
+        quedo: expect.objectContaining({ booking_id: 81, estado: 'confirmed' }),
       });
       expect(deps.reservationsService.confirm).toHaveBeenCalledWith(81);
     });
@@ -1156,9 +1161,44 @@ describe('reservations.tools · contrato T4', () => {
       },
     };
 
-    it('(b) happy: mueve directo con slot re-verificado (excluye la propia)', async () => {
+    it.each([
+      ['reschedule_booking', MOVE_ARGS],
+      [
+        'manage_bookings',
+        {
+          action: 'create',
+          product_id: 4,
+          customer_id: 2,
+          date: '2026-10-06',
+          start_time: '11:00',
+          end_time: '12:00',
+        },
+      ],
+    ])('%s: una fecha que ya pasó se rechaza antes de aprobar', async (name, args) => {
       const { deps, tools } = buildTools();
       deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      deps.reservationsService.assertNotBeforeStoreToday.mockRejectedValue(
+        new Error('La fecha ya pasó'),
+      );
+      const preview = await tools.find((t) => t.name === name)!.preview!(
+        args,
+        { store_id: 7, organization_id: 3, user_id: 11, roles: [] } as any,
+      );
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain('La fecha ya pasó');
+      expect(deps.availabilityService.isSlotAvailable).not.toHaveBeenCalled();
+    });
+
+    it('(b) happy: mueve directo con slot re-verificado (excluye la propia)', async () => {
+      const { deps, tools } = buildTools();
+      deps.reservationsService.findOne
+        .mockResolvedValueOnce(BOOKING_ROW)
+        .mockResolvedValue({
+          ...BOOKING_ROW,
+          date: '2026-10-06',
+          start_time: '11:00',
+          end_time: '12:00',
+        });
       deps.availabilityService.isSlotAvailable.mockResolvedValue(true);
       deps.reservationsService.reschedule.mockResolvedValue({
         ...BOOKING_ROW,
@@ -1177,6 +1217,13 @@ describe('reservations.tools · contrato T4', () => {
           horario: '2026-10-06 11:00–12:00',
           estado: 'pending',
         },
+        verificado: true,
+        quedo: expect.objectContaining({
+          booking_id: 81,
+          fecha: '2026-10-06',
+          inicio: '11:00',
+          fin: '12:00',
+        }),
       });
       expect(deps.availabilityService.isSlotAvailable).toHaveBeenCalledWith(
         21,

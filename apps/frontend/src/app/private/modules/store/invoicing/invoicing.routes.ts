@@ -4,6 +4,7 @@ import { provideEffects } from '@ngrx/effects';
 import { invoicingReducer } from './state/reducers/invoicing.reducer';
 import { InvoicingEffects } from './state/effects/invoicing.effects';
 import { InvoiceProfileEffects } from './state/effects/invoice-profile.effects';
+import { TAX_SETUP_ROUTES } from './pages/tax-setup-page/tax-setup.routes';
 import { ModuleTabsShellComponent } from '../../../../shared/components/module-tabs-shell/module-tabs-shell.component';
 import { moduleTabPermissionGuard } from '../../../../shared/components/module-tabs-shell/module-tab-permission.guard';
 
@@ -162,9 +163,9 @@ export const invoicingRoutes: Routes = [
                 },
                 {
                     id: 'resolutions',
-                    label: 'Resoluciones',
-                    description:
-                        'Rangos de numeración autorizados por la DIAN: prefijo, consecutivo disponible y vigencia.',
+                    label: 'Impuestos y numeración',
+                    shortLabel: 'Impuestos',
+                    description: 'Numeraciones, impuestos, retenciones e ICA.',
                     icon: 'file-check',
                     route: '/admin/invoicing/resolutions',
                     permission: 'invoicing:read',
@@ -241,7 +242,8 @@ export const invoicingRoutes: Routes = [
             {
                 path: 'resolutions',
                 loadComponent: () =>
-                    import('./components/resolutions/resolutions-page.component').then((c) => c.ResolutionsPageComponent),
+                    import('./pages/tax-setup-page/tax-setup-page.component').then((c) => c.TaxSetupPageComponent),
+                children: TAX_SETUP_ROUTES,
             },
             {
                 // Segmento `profiles` y NO `invoice-profiles`: el shell marca

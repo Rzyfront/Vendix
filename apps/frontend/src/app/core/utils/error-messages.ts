@@ -10,6 +10,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Approval gate (flujos P1.3)
   WORKFLOW_APPROVAL_PENDING: 'Pendiente de aprobación: esta operación espera la decisión de su solicitud.',
+  WORKFLOW_APPROVAL_USED: 'Esta aprobación ya se usó. Vuelve a intentar la operación para pedir otra.',
   WORKFLOW_APPROVAL_REJECTED: 'La solicitud de aprobación de esta operación fue rechazada.',
   WORKFLOW_APPROVAL_REQUIRED: 'Esta operación necesita aprobación y no puede hacerse por esta ruta.',
 
@@ -984,7 +985,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // consecutivo duplicado se rechaza para siempre. Por eso el texto dice qué
   // cuesta ignorarlo, no solo que hay un duplicado.
   DIAN_TEST_SET_008:
-    'Hay dos resoluciones activas con el mismo número y rango, y no se puede saber cuál numera. Desactiva la duplicada en Facturación → Resoluciones antes de emitir: si ambas siguen activas, la que quede atrás repetirá consecutivos ya enviados y la DIAN rechazará todo lo que emita con ellos.',
+    'Hay dos resoluciones activas con el mismo número y rango, y no se puede saber cuál numera. Desactiva la duplicada en Facturación → Impuestos y numeración (en la organización, Resoluciones) antes de emitir: si ambas siguen activas, la que quede atrás repetirá consecutivos ya enviados y la DIAN rechazará todo lo que emita con ellos.',
 
   // Eventos RADIAN (Res. 000085/2022)
   DIAN_EVENT_001:
@@ -1039,9 +1040,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   FISCAL_ACCOUNTING_BLOCKED:
     'La contabilidad fiscal está bloqueada hasta que exista aceptación DIAN.',
   FISCAL_RESOLUTION_MISSING:
-    'Este documento se numera contra una Autorización de Numeración de la DIAN y no hay ninguna vigente. Regístrala en Facturación > Resoluciones.',
+    'Este documento se numera contra una Autorización de Numeración de la DIAN y no hay ninguna vigente. Regístrala en Facturación → Impuestos y numeración (en la organización, Resoluciones).',
   FISCAL_RESOLUTION_EXHAUSTED:
-    'Se acabaron los consecutivos del rango que autorizó la DIAN. Registra un rango nuevo en Facturación > Resoluciones.',
+    'Se acabaron los consecutivos del rango que autorizó la DIAN. Registra un rango nuevo en Facturación → Impuestos y numeración (en la organización, Resoluciones).',
   FISCAL_DOCUMENT_UNSUPPORTED:
     'Este tipo de documento fiscal aún no está implementado para DIAN propio.',
   FISCAL_PERIOD_CLOSED:
@@ -1134,7 +1135,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_REJECTED_CORRECTION_001:
     'La DIAN rechazó esta factura: antes de reenviarla con el mismo número solo puedes corregir el cliente, los códigos y las descripciones. Si necesitas cambiar cantidades, precios, descuentos o impuestos, anula la factura y vuelve a facturar.',
   INVOICING_RESOLUTION_001:
-    'No hay una resolución activa para numerar facturas. Configura una en Resoluciones.',
+    'No hay una resolución activa para numerar facturas. Configura una en Facturación → Impuestos y numeración (en la organización, Resoluciones).',
   INVOICING_RESOLUTION_002:
     'La resolución se agotó. Crea una nueva resolución para seguir facturando.',
   // Una resolución que ya numeró documentos es evidencia fiscal: se desactiva,
@@ -1362,7 +1363,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_PREVALIDATION_001:
     'Las cuentas del documento no cuadran y la DIAN lo rechazaría. Revisa los descuadres señalados: normalmente basta con volver a guardar el documento para que se recalculen los totales.',
   INVOICING_PREVALIDATION_002:
-    'La resolución de numeración no respalda este documento: revisa su vigencia, su rango y que el prefijo coincida con el número emitido. Se corrige en Facturación → Resoluciones.',
+    'La resolución de numeración no respalda este documento: revisa su vigencia, su rango y que el prefijo coincida con el número emitido. Se corrige en Facturación → Impuestos y numeración (en la organización, Resoluciones).',
   // El caso real: una clave técnica de 38 caracteres hizo rechazar una factura y
   // quemó el consecutivo. El texto dice DÓNDE conseguirla porque quien captura
   // una resolución no tiene por qué saber que son 40 o 64 caracteres.

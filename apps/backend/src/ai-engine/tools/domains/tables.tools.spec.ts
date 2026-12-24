@@ -88,6 +88,7 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
         findAll: jest.fn(),
         floorMap: jest.fn(),
         getQr: jest.fn(),
+        getExistingQr: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
         remove: jest.fn(),
@@ -581,7 +582,7 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
             pos_x: 10,
             pos_y: 20,
           }),
-          getQr: jest.fn().mockResolvedValue({
+          getExistingQr: jest.fn().mockResolvedValue({
             public_url: 'https://tienda.vendix.co/m/abc',
             qr_data_url: 'data:image/png;base64,AAA',
           }),

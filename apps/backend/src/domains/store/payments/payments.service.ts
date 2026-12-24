@@ -626,6 +626,94 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * Por dónde vuelve el dinero de un pago: por su pasarela (`refundPayment`) o
+   * por la caja de la tienda (flujo de devolución de la orden). Solo lectura.
+   */
+  async getRefundChannel(paymentId: string, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { transaction_id: paymentId },
+      select: {
+        id: true,
+        order_id: true,
+        orders: { select: { order_number: true, store_id: true } },
+        store_payment_method: {
+          select: { system_payment_method: { select: { type: true } } },
+        },
+      },
+    });
+    if (!payment) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    await this.validateUserAccess(user, payment.orders.store_id);
+    const method_type =
+      payment.store_payment_method?.system_payment_method?.type ?? null;
+    return {
+      payment_row_id: payment.id,
+      order_id: payment.order_id,
+      order_number: payment.orders.order_number,
+      method_type,
+      channel: this.isCounterRefund(method_type)
+        ? ('order_flow' as const)
+        : ('gateway' as const),
+    };
+  }
+
+  /**
+   * Última devolución GUARDADA de un pago. No le pregunta a la pasarela, que
+   * responde «failed» si no contesta y «cancelled» cuando sí devolvió. Se busca
+   * por la fila del pago: devolver puede cambiarle el `transaction_id`.
+   */
+  async getSavedRefund(paymentRowId: number, user: any) {
+    const refund = await this.prisma.refunds.findFirst({
+      where: { payment_id: paymentRowId },
+      orderBy: { id: 'desc' },
+      select: {
+        id: true,
+        state: true,
+        amount: true,
+        withholding_reversed: true,
+        orders: { select: { order_number: true, store_id: true } },
+      },
+    });
+    if (!refund) return null;
+    await this.validateUserAccess(user, refund.orders.store_id);
+    return {
+      id: refund.id,
+      state: refund.state,
+      // El dinero que salió: `amount` incluye la retención que solo se reversó.
+      amount:
+        Math.round(
+          (Number(refund.amount) - Number(refund.withholding_reversed ?? 0)) * 100,
+        ) / 100,
+      order_number: refund.orders.order_number,
+    };
+  }
+
+  /** Pago GUARDADO por su `transaction_id`, sin preguntarle a la pasarela. */
+  async getSavedPayment(paymentId: string, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { transaction_id: paymentId },
+      select: {
+        state: true,
+        amount: true,
+        order_id: true,
+        orders: { select: { order_number: true, store_id: true } },
+      },
+    });
+    if (!payment) return null;
+    await this.validateUserAccess(user, payment.orders.store_id);
+    return {
+      state: payment.state,
+      amount: Number(payment.amount),
+      order_id: payment.order_id,
+      order_number: payment.orders.order_number,
+    };
+  }
+
+  /** B05: efectivo, transferencia y tarjeta manual se devuelven por la caja. */
+  private isCounterRefund(methodType?: string | null): boolean {
+    return !!methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType);
+  }
+
   async refundPayment(
     paymentId: string,
     refundPaymentDto: RefundPaymentDto,
@@ -656,7 +744,7 @@ export class PaymentsService {
       // pasarelas (el dinero vuelve por el proveedor, no por el cajón).
       const methodType = (payment as any).store_payment_method
         ?.system_payment_method?.type as string | undefined;
-      if (methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType)) {
+      if (this.isCounterRefund(methodType)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_REFUND_USE_ORDER_FLOW,
           'Este pago es de mostrador: reembólsalo desde la orden (POST /store/orders/:id/flow/refund).',

@@ -244,11 +244,11 @@ describe('list_cost_centers', () => {
       expect(JSON.stringify(answer)).not.toMatch(/"id"|\b1[123]\b/);
     }));
 
-  it('una tienda nueva sin centros recibe los tres sembrados', () =>
+  it('una tienda nueva sin centros ve los tres de siempre sin que la consulta los guarde', () =>
     scope(async () => {
       const { registry, db } = build({ centers: [] });
       const answer = await read(registry, 'list_cost_centers');
-      expect(db.cost_centers.createMany).toHaveBeenCalledTimes(1);
+      expect(db.cost_centers.createMany).not.toHaveBeenCalled();
       expect(answer.cost_centers.map((c: any) => c.name).sort()).toEqual(['Administrativo', 'Operativo', 'Ventas']);
     }));
 

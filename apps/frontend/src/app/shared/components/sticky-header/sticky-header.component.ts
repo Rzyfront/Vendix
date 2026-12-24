@@ -16,6 +16,7 @@ import { Params, RouterLink, RouterLinkActive } from '@angular/router';
 import { IconComponent } from '../icon/icon.component';
 import { ButtonComponent } from '../button/button.component';
 import { BadgeComponent, type BadgeVariant } from '../badge/badge.component';
+import { EMBEDDED_FRAME } from './embedded-frame.token';
 import { ListUrlStateService } from '../../services/list-url-state.service';
 
 export interface StickyHeaderActionButton {
@@ -80,8 +81,11 @@ export type StickyHeaderBadgeColor =
   ],
   templateUrl: './sticky-header.component.html',
   styleUrls: ['./sticky-header.component.scss'],
+  host: { '[class.is-embedded]': 'embedded' },
 })
 export class StickyHeaderComponent implements AfterViewInit {
+  /** Inside a screen with its own header: only the tabs and the actions. */
+  protected readonly embedded = inject(EMBEDDED_FRAME, { optional: true }) === true;
   title = input.required<string>();
   subtitle = input<string>('');
   icon = input<string>('box');
@@ -140,6 +144,10 @@ export class StickyHeaderComponent implements AfterViewInit {
 
   readonly visibleTabs = computed(() =>
     this.tabs().filter((tab) => tab.visible !== false),
+  );
+
+  protected readonly hasVisibleActions = computed(() =>
+    this.actions().some((action) => action.visible !== false),
   );
 
   constructor() {

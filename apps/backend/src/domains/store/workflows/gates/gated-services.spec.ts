@@ -485,7 +485,7 @@ describe('governed domain services (P1.3)', () => {
             { approval: { status: 'approved', gate: { id: 5 } } as never },
           ),
         ),
-      ).rejects.toMatchObject({ errorCode: 'WORKFLOW_APPROVAL_PENDING' });
+      ).rejects.toMatchObject({ errorCode: 'WORKFLOW_APPROVAL_USED' });
       expect(mockEnforce).not.toHaveBeenCalled();
       expect(callerTx.workflow_approval_gates.updateMany).toHaveBeenCalledWith({
         where: { id: 5, status: 'approved', consumed_at: null },

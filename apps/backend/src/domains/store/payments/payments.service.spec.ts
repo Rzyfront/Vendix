@@ -932,6 +932,57 @@ describe('PaymentsService', () => {
       },
     );
 
+    it.each([
+      ['cash', 'order_flow'],
+      ['bank_transfer', 'order_flow'],
+      ['wompi', 'gateway'],
+      ['wallet', 'gateway'],
+    ])('D6: getRefundChannel de %s responde %s', async (type, channel) => {
+      jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
+        id: 9,
+        order_id: 40,
+        orders: { order_number: 'ORD-40', store_id: 1 },
+        store_payment_method: { system_payment_method: { type } },
+      } as any);
+      jest
+        .spyOn(prisma.store_users, 'findMany')
+        .mockResolvedValue([{ store_id: 1 }] as any);
+
+      await expect(service.getRefundChannel('txn_c', mockUser)).resolves.toEqual({
+        payment_row_id: 9,
+        order_id: 40,
+        order_number: 'ORD-40',
+        method_type: type,
+        channel,
+      });
+    });
+
+    it('getSavedRefund lee la devolución guardada, sin la retención y sin preguntar a la pasarela', async () => {
+      const findFirst = (prisma as any).refunds.findFirst as jest.Mock;
+      findFirst.mockResolvedValueOnce({
+        id: 3,
+        state: 'completed',
+        amount: 100000,
+        withholding_reversed: 2500,
+        orders: { order_number: 'ORD-40', store_id: 1 },
+      });
+      jest
+        .spyOn(prisma.store_users, 'findMany')
+        .mockResolvedValue([{ store_id: 1 }] as any);
+      const gateway = jest.spyOn(paymentGateway, 'getPaymentStatus');
+
+      await expect(service.getSavedRefund(9, mockUser)).resolves.toEqual({
+        id: 3,
+        state: 'completed',
+        amount: 97500,
+        order_number: 'ORD-40',
+      });
+      expect(findFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({ where: { payment_id: 9 }, orderBy: { id: 'desc' } }),
+      );
+      expect(gateway).not.toHaveBeenCalled();
+    });
+
     it.each(['wompi', 'wallet'])(
       'B05: gateway %s payments keep the direct refund path',
       async (type) => {

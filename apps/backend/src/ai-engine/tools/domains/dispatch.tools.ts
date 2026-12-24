@@ -8,6 +8,8 @@ import {
 } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { VendixHttpException } from '../../../common/errors';
+import { computeCashCollected } from '../../../domains/store/analytics/analytics-metrics.contract';
+import { readBack } from './read-back';
 import { DispatchRoutesService } from '../../../domains/store/dispatch-routes/dispatch-routes.service';
 import { RouteFlowService } from '../../../domains/store/dispatch-routes/route-flow/route-flow.service';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
@@ -253,6 +255,58 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
     return (route.stops ?? []).filter(
       (s: any) => !TERMINAL_STOP_STATUSES.includes(String(s.status)),
     );
+  }
+
+  /** La planilla leída de nuevo tras una transición: lo que quedó de verdad. */
+  function routeNow(routeId: number, stopId?: number) {
+    return readBack(
+      () => dispatchRoutesService.findOne(routeId),
+      (fresh: any) => {
+        const stop = stopId === undefined ? null : findStop(fresh, stopId);
+        return {
+          planilla: compactRoute(fresh),
+          ...(stop ? { parada: compactStop(stop) } : {}),
+          paradas_sin_liquidar: nonTerminalStops(fresh).length,
+        };
+      },
+      `list_dispatch_routes con route_id ${routeId}`,
+    );
+  }
+
+  /**
+   * La caja contra la que se asienta el recaudo al cerrar. Si la tienda la
+   * exige, el servicio rechaza el cierre sin ella: se pide antes de aprobar.
+   */
+  async function resolveCloseSession(
+    routeId: number,
+    raw: unknown,
+  ): Promise<
+    { ok: true; session: { id: number; name: string } | null } | { ok: false; message: string }
+  > {
+    const { cash_required, sessions } =
+      await routeFlowService.getCloseOptions(routeId);
+    const named = sessions.map((s) => ({
+      id: Number(s.id),
+      name: s.register_name ?? `Caja #${s.register_id}`,
+    }));
+    const options = named.length
+      ? `Cajas abiertas de quien liquida: ${named.map((s) => `${s.name} (cash_register_session_id ${s.id})`).join(', ')}.`
+      : 'Quien liquida no tiene ninguna caja abierta: ábrela primero con open_cash_session.';
+    if (raw === undefined || raw === null) {
+      return cash_required
+        ? {
+            ok: false,
+            message: `Esta tienda exige elegir la caja que recibe el recaudo. ${options}`,
+          }
+        : { ok: true, session: null };
+    }
+    const session = named.find((s) => s.id === Number(raw));
+    return session
+      ? { ok: true, session }
+      : {
+          ok: false,
+          message: `La caja elegida no está abierta a nombre de quien liquida. ${options}`,
+        };
   }
 
   return [
@@ -853,6 +907,11 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             description:
               'Efectivo físico que trae el conductor (requerido para close, ≥0).',
           },
+          cash_register_session_id: {
+            type: 'number',
+            description:
+              'Caja abierta de quien liquida que recibe el recaudo (close). Obligatoria si la tienda exige caja: si falta, la propuesta responde cuáles hay para preguntar.',
+          },
         },
         required: ['action', 'route_id'],
       },
@@ -1124,13 +1183,13 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   'close exige declared_cash (efectivo físico del conductor, ≥0).',
                 );
               }
-              const cashCollected = (route.stops ?? [])
-                .filter((s: any) => (s.payment_method ?? 'cash') === 'cash')
-                .reduce(
-                  (sum: number, s: any) =>
-                    sum + Number(s.collected_amount ?? 0),
-                  0,
-                );
+              const cash = await resolveCloseSession(
+                routeId,
+                args.cash_register_session_id,
+              );
+              if (!cash.ok) return previewError(subject, cash.message);
+              // La misma fórmula con la que cierra el servicio.
+              const cashCollected = computeCashCollected(route.stops ?? []);
               const variance =
                 Math.round((declared - cashCollected) * 100) / 100;
               return {
@@ -1149,6 +1208,16 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                     from: null,
                     to: declared,
                   },
+                  ...(cash.session
+                    ? [
+                        {
+                          field: 'cash_register_session_id',
+                          label: 'Caja que recibe el recaudo',
+                          from: null,
+                          to: cash.session.name,
+                        },
+                      ]
+                    : []),
                   {
                     field: 'cash_variance',
                     label: 'Varianza proyectada',
@@ -1284,6 +1353,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 paradas: (updated.stops ?? []).length,
                 next_step:
                   'En ruta, marca cada parada con start y liquídala con settle (o libérala con release).',
+                ...(await routeNow(routeId)),
               });
             }
             case 'start': {
@@ -1304,6 +1374,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 ...(route.status === 'dispatched'
                   ? { planilla_auto: 'dispatched → in_transit' }
                   : {}),
+                ...(await routeNow(routeId, Number(stop.id))),
               });
             }
             case 'settle': {
@@ -1356,6 +1427,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 retencion: Number(updated.withholding_amount ?? 0),
                 next_step:
                   'Cuando todas las paradas estén liquidadas o liberadas, cierra con close + declared_cash.',
+                ...(await routeNow(routeId, Number(stop.id))),
               });
             }
             case 'release': {
@@ -1377,6 +1449,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 transicion: `${stop.status} → released`,
                 next_step:
                   'La remisión quedó libre: puedes asignarla a otra planilla en borrador.',
+                ...(await routeNow(routeId, Number(stop.id))),
               });
             }
             case 'close': {
@@ -1392,7 +1465,20 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   'Lista las paradas pendientes con list_dispatch_routes + route_id.',
                 );
               }
+              const cash = await resolveCloseSession(
+                routeId,
+                args.cash_register_session_id,
+              );
+              if (!cash.ok) {
+                return toolError(
+                  cash.message,
+                  'Pregunta qué caja recibe el recaudo y vuelve a proponer el cierre.',
+                );
+              }
               const validated = toValidatedDto(CloseDispatchRouteDto, {
+                ...(cash.session
+                  ? { cash_register_session_id: cash.session.id }
+                  : {}),
                 ...(args.declared_cash !== undefined
                   ? { declared_cash: args.declared_cash }
                   : {}),
@@ -1409,6 +1495,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 declarado: Number(updated.declared_cash ?? 0),
                 recaudado: Number(updated.total_collected ?? 0),
                 varianza: Number(updated.cash_variance ?? 0),
+                ...(await routeNow(routeId)),
               });
             }
             case 'void': {
@@ -1431,6 +1518,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 planilla: updated.route_number ?? routeId,
                 transicion: '→ voided',
+                ...(await routeNow(routeId)),
               });
             }
             default:
