@@ -52,7 +52,7 @@ const TABS: ScrollableTab[] = [
           iconTone="purple"
           title="Preferencias generales"
           [collapsible]="true"
-          [expanded]="false"
+          [expanded]="preferencesRequested()"
           hint="Sonido por defecto, silencio y volumen, correo al personal y tus preferencias personales. Tus preferencias personales se guardan al instante; los ajustes de toda la tienda, con «Guardar Cambios».">
           <app-notifications-settings-form
             [settings]="store.settings().notifications"
@@ -99,6 +99,12 @@ export class NotificationsSettingsPage {
   private readonly section = toSignal(
     inject(ActivatedRoute).queryParamMap.pipe(map((params) => params.get('seccion'))),
     { initialValue: null },
+  );
+
+  /** A link to «Preferencias generales» finds it unfolded. */
+  protected readonly preferencesRequested = toSignal(
+    inject(ActivatedRoute).fragment.pipe(map((fragment) => fragment === 'section-notifications')),
+    { initialValue: false },
   );
 
   constructor() {
