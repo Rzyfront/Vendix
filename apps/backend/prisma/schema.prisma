@@ -3031,6 +3031,15 @@ model import_sources {
   chat_attachment_kept    String?         @db.VarChar(8)
   // Claves S3 del adjunto de Vex pendientes de borrar (§10.2).
   chat_attachment_s3_keys Json?
+  // Original conservado (D21, §18.2): copia en imports-archive/ hecha al
+  // confirmar. archive_key sin archived_at = copia sin verificar. Los hijos de
+  // «Reintentar» y los hermanos de «Dividir» comparten la clave.
+  archive_key             String?         @db.VarChar(512)
+  archive_version_id      String?         @db.VarChar(255)
+  archived_at             DateTime?       @db.Timestamptz(6)
+  // Lo eliminó el dueño: vale para todas las fuentes con esa clave.
+  archive_deleted_at      DateTime?       @db.Timestamptz(6)
+  archive_deleted_by      Int?
   row_count_estimate      Int?
   pages_total             Int?
   pages_done              Int?
@@ -3053,6 +3062,7 @@ model import_sources {
   // De la F0: barrido de ImportCleanupService (deleted_at null + created_at).
   @@index([deleted_at, created_at])
   @@index([split_group_id])
+  @@index([store_id, archive_key])
   @@map("import_sources")
 }
 

@@ -19,6 +19,7 @@ import {
   LEGACY_TEMP_PREFIXES,
   LEGACY_TEMP_RETENTION_DAYS,
 } from './import-cleanup.constants';
+import { ImportSourceArchiveReleaseService } from './import-source-archive-release.service';
 import { ImportSourceDisposalService } from './import-source-disposal.service';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -47,6 +48,10 @@ export interface ImportCleanupSummary {
   sources_failed: number;
   /** Vex chat attachments decided (deleted, kept because linked, or missing). */
   chat_attachments: number;
+  /** Kept copies deleted because their run ended without loading (D21, u6-01). */
+  archives_released: number;
+  /** Kept copies S3 did not let go (retried by the next sweep). */
+  archives_failed: number;
   /** Steps that threw (logged); the other steps still ran. */
   errors: string[];
 }
@@ -66,9 +71,11 @@ export interface LegacyTempPrefixResult {
  *
  * - Unconfirmed runs past 24 h become `expired`; staging goes 24 h after an
  *   unconfirmed or cancelled run starts and 7 days after a load finishes.
- * - The original file and everything under the run's S3 prefix go when the
- *   run ends and at 72 h at most (D5): `ImportSourceDisposalService` (u2-06),
- *   whose sweep this job runs; the `import_sources` row keeps `sha256`,
+ * - The working copy in `imports/` and everything under the run's S3 prefix
+ *   go when the run ends and at 72 h at most: `ImportSourceDisposalService`
+ *   (u2-06), whose sweep this job runs. The original a confirmed run keeps in
+ *   `imports-archive/` (D21, u6-01) stays; `ImportSourceArchiveReleaseService`
+ *   only deletes the ones of runs that ended without loading; the `import_sources` row keeps `sha256`,
  *   name, size and type.
  * - At the end of the undo window (Q2, 7 days) `before` and `receipt` become
  *   null; the item row stays as the audit trail.
@@ -89,6 +96,7 @@ export class ImportCleanupService implements OnModuleInit {
     private readonly prisma: StorePrismaService,
     private readonly s3: S3Service,
     @Optional() private readonly disposal?: ImportSourceDisposalService,
+    @Optional() private readonly archives?: ImportSourceArchiveReleaseService,
   ) {}
 
   /** Without the disposal the hourly sweep deletes no original (D5): say it once at boot. */
@@ -96,6 +104,11 @@ export class ImportCleanupService implements OnModuleInit {
     if (!this.disposal) {
       this.logger.warn(
         'ImportSourceDisposalService is not available: the import originals are NOT deleted (D5)',
+      );
+    }
+    if (!this.archives) {
+      this.logger.warn(
+        'ImportSourceArchiveReleaseService is not available: cancelled imports keep their copy (D21)',
       );
     }
   }
@@ -110,6 +123,8 @@ export class ImportCleanupService implements OnModuleInit {
       sources_deleted: 0,
       sources_failed: 0,
       chat_attachments: 0,
+      archives_released: 0,
+      archives_failed: 0,
       errors: [],
     };
 
@@ -132,6 +147,12 @@ export class ImportCleanupService implements OnModuleInit {
       summary.sources_failed = r.sources_failed;
       summary.chat_attachments = r.chat_attachments;
     });
+    await this.step(summary, 'archive-copies', async () => {
+      if (!this.archives) return;
+      const r = await this.archives.sweep(now);
+      summary.archives_released = r.released;
+      summary.archives_failed = r.failed;
+    });
 
     const touched =
       summary.runs_expired +
@@ -139,14 +160,17 @@ export class ImportCleanupService implements OnModuleInit {
       summary.undo_items_cleared +
       summary.sources_deleted +
       summary.sources_failed +
-      summary.chat_attachments;
+      summary.chat_attachments +
+      summary.archives_released +
+      summary.archives_failed;
     if (touched > 0) {
       this.logger.log(
         `Import retention: expired=${summary.runs_expired} ` +
           `staging_runs=${summary.staging_runs} staging_rows=${summary.staging_rows} ` +
           `undo_cleared=${summary.undo_items_cleared} ` +
           `files_deleted=${summary.sources_deleted} files_failed=${summary.sources_failed} ` +
-          `chat_attachments=${summary.chat_attachments}`,
+          `chat_attachments=${summary.chat_attachments} ` +
+          `copies_released=${summary.archives_released} copies_failed=${summary.archives_failed}`,
       );
     }
     return summary;

@@ -141,7 +141,9 @@ function build(opts: { tokensCap?: number; handlers?: ReturnType<typeof fakeHand
   const queue = { add: jest.fn(async () => undefined) };
   const ingest = { presignUpload: jest.fn(), storeSmallSource: jest.fn(), copyVexAttachment: jest.fn() };
   const launcher = { launch: jest.fn(async () => undefined) };
-  const lifecycle = new ImportRunLifecycleService(prisma, queue as any, access, view, decisions, ingest as any, launcher as any);
+  // The copy of the original (D21) has its own spec (`archive/`); here it always succeeds.
+  const archive = { secure: jest.fn(async () => []), discardIfEnded: jest.fn(async () => undefined) };
+  const lifecycle = new ImportRunLifecycleService(prisma, queue as any, access, view, decisions, ingest as any, launcher as any, archive as any);
   for (const h of [products, accounts, customers, suppliers]) h.validateRows.mockClear();
   return { db, prisma, repo, registry, access, decisions, validation, view, staging, writer, lifecycle, queue, launcher, capabilities, ingest };
 }

@@ -59,6 +59,7 @@ export class MemoryImportDb {
   readonly tables: Record<string, Row[]> = {
     import_runs: [],
     import_sources: [],
+    import_tables: [],
     import_staging_rows: [],
     import_run_items: [],
     ai_attachments: [],

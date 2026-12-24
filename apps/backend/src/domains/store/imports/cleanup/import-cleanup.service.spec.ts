@@ -228,6 +228,8 @@ describe('ImportCleanupService', () => {
           sources_deleted: 1,
           sources_failed: 0,
           chat_attachments: 0,
+          archives_released: 0,
+          archives_failed: 0,
           chat_keys_purged: 0,
         }),
       };

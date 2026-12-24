@@ -253,6 +253,20 @@ export const IMPORT_S3_PURGE_MAX_PAGES = 20;
  */
 export const IMPORT_S3_PURGE_CONCURRENCY = 10;
 
+// ─── Kept originals (D21, §18.2, u6-01) ─────────────────────────────────────
+
+/** Sources read per sweep to find copies of runs that ended without loading. */
+export const IMPORT_ARCHIVE_RELEASE_BATCH = 200;
+
+/**
+ * An unverified copy (`archive_key` without `archived_at`) of a run that
+ * ended less than this ago may still be being written by its confirmation.
+ */
+export const IMPORT_ARCHIVE_UNVERIFIED_GRACE_MINUTES = 15;
+
+/** Hours after the end of the run from which a failed release alerts (hourly retries before). */
+export const IMPORT_ARCHIVE_RELEASE_ALERT_HOURS = 5;
+
 /**
  * Hours after the end of a load whose chat attachment is still undecided
  * (every decision failed) that raise the `chat_decision` alert on each

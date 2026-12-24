@@ -222,7 +222,9 @@ export function importVexAttachmentId(originRef: string | null | undefined): num
 }
 
 /**
- * D5 (§11.3, §4.4, SP22, u2-06): the original file of an import, everything
+ * §11.3, §4.4, SP22 (u2-06): the WORKING copy of an import's file (the
+ * original a confirmed run keeps lives in `imports-archive/`, D21, u6-01, and
+ * this service never touches it), everything
  * derived from it under `imports/<org>/<store>/<public_id>/` (`pages/` of
  * u4-02 included) and, once the load is over, the Vex chat attachment it
  * came from.

@@ -20,12 +20,13 @@ export interface S3PurgeResult {
  * `'null'`, which S3 accepts as the null version. The versions of a page go
  * `IMPORT_S3_PURGE_CONCURRENCY` at a time. Throws on the first S3 error (the
  * caller records the failed attempt); deleting what is already gone is a
- * no-op, so a retry after a partial run is safe.
+ * no-op, so a retry after a partial run is safe. With `exactKey` only the
+ * object named `prefix` goes, not the ones whose key merely starts like it.
  */
 export async function purgeS3Versions(
   s3: S3VersionPurger,
   prefix: string,
-  opts: { maxPages?: number; concurrency?: number } = {},
+  opts: { maxPages?: number; concurrency?: number; exactKey?: boolean } = {},
 ): Promise<S3PurgeResult> {
   const maxPages = opts.maxPages ?? IMPORT_S3_PURGE_MAX_PAGES;
   const concurrency = Math.max(1, opts.concurrency ?? IMPORT_S3_PURGE_CONCURRENCY);
@@ -34,8 +35,9 @@ export async function purgeS3Versions(
   let versionIdMarker: string | undefined;
   for (let page = 0; page < maxPages; page++) {
     const listed = await s3.listObjectVersions(prefix, { keyMarker, versionIdMarker });
-    for (let i = 0; i < listed.versions.length; i += concurrency) {
-      const chunk = listed.versions.slice(i, i + concurrency);
+    const versions = opts.exactKey ? listed.versions.filter((v) => v.key === prefix) : listed.versions;
+    for (let i = 0; i < versions.length; i += concurrency) {
+      const chunk = versions.slice(i, i + concurrency);
       await Promise.all(chunk.map((v) => s3.deleteFile(v.key, v.version_id)));
       deleted += chunk.length;
     }

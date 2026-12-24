@@ -44,6 +44,7 @@ import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
 import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-adjustments.module';
 import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory-adjustments-import-targets.registrar';
+import { ImportCleanupModule } from './cleanup/import-cleanup.module';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 import { ImportApplyLauncher } from './staging/import-apply-launcher';
@@ -115,6 +116,8 @@ import { ImportReportsService } from './reports/import-reports.service';
     AiIngestModule,
     ImportIngestModule,
     ImportAiModule,
+    // Release of the kept originals (`ImportSourceArchiveService`, u6-01).
+    ImportCleanupModule,
     // Writer of the stock target (`InventoryAdjustmentsService`).
     InventoryAdjustmentsModule,
     BullModule.registerQueue(
