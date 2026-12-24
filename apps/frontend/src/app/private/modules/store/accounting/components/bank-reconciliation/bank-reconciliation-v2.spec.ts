@@ -8,13 +8,20 @@ import { DialogService, ToastService } from '../../../../../../shared/components
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { ChartAccountLookupService } from '../../../../../../shared/services/chart-account-lookup.service';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
+import { StoreSettingsService } from '../../../settings/general/services/store-settings.service';
 import {
+  ReconciliationAdjustments,
   ReconciliationReview,
   StatementPreview,
 } from '../../interfaces/accounting.interface';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import { newBankReconciliationMatch } from './bank-reconciliation-v2.guard';
 import { ReconciliationListComponent } from './reconciliation-list.component';
+import { ReconciliationAdjustmentsComponent } from './reconciliation-adjustments.component';
+import { ReconciliationManualAdjustmentModalComponent } from './reconciliation-manual-adjustment-modal.component';
+import { ReconciliationNoteModalComponent } from './reconciliation-note-modal.component';
 import { ReconciliationMatchModalComponent } from './reconciliation-match-modal.component';
 import { ReconciliationReviewComponent } from './reconciliation-review.component';
 import { StatementImportModalComponent } from './statement-import-modal.component';
@@ -22,6 +29,18 @@ import { StatementFilesComponent } from './statement-files.component';
 import { suggestColumnMapping } from './statement-columns.util';
 
 const ok = <T>(data: T) => of({ success: true, data }) as Observable<any>;
+
+const adjustments = (
+  over: Partial<ReconciliationAdjustments> = {},
+): ReconciliationAdjustments => ({
+  can_adjust: true,
+  ai: 'off',
+  can_ask_ai: 0,
+  causes: [],
+  proposals: [],
+  applied: [],
+  ...over,
+});
 
 /** Extracto inventado: 100 + 50 = 150. */
 const statementPreview = (
@@ -64,6 +83,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
   let service: jasmine.SpyObj<BankReconciliationService>;
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
+  let settings: jasmine.SpyObj<StoreSettingsService>;
   let allowed = true;
 
   const setup = (enabled = true) => {
@@ -91,6 +111,13 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         'completeReconciliation',
         'previewImport',
         'importStatement',
+        'getAdjustments',
+        'approveAdjustments',
+        'createManualAdjustment',
+        'discardAdjustment',
+        'explainWithAi',
+        'reopenReconciliation',
+        'getClosingReport',
       ],
     );
     service.getCapabilities.and.returnValue(
@@ -102,6 +129,15 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
     service.createReconciliation.and.returnValue(ok({ id: 9 }));
     service.runAutoMatch.and.returnValue(ok({ total_matched: 0 }));
     service.createGroupMatch.and.returnValue(ok({ matched: 1 }));
+    service.getAdjustments.and.returnValue(ok(adjustments()));
+    service.approveAdjustments.and.returnValue(ok({ entry_numbers: ['AE-9'] }));
+    service.discardAdjustment.and.returnValue(ok(null));
+    service.createManualAdjustment.and.returnValue(ok({ entry_numbers: ['AE-9'] }));
+    settings = jasmine.createSpyObj<StoreSettingsService>(
+      'StoreSettingsService',
+      ['saveSettingsNow'],
+    );
+    settings.saveSettingsNow.and.returnValue(ok({}));
     toast = jasmine.createSpyObj<ToastService>('ToastService', [
       'success',
       'error',
@@ -117,6 +153,16 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         { provide: BankReconciliationService, useValue: service },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
+        { provide: StoreSettingsService, useValue: settings },
+        { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
+        {
+          provide: ChartAccountLookupService,
+          useValue: {
+            search: () => of({ items: [], total: 0, hasMore: false }),
+            resolveById: (id: number) =>
+              of({ id, code: '530505', name: 'Comisiones', accepts_entries: true }),
+          },
+        },
         { provide: AuthFacade, useValue: { hasPermission: () => allowed } },
         {
           provide: BulkUploadLogService,
@@ -266,6 +312,29 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       'Esta conciliación bancaria ya se completó y no se puede modificar.',
     );
     expect(service.getReconciliations).toHaveBeenCalledTimes(2);
+  });
+
+  it('P11 · permitir reabrir: solo con el interruptor y el permiso, y vuelve si falla', () => {
+    setup();
+    const list = TestBed.createComponent(
+      ReconciliationListComponent,
+    ).componentInstance;
+    expect(list.canSetReopen()).toBeTrue();
+    list.setAllowReopen(false);
+    expect(settings.saveSettingsNow).toHaveBeenCalledOnceWith({
+      bank_reconciliation: { allow_reopen: false },
+    });
+    expect(list.allowReopen()).toBeFalse();
+    settings.saveSettingsNow.and.returnValue(throwError(() => new Error('x')));
+    list.setAllowReopen(true);
+    expect(list.allowReopen()).toBeFalse();
+    TestBed.resetTestingModule();
+    setup(false);
+    expect(
+      TestBed.createComponent(
+        ReconciliationListComponent,
+      ).componentInstance.canSetReopen(),
+    ).toBeFalse();
   });
 
   it('unos centavos de diferencia se muestran, solo en la conciliación nueva', () => {
@@ -745,12 +814,20 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(all('bank-line').length).toBe(1);
       expect(text()).toContain('Saldo en libros$70');
       expect(text()).toContain('Diferencia$30');
-      expect(button('Completar')?.disabled).toBeTrue();
     });
 
-    it('H4 · «Completar» se enciende cuando todo cuadra', () => {
+    it('H4 · «Completar» se apaga si la cuenta no se puede comparar', () => {
       render({ can_complete: true });
       expect(button('Completar')?.disabled).toBeFalse();
+      TestBed.resetTestingModule();
+      render({
+        books: {
+          status: 'missing_ledger_account',
+          balance: null,
+          difference: null,
+        },
+      });
+      expect(button('Completar')?.disabled).toBeTrue();
     });
 
     const suggestion = {
@@ -1112,7 +1189,302 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(service.completeReconciliation).not.toHaveBeenCalled();
       dialog.confirm.and.resolveTo(true);
       await component.complete();
-      expect(service.completeReconciliation).toHaveBeenCalledOnceWith(1);
+      expect(service.completeReconciliation).toHaveBeenCalledOnceWith(
+        1,
+        undefined,
+      );
+    });
+
+    const child = <T>(type: new (...args: never[]) => T): T =>
+      fixture.debugElement.query(By.directive(type)).componentInstance as T;
+    const fee = (over: object = {}) => ({
+      key: 'bank_fee',
+      concept: 'bank_fee',
+      label: 'Comisión del banco',
+      reason: 'La descripción dice comisión',
+      source: 'rules' as const,
+      confidence: 0.95,
+      amount: -30,
+      bank_transaction_ids: [1, 2],
+      supports: [],
+      account: { id: 50, code: '530505', name: 'Comisiones' },
+      account_fixed: false,
+      ...over,
+    });
+    const feeLines = [1, 2].map((id) => ({
+      ...review().bank_transactions[0],
+      id,
+      description: `Cuota ${id}`,
+      amount: id * 10,
+      type: 'debit' as const,
+    }));
+    const renderAdjustments = (over: Partial<ReconciliationAdjustments>) => {
+      const component = render({ bank_transactions: feeLines });
+      service.getAdjustments.and.returnValue(ok(adjustments(over)));
+      component.load();
+      fixture.detectChanges();
+      return component;
+    };
+
+    it('E4 · con pendientes se cierra con una nota y se ve qué queda', async () => {
+      const component = render();
+      service.completeReconciliation.and.returnValue(ok({}));
+      await component.complete();
+      fixture.detectChanges();
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(all('pending-item').length).toBe(3);
+      const modal = child(ReconciliationNoteModalComponent);
+      modal.confirm();
+      expect(service.completeReconciliation).not.toHaveBeenCalled();
+      modal.text.set('  Llegan en diciembre ');
+      modal.confirm();
+      expect(service.completeReconciliation).toHaveBeenCalledOnceWith(
+        1,
+        'Llegan en diciembre',
+      );
+      fixture.detectChanges();
+      expect(component.noteFor()).toBeNull();
+    });
+
+    it('E4 · si el cierre falla, la nota no se pierde', async () => {
+      const component = render();
+      service.completeReconciliation.and.returnValue(
+        throwError(() => new Error('x')),
+      );
+      await component.complete();
+      fixture.detectChanges();
+      const modal = child(ReconciliationNoteModalComponent);
+      modal.text.set('Nota');
+      modal.confirm();
+      fixture.detectChanges();
+      expect(child(ReconciliationNoteModalComponent).text()).toBe('Nota');
+    });
+
+    it('E4 · la nota no tapa un cruce que ya no es válido', async () => {
+      const component = render({ has_invalid_matches: true });
+      await component.complete();
+      expect(component.noteFor()).toBeNull();
+      expect(component.activeTab()).toBe('review');
+      expect(toast.warning).toHaveBeenCalled();
+    });
+
+    const closed: Partial<ReconciliationReview> = {
+      status: 'completed',
+      can_reopen: true,
+      bank_transactions: [],
+      supports: [],
+      closing_pending: {
+        bank: [{ date: '2026-11-29', description: 'Abono suelto', amount: 80 }],
+        records: [
+          { date: '2026-11-30', label: 'AE-3', description: '', amount: -20 },
+        ],
+      },
+      closings: [
+        {
+          id: 4,
+          closed_at: '2026-12-02T15:00:00.000Z',
+          closed_by: 'Persona inventada',
+          note: 'Llegan en diciembre',
+          reopened_at: null,
+          reopened_by: null,
+          reopen_reason: null,
+        },
+      ],
+    };
+
+    it('E4 · lo cerrado muestra su nota y lo que quedó pendiente', () => {
+      render(closed);
+      expect(all('closing')[0].textContent).toContain('Llegan en diciembre');
+      tab('Sin explicación (2)');
+      expect(all('closed-pending').length).toBe(2);
+      expect(button('Completar')).toBeUndefined();
+      expect(all('balances')[0].textContent).toMatch(/Sin cruzar\s*2/);
+    });
+
+    it('E4 · reabrir pide un motivo; sin permiso no aparece', () => {
+      const component = render(closed);
+      service.reopenReconciliation.and.returnValue(ok({}));
+      button('Reabrir')!.click();
+      fixture.detectChanges();
+      const modal = child(ReconciliationNoteModalComponent);
+      modal.text.set('uno');
+      modal.confirm();
+      expect(service.reopenReconciliation).not.toHaveBeenCalled();
+      modal.text.set('Faltó un pago');
+      modal.confirm();
+      expect(service.reopenReconciliation).toHaveBeenCalledOnceWith(
+        1,
+        'Faltó un pago',
+      );
+      expect(component.noteFor()).toBeNull();
+
+      TestBed.resetTestingModule();
+      render({ ...closed, can_reopen: false });
+      expect(button('Reabrir')).toBeUndefined();
+      TestBed.resetTestingModule();
+      render(closed);
+      allowed = false;
+      fixture.componentInstance.review.set(review(closed));
+      fixture.detectChanges();
+      expect(button('Reabrir')).toBeUndefined();
+    });
+
+    it('E4 · dos toques descargan un solo informe', () => {
+      const component = render(closed);
+      const blob = new Subject<Blob>();
+      service.getClosingReport.and.returnValue(blob);
+      component.downloadReport(4);
+      component.downloadReport(4);
+      expect(service.getClosingReport.calls.allArgs()).toContain([1, 4]);
+      expect(component.downloading()).toBeTrue();
+      blob.error(new Error('x'));
+    });
+
+    it('E3 · un ajuste por concepto: detalle, dejar por fuera y aprobar', async () => {
+      renderAdjustments({ proposals: [fee()] });
+      tab('Ajustes (1)');
+      expect(all('proposal-amount')[0].textContent).toContain('-$30');
+      const list = child(ReconciliationAdjustmentsComponent);
+      list.toggleOpen('bank_fee');
+      list.toggleLine(1);
+      fixture.detectChanges();
+      expect(all('proposal-amount')[0].textContent).toContain('-$20');
+      dialog.confirm.and.resolveTo(false);
+      await list.approve(list.cards());
+      expect(service.approveAdjustments).not.toHaveBeenCalled();
+      dialog.confirm.and.resolveTo(true);
+      await list.approve(list.cards());
+      expect(service.approveAdjustments).toHaveBeenCalledOnceWith(1, [
+        {
+          key: 'bank_fee',
+          bank_transaction_ids: [2],
+          account_id: 50,
+          amount: -20,
+        },
+      ]);
+    });
+
+    it('E3 · doble toque en aprobar envía una sola vez', async () => {
+      renderAdjustments({ proposals: [fee()] });
+      tab('Ajustes');
+      const answer = new Subject<any>();
+      service.approveAdjustments.and.returnValue(answer);
+      dialog.confirm.and.resolveTo(true);
+      const list = child(ReconciliationAdjustmentsComponent);
+      await Promise.all([list.approve(list.cards()), list.approve(list.cards())]);
+      fixture.detectChanges();
+      await list.approve(list.cards());
+      expect(dialog.confirm).toHaveBeenCalledTimes(1);
+      expect(service.approveAdjustments).toHaveBeenCalledTimes(1);
+      answer.complete();
+    });
+
+    it('E3 · en bloque: solo los que tienen cuenta', async () => {
+      renderAdjustments({
+        proposals: [
+          fee(),
+          fee({ key: 'gmf', label: '4×1000', bank_transaction_ids: [2], amount: -20 }),
+          fee({ key: 'rounding', bank_transaction_ids: [], amount: 5, account: null }),
+        ],
+      });
+      tab('Ajustes (3)');
+      const list = child(ReconciliationAdjustmentsComponent);
+      list.toggleAll();
+      fixture.detectChanges();
+      expect(button('Aprobar (2)')).toBeDefined();
+      list.setAccount('rounding', 77);
+      list.toggleAll();
+      expect(list.chosen().map((card) => card.account_id)).toEqual([50, 50, 77]);
+    });
+
+    it('E3 · sin permiso de contabilizar se ve, pero no se aprueba', () => {
+      renderAdjustments({ proposals: [fee()] });
+      allowed = false;
+      fixture.componentInstance.adjustments.set(
+        adjustments({ proposals: [fee()] }),
+      );
+      tab('Ajustes');
+      expect(all('proposal').length).toBe(1);
+      expect(button('Aprobar')).toBeUndefined();
+      expect(button('Descartar')).toBeUndefined();
+    });
+
+    it('E3 · sin contabilidad no hay ajustes ni aunque lleguen', () => {
+      render({ basis: 'sales', books: null });
+      expect(text()).not.toContain('Ajustes');
+      expect(button('Registrar ajuste')).toBeUndefined();
+    });
+
+    it('E3 · muestra la causa y las ventas posibles, con enlace', () => {
+      const component = render({ supports: [] });
+      component.adjustments.set(
+        adjustments({
+          causes: [
+            {
+              bank_transaction_id: 1,
+              kind: 'unrecorded_payment',
+              label: 'Pago sin registrar',
+              reason: 'Hay una venta por este valor',
+              source: 'rules',
+              candidates: [{ kind: 'order', id: 12, label: 'Venta 12 por cobrar' }],
+            },
+          ],
+        }),
+      );
+      tab('Sin explicación');
+      expect(all('cause')[0].textContent).toContain('Pago sin registrar');
+      expect(all('cause')[0].querySelector('a')!.getAttribute('href')).toBe(
+        '/admin/orders/12',
+      );
+    });
+
+    it('E3 · un movimiento sin reconocer se ajusta a mano', () => {
+      const component = render();
+      tab('Sin explicación');
+      button('Registrar ajuste')!.click();
+      fixture.detectChanges();
+      const modal = child(ReconciliationManualAdjustmentModalComponent);
+      modal.confirm();
+      expect(service.createManualAdjustment).not.toHaveBeenCalled();
+      modal.account.set(50);
+      modal.confirm();
+      expect(service.createManualAdjustment).toHaveBeenCalledOnceWith(1, {
+        bank_transaction_ids: [1],
+        account_id: 50,
+      });
+      expect(component.manualLine()).toBeNull();
+    });
+
+    it('E3 · la IA solo se ofrece si está disponible y hay qué preguntar', () => {
+      const component = render();
+      service.explainWithAi.and.returnValue(ok({ asked: 2, recognized: 0 }));
+      tab('Sin explicación');
+      for (const over of [
+        { ai: 'off' as const, can_ask_ai: 2 },
+        { ai: 'no_quota' as const, can_ask_ai: 2 },
+        { ai: 'available' as const, can_ask_ai: 0 },
+      ]) {
+        component.adjustments.set(adjustments(over));
+        expect(component.canAskAi()).toBeFalse();
+      }
+      component.adjustments.set(adjustments({ ai: 'available', can_ask_ai: 2 }));
+      fixture.detectChanges();
+      expect(service.explainWithAi).not.toHaveBeenCalled();
+      button('Pedir ayuda a la IA (2)')!.click();
+      expect(service.explainWithAi).toHaveBeenCalledOnceWith(1);
+      expect(toast.info).toHaveBeenCalled();
+    });
+
+    it('distingue lo que viene de antes y el saldo inicial', () => {
+      const component = render();
+      const [line] = review().bank_transactions;
+      const [support] = review().supports;
+      expect(component.lineOption({ ...line, carried: true }).detail).toBe(
+        'De un periodo anterior',
+      );
+      expect(component.supportOption({ ...support, opening: true }).detail).toBe(
+        'Saldo inicial',
+      );
     });
   });
 });

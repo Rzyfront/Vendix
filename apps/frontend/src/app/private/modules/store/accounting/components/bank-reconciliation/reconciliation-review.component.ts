@@ -3,7 +3,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { Observable } from 'rxjs';
+import { Observable, Subscription } from 'rxjs';
 import {
   BadgeComponent,
   ButtonComponent,
@@ -19,9 +19,16 @@ import type {
   StickyHeaderTab,
 } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import {
+  AdjustmentApproval,
+  AdjustmentChoice,
+  ReconciliationAdjustments,
+  ReconciliationCause,
+  ReconciliationPendingItem,
   ReconciliationReview,
   ReconciliationReviewLine,
   ReconciliationReviewMatch,
@@ -35,6 +42,9 @@ import {
   MatchOption,
   ReconciliationMatchModalComponent,
 } from './reconciliation-match-modal.component';
+import { ReconciliationAdjustmentsComponent } from './reconciliation-adjustments.component';
+import { ReconciliationManualAdjustmentModalComponent } from './reconciliation-manual-adjustment-modal.component';
+import { ReconciliationNoteModalComponent } from './reconciliation-note-modal.component';
 
 /** Un cruce como lo ve la persona: uno a varios o varios a uno. */
 interface MatchGroup {
@@ -72,7 +82,10 @@ const dayLabel = (value: string): string =>
     InputComponent,
     ModalComponent,
     NgTemplateOutlet,
+    ReconciliationAdjustmentsComponent,
+    ReconciliationManualAdjustmentModalComponent,
     ReconciliationMatchModalComponent,
+    ReconciliationNoteModalComponent,
     StickyHeaderComponent,
     DatePipe,
     RouterLink,
@@ -121,10 +134,16 @@ const dayLabel = (value: string): string =>
               <div class="bg-[var(--color-surface-secondary)] rounded-xl px-3 py-2">
                 <div class="text-xs text-text-secondary">Sin cruzar</div>
                 <div class="text-sm font-bold text-text-primary">
-                  {{ rec.summary.unmatched_bank + rec.summary.unmatched_accounting }}
+                  {{ pendingCount() }}
                 </div>
               </div>
             </div>
+          }
+
+          @if (unidentified(); as amount) {
+            <p class="px-1 text-xs text-text-secondary" data-testid="unidentified">
+              Sin identificar: {{ money(amount) }}
+            </p>
           }
 
           @if (booksProblem(); as problem) {
@@ -255,31 +274,90 @@ const dayLabel = (value: string): string =>
                 <p class="py-12 text-center text-sm text-text-secondary">Nada por revisar</p>
               }
             }
+            @case ('adjustments') {
+              @if (adjustments(); as overview) {
+                <vendix-reconciliation-adjustments
+                  [overview]="overview"
+                  [lines]="rec.bank_transactions"
+                  [canApprove]="canPost()"
+                  [busy]="adjustmentsBusy()"
+                  (approved)="approveAdjustments($event)"
+                  (discarded)="discardAdjustment($event)"
+                ></vendix-reconciliation-adjustments>
+              } @else if (adjustmentsFailed()) {
+                <div class="py-12 text-center text-sm text-text-secondary">
+                  <p class="mb-3">No pudimos cargar los ajustes.</p>
+                  <app-button variant="outline" size="sm" (clicked)="loadAdjustments()">Reintentar</app-button>
+                </div>
+              } @else {
+                <p class="py-12 text-center text-sm text-text-secondary" role="status">Cargando...</p>
+              }
+            }
             @default {
+              @if (canAskAi()) {
+                <div class="flex justify-end">
+                  <app-button variant="ai" size="sm" [disabled]="adjustmentsBusy()" (clicked)="askAi()">
+                    <app-icon name="sparkles" [size]="14" slot="icon"></app-icon>
+                    Pedir ayuda a la IA ({{ adjustments()!.can_ask_ai }})
+                  </app-button>
+                </div>
+              }
               <div class="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
                 <section class="rounded-2xl border border-border bg-surface">
                   <h2 class="border-b border-border px-3 py-3 text-sm font-bold text-text-primary">
-                    En el banco, sin registro en Vendix ({{ unexplainedLines().length }})
+                    En el banco, sin registro en Vendix ({{ unexplainedLines().length + closedBank().length }})
                   </h2>
+                  @for (item of closedBank(); track $index) {
+                    <div class="border-b border-border last:border-b-0" data-testid="closed-pending">
+                      <ng-container
+                        [ngTemplateOutlet]="row"
+                        [ngTemplateOutletContext]="{ $implicit: item }"
+                      ></ng-container>
+                    </div>
+                  }
                   @for (line of unexplainedLines(); track line.id) {
                     <div class="border-b border-border last:border-b-0" data-testid="bank-line">
                       <ng-container
                         [ngTemplateOutlet]="row"
                         [ngTemplateOutletContext]="{ $implicit: lineOption(line) }"
                       ></ng-container>
+                      @if (causes().get(line.id); as cause) {
+                        <div class="px-3 pb-1 text-xs text-text-secondary" data-testid="cause">
+                          <p>
+                            <span class="font-semibold text-text-primary">{{ cause.label }}</span>
+                            · {{ cause.reason }}
+                          </p>
+                          @for (item of cause.candidates; track item.kind + item.id) {
+                            <a
+                              class="flex min-h-11 items-center font-semibold text-primary-on-tint underline md:min-h-8"
+                              [routerLink]="item.kind === 'order' ? ['/admin/orders', item.id] : '/admin/cartera/receivables'"
+                              >{{ item.label }}</a
+                            >
+                          }
+                        </div>
+                      }
                       <ng-container
                         [ngTemplateOutlet]="lineActions"
-                        [ngTemplateOutletContext]="{ $implicit: line, label: 'Buscar registros' }"
+                        [ngTemplateOutletContext]="{ $implicit: line, label: 'Buscar registros', adjust: true }"
                       ></ng-container>
                     </div>
-                  } @empty {
+                  }
+                  @if (unexplainedLines().length + closedBank().length === 0) {
                     <p class="py-8 text-center text-sm text-text-secondary">Todo tiene explicación</p>
                   }
                 </section>
                 <section class="rounded-2xl border border-border bg-surface">
                   <h2 class="border-b border-border px-3 py-3 text-sm font-bold text-text-primary">
-                    {{ supportsTitle() }}, sin movimiento en el banco ({{ unexplainedSupports().length }})
+                    {{ supportsTitle() }}, sin movimiento en el banco ({{ unexplainedSupports().length + closedRecords().length }})
                   </h2>
+                  @for (item of closedRecords(); track $index) {
+                    <div class="border-b border-border last:border-b-0" data-testid="closed-pending">
+                      <ng-container
+                        [ngTemplateOutlet]="row"
+                        [ngTemplateOutletContext]="{ $implicit: item }"
+                      ></ng-container>
+                    </div>
+                  }
                   @for (item of unexplainedSupports(); track item.kind + item.id) {
                     <div class="border-b border-border last:border-b-0" data-testid="support">
                       <ng-container
@@ -300,12 +378,52 @@ const dayLabel = (value: string): string =>
                         </div>
                       }
                     </div>
-                  } @empty {
+                  }
+                  @if (unexplainedSupports().length + closedRecords().length === 0) {
                     <p class="py-8 text-center text-sm text-text-secondary">Todo tiene explicación</p>
                   }
                 </section>
               </div>
             }
+          }
+
+          @if (closings().length > 0) {
+            <section class="rounded-2xl border border-border bg-surface">
+              <h2 class="border-b border-border px-3 py-3 text-sm font-bold text-text-primary">Cierres</h2>
+              @for (item of closings(); track item.id) {
+                <div
+                  class="flex items-start justify-between gap-3 border-b border-border px-3 py-2 last:border-b-0"
+                  data-testid="closing"
+                >
+                  <div class="min-w-0 text-sm text-text-primary">
+                    <p>
+                      Cerrada {{ item.closed_at | date: 'dd/MM/yyyy HH:mm' }}
+                      @if (item.closed_by) { · {{ item.closed_by }} }
+                    </p>
+                    @if (item.note) {
+                      <p class="whitespace-pre-line break-words text-xs text-text-secondary">{{ item.note }}</p>
+                    }
+                    @if (item.reopened_at) {
+                      <p class="mt-1">
+                        Reabierta {{ item.reopened_at | date: 'dd/MM/yyyy HH:mm' }}
+                        @if (item.reopened_by) { · {{ item.reopened_by }} }
+                      </p>
+                      <p class="whitespace-pre-line break-words text-xs text-text-secondary">{{ item.reopen_reason }}</p>
+                    }
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Descargar informe"
+                    title="Descargar informe"
+                    class="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-primary/10 hover:text-primary"
+                    [disabled]="downloading()"
+                    (click)="downloadReport(item.id)"
+                  >
+                    <app-icon name="download" [size]="16"></app-icon>
+                  </button>
+                </div>
+              }
+            </section>
           }
         </div>
 
@@ -326,7 +444,7 @@ const dayLabel = (value: string): string =>
           </div>
         </ng-template>
 
-        <ng-template #lineActions let-line let-label="label">
+        <ng-template #lineActions let-line let-label="label" let-adjust="adjust">
           @if (canEdit()) {
             <div class="flex items-center justify-between gap-2 px-2 py-1">
               <app-button
@@ -338,6 +456,13 @@ const dayLabel = (value: string): string =>
                 <app-icon name="search" [size]="14" slot="icon"></app-icon>
                 {{ label }}
               </app-button>
+              @if (adjust && canPost()) {
+                @if (proposedLines().has(line.id)) {
+                  <app-button variant="ghost" size="sm" (clicked)="activeTab.set('adjustments')">Ver ajuste</app-button>
+                } @else {
+                  <app-button variant="ghost" size="sm" [disabled]="adjustmentsBusy()" (clicked)="manualLine.set(line)">Registrar ajuste</app-button>
+                }
+              }
               <button
                 type="button"
                 aria-label="Eliminar movimiento"
@@ -410,6 +535,40 @@ const dayLabel = (value: string): string =>
           ></vendix-reconciliation-match-modal>
         }
 
+        @if (manualLine(); as line) {
+          <vendix-reconciliation-manual-adjustment-modal
+            [target]="lineOption(line)"
+            [busy]="busy()"
+            (confirmed)="createAdjustment(line, $event)"
+            (closed)="manualLine.set(null)"
+          ></vendix-reconciliation-manual-adjustment-modal>
+        }
+
+        @if (noteFor() === 'close') {
+          <vendix-reconciliation-note-modal
+            title="Cerrar con pendientes"
+            label="Nota del cierre"
+            confirmLabel="Cerrar"
+            [message]="closeMessage()"
+            [pending]="pendingItems()"
+            [busy]="busy()"
+            (confirmed)="close($event)"
+            (closed)="noteFor.set(null)"
+          ></vendix-reconciliation-note-modal>
+        }
+        @if (noteFor() === 'reopen') {
+          <vendix-reconciliation-note-modal
+            title="Reabrir conciliación"
+            label="Motivo"
+            confirmLabel="Reabrir"
+            [minLength]="5"
+            [maxLength]="500"
+            [busy]="busy()"
+            (confirmed)="reopen($event)"
+            (closed)="noteFor.set(null)"
+          ></vendix-reconciliation-note-modal>
+        }
+
         @if (balancesOpen()) {
           <app-modal
             [isOpen]="true"
@@ -462,6 +621,8 @@ export class ReconciliationReviewComponent {
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly auth = inject(AuthFacade);
+  private readonly reports = inject(ReportDownloadService);
 
   private readonly id = Number(this.route.snapshot.paramMap.get('id'));
   readonly basePath = bankReconciliationPath(true);
@@ -472,6 +633,19 @@ export class ReconciliationReviewComponent {
   readonly activeTab = signal('review');
   readonly onlyProbable = signal(false);
   readonly picker = signal<PickerTarget | null>(null);
+  readonly manualLine = signal<ReconciliationReviewLine | null>(null);
+  readonly noteFor = signal<'close' | 'reopen' | null>(null);
+  readonly downloading = signal(false);
+  readonly adjustments = signal<ReconciliationAdjustments | null>(null);
+  readonly adjustmentsFailed = signal(false);
+  private readonly adjustmentsLoading = signal(false);
+  /** Lo que se ve puede ser de antes del último cambio. */
+  readonly adjustmentsBusy = computed(
+    () => this.busy() || this.loading() || this.adjustmentsLoading(),
+  );
+  private adjustmentsRequest?: Subscription;
+  /** Hay una confirmación en pantalla: otro toque no abre una segunda. */
+  private asking = false;
 
   readonly completed = computed(() => this.review()?.status === 'completed');
   readonly statusLabel = computed(() => {
@@ -540,11 +714,27 @@ export class ReconciliationReviewComponent {
   private readonly pendingLines = computed(() =>
     this.openLines().filter((line) => !this.isZero(line)),
   );
+  /** En lo cerrado, los pendientes son los que guardó el cierre. */
+  private readonly closedPending = computed(() =>
+    this.completed() ? (this.review()?.closing_pending ?? null) : null,
+  );
+  readonly closedBank = computed(() =>
+    (this.closedPending()?.bank ?? []).map((item) => this.pendingOption(item)),
+  );
+  readonly closedRecords = computed(() =>
+    (this.closedPending()?.records ?? []).map((item) =>
+      this.pendingOption(item),
+    ),
+  );
   readonly reviewLines = computed(() =>
-    this.pendingLines().filter((line) => this.needsReview(line)),
+    this.closedPending()
+      ? []
+      : this.pendingLines().filter((line) => this.needsReview(line)),
   );
   readonly unexplainedLines = computed(() =>
-    this.pendingLines().filter((line) => !this.needsReview(line)),
+    this.closedPending()
+      ? []
+      : this.pendingLines().filter((line) => !this.needsReview(line)),
   );
   /** Sin los que ya se ven como candidatos ni los de días vecinos. */
   readonly unexplainedSupports = computed(() => {
@@ -554,7 +744,8 @@ export class ReconciliationReviewComponent {
       ),
     );
     return (this.review()?.supports ?? []).filter(
-      (item) => !item.neighbor && !suggested.has(keyOf(item)),
+      (item) =>
+        !item.neighbor && !item.opening && !suggested.has(keyOf(item)),
     );
   });
   readonly matchedCount = computed(
@@ -564,13 +755,41 @@ export class ReconciliationReviewComponent {
     () => this.invalidMatches().length + this.reviewLines().length,
   );
   private readonly unexplainedCount = computed(
-    () => this.unexplainedLines().length + this.unexplainedSupports().length,
+    () =>
+      this.unexplainedLines().length +
+      this.unexplainedSupports().length +
+      this.closedBank().length +
+      this.closedRecords().length,
   );
+  /** Los ajustes son asientos: sin contabilidad no existen (P1). */
+  private readonly showsAdjustments = computed(() => {
+    const rec = this.review();
+    return !!rec?.can_operate && rec.basis === 'ledger';
+  });
   readonly tabs = computed<StickyHeaderTab[]>(() => [
     { id: 'matched', label: `Cruzados (${this.matchedCount()})` },
     { id: 'review', label: `Por revisar (${this.reviewCount()})` },
     { id: 'unexplained', label: `Sin explicación (${this.unexplainedCount()})` },
+    ...(this.showsAdjustments()
+      ? [
+          {
+            id: 'adjustments',
+            label: `Ajustes (${this.adjustments()?.proposals.length ?? 0})`,
+          },
+        ]
+      : []),
   ]);
+  readonly pendingCount = computed(() => {
+    const closed = this.closedPending();
+    if (closed) return closed.bank.length + closed.records.length;
+    const summary = this.review()?.summary;
+    return summary ? summary.unmatched_bank + summary.unmatched_accounting : 0;
+  });
+  /** Si los saldos del extracto no cuadran, ese aviso ya lo dice. */
+  readonly unidentified = computed(() =>
+    this.gapNotice() ? null : (this.review()?.unidentified ?? null),
+  );
+  readonly closings = computed(() => this.review()?.closings ?? []);
 
   /** Contra los libros solo si hay contabilidad (y no cerró con el método viejo). */
   private readonly againstBooks = computed(
@@ -626,6 +845,78 @@ export class ReconciliationReviewComponent {
   );
   readonly canMatch = computed(() => this.canEdit() && this.booksReady());
 
+  readonly canPost = computed(
+    () =>
+      this.canMatch() &&
+      this.showsAdjustments() &&
+      this.adjustments()?.can_adjust === true &&
+      this.auth.hasPermission('store:accounting:journal_entries:post'),
+  );
+  readonly canAskAi = computed(() => {
+    const overview = this.adjustments();
+    return (
+      this.canMatch() &&
+      overview?.ai === 'available' &&
+      overview.can_ask_ai > 0 &&
+      this.auth.hasPermission('store:accounting:bank_reconciliation:update')
+    );
+  });
+  readonly causes = computed(
+    () =>
+      new Map<number, ReconciliationCause>(
+        (this.adjustments()?.causes ?? []).map((cause) => [
+          cause.bank_transaction_id,
+          cause,
+        ]),
+      ),
+  );
+  readonly proposedLines = computed(
+    () =>
+      new Set(
+        (this.adjustments()?.proposals ?? []).flatMap(
+          (item) => item.bank_transaction_ids,
+        ),
+      ),
+  );
+  /** Lo que pasa al periodo siguiente si se cierra así. */
+  readonly pendingItems = computed<ReconciliationPendingItem[]>(() => {
+    const signedOf = (item: { type: 'credit' | 'debit'; amount: number }) =>
+      (item.type === 'credit' ? 1 : -1) * Number(item.amount);
+    return [
+      ...this.pendingLines().map((line) => ({
+        date: String(line.transaction_date).slice(0, 10),
+        description: line.description,
+        amount: signedOf(line),
+      })),
+      ...(this.review()?.supports ?? [])
+        .filter(
+          (item) =>
+            !item.neighbor &&
+            !item.opening &&
+            (this.againstBooks() || item.required),
+        )
+        .map((item) => ({
+          date: item.date.slice(0, 10),
+          label: [item.label, item.description].filter(Boolean).join(' · '),
+          description: item.description,
+          amount: signedOf(item),
+        })),
+    ];
+  });
+  readonly closeMessage = computed(() =>
+    [
+      ...this.notices(),
+      this.unidentified()
+        ? `Sin identificar: ${this.money(this.unidentified())}.`
+        : null,
+      this.pendingItems().length > 0
+        ? 'Esto pasa a la siguiente conciliación.'
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' '),
+  );
+
   readonly balancesOpen = signal(false);
   readonly openingBalance = signal<number | string | null>(null);
   readonly statementBalance = signal<number | string | null>(null);
@@ -649,10 +940,31 @@ export class ReconciliationReviewComponent {
             label: 'Completar',
             variant: 'primary',
             icon: 'check-circle',
-            disabled: this.busy() || !this.review()?.can_complete,
+            disabled: this.busy() || !this.booksReady(),
           },
         ]
-      : [],
+      : [
+          {
+            id: 'reopen',
+            label: 'Reabrir',
+            variant: 'outline',
+            icon: 'unlock',
+            disabled: this.busy(),
+            visible:
+              this.review()?.can_reopen === true &&
+              this.auth.hasPermission(
+                'store:accounting:bank_reconciliation:reopen',
+              ),
+          },
+          {
+            id: 'report',
+            label: 'Informe',
+            variant: 'outline',
+            icon: 'download',
+            disabled: this.downloading(),
+            visible: this.completed() && this.closings().length > 0,
+          },
+        ],
   );
 
   private readonly supportsByKey = computed(
@@ -688,6 +1000,12 @@ export class ReconciliationReviewComponent {
           const first = this.review() === null;
           this.review.set(res.data);
           this.picker.set(null);
+          // Si falló, lo escrito se conserva mientras siga teniendo sentido.
+          const manual = this.manualLine();
+          if (manual && !this.pendingLines().some((l) => l.id === manual.id)) {
+            this.manualLine.set(null);
+          }
+          this.loadAdjustments();
           if (this.probableCount() === 0) this.onlyProbable.set(false);
           if (first) this.activeTab.set(this.firstTab());
           this.loading.set(false);
@@ -695,6 +1013,34 @@ export class ReconciliationReviewComponent {
         error: (err) => {
           this.loading.set(false);
           this.showError(err, 'No pudimos cargar la conciliación');
+        },
+      });
+  }
+
+  /** Causas, ajustes sugeridos y lo aprobado. */
+  loadAdjustments(): void {
+    this.adjustmentsRequest?.unsubscribe();
+    const rec = this.review();
+    if (!rec?.can_operate || rec.previous_method) {
+      this.adjustments.set(null);
+      this.adjustmentsLoading.set(false);
+      return;
+    }
+    this.adjustmentsFailed.set(false);
+    this.adjustmentsLoading.set(true);
+    this.adjustmentsRequest = this.service
+      .getAdjustments(this.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.adjustments.set(res.data);
+          this.adjustmentsLoading.set(false);
+        },
+        // Las causas son una ayuda: sin ellas se puede conciliar igual.
+        error: () => {
+          this.adjustments.set(null);
+          this.adjustmentsLoading.set(false);
+          this.adjustmentsFailed.set(true);
         },
       });
   }
@@ -713,13 +1059,28 @@ export class ReconciliationReviewComponent {
     return !!line.blocked_by || !!line.suggestions?.length;
   }
 
+  private pendingOption(item: ReconciliationPendingItem): MatchOption {
+    return {
+      key: '',
+      title: [item.label, item.description].filter(Boolean).join(' · '),
+      detail: '',
+      date: item.date,
+      amount: Math.abs(item.amount),
+      type: item.amount < 0 ? 'debit' : 'credit',
+    };
+  }
+
   lineOption(
-    line: NonNullable<ReconciliationReviewMatch['bank_transaction']>,
+    line: NonNullable<ReconciliationReviewMatch['bank_transaction']> & {
+      carried?: boolean;
+    },
   ): MatchOption {
     return {
       key: String(line.id),
       title: line.description,
-      detail: line.reference ?? '',
+      detail: [line.reference, line.carried && 'De un periodo anterior']
+        .filter(Boolean)
+        .join(' · '),
       date: String(line.transaction_date).slice(0, 10),
       amount: Number(line.amount),
       type: line.type,
@@ -743,6 +1104,8 @@ export class ReconciliationReviewComponent {
     }
     if (item.blocked_by) return 'En otra conciliación abierta';
     if (!item.selectable) return 'Anulado';
+    if (item.opening) return 'Saldo inicial';
+    if (item.carried) return 'De un periodo anterior';
     if (item.closed_period) return 'De un periodo ya conciliado';
     return item.neighbor ? 'Fuera del periodo' : '';
   }
@@ -756,6 +1119,8 @@ export class ReconciliationReviewComponent {
   onAction(id: string): void {
     if (id === 'auto') this.autoMatch();
     if (id === 'complete') void this.complete();
+    if (id === 'reopen') this.noteFor.set('reopen');
+    if (id === 'report') this.downloadReport();
   }
 
   openBalances(): void {
@@ -863,20 +1228,120 @@ export class ReconciliationReviewComponent {
     );
   }
 
-  async complete(): Promise<void> {
-    const confirmed = await this.dialog.confirm({
-      title: 'Completar conciliación',
-      message: [...this.notices(), 'Al completarla no se podrá modificar.'].join(
-        ' ',
-      ),
-      confirmText: 'Completar',
-      cancelText: 'Cancelar',
-    });
-    if (!confirmed) return;
+  approveAdjustments(items: AdjustmentApproval[]): void {
     this.run(
-      this.service.completeReconciliation(this.id),
+      this.service.approveAdjustments(this.id, items),
+      'No pudimos aprobar el ajuste',
+      () =>
+        this.toast.success(
+          items.length === 1
+            ? 'Ajuste contabilizado'
+            : `${items.length} ajustes contabilizados`,
+        ),
+    );
+  }
+
+  discardAdjustment(item: AdjustmentChoice): void {
+    this.run(
+      this.service.discardAdjustment(this.id, item),
+      'No pudimos descartar el ajuste',
+      () => this.toast.success('Ajuste descartado'),
+    );
+  }
+
+  createAdjustment(
+    line: ReconciliationReviewLine,
+    dto: { account_id: number; description?: string },
+  ): void {
+    this.run(
+      this.service.createManualAdjustment(this.id, {
+        bank_transaction_ids: [line.id],
+        ...dto,
+      }),
+      'No pudimos registrar el ajuste',
+      () => {
+        this.manualLine.set(null);
+        this.toast.success('Ajuste contabilizado');
+      },
+    );
+  }
+
+  askAi(): void {
+    this.run(
+      this.service.explainWithAi(this.id),
+      'No pudimos consultar a la IA',
+      ({ data }) =>
+        data.recognized > 0
+          ? this.toast.success(
+              `Reconoció ${data.recognized} de ${data.asked}. Revísalos antes de aprobar.`,
+            )
+          : this.toast.info('La IA tampoco los reconoció'),
+    );
+  }
+
+  /** Cuadrada se completa; con pendientes se cierra con una nota (P10). */
+  async complete(): Promise<void> {
+    if (this.busy() || this.asking || !this.booksReady()) return;
+    if (!this.review()?.can_complete) {
+      if (this.review()?.has_invalid_matches) {
+        this.activeTab.set('review');
+        this.toast.warning('Primero deshaz los cruces que ya no son válidos');
+        return;
+      }
+      this.noteFor.set('close');
+      return;
+    }
+    this.asking = true;
+    const confirmed = await this.dialog
+      .confirm({
+        title: 'Completar conciliación',
+        message: [...this.notices(), 'Al completarla queda bloqueada.'].join(
+          ' ',
+        ),
+        confirmText: 'Completar',
+        cancelText: 'Cancelar',
+      })
+      .finally(() => (this.asking = false));
+    if (confirmed) this.close();
+  }
+
+  close(note?: string): void {
+    this.run(
+      this.service.completeReconciliation(this.id, note),
       'No pudimos completar la conciliación',
-      () => this.toast.success('Conciliación completada'),
+      () => {
+        this.noteFor.set(null);
+        this.toast.success('Conciliación completada');
+      },
+    );
+  }
+
+  reopen(reason: string): void {
+    this.run(
+      this.service.reopenReconciliation(this.id, reason),
+      'No pudimos reabrir la conciliación',
+      () => {
+        this.noteFor.set(null);
+        this.toast.success('Conciliación reabierta');
+      },
+    );
+  }
+
+  /** Sin `closing_id`, el del último cierre. */
+  downloadReport(closing_id?: number): void {
+    const rec = this.review();
+    if (!rec) return;
+    this.reports.download(
+      this.service.getClosingReport(this.id, closing_id),
+      {
+        base: 'conciliacion_bancaria',
+        range: {
+          start_date: rec.period_start.slice(0, 10),
+          end_date: rec.period_end.slice(0, 10),
+        },
+        dayOnly: true,
+      },
+      this.downloading,
     );
   }
 

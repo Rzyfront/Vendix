@@ -1,0 +1,419 @@
+import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { DatePipe } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import {
+  AccountSelectComponent,
+  BadgeComponent,
+  ButtonComponent,
+  DialogService,
+  IconComponent,
+} from '../../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import {
+  AdjustmentApproval,
+  AdjustmentChoice,
+  AdjustmentProposal,
+  ReconciliationAdjustments,
+  ReconciliationReviewLine,
+} from '../../interfaces/accounting.interface';
+
+/** Una propuesta con lo que la persona cambió en ella. */
+interface ProposalCard {
+  proposal: AdjustmentProposal;
+  lines: { line: ReconciliationReviewLine; amount: number; included: boolean }[];
+  /** Se pueden dejar movimientos por fuera. */
+  editable: boolean;
+  amount: number;
+  account_id: number | null;
+  ready: boolean;
+}
+
+const cents = (value: number): number => Math.round(value * 100);
+
+/**
+ * QUI-1330 (E3) — ajustes sugeridos, uno por concepto con su detalle. Nada se
+ * contabiliza hasta que una persona con permiso lo aprueba.
+ */
+@Component({
+  selector: 'vendix-reconciliation-adjustments',
+  standalone: true,
+  imports: [
+    AccountSelectComponent,
+    BadgeComponent,
+    ButtonComponent,
+    DatePipe,
+    FormsModule,
+    IconComponent,
+  ],
+  template: `
+    @if (canApprove() && cards().length > 1) {
+      <div
+        class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface px-3 py-2"
+      >
+        <label class="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-text-primary">
+          <input
+            type="checkbox"
+            class="h-5 w-5 accent-primary"
+            [checked]="allSelected()"
+            [disabled]="selectable().length === 0"
+            (change)="toggleAll()"
+          />
+          Elegir todos
+        </label>
+        <app-button
+          variant="primary"
+          size="sm"
+          [disabled]="locked() || chosen().length === 0"
+          (clicked)="approve(chosen())"
+          >Aprobar ({{ chosen().length }})</app-button
+        >
+      </div>
+    }
+    <div class="grid grid-cols-1 items-start gap-3 xl:grid-cols-2">
+      @for (card of cards(); track card.proposal.key) {
+        @let item = card.proposal;
+        <article
+          class="rounded-2xl border border-border bg-surface"
+          data-testid="proposal"
+        >
+          <div class="flex items-start gap-3 px-3 py-3">
+            @if (canApprove() && cards().length > 1) {
+              <input
+                type="checkbox"
+                class="mt-0.5 h-5 w-5 shrink-0 accent-primary"
+                [attr.aria-label]="'Elegir ' + item.label"
+                [checked]="isSelected(card)"
+                [disabled]="!card.ready"
+                (change)="toggle(item.key)"
+              />
+            }
+            <span class="min-w-0 flex-1">
+              <span class="block text-sm font-semibold text-text-primary">{{
+                item.label
+              }}</span>
+              <span class="block text-xs text-text-secondary">
+                {{ item.reason }}
+              </span>
+              @if (item.source === 'ai') {
+                <app-badge variant="warning" size="xsm">Sugerido por IA</app-badge>
+              }
+            </span>
+            <span
+              class="whitespace-nowrap text-sm font-bold"
+              [class]="card.amount < 0 ? 'text-error' : 'text-success'"
+              data-testid="proposal-amount"
+              >{{ signed(card.amount) }}</span
+            >
+          </div>
+
+          @if (card.lines.length + item.supports.length > 0) {
+            <button
+              type="button"
+              class="flex min-h-11 w-full items-center gap-2 border-t border-border px-3 text-left text-xs font-semibold text-text-secondary"
+              [attr.aria-expanded]="isOpen(item.key)"
+              (click)="toggleOpen(item.key)"
+            >
+              <app-icon
+                [name]="isOpen(item.key) ? 'chevron-up' : 'chevron-down'"
+                [size]="14"
+              ></app-icon>
+              {{ detailLabel(card) }}
+            </button>
+            @if (isOpen(item.key)) {
+              <ul class="max-h-72 overflow-y-auto border-t border-border bg-surface-secondary/50">
+                @for (row of card.lines; track row.line.id) {
+                  <li>
+                    <label class="flex min-h-11 items-center gap-3 px-3 py-1.5">
+                      @if (card.editable && canApprove()) {
+                        <input
+                          type="checkbox"
+                          class="h-5 w-5 shrink-0 accent-primary"
+                          [checked]="row.included"
+                          (change)="toggleLine(row.line.id)"
+                        />
+                      }
+                      <span class="min-w-0 flex-1">
+                        <span class="block truncate text-sm text-text-primary">{{
+                          row.line.description
+                        }}</span>
+                        <span class="block text-xs text-text-secondary">{{
+                          row.line.transaction_date | date: 'dd/MM/yyyy' : 'UTC'
+                        }}</span>
+                      </span>
+                      <span class="whitespace-nowrap text-sm text-text-primary">{{
+                        signed(row.amount)
+                      }}</span>
+                    </label>
+                  </li>
+                }
+                @for (support of item.supports; track support.kind + support.id) {
+                  <li class="flex min-h-11 items-center gap-3 px-3 py-1.5">
+                    <app-icon name="link" [size]="12" class="shrink-0 text-text-secondary"></app-icon>
+                    <span class="min-w-0 flex-1 truncate text-sm text-text-primary">{{
+                      support.label
+                    }}</span>
+                    <span class="whitespace-nowrap text-sm text-text-primary">{{
+                      money(support.amount)
+                    }}</span>
+                  </li>
+                }
+              </ul>
+            }
+          }
+
+          <div class="space-y-3 border-t border-border px-3 py-3">
+            @if (item.account_fixed || !canApprove()) {
+              <p class="text-sm text-text-primary" data-testid="fixed-account">
+                {{ item.account ? item.account.code + ' ' + item.account.name : 'Sin cuenta contable' }}
+              </p>
+            } @else {
+              <app-account-select
+                [ariaLabel]="'Cuenta contable de ' + item.label"
+                placeholder="Elige la cuenta contable"
+                [clearable]="false"
+                [ngModel]="card.account_id"
+                (ngModelChange)="setAccount(item.key, $event)"
+              ></app-account-select>
+            }
+            @if (canApprove()) {
+              <div class="flex justify-end gap-2">
+                <app-button
+                  variant="ghost"
+                  size="sm"
+                  [disabled]="locked()"
+                  (clicked)="discard(card)"
+                  >Descartar</app-button
+                >
+                <app-button
+                  variant="primary"
+                  size="sm"
+                  [disabled]="locked() || !card.ready"
+                  (clicked)="approve([card])"
+                  >Aprobar</app-button
+                >
+              </div>
+            }
+          </div>
+        </article>
+      }
+    </div>
+    @if (cards().length === 0) {
+      <p class="py-12 text-center text-sm text-text-secondary">
+        Sin ajustes por aprobar
+      </p>
+    }
+
+    @if (overview().applied.length > 0) {
+      <section class="mt-3 rounded-2xl border border-border bg-surface">
+        <h2 class="border-b border-border px-3 py-3 text-sm font-bold text-text-primary">
+          Aprobados ({{ overview().applied.length }})
+        </h2>
+        @for (item of overview().applied; track item.id) {
+          <div
+            class="flex items-center justify-between gap-3 border-b border-border px-3 py-2 last:border-b-0"
+            data-testid="applied"
+          >
+            <span class="min-w-0">
+              <span class="block text-sm text-text-primary">
+                {{ item.label }}
+                @if (item.voided) {
+                  <app-badge variant="neutral" size="xsm">Anulado</app-badge>
+                }
+              </span>
+              <span class="block text-xs text-text-secondary">
+                @if (item.entry_number) { {{ item.entry_number }} · }
+                @if (item.account) { {{ item.account.code }} {{ item.account.name }} · }
+                {{ item.approved_by || 'Usuario' }},
+                {{ item.approved_at | date: 'dd/MM/yyyy' }}
+              </span>
+            </span>
+            <span
+              class="whitespace-nowrap text-sm font-bold"
+              [class]="item.voided ? 'text-text-secondary line-through' : 'text-text-primary'"
+              >{{ signed(item.amount) }}</span
+            >
+          </div>
+        }
+      </section>
+    }
+  `,
+})
+export class ReconciliationAdjustmentsComponent {
+  private readonly dialog = inject(DialogService);
+  private readonly currency = inject(CurrencyFormatService);
+
+  readonly overview = input.required<ReconciliationAdjustments>();
+  readonly lines = input.required<ReconciliationReviewLine[]>();
+  /** Tiene permiso de contabilizar y la conciliación sigue abierta. */
+  readonly canApprove = input(false);
+  readonly busy = input(false);
+  readonly approved = output<AdjustmentApproval[]>();
+  readonly discarded = output<AdjustmentChoice>();
+
+  private readonly accounts = signal<Readonly<Record<string, number | null>>>({});
+  private readonly excluded = signal<ReadonlySet<number>>(new Set());
+  private readonly selected = signal<ReadonlySet<string>>(new Set());
+  private readonly opened = signal<ReadonlySet<string>>(new Set());
+  /** Hay una confirmación en pantalla: otro toque no abre una segunda. */
+  private readonly asking = signal(false);
+  readonly locked = computed(() => this.busy() || this.asking());
+
+  readonly cards = computed<ProposalCard[]>(() => {
+    const by_id = new Map(this.lines().map((line) => [line.id, line]));
+    const excluded = this.excluded();
+    return this.overview().proposals.map((proposal) => {
+      const editable =
+        proposal.supports.length === 0 &&
+        proposal.bank_transaction_ids.length > 1;
+      const lines = proposal.bank_transaction_ids.flatMap((id) => {
+        const line = by_id.get(id);
+        if (!line) return [];
+        const value = Number(line.amount);
+        return {
+          line,
+          amount: line.type === 'credit' ? value : -value,
+          included: !editable || !excluded.has(id),
+        };
+      });
+      const removed = lines
+        .filter((row) => !row.included)
+        .reduce((total, row) => total + cents(row.amount), 0);
+      const amount = (cents(proposal.amount) - removed) / 100;
+      const account_id = proposal.account_fixed
+        ? (proposal.account?.id ?? null)
+        : (this.accounts()[proposal.key] ?? proposal.account?.id ?? null);
+      return {
+        proposal,
+        lines,
+        editable,
+        amount,
+        account_id,
+        ready:
+          account_id !== null &&
+          amount !== 0 &&
+          (lines.length === 0 || lines.some((row) => row.included)),
+      };
+    });
+  });
+  readonly selectable = computed(() => this.cards().filter((card) => card.ready));
+  readonly chosen = computed(() =>
+    this.selectable().filter((card) => this.selected().has(card.proposal.key)),
+  );
+  readonly allSelected = computed(
+    () =>
+      this.selectable().length > 0 &&
+      this.chosen().length === this.selectable().length,
+  );
+
+  isSelected(card: ProposalCard): boolean {
+    return card.ready && this.selected().has(card.proposal.key);
+  }
+
+  isOpen(key: string): boolean {
+    return this.opened().has(key);
+  }
+
+  toggle(key: string): void {
+    this.selected.update((current) => this.flip(current, key));
+  }
+
+  toggleAll(): void {
+    this.selected.set(
+      this.allSelected()
+        ? new Set()
+        : new Set(this.selectable().map((card) => card.proposal.key)),
+    );
+  }
+
+  toggleOpen(key: string): void {
+    this.opened.update((current) => this.flip(current, key));
+  }
+
+  toggleLine(id: number): void {
+    this.excluded.update((current) => this.flip(current, id));
+  }
+
+  setAccount(key: string, account_id: number | null): void {
+    this.accounts.update((current) => ({ ...current, [key]: account_id }));
+  }
+
+  detailLabel(card: ProposalCard): string {
+    const count = card.lines.length;
+    const included = card.lines.filter((row) => row.included).length;
+    const movements = `${count} ${count === 1 ? 'movimiento' : 'movimientos'}`;
+    return included === count ? movements : `${included} de ${movements}`;
+  }
+
+  async approve(cards: ProposalCard[]): Promise<void> {
+    if (this.locked() || !this.canApprove() || cards.length === 0) return;
+    const items = cards.flatMap((card) =>
+      card.account_id === null
+        ? []
+        : {
+            ...this.choice(card),
+            account_id: card.account_id,
+            amount: card.amount,
+          },
+    );
+    const total = cards.reduce((sum, card) => sum + cents(card.amount), 0) / 100;
+    const confirmed = await this.confirm(
+      cards.length === 1 ? 'Aprobar ajuste' : `Aprobar ${cards.length} ajustes`,
+      cards.length === 1
+        ? `Se contabiliza ${cards[0].proposal.label} por ${this.signed(total)}.`
+        : `Se contabilizan ${cards.length} ajustes. Suman ${this.signed(total)}.`,
+      'Aprobar',
+    );
+    if (confirmed) this.approved.emit(items);
+  }
+
+  async discard(card: ProposalCard): Promise<void> {
+    if (this.locked() || !this.canApprove()) return;
+    const confirmed = await this.confirm(
+      'Descartar ajuste',
+      `No se volverá a sugerir ${card.proposal.label} para estos movimientos.`,
+      'Descartar',
+    );
+    if (confirmed) this.discarded.emit(this.choice(card));
+  }
+
+  signed(value: number): string {
+    return (value < 0 ? '-' : '+') + this.money(Math.abs(value));
+  }
+
+  money(value: number): string {
+    return this.currency.format(value, Number.isInteger(value) ? 0 : 2);
+  }
+
+  private choice(card: ProposalCard): AdjustmentChoice {
+    return {
+      key: card.proposal.key,
+      bank_transaction_ids: card.editable
+        ? card.lines.filter((row) => row.included).map((row) => row.line.id)
+        : card.proposal.bank_transaction_ids,
+    };
+  }
+
+  private async confirm(
+    title: string,
+    message: string,
+    confirmText: string,
+  ): Promise<boolean> {
+    this.asking.set(true);
+    try {
+      return !!(await this.dialog.confirm({
+        title,
+        message,
+        confirmText,
+        cancelText: 'Cancelar',
+      }));
+    } finally {
+      this.asking.set(false);
+    }
+  }
+
+  private flip<T>(current: ReadonlySet<T>, value: T): ReadonlySet<T> {
+    const next = new Set(current);
+    if (!next.delete(value)) next.add(value);
+    return next;
+  }
+}
