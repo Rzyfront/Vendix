@@ -8,15 +8,13 @@ import {Component,
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { RouterModule, Router } from '@angular/router';
-import { forkJoin } from 'rxjs';
-import { map } from 'rxjs/operators';
 import { ShippingMethodsService } from '../../services/shipping-methods.service';
 import {
   ShippingMethodStats,
   StoreShippingMethod,
   SystemShippingMethod} from '../../interfaces/shipping-methods.interface';
 import {
-  ShippingZone,
+  ShippingZoneWithRates,
   ShippingRate,
   ZoneStats,
   ZoneWithRates} from '../../interfaces/shipping-zones.interface';
@@ -139,6 +137,19 @@ import {
         </div>
       }
 
+      <!-- Zonas a medio configurar: el cliente no las ve y nada lo decía. -->
+      @if (zones_without_rates().length > 0) {
+        <div class="flex items-center gap-3 rounded-xl border border-warning/25 bg-warning/10 px-4 py-2 max-md:my-2 text-xs text-text-primary">
+          <app-icon name="alert-triangle" [size]="14" class="shrink-0 text-warning" />
+          <span class="min-w-0 flex-1">
+            {{ zones_without_rates().length === 1
+              ? '«' + zones_without_rates()[0].name + '» no tiene tarifa: no se ofrece al cliente'
+              : zones_without_rates().length + ' zonas sin tarifa: no se ofrecen al cliente' }}
+          </span>
+          <app-button size="sm" variant="ghost" (clicked)="goToZones()">Resolver</app-button>
+        </div>
+      }
+
       <!-- Content Card -->
       <app-card [responsive]="true" [padding]="false">
         @if (shipping_methods().length > 0) {
@@ -152,6 +163,14 @@ import {
           >
             <app-button
               class="shrink-0"
+              variant="outline"
+              (clicked)="goToZones()"
+            >
+              <app-icon slot="icon" name="map-pin" [size]="16" />
+              Gestionar zonas
+            </app-button>
+            <app-button
+              class="shrink-0"
               [iconOnlyMobile]="true"
               ariaLabel="Agregar método"
               (clicked)="openMethodsModal()"
@@ -161,7 +180,11 @@ import {
             </app-button>
           </app-list-search-bar>
         } @else {
-          <div class="flex justify-end px-2 py-1.5 md:border-b md:border-border md:px-6 md:py-4">
+          <div class="flex justify-end gap-2 px-2 py-1.5 md:border-b md:border-border md:px-6 md:py-4">
+            <app-button variant="outline" (clicked)="goToZones()">
+              <app-icon slot="icon" name="map-pin" [size]="16" />
+              Gestionar zonas
+            </app-button>
             <app-button (clicked)="openMethodsModal()">
               <app-icon slot="icon" name="plus" [size]="16" />
               Agregar Método
@@ -247,7 +270,7 @@ import {
                 <!-- Expandable body -->
                 <app-method-zones-inline
                   [zones]="getZonesForMethod(method.id)"
-                  [is_loading]="loading_zones_for() === method.id"
+                  [is_loading]="loading_zones()"
                   (addRate)="openRateWizard(method.id)"
                   (editRate)="onEditRate($event, method.id)"
                   (deleteRate)="confirmDeleteRate($event)"
@@ -334,15 +357,15 @@ export class ShippingDashboardComponent implements OnInit {
   available_methods = signal<SystemShippingMethod[]>([]);
   method_stats = signal<ShippingMethodStats | null>(null);
   zone_stats = signal<ZoneStats | null>(null);
-  store_zones = signal<ShippingZone[]>([]);
+  /** Zonas con las tarifas de todos los métodos, en una sola consulta. */
+  store_zones = signal<ShippingZoneWithRates[]>([]);
 
   // ===== UI STATE =====
   is_loading = signal<boolean>(true);
   is_enabling = signal<boolean>(false);
   search_term = signal<string>('');
   expanded_method_id = signal<number | null>(null);
-  method_zones_cache = signal<Map<number, ZoneWithRates[]>>(new Map());
-  loading_zones_for = signal<number | null>(null);
+  loading_zones = signal<boolean>(true);
 
   // ===== MODALS =====
   show_methods_modal = signal<boolean>(false);
@@ -352,6 +375,23 @@ export class ShippingDashboardComponent implements OnInit {
   rate_wizard_distance_enabled = signal<boolean>(false);
 
   // ===== COMPUTED =====
+  /** Tarifas por método, siempre derivadas de las zonas ya cargadas. */
+  private readonly zones_by_method = computed(() => {
+    const by_method = new Map<number, ZoneWithRates[]>();
+    for (const zone of this.store_zones()) {
+      for (const rate of zone.shipping_rates) {
+        const list = by_method.get(rate.shipping_method_id) ?? [];
+        list.push({ zone, rate });
+        by_method.set(rate.shipping_method_id, list);
+      }
+    }
+    return by_method;
+  });
+
+  readonly zones_without_rates = computed(() =>
+    this.store_zones().filter((z) => z.shipping_rates.length === 0),
+  );
+
   filtered_methods = computed(() => {
     const term = this.search_term().toLowerCase();
     if (!term) return this.shipping_methods();
@@ -391,18 +431,12 @@ export class ShippingDashboardComponent implements OnInit {
   /** Lista legible de lo que la tienda sí cubre hoy, para el aviso. */
   readonly coveredPlacesLabel = computed(() => {
     const zones = this.store_zones().filter((z) => z.is_active);
-    const cities = [...new Set(zones.flatMap((z) => z.cities ?? []))];
-    if (cities.length > 0) {
-      return cities.length <= 3
-        ? cities.join(', ')
-        : `${cities.slice(0, 3).join(', ')} y ${cities.length - 3} ciudad(es) más`;
-    }
-    const regions = [...new Set(zones.flatMap((z) => z.regions ?? []))];
-    if (regions.length > 0) {
-      return regions.length <= 3
-        ? regions.join(', ')
-        : `${regions.slice(0, 3).join(', ')} y ${regions.length - 3} departamento(s) más`;
-    }
+    // Cada zona aporta sus ciudades o, si no las tiene, sus departamentos.
+    const places = [
+      ...new Set(zones.flatMap((z) => (z.cities?.length ? z.cities : (z.regions ?? [])))),
+    ];
+    if (places.length > 3) return `${places.slice(0, 3).join(', ')} y ${places.length - 3} más`;
+    if (places.length > 0) return places.join(', ');
     return 'las zonas configuradas';
   });
 
@@ -430,7 +464,6 @@ export class ShippingDashboardComponent implements OnInit {
         next: (response: any) => {
           this.shipping_methods.set(response.data || response);
           this.is_loading.set(false);
-          this.loadAllMethodZonesInBackground();
         },
         error: (error: any) => {
           this.toastService.show({
@@ -471,17 +504,19 @@ export class ShippingDashboardComponent implements OnInit {
 
   loadStoreZones(): void {
     this.shippingService
-      .getStoreZones()
+      .getStoreZonesWithRates()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (zones) => {
           this.store_zones.set(zones);
-          this.loadAllMethodZonesInBackground();
+          this.loading_zones.set(false);
         },
-        error: () =>
+        error: () => {
+          this.loading_zones.set(false);
           this.toastService.show({
             variant: 'error',
-            description: 'Error al cargar tus zonas'})});
+            description: 'Error al cargar tus zonas'});
+        }});
   }
 
   loadAvailableShippingMethods(): void {
@@ -533,8 +568,7 @@ export class ShippingDashboardComponent implements OnInit {
                   variant: 'success',
                   description: message});
 
-                // Reload all data and invalidate cache
-                this.method_zones_cache.set(new Map());
+                // Reload all data
                 this.loadShippingMethods();
                 this.loadShippingMethodStats();
                 this.loadAvailableShippingMethods();
@@ -569,6 +603,8 @@ export class ShippingDashboardComponent implements OnInit {
               description: 'Método de envío desactivado'});
             this.loadShippingMethods();
             this.loadShippingMethodStats();
+            // Desactivar un método apaga también sus tarifas.
+            this.loadStoreZones();
           },
           error: (error: any) => {
             this.toastService.show({
@@ -586,6 +622,8 @@ export class ShippingDashboardComponent implements OnInit {
               description: 'Método de envío activado'});
             this.loadShippingMethods();
             this.loadShippingMethodStats();
+            // Desactivar un método apaga también sus tarifas.
+            this.loadStoreZones();
           },
           error: (error: any) => {
             this.toastService.show({
@@ -613,7 +651,6 @@ export class ShippingDashboardComponent implements OnInit {
                 this.toastService.show({
                   variant: 'success',
                   description: 'Método de envío eliminado correctamente'});
-                this.method_zones_cache.set(new Map());
                 this.loadShippingMethods();
                 this.loadShippingMethodStats();
                 this.loadAvailableShippingMethods();
@@ -634,70 +671,21 @@ export class ShippingDashboardComponent implements OnInit {
   onMethodExpand(methodId: number, expanded: boolean): void {
     if (expanded) {
       this.expanded_method_id.set(methodId);
-      this.loadZonesForMethod(methodId);
     } else {
       this.expanded_method_id.set(null);
     }
   }
 
-  loadZonesForMethod(methodId: number): void {
-    const cache = this.method_zones_cache();
-    if (cache.has(methodId)) return; // Already cached
-
-    this.loading_zones_for.set(methodId);
-    const zones = this.store_zones();
-
-    if (zones.length === 0) {
-      this.loading_zones_for.set(null);
-      const newCache = new Map(cache);
-      newCache.set(methodId, []);
-      this.method_zones_cache.set(newCache);
-      return;
-    }
-
-    // For each zone, load rates and filter by methodId
-    const rateRequests = zones.map((z) =>
-      this.shippingService
-        .getStoreZoneRates(z.id)
-        .pipe(
-          map((rates) =>
-            rates
-              .filter((r) => r.shipping_method_id === methodId)
-              .map((rate) => ({ zone: z, rate })),
-          ),
-        ),
-    );
-
-    forkJoin(rateRequests)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (results) => {
-          const zonesWithRates: ZoneWithRates[] = results.flat();
-          const newCache = new Map(this.method_zones_cache());
-          newCache.set(methodId, zonesWithRates);
-          this.method_zones_cache.set(newCache);
-          this.loading_zones_for.set(null);
-        },
-        error: () => this.loading_zones_for.set(null)});
-  }
-
   getZonesForMethod(methodId: number): ZoneWithRates[] {
-    return this.method_zones_cache().get(methodId) || [];
+    return this.zones_by_method().get(methodId) ?? [];
   }
 
   getMethodZoneCount(methodId: number): number {
-    const cached = this.method_zones_cache().get(methodId);
-    return cached ? cached.length : 0;
+    return new Set(this.getZonesForMethod(methodId).map((zr) => zr.zone.id)).size;
   }
 
   getMethodRateCount(methodId: number): number {
-    return this.getMethodZoneCount(methodId); // 1 rate per zone-method pair
-  }
-
-  loadAllMethodZonesInBackground(): void {
-    const methods = this.shipping_methods();
-    if (methods.length === 0 || this.store_zones().length === 0) return;
-    methods.forEach((m) => this.loadZonesForMethod(m.id));
+    return this.getZonesForMethod(methodId).length;
   }
 
   // ===== RATE OPERATIONS =====
@@ -730,8 +718,7 @@ export class ShippingDashboardComponent implements OnInit {
                 this.toastService.show({
                   variant: 'success',
                   description: 'Tarifa eliminada correctamente'});
-                // Invalidate cache for the method that had this rate
-                this.invalidateCacheForRate(rate);
+                this.loadStoreZones();
                 this.loadZoneStats();
                 this.loadShippingMethodStats();
               },
@@ -742,17 +729,6 @@ export class ShippingDashboardComponent implements OnInit {
               }});
         }
       });
-  }
-
-  private invalidateCacheForRate(rate: ShippingRate): void {
-    const methodId = rate.shipping_method_id;
-    const newCache = new Map(this.method_zones_cache());
-    newCache.delete(methodId);
-    this.method_zones_cache.set(newCache);
-    // Reload zones for this method if it's currently expanded
-    if (this.expanded_method_id() === methodId) {
-      this.loadZonesForMethod(methodId);
-    }
   }
 
   // ===== MODALS =====
@@ -782,22 +758,14 @@ export class ShippingDashboardComponent implements OnInit {
   }
 
   onRateSaved(): void {
-    // Invalidate cache for affected method and reload
-    const methodId = this.rate_wizard_method_id();
-    if (methodId) {
-      const newCache = new Map(this.method_zones_cache());
-      newCache.delete(methodId);
-      this.method_zones_cache.set(newCache);
-      this.loadZonesForMethod(methodId);
-    }
+    this.loadStoreZones();
     this.loadZoneStats();
     this.loadShippingMethodStats();
     this.closeRateWizard();
   }
 
-  /** Una zona editada desde el wizard: recargar zonas y tarifas cacheadas. */
+  /** Una zona creada o editada desde la ventana de tarifa. */
   onZonesChanged(): void {
-    this.method_zones_cache.set(new Map());
     this.loadStoreZones();
     this.loadZoneStats();
   }
@@ -861,6 +829,10 @@ export class ShippingDashboardComponent implements OnInit {
    */
   goToMethodDetail(methodId: number): void {
     this.router.navigate(['/admin/settings/shipping', methodId]);
+  }
+
+  goToZones(): void {
+    this.router.navigate(['/admin/settings/shipping/zonas']);
   }
 
   /** El wizard solo muestra el editor de tiers si el método cobra por distancia. */
