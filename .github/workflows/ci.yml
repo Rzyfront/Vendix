@@ -1942,6 +1942,7 @@ jobs:
           --include='**/organization/stores/utils/store-card-subtitle.util.spec.ts'
           --include='**/settings/imports/**/*.spec.ts'
           --include='**/settings/templates/shared/template-editor-layout.component.spec.ts'
+          --include='**/settings/templates/shared/template-removal.component.spec.ts'
           --include='**/settings/templates/email/email-template-draft.spec.ts'
           --include='**/settings/templates/email/email-template-editor.page.spec.ts'
           --include='**/templates/email/lib/utils/email-designer-blocks.spec.ts'
