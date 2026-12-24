@@ -19,6 +19,7 @@ import { OrgPurchaseOrdersService } from './org-purchase-orders.service';
 import { OrgPurchaseOrderQueryDto } from './dto/org-purchase-order-query.dto';
 import { CreateOrgPurchaseOrderDto } from './dto/create-org-purchase-order.dto';
 import { ReceivePurchaseOrderDto } from '../../store/orders/purchase-orders/dto/receive-purchase-order.dto';
+import { ConfirmLineTaxesDto } from '../../store/orders/purchase-orders/dto/confirm-line-taxes.dto';
 
 /**
  * `/api/organization/purchase-orders` — purchase orders org-native.
@@ -93,6 +94,16 @@ export class OrgPurchaseOrdersController {
       data,
       'Orden de compra aprobada exitosamente',
     );
+  }
+
+  @Patch(':id/confirm-tax')
+  @Permissions('store:orders:purchase_orders:approve')
+  async confirmLineTaxes(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ConfirmLineTaxesDto,
+  ) {
+    const data = await this.purchaseOrders.confirmLineTaxes(id, dto);
+    return this.responseService.success(data, 'IVA de la compra confirmado');
   }
 
   @Patch(':id/cancel')

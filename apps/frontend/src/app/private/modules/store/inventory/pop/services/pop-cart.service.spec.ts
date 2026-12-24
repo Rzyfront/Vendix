@@ -8,6 +8,7 @@ import {
   normalizePopLineTaxType,
   submitBlockMessage,
 } from './pop-cart.service';
+import { cartToPurchaseOrderRequest, isVatDeclared } from '../interfaces/pop-order.interface';
 import { WithholdingTaxService } from '../../../withholding-tax/services/withholding-tax.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
@@ -460,6 +461,50 @@ describe('PopCartService — QUI-855 correcciones de auditoría', () => {
       service.removeFromCart(b.id).subscribe();
       expect(service.currentState.items.length).toBe(0);
       expect(service.currentState.scan_attachment).toBeUndefined();
+    });
+  });
+
+  describe('¿alguien dijo si lleva IVA?', () => {
+    const sent = () => cartToPurchaseOrderRequest(service.currentState, 1).items[0];
+
+    it('sin tocar el interruptor la línea viaja sin tasa; «no lleva» viaja en 0', () => {
+      add({ tax_rate: 19 } as any);
+      expect('tax_rate' in sent()).toBeFalse();
+      service.setHasVat(false); // ya estaba apagado: igual es una respuesta
+      expect(sent().tax_rate).toBe(0);
+      service.setHasVat(true);
+      expect(sent().tax_rate).toBe(19);
+      service.setHasVat(false);
+      expect(sent().tax_rate).toBe(0);
+    });
+
+    it('vaciar el carrito olvida la respuesta', () => {
+      add({ tax_rate: 19 } as any);
+      service.setHasVat(false);
+      service.removeFromCart(service.currentState.items[0].id).subscribe();
+      expect(isVatDeclared(service.currentState)).toBeFalse();
+    });
+
+    const order = (status: string, tax_rate: number | null): any => ({
+      status,
+      purchase_order_items: [
+        { product_id: 1, products: { id: 1, name: 'A' }, quantity_ordered: 1, unit_cost: 100, tax_rate },
+      ],
+    });
+
+    it('un borrador sin confirmar se reabre sin confirmar; uno en 0 %, declarado', () => {
+      service.loadOrder(order('draft', null));
+      expect(isVatDeclared(service.currentState)).toBeFalse();
+      expect(service.currentState.items[0].tax_needs_review).toBeTrue();
+      service.loadOrder(order('draft', 0));
+      expect(isVatDeclared(service.currentState)).toBeTrue();
+      expect(service.currentState.items[0].tax_needs_review).toBeFalsy();
+    });
+
+    it('una orden ya aprobada no se marca', () => {
+      service.loadOrder(order('approved', null));
+      expect(service.currentState.items[0].tax_rate).toBe(0);
+      expect(service.currentState.items[0].tax_needs_review).toBeFalsy();
     });
   });
 
