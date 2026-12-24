@@ -1,4 +1,3 @@
-export const ATTENDANCE_SELF_PERMISSION = 'store:attendance:self';
 export const ATTENDANCE_READ_PERMISSION = 'store:attendance:read';
 export const ATTENDANCE_CORRECT_PERMISSION = 'store:attendance:correct';
 export const ATTENDANCE_CONFIGURE_PERMISSION = 'store:attendance:configure';
@@ -24,7 +23,11 @@ export const EXPORT_MAX_ROWS = 10_000;
 
 /** Subir la versión vuelve a pedir la aceptación. */
 export const ATTENDANCE_CONSENT = {
-  version: '1',
+  version: '2',
   title: 'Uso de tu ubicación',
-  text: 'Para registrar tu entrada y tu salida, Vendix consulta tu ubicación solo en el momento de marcar y comprueba que estés en el lugar de trabajo. No te sigue ni guarda tu recorrido: guarda la hora, la distancia al punto de la tienda y la precisión. Quien administra la tienda puede ver tus marcas.',
+  text: [
+    'Vendix consulta tu ubicación con la app abierta, mientras te falte marcar la entrada, para ofrecerte la ventana al llegar; y otra vez cuando marcas la entrada o la salida, para comprobar que estás en el lugar de trabajo.',
+    'No te sigue ni guarda tu recorrido. De cada marca guarda la hora, la distancia al punto de la tienda, la precisión y señales de una ubicación sospechosa. De esta aceptación guarda la fecha, la dirección IP y el dispositivo.',
+    'Quien administra la tienda puede ver tus marcas.',
+  ].join('\n\n'),
 } as const;

@@ -5,6 +5,8 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../testing/destructive-e2e.guard';
+import { SubscriptionGateConfig } from '../subscriptions/config/subscription-gate.config';
+import { ATTENDANCE_CONSENT } from './attendance.constants';
 import { AttendanceMarksService } from './attendance-marks.service';
 import {
   AttendanceReportService,
@@ -45,7 +47,9 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
   jest.setTimeout(60_000);
   const prisma = new GlobalPrismaService();
   const db = prisma.withoutScope();
-  const engine = new AttendanceEngine(prisma);
+  const engine = new AttendanceEngine(prisma, {
+    isEnforce: () => true,
+  } as SubscriptionGateConfig);
   const marks = new AttendanceMarksService(prisma, engine);
   const settings = new AttendanceSettingsService(prisma, engine, {
     log: jest.fn(),
@@ -78,6 +82,7 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
         store_settings: { create: { settings: {} } },
       },
     });
+    await subscribe(store.id, 'active');
     const role = await db.roles.create({
       data: { name: `caja-${sequence}`, organization_id, store_id: store.id },
     });
@@ -85,6 +90,19 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
     const cashier = await hire(store, 'Ana', role.id);
     return { ...store, role, owner, cashier };
   }
+
+  const subscribe = (store_id: number, state: 'active' | 'suspended') =>
+    db.store_subscriptions.upsert({
+      where: { store_id },
+      create: {
+        store_id,
+        state,
+        effective_price: 0,
+        vendix_base_price: 0,
+        resolved_features: {},
+      },
+      update: { state },
+    });
 
   async function ownerRole(organization_id: number) {
     const found = await db.roles.findFirst({
@@ -145,7 +163,9 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
   }
 
   const accept = (actor: AttendanceActor) =>
-    marks.acceptConsent(actor, '1', { ip_address: '10.0.0.1' });
+    marks.acceptConsent(actor, ATTENDANCE_CONSENT.version, {
+      ip_address: '10.0.0.1',
+    });
 
   const recordOf = (actor: AttendanceActor, work_date: string) =>
     db.attendance_records.findFirst({
@@ -436,7 +456,7 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
       starts_on: '2027-05-03',
       ends_on: '2027-05-04',
     });
-    expect(await dates()).toEqual(['2027-05-05 absent', '2027-05-03 on_time']);
+    expect(await dates()).toEqual(['2027-05-05 absent', '2027-05-03 unscored']);
     await expect(
       settings.exclude(shop.owner, { user_id: shop.cashier.id }),
     ).rejects.toMatchObject({ errorCode: 'ATTENDANCE_SETTINGS_001' });
@@ -862,6 +882,92 @@ describeDestructiveE2E('Asistencia contra Postgres real (QUI-1375)', () => {
     expect(
       await db.attendance_records.count({ where: { store_id: shop.id } }),
     ).toBe(0);
+  });
+
+  it('M4 · suspendida por suscripción: no acumula ausencias y al volver se juzga desde el día siguiente', async () => {
+    const shop = await openShop();
+    await subscribe(shop.id, 'suspended');
+    clock('2027-05-03T08:00');
+    await job.run(new Date());
+    clock('2027-05-04T10:00');
+    await job.run(new Date());
+    // Se reactiva el martes por la noche, antes de renovar la jornada.
+    clock('2027-05-04T22:00');
+    await subscribe(shop.id, 'active');
+    clock('2027-05-06T10:00');
+    await job.run(new Date());
+    const days = await db.attendance_records.findMany({
+      where: { store_id: shop.id },
+    });
+    expect(days.map((day) => day.work_date.toISOString().slice(0, 10))).toEqual(
+      ['2027-05-05'],
+    );
+  });
+
+  it('M4 · suspendida después de la entrada: el día no deja ausentes ni en vivo ni al cerrar', async () => {
+    const shop = await openShop();
+    clock('2027-05-03T08:00');
+    await job.run(new Date());
+    await subscribe(shop.id, 'suspended');
+    clock('2027-05-03T21:00');
+    await expect(report.live(shop.owner)).resolves.toMatchObject({
+      absent: [],
+    });
+    clock('2027-05-04T05:00');
+    await job.run(new Date());
+    expect(
+      await db.attendance_records.count({ where: { store_id: shop.id } }),
+    ).toBe(0);
+  });
+
+  it('M2 · excluida un día en que llegó tarde: conserva la marca, sin evaluar y sin sumar como tarde', async () => {
+    const shop = await openShop();
+    clock('2027-05-03T09:00');
+    await marks.checkIn(shop.cashier, NEAR);
+    const monday = (status?: 'late' | 'unscored' | 'on_time') =>
+      report.records(shop.owner, {
+        date_from: '2027-05-03',
+        date_to: '2027-05-03',
+        status,
+      });
+    await expect(monday()).resolves.toMatchObject({
+      data: [{ status: 'late', late_minutes: 60 }],
+      summary: { late: 1 },
+    });
+
+    clock('2027-05-04T10:00');
+    const [exclusion] = await settings.exclude(shop.owner, {
+      user_id: shop.cashier.id,
+      starts_on: '2027-05-03',
+      ends_on: '2027-05-04',
+    });
+    // Con dos personas excluidas, cada una responde por lo suyo.
+    await settings.exclude(shop.owner, { user_id: shop.owner.id });
+    await expect(monday()).resolves.toMatchObject({
+      data: [
+        {
+          status: 'unscored',
+          late_minutes: 0,
+          check_in_at: bogota('2027-05-03T09:00'),
+        },
+      ],
+      summary: { total: 1, late: 0, absent: 0 },
+    });
+    expect((await monday('late')).total).toBe(0);
+    expect((await monday('on_time')).total).toBe(0);
+    expect((await monday('unscored')).total).toBe(1);
+
+    // Corregir ese día tampoco la vuelve tarde.
+    await expect(
+      report.correct(shop.owner, {
+        user_id: shop.cashier.id,
+        work_date: '2027-05-03',
+        check_in: '2027-05-03T09:30',
+        reason: 'Marcó mal',
+      }),
+    ).resolves.toMatchObject({ status: 'unscored', late_minutes: 0 });
+    await settings.removeExclusion(shop.owner, exclusion.id);
+    await expect(monday()).resolves.toMatchObject({ summary: { late: 1 } });
   });
 
   it('no se enciende sin punto, sin personas o con un horario imposible', async () => {

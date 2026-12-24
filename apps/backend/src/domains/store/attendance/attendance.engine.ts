@@ -15,6 +15,8 @@ import {
   CUSTOMER_ROLE_NAME,
   storeStaffWhere,
 } from '../../../common/utils/vendix-user.util';
+import { SubscriptionGateConfig } from '../subscriptions/config/subscription-gate.config';
+import { subscriptionStateToGateMode } from '../subscriptions/services/subscription-access.service';
 import { ATTENDANCE_LOCK_KEY, MAX_BACKFILL_DAYS } from './attendance.constants';
 import {
   addDays,
@@ -51,7 +53,8 @@ export interface AttendanceConfig {
 export interface AttendanceStore {
   id: number;
   organization_id: number;
-  is_active: boolean;
+  /** Inactiva o suspendida por suscripción: nadie puede marcar ni queda ausente. */
+  can_mark: boolean;
   enabled: boolean;
   tz: string;
   config: AttendanceConfig | null;
@@ -79,7 +82,10 @@ export function personName(user: {
  */
 @Injectable()
 export class AttendanceEngine {
-  constructor(private readonly prisma: GlobalPrismaService) {}
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly gate: SubscriptionGateConfig,
+  ) {}
 
   async storeOf(actor: AttendanceActor): Promise<AttendanceStore> {
     const store = actor.store_id ? await this.store(actor.store_id) : null;
@@ -89,7 +95,10 @@ export class AttendanceEngine {
 
   async store(
     storeId: number,
-    client: Pick<AttendanceTx, 'stores' | 'store_settings'> = this.prisma,
+    client: Pick<
+      AttendanceTx,
+      'stores' | 'store_settings' | 'store_subscriptions'
+    > = this.prisma,
   ): Promise<AttendanceStore | null> {
     const row = await client.stores.findUnique({
       where: { id: storeId },
@@ -103,11 +112,13 @@ export class AttendanceEngine {
     });
     if (!row) return null;
     const saved = row.attendance_settings;
+    const enabled = row.attendance_enabled && !!saved;
     return {
       id: row.id,
       organization_id: row.organization_id,
-      is_active: row.is_active,
-      enabled: row.attendance_enabled && !!saved,
+      can_mark:
+        row.is_active && !(enabled && (await this.suspended(row.id, client))),
+      enabled,
       tz: await resolveStoreTimezoneOrDefault(
         // Con el candado puesto se lee por la misma conexión: pedir otra con
         // muchas personas marcando a la vez agotaría las disponibles.
@@ -131,6 +142,27 @@ export class AttendanceEngine {
         user_ids: saved.user_ids,
       },
     };
+  }
+
+  /**
+   * La misma regla con la que `StoreOperationsGuard` rechaza las marcas. Se lee
+   * por la conexión recibida: el servicio de acceso pediría otra con el candado
+   * puesto.
+   */
+  private async suspended(
+    storeId: number,
+    client: Pick<AttendanceTx, 'store_subscriptions'>,
+  ): Promise<boolean> {
+    if (!this.gate.isEnforce()) return false;
+    const subscription = await client.store_subscriptions.findUnique({
+      where: { store_id: storeId },
+      select: { state: true },
+    });
+    return (
+      !subscription ||
+      subscriptionStateToGateMode(subscription.state, undefined).mode ===
+        'block'
+    );
   }
 
   /** Toda escritura de asistencia de una tienda pasa por este candado. */
@@ -334,6 +366,13 @@ export class AttendanceEngine {
   ): Promise<attendance_workdays> {
     const { config } = store;
     if (!config) return day;
+    if (!store.can_mark) {
+      // A la hora de entrada nadie podía marcar: ese día no se juzga.
+      return tx.attendance_workdays.update({
+        where: { id: day.id },
+        data: { is_partial: true },
+      });
+    }
     const [people, exclusions] = await Promise.all([
       this.staff(tx, store),
       this.exclusions(tx, store.id),
@@ -448,9 +487,9 @@ export class AttendanceEngine {
     });
     if (ended.length === 0) return;
     const { config } = store;
-    // En una tienda inactiva nadie puede marcar: no hay ausencias.
+    // Tienda inactiva o suspendida: nadie puede marcar, no hay ausencias.
     const judged =
-      store.is_active && ended.some((day) => day.is_workday && !day.is_partial);
+      store.can_mark && ended.some((day) => day.is_workday && !day.is_partial);
     const [people, exclusions] =
       judged && config
         ? await Promise.all([
