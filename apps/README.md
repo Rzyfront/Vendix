@@ -16,7 +16,7 @@ Antes de cambiar algo, ubica aquí la app correcta.
 | `backend` | `docker compose up -d` | `ci.yml` | `deploy-backend-ec2.yml`, al entrar a `main` cambios de `apps/backend` |
 | `frontend` | `npm run dev:fe`, por `https://vendix.com` | `ci.yml` | `deploy-s3.yml`, al entrar cambios a `main` (excepto los que son solo de `print`) |
 | `mobile` | Expo | `ci.yml` | EAS (`apps/mobile/eas.json`) |
-| `print` | No se compila en Mac | `print.yml`, en Windows y solo si cambia `apps/print` | Todavía ninguna. Se probará con el `.exe` y luego irá a Microsoft Store |
+| `print` | No se compila en Mac | `print.yml`, en Windows y solo si cambia `apps/print` | Todavía ninguna. Se prueba con el `.exe` y luego irá a Microsoft Store |
 
 ## Qué no tocar
 

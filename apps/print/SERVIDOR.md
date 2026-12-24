@@ -60,7 +60,9 @@ mientras sea `null`, la pantalla dice «Descarga disponible pronto».
 ## Contrato con la app (`/api/print-agent/v1`)
 
 Todo por HTTPS saliente desde el PC. Salvo `pair`, cada petición lleva `Authorization: Bearer vdxp_…`. Las respuestas
-vienen en `data`. Un `401` significa «desvinculado»: borrar el token y pedir un código nuevo.
+vienen en `data`. Un `401` con el código
+`VENDIX_PRINT_AGENT_UNAUTHORIZED_001` significa «desvinculado»: borrar el token y pedir un código nuevo. Cualquier otro
+`401` (por ejemplo, el de un proxy) es una falla pasajera.
 
 | Ruta | Cuerpo | Respuesta |
 | --- | --- | --- |
@@ -84,7 +86,9 @@ esa entrega nueva sí debe imprimirse.
 4. No reintentar una impresión fallida por su cuenta: lo decide una persona en Vendix.
 5. Reclamar al recibir `jobs`, al reconectar y cada 60 s por si se perdió un aviso.
 
-`v1` no cambia de forma incompatible: no todos los equipos se actualizan el mismo día.
+`v1` no cambia de forma incompatible: no todos los equipos se actualizan el mismo día. `contrato-v1.json` guarda lo que
+envía y lee la app 1.0.0, y `vendix-print.contract.spec.ts` comprueba que el servidor lo siga cumpliendo. Como el
+servidor rechaza campos que no conoce, se despliega antes de publicar una app que envíe algo nuevo.
 
 ## Seguridad
 
