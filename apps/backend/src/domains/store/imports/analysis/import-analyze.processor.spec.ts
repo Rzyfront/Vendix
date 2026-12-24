@@ -443,6 +443,7 @@ describe('ImportAnalyzeProcessor', () => {
         storage_status: 'stored',
       };
       const sourcesPrisma = {
+        import_runs: prisma.import_runs,
         import_sources: {
           findMany: jest.fn(async ({ where }: Row) =>
             RequestContextService.getContext()?.store_id === sourceRow.store_id &&
@@ -472,6 +473,8 @@ describe('ImportAnalyzeProcessor', () => {
         { downloadFile: jest.fn(async () => pdf) } as any,
         pages as any,
         new ImportPlanCapabilitiesService(pool as unknown as AiPoolService),
+        { analyze: jest.fn(async () => ({ problems: [], fits: true })) } as any,
+        { blockingOpen: jest.fn(async () => 0) } as any,
       );
       return { pipeline, pool };
     };

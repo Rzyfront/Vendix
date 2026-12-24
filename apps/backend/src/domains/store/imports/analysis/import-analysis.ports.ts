@@ -1,0 +1,56 @@
+import type {
+  CascadeRunInput,
+  CascadeRunResult,
+} from '../classify/cascade/cascade.types';
+import type {
+  StagingDecisionDraft,
+  StagingDecisionRecord,
+} from '../staging/import-staging-decisions.service';
+import type {
+  StagingCapacityOutcome,
+  StagingExtractedRow,
+  StagingTableInput,
+} from '../staging/import-staging-writer.service';
+import type { StagingRunRecord, StagingTableRecord } from '../staging/staging.types';
+
+/**
+ * What stages 3–7 of the analysis (§3.1) use from the rest of the importer.
+ *
+ * `analysis/` never imports the target registry, the adapters nor the load
+ * (guardrail of `architecture.spec.ts`), and the cascade and the staging
+ * services read the registry. So the lane depends on these tokens and
+ * `ImportsModule` binds them with `useExisting` to the real services: same
+ * instances, no wrapper.
+ */
+
+/** Cascade and its persistence → `ImportCascadeService`. */
+export abstract class ImportCascadePort {
+  abstract run(
+    input: CascadeRunInput,
+  ): Promise<CascadeRunResult & { table_ids: Map<string, bigint> }>;
+}
+
+/** Idempotent staging writes → `ImportStagingWriterService`. */
+export abstract class ImportStagingWriterPort {
+  abstract reserveCapacity(run: StagingRunRecord, newRows: number): Promise<StagingCapacityOutcome>;
+  abstract ensureTable(run: StagingRunRecord, table: StagingTableInput): Promise<bigint | null>;
+  abstract resumeFrom(run: StagingRunRecord, tableId: bigint): Promise<number>;
+  abstract writeRows(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'source_id' | 'table_key'>,
+    rows: readonly StagingExtractedRow[],
+  ): Promise<number>;
+  abstract prepareTable(run: StagingRunRecord, tableId: bigint): Promise<void>;
+  abstract reconcileCorrectedTable(
+    run: StagingRunRecord,
+    oldTableId: bigint,
+    newTableId: bigint,
+  ): Promise<number>;
+}
+
+/** Decision cards of the run → `ImportStagingDecisionsService`. */
+export abstract class ImportDecisionCardsPort {
+  abstract blockingOpen(runId: number): Promise<number>;
+  abstract ensure(run: StagingRunRecord, draft: StagingDecisionDraft): Promise<StagingDecisionRecord>;
+  abstract obsoleteTable(runId: number, tableId: bigint): Promise<void>;
+}

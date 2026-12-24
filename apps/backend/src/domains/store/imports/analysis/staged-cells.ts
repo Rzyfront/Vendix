@@ -1,0 +1,58 @@
+import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
+import type {
+  NormalizedCell,
+  NormalizedColumn,
+  NormalizedRow,
+} from '../normalize/normalize.types';
+import { canonicalNumberText } from '../staging/staging-layout';
+
+/**
+ * Text of a normalized cell as `import_staging_rows.raw.cells` keeps it.
+ *
+ * The staging stores text and its later readers (preview, layout ops, target
+ * adapters) read that text again, so it must say the same the normalizer
+ * understood: «0.125» rendered by SheetJS is 0.125, never 125, and «3/4/26»
+ * is an ISO date. What the normalizer could not read stays as it came, for
+ * the row to show it with its error.
+ */
+
+/** Numeric `d/m/y` text: the only dates a `date_order` can still change. */
+const NUMERIC_DATE = /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b/;
+
+function numberText(raw: string, value: number, column: NormalizedColumn): string {
+  // Plain digits read the same everywhere; codes keep their leading zeros.
+  if (/^\d+$/.test(raw)) return raw;
+  // Nobody knows yet if «5.000» is thousands: the text stays for the
+  // `format` card, as long as it reads as the value the preview shows.
+  if (column.decimal_ambiguous && parseMoneyCell(raw) === value) return raw;
+  return canonicalNumberText(value);
+}
+
+function dateText(raw: string, iso: string, column: NormalizedColumn): string {
+  if (!column.date_ambiguous || !NUMERIC_DATE.test(raw)) return iso;
+  // Same day with a four-digit year, in the order it was read: the column's
+  // `date_order` op turns it into ISO and changing the order still works.
+  const [year, month, day] = iso.split('-');
+  if (column.date_order === 'mdy') return `${month}/${day}/${year}`;
+  if (column.date_order === 'ymd') return iso;
+  return `${day}/${month}/${year}`;
+}
+
+export function stagedCellText(cell: NormalizedCell | undefined, column: NormalizedColumn): string {
+  if (!cell) return '';
+  // Unread, or a unit of its own («500 g» in a column of kg): as it came.
+  if (cell.issue || cell.unit) return cell.raw;
+  const { value, raw } = cell;
+  if (value === null) return raw;
+  if (typeof value === 'number') return numberText(raw, value, column);
+  if (typeof value === 'boolean') return raw;
+  if (column.semantic === 'date') return dateText(raw, value, column);
+  // The written DV is what tells a NIT from another document.
+  if (cell.document?.provided_dv) return `${value}-${cell.document.provided_dv}`;
+  return value;
+}
+
+/** One text per column, in the order of `column_index`. */
+export function stagedCells(row: NormalizedRow, columns: readonly NormalizedColumn[]): string[] {
+  return columns.map((column) => stagedCellText(row.cells[column.index], column));
+}

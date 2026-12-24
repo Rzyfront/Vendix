@@ -16,6 +16,17 @@ import { ImportAnalyzeProcessor } from './analysis/import-analyze.processor';
 import { ImportAnalyzeAiProcessor } from './analysis/import-analyze-ai.processor';
 import { ImportAnalysisPipeline } from './analysis/import-analysis-pipeline';
 import { ImportFastLanePipeline } from './analysis/import-fast-lane.pipeline';
+import { ImportTableAnalysisService } from './analysis/import-table-analysis.service';
+import {
+  ImportCascadePort,
+  ImportDecisionCardsPort,
+  ImportStagingWriterPort,
+} from './analysis/import-analysis.ports';
+import { ImportCascadeService } from './classify/cascade/import-cascade.service';
+import { IMPORT_CASCADE_PROVIDERS } from './classify/cascade/import-cascade.providers';
+import { IMPORT_SOURCE_PROFILE_PROVIDERS } from './classify/catalog/source-profile-catalog';
+import { ImportStagingDecisionsService } from './staging/import-staging-decisions.service';
+import { ImportStagingWriterService } from './staging/import-staging-writer.service';
 import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
 import { AiEstimatePort } from './analysis/ai-estimate.port';
 import { ImportAiLaneReader } from './analysis/import-ai-lane-reader';
@@ -63,6 +74,11 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   is `ImportAiCostEstimator` (u4-04); `ImportAiLaneReader` is the
  *   generic document reader of u4-02 (`extract/document/`), and
  *   `ImportAiReadPause` only moves the run until u4-05 binds the full pause.
+ * - u6-24: stages 3–7 of the fast lane (`ImportTableAnalysisService`): the
+ *   cascade (`IMPORT_CASCADE_PROVIDERS`, on the same registry the adapters
+ *   fill) with the source-system profiles (`IMPORT_SOURCE_PROFILE_PROVIDERS`)
+ *   and the staging, through the ports of `analysis/import-analysis.ports.ts`.
+ *   With the cascade mounted, the load also remembers the confirmed mapping.
  * - u4-04: `POST …/ai-read` (`ImportAiController`, `AiConsentService`) and
  *   the live `ai_consent` of the run view.
  * - u2-04: staging, decisions and the editable preview API
@@ -112,6 +128,12 @@ import { ImportReportsService } from './reports/import-reports.service';
     ImportAiLaneSlotsService,
     ImportAiLaneDispatcher,
     { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },
+    ...IMPORT_CASCADE_PROVIDERS,
+    ...IMPORT_SOURCE_PROFILE_PROVIDERS,
+    ImportTableAnalysisService,
+    { provide: ImportCascadePort, useExisting: ImportCascadeService },
+    { provide: ImportStagingWriterPort, useExisting: ImportStagingWriterService },
+    { provide: ImportDecisionCardsPort, useExisting: ImportStagingDecisionsService },
     { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
     AiConsentService,
     { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
