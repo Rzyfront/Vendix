@@ -1,0 +1,496 @@
+/**
+ * QUI-1330 — reglas puras de causas y ajustes de la conciliación. Sin Nest ni
+ * Prisma. Ante la duda no hay causa: la pantalla dice «No sé» y decide una
+ * persona.
+ */
+import {
+  MATCH_DAYS,
+  NEIGHBOR_DAYS,
+  ReconciliationSupport,
+  StatementLine,
+  supportKey,
+  toCents,
+} from './statement-matching.util';
+
+/** Costos e ingresos del banco: se reconocen por la descripción. */
+export const BANK_CONCEPTS = [
+  'bank_fee',
+  'bank_fee_vat',
+  'gmf',
+  'interest_income',
+  'interest_expense',
+  'withholding_source',
+  'withholding_vat',
+  'withholding_ica',
+] as const;
+export type BankConcept = (typeof BANK_CONCEPTS)[number];
+export type AdjustmentConcept =
+  | BankConcept
+  | 'card_fee'
+  | 'transfer'
+  | 'rounding'
+  | 'other';
+
+/** Cuentas PUC sugeridas, en orden; la persona puede cambiarlas. */
+export const CONCEPT_ACCOUNTS: Record<AdjustmentConcept, string[]> = {
+  bank_fee: ['530515', '530505'],
+  bank_fee_vat: ['530515', '530505'],
+  gmf: ['530530'],
+  interest_income: ['421005', '421010'],
+  interest_expense: ['530520'],
+  withholding_source: ['135510'],
+  withholding_vat: ['135515'],
+  withholding_ica: ['135517'],
+  card_fee: ['530515', '530505'],
+  transfer: [],
+  rounding: ['530595', '539595'],
+  other: [],
+};
+/** Un redondeo a favor es un ingreso, no un gasto. */
+export const ROUNDING_INCOME_ACCOUNTS = ['429505', '429510'];
+
+export const CONCEPT_LABELS: Record<AdjustmentConcept, string> = {
+  bank_fee: 'Comisión del banco',
+  bank_fee_vat: 'IVA de la comisión',
+  gmf: '4×1000',
+  interest_income: 'Intereses a favor',
+  interest_expense: 'Intereses pagados',
+  withholding_source: 'Retención en la fuente',
+  withholding_vat: 'Retención de IVA',
+  withholding_ica: 'Retención de ICA',
+  card_fee: 'Comisión de tarjetas o pasarela',
+  transfer: 'Traslado entre cuentas propias',
+  rounding: 'Redondeo',
+  other: 'Otro ajuste',
+};
+
+/** P9: hasta $49, inclusive. */
+export const ROUNDING_LIMIT_CENTS = 4_900;
+/** Un redondeo solo tiene sentido en valores de verdad. */
+const ROUNDING_MIN_VALUE_CENTS = 100_000;
+/** Comisión máxima que se reconoce sola en un abono de tarjetas. */
+const MAX_CARD_FEE = 0.1;
+const TRANSFER_DAYS = 2;
+
+const signed = (item: { type: string; amount: unknown }): number =>
+  (item.type === 'credit' ? 1 : -1) * toCents(item.amount);
+
+const daysBetween = (from: string, to: string): number =>
+  Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+
+const normalize = (text: string): string =>
+  text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/×/g, 'x')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+// ─── Causa por la descripción ────────────────────────────────────────
+
+/** Palabras con las que el banco nombra un cobro, no un pago a alguien. */
+const CHARGE =
+  '(?:(?:cobro|cargo|cgo|descuento|dcto|debito|db|nd|nota debito|reversion|reverso|devolucion|dev|ajuste) )*(?:de |del |por )?';
+const starts = (words: string) => new RegExp(`^${CHARGE}(?:${words})`);
+
+const RULES: Array<{
+  concept: BankConcept;
+  text: RegExp;
+  /** Sin esto vale en los dos sentidos: también se devuelve una comisión. */
+  type?: 'credit' | 'debit';
+}> = [
+  {
+    concept: 'gmf',
+    text: /(?:^| )(?:gmf|4 ?x ?(?:1 ?000|mil)|4 por (?:1 ?000|mil)|cuatro por mil|gravamen (?:a |al |a los )?mov[a-z]*)(?: |$)/,
+  },
+  {
+    concept: 'withholding_ica',
+    text: starts('rete ?ica|ret(?:encion)? (?:de )?ica|rte ?ica'),
+    type: 'debit',
+  },
+  {
+    concept: 'withholding_vat',
+    text: starts('rete ?iva|ret(?:encion)? (?:de )?iva|rte ?iva'),
+    type: 'debit',
+  },
+  {
+    concept: 'withholding_source',
+    text: starts(
+      'rete ?fuente|rte ?f(?:ue|te|uente)|ret(?:encion)? (?:en )?(?:la )?f(?:ue|te|uente)',
+    ),
+    type: 'debit',
+  },
+  {
+    concept: 'bank_fee_vat',
+    text: starts(
+      'iva (?:de |del |por |sobre )?(?:la )?(?:comis|com |cuota (?:de )?manejo|serv|transf|cobro|cargo)|iva$',
+    ),
+  },
+  {
+    concept: 'bank_fee',
+    text: starts(
+      'comis[a-z]*|cuota (?:de )?manejo|costo (?:de )?(?:transf|transaccion|servicio|bancario|chequera)[a-z]*|servicio (?:de )?(?:bancario|sucursal virtual|pago (?:a )?proveedores|pago (?:de )?nomina)',
+    ),
+  },
+  {
+    concept: 'interest_income',
+    text: /^(?:(?:abono|pago|nc|nota credito) )?(?:de |por )?(?:interes(?:es)?|rendimientos?)(?: |$)/,
+    type: 'credit',
+  },
+  {
+    concept: 'interest_expense',
+    text: starts(
+      'interes(?:es)? (?:de |por )?(?:mora|sobregiro|corriente|credito|prestamo|cartera)[a-z]*',
+    ),
+    type: 'debit',
+  },
+];
+/** Con estas palabras el banco le paga a alguien; no es un costo suyo. */
+const SOMEONE_ELSE = /cesantia|vendedor|asesor|empleado/;
+
+/** Costo o ingreso del banco que dice la descripción; `null` = no se sabe. */
+export function conceptOf(
+  line: Pick<StatementLine, 'description' | 'type'>,
+): BankConcept | null {
+  const text = normalize(line.description);
+  if (!text || SOMEONE_ELSE.test(text)) return null;
+  const found = RULES.filter(
+    (rule) => (!rule.type || rule.type === line.type) && rule.text.test(text),
+  );
+  return found[0]?.concept ?? null;
+}
+
+/** Una causa de la IA que no cabe en el sentido del movimiento no sirve. */
+export function fitsDirection(
+  concept: BankConcept,
+  type: 'credit' | 'debit',
+): boolean {
+  const rule = RULES.find((item) => item.concept === concept);
+  return !rule?.type || rule.type === type;
+}
+
+const ACQUIRER =
+  /redeban|credibanco|incocredito|wompi|bold|datafono|payu|epayco|mercado ?pago|addi|sistecredito|adquirencia|compensacion|(?:abono|abn|ventas?) .*(?:visa|master|tarjeta|tc|td)/;
+/** ¿El abono parece de un datáfono o una pasarela? */
+export const isAcquirer = (line: StatementLine): boolean =>
+  line.type === 'credit' && ACQUIRER.test(normalize(line.description));
+
+const TRANSFER = /transf|traslado|envio|abono|consign|recarga|entre cuentas/;
+
+// ─── Propuestas ──────────────────────────────────────────────────────
+
+/** Movimiento de otra cuenta de la organización, todavía sin explicar. */
+export interface OtherAccountLine extends StatementLine {
+  bank_account_id: number;
+  bank_account_name: string;
+  /** Cuenta contable de ese banco: la contrapartida del traslado. */
+  account_id: number;
+}
+
+export interface AdjustmentDraft {
+  /** Igual mientras no cambie el concepto, el sentido ni su origen. */
+  key: string;
+  concept: AdjustmentConcept;
+  line_ids: number[];
+  /** Registros que se cruzan junto con el ajuste. */
+  supports: ReconciliationSupport[];
+  /** Lo que mueve la cuenta del banco, en centavos y con signo. */
+  cents: number;
+  source: 'rules' | 'ai';
+  confidence: number;
+  /** En palabras, sin datos del extracto. */
+  reason: string;
+  /** Contrapartida que no se elige: la cuenta contable del otro banco. */
+  fixed_account_id?: number;
+}
+
+export type CauseKind =
+  | AdjustmentConcept
+  | 'duplicate'
+  | 'missing_support'
+  | 'unrecorded_payment'
+  | 'unknown';
+
+export interface LineCause {
+  kind: CauseKind;
+  label: string;
+  reason: string;
+  source: 'rules' | 'ai';
+}
+
+export interface CauseInput {
+  /** Movimientos pendientes que no tienen con qué cruzarse. */
+  lines: Array<
+    StatementLine & { ai_cause?: string | null; ai_confidence?: number | null }
+  >;
+  /** Movimientos ya cruzados aquí, para reconocer un cobro repetido. */
+  matched: StatementLine[];
+  /** Registros libres. */
+  supports: ReconciliationSupport[];
+  other_accounts: OtherAccountLine[];
+  /** Registros sin pago del mismo valor que un abono, por movimiento. */
+  unrecorded: ReadonlySet<number>;
+  /** Conceptos que la persona descartó, como `concepto|movimiento`. */
+  discarded: ReadonlySet<string>;
+}
+
+/**
+ * Causa de cada movimiento sin explicar y ajustes que se proponen. Un ajuste
+ * por concepto (P6): todas las comisiones del periodo van en un asiento.
+ */
+export function explainLines(input: CauseInput): {
+  causes: Map<number, LineCause>;
+  drafts: AdjustmentDraft[];
+} {
+  const causes = new Map<number, LineCause>();
+  const drafts = new Map<string, AdjustmentDraft>();
+  const available = input.supports.filter(
+    (item) =>
+      item.selectable && !item.opening && !item.later && !item.closed_period,
+  );
+  const claims = claimsOf(input.lines, available);
+
+  const explain = (
+    line: StatementLine,
+    kind: CauseKind,
+    label: string,
+    reason: string,
+    source: 'rules' | 'ai' = 'rules',
+  ) => causes.set(line.id, { kind, label, reason, source });
+  const propose = (line: StatementLine, draft: AdjustmentDraft) => {
+    explain(
+      line,
+      draft.concept,
+      CONCEPT_LABELS[draft.concept],
+      draft.reason,
+      draft.source,
+    );
+    if (input.discarded.has(`${draft.concept}|${line.id}`)) return;
+    const same = drafts.get(draft.key);
+    if (same) {
+      same.line_ids.push(...draft.line_ids);
+      same.cents += draft.cents;
+      same.confidence = Math.min(same.confidence, draft.confidence);
+    } else drafts.set(draft.key, draft);
+  };
+
+  for (const line of input.lines) {
+    const cents = signed(line);
+    const alone = { line_ids: [line.id], supports: [], cents };
+    const concept = conceptOf(line);
+    if (concept) {
+      propose(line, {
+        ...alone,
+        key: `${concept}:${line.type}`,
+        concept,
+        source: 'rules',
+        confidence: 0.95,
+        reason: 'El banco lo describe así',
+      });
+      continue;
+    }
+
+    const twin = input.matched.some(
+      (item) =>
+        signed(item) === cents &&
+        item.date === line.date &&
+        normalize(item.description) === normalize(line.description),
+    );
+    if (twin) {
+      explain(
+        line,
+        'duplicate',
+        'Posible cobro repetido',
+        'Hay otro movimiento igual el mismo día que ya está cruzado',
+      );
+      continue;
+    }
+
+    const rounding = claims.rounding.get(line.id);
+    if (rounding) {
+      const difference = cents - signed(rounding);
+      propose(line, {
+        key: `rounding:${line.id}`,
+        concept: 'rounding',
+        line_ids: [line.id],
+        supports: [rounding],
+        cents: difference,
+        source: 'rules',
+        confidence: 0.8,
+        reason: `Difiere de ${rounding.label} en ${money(difference)}`,
+      });
+      continue;
+    }
+
+    const transfer = transferOf(line, input.lines, input.other_accounts);
+    if (transfer) {
+      propose(line, {
+        ...alone,
+        key: `transfer:${line.id}`,
+        concept: 'transfer',
+        source: 'rules',
+        confidence: 0.85,
+        reason: `Mismo valor en sentido contrario en ${transfer.bank_account_name}`,
+        fixed_account_id: transfer.account_id,
+      });
+      continue;
+    }
+
+    if (isAcquirer(line)) {
+      const sales = claims.card.get(line.id);
+      if (sales) {
+        const total = sales.reduce((sum, item) => sum + signed(item), 0);
+        propose(line, {
+          key: `card_fee:${line.id}`,
+          concept: 'card_fee',
+          line_ids: [line.id],
+          supports: sales,
+          cents: cents - total,
+          source: 'rules',
+          confidence: 0.7,
+          reason: `${sales.length === 1 ? 'Una venta suma' : `${sales.length} ventas suman`} ${money(total)}; el banco abonó ${money(cents)}`,
+        });
+      } else {
+        explain(
+          line,
+          'missing_support',
+          'Falta el soporte',
+          'Parece un abono de tarjetas o pasarela, pero no está claro qué ventas trae. Pide el detalle de la comisión',
+        );
+      }
+      continue;
+    }
+
+    if (input.unrecorded.has(line.id)) {
+      explain(
+        line,
+        'unrecorded_payment',
+        'Posible pago sin registrar',
+        'Hay una venta o una cuenta por cobrar pendiente por el mismo valor',
+      );
+      continue;
+    }
+
+    const ai_cause = BANK_CONCEPTS.find((item) => item === line.ai_cause);
+    if (ai_cause && fitsDirection(ai_cause, line.type)) {
+      propose(line, {
+        ...alone,
+        // Aparte de lo que se reconoce por regla: se aprueba por separado.
+        key: `${ai_cause}:${line.type}:ai`,
+        concept: ai_cause,
+        source: 'ai',
+        confidence: Number(line.ai_confidence ?? 0),
+        reason: 'Sugerido por IA',
+      });
+      continue;
+    }
+    explain(line, 'unknown', 'No sé', 'No reconocemos este movimiento');
+  }
+  return { causes, drafts: [...drafts.values()] };
+}
+
+/** Valor en pesos para un motivo: `$1.200` o `-$30`. */
+export function money(cents: number): string {
+  const text = (Math.abs(cents) / 100).toLocaleString('es-CO', {
+    maximumFractionDigits: 2,
+  });
+  return `${cents < 0 ? '-' : ''}$${text}`;
+}
+
+/** El otro lado del traslado, solo si no hay duda de cuál es. */
+function transferOf(
+  line: StatementLine,
+  lines: StatementLine[],
+  others: OtherAccountLine[],
+): OtherAccountLine | null {
+  const opposite = (a: StatementLine, b: StatementLine) =>
+    signed(a) === -signed(b) &&
+    Math.abs(daysBetween(a.date, b.date)) <= TRANSFER_DAYS;
+  const found = others.filter((other) => opposite(line, other));
+  if (found.length !== 1) return null;
+  const [other] = found;
+  const rivals = lines.filter((item) => opposite(item, other));
+  const named = [line, other].some((item) =>
+    TRANSFER.test(normalize(item.description)),
+  );
+  return rivals.length === 1 && named ? other : null;
+}
+
+/**
+ * Registros que se cruzarían junto con un redondeo o una comisión. Si dos
+ * movimientos se disputan uno, ninguno se propone.
+ */
+function claimsOf(lines: StatementLine[], supports: ReconciliationSupport[]) {
+  const rounding = new Map<number, ReconciliationSupport>();
+  const card = new Map<number, ReconciliationSupport[]>();
+  for (const line of lines) {
+    if (conceptOf(line)) continue;
+    const near = supports.filter((item) => {
+      const difference = Math.abs(signed(item) - signed(line));
+      return (
+        item.type === line.type &&
+        toCents(line.amount) >= ROUNDING_MIN_VALUE_CENTS &&
+        difference > 0 &&
+        difference <= ROUNDING_LIMIT_CENTS &&
+        Math.abs(daysBetween(item.date, line.date)) <= MATCH_DAYS
+      );
+    });
+    if (near.length === 1) rounding.set(line.id, near[0]);
+    else if (near.length === 0 && isAcquirer(line)) {
+      const groups = salesWithFee(line, supports);
+      if (groups.length === 1) card.set(line.id, groups[0]);
+    }
+  }
+  const uses = new Map<string, number>();
+  for (const item of [...rounding.values(), ...[...card.values()].flat()]) {
+    const key = supportKey(item.kind, item.id);
+    uses.set(key, (uses.get(key) ?? 0) + 1);
+  }
+  const sole = (item: ReconciliationSupport) =>
+    uses.get(supportKey(item.kind, item.id)) === 1;
+  for (const [id, item] of rounding) if (!sole(item)) rounding.delete(id);
+  for (const [id, items] of card) if (!items.every(sole)) card.delete(id);
+  return { rounding, card };
+}
+
+/**
+ * Ventas completas de uno o varios días seguidos que superan el abono en una
+ * comisión razonable. Con más de una posibilidad, no se escoge.
+ */
+function salesWithFee(
+  line: StatementLine,
+  supports: ReconciliationSupport[],
+): ReconciliationSupport[][] {
+  const target = toCents(line.amount);
+  const pool = supports.filter((item) => {
+    const days = daysBetween(item.date, line.date);
+    return item.type === 'credit' && days >= 0 && days <= NEIGHBOR_DAYS;
+  });
+  const channels = new Set(pool.flatMap((item) => item.channel ?? []));
+  const found = new Map<string, ReconciliationSupport[]>();
+  for (const channel of [null, ...channels]) {
+    const items = pool.filter(
+      (item) => channel === null || item.channel === channel,
+    );
+    const days = [...new Set(items.map((item) => item.date))].sort();
+    for (let from = 0; from < days.length; from++) {
+      for (let to = from; to < days.length; to++) {
+        const group = items.filter(
+          (item) => item.date >= days[from] && item.date <= days[to],
+        );
+        const total = group.reduce(
+          (sum, item) => sum + toCents(item.amount),
+          0,
+        );
+        if (total > target && total - target <= total * MAX_CARD_FEE) {
+          found.set(
+            group.map((item) => supportKey(item.kind, item.id)).join(','),
+            group,
+          );
+        }
+      }
+    }
+  }
+  return [...found.values()];
+}

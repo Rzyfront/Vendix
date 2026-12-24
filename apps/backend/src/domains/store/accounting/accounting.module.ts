@@ -76,6 +76,8 @@ import { ReconciliationService } from './bank-reconciliation/reconciliation.serv
 import { ReconciliationMatchingService } from './bank-reconciliation/reconciliation-matching.service';
 import { BankReconciliationAccessService } from './bank-reconciliation/bank-reconciliation-access.service';
 import { StatementReconciliationService } from './bank-reconciliation/statement-reconciliation.service';
+import { ReconciliationAdjustmentsService } from './bank-reconciliation/reconciliation-adjustments.service';
+import { ReconciliationCauseAiService } from './bank-reconciliation/reconciliation-cause-ai.service';
 import { DigitalPaymentMatcherService } from './bank-reconciliation/digital-payment-matcher.service';
 import { UnassignedPaymentsController } from './bank-reconciliation/unassigned-payments.controller';
 import { UnassignedPaymentsService } from './bank-reconciliation/unassigned-payments.service';
@@ -162,6 +164,8 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     ReconciliationMatchingService,
     BankReconciliationAccessService,
     StatementReconciliationService,
+    ReconciliationAdjustmentsService,
+    ReconciliationCauseAiService,
     DigitalPaymentMatcherService,
     UnassignedPaymentsService,
     StatementParserFactory,

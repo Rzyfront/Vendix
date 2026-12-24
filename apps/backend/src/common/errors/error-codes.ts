@@ -6287,6 +6287,57 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Todavía hay movimientos sin cruzar.',
   },
+  BANK_RECONCILIATION_INVALID_MATCHES: {
+    code: 'BANK_RECONCILIATION_INVALID_MATCHES',
+    httpStatus: 409,
+    devMessage:
+      'Hay cruces que ya no sirven porque el registro cambió. Deshazlos y vuelve a intentar.',
+  },
+  BANK_RECONCILIATION_REOPEN_NOT_ALLOWED: {
+    code: 'BANK_RECONCILIATION_REOPEN_NOT_ALLOWED',
+    httpStatus: 409,
+    devMessage: 'Esta conciliación no se puede reabrir.',
+  },
+  BANK_RECONCILIATION_HAS_HISTORY: {
+    code: 'BANK_RECONCILIATION_HAS_HISTORY',
+    httpStatus: 409,
+    devMessage:
+      'Esta conciliación ya tuvo un cierre o un ajuste aprobado y no se puede eliminar.',
+  },
+  BANK_RECONCILIATION_REPORT_NOT_FOUND: {
+    code: 'BANK_RECONCILIATION_REPORT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Esta conciliación no tiene informe de cierre.',
+  },
+  BANK_RECONCILIATION_ADJUSTMENT_CHANGED: {
+    code: 'BANK_RECONCILIATION_ADJUSTMENT_CHANGED',
+    httpStatus: 409,
+    devMessage:
+      'Este ajuste cambió o ya se aprobó. Revisa la lista antes de continuar.',
+  },
+  BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT: {
+    code: 'BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT',
+    httpStatus: 409,
+    devMessage:
+      'Elige una cuenta contable activa que acepte movimientos y que no sea la del banco.',
+  },
+  BANK_RECONCILIATION_ADJUSTMENT_POSTED: {
+    code: 'BANK_RECONCILIATION_ADJUSTMENT_POSTED',
+    httpStatus: 409,
+    devMessage:
+      'Este movimiento tiene un ajuste contabilizado. Anula primero el asiento en Contabilidad → Asientos.',
+  },
+  BANK_RECONCILIATION_ADJUSTMENT_NOT_ALLOWED: {
+    code: 'BANK_RECONCILIATION_ADJUSTMENT_NOT_ALLOWED',
+    httpStatus: 409,
+    devMessage:
+      'Los ajustes solo se registran en tiendas con contabilidad activa.',
+  },
+  BANK_RECONCILIATION_AI_UNAVAILABLE: {
+    code: 'BANK_RECONCILIATION_AI_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage: 'La ayuda con IA no está disponible.',
+  },
   ACC_ENTRY_RECONCILED: {
     code: 'ACC_ENTRY_RECONCILED',
     httpStatus: 409,

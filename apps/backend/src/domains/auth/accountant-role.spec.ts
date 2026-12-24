@@ -19,6 +19,8 @@ import { ROLE_DEFAULT_PANEL_UI_KEYS } from '../../common/utils/role-panel-defaul
  * Fija el set exacto, lo excluido, que fiscal_supervisor/supervisor/employee no
  * cambian y que seed y migración dan los mismos pares, solo con INSERT.
  */
+/** Concedido después de crear el rol, con su propia migración y su spec. */
+const ADDED_LATER = ['store:accounting:bank_reconciliation:reopen'];
 const EXPECTED: string[] = [
   // Lectura
   'store:accounting:chart_of_accounts:read',
@@ -336,12 +338,12 @@ describe('C5 · rol accountant', () => {
   });
 
   it('la lista del seed es exactamente el set decidido, sin repetidos', () => {
-    expect([...ACCOUNTANT_PERMISSIONS].sort()).toEqual([...EXPECTED].sort());
+    expect([...ACCOUNTANT_PERMISSIONS].sort()).toEqual([...EXPECTED, ...ADDED_LATER].sort());
     expect(new Set(ACCOUNTANT_PERMISSIONS).size).toBe(ACCOUNTANT_PERMISSIONS.length);
   });
 
   it('el seed crea el rol y le da exactamente ese set', () => {
-    expect([...held.accountant].sort()).toEqual([...EXPECTED].sort());
+    expect([...held.accountant].sort()).toEqual([...EXPECTED, ...ADDED_LATER].sort());
   });
 
   // Única excepción de organización (reglas de Luna, 13-dic): el par de la exógena.

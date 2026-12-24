@@ -13,6 +13,8 @@ import { StatementAiReaderService } from '../domains/store/accounting/bank-recon
 import { S3PathHelper } from '../common/helpers/s3-path.helper';
 import { ReconciliationMatchingService } from '../domains/store/accounting/bank-reconciliation/reconciliation-matching.service';
 import { ReconciliationService } from '../domains/store/accounting/bank-reconciliation/reconciliation.service';
+import { ReconciliationAdjustmentsService } from '../domains/store/accounting/bank-reconciliation/reconciliation-adjustments.service';
+import { ReconciliationCauseAiService } from '../domains/store/accounting/bank-reconciliation/reconciliation-cause-ai.service';
 import { StatementReconciliationService } from '../domains/store/accounting/bank-reconciliation/statement-reconciliation.service';
 
 /**
@@ -33,6 +35,8 @@ export const BANK_LEDGER_ACCOUNT = 1110;
 
 export class BankReconciliationWorld {
   enabled = true;
+  /** P11: sin clave, se puede reabrir. */
+  allow_reopen: boolean | undefined = undefined;
   accounting = true;
   fiscal_scope: 'STORE' | 'ORGANIZATION' = 'STORE';
   store_id = STORE;
@@ -54,6 +58,15 @@ export class BankReconciliationWorld {
     bank_reconciliation_matches: [],
     bank_reconciliation_match_items: [],
     bank_statements: [],
+    bank_reconciliation_adjustments: [],
+    bank_reconciliation_closings: [],
+    chart_of_accounts: [],
+    fiscal_periods: [],
+    fiscal_close_sessions: [],
+    accounts_receivable: [],
+    orders: [],
+    workflow_definitions: [],
+    users: [{ id: 5, first_name: 'Ana', last_name: 'Pérez', username: 'ana' }],
     accounting_entries: [],
     payments: [],
     expenses: [],
@@ -72,6 +85,7 @@ export class BankReconciliationWorld {
   readonly prisma: Row;
   readonly access: BankReconciliationAccessService;
   readonly statement: StatementReconciliationService;
+  readonly adjustments: ReconciliationAdjustmentsService;
   readonly reconciliations: ReconciliationService;
   readonly matching: ReconciliationMatchingService;
   readonly statements: BankStatementsService;
@@ -83,6 +97,7 @@ export class BankReconciliationWorld {
     this.prisma = this.buildPrisma();
     const scope: any = {
       getFiscalScope: () => Promise.resolve(this.fiscal_scope),
+      resolveAccountingEntityForFiscal: () => Promise.resolve({ id: 7 }),
     };
     const gate: any = {
       isAreaEnabled: () => Promise.resolve(this.accounting),
@@ -103,6 +118,22 @@ export class BankReconciliationWorld {
       this.prisma as any,
       accounts,
       this.access,
+    );
+    const extraction: any = {
+      extract: async (options: Row) => {
+        this.ai_calls.push(options);
+        if (this.ai_answer instanceof Error) throw this.ai_answer;
+        return this.ai_answer;
+      },
+    };
+    this.adjustments = new ReconciliationAdjustmentsService(
+      this.prisma as any,
+      this.statement,
+      this.access,
+      scope,
+      new ReconciliationCauseAiService(this.prisma as any, extraction, {
+        get: () => ({ check: async () => ({ allowed: this.ai_quota }) }),
+      } as any),
     );
     this.reconciliations = new ReconciliationService(
       this.prisma as any,
@@ -314,6 +345,18 @@ export class BankReconciliationWorld {
     });
   }
 
+  chartAccount(id: number, code: string, name = code, overrides: Row = {}): Row {
+    return this.add('chart_of_accounts', {
+      id,
+      organization_id: ORGANIZATION,
+      code,
+      name,
+      is_active: true,
+      accepts_entries: true,
+      ...overrides,
+    });
+  }
+
   private add(table: string, row: Row): Row {
     this.tables[table].push(row);
     return row;
@@ -331,10 +374,15 @@ export class BankReconciliationWorld {
           }),
         _count: () => ({ matches: 0 }),
       },
+      bank_reconciliation_adjustments: {
+        accounting_entry: (row) =>
+          this.byId('accounting_entries', row.accounting_entry_id),
+      },
       accounting_entries: {
         accounting_entry_lines: (row) => this.linesOf(row),
       },
       bank_transactions: {
+        bank_account: (row) => this.byId('bank_accounts', row.bank_account_id),
         bank_reconciliation_matches: (row) =>
           this.where('bank_reconciliation_matches', {
             bank_transaction_id: row.id,
@@ -456,8 +504,15 @@ export class BankReconciliationWorld {
       }
       const id = Math.max(0, ...this.tables[table].map((row) => row.id)) + 1;
       // Valor por defecto de la columna en la base.
-      const defaults =
-        table === 'bank_reconciliations' ? { status: 'draft' } : {};
+      const defaults: Row =
+        (
+          {
+            bank_reconciliations: { status: 'draft' },
+            bank_reconciliation_adjustments: { created_at: new Date() },
+            bank_reconciliation_closings: { reopened_at: null },
+            accounting_entries: { accounting_entry_lines: [] },
+          } as Record<string, Row>
+        )[table] ?? {};
       const row = this.add(table, { id, ...defaults, ...data });
       for (const item of items?.create ?? []) {
         const details = this.tables.bank_reconciliation_match_items;
@@ -477,7 +532,11 @@ export class BankReconciliationWorld {
         for (const order of [orderBy ?? []].flat().reverse()) {
           const [key, direction] = Object.entries(order)[0];
           const sign = direction === 'desc' ? -1 : 1;
-          rows.sort((a, b) => sign * (Number(a[key]) - Number(b[key])));
+          rows.sort((a, b) =>
+            typeof a[key] === 'string'
+              ? sign * a[key].localeCompare(b[key])
+              : sign * (Number(a[key]) - Number(b[key])),
+          );
         }
         return rows[0] ?? null;
       },
@@ -552,6 +611,14 @@ export class BankReconciliationWorld {
         .flatMap((entry) => entry.accounting_entry_lines)
         .filter((line: Row) => matchesWhere(line, where));
     client.accounting_entry_lines = {
+      createMany: async ({ data }: Row) => {
+        for (const { entry_id, ...line } of data) {
+          this.tables.accounting_entries
+            .find((entry) => entry.id === entry_id)!
+            .accounting_entry_lines.push(line);
+        }
+        return { count: data.length };
+      },
       count: async ({ where }: Row) => entryLines(where).length,
       aggregate: async ({ where }: Row) => {
         const lines = entryLines(where);
@@ -570,7 +637,14 @@ export class BankReconciliationWorld {
     };
     client.store_settings = {
       findFirst: async () => ({
-        settings: { bank_reconciliation: { enabled: this.enabled } },
+        settings: {
+          bank_reconciliation: {
+            enabled: this.enabled,
+            ...(this.allow_reopen !== undefined && {
+              allow_reopen: this.allow_reopen,
+            }),
+          },
+        },
         stores: { timezone: 'America/Bogota' },
       }),
     };
@@ -579,8 +653,24 @@ export class BankReconciliationWorld {
     };
     client.withoutScope = () => unscoped;
     client.$queryRaw = async () => [];
-    client.$transaction = async (run: (tx: Row) => Promise<unknown>) =>
-      run(client);
+    client.$executeRaw = async () => 0;
+    // Todo o nada, como en la base: un error deja las filas como estaban.
+    client.$transaction = async (run: (tx: Row) => Promise<unknown>) => {
+      const before = Object.entries(this.tables).map(
+        ([table, rows]) =>
+          [table, rows.map((row) => [row, { ...row }] as const)] as const,
+      );
+      try {
+        return await run(client);
+      } catch (error) {
+        for (const [table, rows] of before) {
+          this.tables[table] = rows.map(([row, copy]) =>
+            Object.assign(row, copy),
+          );
+        }
+        throw error;
+      }
+    };
     return client;
   }
 }

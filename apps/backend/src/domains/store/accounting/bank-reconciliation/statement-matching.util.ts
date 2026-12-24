@@ -29,6 +29,12 @@ export interface ReconciliationSupport {
   closed_period?: boolean;
   /** Fecha en los días vecinos al periodo: se ofrece, no es obligatorio. */
   neighbor?: boolean;
+  /** Posterior al último día del periodo: solo lo cruza una persona. */
+  later?: boolean;
+  /** Pendiente de un cierre con nota anterior. */
+  carried?: boolean;
+  /** Saldo con el que empezaron los libros: nunca pasó por el banco. */
+  opening?: boolean;
   /** No dice de qué banco es: como mucho, el cruce es probable. */
   unassigned?: boolean;
   /** Referencia de la pasarela o del banco. */
@@ -49,6 +55,8 @@ export interface StatementLine {
    * se cruza en su propia conciliación.
    */
   outside?: boolean;
+  /** De un periodo anterior ya cerrado, sin explicar. */
+  carried?: boolean;
 }
 
 export type MatchRule =
@@ -248,6 +256,12 @@ function matchSameValue(
   const proposals: ProposedMatch[] = [];
   let left_lines = lines;
   let left_supports = supports;
+  const near = (a: { date: string }, b: { date: string }) =>
+    daysApart(a.date, b.date) <= MATCH_DAYS;
+  /** Hay otro igual cerca: el cruce es, como mucho, probable. */
+  const isContested = (line: StatementLine, support: ReconciliationSupport) =>
+    supports.filter((item) => near(item, line)).length > 1 ||
+    lines.filter((item) => near(item, support)).length > 1;
 
   const propose = (
     line: StatementLine,
@@ -309,8 +323,13 @@ function matchSameValue(
         line,
         support,
         'exact',
-        1,
-        pairReason(line, support, { text: true }),
+        support.unassigned || isContested(line, support)
+          ? pairConfidence(0, false)
+          : 1,
+        pairReason(line, support, {
+          text: true,
+          contested: isContested(line, support),
+        }),
       ),
   );
 
@@ -335,8 +354,6 @@ function matchSameValue(
     }
   }
 
-  const near = (a: { date: string }, b: { date: string }) =>
-    daysApart(a.date, b.date) <= MATCH_DAYS;
   for (const { line, support } of pairs) {
     const distance = daysApart(line.date, support.date);
     const other_support = [...free_supports].some((item) => near(item, line));
@@ -555,7 +572,8 @@ export function proposeMatches(
 ): ProposedMatch[] {
   const available = supports.filter(
     // Lo de un periodo ya cerrado lo decide una persona.
-    (support) => support.selectable && !support.closed_period,
+    (support) =>
+      support.selectable && !support.closed_period && !support.opening,
   );
   const references = referencePairs(lines, available);
   const by_value = groupBy(available, valueKey);
@@ -582,6 +600,9 @@ export function proposeMatches(
   return [...pairs, ...groups].filter(
     (match) =>
       !match.line_ids.some((id) => outside.has(id)) &&
+      // Una venta de después del cierre pudo llegar en otro abono: compite,
+      // pero la decide una persona.
+      !match.supports.some((support) => support.later) &&
       !undone.has(matchSignature(match.line_ids, match.supports.map(keyOf))),
   );
 }
@@ -640,7 +661,11 @@ export function suggestMatches(
       }))
       .filter(
         ({ support, days, reference }) =>
-          reference || support.closed_period || days <= NEIGHBOR_DAYS,
+          reference ||
+          support.closed_period ||
+          support.carried ||
+          line.carried ||
+          days <= NEIGHBOR_DAYS,
       )
       .sort(
         (a, b) => Number(b.reference) - Number(a.reference) || a.days - b.days,

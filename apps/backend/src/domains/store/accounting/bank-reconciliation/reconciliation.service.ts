@@ -17,6 +17,7 @@ import {
 } from '../../../../common/helpers/store-visibility.helper';
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
+import { CompleteReconciliationDto } from './dto/close-reconciliation.dto';
 import { UpdateStatementBalancesDto } from './dto/update-statement-balances.dto';
 import { BankAccountsService } from './bank-accounts.service';
 import { StatementReconciliationService } from './statement-reconciliation.service';
@@ -314,9 +315,9 @@ export class ReconciliationService {
     return this.statementReconciliation.updateBalances(id, dto);
   }
 
-  async complete(id: number) {
+  async complete(id: number, dto: CompleteReconciliationDto = {}) {
     if (await this.statementReconciliation.isEnabled()) {
-      return this.statementReconciliation.complete(id);
+      return this.statementReconciliation.complete(id, dto);
     }
     const reconciliation = await this.assertCanModifyReconciliation(id);
 

@@ -32,22 +32,36 @@ export class BankReconciliationAccessService {
 
   /** Ante cualquier duda, apagado: la tienda sigue con el flujo de siempre. */
   async isEnabled(): Promise<boolean> {
+    return (await this.settings())?.enabled === true;
+  }
+
+  /** P11: la tienda puede decidir que nadie reabre. */
+  async allowsReopen(): Promise<boolean> {
+    const settings = await this.settings();
+    return settings !== null && settings.allow_reopen !== false;
+  }
+
+  /** `null` = no se pudo leer. */
+  private async settings(): Promise<{
+    enabled?: unknown;
+    allow_reopen?: unknown;
+  } | null> {
     const store_id = RequestContextService.getContext()?.store_id;
-    if (!store_id) return false;
+    if (!store_id) return null;
     try {
       const row = await this.prisma.store_settings.findFirst({
         where: { store_id },
         select: { settings: true },
       });
       const settings = row?.settings as {
-        bank_reconciliation?: { enabled?: unknown };
+        bank_reconciliation?: { enabled?: unknown; allow_reopen?: unknown };
       } | null;
-      return settings?.bank_reconciliation?.enabled === true;
+      return settings?.bank_reconciliation ?? {};
     } catch (error) {
       this.logger.warn(
         `Bank reconciliation switch unreadable for store ${store_id}: ${(error as Error).name}`,
       );
-      return false;
+      return null;
     }
   }
 

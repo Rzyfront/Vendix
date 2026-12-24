@@ -1,0 +1,881 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { BankAccountPolicy } from '../../../../common/helpers/bank-account-availability.helper';
+import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import {
+  ensureFiscalMonthPeriodInTx,
+  findLockedYear,
+} from '../fiscal-periods/fiscal-period-lifecycle.service';
+import { entryLineStoreId } from '../shared/entry-line-store';
+import { BankReconciliationAccessService } from './bank-reconciliation-access.service';
+import {
+  AdjustmentChoiceDto,
+  ApproveAdjustmentDto,
+  ManualAdjustmentDto,
+} from './dto/adjustments.dto';
+import { ReconciliationCauseAiService } from './reconciliation-cause-ai.service';
+import {
+  AdjustmentConcept,
+  AdjustmentDraft,
+  CONCEPT_ACCOUNTS,
+  CONCEPT_LABELS,
+  LineCause,
+  OtherAccountLine,
+  ROUNDING_INCOME_ACCOUNTS,
+  ROUNDING_LIMIT_CENTS,
+  explainLines,
+  money,
+} from './statement-causes.util';
+import {
+  StatementLine,
+  suggestMatches,
+  toCents,
+  toDayString,
+} from './statement-matching.util';
+import {
+  ADJUSTMENT_SOURCE,
+  Db,
+  ROUNDING_SOURCE,
+  ReconciliationRow,
+  ReconciliationState,
+  StatementReconciliationService,
+} from './statement-reconciliation.service';
+
+const ROUNDING_KEY = 'rounding';
+const MAX_CANDIDATES = 3;
+const DAY_MS = 86_400_000;
+
+export interface Account {
+  id: number;
+  code: string;
+  name: string;
+}
+/** Venta o cartera sin pago por el mismo valor de un abono (P8). */
+export interface PaymentCandidate {
+  kind: 'order' | 'receivable';
+  id: number;
+  label: string;
+}
+interface Analysis {
+  causes: Map<number, LineCause>;
+  drafts: AdjustmentDraft[];
+  candidates: Map<number, PaymentCandidate[]>;
+}
+type AdjustmentRow = Prisma.bank_reconciliation_adjustmentsGetPayload<{
+  include: {
+    accounting_entry: { select: { entry_number: true; status: true } };
+  };
+}>;
+
+const signed = (line: Pick<StatementLine, 'type' | 'amount'>): number =>
+  (line.type === 'credit' ? 1 : -1) * toCents(line.amount);
+
+/**
+ * QUI-1330 (E3) — causas de lo que no cruza y ajustes contables. Las
+ * propuestas se calculan al leer; un asiento existe solo cuando una persona
+ * con permiso lo aprueba, y nace cruzado con sus movimientos. Todo va con la
+ * cuenta bloqueada: un segundo clic ya no encuentra el movimiento pendiente.
+ */
+@Injectable()
+export class ReconciliationAdjustmentsService {
+  private readonly logger = new Logger(ReconciliationAdjustmentsService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly statement: StatementReconciliationService,
+    private readonly access: BankReconciliationAccessService,
+    private readonly fiscalScope: FiscalScopeService,
+    private readonly ai: ReconciliationCauseAiService,
+  ) {}
+
+  /** Causas, propuestas y lo ya aprobado, para quien concilia la cuenta. */
+  async overview(id: number) {
+    await this.statement.assertCanOperate(id);
+    const db = this.prisma as unknown as Db;
+    const policy = await this.access.policy();
+    const reconciliation = await this.statement.load(id, policy);
+    const open = reconciliation.status !== 'completed';
+    const state = open
+      ? await this.statement.buildState(reconciliation, policy, db, null)
+      : null;
+    const ready =
+      !!state && (state.books === null || state.books.status === 'ok');
+    const analysis = ready
+      ? await this.analyze(reconciliation, policy, state, db)
+      : null;
+    const [applied, accounts, ai] = await Promise.all([
+      this.applied(id),
+      this.suggestedAccounts(analysis?.drafts ?? []),
+      analysis ? this.ai.status() : ('off' as const),
+    ]);
+    const lines = new Map((state?.lines ?? []).map((line) => [line.id, line]));
+    return {
+      can_adjust: ready && state.basis === 'ledger',
+      ai,
+      /** Lo que las reglas no reconocen y la IA todavía no ha visto. */
+      can_ask_ai: [...(analysis?.causes ?? [])].filter(([line_id, cause]) => {
+        const line = lines.get(line_id);
+        return (
+          cause.kind === 'unknown' &&
+          !!line &&
+          !line.ai_cause &&
+          this.ai.canAsk(line)
+        );
+      }).length,
+      causes: [...(analysis?.causes ?? [])].map(([line_id, cause]) => ({
+        bank_transaction_id: line_id,
+        ...cause,
+        candidates: analysis?.candidates.get(line_id) ?? [],
+      })),
+      proposals: (analysis?.drafts ?? []).map((draft) => ({
+        key: draft.key,
+        concept: draft.concept,
+        label: CONCEPT_LABELS[draft.concept],
+        reason: draft.reason,
+        source: draft.source,
+        confidence: draft.confidence,
+        amount: draft.cents / 100,
+        bank_transaction_ids: draft.line_ids,
+        supports: draft.supports.map((support) => ({
+          kind: support.kind,
+          id: support.id,
+          label: support.label,
+          date: support.date,
+          amount: support.amount,
+        })),
+        account: accounts.get(draft.key) ?? null,
+        /** La otra cuenta del traslado no se elige. */
+        account_fixed: draft.fixed_account_id !== undefined,
+      })),
+      applied,
+    };
+  }
+
+  /** Contabiliza lo aprobado, uno o varios a la vez: todo o nada. */
+  async approve(id: number, items: ApproveAdjustmentDto[]) {
+    const entries = await this.statement.withLockedReconciliation(
+      id,
+      async (reconciliation, policy, tx) => {
+        const state = await this.openLedger(reconciliation, policy, tx);
+        const { drafts } = await this.analyze(
+          reconciliation,
+          policy,
+          state,
+          tx,
+        );
+        const accounts = await this.suggestedAccounts(drafts, tx);
+        const numbers: string[] = [];
+        for (const item of items) {
+          const chosen = this.choose(drafts, item, state);
+          if (chosen.cents !== toCents(item.amount) || chosen.cents === 0) {
+            throw new VendixHttpException(
+              ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_CHANGED,
+            );
+          }
+          const suggested = accounts.get(chosen.key);
+          numbers.push(
+            await this.post(
+              reconciliation,
+              policy,
+              {
+                ...chosen,
+                account_id: chosen.fixed_account_id ?? item.account_id,
+                suggestion: {
+                  source: chosen.source,
+                  concept: chosen.concept,
+                  account_code: suggested?.code ?? null,
+                  amount: chosen.cents / 100,
+                  confidence: chosen.confidence,
+                  reason: chosen.reason,
+                },
+              },
+              tx,
+            ),
+          );
+        }
+        await this.statement.persistBalances(reconciliation, policy, tx);
+        return numbers;
+      },
+      {
+        lock_all_accounts: items.some((item) =>
+          item.key.startsWith('transfer:'),
+        ),
+      },
+    );
+    this.logger.log(
+      `Reconciliation ${id}: ${entries.length} adjustments approved`,
+    );
+    return { entry_numbers: entries };
+  }
+
+  /** Ajuste que arma la persona sobre movimientos pendientes. */
+  async createManual(id: number, dto: ManualAdjustmentDto) {
+    const entry_number = await this.statement.withLockedReconciliation(
+      id,
+      async (reconciliation, policy, tx) => {
+        const state = await this.openLedger(reconciliation, policy, tx);
+        const lines = this.pending(state, dto.bank_transaction_ids);
+        const cents = lines.reduce((total, line) => total + signed(line), 0);
+        if (cents === 0) {
+          throw new VendixHttpException(
+            ErrorCodes.BANK_RECONCILIATION_AMOUNT_MISMATCH,
+            'Los movimientos elegidos suman $0: no hay nada que ajustar.',
+          );
+        }
+        const number = await this.post(
+          reconciliation,
+          policy,
+          {
+            concept: 'other',
+            line_ids: dto.bank_transaction_ids,
+            supports: [],
+            cents,
+            account_id: dto.account_id,
+            suggestion: null,
+            description: dto.description?.trim(),
+          },
+          tx,
+        );
+        await this.statement.persistBalances(reconciliation, policy, tx);
+        return number;
+      },
+    );
+    return { entry_numbers: [entry_number] };
+  }
+
+  /** «No es eso»: queda guardado y no se vuelve a proponer. */
+  async discard(id: number, item: AdjustmentChoiceDto): Promise<void> {
+    await this.statement.withLockedReconciliation(
+      id,
+      async (reconciliation, policy, tx) => {
+        const state = await this.openLedger(reconciliation, policy, tx);
+        const { drafts } = await this.analyze(
+          reconciliation,
+          policy,
+          state,
+          tx,
+        );
+        const chosen = this.choose(drafts, item, state);
+        await tx.bank_reconciliation_adjustments.create({
+          data: {
+            reconciliation_id: id,
+            concept: chosen.concept,
+            status: 'discarded',
+            amount: chosen.cents / 100,
+            bank_transaction_ids: chosen.line_ids,
+            suggestion: {
+              source: chosen.source,
+              concept: chosen.concept,
+              amount: chosen.cents / 100,
+              confidence: chosen.confidence,
+              reason: chosen.reason,
+            },
+            decided_by_user_id: this.userId(),
+          },
+        });
+      },
+    );
+  }
+
+  /** Pregunta a la IA por lo que las reglas no reconocen (T12). */
+  async explain(id: number) {
+    await this.statement.assertCanOperate(id);
+    const db = this.prisma as unknown as Db;
+    const policy = await this.access.policy();
+    const reconciliation = await this.statement.load(id, policy);
+    if (reconciliation.status === 'completed') {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_ALREADY_COMPLETED,
+      );
+    }
+    const state = await this.statement.buildState(
+      reconciliation,
+      policy,
+      db,
+      null,
+    );
+    this.statement.assertBooksReady(state.books);
+    const { causes } = await this.analyze(reconciliation, policy, state, db);
+    const unknown = state.lines.filter(
+      (line) => causes.get(line.id)?.kind === 'unknown' && !line.ai_cause,
+    );
+    const answers = await this.ai.classify(
+      id,
+      unknown.map((line) => this.statement.toStatementLine(line)),
+    );
+    // «No sé» también se guarda: no se vuelve a preguntar ni a cobrar.
+    for (const { id: line_id, cause, confidence } of answers) {
+      await this.prisma.bank_transactions.updateMany({
+        where: {
+          id: line_id,
+          bank_account_id: reconciliation.bank_account_id,
+        },
+        data: { ai_cause: cause, ai_confidence: confidence },
+      });
+    }
+    return {
+      asked: answers.length,
+      recognized: answers.filter((item) => item.cause !== 'unknown').length,
+    };
+  }
+
+  // ─── Análisis ──────────────────────────────────────────────────────
+
+  private async analyze(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    state: ReconciliationState,
+    db: Db,
+  ): Promise<Analysis> {
+    const pending = this.statement.pendingLines(state);
+    // Lo que tiene con qué cruzarse no se ajusta: se cruza.
+    const suggestions = suggestMatches(pending, state.supports);
+    const read = new Map(state.lines.map((line) => [line.id, line]));
+    const lines = pending
+      .filter((line) => !suggestions.has(line.id))
+      .map((line) => ({
+        ...line,
+        ai_cause: read.get(line.id)?.ai_cause ?? null,
+        ai_confidence: Number(read.get(line.id)?.ai_confidence ?? 0),
+      }));
+    const suggested = new Set(
+      [...suggestions.values()]
+        .flat()
+        .flatMap((match) =>
+          match.supports.map(({ kind, id }) => `${kind}:${id}`),
+        ),
+    );
+    const [others, candidates, discarded] = await Promise.all([
+      state.basis === 'ledger'
+        ? this.otherAccountLines(reconciliation, policy, lines, db)
+        : [],
+      this.paymentCandidates(reconciliation, policy, lines),
+      db.bank_reconciliation_adjustments.findMany({
+        where: { reconciliation_id: reconciliation.id, status: 'discarded' },
+        select: { concept: true, bank_transaction_ids: true },
+      }),
+    ]);
+    const { causes, drafts } = explainLines({
+      lines,
+      matched: state.matches.map((match) =>
+        this.statement.toStatementLine(match.bank_transaction),
+      ),
+      supports: state.supports.filter(
+        ({ kind, id }) => !suggested.has(`${kind}:${id}`),
+      ),
+      other_accounts: others,
+      unrecorded: new Set(candidates.keys()),
+      discarded: new Set(
+        discarded.flatMap((row) =>
+          row.bank_transaction_ids.length === 0
+            ? [row.concept]
+            : row.bank_transaction_ids.map((line) => `${row.concept}|${line}`),
+        ),
+      ),
+    });
+    if (state.basis !== 'ledger') return { causes, drafts: [], candidates };
+
+    const rounding = this.periodRounding(state);
+    if (
+      rounding &&
+      !discarded.some(
+        (row) =>
+          row.concept === ROUNDING_KEY && row.bank_transaction_ids.length === 0,
+      )
+    ) {
+      drafts.push(rounding);
+    }
+    return { causes, drafts, candidates };
+  }
+
+  /** P9: centavos que sobran cuando todo lo demás tiene explicación. */
+  private periodRounding(state: ReconciliationState): AdjustmentDraft | null {
+    const cents = toCents(state.unidentified);
+    if (
+      cents === 0 ||
+      Math.abs(cents) > ROUNDING_LIMIT_CENTS ||
+      toCents(state.statement_gap) !== 0 ||
+      state.has_invalid_matches ||
+      state.books?.partial
+    ) {
+      return null;
+    }
+    return {
+      key: ROUNDING_KEY,
+      concept: 'rounding',
+      line_ids: [],
+      supports: [],
+      cents,
+      source: 'rules',
+      confidence: 0.8,
+      reason: `Los libros difieren del banco en ${money(cents)} y ningún movimiento lo explica`,
+    };
+  }
+
+  /** Movimientos sin explicar de las otras cuentas a cargo de la persona. */
+  private async otherAccountLines(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    lines: StatementLine[],
+    db: Db,
+  ): Promise<OtherAccountLine[]> {
+    if (lines.length === 0) return [];
+    const days = lines.map((line) => Date.parse(line.date));
+    const rows = await db.bank_transactions.findMany({
+      where: {
+        is_reconciled: false,
+        bank_reconciliation_matches: { none: {} },
+        amount: { in: [...new Set(lines.map((line) => line.amount))] },
+        transaction_date: {
+          gte: new Date(Math.min(...days) - 2 * DAY_MS),
+          lte: new Date(Math.max(...days) + 2 * DAY_MS),
+        },
+        bank_account: {
+          AND: [
+            this.statement.accountVisibility(policy),
+            {
+              id: { not: reconciliation.bank_account_id },
+              status: { not: 'closed' },
+            },
+          ],
+        },
+      },
+      include: { bank_account: { include: { store_assignments: true } } },
+    });
+    const result: OtherAccountLine[] = [];
+    for (const { bank_account, ...line } of rows) {
+      const { chart_account_id } = bank_account;
+      if (
+        chart_account_id === null ||
+        chart_account_id === reconciliation.bank_account.chart_account_id ||
+        !(await this.access.isResponsible(bank_account, policy))
+      ) {
+        continue;
+      }
+      result.push({
+        ...this.statement.toStatementLine(line),
+        bank_account_id: bank_account.id,
+        bank_account_name: bank_account.name,
+        account_id: chart_account_id,
+      });
+    }
+    return result;
+  }
+
+  /** P8: ventas y cartera pendientes por el valor de un abono sin registrar. */
+  private async paymentCandidates(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    lines: StatementLine[],
+  ): Promise<Map<number, PaymentCandidate[]>> {
+    const credits = lines.filter((line) => line.type === 'credit');
+    const found = new Map<number, PaymentCandidate[]>();
+    const { store_id } = reconciliation.bank_account;
+    // Las ventas son de la tienda en la que está la persona.
+    if (
+      credits.length === 0 ||
+      !policy.store_id ||
+      (store_id !== null && store_id !== policy.store_id)
+    ) {
+      return found;
+    }
+    const values = [...new Set(credits.map((line) => line.amount))];
+    const [receivables, orders] = await Promise.all([
+      this.prisma.accounts_receivable.findMany({
+        where: {
+          balance: { in: values },
+          status: { in: ['open', 'partial', 'overdue'] },
+        },
+        select: {
+          id: true,
+          balance: true,
+          document_number: true,
+          customer: { select: { first_name: true, last_name: true } },
+        },
+        orderBy: { id: 'desc' },
+        take: 100,
+      }),
+      this.prisma.orders.findMany({
+        where: { grand_total: { in: values }, state: 'pending_payment' },
+        select: { id: true, grand_total: true, order_number: true },
+        orderBy: { id: 'desc' },
+        take: 100,
+      }),
+    ]);
+    for (const line of credits) {
+      const same = (value: unknown) => toCents(value) === toCents(line.amount);
+      const items: PaymentCandidate[] = [
+        ...receivables
+          .filter((row) => same(row.balance))
+          .map((row) => ({
+            kind: 'receivable' as const,
+            id: row.id,
+            label: [
+              'Cartera',
+              [row.customer.first_name, row.customer.last_name]
+                .filter(Boolean)
+                .join(' '),
+              row.document_number,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          })),
+        ...orders
+          .filter((row) => same(row.grand_total))
+          .map((row) => ({
+            kind: 'order' as const,
+            id: row.id,
+            label: `Venta ${row.order_number} por cobrar`,
+          })),
+      ].slice(0, MAX_CANDIDATES);
+      if (items.length > 0) found.set(line.id, items);
+    }
+    return found;
+  }
+
+  /** Cuenta sugerida por propuesta: la primera del PUC que exista. */
+  private async suggestedAccounts(
+    drafts: AdjustmentDraft[],
+    db: Pick<Prisma.TransactionClient, 'chart_of_accounts'> = this
+      .prisma as unknown as Prisma.TransactionClient,
+  ): Promise<Map<string, Account>> {
+    const codesOf = (draft: AdjustmentDraft) =>
+      draft.concept === 'rounding' && draft.cents > 0
+        ? ROUNDING_INCOME_ACCOUNTS
+        : CONCEPT_ACCOUNTS[draft.concept];
+    if (drafts.length === 0) return new Map();
+    const accounts = await db.chart_of_accounts.findMany({
+      where: {
+        OR: [
+          { code: { in: [...new Set(drafts.flatMap(codesOf))] } },
+          { id: { in: drafts.flatMap((item) => item.fixed_account_id ?? []) } },
+        ],
+        is_active: true,
+        accepts_entries: true,
+      },
+      select: { id: true, code: true, name: true },
+    });
+    const result = new Map<string, Account>();
+    for (const draft of drafts) {
+      const account =
+        draft.fixed_account_id !== undefined
+          ? accounts.find((row) => row.id === draft.fixed_account_id)
+          : codesOf(draft)
+              .flatMap((code) => accounts.filter((row) => row.code === code))
+              .at(0);
+      if (account) result.set(draft.key, account);
+    }
+    return result;
+  }
+
+  private async applied(reconciliation_id: number) {
+    const rows: AdjustmentRow[] =
+      await this.prisma.bank_reconciliation_adjustments.findMany({
+        where: { reconciliation_id, status: 'approved' },
+        include: {
+          accounting_entry: { select: { entry_number: true, status: true } },
+        },
+        orderBy: { id: 'asc' },
+      });
+    const [names, accounts] = await Promise.all([
+      this.statement.userNames(rows.map((row) => row.decided_by_user_id)),
+      this.prisma.chart_of_accounts.findMany({
+        where: { id: { in: rows.flatMap((row) => row.account_id ?? []) } },
+        select: { id: true, code: true, name: true },
+      }),
+    ]);
+    return rows.map((row) => ({
+      id: row.id,
+      concept: row.concept,
+      label: CONCEPT_LABELS[row.concept as AdjustmentConcept] ?? row.concept,
+      amount: Number(row.amount),
+      movements: row.bank_transaction_ids.length,
+      account:
+        accounts.find((account) => account.id === row.account_id) ?? null,
+      accounting_entry_id: row.accounting_entry_id,
+      entry_number: row.accounting_entry?.entry_number ?? null,
+      voided: row.accounting_entry?.status === 'voided',
+      approved_by: names.get(row.decided_by_user_id ?? 0) ?? null,
+      approved_at: row.created_at,
+    }));
+  }
+
+  // ─── Escritura ─────────────────────────────────────────────────────
+
+  private async openLedger(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    tx: Prisma.TransactionClient,
+  ): Promise<ReconciliationState> {
+    const state = await this.statement.buildState(
+      reconciliation,
+      policy,
+      tx,
+      null,
+    );
+    if (state.basis !== 'ledger') {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_NOT_ALLOWED,
+      );
+    }
+    this.statement.assertBooksReady(state.books);
+    return state;
+  }
+
+  private pending(
+    state: ReconciliationState,
+    line_ids: number[],
+  ): StatementLine[] {
+    const lines = this.statement
+      .pendingLines(state)
+      .filter((line) => line_ids.includes(line.id));
+    if (lines.length !== line_ids.length) {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_CHANGED,
+      );
+    }
+    return lines;
+  }
+
+  /**
+   * La propuesta de hoy, con los movimientos que la persona dejó. Si ya se
+   * aprobó o cambió, no aparece.
+   */
+  private choose(
+    drafts: AdjustmentDraft[],
+    item: AdjustmentChoiceDto,
+    state: ReconciliationState,
+  ): AdjustmentDraft {
+    const draft = drafts.find((row) => row.key === item.key);
+    const ids = item.bank_transaction_ids;
+    if (
+      !draft ||
+      (ids.length === 0) !== (draft.line_ids.length === 0) ||
+      ids.some((id) => !draft.line_ids.includes(id))
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_CHANGED,
+      );
+    }
+    if (ids.length === draft.line_ids.length) return draft;
+    return {
+      ...draft,
+      line_ids: ids,
+      cents: this.pending(state, ids).reduce(
+        (total, line) => total + signed(line),
+        0,
+      ),
+    };
+  }
+
+  private userId(): number | null {
+    return RequestContextService.getContext()?.user_id ?? null;
+  }
+
+  /** Un asiento contabilizado, cruzado con sus movimientos y con su rastro. */
+  private async post(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    adjustment: Pick<
+      AdjustmentDraft,
+      'concept' | 'line_ids' | 'supports' | 'cents'
+    > & {
+      account_id: number;
+      suggestion: Prisma.InputJsonObject | null;
+      description?: string;
+    },
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const { bank_account } = reconciliation;
+    const { organization_id } = policy;
+    const { concept, line_ids, cents } = adjustment;
+    // La misma tienda con la que se leen los libros de esta cuenta; sin
+    // tienda = asiento de la organización.
+    const store_id =
+      policy.fiscal_scope === 'ORGANIZATION'
+        ? (this.statement.ledgerStoreId(reconciliation, policy) ??
+          bank_account.store_id)
+        : (bank_account.store_id ?? policy.store_id);
+    const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({
+      organization_id,
+      store_id: store_id ?? policy.store_id,
+      tx,
+    });
+    const bank_account_id = bank_account.chart_account_id!;
+    const account = await tx.chart_of_accounts.findFirst({
+      where: {
+        id: adjustment.account_id,
+        is_active: true,
+        accepts_entries: true,
+      },
+      select: { id: true },
+    });
+    if (!account || account.id === bank_account_id) {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT,
+      );
+    }
+
+    const entry_date = await this.entryDate(reconciliation, line_ids, tx);
+    const year = entry_date.getUTCFullYear();
+    // Bloquea el año: también ordena la numeración.
+    const period = await ensureFiscalMonthPeriodInTx(tx, {
+      organization_id,
+      accounting_entity_id: entity.id,
+      year,
+      month: entry_date.getUTCMonth() + 1,
+    });
+    const locked = await findLockedYear(tx, entity.id, [year]);
+    if (period.status !== 'open' || locked !== null) {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_NOT_OPEN,
+        'El ajuste no se puede contabilizar: ese mes está cerrado en Contabilidad. Pídele al contador que lo abra, o cierra la conciliación con una nota.',
+      );
+    }
+
+    const label = CONCEPT_LABELS[concept];
+    const day = (date: Date) =>
+      toDayString(date).split('-').reverse().join('/');
+    const description = `${adjustment.description || label} · ${bank_account.name} · ${day(reconciliation.period_start)} a ${day(reconciliation.period_end)}`;
+    const amount = Math.abs(cents) / 100;
+    const user_id = this.userId();
+    const row = await tx.bank_reconciliation_adjustments.create({
+      data: {
+        reconciliation_id: reconciliation.id,
+        concept,
+        status: 'approved',
+        amount: cents / 100,
+        bank_transaction_ids: line_ids,
+        account_id: account.id,
+        suggestion: adjustment.suggestion ?? undefined,
+        decided_by_user_id: user_id,
+      },
+    });
+    const entry = await tx.accounting_entries.create({
+      data: {
+        organization_id,
+        store_id,
+        accounting_entity_id: entity.id,
+        entry_number: await this.nextNumber(organization_id, entity.id, tx),
+        entry_type: 'adjustment',
+        status: 'posted',
+        fiscal_period_id: period.id,
+        entry_date,
+        description: description.slice(0, 500),
+        source_type:
+          line_ids.length === 0 ? ROUNDING_SOURCE : ADJUSTMENT_SOURCE,
+        source_id: row.id,
+        total_debit: amount,
+        total_credit: amount,
+        created_by_user_id: user_id,
+        posted_by_user_id: user_id,
+        posted_at: new Date(),
+      },
+    });
+    // Entra al banco: débito al banco. Sale: crédito al banco.
+    const [debit, credit] =
+      cents > 0 ? [bank_account_id, account.id] : [account.id, bank_account_id];
+    const common = {
+      entry_id: entry.id,
+      description: label,
+      store_id: entryLineStoreId(null, store_id),
+    };
+    await tx.accounting_entry_lines.createMany({
+      data: [
+        {
+          ...common,
+          account_id: debit,
+          debit_amount: amount,
+          credit_amount: 0,
+        },
+        {
+          ...common,
+          account_id: credit,
+          debit_amount: 0,
+          credit_amount: amount,
+        },
+      ],
+    });
+    await tx.bank_reconciliation_adjustments.update({
+      where: { id: row.id },
+      data: { accounting_entry_id: entry.id },
+    });
+    await recordTriggerEvent(tx, 'journal_entry.posted', {
+      store_id: store_id ?? policy.store_id,
+      journal_entry_id: entry.id,
+      entry_number: entry.entry_number,
+      entry_type: entry.entry_type,
+      total_debit: entry.total_debit,
+    });
+    if (line_ids.length > 0) {
+      await this.statement.saveMatches(
+        reconciliation.id,
+        [
+          {
+            line_ids,
+            supports: [
+              ...adjustment.supports,
+              {
+                kind: 'entry',
+                id: entry.id,
+                date: toDayString(entry_date),
+                label: entry.entry_number,
+                description,
+                amount,
+                type: cents > 0 ? 'credit' : 'debit',
+                required: true,
+                selectable: true,
+              },
+            ],
+            confidence: 1,
+            match_type: 'manual',
+            reason: `Ajuste aprobado: ${label}`,
+          },
+        ],
+        tx,
+      );
+    }
+    return entry.entry_number;
+  }
+
+  /** El último movimiento del grupo, siempre dentro del periodo. */
+  private async entryDate(
+    { period_start, period_end }: ReconciliationRow,
+    line_ids: number[],
+    tx: Prisma.TransactionClient,
+  ): Promise<Date> {
+    if (line_ids.length === 0) return period_end;
+    const lines = await tx.bank_transactions.findMany({
+      where: { id: { in: line_ids } },
+      select: { transaction_date: true },
+    });
+    const last = Math.max(
+      period_start.getTime(),
+      ...lines.map((line) => line.transaction_date.getTime()),
+    );
+    return new Date(Math.min(last, period_end.getTime()));
+  }
+
+  private async nextNumber(
+    organization_id: number,
+    accounting_entity_id: number,
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const prefix = `AE-${new Date().getFullYear()}-`;
+    const latest = await tx.accounting_entries.findFirst({
+      where: {
+        organization_id,
+        accounting_entity_id,
+        entry_number: { startsWith: prefix },
+      },
+      orderBy: { entry_number: 'desc' },
+      select: { entry_number: true },
+    });
+    const last = Number(latest?.entry_number.slice(prefix.length)) || 0;
+    return `${prefix}${String(last + 1).padStart(6, '0')}`;
+  }
+}

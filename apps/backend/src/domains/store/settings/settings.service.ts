@@ -1060,6 +1060,15 @@ export class SettingsService {
       };
     }
 
+    // `bank_reconciliation` se mezcla por clave: «Permitir reabrir» se guarda
+    // desde Conciliaciones y no debe apagar el interruptor (QUI-1330).
+    if (dto.bank_reconciliation !== undefined) {
+      (updatedSettings as any).bank_reconciliation = {
+        ...((currentSettings as any).bank_reconciliation ?? {}),
+        ...dto.bank_reconciliation,
+      };
+    }
+
     // `apps` se mezcla por clave, como `vex`.
     if (dto.apps !== undefined) {
       (updatedSettings as any).apps = {
