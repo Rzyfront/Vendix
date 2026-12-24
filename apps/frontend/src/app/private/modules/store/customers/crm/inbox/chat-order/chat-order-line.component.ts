@@ -27,7 +27,7 @@ import { ChatOrderLine, lineNote, reviewRequests, touch, unmatchedRequests } fro
     @let l = line();
     <article
       class="rounded-xl border bg-surface p-3"
-      [class]="issue() ? 'border-warning/50' : 'border-[var(--color-border)]'"
+      [class]="issue() || l.dropped === 'ask' ? 'border-warning/50' : 'border-[var(--color-border)]'"
       data-testid="chat-order-line"
     >
       <div class="flex items-start gap-2">
@@ -59,6 +59,30 @@ import { ChatOrderLine, lineNote, reviewRequests, touch, unmatchedRequests } fro
         </button>
       </div>
 
+      @if (l.dropped === 'ask') {
+        <div class="mt-1 flex flex-wrap items-center gap-x-3 text-xs font-semibold" role="alert" data-testid="line-dropped">
+          <span class="flex min-w-0 items-start gap-1 text-warning">
+            <app-icon name="triangle-alert" [size]="14" class="shrink-0"></app-icon>
+            <span class="min-w-0 break-words">Los mensajes ya no lo piden. ¿Lo quitas o lo dejas?</span>
+          </span>
+          <button
+            type="button"
+            class="inline-flex min-h-10 items-center px-1 text-primary hover:underline sm:min-h-8"
+            data-testid="line-dropped-remove"
+            (click)="removed.emit()"
+          >
+            Quitar
+          </button>
+          <button
+            type="button"
+            class="inline-flex min-h-10 items-center px-1 text-primary hover:underline sm:min-h-8"
+            data-testid="line-dropped-keep"
+            (click)="keep()"
+          >
+            Dejar
+          </button>
+        </div>
+      }
       @if (issue(); as i) {
         <p class="mt-1 flex items-start gap-1 text-xs font-semibold text-warning" role="alert" data-testid="line-issue">
           <app-icon name="triangle-alert" [size]="14" class="shrink-0"></app-icon>
@@ -276,6 +300,10 @@ export class ChatOrderLineComponent {
       (line.status === 'doubtful' && !line.touched.includes('product'))
     );
   });
+
+  protected keep(): void {
+    this.changed.emit({ ...this.line(), dropped: 'keep' });
+  }
 
   protected setQuantity(quantity: number): void {
     const line = this.line();

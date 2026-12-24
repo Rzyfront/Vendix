@@ -282,6 +282,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
             loadCurrency: () => undefined,
             currencySymbol: signal('$'),
             currencyDecimals: signal(0),
+            currencyFormatStyle: signal('dot_comma'),
           },
         },
         {
@@ -462,6 +463,85 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(inbox.orderDraft.calls.mostRecent().args).toEqual([3, [1, 2, 3, 4]]);
     // 3 × 20000 + 9000 (chosen by hand) + 6000.
     expect(text('order-total')).toContain('75000');
+  });
+
+  describe('the customer cancels a product the person had chosen', () => {
+    const readAgain = async () => {
+      await press('edit-messages');
+      document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+      await settle();
+      await press('read-again');
+    };
+    beforeEach(async () => {
+      await open();
+      await press('line-candidate', 0);
+      inbox.orderDraft.and.returnValue(of(draftOf({ lines: [draftOf().lines[0]] })));
+      await readAgain();
+    });
+
+    it('it is said in its line and the order waits for the answer', async () => {
+      expect(all('line-dropped').length).toBe(1);
+      expect(text('line-dropped')).toContain('ya no lo piden');
+      await press('create-order');
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('Coca-Cola 400'));
+    });
+
+    it('«Quitar» takes it out of the order, and it returns if it is asked for again', async () => {
+      await press('line-dropped-remove');
+      expect(text('order-total')).toContain('46000');
+      await press('create-order');
+      expect((sent().sale['items'] as unknown[]).length).toBe(1);
+      inbox.orderDraft.and.returnValue(of(draftOf()));
+      await press('edit-messages');
+      document.querySelector<HTMLButtonElement>('[aria-label="Quitar este mensaje"]')!.click();
+      await settle();
+      await press('read-again');
+      expect(all('chat-order-line').length).toBe(2);
+    });
+
+    it('«Dejar» keeps it and the order can be created', async () => {
+      await press('line-dropped-keep');
+      expect(all('line-dropped').length).toBe(0);
+      expect(text('order-total')).toContain('51000');
+      await press('create-order');
+      expect((sent().sale['items'] as unknown[]).length).toBe(2);
+    });
+  });
+
+  describe('a payment method the store does not have', () => {
+    const daviplata = { method: 'Daviplata', amount: null, phrase: 'pago por Daviplata', store_payment_method_id: null };
+
+    it('is never saved as cash', async () => {
+      inbox.orderDraft.and.returnValue(of(draftOf({ payments: [daviplata] })));
+      await open();
+      expect(text('unknown-payment')).toContain('Daviplata');
+      await press('create-order');
+      expect(sent().agreed_payments).toEqual([]);
+    });
+
+    it('in a split payment keeps its part until another is chosen', async () => {
+      inbox.orderDraft.and.returnValue(
+        of(draftOf({ payments: [daviplata, { ...draftOf().payments[0], amount: 20000 }] })),
+      );
+      await open();
+      expect(all('payment-row').length).toBe(2);
+      expect(text('payment-rest')).toContain('31000');
+      await press('create-order');
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+      expect(text('payments-issue')).toContain('Elige el método');
+    });
+  });
+
+  it('a city the store does not deliver to is said; the same with another name is not', async () => {
+    for (const [city, shown] of [['Palmira', 1], ['Santiago de Cali', 0], [null, 0]] as Array<[string | null, number]>) {
+      inbox.orderDraft.and.returnValue(of(draftOf({ delivery: { ...draftOf().delivery, city } })));
+      await open();
+      expect(all('city-outside').length).withContext(String(city)).toBe(shown);
+      if (shown) expect(text('city-outside')).toBe('El cliente dijo «Palmira» y la tienda solo entrega en Cali.');
+      fixture.destroy();
+      TestBed.resetTestingModule();
+    }
   });
 
   it('a product that is not found keeps the phrase and stops the order in its place', async () => {

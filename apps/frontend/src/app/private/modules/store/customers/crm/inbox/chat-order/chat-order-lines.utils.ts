@@ -34,6 +34,11 @@ export interface ChatOrderLine {
   /** Price tier of the customer the person applied; it survives a new reading. */
   price_tier: PriceTier | null;
   touched: ChatOrderField[];
+  /**
+   * The last reading no longer asks for it, but the person had changed it:
+   * `ask` until they say if it stays, `keep` once they do.
+   */
+  dropped: 'ask' | 'keep' | null;
 }
 
 const norm = (text: string | null | undefined): string =>
@@ -70,6 +75,7 @@ export function lineFromDraft(draft: ChatOrderDraftLine): ChatOrderLine {
     measure: null,
     price_tier: null,
     touched: [],
+    dropped: null,
   };
 }
 
@@ -94,6 +100,7 @@ export function manualLine(key: string): ChatOrderLine {
     measure: null,
     price_tier: null,
     touched: [],
+    dropped: null,
   };
 }
 
@@ -212,7 +219,8 @@ function sameDetails(line: ChatOrderLine, draft: ChatOrderDraftLine): number {
 /**
  * New reading over the lines on screen: every field the person changed stays,
  * the rest takes the new value («mejor tres» updates the quantity). Lines the
- * person removed do not come back and lines added by hand stay.
+ * person removed do not come back and lines added by hand stay. A changed line
+ * that is no longer asked for stays too, but the person has to confirm it.
  */
 export function mergeLines(
   current: ChatOrderLine[],
@@ -249,9 +257,9 @@ export function mergeLines(
     const line = lineFromDraft(draft);
     return [before ? keepTouched(line, before.line) : line];
   });
-  const kept = current.filter(
-    (line) => !used.has(line) && (line.manual || line.touched.length > 0),
-  );
+  const kept = current
+    .filter((line) => !used.has(line) && (line.manual || line.touched.length > 0))
+    .map((line) => (line.manual ? line : { ...line, dropped: line.dropped ?? ('ask' as const) }));
   return uniqueKeys([...read, ...kept]);
 }
 

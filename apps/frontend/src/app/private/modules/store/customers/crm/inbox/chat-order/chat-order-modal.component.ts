@@ -314,6 +314,13 @@ export class ChatOrderModalComponent implements OnInit {
       : null;
   });
 
+  /** The form only takes the municipality of the store: say it is another one. */
+  protected readonly cityOutside = computed(() => {
+    const said = this.draft()?.delivery.city ?? null;
+    const only = this.step()?.addressScope()?.single_municipality?.city ?? null;
+    return said && only && !this.offeredAddress() && !sameCity(said, only) ? { said, only } : null;
+  });
+
   // ── Payment ───────────────────────────────────────────────────────────────
   private readonly methods = signal<PaymentMethod[]>([]);
   protected readonly paymentRows = signal<ChatOrderPaymentRow[]>([{ method_id: null, amount: null }]);
@@ -537,7 +544,8 @@ export class ChatOrderModalComponent implements OnInit {
 
   protected removeLine(line: ChatOrderLine): void {
     this.lines.update((lines) => lines.filter((item) => item.key !== line.key));
-    if (!line.manual) this.removedLines.update((lines) => [...lines, line]);
+    // One the messages no longer ask for may come back if they do again.
+    if (!line.manual && !line.dropped) this.removedLines.update((lines) => [...lines, line]);
   }
 
   protected addLine(): void {
@@ -885,14 +893,14 @@ export class ChatOrderModalComponent implements OnInit {
     this.applyPayments();
   }
 
-  /** The methods of the message; without them, cash. */
+  /**
+   * The methods of the message; cash only when it names none. One the store
+   * does not have stays without choosing: nobody agreed on another.
+   */
   private applyPayments(): void {
     if (this.paymentsTouched) return;
     const available = new Set(this.methods().map((method) => Number(method.id)));
-    const said = (this.draft()?.payments ?? []).filter(
-      (payment) =>
-        payment.store_payment_method_id !== null && available.has(payment.store_payment_method_id),
-    );
+    const said = this.draft()?.payments ?? [];
     if (!said.length) {
       const cash = this.methods().find((method) => method.type === 'cash');
       this.paymentRows.set([{ method_id: cash ? Number(cash.id) : null, amount: null }]);
@@ -900,7 +908,10 @@ export class ChatOrderModalComponent implements OnInit {
     }
     // The one without amount goes last: it takes the rest of the total.
     const rows = said
-      .map(({ store_payment_method_id, amount }) => ({ method_id: store_payment_method_id, amount }))
+      .map(({ store_payment_method_id: id, amount }) => ({
+        method_id: id !== null && available.has(id) ? id : null,
+        amount,
+      }))
       .sort((a, b) => Number(a.amount === null) - Number(b.amount === null));
     this.paymentRows.set(rows.slice(0, 5));
   }
@@ -924,6 +935,11 @@ export class ChatOrderModalComponent implements OnInit {
     }
     if (!this.lines().length) {
       return { section: 'products', text: 'Agrega al menos un producto.' };
+    }
+    const dropped = this.lines().find((line) => line.dropped === 'ask');
+    if (dropped) {
+      const name = this.cart.product(dropped.product_id)?.name || dropped.product_text;
+      return { section: 'products', text: `Los mensajes ya no piden «${name}»: quítalo o déjalo.` };
     }
     const issue = this.lines()
       .map((line) => this.priced().get(line.key)?.issue)
@@ -1106,16 +1122,23 @@ interface KitchenItem {
 const productIds = (lines: ChatOrderLine[]): number[] =>
   lines.flatMap((line) => (line.product_id === null ? [] : [line.product_id]));
 
+const clean = (value: string | null | undefined): string =>
+  (value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
 /** «Calle 10 #5-20» and «calle 10 5 20» are the same. */
 function sameText(saved: string | null | undefined, text: string): boolean {
-  const clean = (value: string | null | undefined) =>
-    (value ?? '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim();
   return clean(saved) !== '' && clean(saved) === clean(text);
+}
+
+/** «Bogotá» is «Bogotá, D.C.» and «Cali» is «Santiago de Cali». */
+function sameCity(a: string, b: string): boolean {
+  const [one, other] = [` ${clean(a)} `, ` ${clean(b)} `];
+  return one.includes(other) || other.includes(one);
 }
 
 interface HandAddress {

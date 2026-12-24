@@ -265,6 +265,11 @@
                   </app-button>
                 </div>
               }
+              @if (cityOutside(); as city) {
+                <p class="break-words text-sm font-semibold text-warning" role="status" data-testid="city-outside">
+                  El cliente dijo «{{ city.said }}» y la tienda solo entrega en {{ city.only }}.
+                </p>
+              }
               @if (step()?.clientDeliveryDetails(); as details) {
                 <ng-container [ngTemplateOutlet]="details"></ng-container>
               }

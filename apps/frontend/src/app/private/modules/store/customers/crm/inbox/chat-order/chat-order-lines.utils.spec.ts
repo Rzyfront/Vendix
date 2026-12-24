@@ -144,6 +144,21 @@ describe('chat order lines (QUI-1312)', () => {
     expect(merged.map((l) => l.key)).toEqual(['manual-1']);
   });
 
+  it('a changed line that is no longer asked for stays, but asks if it goes', () => {
+    const coke = draftLine({ key: '10-1', phrase: 'una coca', product_text: 'coca', candidates: [{ ...draftLine().candidates[0], product_id: 3 }] });
+    const lemonade = draftLine({ key: '11-0', message_id: 11, phrase: 'mejor una limonada', product_text: 'limonada', candidates: [{ ...draftLine().candidates[0], product_id: 4 }] });
+    const chosen = withProduct(lineFromDraft(coke), 3);
+    const changed = mergeLines([lineFromDraft(draftLine()), chosen], [], [draftLine(), lemonade]);
+    expect(changed.map((l) => [l.product_text, l.dropped])).toEqual([['hamburguesa', null], ['limonada', null], ['coca', 'ask']]);
+    // Still undecided after another reading; once kept it is not asked again.
+    expect(mergeLines([changed[2]], [], [])[0].dropped).toBe('ask');
+    expect(mergeLines([{ ...changed[2], dropped: 'keep' }], [], [])[0].dropped).toBe('keep');
+    // The messages ask for it again: nothing to decide.
+    const [back] = mergeLines([{ ...changed[2], dropped: 'keep' }], [], [coke]);
+    expect([back.product_id, back.dropped]).toEqual([3, null]);
+    expect(mergeLines([withProduct(manualLine('manual-1'), 9)], [], [])[0].dropped).toBeNull();
+  });
+
   it('a removed product that another message asks for again is named', () => {
     const removed = [lineFromDraft(draftLine())];
     const again = mergeLines([], removed, [draftLine(), draftLine({ key: '12-1', message_id: 12 })]);
