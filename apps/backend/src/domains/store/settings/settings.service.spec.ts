@@ -639,7 +639,7 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
     it('un PATCH que no menciona vex conserva el true explícito', async () => {
       await service.updateSettings({ inventory: { low_stock_threshold: 5 } });
 
-      expect(stored.vex).toEqual({ enabled: true });
+      expect(stored.vex).toEqual({ enabled: true, floating_avatar: false });
     });
 
     it('el interruptor se mueve en ambas direcciones', async () => {
@@ -647,10 +647,10 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
       // PATCH responden 200 con el valor viejo: el interruptor que se niega
       // a moverse en silencio.
       await service.updateSettings({ vex: { enabled: false } });
-      expect(stored.vex).toEqual({ enabled: false });
+      expect(stored.vex).toEqual({ enabled: false, floating_avatar: false });
 
       await service.updateSettings({ vex: { enabled: true } });
-      expect(stored.vex).toEqual({ enabled: true });
+      expect(stored.vex).toEqual({ enabled: true, floating_avatar: false });
     });
 
     it('una tienda sin bloque vex lo lee apagado', async () => {
@@ -672,7 +672,7 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
 
       await service.updateSettings({ vex: { enabled: true } });
 
-      expect(stored.vex).toEqual({ enabled: true });
+      expect(stored.vex).toEqual({ enabled: true, floating_avatar: false });
       expect(stored.vexi).toEqual({
         enabled: true,
         voice_engine: 'pipeline',

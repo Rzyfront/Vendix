@@ -438,17 +438,19 @@ export class EcommerceService {
 
     // The online logo makes the icon of the online store only: the panel has
     // its own (QUI-1228, P4). An icon uploaded by the merchant is kept.
-    const logo = draft.ecommerce.inicio?.logo_url;
+    const inicio = draft.ecommerce.inicio;
+    const logo = inicio?.logo_url;
     const panelIcon = draft.settings.branding?.favicon_url;
     const canReplaceIcon = (icon?: string | null) =>
       !icon || icon === panelIcon || GENERATED_FAVICON.test(icon);
-    if (logo && logo !== draft.storedLogo && canReplaceIcon(draft.ecommerce.inicio.favicon_url)) {
+    if (logo && logo !== draft.storedLogo && canReplaceIcon(inicio?.favicon_url)) {
       const faviconKey = await this.generateOnlineFavicon(store_id, logo);
       // Making the icon takes a while: read again, so what another screen
       // saved meanwhile is not undone by the write below.
       draft = await this.mergeStoredEcommerce(store_id, processedDto);
-      if (faviconKey && canReplaceIcon(draft.ecommerce.inicio.favicon_url)) {
-        draft.ecommerce.inicio.favicon_url = faviconKey;
+      const latest = draft.ecommerce.inicio;
+      if (faviconKey && latest && canReplaceIcon(latest.favicon_url)) {
+        latest.favicon_url = faviconKey;
       }
     }
     const preparedEcommerce = draft.ecommerce;
