@@ -96,6 +96,8 @@ const tiered = (base: ReturnType<typeof product>, ...tierIds: number[]) => ({
       [(saleType)]="saleType"
       [(paymentMethodId)]="paymentMethodId"
       [hasFinancialSplit]="split()"
+      [sellerOrderId]="sellerOrder()"
+      [askSellerWithoutOwner]="sellerOrder() !== null"
       [isQuotationMode]="quotation()"
       [isLayawayMode]="layawayMode()"
       (quote)="onCreate('cotización')"
@@ -117,6 +119,7 @@ class SaleHost {
   readonly saleType = signal<'mesa' | 'llevar' | 'enviar' | null>(null);
   readonly paymentMethodId = signal<string | null>(null);
   readonly split = signal(false);
+  readonly sellerOrder = signal<number | null>(null);
   readonly quotation = signal(false);
   readonly layawayMode = signal(false);
   onCreate: (kind: string) => void = () => undefined;
@@ -773,6 +776,45 @@ describe('Venta en tabla (QUI-1224)', () => {
     expect(codes).toEqual(['7700001', '7700002']);
   });
 
+  it('con cuentas divididas y sin líneas, «Cobrar cuentas» y F9 abren las cuentas; sin división no cobran', async () => {
+    const fixture = await mount(SaleHost);
+    const host = fixture.componentInstance;
+    const f9 = () => host.document().handleShortcut(new KeyboardEvent('keydown', { key: 'F9' }));
+    f9();
+    expect([host.charged, host.accounts]).toEqual([0, 0]);
+    host.split.set(true);
+    await settle(fixture);
+    (fixture.nativeElement.querySelector('[aria-label="Cobrar cuentas"]') as HTMLButtonElement).click();
+    expect(host.accounts).toBe(1);
+    f9();
+    expect([host.charged, host.accounts]).toEqual([0, 2]);
+    host.quotation.set(true);
+    await settle(fixture);
+    f9();
+    expect(host.accounts).toBe(2);
+  });
+
+  it('plegar y desplegar los datos vuelve a pedir el vendedor de la mesa, con la misma exigencia del cobro', async () => {
+    const useOrder = jasmine.createSpy('useOrder').and.resolveTo();
+    TestBed.overrideProvider(PosSellerCodeService, {
+      useValue: loose({
+        enabled: () => true, asks: () => false, sellerName: () => null,
+        orderSellerName: () => 'Luis', useOrder,
+      }),
+    });
+    const fixture = await mount(SaleHost);
+    const host = fixture.componentInstance;
+    host.sellerOrder.set(55);
+    if (!host.document().headerOpen()) host.document().toggleHeader();
+    await settle(fixture);
+    useOrder.calls.reset();
+    host.document().toggleHeader();
+    await settle(fixture);
+    host.document().toggleHeader();
+    await settle(fixture);
+    expect(useOrder.calls.allArgs()).toEqual([[55, true]]);
+  });
+
   describe('cambios seguidos en una orden guardada', () => {
     const SAVE_MS = 60;
     const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1015,6 +1057,34 @@ describe('Venta en tabla (QUI-1224)', () => {
       tap(fixture, '.checkout-btn');
       await settle(fixture);
       expect(seen).toEqual([7000]);
+      fixture.nativeElement.remove();
+    });
+
+    it('«Imprimir» lleva el precio recién escrito sin salir de la celda; si se rechaza, no imprime', async () => {
+      const { fixture, cart, write, finish, reject } = await openSavedOrder();
+      const printed: number[] = [];
+      const printer = TestBed.inject(PosPreCuentaPrintService) as unknown as Record<string, unknown>;
+      printer['printTicket'] = async (state: CartState) => void printed.push(state.items[0].finalPrice);
+      const PRINT = 'button[aria-label="Imprimir ticket"]';
+      write(0, '7000');
+      tap(fixture, PRINT);
+      expect(printed).toEqual([]);
+      await finish();
+      expect(printed).toEqual([7000]);
+
+      reject.next = true;
+      write(0, '6000');
+      tap(fixture, PRINT);
+      await finish();
+      expect(printed).toEqual([7000]);
+
+      // Venta nueva: no hay guardado que esperar.
+      cart.cartState.set({ ...cart.getCurrentState(), linkedOrderId: null, linkedOrderNumber: null });
+      await settle(fixture);
+      write(0, '5500');
+      tap(fixture, PRINT);
+      await settle(fixture);
+      expect(printed).toEqual([7000, 5500]);
       fixture.nativeElement.remove();
     });
 

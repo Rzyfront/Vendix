@@ -1089,7 +1089,19 @@ export class PosPaymentStepComponent implements OnInit {
       const collector = this.collector();
       const methods = this.paymentMethods();
       if (preferredId === null) {
-        appliedPreferredId = null;
+        // «Se elige al cobrar» en la misma venta: se suelta la que puso el
+        // encabezado y el efecto anterior propone la de siempre.
+        untracked(() => {
+          const appliedId = appliedPreferredId;
+          appliedPreferredId = null;
+          if (
+            appliedId !== null &&
+            this.cartState()?.items?.length &&
+            String(collector?.selectedMethod()?.id) === appliedId
+          ) {
+            collector?.selectedMethod.set(null);
+          }
+        });
         return;
       }
       if (!collector || methods.length === 0 || preferredId === appliedPreferredId) return;

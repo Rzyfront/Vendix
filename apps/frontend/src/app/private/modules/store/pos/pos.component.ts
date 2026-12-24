@@ -383,6 +383,7 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
             [cashierName]="cashierName()"
             [orderNumber]="editingOrderNumber()"
             [sellerOrderId]="documentSellerOrderId()"
+            [askSellerWithoutOwner]="documentAsksSellerWithoutOwner()"
             [defaultSaleType]="defaultSaleType()"
             [(saleType)]="saleType"
             [(paymentMethodId)]="preferredPaymentMethodId"
@@ -1089,8 +1090,21 @@ export class PosComponent {
       timeZone: this.storeTimezone(),
     }).format(new Date());
   });
-  readonly documentSellerOrderId = computed<number | null>(
+  private readonly documentSavedOrderId = computed<number | null>(
     () => this.editingOrderIdAsNumber() ?? this.cartState()?.linkedOrderId ?? null,
+  );
+  // Mismo criterio que el cobro (`sellerOrderId` y `askSellerWithoutOwner` del
+  // shell): los dos campos comparten el estado del vendedor.
+  readonly documentSellerOrderId = computed<number | null>(
+    () =>
+      this.documentSavedOrderId() ??
+      this.restaurantIntegration.currentTableSession()?.order_id ??
+      null,
+  );
+  readonly documentAsksSellerWithoutOwner = computed<boolean>(
+    () =>
+      this.documentSavedOrderId() == null &&
+      this.restaurantIntegration.currentTableSession() != null,
   );
   private readonly documentView = viewChild(PosDocumentComponent);
   private readonly documentSearch = viewChild(PosDocumentSearchComponent);

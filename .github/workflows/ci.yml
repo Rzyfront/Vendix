@@ -1174,6 +1174,7 @@ jobs:
           --include='**/inventory/pop/components/pop-document.component.spec.ts'
           --include='**/inventory/pop/components/pop-checkout-shell/steps/pop-payment-step.component.spec.ts'
           --include='**/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts'
+          --include='**/pos/components/pos-checkout-shell/steps/pos-payment-step.collector-mount.spec.ts'
           --include='**/settings/general/components/pos-settings-form/pos-settings-form.component.spec.ts'
           --include='**/pos/components/pos-cart-modal.component.spec.ts'
           --include='**/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts'

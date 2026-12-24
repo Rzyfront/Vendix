@@ -301,7 +301,10 @@ const CART_SAVE_POLL_MS = 50;
 
             <div class="field field--seller">
               @if (sellerCode.enabled()) {
-                <app-pos-seller-code-field [orderId]="sellerOrderId()"></app-pos-seller-code-field>
+                <app-pos-seller-code-field
+                  [orderId]="sellerOrderId()"
+                  [askWithoutSeller]="askSellerWithoutOwner()"
+                ></app-pos-seller-code-field>
               } @else {
                 <span class="field__label">Vendedor</span>
                 <span class="field__value">{{ cashierName() || '—' }}</span>
@@ -562,6 +565,8 @@ export class PosDocumentComponent extends PosCartComponent {
   readonly orderNumber = input<string | null>(null);
   /** Orden guardada cuyo vendedor se muestra; `null` = venta nueva. */
   readonly sellerOrderId = input<number | null>(null);
+  /** Exigir el código si esa orden no tiene vendedor (mesa abierta por el comensal), igual que el cobro. */
+  readonly askSellerWithoutOwner = input(false);
   /** Tipo con el que abriría el cobro si el cajero no elige ninguno. */
   readonly defaultSaleType = input<EntregaChoice>('llevar');
 
@@ -1034,13 +1039,16 @@ export class PosDocumentComponent extends PosCartComponent {
   }
 
   private runPrimaryAction(): void {
+    // Las cuentas divididas se cobran desde la orden, aunque aquí no haya líneas.
+    const chargesAccounts =
+      this.hasFinancialSplit() && !this.isQuotationMode() && !this.isLayawayMode();
     void this.whenSaved(() => {
       if (this.isCharging()) return;
       if (this.isQuotationMode()) this.quote.emit();
       else if (this.isLayawayMode()) this.layaway.emit();
       else if (this.hasFinancialSplit()) this.chargeAccounts.emit();
       else super.proceedToPayment();
-    });
+    }, chargesAccounts);
   }
 
   // Los botones esperan igual que F9: el toque que los pulsa también saca el
@@ -1065,9 +1073,19 @@ export class PosDocumentComponent extends PosCartComponent {
     void this.whenSaved(() => this.saveDraft.emit());
   }
 
-  /** Ejecuta `action` cuando lo escrito quedó guardado; si se rechazó algo, no. */
-  private async whenSaved(action: () => void): Promise<void> {
-    if (this.isEmpty() || this.waitingForSave) return;
+  override async printTicket(): Promise<void> {
+    await this.whenSaved(() => super.printTicket());
+  }
+
+  /**
+   * Ejecuta `action` cuando lo escrito quedó guardado; si se rechazó algo, no.
+   * Con la orden vacía solo sigue si `allowEmpty`.
+   */
+  private async whenSaved(
+    action: () => void | Promise<void>,
+    allowEmpty = false,
+  ): Promise<void> {
+    if ((this.isEmpty() && !allowEmpty) || this.waitingForSave) return;
     const rejected = this.cartService.rejectedSaveCount();
     // Un precio o una nota a medio escribir se guarda antes de seguir. En
     // tableta el toque puede no quitar el cursor de la celda.
@@ -1083,12 +1101,12 @@ export class PosDocumentComponent extends PosCartComponent {
       if (
         this.destroyRef.destroyed ||
         this.cartService.rejectedSaveCount() !== rejected ||
-        this.isEmpty()
+        (this.isEmpty() && !allowEmpty)
       ) {
         return;
       }
     }
-    action();
+    await action();
   }
 
   private focusCustomer(): void {
