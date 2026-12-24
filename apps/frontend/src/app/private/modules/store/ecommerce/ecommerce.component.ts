@@ -488,6 +488,10 @@ export class EcommerceComponent {
   /** El que no se pudo subir, para reintentar sin volver a elegirlo. */
   readonly failedFavicon = signal<string | null>(null);
   faviconKey: string | null = null;
+  /** Una foto que ya se ve pero aún sube: guardar ahora la dejaría por fuera. */
+  readonly isUploadingAnyImage = computed(
+    () => this.isUploadingImage() || this.isUploadingLogo() || this.isUploadingFavicon(),
+  );
 
   // Image source modal state (slider multi / logo single / favicon single)
   readonly MAX_SLIDER_IMAGES = 5;
@@ -527,6 +531,7 @@ export class EcommerceComponent {
     const isPristine = this.settingsForm.pristine;
     const isInvalid = this.settingsForm.invalid;
     const isSaving = this.isSaving();
+    const isUploading = this.isUploadingAnyImage();
 
     if (this.isSetupMode()) {
       actions.push({
@@ -560,13 +565,15 @@ export class EcommerceComponent {
       id: 'save',
       label: isSaving
         ? 'Guardando...'
-        : this.isSetupMode()
-          ? 'Configurar Tienda'
-          : 'Guardar Cambios',
+        : isUploading
+          ? 'Subiendo imagen...'
+          : this.isSetupMode()
+            ? 'Configurar Tienda'
+            : 'Guardar Cambios',
       variant: 'primary',
-      icon: isSaving ? undefined : 'save',
-      loading: isSaving,
-      disabled: isSaving || isPristine || isInvalid,
+      icon: isSaving || isUploading ? undefined : 'save',
+      loading: isSaving || isUploading,
+      disabled: isSaving || isUploading || isPristine || isInvalid,
     });
 
     return actions;
@@ -1206,7 +1213,7 @@ export class EcommerceComponent {
    * Open the shared image-source modal to add slider images (multi).
    */
   openSliderModal(): void {
-    if (this.isUploadingImage()) return;
+    if (this.isUploadingImage() || this.waitForSave()) return;
     if (this.sliderRemainingSlots() <= 0) {
       this.toastService.warning(
         `Máximo ${this.MAX_SLIDER_IMAGES} imágenes permitidas`,
@@ -1222,6 +1229,7 @@ export class EcommerceComponent {
    * persisting the returned S3 key into the slider photos array.
    */
   onSliderImagesAdded(dataUrls: string[]): void {
+    if (this.waitForSave()) return;
     const available_slots = this.sliderRemainingSlots();
     if (available_slots <= 0) {
       this.toastService.warning(
@@ -1238,10 +1246,20 @@ export class EcommerceComponent {
     added.forEach((image) => this.uploadSliderPhoto(image));
   }
 
+  /**
+   * Una foto que entra mientras se guarda no viajaría en ese guardado y el botón
+   * quedaría apagado con ella pendiente.
+   */
+  private waitForSave(): boolean {
+    if (!this.isSaving()) return false;
+    this.toastService.info('Espera a que termine de guardar y elige la foto de nuevo');
+    return true;
+  }
+
   /** Sube (o reintenta) una foto del slider que ya se ve en pantalla. */
   uploadSliderPhoto(image: SliderImage): void {
     const { upload_id, url } = image;
-    if (!upload_id || !url) return;
+    if (!upload_id || !url || this.waitForSave()) return;
     this.replaceSliderPhoto(upload_id, { url, upload_id, uploading: true });
 
     this.ecommerceService
@@ -1496,7 +1514,7 @@ export class EcommerceComponent {
    * Open the shared image-source modal to set the store logo (single).
    */
   openLogoModal(): void {
-    if (this.isUploadingLogo()) return;
+    if (this.isUploadingLogo() || this.waitForSave()) return;
     this.logoModalOpen.set(true);
   }
 
@@ -1507,7 +1525,7 @@ export class EcommerceComponent {
    */
   onLogoImageAdded(dataUrls: string[]): void {
     const dataUrl = dataUrls[0];
-    if (!dataUrl) return;
+    if (!dataUrl || this.waitForSave()) return;
 
     const file = dataUrlToFile(dataUrl, `logo-${Date.now()}.jpg`);
 
@@ -1560,7 +1578,7 @@ export class EcommerceComponent {
    * Open the shared image-source modal to set the store favicon (single).
    */
   openFaviconModal(): void {
-    if (this.isUploadingFavicon()) return;
+    if (this.isUploadingFavicon() || this.waitForSave()) return;
     this.faviconModalOpen.set(true);
   }
 
@@ -1571,7 +1589,7 @@ export class EcommerceComponent {
    */
   onFaviconImageAdded(dataUrls: string[]): void {
     const dataUrl = dataUrls[0];
-    if (!dataUrl) return;
+    if (!dataUrl || this.waitForSave()) return;
 
     const file = dataUrlToFile(dataUrl, `favicon-${Date.now()}.jpg`);
 
@@ -1700,6 +1718,10 @@ export class EcommerceComponent {
    * solo toast "Footer guardado").
    */
   async onSubmit(): Promise<void> {
+    if (this.isUploadingAnyImage()) {
+      this.toastService.info('Espera a que termine de subir la imagen');
+      return;
+    }
     // Validate WhatsApp checkout before proceeding (afecta a la sección
     // principal; el footer es independiente).
     const whatsappValid = await this.validateWhatsappCheckout();

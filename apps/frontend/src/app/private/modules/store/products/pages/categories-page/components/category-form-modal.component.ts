@@ -280,7 +280,7 @@ export class CategoryFormModalComponent {
         this.form.reset({ state: true, is_featured: false });
         this.imagePreviewUrl.set(null);
         this.imageDirty.set(false);
-    this.failedImage.set(null);
+        this.failedImage.set(null);
       }
     });
   }

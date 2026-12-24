@@ -233,7 +233,7 @@ export class BrandFormModalComponent {
         this.form.reset({ state: true, is_featured: false });
         this.logoPreviewUrl.set(null);
         this.logoDirty.set(false);
-    this.failedImage.set(null);
+        this.failedImage.set(null);
       }
     });
   }

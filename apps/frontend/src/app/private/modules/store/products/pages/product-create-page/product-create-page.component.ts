@@ -6064,7 +6064,11 @@ export class ProductCreatePageComponent {
       this.toastService.info('Terminando de subir las fotos…');
       void this.imageUploads
         .settle(newImages)
-        .then(() => this.sendProduct(stockUomConversion));
+        .then(() => {
+          // El formulario siguió editable: se revisa otra vez antes de enviar.
+          this.isSubmitting.set(false);
+          this.onSubmit(stockUomConversion);
+        });
       return;
     }
     this.sendProduct(stockUomConversion);
