@@ -11,17 +11,13 @@ import type {
   ImportRowValidation,
   ImportStagingRow,
 } from '../../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-  RevertOutcomeF0 as RevertOutcome,
-} from '../../contracts/imports-f0-legacy.types';
+import type { CreatedDependentsSpec } from '../../revert/posterior-activity.probe';
 import {
   canonicalPartyDocument,
   isEmptyValue,
   type PartyDocumentFields,
 } from './import-party-document';
 import {
-  type OrgWideDependent,
   PartyImportTargetAdapter,
   profileSynonyms,
   recomputeValidation,
@@ -61,24 +57,46 @@ export const SUPPLIER_IMPORT_FIELDS: readonly FieldSpec[] = [
 ];
 
 /**
- * Documents of the organization that make a supplier "already used" (§9.2).
- * Product links (`supplier_products`) are left out on purpose: they are not a
- * document, and a products import of the same run links them; undoing that run
- * archives the products first and must still be able to archive the supplier.
+ * Dependents of a created supplier for the v2 probe (§9.3, u3-01): the uses
+ * of the supplier in documents, with the tenant column of each table, plus
+ * the linked products (§5.3.1 «productos ligados»): a product linked later
+ * from the supplier's page blocks. The purchase orders, opening payables and
+ * product links of live items of the same run never block: they are undone
+ * first (§5.4, §9.5). `supplier_products` has no tenant column; the
+ * ownership of the supplier carries it.
  */
-export const SUPPLIER_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
-  { table: 'purchase_orders', column: 'supplier_id', label: 'órdenes de compra' },
-  { table: 'accounts_payable', column: 'supplier_id', label: 'cuentas por pagar' },
-  { table: 'invoices', column: 'supplier_id', label: 'facturas' },
-  { table: 'received_documents', column: 'supplier_id', label: 'documentos recibidos' },
-  { table: 'dispatch_notes', column: 'supplier_id', label: 'remisiones' },
-  { table: 'withholding_calculations', column: 'supplier_id', label: 'retenciones' },
-  { table: 'late_withholdings', column: 'supplier_id', label: 'retenciones' },
-  { table: 'purchase_vat_contributions', column: 'supplier_id', label: 'IVA de compras' },
-  { table: 'service_plan_activities', column: 'supplier_id', label: 'planes de servicio' },
-  { table: 'shipping_methods', column: 'default_carrier_supplier_id', label: 'métodos de envío' },
-  { table: 'dispatch_routes', column: 'external_carrier_supplier_id', label: 'rutas de despacho' },
-];
+export const SUPPLIER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
+  entity_table: { table: 'suppliers', tenant: 'organization_id' },
+  dependents: [
+    {
+      table: 'purchase_orders',
+      column: 'supplier_id',
+      tenant: 'organization_id',
+      own_items: { entity: 'purchase_orders', column: 'id' },
+    },
+    {
+      table: 'accounts_payable',
+      column: 'supplier_id',
+      tenant: 'organization_id',
+      own_items: { entity: 'payables_opening', column: 'id' },
+    },
+    {
+      table: 'supplier_products',
+      column: 'supplier_id',
+      tenant: 'none',
+      own_items: { entity: 'products', column: 'product_id' },
+    },
+    { table: 'invoices', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'received_documents', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'dispatch_notes', column: 'supplier_id', tenant: 'store_id' },
+    { table: 'withholding_calculations', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'late_withholdings', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'purchase_vat_contributions', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'service_plan_activities', column: 'supplier_id', tenant: 'store_id' },
+    { table: 'shipping_methods', column: 'default_carrier_supplier_id', tenant: 'store_id' },
+    { table: 'dispatch_routes', column: 'external_carrier_supplier_id', tenant: 'store_id' },
+  ],
+};
 
 const DOCUMENT: PartyDocumentFields = {
   type: 'document_type',
@@ -184,12 +202,17 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
         return visibleSuppliersWhere();
       },
       archive: () => ({ state: 'archived' }),
-      // Checked organization-wide by `orgWideDependents`.
+      // Checked organization-wide by `probe`.
       dependents: [],
       document: DOCUMENT,
       untypedDocument: 'nit_when_hyphenated',
-      orgWideDependents: SUPPLIER_IMPORT_DEPENDENTS,
       tenantWhere: visibleSuppliersWhere,
+      probe: SUPPLIER_PROBE_DEPENDENTS,
+      reactivation: {
+        inactiveStates: ['inactive', 'archived'],
+        archivedState: 'archived',
+        activeState: 'active',
+      },
     });
   }
 
@@ -200,6 +223,8 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
     const validations = await super.validateRows(rows, scope);
     const active = validations.filter((v) => v.action !== 'skip');
     if (active.length === 0) return validations;
+    // A supplier the writer matches by code may be inactive or archived
+    // (§5.3.1): `withReactivation` runs on every return path below.
 
     const dataById = await this.rowData(
       rows,
@@ -222,9 +247,13 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
     const holders = await this.suppliersByDocument(
       [...documents.values()].map((d) => d.number),
     );
-    if (holders.length === 0) return validations;
+    if (holders.length === 0) {
+      return this.withReactivation(validations, scope, new Map(), [
+        'exists_in_store',
+      ]);
+    }
 
-    return validations.map((validation) => {
+    const checked = validations.map((validation) => {
       const doc = documents.get(validation.row_id);
       if (validation.action === 'skip' || !doc) return validation;
       const holder = holders.find(
@@ -247,6 +276,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
         scope.movement,
       );
     });
+    return this.withReactivation(checked, scope, new Map(), ['exists_in_store']);
   }
 
   /** Canonical document of a stored supplier equals the row's. */
@@ -288,21 +318,6 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
         AND state::text <> 'archived'
         AND regexp_replace(upper(coalesce(tax_id, '')), '[^0-9A-Z]', '', 'g') LIKE ANY(${prefixes}::text[])
       LIMIT 1000`);
-  }
-
-  /** The writer edits the address in place; undo says it is not restored. */
-  protected override async revertUpdated(
-    item: ImportRunItem,
-    tx: Record<string, unknown>,
-  ): Promise<RevertOutcome> {
-    const outcome = await super.revertUpdated(item, tx);
-    return outcome.status === 'reverted'
-      ? {
-          ...outcome,
-          message:
-            'Se restauraron los datos anteriores del proveedor. Si la importación cambió su dirección, revísala: la dirección no se restaura.',
-        }
-      : outcome;
   }
 
   protected override validateRowData(
