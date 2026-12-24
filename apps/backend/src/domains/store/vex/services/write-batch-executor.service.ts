@@ -287,7 +287,8 @@ export class WriteBatchExecutorService {
 
   /**
    * Re-runs the preview of the selected steps. `false` when any of them would
-   * now show something different or is no longer allowed. An infrastructure
+   * now show something different or is no longer allowed. Tools that check their
+   * own rows are left out: they set aside what moved. An infrastructure
    * failure is rethrown: the card stays as it was and can be approved again.
    */
   private async stillMatches(
@@ -295,7 +296,11 @@ export class WriteBatchExecutorService {
     stepIds: string[],
   ): Promise<boolean> {
     const selected = steps.filter(
-      (step) => step.status === 'pending' && stepIds.includes(step.step_id),
+      (step) =>
+        step.status === 'pending' &&
+        stepIds.includes(step.step_id) &&
+        !this.toolRegistry.get(this.toolRegistry.canonicalName(step.tool))
+          ?.revalidatesRows,
     );
     const checked = readInOrder(selected, async (step) => {
       try {

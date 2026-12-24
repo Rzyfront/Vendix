@@ -155,6 +155,103 @@ describe('marketing.tools · promociones y cupones', () => {
     );
   });
 
+  describe('create_promotion con activate: lista en una sola aprobación', () => {
+    const args = {
+      name: 'Bebidas 15%',
+      type: 'percentage',
+      value: 15,
+      start_date: '2026-12-26',
+      end_date: '2026-12-27',
+      is_auto_apply: true,
+      activate: true,
+    };
+    const withState = (state: string) => {
+      const built = buildTools();
+      Object.assign(built.deps.promotionsService, {
+        previewActivation: jest.fn().mockResolvedValue(state),
+        activate: jest.fn().mockResolvedValue({ ...PROMO, state }),
+        findOne: jest.fn().mockResolvedValue({ ...PROMO, id: 9, state }),
+        pause: jest.fn().mockResolvedValue({}),
+      });
+      return built;
+    };
+
+    it.each([
+      ['active', 'Desde que la apruebes', 'creada y activa'],
+      ['scheduled', 'empieza a aplicar el 2026-12-26', 'creada y programada'],
+    ])('queda %s', async (state, shown, said) => {
+      const { deps, byName } = withState(state);
+      const prev = await preview(byName.create_promotion, args);
+      expect(prev.status).toBe('warning');
+      expect(prev.message).toContain(shown);
+      expect(prev.changes.at(-1)).toMatchObject({ label: 'Activar', to: 'Sí' });
+      const out = await run(byName.create_promotion, args);
+      expect(out.resumen).toContain(said);
+      expect(deps.promotionsService.activate).toHaveBeenCalledWith(9);
+      // `activate` es una orden, no un dato de la promoción.
+      expect(deps.promotionsService.create.mock.calls[0][0]).not.toHaveProperty(
+        'activate',
+      );
+    });
+
+    it('avisa si no se va a aplicar sola', async () => {
+      const { byName } = withState('active');
+      const prev = await preview(byName.create_promotion, {
+        ...args,
+        is_auto_apply: undefined,
+      });
+      expect(prev.message).toContain('No se aplica sola');
+    });
+
+    it('ya vencida: ni se propone ni se crea', async () => {
+      const { deps, byName } = withState('expired');
+      const prev = await preview(byName.create_promotion, args);
+      expect(prev.status).toBe('error');
+      expect((await run(byName.create_promotion, args)).error).toContain(
+        'ya terminó',
+      );
+      expect(deps.promotionsService.create).not.toHaveBeenCalled();
+    });
+
+    it('si se crea pero no se activa, lo dice y no pide repetirla', async () => {
+      const { deps, byName } = withState('active');
+      deps.promotionsService.activate.mockRejectedValue(new Error('sin red'));
+      const out = await run(byName.create_promotion, args);
+      expect(out.promotion_id).toBe(9);
+      expect(out.resumen).toContain('sin activar');
+      expect(out.next_step).toContain('No la crees otra vez');
+      // La tarjeta aplicada muestra `summary`: no puede decir solo «aplicado».
+      expect(out.summary).toContain('NO se pudo activar');
+    });
+
+    it('deshacer la pausa; un borrador no ofrece deshacer', async () => {
+      const { deps, byName } = withState('active');
+      const { compensate, handler } = byName.create_promotion;
+      expect(
+        await compensate!.capture({ ...args, activate: false }, CONTEXT),
+      ).toBeNull();
+      const snapshot = await compensate!.capture(args, CONTEXT);
+      const handlerOutput = await handler!(args, CONTEXT);
+      const undo = () =>
+        compensate!.undo({ args, snapshot, handlerOutput, context: CONTEXT });
+      expect(await undo()).toContain('pausada');
+      expect(deps.promotionsService.pause).toHaveBeenCalledWith(9);
+      deps.promotionsService.findOne.mockResolvedValue({ ...PROMO, state: 'paused' });
+      await expect(undo()).rejects.toThrow();
+    });
+
+    it('sin activate todo sigue igual: nace sin activar', async () => {
+      const { deps, byName } = withState('active');
+      const out = await run(byName.create_promotion, {
+        ...args,
+        activate: undefined,
+      });
+      expect(out.resumen).toContain('creada, sin activar');
+      expect(deps.promotionsService.activate).not.toHaveBeenCalled();
+      expect(deps.promotionsService.previewActivation).not.toHaveBeenCalled();
+    });
+  });
+
   it('create_promotion rechaza porcentaje mayor de 100 sin tocar deps', async () => {
     const { deps, byName } = buildTools();
     const out = await run(byName.create_promotion, {
@@ -220,6 +317,8 @@ describe('marketing.tools · promociones y cupones', () => {
         ['Fin', '2026-10-31'],
         ['Usos totales', 40],
       ]);
+      // Cuentan para el tope de 100 por aprobación.
+      expect(prev.affectedRecords).toBe(2);
     });
 
     it('aparta lo que no sirve, crea con el resto y responde lo que quedó', async () => {

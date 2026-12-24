@@ -1859,3 +1859,68 @@ describe('RecipesService — component_product state & stock_uom (QUI-1296)', ()
     expect(res.items[0].component_product.stock_uom.code).toBe('g');
   });
 });
+
+/** `create_recipes`: la receta y sus insumos se guardan juntos o no se guardan. */
+describe('RecipesService.createWithItems', () => {
+  const build = () => {
+    const prisma = {
+      products: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          where.id === 404 ? null : { id: where.id, store_id: 100 },
+        ),
+      },
+      product_variants: { count: jest.fn(async () => 0) },
+      recipes: {
+        findFirst: jest.fn(async () => null),
+        create: jest.fn(async ({ data }: any) => ({ id: 1, ...data })),
+      },
+      recipe_items: { findMany: jest.fn(async () => []) },
+    };
+    return { prisma, service: new RecipesService(prisma as any, {} as any) };
+  };
+  const dto = { product_id: 1, yield_quantity: 1, yield_unit: 'porción' };
+
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 100 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('escribe cabecera e insumos en una sola operación', async () => {
+    const { prisma, service } = build();
+    await service.createWithItems(dto, [
+      { component_product_id: 10, quantity: 150, waste_percent: 5 },
+      { component_product_id: 11, quantity: 1 },
+    ]);
+    expect(prisma.recipes.create).toHaveBeenCalledTimes(1);
+    const { data } = prisma.recipes.create.mock.calls[0][0];
+    expect(data).toMatchObject({ store_id: 100, product_id: 1, is_active: true });
+    expect(
+      data.items.create.map((row: any) => [
+        row.component_product_id,
+        Number(row.quantity),
+        Number(row.waste_percent),
+      ]),
+    ).toEqual([
+      [10, 150, 5],
+      [11, 1, 0],
+    ]);
+  });
+
+  it.each([
+    ['sin insumos', []],
+    ['insumo repetido', [10, 10]],
+    ['insumo de otra tienda', [10, 404]],
+    ['el mismo plato', [1]],
+  ])('%s: no escribe nada', async (_name, ids) => {
+    const { prisma, service } = build();
+    await expect(
+      service.createWithItems(
+        dto,
+        ids.map((id) => ({ component_product_id: id, quantity: 1 })),
+      ),
+    ).rejects.toThrow(VendixHttpException);
+    expect(prisma.recipes.create).not.toHaveBeenCalled();
+  });
+});
