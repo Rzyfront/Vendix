@@ -342,6 +342,9 @@ const PLAN_RESUME_KEY = 'resume';
 const MAX_PLAN_RESUMES = 3;
 const PLAN_RESUME_CAPPED =
   'Avancé una parte y todavía falta terminar. Escribe «sigue» y continúo desde donde quedé.';
+/** The next turn could not start and nobody was there to see why. */
+const NEXT_TURN_FAILED_NOTICE =
+  'Avancé una parte y me detuve. Escribe «sigue» para continuar.';
 /** Unanswered question without live state: only a recent one is reported. */
 const UNANSWERED_MIN_MS = 15 * 60_000;
 const UNANSWERED_MAX_MS = 24 * 60 * 60_000;
@@ -1199,6 +1202,7 @@ export class AIChatService {
             if (await check()) schedule();
           } catch (error) {
             this.warnUnattended(error);
+            await this.tellNextTurnFailed(conversationId, key, error);
             await this.turnJournal!.dropNext(conversationId, key);
           }
         });
@@ -1206,6 +1210,41 @@ export class AIChatService {
       timer.unref?.();
     };
     schedule();
+  }
+
+  /**
+   * Nobody saw why the next turn did not start (no AI quota left, for one), so
+   * the thread says that the work stopped halfway. A turn that did begin, here
+   * or in a browser, already dropped its wait and answers for itself.
+   */
+  private async tellNextTurnFailed(
+    conversationId: number,
+    key: string,
+    error: unknown,
+  ): Promise<void> {
+    if (
+      error instanceof VendixHttpException &&
+      error.errorCode === TURN_BUSY_CODE
+    )
+      return;
+    try {
+      if (!(await this.turnJournal!.awaitsNext(conversationId, key))) return;
+      const conversation = await this.getConversation(conversationId);
+      if (conversation.status === 'archived') return;
+      await this.prisma.ai_messages.create({
+        data: {
+          conversation_id: conversationId,
+          role: 'assistant',
+          content: NEXT_TURN_FAILED_NOTICE,
+        },
+      });
+      await this.prisma.ai_conversations.update({
+        where: { id: conversationId },
+        data: { updated_at: new Date() },
+      });
+    } catch (failure) {
+      this.warnUnattended(failure);
+    }
   }
 
   /**
