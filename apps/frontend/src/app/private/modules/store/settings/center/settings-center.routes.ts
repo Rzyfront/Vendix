@@ -24,6 +24,14 @@ export const SETTINGS_CENTER_ROUTES: Routes = [
         loadComponent: () => import('./pages/settings-home.page').then((c) => c.SettingsHomePage),
       },
       {
+        path: 'comercio',
+        title: 'Comercio electrónico - Vendix',
+        data: { section: 'comercio' },
+        canActivate: [settingsCenterGuard],
+        canDeactivate: [settingsLeaveGuard],
+        loadComponent: () => import('./pages/ecommerce-rules.page').then((c) => c.EcommerceRulesPage),
+      },
+      {
         path: ':section',
         title: 'Configuración - Vendix',
         canActivate: [settingsCenterGuard],
