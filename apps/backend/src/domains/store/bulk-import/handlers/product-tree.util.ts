@@ -114,6 +114,14 @@ export const MULTI_VALUE_SPLIT_RE = /\s*[;|]\s*/;
 /** A cell like "1/2", "37,5" or "10.5" is one measure, never a list. */
 export const SINGLE_NUMERIC_CELL_RE = /^\d+([/,.]\d+)?$/;
 
+/** What `rawRows` cannot tell when it is only a part of its table. */
+export interface ProductTreeTableFacts {
+  /** Some row of the table, here or not, uses `parent_sku`. */
+  has_parent_sku?: boolean;
+  /** Names (`headerKey`) that two or more rows of the table carry. */
+  repeated_names?: ReadonlySet<string>;
+}
+
 /**
  * Builds the parent->variants product tree (F7):
  * - Explicit `parent_sku` links variants to their parent row (before or after).
@@ -126,8 +134,7 @@ export function buildProductTree(
   rawRows: readonly ProductTreeRawRow[],
   storeProductBySku: ReadonlyMap<string, StoreProductRef>,
   parsers: ProductTreeParsers,
-  /** `rawRows` is part of a table that uses `parent_sku` in some other row. */
-  tableHasParentSku = false,
+  table: ProductTreeTableFacts = {},
 ): {
   nodes: ParsedProductNode[];
   expandedFromColumns: boolean;
@@ -139,7 +146,7 @@ export function buildProductTree(
   let expandedFromColumns = false;
 
   const hasExplicitParentCol =
-    tableHasParentSku || rawRows.some((r) => !!r.mapped['parent_sku']);
+    table.has_parent_sku === true || rawRows.some((r) => !!r.mapped['parent_sku']);
   const hasRowTypeCol = rawRows.some((r) => !!r.mapped['row_type']);
 
   // Pass 1: index explicit parent rows by SKU when parent_sku is used
@@ -287,8 +294,11 @@ export function buildProductTree(
 
     // Pattern C: one row per variant combination. Only a name repeated in
     // two or more rows groups them; a single row keeps its attribute as data.
-    if (name && hasAttrs && (nameCounts.get(headerKey(name)) ?? 0) >= 2) {
-      const nameKey = headerKey(name);
+    const nameKey = headerKey(name);
+    const nameIsRepeated =
+      (nameCounts.get(nameKey) ?? 0) >= 2 ||
+      table.repeated_names?.has(nameKey) === true;
+    if (name && hasAttrs && nameIsRepeated) {
       const existingParent = groupedByName.get(nameKey);
       if (existingParent) {
         // Promote existing parent's own attributes into its first variant if needed

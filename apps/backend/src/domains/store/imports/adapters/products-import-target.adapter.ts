@@ -9,6 +9,7 @@ import {
   type ParsedProductNode,
   type ProductTreeParsers,
   type ProductTreeRawRow,
+  type ProductTreeTableFacts,
   type StoreProductRef,
 } from '../../bulk-import/handlers/product-tree.util';
 import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
@@ -701,7 +702,7 @@ function buildGroups(
   tableRows: readonly TableRow[],
   storeProducts: ReadonlyMap<string, StoreProductRef>,
   parsers: ProductTreeParsers,
-  tableHasParentSku = false,
+  table: ProductTreeTableFacts = {},
 ): { groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> } {
   const ordered = [...tableRows].sort(
     (a, b) => sourceOf(a.row_ref) - sourceOf(b.row_ref) || a.row_number - b.row_number || a.id - b.id,
@@ -711,7 +712,7 @@ function buildGroups(
     byPosition.set(i + 1, row);
     return { row_number: i + 1, mapped: toMapped(row.data) };
   });
-  const { nodes } = buildProductTree(raw, storeProducts, parsers, tableHasParentSku);
+  const { nodes } = buildProductTree(raw, storeProducts, parsers, table);
   const groups: ProductsPreviewGroup[] = [];
   const roles = new Map<number, TreeRole>();
   for (const node of nodes) {
@@ -2195,8 +2196,9 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
    * The products `loadable` makes, with the shape {@link previewTree} gave
    * them over the whole table. The tree reads more than the rows it writes:
    * one `parent_sku` anywhere in the table changes how every row is grouped,
-   * and a row with an error still counts as a variant of its product. Both
-   * are read from the staging rows, so a resumed page builds the same tree.
+   * a name repeated in another group makes its size a variant, and a row with
+   * an error still counts as a variant of its product. All of it is read from
+   * the staging rows, so a resumed page builds the same tree.
    */
   private async pageTree(
     loadable: readonly ImportStagingRow[],
@@ -2233,8 +2235,40 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
             WHERE ${tenantSql(store, 's')} AND ${inTable} AND coalesce(btrim(s."data" ->> 'parent_sku'), '') <> '') AS yes`,
         )
       : [];
-    const tree = buildGroups(tableRows, await this.storeParentsIn(ctx.tx, storeId, tableRows), this.parsers, found?.yes === true);
+    const has_parent_sku = found?.yes === true;
+    // With `parent_sku` in the table names group nothing.
+    const repeated_names = has_parent_sku ? undefined : await this.namesRepeatedElsewhere(ctx.tx, store, inTable, tableRows);
+    const tree = buildGroups(tableRows, await this.storeParentsIn(ctx.tx, storeId, tableRows), this.parsers, { has_parent_sku, repeated_names });
     return { roles: tree.roles, groups: tree.groups.flatMap((group) => onlyRows(group, ids) ?? []) };
+  }
+
+  /**
+   * Names (`headerKey`) of variant-looking rows that appear once in
+   * `tableRows` and again in some other row of the table.
+   */
+  private async namesRepeatedElsewhere(
+    tx: Db,
+    store: ImportTenantScope,
+    inTable: Prisma.Sql,
+    tableRows: readonly TableRow[],
+  ): Promise<Set<string>> {
+    const nameOf = (row: TableRow): string => headerKey(toMapped(row.data).name ?? '');
+    const counts = new Map<string, number>();
+    for (const row of tableRows) counts.set(nameOf(row), (counts.get(nameOf(row)) ?? 0) + 1);
+    const alone = new Set(tableRows.filter((row) => hasVariantSignals(row.data)).map(nameOf).filter((key) => key && counts.get(key) === 1));
+    if (alone.size === 0) return new Set();
+    // SQL narrows by the letters and digits alone; `headerKey` decides.
+    const found = await rows<{ name: string; total: bigint | number }>(
+      tx,
+      importScopedSql`SELECT s."data" ->> 'name' AS name, count(*) AS total FROM "import_staging_rows" s
+        WHERE ${tenantSql(store, 's')} AND ${inTable}
+          AND regexp_replace(lower(normalize(s."data" ->> 'name', NFD)), '[^a-z0-9]', '', 'g')
+            = ANY(${[...alone].map((key) => key.replace(/ /g, ''))}::text[])
+        GROUP BY 1`,
+    );
+    const totals = new Map<string, number>();
+    for (const { name, total } of found) totals.set(headerKey(name), (totals.get(headerKey(name)) ?? 0) + Number(total));
+    return new Set([...alone].filter((key) => (totals.get(key) ?? 0) >= 2));
   }
 
   private async storeParentsIn(tx: Db, storeId: number, tableRows: TableRow[]): Promise<Map<string, StoreProductRef>> {
