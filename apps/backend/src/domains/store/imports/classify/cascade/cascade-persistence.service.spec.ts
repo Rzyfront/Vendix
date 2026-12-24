@@ -515,6 +515,37 @@ describe('ImportCascadePersistenceService', () => {
     ]);
   });
 
+  it('las tarjetas de las filas (repetidas, inactivos) no son de la cascada: siguen con su respuesta, salvo que cambie el módulo', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    const ids = await service.persist(RUN, { tables: [tableResult()] } as unknown as CascadeRunResult);
+    const card = {
+      run_id: 7, store_id: 11, table_id: ids.get('s1'), kind: 'duplicate', impact: 'low', options: [],
+      suggested: { value: 'keep_last', column: null }, suggested_by: 'rule',
+      chosen: { value: 'keep_first' }, chosen_by: 'user', chosen_at: new Date(), status: 'resolved',
+    };
+    await prisma.import_decisions.createMany({ data: [card] });
+    const live = () => prisma.decisions.filter((d: any) => d.kind === 'duplicate' && d.status !== 'obsolete');
+    await service.persist(RUN, { tables: [tableResult()] } as unknown as CascadeRunResult);
+    expect(live()).toEqual([expect.objectContaining({ chosen: { value: 'keep_first' }, chosen_by: 'user' })]);
+    const other = tableResult({ target: { key: 'products', decided_by: 'rule', confidence: 1 } as any });
+    await service.persist(RUN, { tables: [other] } as unknown as CascadeRunResult);
+    expect(live()).toEqual([]);
+  });
+
+  it('la columna que nació de partir otra a mano sigue con su campo al volver a analizar', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    await service.persist(RUN, { tables: [tableResult()] } as unknown as CascadeRunResult);
+    const part = { column_index: null, split_of: 2, split_part: 1, header: 'Raro (2)', field: 'quantity', decided_by: 'user' };
+    prisma.tables[0].layout_ops = [{ op: 'split', col: 2, separator: ';', parts: 2 }];
+    prisma.tables[0].column_map = [...prisma.tables[0].column_map, part];
+    await service.persist(RUN, { tables: [tableResult()] } as unknown as CascadeRunResult);
+    expect(prisma.tables[0].column_map.at(-1)).toEqual(part);
+    // A field goes to one column.
+    expect(prisma.tables[0].column_map.map((c: any) => c.field)).toEqual(['sku', null, null, 'quantity']);
+  });
+
   it('una columna sin responder no cuenta como «No importar»: la caché nueva la puede resolver', async () => {
     const prisma = memoryPrisma();
     const service = new ImportCascadePersistenceService(prisma);

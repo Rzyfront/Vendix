@@ -810,6 +810,18 @@ describe('ImportCascadeService · nivel C (caché de la tienda)', () => {
     expect(table(result, 's1').column_map.map((c) => c.field)).toEqual(['name', 'barcode', 'base_price']);
   });
 
+  it('un mapeo confirmado de un Excel dentro de un ZIP se recuerda para la misma hoja', async () => {
+    const cachePrisma = memoryCachePrisma();
+    const first = harness({ respond: oddResponder, cachePrisma });
+    const input = sheet('s1', ODD_PRODUCTS);
+    const analysed = table(await first.service.run({ ...RUN, tables: [input] }), 's1');
+    // The apply runner hands the format of the FILE.
+    await first.service.rememberConfirmed(confirmed(input, { ...analysed, format: 'zip' }));
+    const second = harness({ respond: oddResponder, cachePrisma });
+    await second.service.run({ ...RUN, run_id: 8, run_public_id: 'run8', tables: [input] });
+    expect(second.http).not.toHaveBeenCalled();
+  });
+
   it('lo confirmado gana al sinónimo de R (no exacto) y sale «Recordado» aunque R decidiera el módulo', async () => {
     const cachePrisma = memoryCachePrisma();
     const h = harness({ paused: true, cachePrisma });

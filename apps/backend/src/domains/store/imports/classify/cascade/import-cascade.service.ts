@@ -244,7 +244,8 @@ export class ImportCascadeService {
         store_id: input.store_id,
         organization_id: input.organization_id,
         headers: table.headers,
-        format: table.format,
+        // The files inside a ZIP are looked up as the sheets they are.
+        format: table.format === 'zip' ? 'sheet' : table.format,
         target_key: table.target_key,
         movement: table.movement,
         columns,

@@ -1,6 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from './classifier-level';
@@ -8,6 +7,7 @@ import { IMPORT_IGNORE_COLUMN } from './target-labels';
 import { cascadeTableRef } from './cascade.types';
 import type { CascadeFormatOp, CascadeRunResult, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import type { MovementKind } from '../../contracts/imports-contract';
+import { columnsByHeader, movedRef } from '../../staging/staging-layout';
 
 /**
  * Writes the cascade outcome of one analysis (§4.3 «el análisis es
@@ -94,6 +94,13 @@ function layoutOpOf(op: CascadeFormatOp): LayoutOp {
 
 /** Statuses of a table that a new analysis may still mark `skipped`. */
 const RE_ANALYSABLE_STATUSES = ['pending', 'pending_ai', 'rereading', 'ready', 'deferred', 'unsupported'];
+/**
+ * Cards the cascade writes, and so the only ones it replaces. The rest
+ * (repeated rows, inactive records…) belong to the staging, which refreshes
+ * them with the rows and keeps the person's answer while the table stays in
+ * the same module.
+ */
+const CASCADE_KINDS: readonly string[] = ['target', 'movement', 'column', 'column_movement', 'format'];
 /** Kinds whose card is carried over without a column. */
 const TABLE_KINDS = new Set(['target', 'movement']);
 
@@ -125,6 +132,9 @@ function suggestedField<T>(value: unknown, key: string, type: 'number' | 'string
 }
 
 function suggestedColumnRef(value: unknown): string {
+  // The cards of the staging name the column by its ref.
+  const column = suggestedField<string>(value, 'column', 'string');
+  if (column !== null) return column;
   return columnRef(suggestedField<number>(value, 'column_index', 'number'), suggestedField<number>(value, 'split_of', 'number'));
 }
 
@@ -179,22 +189,6 @@ function leftOutByPerson(previous: PreviousTable | null): boolean {
   return target.decided_by === 'user' && (target.key ?? null) === null && !('confidence' in target);
 }
 
-/** Old column position → new one, by header (`import_tables.column_map` of the replaced table). */
-function columnsByHeader(
-  entries: readonly Record<string, unknown>[],
-  columns: readonly { index: number; header_key: string }[],
-): Map<number, number> {
-  const free = new Map<string, number[]>();
-  for (const column of columns) free.set(column.header_key, [...(free.get(column.header_key) ?? []), column.index]);
-  const out = new Map<number, number>();
-  for (const entry of entries) {
-    if (typeof entry.column_index !== 'number') continue;
-    const index = free.get(headerKey(String(entry.header ?? '')))?.shift();
-    if (index !== undefined) out.set(entry.column_index, index);
-  }
-  return out;
-}
-
 @Injectable()
 export class ImportCascadePersistenceService {
   private readonly logger = new Logger(ImportCascadePersistenceService.name);
@@ -225,7 +219,7 @@ export class ImportCascadePersistenceService {
     const write = () =>
       this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const { id, previous } = await this.upsertTable(tx, run, table);
-        const { kept, asked } = await this.replaceDecisions(tx, run, id, table);
+        const { kept, asked } = await this.replaceDecisions(tx, run, id, table, previous?.target_key ?? null);
         const uncarded = this.uncardedChoices(table, previous, kept, asked);
         if (uncarded.length) await this.answerCards(tx, run, id, uncarded);
         const choices = [...kept, ...uncarded];
@@ -317,9 +311,14 @@ export class ImportCascadePersistenceService {
         });
         const data = (cards as Record<string, unknown>[]).flatMap((card) => {
           const ref = suggestedColumnRef(card.suggested);
-          const suggested = ref
-            ? moved(card.suggested as Record<string, unknown>, ref.startsWith('~') ? 'split_of' : 'column_index')
-            : card.suggested;
+          const about = card.suggested as Record<string, unknown>;
+          let suggested: unknown = about;
+          if (ref && typeof about.column === 'string') {
+            const column = movedRef(ref, at);
+            suggested = column === null ? null : { ...about, column };
+          } else if (ref) {
+            suggested = moved(about, ref.startsWith('~') ? 'split_of' : 'column_index');
+          }
           if (ref && !suggested) return [];
           return [
             {
@@ -525,7 +524,7 @@ export class ImportCascadePersistenceService {
     );
     if (columns.size || stock.size) {
       data.column_map = json(
-        this.columnMap(table).map((c) => {
+        this.columnMap(table, previous).map((c) => {
           const ref = columnRef(c.column_index, c.split_of);
           let entry: ReturnType<ImportCascadePersistenceService['columnMap']>[number] = c;
           if (columns.has(ref)) {
@@ -588,16 +587,34 @@ export class ImportCascadePersistenceService {
     });
   }
 
-  private columnMap(table: CascadeTableResult) {
-    return table.column_map.map((c) => ({
+  private columnMap(table: CascadeTableResult, previous: PreviousTable | null = null) {
+    const parts = this.partsByHand(table, previous);
+    const taken = new Set(parts.map((p) => p.field).filter(Boolean));
+    const columns = table.column_map.map((c) => ({
       column_index: c.column_index,
       header: c.column,
-      field: c.field,
+      // A field goes to one column: the person gave it to a part of a split.
+      field: c.field && taken.has(c.field) ? null : c.field,
       confidence: c.confidence,
-      decided_by: c.decided_by,
+      decided_by: c.decided_by as string,
       ...(c.movement ? { movement: c.movement } : {}),
       ...(c.split_of !== undefined ? { split_of: c.split_of } : {}),
     }));
+    return [...columns, ...(parts as unknown as typeof columns)];
+  }
+
+  /** Columns of the splits made by hand: the op survives the analysis, and so do they. */
+  private partsByHand(table: CascadeTableResult, previous: PreviousTable | null): Record<string, unknown>[] {
+    if (!previous || previous.target_key !== table.target.key) return [];
+    const split = new Set(
+      (Array.isArray(previous.layout_ops) ? (previous.layout_ops as LayoutOp[]) : [])
+        .filter((op) => op?.op === 'split' && !op.suggested_by)
+        .map((op) => op.col),
+    );
+    const known = new Set(table.column_map.map((c) => c.split_of).filter((of) => of !== undefined));
+    return (Array.isArray(previous.column_map) ? previous.column_map : [])
+      .filter(isRecord)
+      .filter((c) => typeof c.split_of === 'number' && split.has(c.split_of) && !known.has(c.split_of));
   }
 
   private layoutOps(table: CascadeTableResult, existing: unknown): LayoutOp[] {
@@ -628,14 +645,14 @@ export class ImportCascadePersistenceService {
     };
   }
 
-  private tableData(table: CascadeTableResult, existingLayout: unknown) {
-    const layout = this.layoutOps(table, existingLayout);
+  private tableData(table: CascadeTableResult, previous: PreviousTable | null) {
+    const layout = this.layoutOps(table, previous?.layout_ops ?? null);
     return {
       locator: table.locator.slice(0, 120),
       target_key: table.target.key,
       movement: table.movement.kind,
       source_system: table.source_system?.slice(0, 32) ?? null,
-      column_map: json(this.columnMap(table)),
+      column_map: json(this.columnMap(table, previous)),
       decided_by: json(this.decidedBy(table)),
       confidence:
         table.target.confidence === null || table.target.confidence === undefined
@@ -686,7 +703,7 @@ export class ImportCascadePersistenceService {
     if (existing) {
       await db.import_tables.updateMany({
         where: { id: existing.id, run_id: run.run_id, store_id: run.store_id },
-        data: this.tableData(table, existing.layout_ops),
+        data: this.tableData(table, existing),
       });
       return { id: existing.id, previous: existing };
     }
@@ -715,13 +732,21 @@ export class ImportCascadePersistenceService {
     run: CascadePersistRun,
     tableId: bigint,
     table: CascadeTableResult,
+    previousTarget: string | null,
   ): Promise<{ kept: KeptChoice[]; asked: Set<string> }> {
     const drafts = table.decisions;
     const columnRefs = new Set(table.column_map.map((c) => columnRef(c.column_index, c.split_of)));
     const outcome = tableOutcome(table);
     const movements = new Set<string>([table.movement.kind, ...table.movement.alternatives].filter((m): m is NonNullable<typeof m> => !!m));
     const previous = await tx.import_decisions.findMany({
-      where: { run_id: run.run_id, store_id: run.store_id, table_id: tableId, status: { not: 'obsolete' } },
+      where: {
+        run_id: run.run_id,
+        store_id: run.store_id,
+        table_id: tableId,
+        status: { not: 'obsolete' },
+        // In another module those questions are about other records.
+        ...(table.target.key && previousTarget === table.target.key ? { kind: { in: [...CASCADE_KINDS] } } : {}),
+      },
       select: {
         id: true,
         kind: true,
@@ -783,7 +808,9 @@ export class ImportCascadePersistenceService {
     // column it still has.
     for (const choice of userChoices.values()) {
       const column = suggestedColumnRef(choice.row.suggested);
-      const sameTarget = suggestedField<string>(choice.row.suggested, 'target_key', 'string') === table.target.key;
+      // A card of the staging does not name the module: it was the table's.
+      const sameTarget =
+        (suggestedField<string>(choice.row.suggested, 'target_key', 'string') ?? previousTarget) === table.target.key;
       let carry: boolean;
       if (choice.row.kind === 'target') carry = choice.value === outcome;
       else if (choice.row.kind === 'movement') carry = sameTarget && movements.has(choice.value);
