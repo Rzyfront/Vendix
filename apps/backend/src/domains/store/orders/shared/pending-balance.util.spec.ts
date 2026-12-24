@@ -1,5 +1,6 @@
 import {
   computeOrderPendingBalance,
+  orderBalanceDue,
   pendingBalanceOrderWhere,
 } from './pending-balance.util';
 
@@ -59,5 +60,21 @@ describe('QUI-1314 — saldo por cobrar de una orden', () => {
         },
       ],
     });
+  });
+});
+
+describe('QUI-1371 — saldo de la orden como lo muestra su detalle', () => {
+  const base = { state: 'created', grand_total: 45_000, remaining_balance: 0, payment_form: '1', payments: [] };
+  const paid = (amount: number) => ({ state: 'succeeded', amount, withheld_amount: 0 });
+
+  it.each([
+    ['nueva sin cobrar, columna en 0: el total', {}, 45_000],
+    ['contraentrega a la que le quitaron productos: el total actual', { remaining_balance: 60_000 }, 45_000],
+    ['contraentrega cancelada: nada', { state: 'cancelled', remaining_balance: 45_000 }, 0],
+    ['con un abono: lo que falta', { remaining_balance: 25_000, payments: [paid(20_000)] }, 25_000],
+    ['pagada: nada', { payments: [paid(45_000)] }, 0],
+    ['crédito: la cuenta por cobrar', { payment_form: '2', remaining_balance: 30_000 }, 30_000],
+  ])('%s', (_name, over, due) => {
+    expect(orderBalanceDue({ ...base, ...over })).toBe(due);
   });
 });

@@ -43,6 +43,7 @@ import {
   toStockLines,
 } from '../_adapters/order.adapter';
 import { hasApprovedOnlineCreditPayment } from '../../../domains/store/payments/utils/credit-payment-legs.util';
+import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
@@ -420,7 +421,21 @@ function savedOrder(order: any) {
     estado: String(order.state),
     total: num(order.grand_total),
     pagado: num(order.total_paid),
-    saldo_pendiente: num(order.remaining_balance),
+    saldo_pendiente: orderBalanceDue(order),
+  };
+}
+
+/** Guía y transportadora: `shipOrder` las guarda como JSON en `internal_notes`. */
+function savedTracking(order: any) {
+  let saved: any;
+  try {
+    saved = JSON.parse(order.internal_notes)?._flow_metadata;
+  } catch {
+    // Notas en texto libre: no hay guía guardada.
+  }
+  return {
+    guia: saved?.tracking_number ?? null,
+    transportadora: saved?.carrier ?? null,
   };
 }
 
@@ -838,7 +853,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               propina: num(order.tip_amount),
               total: num(order.grand_total),
               pagado: num(order.total_paid),
-              saldo_pendiente: num(order.remaining_balance),
+              saldo_pendiente: orderBalanceDue(order),
             },
             items: items.map((i: any) => ({
               product_id: i.product_id ?? null,
@@ -1867,7 +1882,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             domain: 'orders',
           };
         }
-        const balance = num(order.remaining_balance);
+        const balance = orderBalanceDue(order);
         return {
           status: 'ok',
           target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
@@ -2163,6 +2178,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             numero: order.order_number,
             estado: String(order.state),
             metodo_envio: order.shipping_method?.name ?? null,
+            ...(!!(validated.dto.tracking_number || validated.dto.carrier) &&
+              savedTracking(order)),
           }));
           return JSON.stringify({
             despacho: { order_id: orderId },

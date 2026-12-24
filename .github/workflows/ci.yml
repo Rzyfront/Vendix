@@ -993,6 +993,7 @@ jobs:
           src/ai-engine/tools/domains/payments.tools.spec.ts
           src/ai-engine/tools/domains/invoicing.tools.spec.ts
           src/ai-engine/tools/domains/write-readback.spec.ts
+          src/domains/store/orders/shared/pending-balance.util.spec.ts
           src/ai-engine/tools/domains/dispatch.tools.spec.ts
           src/ai-engine/tools/domains/reporting.tools.spec.ts
           src/ai-engine/tools/tool-sheets.spec.ts

@@ -605,7 +605,7 @@ describe('orders.tools · contrato T4', () => {
             system_payment_method: { name: 'Efectivo' },
           },
           amount: 59500,
-          state: 'completed',
+          state: 'succeeded',
           created_at: new Date('2026-08-30T15:06:00.000Z'),
         },
       ],
@@ -673,7 +673,7 @@ describe('orders.tools · contrato T4', () => {
             payment_id: 77,
             metodo: 'Efectivo',
             monto: 59500,
-            estado: 'completed',
+            estado: 'succeeded',
             fecha: '2026-08-30T15:06:00.000Z',
           },
         ],
@@ -1071,7 +1071,9 @@ describe('orders.tools · contrato T4', () => {
         state: 'created',
         grand_total: 11900,
         total_paid: 0,
-        remaining_balance: 11900,
+        // Al crear, la columna queda en 0: el saldo sale del total.
+        remaining_balance: 0,
+        payments: [],
         order_items: [{ quantity: 2, product_name: 'Coca Cola 1L' }],
       });
 
@@ -1361,7 +1363,12 @@ describe('orders.tools · contrato T4', () => {
       const { deps, tools } = buildTools();
       deps.ordersService.findOne
         .mockResolvedValueOnce(PENDING)
-        .mockResolvedValueOnce({ ...PENDING, state: 'processing', remaining_balance: 0 });
+        .mockResolvedValueOnce({
+          ...PENDING,
+          state: 'processing',
+          remaining_balance: 0,
+          payments: [{ id: 1, state: 'succeeded', amount: 59500 }],
+        });
       deps.orderFlowService.payOrder.mockResolvedValue({});
 
       const answer = await run(tools, 'pay_order', {
@@ -1486,7 +1493,11 @@ describe('orders.tools · contrato T4', () => {
       const { deps, tools } = buildTools();
       deps.ordersService.findOne
         .mockResolvedValueOnce(PROCESSING)
-        .mockResolvedValueOnce({ ...PROCESSING, state: 'shipped' });
+        .mockResolvedValueOnce({
+          ...PROCESSING,
+          state: 'shipped',
+          internal_notes: JSON.stringify({ _flow_metadata: { tracking_number: 'GUIA-1' } }),
+        });
       deps.orderFlowService.shipOrder.mockResolvedValue({});
 
       const answer = await run(tools, 'ship_order', {
@@ -1498,6 +1509,8 @@ describe('orders.tools · contrato T4', () => {
       expect(answer.quedo).toMatchObject({
         numero: 'ORD260800301',
         estado: 'shipped',
+        guia: 'GUIA-1',
+        transportadora: null,
       });
       expect(answer.nota).toContain('reservas de stock se consumieron');
       expect(deps.orderFlowService.shipOrder).toHaveBeenCalledWith(
@@ -1544,6 +1557,8 @@ describe('orders.tools · contrato T4', () => {
         .mockResolvedValueOnce({
           ...live,
           state: 'cancelled',
+          // Contraentrega: cancelar no borra la columna, pero ya no se debe.
+          remaining_balance: 59500,
           refunds: [{ state: 'processing', amount: 59500 }],
         });
       deps.orderFlowService.cancelOrder.mockResolvedValue({});
@@ -1556,6 +1571,7 @@ describe('orders.tools · contrato T4', () => {
       expect(answer.cancelacion).toEqual({ order_id: 301 });
       expect(answer.quedo).toMatchObject({
         estado: 'cancelled',
+        saldo_pendiente: 0,
         devoluciones: [{ estado: 'processing', monto: 59500 }],
       });
       expect(answer.nota).toContain('disponible se restauró');
@@ -2207,6 +2223,7 @@ describe('orders.tools · contrato T4', () => {
     const SHIPPED = {
       ...ORDER_ROW,
       state: 'shipped',
+      payments: [{ id: 1, state: 'succeeded', amount: 59500 }],
       order_items: [
         { id: 11, product_name: 'Coca Cola 1L', delivered_at: null },
         {

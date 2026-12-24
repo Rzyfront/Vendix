@@ -862,10 +862,18 @@ export function createInvoicingTools(
             'Revisa los bloqueantes con get_emit_readiness.',
           );
         }
+        const check = await readInvoiceBack(invoiceId, [
+          'validated',
+          'sent',
+          'accepted',
+        ]);
         return JSON.stringify({
           invoice_id: validated?.id ?? invoiceId,
-          enables: 'send_invoice_dian',
-          ...(await readInvoiceBack(invoiceId, ['validated', 'sent', 'accepted'])),
+          ...check,
+          ...(check.verificado &&
+            check.quedo.estado === 'validated' && {
+              enables: 'send_invoice_dian',
+            }),
           // C opt-in: only the explicit domain result is an effect receipt.
           ...(validated?.success !== false &&
           !validated?.error &&
@@ -1332,20 +1340,24 @@ export function createInvoicingTools(
             'Verifica con get_order que la orden exista y no esté ya facturada.',
           );
         }
+        const check = await readInvoiceBack(
+          toPositiveInt(created?.id),
+          ['draft', 'validated', 'sent', 'accepted'],
+          (invoice) => ({
+            subtotal: toNumberOrNull(
+              invoice.subtotal_amount ?? invoice.subtotal,
+            ),
+            impuestos: toNumberOrNull(invoice.tax_amount),
+          }),
+        );
         return JSON.stringify({
           invoice_id: created?.id ?? null,
           order_id: orderId,
-          ...(await readInvoiceBack(
-            toPositiveInt(created?.id),
-            ['draft', 'validated', 'sent', 'accepted'],
-            (invoice) => ({
-              subtotal: toNumberOrNull(
-                invoice.subtotal_amount ?? invoice.subtotal,
-              ),
-              impuestos: toNumberOrNull(invoice.tax_amount),
+          ...check,
+          ...(check.verificado &&
+            check.quedo.estado === 'draft' && {
+              next_step: 'Evalúa el borrador con get_emit_readiness.',
             }),
-          )),
-          next_step: 'Evalúa el borrador con get_emit_readiness.',
           ...(created?.success !== false &&
           !created?.error &&
           toPositiveInt(created?.id) !== null &&

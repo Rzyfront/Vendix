@@ -684,6 +684,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
       const answer = await run(tools, 'validate_invoice', { invoice_id: 11 });
       expect(answer.quedo.estado).toBe('draft');
       expect(answer.nota).toContain('quedó en «draft»');
+      expect(answer.enables).toBeUndefined();
       expect(answer.applied).toBeUndefined();
     });
 
@@ -1160,6 +1161,15 @@ describe('invoicing.tools · contrato canónico T4', () => {
         next_step: 'Evalúa el borrador con get_emit_readiness.',
       });
       expect(deps.invoicingService.createFromOrder).toHaveBeenCalledWith(9);
+    });
+
+    it('sin relectura no sugiere el paso siguiente', async () => {
+      const { deps, tools } = buildTools();
+      deps.invoicingService.createFromOrder.mockResolvedValue({ id: 21, status: 'draft' });
+      deps.invoicingService.findOne.mockRejectedValue(new Error('timeout'));
+      const answer = await run(tools, 'create_invoice_from_order', { order_id: 9 });
+      expect(answer.verificado).toBe(false);
+      expect(answer.next_step).toBeUndefined();
     });
 
     it('(c) orden ya facturada → {error, next_step}', async () => {

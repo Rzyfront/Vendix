@@ -33,6 +33,7 @@ import {
   OrderFlowService,
   VALID_TRANSITIONS,
 } from '../../../domains/store/orders/order-flow/order-flow.service';
+import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
 import { isCancelledCreditSale } from '../../../domains/store/orders/order-flow/credit-sale-closed.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { CreateFromOrderDto } from '../../../domains/store/dispatch-notes/dto/create-from-order.dto';
@@ -2176,7 +2177,7 @@ export function createOrderWriteTools(
               ),
             (order: any) => ({
               estado: String(order.state),
-              saldo_pendiente: Number(order.remaining_balance ?? 0),
+              saldo_pendiente: orderBalanceDue(order),
             }),
             'get_order',
           );

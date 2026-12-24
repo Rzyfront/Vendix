@@ -1081,6 +1081,10 @@ export class OrderFlowService {
         remaining_balance: true,
         dispatch_fulfillment: true,
         payment_form: true,
+        // QUI-1371 — `remaining_balance` solo no es el saldo (`orderBalanceDue`).
+        grand_total: true,
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
     });
   }

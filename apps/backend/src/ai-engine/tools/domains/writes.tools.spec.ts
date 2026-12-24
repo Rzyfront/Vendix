@@ -533,6 +533,19 @@ describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1
     expect(moved.summary).toBe('Orden CR-7: cancelled → processing.');
     expect(moved.quedo.estado).toBe('processing');
   });
+
+  it('el saldo que responde es el real, no la columna (QUI-1371)', async () => {
+    const { tool, orderFlowService } = build('1');
+    const order = { id: 7, order_number: 'CR-7', state: 'created', remaining_balance: 0, payment_form: '1', grand_total: 45000, payments: [] };
+    const move = async (new_state: string, saved: object) => {
+      orderFlowService.findOrderForStatusTransitionForAgent
+        .mockResolvedValueOnce(order)
+        .mockResolvedValueOnce({ ...order, ...saved });
+      return JSON.parse(String(await tool.handler!({ order_id: 7, new_state }, ctx))).quedo;
+    };
+    expect(await move('processing', { state: 'processing' })).toEqual({ estado: 'processing', saldo_pendiente: 45000 });
+    expect(await move('cancelled', { state: 'cancelled', remaining_balance: 45000 })).toEqual({ estado: 'cancelled', saldo_pendiente: 0 });
+  });
 });
 
 describe('writes.tools · update_product_price con impuesto', () => {
