@@ -1,0 +1,25 @@
+# Conciliación bancaria (QUI-1330)
+
+## Specs
+
+Como administrador de una tienda, quiero conciliar el extracto del banco contra mis libros (o contra mis ventas y gastos si no llevo contabilidad) para saber qué falta por explicar.
+
+- Interruptor por tienda `store_settings.settings.bank_reconciliation.enabled`, apagado sin clave. Apagado: todo igual que antes, también sus defectos.
+- Con contabilidad activa la diferencia es banco − saldo de la cuenta contable del banco. Sin ella se cruza con ventas y gastos y la pantalla no menciona libros.
+- Completar exige todo cruzado y diferencia cero. Cruzar y completar nunca crean asientos.
+- Lo completado antes se marca «Método anterior» (`closing_basis` nulo) y no se reabre.
+- Una cuenta que usan varias tiendas la concilia un responsable de la organización; las demás personas ven solo lo de su tienda, sin saldos.
+- El contenido del extracto no va a los registros técnicos.
+
+Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`statement-reconciliation.service.ts` es el flujo nuevo) y `apps/frontend/.../accounting/components/bank-reconciliation/`.
+
+## Tasks
+
+- [x] E0 · T0–T2: H1–H17 reproducidos; H1–H8, H12, H13 y H16 corregidos.
+- [ ] Leer PDF y Excel (H14).
+- [ ] Cruce de uno a varios, días vecinos y empates (H9, H10, H11).
+- [ ] Ajustes, cuenta puente de recaudos, cierre con nota, reapertura e informe (H15, H17).
+
+## Log
+
+- 2026-12-23 · E0. Hallazgos extra con el interruptor apagado: el cruce automático guarda un tipo que la base no conoce; «Siguiente» de la carga nunca se enciende; los botones llevan a `/store/accounting/...`, que no existe.
