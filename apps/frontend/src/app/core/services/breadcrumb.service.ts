@@ -2236,11 +2236,10 @@ export class BreadcrumbService {
       parent: 'Configuración',
       icon: 'history',
     },
-    // Universal importer tabs. Inert until the `imports` route is registered:
-    // Importador universal: la ruta y el menú llegan en la entrega O5 (u5-01).
+    // Importación inteligente: its two tabs (u5-05).
     {
       path: '/admin/settings/imports/new',
-      title: 'Importador',
+      title: 'Importación inteligente',
       parent: 'Configuración',
       icon: 'upload',
     },
