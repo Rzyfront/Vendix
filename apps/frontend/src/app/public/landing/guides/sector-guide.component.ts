@@ -91,8 +91,9 @@ export class SectorGuideComponent {
           }),
         );
       });
-      // JSON-LD de la guía (Article y, si tiene video, VideoObject): solo en el host comercial.
-      // Sale en el HTML prerenderizado y se quita al salir de la guía.
+      // JSON-LD de la guía (Article): solo en el host comercial. Ya viene en el HTML
+      // prerenderizado de /guias/<guía> (lo exige check-marketing-preview.cjs); aquí se
+      // reemplaza por el mismo bloque y se quita al salir de la guía.
       effect((onCleanup) => {
         const guide = this.guide();
         const origin = marketingOrigin(this.document);

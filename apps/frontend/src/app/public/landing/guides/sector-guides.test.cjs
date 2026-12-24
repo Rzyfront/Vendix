@@ -115,35 +115,31 @@ test('guide videos use a valid YouTube id, a title and a caption', () => {
   for (const [, g] of withVideo) {
     assert.match(g.video.youtubeId, /^[A-Za-z0-9_-]{11}$/);
     assert.ok(g.video.title && g.video.caption);
-    // VideoObject del JSON-LD: fecha ISO con zona y duración real de YouTube.
-    assert.match(g.video.uploadDate, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
-    assert.ok(Number.isInteger(g.video.durationSeconds) && g.video.durationSeconds > 0);
   }
 });
 
-test('JSON-LD de las guías: Article con la organización de la portada y VideoObject si hay video', () => {
-  const src = fs.readFileSync(path.join(dir, 'sector-guide-json-ld.ts'), 'utf8');
-  const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }}).outputText;
-  const context = { exports: {} }; vm.runInNewContext(js, context);
-  const { buildGuideJsonLd } = context.exports;
+test('JSON-LD de las guías: solo Article, con la organización de la portada identificada y con nombre', () => {
+  // Carga el módulo con sus imports reales; de Angular solo hace falta InjectionToken.
+  const loadTs = (file) => {
+    const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }}).outputText;
+    const context = { exports: {}, require: (id) => id === '@angular/core' ? { InjectionToken: class {} } : loadTs(path.resolve(path.dirname(file), id + '.ts')) };
+    vm.runInNewContext(js, context);
+    return context.exports;
+  };
+  const { buildGuideJsonLd } = loadTs(path.join(dir, 'sector-guide-json-ld.ts'));
+  const { buildVendixStructuredData } = loadTs(path.join(dir, '../vendix-landing/vendix-landing-structured-data.ts'));
+  const home = buildVendixStructuredData()['@graph'].find((n) => n['@type'] === 'Organization');
   const guides = load();
-  const withVideo = buildGuideJsonLd(guides['evitar-robos-en-tu-negocio'], 'evitar-robos-en-tu-negocio', 'https://vendix.online');
-  const [article, video] = withVideo['@graph'];
-  assert.equal(withVideo['@context'], 'https://schema.org');
-  assert.equal(article['@type'], 'Article');
-  assert.equal(article.url, 'https://vendix.online/guias/evitar-robos-en-tu-negocio');
-  assert.equal(article.headline, guides['evitar-robos-en-tu-negocio'].title);
-  assert.equal(article.publisher['@id'], 'https://vendix.online/#organization');
-  assert.equal(article.video['@id'], video['@id']);
-  assert.equal(video['@type'], 'VideoObject');
-  assert.equal(video.duration, 'PT1M1S');
-  assert.equal(video.embedUrl, 'https://www.youtube.com/embed/Q4kgSLkL-9o');
-  assert.equal(video.thumbnailUrl, 'https://i.ytimg.com/vi/Q4kgSLkL-9o/hqdefault.jpg');
-  for (const f of ['name', 'description', 'uploadDate']) assert.ok(video[f], f);
-  const noVideo = buildGuideJsonLd(guides['del-cuaderno-al-sistema'], 'del-cuaderno-al-sistema', 'https://vendix.online');
-  assert.equal(noVideo['@graph'].length, 1);
-  assert.equal(noVideo['@graph'][0].video, undefined);
-  // El componente solo lo publica con el origen comercial (marketingOrigin).
-  const cmp = fs.readFileSync(path.join(dir, 'sector-guide.component.ts'), 'utf8');
-  assert.match(cmp, /const origin = marketingOrigin\(this\.document\);\s*if \(!guide \|\| origin === null\) return;/);
+  for (const origin of ['https://vendix.online', 'https://vendix.com'])
+    for (const key of GUIDE_KEYS) {
+      const article = buildGuideJsonLd(guides[key], key, origin);
+      assert.equal(article['@context'], 'https://schema.org');
+      assert.equal(article['@type'], 'Article');
+      assert.equal(article.url, `${origin}/guias/${key}`);
+      assert.equal(article.headline, guides[key].title);
+      for (const role of ['author', 'publisher'])
+        for (const f of ['@type', '@id', 'name', 'url']) assert.equal(article[role][f], home[f], `${key} ${role} ${f}`);
+      // La guía enlaza el video en YouTube, no lo reproduce: no se declara como video de la página.
+      assert.doesNotMatch(JSON.stringify(article), /VideoObject|"video"|contentUrl/);
+    }
 });
