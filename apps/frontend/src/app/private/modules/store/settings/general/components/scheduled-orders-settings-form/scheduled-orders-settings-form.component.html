@@ -417,21 +417,23 @@
     </section>
   }
 
-  <!-- Adiciones -->
-  <app-setting-toggle
-    [ngModel]="optionsEnabled()"
-    (ngModelChange)="onOptionsEnabledChange($event)"
-    label="Adiciones"
-    description="Permite ofrecer adiciones a los productos (fresas, chantilly, ingredientes de pizza) en caja, mesas, QR de mesa y tienda en línea, con o sin pedidos programados. Se administran en Productos > Adiciones."
-  />
-
-  @if (optionsEnabled()) {
-    <!-- QUI-1005: solo gobierna la tienda en línea; el POS no cambia. -->
+  @if (showProductOptions()) {
+    <!-- Adiciones -->
     <app-setting-toggle
-      [ngModel]="optionsAllowOnline()"
-      (ngModelChange)="onOptionsAllowOnlineChange($event)"
-      label="Permitir adiciones en la tienda en línea"
-      description="Apagado: la tienda en línea vende estos productos sin adiciones y rechaza pedidos que las traigan. El punto de venta las sigue ofreciendo."
+      [ngModel]="optionsEnabled()"
+      (ngModelChange)="onOptionsEnabledChange($event)"
+      label="Adiciones"
+      description="Permite ofrecer adiciones a los productos (fresas, chantilly, ingredientes de pizza) en caja, mesas, QR de mesa y tienda en línea, con o sin pedidos programados. Se administran en Productos > Adiciones."
     />
+
+    @if (optionsEnabled()) {
+      <!-- QUI-1005: solo gobierna la tienda en línea; el POS no cambia. -->
+      <app-setting-toggle
+        [ngModel]="optionsAllowOnline()"
+        (ngModelChange)="onOptionsAllowOnlineChange($event)"
+        label="Permitir adiciones en la tienda en línea"
+        description="Apagado: la tienda en línea vende estos productos sin adiciones y rechaza pedidos que las traigan. El punto de venta las sigue ofreciendo."
+      />
+    }
   }
 </div>

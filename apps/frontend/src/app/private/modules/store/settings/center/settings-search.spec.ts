@@ -92,6 +92,13 @@ describe('Buscador de Configuración', () => {
     'Whatsapp Checkout': 'pedido-whatsapp',
     'Permitir reseñas': 'variantes-resenas',
     'Slider Principal': 'diseno-linea',
+    '¿Ofrece servicio a domicilio?': 'servicio-domicilio',
+    'Pedidos por día (opcional)': 'pedidos-programados',
+    'Texto para el cliente (opcional)': 'pedidos-programados',
+    'Hora de cierre de tickets (0–23)': 'cierre-tickets',
+    'Sobreventa y sobre-uso de insumos': 'sobreventa',
+    'Largo del prefijo': 'venta-peso',
+    'Escuchar previsualización': 'sonido-avisos',
   };
 
   it('encuentra cada ajuste con la etiqueta que hoy se lee en su pantalla', () => {
@@ -107,6 +114,12 @@ describe('Buscador de Configuración', () => {
     expect(ids('caja por defecto')[0]).toBe('caja-defecto');
     expect(ids('no se presentó')).toContain('horas-hotel');
     expect(ids('reservas de más')[0]).toBe('reservas-de-mas');
+  });
+
+  it('«pagos» abre Métodos de pago', () => {
+    expect(ids('pagos')[0]).toBe('metodos-pago');
+    expect(ids('Métodos de pago')[0]).toBe('metodos-pago');
+    expect(ids('domicilio')[0]).toBe('servicio-domicilio');
   });
 
   it('«email» e «iva» llevan a lo que la gente espera', () => {

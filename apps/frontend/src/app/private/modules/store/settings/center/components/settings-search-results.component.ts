@@ -5,6 +5,7 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import { highlightTokenParts } from '../../../../../../shared/utils/highlight-parts';
 import type { SettingEntry } from '../settings-catalog';
 import { SettingsCenterService } from '../settings-center.service';
+import { settingLink, settingsTabOf } from '../settings-link';
 import { searchSettings } from '../settings-search';
 
 const MAX_RESULTS = 12;
@@ -23,9 +24,9 @@ const MAX_RESULTS = 12;
           <li>
             <a
               class="flex min-h-11 items-center gap-3 rounded-xl px-3 py-2 transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              [routerLink]="entry.group.route"
-              [queryParams]="entry.group.queryParams"
-              [fragment]="entry.group.fragment"
+              [routerLink]="link(entry).route"
+              [queryParams]="link(entry).queryParams"
+              [fragment]="link(entry).fragment"
               (click)="opened.emit(entry)"
             >
               <span class="min-w-0 flex-1">
@@ -65,10 +66,12 @@ export class SettingsSearchResultsComponent {
   openFirst(): void {
     const [entry] = this.results();
     if (!entry) return;
-    const { route, queryParams, fragment } = entry.group;
+    const { route, queryParams, fragment } = settingLink(entry);
     void this.router.navigate([route], { queryParams, fragment });
     this.opened.emit(entry);
   }
+
+  protected readonly link = settingLink;
 
   protected parts(text: string) {
     return highlightTokenParts(text, this.query());
@@ -77,8 +80,7 @@ export class SettingsSearchResultsComponent {
   /** «Ventas y POS › Propinas»; a group named as its section or setting is not repeated. */
   protected place({ name, sectionLabel, group }: SettingEntry): string {
     if (group.searchOnly) return group.label;
-    return group.label === sectionLabel || group.label === name
-      ? sectionLabel
-      : `${sectionLabel} › ${group.label}`;
+    const { label } = settingsTabOf(group);
+    return label === sectionLabel || label === name ? sectionLabel : `${sectionLabel} › ${label}`;
   }
 }
