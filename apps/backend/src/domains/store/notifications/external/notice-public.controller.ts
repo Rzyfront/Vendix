@@ -79,8 +79,8 @@ export class NoticePublicController {
     if (!info) return this.invalid(res);
     if (info.status === 'opted_out') return STOPPED;
     return noticePage(
-      'Dejar de recibir',
-      `<p>Ya no recibirás ${escapeHtml(info.what)} de ${escapeHtml(info.store_name)}.</p>${noticePageButton(token as string, 'Dejar de recibir')}`,
+      '¿Quieres dejar de recibirlo?',
+      `<p>${escapeHtml(info.store_name)} te envía ${escapeHtml(info.what)}.</p>${noticePageButton(token as string, 'Dejar de recibir')}`,
     );
   }
 
