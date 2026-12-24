@@ -3,7 +3,7 @@ import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/impo
 import type { ApplyCtx, ApplyRowResult } from '../contracts/import-target-handler.types';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { nameKey, phoneKey } from './import-existing.core';
-import { customerNames, sameLetters, visibleSupplierSql, type ExistingRawClient } from './import-existing.reader';
+import { customerNames, loadReadScope, notOfRun, sameLetters, visibleSupplierSql, type ExistingRawClient } from './import-existing.reader';
 import { hasExistingHooks, type ImportExistingChange, type ImportExistingHooks, type ImportMatchRow } from './import-existing.types';
 
 /**
@@ -193,7 +193,7 @@ export async function reconcileInterrupted(
   const keyless = marked.filter((row) => mark.keyless.includes(row.id));
   if (keyless.length > 0 && handler.homonymOf) {
     const identities = new Map(keyless.map((row) => [row.id, handler.homonymOf!(row.data)]));
-    const people = await homonymsOutsideImports(db, ctx, [...identities.values()].flatMap((i) => i.names), mark.at);
+    const people = await homonymsOfStore(db, ctx, [...identities.values()].flatMap((i) => i.names), mark.at);
     const sharesName = (row: ImportMatchRow, person: Homonym) => identities.get(row.id)!.names.some((name) => person.names.includes(name));
     const own = new Map(
       keyless.map((row) => [
@@ -211,7 +211,8 @@ export async function reconcileInterrupted(
     }
     for (const [row, candidates] of own) {
       if (candidates.length > 0) continue;
-      // Nobody had this name when the page started: someone else's record, or one half-written.
+      // Nobody had this name when the page started: the record of someone else
+      // or of another import, or one half-written. Writing the row would repeat it.
       if (people.some((p) => !claimed.has(p.id) && sharesName(row, p))) reject([row]);
       else unmatched.push(row);
     }
@@ -298,32 +299,36 @@ interface Homonym {
   id: number;
   names: string[];
   phone: string | null;
-  /** Created in the time of the page, with no document nor email of its own. */
+  /** Created in the time of the page, in no import, with no document nor email of its own. */
   by_page: boolean;
 }
 
-/** Customers of the store with one of `names` that belong to no import. */
-async function homonymsOutsideImports(
+/**
+ * Customers of the store with one of `names`, without the ones this run
+ * already recorded: the same ones the rule of the repeated rows sees.
+ */
+async function homonymsOfStore(
   db: ExistingRawClient,
   ctx: ApplyCtx,
   names: readonly string[],
   attempts: readonly string[],
 ): Promise<Homonym[]> {
   if (names.length === 0) return [];
-  const { organization_id } = ctx.snapshot;
+  const scope = loadReadScope(ctx);
+  const { organization_id } = scope;
   const found = await importScopedQueryRaw<
     { id: number; first_name: string | null; last_name: string | null; legal_name: string | null; phone: string | null; by_page: boolean }[]
   >(
     db,
     importScopedSql`
       SELECT r."id"::int AS id, r."first_name", r."last_name", r."legal_name", r."phone",
-        (${inWindow(attempts)} AND r."state"::text <> 'archived'
+        (${inWindow(attempts)} AND ${inNoImport(ctx, 'customers')} AND r."state"::text <> 'archived'
           AND coalesce(btrim(r."document_number"), '') = '' AND coalesce(btrim(r."email"), '') = '') AS by_page
       FROM "users" r
       WHERE ${tenantSql({ organization_id }, 'r')} AND ${inStore(ctx)}
         AND EXISTS (SELECT 1 FROM "user_roles" ur JOIN "roles" ro ON ro."id" = ur."role_id"
           WHERE ur."user_id" = r."id" AND ro."name" = 'customer')
-        AND ${inNoImport(ctx, 'customers')}
+        ${notOfRun(scope, 'customers', 'r."id"')}
         AND ${sameLetters([`coalesce(r."first_name", '') || ' ' || coalesce(r."last_name", '')`, 'r."legal_name"'], names)}`,
   );
   return found.map((row) => ({

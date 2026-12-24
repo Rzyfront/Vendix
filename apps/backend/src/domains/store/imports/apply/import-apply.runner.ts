@@ -249,6 +249,9 @@ const STOCK_BUSY: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
   message: 'otra operación estaba usando el producto en ese momento',
 };
 
+/** Same reason, for the rows the page had no time left to try. */
+const STOCK_NO_TIME = 'no alcanzó el tiempo para cargar su cantidad';
+
 /** A quantity column of the table writes stock. */
 const writesColumnStock = (table: ImportApplyTableRow): boolean =>
   table.column_movements.some((m) => STOCK_MOVEMENTS.has(m));
@@ -1181,13 +1184,15 @@ export class ImportApplyRunner {
    * The repeated rows once more inside the page, right before a writer whose
    * table has no unique index for the key. It narrows the window in which
    * someone else creates the same record to the writer's own time; it takes no
-   * lock. A row an interrupted attempt marked is never left as `existing`.
+   * lock. A row an interrupted attempt marked is never left as `existing`, and
+   * a record adopted for another row of the page does not count: a load nobody
+   * cut would create both.
    */
   private async recheckBeforeWriter(
     plan: ImportApplyTablePlan,
     rows: ImportMatchRow[],
     ctx: ImportApplyPageCtx,
-    pending: ImportPageMark | null,
+    { pending, adopted }: OpenedPage,
     state: LoadState,
   ): Promise<{ rows: ImportMatchRow[]; rejected: Map<number, ImportApplyRowError> }> {
     const handler = plan.handler;
@@ -1202,11 +1207,13 @@ export class ImportApplyRunner {
       return { rows, rejected };
     }
     const verdicts = await handlerCall(() => handler.recheckExisting(open, ctx));
+    const own = new Set([...adopted.values()].map((result) => result.entity_id));
     const repeated: { row: ImportMatchRow; verdict: Extract<ImportExistingVerdict, { kind: 'skip' }> }[] = [];
     // Copies: this transaction may roll back and the page be tried again.
     const out = rows.flatMap((row) => {
       const verdict = verdicts.get(row.id);
       if (!verdict || verdict.kind === 'warning') return [row];
+      if (verdict.kind === 'skip' && verdict.existing_id !== null && own.has(verdict.existing_id)) return [row];
       if (verdict.kind === 'error' || isMarked(pending, row.id)) {
         rejected.set(row.id, verdict.kind === 'error' ? rowErrorOf(verdict.issue) : IMPORT_APPLY_INTERRUPTED);
         return [];
@@ -1457,7 +1464,7 @@ export class ImportApplyRunner {
       plan,
       page.rows.filter((row) => !opened.rejected.has(row.id) && !opened.adopted.has(row.id)),
       ctx,
-      opened.pending,
+      opened,
       state,
     );
     const rejected = new Map([...opened.rejected, ...late]);
@@ -1680,10 +1687,10 @@ export class ImportApplyRunner {
    * page: its products are already committed by their writer and would be left
    * without items. Retrying does not always win (the sale may be waiting for
    * this whole transaction, not for the savepoint), so a row that stays busy
-   * keeps its product and gets the notice. No row waits more than
-   * `STOCK_LOCK_WAIT_MS` for a lock nor past `deadline`: the ones left are
-   * busy too, so the page always ends inside its transaction. Any other
-   * database failure stops the page.
+   * keeps its product and gets the notice. No lock is waited for more than
+   * `STOCK_LOCK_WAIT_MS`, and no query starts when its wait could go past
+   * `deadline`, however many short waits came before: the rows left get the
+   * notice too. Any other database failure stops the page.
    */
   private async applyStock(
     tx: ImportApplyDb,
@@ -1693,16 +1700,18 @@ export class ImportApplyRunner {
     deadline: number,
   ): Promise<Map<number, ImportApplyRowResult>> {
     let retries = 0;
-    const busyRows = (part: ImportStagingRow[]): ImportApplyRowResult[] =>
-      part.map((row) => ({ row_id: BigInt(row.id), status: 'error', error: { code: STOCK_BUSY.reason, message: STOCK_BUSY.message } }));
+    const notLoaded = (part: ImportStagingRow[], message: string): ImportApplyRowResult[] =>
+      part.map((row) => ({ row_id: BigInt(row.id), status: 'error', error: { code: STOCK_BUSY.reason, message } }));
     const attempt = async (part: ImportStagingRow[], savepoint: string): Promise<ImportApplyRowResult[] | null> => {
-      const wait = Math.min(STOCK_LOCK_WAIT_MS, Math.floor(deadline - this.clock.now()));
-      if (wait <= 0) return busyRows(part);
+      // Half of what is left to wait, half to start queries.
+      const wait = Math.min(STOCK_LOCK_WAIT_MS, Math.floor((deadline - this.clock.now()) / 2));
+      if (wait <= 0) return notLoaded(part, STOCK_NO_TIME);
+      const timed = { ...ctx, tx: this.untilInstant(tx, deadline - wait) };
       await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
       try {
         // Undone with the savepoint; put back before keeping it.
         await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = ${wait}`);
-        const results = (await handlerCall(() => handler.applyPage(part, ctx))) as ImportApplyRowResult[];
+        const results = (await handlerCall(() => handler.applyPage(part, timed))) as ImportApplyRowResult[];
         await tx.$executeRawUnsafe('SET LOCAL lock_timeout TO DEFAULT');
         await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
         return results;
@@ -1717,7 +1726,7 @@ export class ImportApplyRunner {
           retries += 1;
           return attempt(part, savepoint);
         }
-        return busyRows(part);
+        return notLoaded(part, STOCK_BUSY.message);
       }
     };
     const out = new Map<number, ImportApplyRowResult>();
@@ -1731,6 +1740,17 @@ export class ImportApplyRunner {
     }
     for (const row of rows) collect(await attempt([row], STOCK_ROW_SAVEPOINT));
     return out;
+  }
+
+  /** `tx` that starts no query after `instant`: it fails as a wait for a lock does. */
+  private untilInstant(tx: ImportApplyDb, instant: number): ImportApplyDb {
+    return new Proxy(tx, {
+      get: (target, key) => {
+        if (this.clock.now() > instant) throw new Error('lock timeout: no time left in the page for more stock');
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
   }
 
   /**

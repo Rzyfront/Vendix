@@ -74,7 +74,7 @@ export function sameLetters(columns: readonly string[], names: readonly string[]
 }
 
 /** Not created by the run that is loading (`import_run_items`). */
-function notOfRun(scope: ExistingReadScope, entity: string, id: string): Prisma.Sql {
+export function notOfRun(scope: ExistingReadScope, entity: string, id: string): Prisma.Sql {
   if (scope.ignore_run_id === undefined) return Prisma.empty;
   return Prisma.sql`AND NOT EXISTS (SELECT 1 FROM "import_run_items" own
     WHERE own."run_id" = ${scope.ignore_run_id} AND ${tenantSql({ store_id: scope.store_id }, 'own')}

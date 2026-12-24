@@ -230,8 +230,11 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       ).execute(job, JOB),
     );
 
-  /** The worker dies at `cut` of page `page` of `target`; the run stays `applying`. */
-  async function kill(store: SpecStore, job: ImportApplyJobData, target: ImportTargetKey, cut: Cut, page = 1): Promise<void> {
+  /**
+   * The worker dies at `cut` of page `page` of `target`; the run stays
+   * `applying`. With `written`, the writer only got to that many rows.
+   */
+  async function kill(store: SpecStore, job: ImportApplyJobData, target: ImportTargetKey, cut: Cut, page = 1, written?: number): Promise<void> {
     const tx = new DyingTransactions(prisma, cut, page);
     const repo = new ImportApplyRepository();
     const save = repo.saveTable.bind(repo);
@@ -246,7 +249,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       if (!real) return [];
       return [
         jest.spyOn(handler, method as any).mockImplementation(async (...args: any[]) => {
-          const out = await real(...args);
+          const out = await (method === 'applyPage' ? real(args[0].slice(0, written), ...args.slice(1)) : real(...args));
           tx.reach(method === 'applyPage' ? 'writer' : 'catalogue');
           return out;
         }),
@@ -325,7 +328,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     };
   }
 
-  /** Six products in groups: with categories and brand, with two variants, and one «S;M» cell. */
+  /** Five products with categories and brand, two of them with variants. */
   const catalogue = (tag = uid()): Data[] => {
     const product = (n: number, extra: Data = {}): Data => ({
       name: `PRODUCTO ${tag} n.º ${n}`,
@@ -499,6 +502,114 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     });
   });
 
+  // ─── What the writers save their own way ──────────────────────────────────
+
+  it('products whose cells the writer saves in another way are adopted: the same as a load nobody cut', async () => {
+    const tag = uid();
+    for (const store of [a, b]) {
+      await db().categories.create({ data: { store_id: store.store_id, name: `Aseo Hogar ${tag}`, slug: `aseo-hogar-${tag}`.toLowerCase(), state: 'active' } });
+      await db().tax_categories.create({ data: { store_id: store.store_id, organization_id: store.organization_id, name: `INC 8% ${tag}`, tax_type: 'inc' } });
+    }
+    const product = (n: number, extra: Data): Data => ({ name: `Raro ${tag} ${n}`, sku: `R-${tag}-${n}`, base_price: 10_000, ...extra });
+    const rows = [
+      product(1, { weight: '0', stock_quantity: 3 }),
+      product(2, { product_type: 'Servicio', track_inventory: 'Sí', weight: '2' }),
+      product(3, { category_names: `Ropa ${tag}, ropa ${tag}`, stock_quantity: 2 }),
+      product(4, { category_names: `Aseo-Hogar ${tag}` }),
+      product(5, { tax_category_names: `inc 8 ${tag}, INC 8% ${tag}` }),
+      product(6, { product_type: 'simple', sale_price: '0', description: 'Dos  espacios' }),
+      product(7, { variant_size: 'S;M', category_names: `Ropa ${tag}` }),
+      product(8, { brand_name: `mi MARCA ${tag}`, barcode: ` 78${digits()} ` }),
+    ];
+    const control = await createRun(b, [{ target: 'products', rows }]);
+    expect(await execute(b, control)).toBe('completed');
+    const job = await createRun(a, [{ target: 'products', rows }]);
+    await kill(a, job, 'products', 'writer');
+    await reconcile(a, job);
+    expect(await goOn(a, job)).toBe('completed');
+    expect(await errorsOf(job)).toEqual({});
+    const done = await summary(job);
+    expect(done.counters).toMatchObject({ created: rows.length, errors: 0 });
+    expect(done).toEqual(await summary(control));
+    const saved = await productsOf(a, rows);
+    expect(saved).toHaveLength(rows.length);
+    expect(saved.map((p) => p.stock_levels.reduce((n: number, s: any) => n + Number(s.quantity_on_hand), 0))).toEqual([3, 0, 2, 0, 0, 0, 0, 0]);
+  });
+
+  it('suppliers and customers whose cells the writer saves in another way are adopted too', async () => {
+    const tag = uid();
+    const suppliers: Data[] = [
+      { name: `Raro ${tag} Uno`, code: `R1-${tag}`, lead_time_days: '5,0', supplier_category: 'Bienes', person_type: 'Persona jurídica', bank_account_type: 'Ahorros', state: 'Activo' },
+      { name: `Raro ${tag} Dos`, code: `R2-${tag}`, lead_time_days: '5 días', address_line1: 'Carrera  7', city: 'Cali', country_code: 'co' },
+    ];
+    const customers: Data[] = [
+      { full_name: `gloria maría ${tag}`, document_type: 'cc', document_number: `10.${digits().slice(-6, -3)}.${digits().slice(-3)}` },
+      { legal_name: `Taller ${tag}`, phone: '300 111 2233' },
+    ];
+    for (const [target, rows] of [['suppliers', suppliers], ['customers', customers]] as const) {
+      const control = await createRun(b, [{ target, rows }]);
+      await execute(b, control);
+      const job = await createRun(a, [{ target, rows }]);
+      await kill(a, job, target, 'writer');
+      await reconcile(a, job);
+      expect(await goOn(a, job)).toBe('completed');
+      expect(await errorsOf(job)).toEqual({});
+      const done = await summary(job);
+      expect(done.counters).toMatchObject({ created: rows.length, errors: 0 });
+      expect(done).toEqual(await summary(control));
+    }
+  });
+
+  it('a supplier whose address changed since is an error of its row', async () => {
+    const tag = uid();
+    const job = await createRun(a, [{ target: 'suppliers', rows: companies(tag) }]);
+    await kill(a, job, 'suppliers', 'writer');
+    const saved = await db().suppliers.findFirstOrThrow({ where: { organization_id: a.organization_id, code: `D-${tag}` } });
+    await db().addresses.update({ where: { id: saved.address_id }, data: { address_line1: 'Otra calle' } });
+    await reconcile(a, job);
+    await goOn(a, job);
+    expect(await errorsOf(job)).toEqual({ 2: REVIEW });
+    expect(await itemsOf(job, 'suppliers')).toHaveLength(3);
+  });
+
+  // ─── The writer cut halfway ───────────────────────────────────────────────
+
+  it('products, cut with some of them written: those are adopted and the rest created', async () => {
+    const rows = catalogue();
+    const job = await createRun(a, [{ target: 'products', rows }]);
+    // The first two products, with the variants of the second.
+    await kill(a, job, 'products', 'writer', 1, 4);
+    const before = await productsOf(a, rows);
+    expect(before).toHaveLength(2);
+    await reconcile(a, job);
+    expect(await goOn(a, job)).toBe('completed');
+    await checkProducts(a, rows);
+    expect((await productsOf(a, rows)).map((p) => p.id)).toEqual(expect.arrayContaining(before.map((p) => p.id)));
+    const control = await createRun(b, [{ target: 'products', rows }]);
+    await execute(b, control);
+    expect(await summary(job)).toEqual(await summary(control));
+  });
+
+  it('customers and suppliers, cut with some of them written: two that look alike are both created', async () => {
+    const tag = `mitad${uid()}`;
+    const nit = `900.${digits().slice(-6, -3)}.${digits().slice(-3)}`;
+    const loads: [ImportTargetKey, Data[]][] = [
+      ['customers', [{ first_name: 'Diana', last_name: tag, phone: '3001112244' }, { first_name: 'Diana', last_name: tag, phone: '3001112255' }]],
+      ['suppliers', [{ name: `Sede uno ${tag}`, code: `S1-${tag}`, tax_id: nit }, { name: `Sede dos ${tag}`, code: `S2-${tag}`, tax_id: nit }]],
+    ];
+    for (const [target, rows] of loads) {
+      const job = await createRun(a, [{ target, rows }]);
+      await kill(a, job, target, 'writer', 1, 1);
+      await reconcile(a, job);
+      expect(await goOn(a, job)).toBe('completed');
+      expect(await errorsOf(job)).toEqual({});
+      expect((await runOf(job)).counters).toMatchObject({ created: 2, errors: 0 });
+      expect(await itemsOf(job, target)).toHaveLength(2);
+    }
+    expect(await customersOf(a, tag)).toHaveLength(2);
+    expect(await db().suppliers.count({ where: { organization_id: a.organization_id, tax_id: nit } })).toBe(2);
+  });
+
   // ─── What cannot be recognised ────────────────────────────────────────────
 
   /** A customer of the store as a person (or the dying writer) creates it. */
@@ -590,6 +701,21 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     expect(items).toHaveLength(3);
     const own = await db().suppliers.findMany({ where: { id: { in: items.map((i) => i.entity_id) } } });
     expect(own.every((s: any) => s.organization_id === a.organization_id)).toBe(true);
+  });
+
+  it('the same file loaded again before «Continuar»: customers without document nor email are not repeated', async () => {
+    const tag = `otra${uid()}`;
+    const rows: Data[] = [{ first_name: 'Olga', last_name: tag, phone: '3001112266' }, { first_name: 'Pedro', last_name: tag }];
+    const job = await createRun(a, [{ target: 'customers', rows }]);
+    await kill(a, job, 'customers', 'mark');
+    await reconcile(a, job);
+    const again = await createRun(a, [{ target: 'customers', rows }]);
+    expect(await execute(a, again)).toBe('completed');
+    expect(await customersOf(a, tag)).toHaveLength(2);
+    await goOn(a, job);
+    expect(await customersOf(a, tag)).toHaveLength(2);
+    expect(await errorsOf(job)).toEqual({ 1: REVIEW, 2: REVIEW });
+    expect(await itemsOf(job)).toHaveLength(0);
   });
 
   it('variants added to a product an earlier sheet of the same load created come out as created', async () => {
@@ -750,5 +876,27 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     expect(notices).toEqual([[], ...Array.from({ length: 11 }, () => ['stock_busy'])]);
     expect(await itemsOf(job, 'products')).toHaveLength(12);
     expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(1);
+  });
+
+  it('many short waits do not add up past the 15 s of the page either', async () => {
+    const tag = uid();
+    const rows = Array.from({ length: 12 }, (_, i) => ({ name: `Lento ${tag} ${i}`, sku: `L-${tag}-${i}`, base_price: 1_000, stock_quantity: 2 }));
+    const job = await createRun(a, [{ target: 'products', rows }]);
+    const service = app.get(InventoryAdjustmentsService, { strict: false });
+    const real = service.createAdjustmentInTransaction.bind(service);
+    // Each wait is under the limit of one lock; the twelve take 18 s.
+    jest.spyOn(service, 'createAdjustmentInTransaction').mockImplementation(async (...args: any[]) => {
+      await args.find((arg) => arg?.$executeRawUnsafe).$queryRawUnsafe('SELECT 1 AS ok FROM pg_sleep(1.5)');
+      return (real as any)(...args);
+    });
+    const started = Date.now();
+    expect(await execute(a, job)).toBe('completed');
+    // Past its 15 s the transaction dies and the page is tried again: twice the time.
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(await itemsOf(job, 'products')).toHaveLength(12);
+    const loaded = await itemsOf(job, 'inventory_adjustments');
+    const notices = (await rowsOf(job)).flatMap((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
+    expect(notices).toEqual(Array.from({ length: 12 - loaded.length }, () => 'stock_busy'));
+    expect(notices.length).toBeGreaterThan(0);
   });
 });

@@ -629,22 +629,9 @@ abstract class MatchedPartyImportTarget<
     );
   }
 
-  /** Rows whose record has everything the row says. */
-  protected async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
-    const details = await this.describeMatched(matched, ctx);
-    return new Set(matched.flatMap(({ row }) => (isWhole(details.get(row.id)?.changes ?? MISSING_RECORD) ? [row.id] : [])));
-  }
-
-  protected describeMatched(matched: InterruptedRows['matched'], ctx: ApplyCtx) {
-    return this.adapter.describeExisting(
-      matched.map(({ row, record_id }) => ({ id: row.id, existing_id: record_id, matched_by: 'name', data: row.data })),
-      ctx,
-    );
-  }
+  /** Rows whose record has everything the writer was given for them. */
+  protected abstract wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>>;
 }
-
-/** A record the store no longer has is not whole. */
-const MISSING_RECORD = [{ field: 'id', before: null, after: 'missing' }];
 
 /** Customers (writer `CustomersBulkService.uploadCustomers`). */
 export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImportTargetAdapter> {
@@ -658,12 +645,16 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
    * The writer splits and capitalises the names, drops the ones that are not
    * of the person type and saves the address after the customer: the names
    * count as one and the address has to be there. The type of document goes
-   * with its number, which is compared with it.
+   * with its number, which is compared with it. A row with only a document has
+   * no name to compare.
    */
-  protected override async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
+  protected async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
     if (matched.length === 0) return new Set();
     const { store_id, organization_id } = ctx.snapshot;
-    const details = await this.describeMatched(matched, ctx);
+    const details = await this.adapter.describeExisting(
+      matched.map(({ row, record_id }) => ({ id: row.id, existing_id: record_id, data: row.data })),
+      ctx,
+    );
     const records = await ctx.tx.users.findMany({
       where: { id: { in: matched.map(({ record_id }) => record_id) }, organization_id, store_users: { some: { store_id } } },
       select: {
@@ -680,8 +671,8 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
         const record = byId.get(record_id);
         const changes = details.get(row.id)?.changes;
         if (!record || !changes || !isWhole(changes, ['first_name', 'last_name', 'full_name', 'legal_name', 'document_type'])) return [];
-        const stored = customerNames(record);
-        if (!customerNames(row.data).some((name) => stored.includes(name))) return [];
+        const [names, stored] = [customerNames(row.data), customerNames(record)];
+        if (names.length > 0 && !names.some((name) => stored.includes(name))) return [];
         const line = nameKey(row.data.address_line_1);
         const saved = record.addresses.some((a) => nameKey(a.address_line1) === line && nameKey(a.city) === nameKey(row.data.city));
         return line && !saved ? [] : [row.id];
@@ -779,6 +770,35 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
   /** The code may come from the NIT, row by row: no column of its own is needed. */
   headerCoveredFields(): readonly string[] {
     return this.derivedFields;
+  }
+
+  /**
+   * Compared with what the writer's own dry run makes of the row («5.0» days
+   * are 5, «Bienes» is `goods`), not with its cells. The writer saves the
+   * supplier and its address together.
+   */
+  protected async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
+    if (matched.length === 0) return new Set();
+    const { store_id, organization_id } = ctx.snapshot;
+    const { output } = await this.prepare(matched.map(({ row }) => row), { movement: 'create' }, ctx, new Map());
+    const sent = new Map(output?.rows.map(({ row_number, data }) => [row_number, data] as const));
+    const records = await ctx.tx.suppliers.findMany({
+      where: { id: { in: matched.map(({ record_id }) => record_id) }, organization_id, OR: [{ store_id: null }, { store_id }] },
+      include: { addresses: true },
+    });
+    const byId = new Map(records.map((record) => [record.id, record]));
+    const has = (saved: object | null | undefined, values: object): boolean =>
+      !!saved &&
+      Object.entries(values).every(([key, value]) => value === undefined || nameKey((saved as Record<string, unknown>)[key]) === nameKey(value));
+    return new Set(
+      matched.flatMap(({ row, record_id }, index) => {
+        const data = sent.get(index + 1);
+        if (!data) return [];
+        const { address, ...fields } = data as { address?: object };
+        const record = byId.get(record_id);
+        return has(record, fields) && (!address || has(record?.addresses, address)) ? [row.id] : [];
+      }),
+    );
   }
 
   protected async write(
