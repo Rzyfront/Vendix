@@ -32,8 +32,19 @@ siempre con `print-formats/render`; aceptan el mismo id).
 
 `GET /api/store/vendix-print/stream?stream_ticket=…` (SSE, permiso `print`). El pase es de un solo uso y dura 60 s: se
 pide con `POST /api/auth/stream-ticket` en cada conexión (en la web, `StreamTicketService`). Nunca se pone la sesión en
-la dirección (`?token=`). `print_job.updated` trae la impresión sin el documento, `print_agent.updated` el equipo que cambió y `ping` llega cada 25 s. Es un canal propio: no pasa por la
-campana, el KDS ni órdenes. Al reconectar hay que volver a pedir `GET /summary` y `GET /jobs`.
+la dirección (`?token=`). `print_job.updated` trae la impresión sin el documento, `print_agent.updated` el equipo que
+cambió (con `linked: true` cuando acaba de usar un código de vinculación) y `ping` llega cada 25 s. Es un canal propio:
+no pasa por la campana, el KDS ni órdenes. Al reconectar hay que volver a pedir `GET /summary` y `GET /jobs`.
+
+`GET /summary` separa `needs_attention` (fallaron o hay que verificar) de `waiting_offline` (en cola para un equipo
+desconectado). `GET /routes/scopes` da las áreas de cocina y las cajas activas que se pueden asignar.
+
+## Pantalla en Vendix
+
+Herramientas → Vendix Print (`/admin/tools/vendix-print`), con permiso `store:vendix_print:read`; los cambios piden
+`manage`. Quien solo tiene `print` no la ve, pero recibe el aviso de falla en cualquier pantalla del panel. El enlace de
+descarga es `VENDIX_PRINT_DOWNLOAD_URL` (`apps/frontend/src/app/shared/services/vendix-print/vendix-print.models.ts`):
+mientras sea `null`, la pantalla dice «Descarga disponible pronto».
 
 ## Estados
 

@@ -109,7 +109,10 @@ export class PrintAgentsService {
         where,
         select: { id: true, name: true, store: { select: { name: true } } },
       });
-      this.hub.notifyPanel(link.store_id, { type: 'print_agent.updated', data: { id: agent!.id } });
+      this.hub.notifyPanel(link.store_id, {
+        type: 'print_agent.updated',
+        data: { id: agent!.id, linked: true },
+      });
       return {
         token,
         agent_id: agent!.id,

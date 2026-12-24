@@ -16,7 +16,7 @@ const SIGNALS: readonly unknown[] = ['jobs', 'config', 'revoked'];
 /** Lo que cambia en las pantallas de Vendix: una impresión o un equipo. */
 export type PrintPanelEvent =
   | { type: 'print_job.updated'; data: { id: number; format_type: string | null } }
-  | { type: 'print_agent.updated'; data: { id: number } };
+  | { type: 'print_agent.updated'; data: { id: number; linked?: true } };
 
 /** Suscripciones de este proceso, por equipo o por tienda. */
 class Listeners<T> {

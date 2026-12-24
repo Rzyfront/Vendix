@@ -53,6 +53,16 @@ describe('Vendix Print — reglas de destino', () => {
     ]);
   const TODAY = (id: string) => ({ jobs: [], browser_documents: [id] });
 
+  it('la pantalla ofrece solo las áreas y cajas activas de su tienda', async () => {
+    t.db.rows('kds').forEach((k) => (k.is_active = k.id !== BARRA));
+    t.db.rows('cash_registers').forEach((c) => (c.is_active = true));
+    t.db.add('kds', { id: 13, store_id: 2, name: 'Ajena', is_active: true });
+    expect(await inStore(STORE, () => t.routes.scopes())).toMatchObject({
+      stations: [{ id: COCINA, name: 'Cocina' }],
+      cash_registers: [{ id: 31, name: 'Principal' }, { id: 32, name: 'Terraza' }],
+    });
+  });
+
   describe('sin configurar, todo como hoy', () => {
     it('sin equipo ni reglas devuelve el mismo documento y no arma ni guarda nada', async () => {
       expect(await send()).toEqual(TODAY('70'));

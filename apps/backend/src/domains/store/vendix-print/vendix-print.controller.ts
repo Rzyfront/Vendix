@@ -103,6 +103,12 @@ export class VendixPrintController {
     return this.responseService.success(await this.routes.list());
   }
 
+  @Get('routes/scopes')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.READ)
+  async listRouteScopes() {
+    return this.responseService.success(await this.routes.scopes());
+  }
+
   @Put('routes')
   @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
   async saveRoute(@Body() dto: SavePrintRouteDto) {

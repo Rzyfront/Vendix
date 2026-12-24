@@ -181,6 +181,19 @@ describe('Vendix Print — entrega, confirmación y reconexión', () => {
     });
   });
 
+  it('con el equipo desconectado avisa cuántas hojas esperan y se pueden pasar a otra impresora', async () => {
+    const summary = () => store(() => t.jobs.summary());
+    const awake = t.linkAgent(STORE, 'Cocina').printers[0];
+    await send();
+    expect(await summary()).toMatchObject({ waiting_offline: 0, needs_attention: 0 });
+    t.db.rows('print_agents').find((a) => a.id === agentId)!.last_seen_at = new Date(Date.now() - 3 * MIN);
+    expect(await summary()).toMatchObject({ waiting_offline: 1, needs_attention: 0 });
+    expect(await inStore(STORE, () => t.jobs.summary(), 9, [])).toMatchObject({ waiting_offline: 0 });
+    expect(await inStore(OTHER, () => t.jobs.summary())).toMatchObject({ waiting_offline: 0 });
+    await store(() => t.jobs.retry(row().id, awake.id));
+    expect(await summary()).toMatchObject({ waiting_offline: 0 });
+  });
+
   it('desactivar la impresora también libera lo que esperaba', async () => {
     await send();
     await store(() => t.agents.updatePrinter(printer.id, { is_active: false }));

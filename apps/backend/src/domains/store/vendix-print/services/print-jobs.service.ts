@@ -193,12 +193,13 @@ export class PrintJobsService {
 
   /**
    * Lo que cualquier pantalla que imprime necesita saber: qué documentos salen
-   * directo, a qué impresoras se puede mandar y cuántas fallas hay sin resolver.
+   * directo, a qué impresoras se puede mandar, cuántas fallas hay sin resolver y
+   * cuántas hojas esperan a un equipo desconectado.
    */
   async summary() {
     await this.settleOverdue();
     const onlineSince = new Date(Date.now() - AGENT_OFFLINE_AFTER_MS);
-    const [printers, routes, needsAttention] = await Promise.all([
+    const [printers, routes, needsAttention, waitingOffline] = await Promise.all([
       this.prisma.print_printers.findMany({
         where: USABLE_PRINTER,
         orderBy: { id: 'asc' },
@@ -216,10 +217,20 @@ export class PrintJobsService {
       this.prisma.print_jobs.count({
         where: { ...visibleJobs(), status: { in: ['failed', 'needs_review'] } },
       }),
+      this.prisma.print_jobs.count({
+        where: {
+          AND: [
+            visibleJobs(),
+            { status: 'pending' },
+            { printer: { agent: { OR: [{ last_seen_at: null }, { last_seen_at: { lte: onlineSince } }] } } },
+          ],
+        },
+      }),
     ]);
     return {
       direct_formats: [...new Set(routes.map((r) => r.format_type))],
       needs_attention: needsAttention,
+      waiting_offline: waitingOffline,
       printers: printers.map((p) => ({
         id: p.id,
         name: p.name,

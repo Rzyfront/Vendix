@@ -36,6 +36,11 @@ describe('Vendix Print — vinculación y token del equipo', () => {
     expect(code).toMatch(/^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/);
     const linked = await t.agents.pair({ ...PC, code: ` ${code.toLowerCase()} ` });
     expect(linked).toMatchObject({ name: 'PC caja', store_name: 'Tienda 1' });
+    // La pantalla que muestra el código se entera de que ya se usó.
+    expect(t.push).toHaveBeenCalledWith(STORE, {
+      type: 'print_agent.updated',
+      data: { id: linked.agent_id, linked: true },
+    });
     expect(JSON.stringify(t.db.rows('print_agents'))).not.toContain(linked.token);
     expect([...t.redis.values.keys()].join()).not.toContain(code.replace('-', ''));
 

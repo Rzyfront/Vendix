@@ -56,6 +56,20 @@ export class PrintRoutesService {
     );
   }
 
+  /** Áreas de cocina y cajas activas a las que se les puede poner impresora. */
+  async scopes() {
+    const query = {
+      where: { is_active: true },
+      orderBy: { id: 'asc' },
+      select: { id: true, name: true },
+    } as const;
+    const [stations, cash_registers] = await Promise.all([
+      this.prisma.kds.findMany(query),
+      this.prisma.cash_registers.findMany(query),
+    ]);
+    return { stations, cash_registers };
+  }
+
   /** Agrega el nombre de la estación o caja y descarta las reglas de una que se borró. */
   private async withScopeNames<T extends PrintRouteScope>(routes: T[]) {
     const [stations, registers] = await Promise.all([
