@@ -125,7 +125,8 @@ export class VendixPrintController {
 
   /**
    * Avisos en vivo de impresiones y equipos. Sin `@Query()`: EventSource se
-   * autentica con `?token=` y el validador global rechazaría ese parámetro.
+   * autentica con un pase de un solo uso (`?stream_ticket=`) y el validador global
+   * rechazaría ese parámetro.
    */
   @Sse('stream')
   @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)

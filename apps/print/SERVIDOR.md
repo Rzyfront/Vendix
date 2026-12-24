@@ -25,12 +25,14 @@ siempre con `print-formats/render`; aceptan el mismo id).
   la ensancha. Para un ancho que no sea 58 u 80 mm deja el de la plantilla, y la app debe reducir la hoja hasta que quepa
   (`layout.width_mm` contra `paper_width_mm`).
 - Reintentar imprime lo mismo que se guardó. Solo se arma de nuevo si la impresora elegida es más angosta o si pasaron
-  11 horas, porque los enlaces del logo y las imágenes vencen.
+  11 horas, porque los enlaces del logo y las imágenes vencen. Si la hoja nueva ya no trae las mismas líneas (platos
+  entregados o cancelados entre medias), sale la guardada; si es más ancha que el papel, la app la reduce.
 
 ## Avisos en las pantallas de Vendix
 
-`GET /api/store/vendix-print/stream?token=…` (SSE, permiso `print`): `print_job.updated` trae la impresión sin el
-documento, `print_agent.updated` el equipo que cambió y `ping` llega cada 25 s. Es un canal propio: no pasa por la
+`GET /api/store/vendix-print/stream?stream_ticket=…` (SSE, permiso `print`). El pase es de un solo uso y dura 60 s: se
+pide con `POST /api/auth/stream-ticket` en cada conexión (en la web, `StreamTicketService`). Nunca se pone la sesión en
+la dirección (`?token=`). `print_job.updated` trae la impresión sin el documento, `print_agent.updated` el equipo que cambió y `ping` llega cada 25 s. Es un canal propio: no pasa por la
 campana, el KDS ni órdenes. Al reconectar hay que volver a pedir `GET /summary` y `GET /jobs`.
 
 ## Estados
@@ -62,9 +64,12 @@ vienen en `data`. Un `401` significa «desvinculado»: borrar el token y pedir u
 
 Obligaciones de la app para no perder ni repetir:
 
-1. Guardar en disco el trabajo antes de llamar a `start`, e imprimir solo con `can_print: true`.
+La memoria contra repetidos va por `claim_id`, no por `id`: «Reintentar» devuelve el mismo `id` con otro `claim_id`, y
+esa entrega nueva sí debe imprimirse.
+
+1. Guardar en disco el trabajo (con su `claim_id`) antes de llamar a `start`, e imprimir solo con `can_print: true`.
 2. Guardar en disco el resultado antes de enviarlo y reenviarlo hasta recibir respuesta.
-3. Tras reiniciar no volver a llamar a `start` por un trabajo ya empezado: enviar `printed` si terminó o `unknown` si no se sabe.
+3. Tras reiniciar no volver a llamar a `start` por un `claim_id` ya empezado: enviar `printed` si terminó o `unknown` si no se sabe.
 4. No reintentar una impresión fallida por su cuenta: lo decide una persona en Vendix.
 5. Reclamar al recibir `jobs`, al reconectar y cada 60 s por si se perdió un aviso.
 

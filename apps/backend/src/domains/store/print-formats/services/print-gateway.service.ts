@@ -30,6 +30,7 @@ import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import { fitRollPaper } from '../lib/fit-roll-paper';
+import { printedItemsKey } from '../lib/printed-items-key';
 import {
   PdfPrintDesign,
   PdfPrintDesignResolver,
@@ -91,6 +92,8 @@ export interface RenderResult {
   printable_width_mm: number;
   /** Ancho de contenido efectivo (mm) = el `.print-container` del composer. */
   content_width_mm: number;
+  /** Solo Vendix Print (con `rollWidthMm`): huella de las líneas de la hoja. */
+  items_key?: string;
 }
 
 export interface PreviewResult {
@@ -640,6 +643,7 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
           : geometry.paper_width_mm,
       printable_width_mm: geometry.printable_width_mm,
       content_width_mm: geometry.content_width_mm,
+      ...(rollWidthMm !== undefined && { items_key: printedItemsKey(data.items) }),
     };
   }
 

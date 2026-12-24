@@ -204,6 +204,7 @@ export function buildVendixPrint(client?: any) {
     printable_width_mm: 72,
     content_width_mm: 72,
     is_roll: true,
+    items_key: 'platos',
   }));
   const routes = new PrintRoutesService(prisma);
   const destinations = new PrintDestinationsService(prisma, routes);

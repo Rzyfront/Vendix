@@ -121,7 +121,7 @@ export class PrintJobsService {
 
   /** Arma la hoja con la plantilla de la tienda, al ancho de la impresora. */
   private async build(format: DirectPrintFormat, documentId: string, paperWidthMm: number) {
-    const { html, copies, width_mm, printable_width_mm, content_width_mm, is_roll } =
+    const { html, copies, width_mm, printable_width_mm, content_width_mm, is_roll, items_key } =
       await this.gateway.renderDocument(
         this.requireStoreId(),
         format,
@@ -133,7 +133,7 @@ export class PrintJobsService {
     return {
       template_copies: copies,
       content_html: html,
-      content_meta: { width_mm, printable_width_mm, content_width_mm, is_roll },
+      content_meta: { width_mm, printable_width_mm, content_width_mm, is_roll, items_key },
     };
   }
 
@@ -260,14 +260,16 @@ export class PrintJobsService {
   /**
    * Un reintento imprime lo mismo que se guardó, salvo que la impresora elegida
    * sea más angosta (se cortaría) o que los enlaces de las imágenes ya vencieran
-   * (saldría sin logo). Si no se puede volver a armar, sale lo guardado: la
-   * persona pidió imprimirlo.
+   * (saldría sin logo). Si no se puede volver a armar, o la hoja nueva ya no
+   * trae las mismas líneas (platos entregados o cancelados entre medias), sale lo
+   * guardado: la persona pidió imprimir eso. Si es más ancho, la app lo reduce.
    */
   private async rebuildIfNeeded(
     job: Awaited<ReturnType<PrintJobsService['ownJob']>>,
     paperWidthMm: number,
   ) {
-    const builtFor = (job.content_meta as { width_mm?: number } | null)?.width_mm ?? 0;
+    const saved = job.content_meta as { width_mm?: number; items_key?: string } | null;
+    const builtFor = saved?.width_mm ?? 0;
     const isStale = Date.now() - job.created_at.getTime() > JOB_IMAGES_FRESH_MS;
     if (builtFor <= paperWidthMm && !isStale) return {};
     if (job.format_type === null) return testSheet(paperWidthMm);
@@ -277,7 +279,7 @@ export class PrintJobsService {
         job.document_id,
         paperWidthMm,
       );
-      return { content_html, content_meta };
+      return content_meta.items_key === saved?.items_key ? { content_html, content_meta } : {};
     } catch (error) {
       this.logger.warn(
         `Trabajo ${job.id}: no se pudo volver a armar, sale el guardado: ${error instanceof Error ? error.message : error}`,

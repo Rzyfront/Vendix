@@ -58,6 +58,7 @@ export class PrintAgentJobsService {
         data: { status: 'sent', claim_id, lease_expires_at, attempts: { increment: 1 } },
       });
       if (count === 0) continue;
+      const { items_key: _, ...layout } = (content_meta ?? {}) as Record<string, unknown>;
       claimed.push({
         ...job,
         claim_id,
@@ -65,7 +66,7 @@ export class PrintAgentJobsService {
         printer_key: printer.printer_key,
         paper_width_mm: printer.paper_width_mm,
         html: content_html,
-        layout: content_meta,
+        layout,
       });
     }
     return claimed;

@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { MessageEvent } from '@nestjs/common';
 import { buildVendixPrint, inStore } from '../../../testing/vendix-print.fixture';
+import { printedItemsKey } from '../print-formats/lib/printed-items-key';
 import { VendixPrintController } from './vendix-print.controller';
 import { PrintJobsMaintenanceJob } from './print-jobs-maintenance.job';
 
@@ -212,11 +213,26 @@ describe('Vendix Print — entrega, confirmación y reconexión', () => {
       spare.paper_width_mm = 58;
       const job = await fail();
       t.render.mockResolvedValueOnce({
-        html: '<p>58</p>', copies: 1, width_mm: 58, printable_width_mm: 48, content_width_mm: 48, is_roll: true,
+        html: '<p>58</p>', copies: 1, width_mm: 58, printable_width_mm: 48, content_width_mm: 48, is_roll: true, items_key: 'platos',
       });
       await store(() => t.jobs.retry(job.id, spare.id));
       expect(t.render).toHaveBeenCalledWith(STORE, 'pos_sale_ticket', '50', 'html', false, 58);
       expect((await claim())[0]).toMatchObject({ html: '<p>58</p>', layout: { width_mm: 58 } });
+    });
+
+    it.each([
+      ['sin platos', printedItemsKey([])],
+      ['con otros platos', 'otros'],
+    ])('si la hoja nueva sale %s, imprime la guardada', async (_case, items_key) => {
+      spare.paper_width_mm = 58;
+      const job = await fail();
+      t.render.mockResolvedValueOnce({
+        html: '<p>CORRECCIÓN</p>', copies: 1, width_mm: 58, printable_width_mm: 48, content_width_mm: 48, is_roll: true, items_key,
+      });
+      await store(() => t.jobs.retry(job.id, spare.id));
+      const [again] = await claim();
+      expect(again).toMatchObject({ html: job.html, layout: { width_mm: 80 }, paper_width_mm: 58 });
+      expect(again.layout).not.toHaveProperty('items_key');
     });
 
     it('un día después se arma de nuevo: los enlaces de las imágenes ya vencieron', async () => {
