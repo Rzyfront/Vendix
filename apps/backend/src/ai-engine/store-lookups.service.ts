@@ -42,6 +42,22 @@ export class StoreLookupsService {
     return this.names(rows);
   }
 
+  /** Variantes con su producto: una opción solo admite las del suyo. */
+  async variants(
+    ids: number[],
+  ): Promise<Map<number, { name: string; product_id: number }>> {
+    const rows = await this.prisma.product_variants.findMany({
+      where: { id: { in: ids }, products: { store_id: this.storeId } },
+      select: { id: true, name: true, sku: true, product_id: true },
+    });
+    return new Map(
+      rows.map(({ id, name, sku, product_id }) => [
+        id,
+        { name: name || sku, product_id },
+      ]),
+    );
+  }
+
   async categories(ids: number[]): Promise<Names> {
     const rows = await this.prisma.categories.findMany({
       where: {

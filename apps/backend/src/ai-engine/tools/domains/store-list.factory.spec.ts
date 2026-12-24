@@ -6,6 +6,9 @@ import {
   RegisteredTool,
   ToolExecutionContext,
 } from '../interfaces/tool.interface';
+import { ErrorCodes } from '../../../common/errors';
+import { WriteBatchExecutorService } from '../../../domains/store/vex/services/write-batch-executor.service';
+import { writeBatchArgsHash } from '../../../domains/store/vex/services/write-batch.service';
 import { throughJsonb } from '../../../testing/through-jsonb';
 import { buildStoreListTools, ListRow, sameValue } from './store-list.factory';
 
@@ -42,6 +45,8 @@ function setup(
     permissions?: string[];
     blocked?: string | null;
     replaces?: boolean;
+    /** Desactivar tiene su propio permiso y su propia ruta. */
+    retire?: boolean;
   } = {},
 ) {
   const rows: ListRow[] = [
@@ -122,6 +127,9 @@ function setup(
       unique: [{ key: 'name', label: 'el nombre' }],
       checkWith: 'list_things',
       replaces: options.replaces,
+      ...(options.retire && {
+        retire: { permission: 'x:delete', run: (id) => service.retire(id) },
+      }),
       create: (dto) => service.create(dto),
       update: (id, dto) => service.update(id, dto),
       undoCreated: { permission: 'x:update', run: (id) => service.retire(id) },
@@ -275,7 +283,7 @@ describe('listas de la tienda · guardar', () => {
     expect(out).toMatchObject({
       created_ids: [3],
       updated_ids: [2],
-      resumen: 'Se crearon 1 cosa. Se cambiaron 1 cosa',
+      summary: 'Se creó 1 cosa. Se cambió 1 cosa.',
       verificado: true,
     });
     expect(out.revisar).toBeUndefined();
@@ -358,6 +366,136 @@ describe('listas de la tienda · guardar', () => {
   });
 });
 
+describe('listas de la tienda · lo que ve la persona al aplicar', () => {
+  /** El mismo paso, por el ejecutor del lote. */
+  async function throughExecutor(tool: RegisteredTool, args: any) {
+    const step: any = {
+      step_id: 's1',
+      order: 1,
+      tool: tool.name,
+      arguments: args,
+      args_hash: writeBatchArgsHash(tool.name, args),
+      label: 'Cambiar cosas',
+      status: 'pending',
+    };
+    const executor: any = new WriteBatchExecutorService(
+      {} as never,
+      {} as never,
+      {
+        canonicalName: (name: string) => name,
+        get: () => tool,
+        executeTool: () => tool.handler!(args, CONTEXT),
+      } as never,
+      { issue: async () => 'tok' } as never,
+      {
+        applyDurableEffect: async (_input: any, dispatch: () => Promise<string>) => ({
+          output: await dispatch(),
+          result: { status: 'ok', effect_status: 'applied' },
+        }),
+      } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    return executor.runStep({ id: 'b1', conversation_id: 1 }, step, 1, {
+      dispatching: false,
+    });
+  }
+
+  it('cuenta lo que no se guardó, con su nombre y su razón', async () => {
+    const { save, service } = setup();
+    const { args } = await approve(save, [
+      { id: 1, price: 15 },
+      { id: 2, price: 30 },
+    ]);
+    service.update.mockRejectedValueOnce(new BadRequestException('Cupo lleno'));
+    const { outcome, summary } = await throughExecutor(save, args);
+    expect(outcome).toBe('applied');
+    expect(summary).toMatch(
+      /^Se cambió 1 cosa\. 1 no se guardó: Fletes: .*Cupo lleno\.$/,
+    );
+  });
+
+  it('con cien nombres largos la cuenta sigue llegando', async () => {
+    const { save, service } = setup();
+    const items = Array.from({ length: 100 }, (_, i) => ({
+      name: `Cosa con nombre ${i}`,
+    }));
+    const { args } = await approve(save, items);
+    let turn = 0;
+    const create = service.create.getMockImplementation()!;
+    service.create.mockImplementation(async (dto) => {
+      if (turn++ % 2) throw new BadRequestException(`Cupo lleno ${dto.name}`);
+      return create(dto);
+    });
+    const { summary, output } = await throughExecutor(save, args);
+    expect(summary).toContain('Se crearon 50 cosas. 50 no se guardaron: Cosa');
+    expect(summary).toMatch(/ y \d+ más\.$/);
+    expect(summary.length).toBeLessThanOrEqual(200);
+    // El recibo guardado se corta a 1.000 caracteres.
+    expect(output.slice(0, 1000)).toContain('50 no se guardaron');
+  });
+
+  it('dice lo que quedó sin confirmar aunque otros sí se guardaran', async () => {
+    const { save, service } = setup();
+    const { args } = await approve(save, [
+      { id: 1, price: 15 },
+      { id: 2, price: 30 },
+      { name: 'Aseo' },
+    ]);
+    const update = service.update.getMockImplementation()!;
+    service.update
+      .mockImplementationOnce(update)
+      .mockRejectedValueOnce(new Error('timeout'));
+    const { summary } = await throughExecutor(save, args);
+    expect(summary).toContain('Se cambió 1 cosa. 1 sin confirmar: Arriendo.');
+    expect(summary).toContain('1 no se guardó: Aseo');
+  });
+});
+
+describe('listas de la tienda · desactivar por la ruta de la pantalla', () => {
+  const ALL = ['x:create', 'x:update', 'x:delete'];
+
+  it('exige el permiso de desactivar, sin frenar los demás cambios', async () => {
+    const { save } = setup({ retire: true });
+    const card = await save.preview!(
+      { items: [{ id: 1, is_active: false }, { id: 2, is_active: true }] },
+      CONTEXT,
+    );
+    expect(card.affectedRecords).toBe(1);
+    expect(card.message).toContain('Fletes: tu rol no permite desactivar cosas');
+  });
+
+  it('desactiva por su ruta y lo demás por la de editar', async () => {
+    const { save, service, rows } = setup({ retire: true, permissions: ALL });
+    const { args } = await approve(save, [{ id: 1, is_active: false, price: 15 }]);
+    const out = await run(save, args);
+    expect(service.retire).toHaveBeenCalledWith(1);
+    expect({ ...service.update.mock.calls[0][1] }).toEqual({ price: 15 });
+    expect(out.verificado).toBe(true);
+    expect(rows[0]).toMatchObject({ is_active: false, price: 15 });
+  });
+
+  it('si no se puede desactivar, tampoco cambia lo demás', async () => {
+    const { save, service } = setup({ retire: true, permissions: ALL });
+    const { args } = await approve(save, [{ id: 1, is_active: false, price: 15 }]);
+    service.retire.mockRejectedValueOnce(new BadRequestException('Turno abierto'));
+    expect(await run(save, args)).toMatchObject({ error_code: 'NOT_APPLIED' });
+    expect(service.update).not.toHaveBeenCalled();
+  });
+
+  it('deshacer una activación también pasa por ahí', async () => {
+    const { save, service } = setup({ retire: true, permissions: ALL });
+    const { args } = await approve(save, [{ id: 2, is_active: true }]);
+    const snapshot = await save.compensate!.capture(args, CONTEXT);
+    const handlerOutput = await save.handler!(args, CONTEXT);
+    await save.compensate!.undo({ args, snapshot, handlerOutput, context: CONTEXT } as never);
+    expect(service.retire).toHaveBeenCalledWith(2);
+    expect(service.update).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('listas de la tienda · deshacer', () => {
   const undoable = async (items: unknown[]) => {
     const kit = setup();
@@ -390,7 +528,11 @@ describe('listas de la tienda · deshacer', () => {
   it('no pisa un cambio posterior', async () => {
     const { undo, rows } = await undoable([{ id: 1, price: 15 }]);
     rows[0].price = 99;
-    await expect(undo()).rejects.toThrow('se volvió a cambiar después');
+    // Con este tipo de error la persona ve la razón y no un mensaje genérico.
+    await expect(undo()).rejects.toMatchObject({
+      errorCode: ErrorCodes.SYS_CONFLICT_001.code,
+      message: expect.stringContaining('se volvió a cambiar después'),
+    });
     expect(rows[0].price).toBe(99);
   });
 });

@@ -87,6 +87,8 @@ metadata:
 - `gate` repeats the industry block of the screen with `StoreModuleGateService`: a tool calls the service directly and skips the HTTP guards.
 - The approved batch comes back from a JSONB column with its keys reordered: anything signed or shown must follow the field order of the spec, never `Object.keys` of the request. Test it with `throughJsonb` (`src/testing/through-jsonb.ts`).
 - `replaces: true` when saving rewrites the whole record: the factory reads it again right before. `warn` says what the card does not show (no tax, which default it replaces).
+- `retire` when the screen deactivates through another route or permission than editing (kitchen screens, registers): the factory uses it for the change, for «Deshacer» and asks its permission. Never `update({ is_active: false })` there.
+- The person and Vex only read `summary` (max 200 characters, longer is dropped for a bare «aplicado»): build it with `writeSummary` (`write-summary.ts`), which keeps every count and shortens the names. Test it through the batch executor.
 - `undoCreated` only deactivates or archives. A list whose only way out is a permanent delete declares none.
 - Out of this pattern: money already recorded, user permissions, e-invoicing and permanent deletes.
 

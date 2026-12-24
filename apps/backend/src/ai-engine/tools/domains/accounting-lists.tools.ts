@@ -12,7 +12,7 @@ import { FiscalPeriodsService } from '../../../domains/store/accounting/fiscal-p
 import { FixedAssetCategoriesService } from '../../../domains/store/accounting/fixed-assets/fixed-asset-categories.service';
 import { CreateFixedAssetCategoryDto } from '../../../domains/store/accounting/fixed-assets/dto/create-category.dto';
 import { UpdateFixedAssetCategoryDto } from '../../../domains/store/accounting/fixed-assets/dto/update-category.dto';
-import { buildStoreListTools, ListRow } from './store-list.factory';
+import { buildStoreListTools, ListRow, ListValues } from './store-list.factory';
 import {
   allPages,
   amount,
@@ -274,11 +274,28 @@ export function createBudgetListTools(deps: {
       dto: { create: CreateBudgetDto, update: UpdateBudgetDto },
       checkWith: 'list_budgets',
       replaces: true,
-      check: ({ values, current }) => {
+      check: ({ values, current }, { rows, planned }) => {
         if (current?.owner_scope === 'organization')
           return 'es de la organización: desde la tienda solo se consulta';
         if (current && current.status !== 'draft')
           return `está ${BUDGET_STATES[current.status as keyof typeof BUDGET_STATES] ?? 'cerrado'}: solo se cambia en borrador`;
+        // El nombre se repite de un periodo a otro, pero no dentro del mismo.
+        const name = values.name ?? current?.name;
+        const period = Number(values.fiscal_period_id ?? current?.fiscal_period_id);
+        const repeats = (row: ListValues, base?: ListRow | null) =>
+          (row.name ?? base?.name) === name &&
+          Number(row.fiscal_period_id ?? base?.fiscal_period_id) === period;
+        if (
+          values.name &&
+          (rows.some(
+            (row) =>
+              row.id !== current?.id &&
+              row.owner_scope !== 'organization' &&
+              repeats(row),
+          ) ||
+            planned.some((line) => repeats(line.values, line.current)))
+        )
+          return `ya hay un presupuesto «${name}» en ese periodo`;
         const held = RequestContextService.getContext();
         const permissions = held?.permissions?.length
           ? held.permissions

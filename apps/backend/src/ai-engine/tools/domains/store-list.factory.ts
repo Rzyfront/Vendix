@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { canonicalJson } from '../../../domains/store/vexi/vexi-confirmation.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { normalizeSearchText } from '../../../common/utils/search-text.util';
 import {
   RegisteredTool,
@@ -25,6 +26,7 @@ import {
   toolError,
 } from './bulk-write.helpers';
 import { describeError, toPositiveInt, toValidatedDto } from './tool-write-helpers';
+import { writeSummary } from './write-summary';
 
 /**
  * Las listas cortas de la tienda (categorías de gasto, cajas, temporadas…) se
@@ -93,6 +95,16 @@ export interface CheckContext {
   rows: ListRow[];
   /** Los elementos del mismo pedido que ya pasaron. */
   planned: PlannedLine[];
+}
+
+export interface Retire {
+  permission: string;
+  run: (id: number, context: ToolExecutionContext) => Promise<unknown>;
+}
+
+export interface UndoExtra {
+  left: ListValues;
+  back: ListValues;
 }
 
 export interface StoreListSpec {
@@ -164,13 +176,18 @@ export interface StoreListSpec {
       /** Lo pedido sin pasar por el cuerpo, para lo que va por otra ruta. */
       values: ListValues,
     ) => Promise<any>;
-    /** Dato que cambia por su cuenta con la edición y hay que devolver. */
-    undoExtra?: (row: ListRow, values: ListValues) => ListValues;
+    /**
+     * Desactivar (`is_active: false`) cuando la pantalla lo hace por otra ruta
+     * y con otro permiso que editar.
+     */
+    retire?: Retire;
+    /**
+     * Dato que cambia por su cuenta con la edición: cómo queda (`left`) y qué
+     * hay que devolver (`back`). Si ya no está como quedó, no se deshace.
+     */
+    undoExtra?: (row: ListRow, values: ListValues) => UndoExtra | undefined;
     /** Cómo se retira lo recién creado. Nunca borra de forma definitiva. */
-    undoCreated?: {
-      permission: string;
-      run: (id: number, context: ToolExecutionContext) => Promise<unknown>;
-    };
+    undoCreated?: Retire;
   };
 }
 
@@ -190,7 +207,7 @@ interface Plan {
 type ApprovedLines = Record<string, [string, string]>;
 
 interface UndoSnapshot {
-  edits: Array<{ id: number; name: string; before: ListValues; after: ListValues; extra?: ListValues }>;
+  edits: Array<{ id: number; name: string; before: ListValues; after: ListValues; extra?: UndoExtra }>;
   creates: Array<{ name: string; after: ListValues }>;
 }
 
@@ -252,6 +269,10 @@ const holds = (permission: string): boolean => {
     : (context?.roles ?? []);
   return held.includes(permission);
 };
+
+/** Con otro tipo de error la persona solo vería un mensaje genérico. */
+const undoRefused = (message: string) =>
+  new VendixHttpException(ErrorCodes.SYS_CONFLICT_001, message);
 
 /** Ids de la respuesta guardada, que puede llegar recortada: van de primeras. */
 function idsIn(output: string, key: string): number[] {
@@ -363,6 +384,33 @@ function saveTool(
   const byKey = new Map(save.fields.map((field) => [field.key, field]));
   const fresh = spec.feminine ? 'Nueva' : 'Nuevo';
   const count = (total: number) => plural(total, spec.one, spec.many);
+
+  /** ¿Esta edición desactiva por la ruta propia de la pantalla? */
+  const retires = (values: ListValues) =>
+    !!save.retire && values.is_active === false;
+
+  async function applyEdit(
+    id: number,
+    dto: ListValues,
+    context: ToolExecutionContext,
+    values: ListValues,
+  ): Promise<void> {
+    if (!retires(values)) {
+      await save.update(id, dto, context, values);
+      return;
+    }
+    // Primero lo que se puede negar: si no se desactiva, nada cambia.
+    await save.retire!.run(id, context);
+    const { is_active: _done, ...rest } = dto;
+    if (!Object.keys(rest).length) return;
+    const { is_active: _asked, ...others } = values;
+    try {
+      await save.update(id, rest, context, others);
+    } catch (error) {
+      // Ya quedó inactivo: no puede contarse como «no se guardó».
+      throw new Error(`${spec.one} ${id} inactivo sin sus otros cambios: ${error}`);
+    }
+  }
 
   const valueOf = (field: ListField, row: ListRow) =>
     field.from ? field.from(row) : row[field.key];
@@ -478,6 +526,8 @@ function saveTool(
       const fixed = Object.keys(values).find((key) => byKey.get(key)!.createOnly);
       if (fixed)
         return `${byKey.get(fixed)!.label.toLowerCase()} no se cambia después de crear`;
+      if (retires(values) && !holds(save.retire!.permission))
+        return `tu rol no permite desactivar ${spec.many}`;
     } else {
       const missing = save.fields.filter(
         (field) => field.required && isEmpty(values[field.key]),
@@ -745,7 +795,7 @@ function saveTool(
               continue;
             }
           }
-          await save.update(line.id, line.dto, context, line.values);
+          await applyEdit(line.id, line.dto, context, line.values);
           done.push({ id: line.id, line });
         }
       } catch (error) {
@@ -804,17 +854,42 @@ function saveTool(
         ),
       };
     });
+    const changed = (total: number, one: string, many: string) =>
+      total ? [`${total === 1 ? one : many} ${count(total)}`] : [];
     return JSON.stringify({
+      summary: writeSummary([
+        {
+          head: [
+            ...changed(created.length, 'Se creó', 'Se crearon'),
+            ...changed(edited.length, 'Se cambió', 'Se cambiaron'),
+          ].join('. '),
+        },
+        ...(unsure.length
+          ? [{ head: `${unsure.length} sin confirmar`, labels: unsure }]
+          : []),
+        ...(plan.aside.length
+          ? [
+              {
+                head: `${plan.aside.length} no se ${plan.aside.length === 1 ? 'guardó' : 'guardaron'}`,
+                labels: plan.aside.map(({ label }) => label),
+                detail: aside!,
+              },
+            ]
+          : []),
+        ...(!after
+          ? [{ head: 'No pude volver a leer lo guardado' }]
+          : differs.length
+            ? [
+                {
+                  head: `${differs.length} por revisar, no quedó como se pidió`,
+                  labels: differs,
+                },
+              ]
+            : []),
+      ]),
       created_ids: created.map(({ id }) => id),
       updated_ids: edited.map(({ id }) => id),
-      resumen: [
-        created.length && `Se crearon ${count(created.length)}`,
-        edited.length && `Se cambiaron ${count(edited.length)}`,
-      ]
-        .filter(Boolean)
-        .join('. '),
       verificado: !!after && !differs.length,
-      quedo: saved,
       ...(differs.length && {
         revisar: after
           ? `Quedó distinto de lo pedido o no aparece en la lista: ${listLabels(differs)}.`
@@ -822,6 +897,8 @@ function saveTool(
       }),
       ...(aside && { no_incluidos: aside }),
       ...(doubt && { sin_confirmar: doubt }),
+      // De último: la copia guardada se recorta y los avisos van antes.
+      quedo: saved,
     });
   }
 
@@ -854,7 +931,7 @@ function saveTool(
     undo: async ({ snapshot, handlerOutput, context }) => {
       const { edits, creates } = snapshot as UndoSnapshot;
       const blocked = await spec.gate?.();
-      if (blocked) throw new Error(blocked);
+      if (blocked) throw undoRefused(blocked);
       const rows = new Map((await spec.load()).map((row) => [row.id, row]));
       const undone: string[] = [];
       const kept: AsideRow[] = [];
@@ -883,7 +960,11 @@ function saveTool(
           leave(`tu rol no permite editar ${spec.many}`);
           continue;
         }
-        if (!untouched(row, edit.after)) {
+        // Lo que cambió solo puede no ser un dato de la ficha: el enlace.
+        const moved = Object.entries(edit.extra?.left ?? {}).some(
+          ([key, value]) => !sameValue(row[key], value),
+        );
+        if (moved || !untouched(row, edit.after)) {
           leave('se volvió a cambiar después');
           continue;
         }
@@ -896,6 +977,10 @@ function saveTool(
           else back[key] = isEmpty(value) ? null : storedInput(field, value);
         }
         if (!Object.keys(back).length) continue;
+        if (retires(back) && !holds(save.retire!.permission)) {
+          leave(`tu rol no permite desactivar ${spec.many}`);
+          continue;
+        }
         if (save.replaces) {
           const now = await reread(edit.id, row);
           if (typeof now === 'string') {
@@ -906,13 +991,13 @@ function saveTool(
         await attempt(edit.name, () => {
           const body = {
             ...(save.toUpdate?.(back, row) ?? back),
-            ...edit.extra,
+            ...edit.extra?.back,
           };
           const checked = toValidatedDto(save.dto.update, body);
           if (!checked.ok) throw new Error(checked.message);
           for (const key of Object.keys(checked.dto))
             if (!(key in body)) delete (checked.dto as ListValues)[key];
-          return save.update(edit.id, checked.dto, context, back);
+          return applyEdit(edit.id, checked.dto as ListValues, context, back);
         });
       }
 
@@ -941,9 +1026,24 @@ function saveTool(
         await attempt(spec.name(row), () => save.undoCreated!.run(id, context));
       }
 
-      const note = kept.length ? ` Quedó igual: ${describeAside(kept)}.` : '';
-      if (!undone.length) throw new Error(`No se deshizo nada.${note}`);
-      return `Volvió a como estaba: ${listLabels(undone)}.${note}`;
+      if (!undone.length)
+        throw undoRefused(
+          kept.length
+            ? `No se deshizo nada. ${describeAside(kept)}.`
+            : 'No se deshizo nada.',
+        );
+      return writeSummary([
+        { head: 'Volvió a como estaba', labels: undone },
+        ...(kept.length
+          ? [
+              {
+                head: `${kept.length} sin deshacer`,
+                labels: kept.map(({ label }) => label),
+                detail: describeAside(kept),
+              },
+            ]
+          : []),
+      ]);
     },
   };
 

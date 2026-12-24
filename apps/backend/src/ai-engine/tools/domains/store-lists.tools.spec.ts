@@ -4,6 +4,7 @@ import { throughJsonb } from '../../../testing/through-jsonb';
 import { createBudgetListTools } from './accounting-lists.tools';
 import { createLodgingRateTools, createRoomTypeTools } from './lodging-lists.tools';
 import {
+  createBrandListTools,
   createCashRegisterListTools,
   createCategoryListTools,
   createCustomFieldTools,
@@ -38,6 +39,12 @@ const names = async () =>
 const lookups = {
   locations: names,
   products: names,
+  variants: async () =>
+    new Map([
+      [11, { name: 'Pequeña', product_id: 1 }],
+      [12, { name: 'Grande', product_id: 1 }],
+      [21, { name: 'Ajena', product_id: 2 }],
+    ]),
   categories: names,
   roomTypes: names,
   intakeTemplates: names,
@@ -75,7 +82,9 @@ beforeEach(() => {
   permissions = [
     'store:cash_registers:create',
     'store:cash_registers:update',
+    'store:cash_registers:delete',
     'store:categories:create',
+    'store:brands:update',
     'store:categories:update',
     'store:crm_inbox:manage',
     'store:settings:write',
@@ -85,6 +94,7 @@ beforeEach(() => {
     'store:accounting:budgets:update',
     'store:kds:update',
     'store:kds:create',
+    'store:kds:delete',
     'store:membership_plans:update',
     'store:lodging:inventory:write',
   ];
@@ -113,6 +123,12 @@ describe('cajas', () => {
     expect(card.affectedRecords).toBe(1);
     expect(card.message).toContain('tiene un turno abierto');
     expect(findAll).toHaveBeenCalledWith({ include_inactive: true });
+    permissions = permissions.filter((key) => key !== 'store:cash_registers:delete');
+    const denied = await preview(pick(tools, 'save_cash_registers'), {
+      id: 1,
+      is_active: false,
+    });
+    expect(denied.message).toContain('tu rol no permite desactivar cajas');
     const { rows } = await read(pick(tools, 'list_cash_registers'));
     expect(rows).toEqual([expect.objectContaining({ code: 'C1', open_by: 'Ana' })]);
   });
@@ -133,6 +149,31 @@ describe('categorías de productos', () => {
     const card = await preview(save, { name: 'Te!' }, { name: 'Postres' });
     expect(card.affectedRecords).toBe(1);
     expect(card.message).toContain('nombre casi igual');
+  });
+});
+
+describe('marcas', () => {
+  it('deshacer un nombre devuelve su enlace, salvo que alguien ya lo cambiara', async () => {
+    const row: any = { id: 1, name: 'Colanta', slug: 'colanta-sas', state: 'active' };
+    const generateSlug = (name: string) => name.toLowerCase();
+    const [save] = createBrandListTools({
+      brandsService: {
+        findAll: async () => ({ data: [{ ...row }], meta: { total: 1 } }),
+        generateSlug,
+        update: async (_id: number, dto: any) =>
+          Object.assign(row, { ...(dto.name && { slug: generateSlug(dto.name) }) }, dto),
+      } as never,
+      lookups,
+      moduleGate,
+    });
+    const first = await apply(save, { id: 1, name: 'Alpina' });
+    await first.undo();
+    expect(row).toMatchObject({ name: 'Colanta', slug: 'colanta-sas' });
+
+    const second = await apply(save, { id: 1, name: 'Alpina' });
+    row.slug = 'alpina-oficial';
+    await expect(second.undo()).rejects.toThrow('se volvió a cambiar después');
+    expect(row).toMatchObject({ name: 'Alpina', slug: 'alpina-oficial' });
   });
 });
 
@@ -247,6 +288,48 @@ describe('estaciones', () => {
 });
 
 describe('pantallas de cocina', () => {
+  const kitchen = (open: number[] = []) => {
+    const rows = [
+      { id: 1, name: 'Parrilla', code: 'P', is_default: true, is_active: true },
+      { id: 2, name: 'Bar', code: 'B', is_default: false, is_active: true },
+      { id: 3, name: 'Postres', code: 'PO', is_default: false, is_active: true },
+    ];
+    const kdsService = {
+      findAll: async () => rows.map((row) => ({ ...row })),
+      findOpenStationIds: async () => new Set(open),
+      update: jest.fn(),
+      remove: jest.fn(async (id: number) => {
+        rows.find((row) => row.id === id)!.is_active = false;
+      }),
+    };
+    const save = pick(
+      createKitchenScreenTools({ kdsService: kdsService as never, lookups, moduleGate }),
+      'save_kitchen_screens',
+    );
+    return { save, kdsService };
+  };
+
+  it('con turno abierto no se desactiva; las demás, por la ruta de la pantalla', async () => {
+    const { save, kdsService } = kitchen([2]);
+    const { card, out } = await apply(
+      save,
+      { id: 2, is_active: false },
+      { id: 3, is_active: false },
+    );
+    expect(card.affectedRecords).toBe(1);
+    expect(card.message).toContain('Bar (B): tiene un turno abierto');
+    expect(out.updated_ids).toEqual([3]);
+    expect(kdsService.remove).toHaveBeenCalledWith(3);
+    expect(kdsService.update).not.toHaveBeenCalled();
+  });
+
+  it('desactivar exige su propio permiso', async () => {
+    permissions = permissions.filter((key) => key !== 'store:kds:delete');
+    const card = await preview(kitchen().save, { id: 3, is_active: false });
+    expect(card.status).toBe('error');
+    expect(card.message).toContain('tu rol no permite desactivar');
+  });
+
   it('dice a cuál reemplaza la que recibe por defecto, y solo una por pedido', async () => {
     const save = pick(
       createKitchenScreenTools({
@@ -255,6 +338,7 @@ describe('pantallas de cocina', () => {
             { id: 1, name: 'Parrilla', code: 'P', is_default: true, is_active: true },
             { id: 2, name: 'Bar', code: 'B', is_default: false, is_active: true },
           ],
+          findOpenStationIds: async () => new Set(),
         } as never,
         lookups,
         moduleGate,
@@ -321,6 +405,51 @@ describe('tipos de habitación', () => {
   });
 });
 
+describe('tipos de habitación · deshacer la capacidad', () => {
+  const setup = () => {
+    const row: any = {
+      id: 1,
+      name: 'Doble',
+      base_occupancy: 2,
+      max_adults: 2,
+      max_children: 0,
+      max_occupancy: 3,
+      is_active: true,
+    };
+    const update = jest.fn(async (_id, dto) => {
+      const recount = dto.max_adults !== undefined || dto.max_children !== undefined;
+      Object.assign(row, dto);
+      if (recount && dto.max_occupancy === undefined)
+        row.max_occupancy = row.max_adults + row.max_children;
+    });
+    const save = pick(
+      createRoomTypeTools({
+        unitTypesService: { findAll: async () => [{ ...row }], update } as never,
+        moduleGate,
+      }),
+      'save_room_types',
+    );
+    return { row, save };
+  };
+
+  it('devuelve el total que se recalculó y respeta lo que cambió otra persona', async () => {
+    const { row, save } = setup();
+    const { undo } = await apply(save, { id: 1, max_adults: 4 });
+    expect(row.max_occupancy).toBe(4);
+    row.base_occupancy = 1;
+    await undo();
+    expect(row).toMatchObject({ max_adults: 2, max_occupancy: 3, base_occupancy: 1 });
+  });
+
+  it('si alguien cambió después el total, no se deshace', async () => {
+    const { row, save } = setup();
+    const { undo } = await apply(save, { id: 1, max_adults: 4 });
+    row.max_occupancy = 6;
+    await expect(undo()).rejects.toThrow('se volvió a cambiar después');
+    expect(row).toMatchObject({ max_adults: 4, max_occupancy: 6 });
+  });
+});
+
 describe('grupos de adiciones', () => {
   const group = {
     id: 9,
@@ -361,6 +490,57 @@ describe('grupos de adiciones', () => {
     ]);
     expect(body).toMatchObject({ sort_order: 3, max_select: 2, is_active: true });
     expect(body.assignments).toHaveLength(2);
+  });
+
+  it('la tarjeta nombra la variante y aparta la de otro producto', async () => {
+    const small = {
+      ...group,
+      options: [{ ...group.options[0], component_variant_id: 11 }],
+    };
+    const save = pick(
+      createProductOptionGroupTools({
+        productOptionsService: { list: async () => [small] } as never,
+        lookups,
+        moduleGate,
+      }),
+      'save_product_option_groups',
+    );
+    const swap = (component_variant_id: number) =>
+      preview(save, {
+        id: 9,
+        options: [{ name: 'BBQ', component_product_id: 1, component_variant_id }],
+      });
+    const [change] = (await swap(12)).changes;
+    expect(change.from).toContain('producto Uno, variante Pequeña');
+    expect(change.to).toContain('producto Uno, variante Grande');
+    expect((await swap(21)).message).toContain('la variante de «BBQ» no es de ese producto');
+  });
+
+  it('deshacer respeta el mínimo que otra persona cambió después', async () => {
+    const row: any = { ...group };
+    const replace = jest.fn(async (_id, dto) => {
+      const { assignments: _a, options: _o, ...rest } = dto;
+      Object.assign(row, rest);
+      if (row.is_required) row.min_select = Math.max(1, row.min_select);
+    });
+    const save = pick(
+      createProductOptionGroupTools({
+        productOptionsService: { list: async () => [{ ...row }], replace } as never,
+        lookups,
+        moduleGate,
+      }),
+      'save_product_option_groups',
+    );
+    const renamed = await apply(save, { id: 9, name: 'Salsas de la casa' });
+    row.min_select = 2;
+    await renamed.undo();
+    expect(row).toMatchObject({ name: 'Salsas', min_select: 2 });
+
+    row.min_select = 0;
+    const required = await apply(save, { id: 9, is_required: true });
+    expect(row.min_select).toBe(1);
+    await required.undo();
+    expect(row).toMatchObject({ is_required: false, min_select: 0 });
   });
 
   it('aparta la opción con un producto de otra tienda', async () => {
@@ -517,6 +697,23 @@ describe('presupuestos', () => {
     expect(card.status).toBe('error');
     expect(card.message).toContain('está aprobado');
     expect(card.message).toContain('es de la organización');
+  });
+
+  it('aparta el nombre repetido en el mismo periodo, no en otro', async () => {
+    const { save, budgets } = setup();
+    budgets[0].fiscal_period_id = 1;
+    budgets[1].fiscal_period_id = 2;
+    budgets[2].fiscal_period_id = 1;
+    const card = await preview(
+      save,
+      { name: '2027', fiscal_period_id: 1 },
+      { name: '2026', fiscal_period_id: 1 },
+      { name: '2026', fiscal_period_id: 1 },
+      { name: 'Grupo', fiscal_period_id: 1 },
+    );
+    expect(card.affectedRecords).toBe(2);
+    expect(card.message).toContain('ya hay un presupuesto «2027» en ese periodo');
+    expect(card.message).toContain('ya hay un presupuesto «2026» en ese periodo');
   });
 
   it('aparta cuentas agrupadoras o inactivas, sin frenar las que ya tenía', async () => {

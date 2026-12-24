@@ -30,7 +30,12 @@ import {
   CreateUnitDto,
   UpdateUnitDto,
 } from '../../../domains/store/hospitality/units/dto';
-import { buildStoreListTools, ListField, ListRow } from './store-list.factory';
+import {
+  buildStoreListTools,
+  ListField,
+  ListRow,
+  ListValues,
+} from './store-list.factory';
 import {
   active,
   amount,
@@ -485,6 +490,22 @@ const CAPACITY = [
   'max_occupancy',
 ] as const;
 
+const recounts = (values: ListValues): boolean =>
+  'max_adults' in values || 'max_children' in values;
+
+/** Igual que al guardar: cambiar adultos o niños recalcula el total. */
+const capacityWith = (values: ListValues, current: ListRow | null) => {
+  const guest = (key: string) => values[key] ?? current?.[key];
+  return resolveCapacity({
+    base_occupancy: guest('base_occupancy'),
+    max_adults: guest('max_adults'),
+    max_children: guest('max_children'),
+    max_occupancy:
+      values.max_occupancy ??
+      (recounts(values) ? undefined : current?.max_occupancy),
+  });
+};
+
 export function createRoomTypeTools(
   deps: { unitTypesService: UnitTypesService } & Pick<StoreListDeps, 'moduleGate'>,
 ): RegisteredTool[] {
@@ -558,28 +579,18 @@ export function createRoomTypeTools(
       check: ({ values, current }) => {
         if (current && 'base_price' in values && current.product?.base_price == null)
           return 'tu rol no ve el precio de las habitaciones';
-        if (!CAPACITY.some((key) => key in values)) return null;
-        const guest = (key: string) => values[key] ?? current?.[key];
-        // Igual que al guardar: cambiar adultos o niños recalcula el total.
-        const recount = 'max_adults' in values || 'max_children' in values;
-        return ruleProblem(
-          () =>
-            resolveCapacity({
-              base_occupancy: guest('base_occupancy'),
-              max_adults: guest('max_adults'),
-              max_children: guest('max_children'),
-              max_occupancy:
-                values.max_occupancy ??
-                (recount ? undefined : current?.max_occupancy),
-            }),
-          describeError,
-        );
+        return CAPACITY.some((key) => key in values)
+          ? ruleProblem(() => capacityWith(values, current), describeError)
+          : null;
       },
       // El total se recalcula solo: al deshacer vuelve el que tenía.
-      undoExtra: (row, values): Record<string, unknown> =>
-        CAPACITY.some((key) => key in values)
-          ? Object.fromEntries(CAPACITY.map((key) => [key, row[key]]))
-          : {},
+      undoExtra: (row, values) =>
+        recounts(values) && !('max_occupancy' in values)
+          ? {
+              left: { max_occupancy: capacityWith(values, row).max_occupancy },
+              back: { max_occupancy: row.max_occupancy },
+            }
+          : undefined,
       create: (dto) => unitTypesService.create(dto),
       update: (id, dto) => unitTypesService.update(id, dto),
       undoCreated: {

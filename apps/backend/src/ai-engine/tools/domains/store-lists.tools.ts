@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import slugify from 'slugify';
 import { RegisteredTool } from '../interfaces/tool.interface';
 import { ExpensesService } from '../../../domains/store/expenses/expenses.service';
@@ -102,6 +103,15 @@ export function createCashRegisterListTools(
 ): RegisteredTool[] {
   const { cashRegistersService, lookups } = deps;
   const isOpen = (row: any) => (row.sessions?.length ?? 0) > 0;
+  /** «Desactivar» tiene en la pantalla su propio permiso. */
+  const retire = {
+    permission: 'store:cash_registers:delete',
+    run: async (id: number) => {
+      if (isOpen(await cashRegistersService.findOne(id)))
+        throw new ConflictException('Tiene un turno abierto');
+      return cashRegistersService.remove(id);
+    },
+  };
   return buildStoreListTools({
     domain: 'cash-register',
     one: 'caja',
@@ -157,14 +167,8 @@ export function createCashRegisterListTools(
           : null,
       create: (dto) => cashRegistersService.create(dto),
       update: (id, dto) => cashRegistersService.update(id, dto),
-      undoCreated: {
-        permission: 'store:cash_registers:update',
-        run: async (id) => {
-          const row = await cashRegistersService.findOne(id);
-          if (isOpen(row)) throw new Error('Ya tiene un turno abierto');
-          return cashRegistersService.update(id, { is_active: false });
-        },
-      },
+      retire,
+      undoCreated: retire,
     },
   });
 }
@@ -324,8 +328,13 @@ export function createBrandListTools(
           ? 'el nombre debe tener al menos 2 letras'
           : null,
       // Renombrar recalcula el enlace de la marca: al deshacer vuelve el suyo.
-      undoExtra: (row, values): Record<string, unknown> =>
-        values.name && row.slug ? { slug: row.slug } : {},
+      undoExtra: (row, values) =>
+        values.name && row.slug
+          ? {
+              left: { slug: brandsService.generateSlug(values.name) },
+              back: { slug: row.slug },
+            }
+          : undefined,
       create: async (dto) => brandsService.create(dto, await lookups.currentUser()),
       update: async (id, dto) =>
         brandsService.update(id, dto, await lookups.currentUser()),
@@ -500,7 +509,11 @@ export function createCustomFieldTools(deps: {
         const type = values.field_type ?? current?.field_type;
         if (values.options && type !== 'select')
           return 'las opciones solo aplican al tipo lista de opciones';
-        if (!current && type === 'select' && !values.options?.length)
+        if (
+          type === 'select' &&
+          (!current || values.options) &&
+          !values.options?.length
+        )
           return 'falta decir sus opciones';
         if (current) return null;
         const key = keyOf(values.label);

@@ -49,13 +49,24 @@ export function createKitchenScreenTools(
   deps: { kdsService: KdsService } & StoreListDeps,
 ): RegisteredTool[] {
   const { kdsService, lookups, moduleGate } = deps;
+  /** Como «Desactivar» en la pantalla: su permiso y su revisión de turno. */
+  const retire = {
+    permission: 'store:kds:delete',
+    run: (id: number) => kdsService.remove(id),
+  };
   return buildStoreListTools({
     domain: 'kitchen',
     one: 'pantalla de cocina',
     many: 'pantallas de cocina',
     feminine: true,
     gate: () => moduleGate.blockFor('restaurant_ops_kds'),
-    load: () => kdsService.findAll(),
+    load: async () => {
+      const [rows, open] = await Promise.all([
+        kdsService.findAll(),
+        kdsService.findOpenStationIds(),
+      ]);
+      return rows.map((row) => ({ ...row, has_open_session: open.has(row.id) }));
+    },
     name: (row) => `${row.name} (${row.code})`,
     read: {
       tool: 'list_kitchen_screens',
@@ -75,7 +86,7 @@ export function createKitchenScreenTools(
     },
     save: {
       tool: 'save_kitchen_screens',
-      description: `Crea estaciones de cocina o cambia su nombre, código, bodega de insumos, cuál recibe por defecto y si están activas. Úsala para «crea la pantalla Bar». No la uses para mandar platos a cocina ni para marcarlos listos. Requiere nombre y código al crear; la que recibe por defecto no se desactiva sin elegir otra. ${SAVE_RULES}`,
+      description: `Crea estaciones de cocina o cambia su nombre, código, bodega de insumos, cuál recibe por defecto y si están activas. Úsala para «crea la pantalla Bar». No la uses para mandar platos a cocina ni para marcarlos listos. Requiere nombre y código al crear; la que recibe por defecto o tiene turno abierto no se desactiva. ${SAVE_RULES}`,
       createPermission: 'store:kds:create',
       updatePermission: 'store:kds:update',
       synonyms: ['crear pantalla de cocina', 'nueva estación de preparación', 'agregar kds'],
@@ -100,16 +111,16 @@ export function createKitchenScreenTools(
         const isActive = values.is_active ?? current?.is_active;
         if (current?.is_default && values.is_default === false)
           return 'es la que recibe por defecto: marca otra en su lugar';
+        if (current?.has_open_session && values.is_active === false)
+          return 'tiene un turno abierto: ciérralo antes de desactivarla';
         return isDefault && isActive === false
           ? 'la que recibe por defecto no puede quedar inactiva'
           : null;
       },
       create: (dto) => kdsService.create(dto),
       update: (id, dto) => kdsService.update(id, dto),
-      undoCreated: {
-        permission: 'store:kds:update',
-        run: (id) => kdsService.update(id, { is_active: false }),
-      },
+      retire,
+      undoCreated: retire,
     },
   });
 }
@@ -377,7 +388,16 @@ export function createWorkGroupTools(
   });
 }
 
-const COMPONENT_KINDS = ['ingredient', 'recipe', 'product'];
+const COMPONENT_KINDS = {
+  ingredient: 'insumo',
+  recipe: 'preparación',
+  product: 'producto',
+};
+
+interface OptionRefs {
+  products: Map<number, string>;
+  variants: Map<number, { name: string; product_id: number }>;
+}
 
 /** Una opción como la guarda el servicio, sin lo que solo se muestra. */
 const optionOf = (row: any): ListValues => ({
@@ -417,15 +437,33 @@ export function createProductOptionGroupTools(
   deps: { productOptionsService: ProductOptionsService } & StoreListDeps,
 ): RegisteredTool[] {
   const { productOptionsService, lookups, moduleGate } = deps;
-  const idsOf = (key: string) => (values: any[]) =>
-    lookups.products([
-      ...new Set(
-        values
-          .flat()
-          .map((entry) => Number(entry?.[key]))
-          .filter((id) => id > 0),
-      ),
-    ]);
+  const idsOf = (values: any[], key: string): number[] => [
+    ...new Set(
+      values
+        .flat()
+        .map((entry) => Number(entry?.[key]))
+        .filter((id) => id > 0),
+    ),
+  ];
+  const optionRefs = async (values: any[]): Promise<OptionRefs> => {
+    const variants = idsOf(values, 'component_variant_id');
+    return {
+      products: await lookups.products(idsOf(values, 'component_product_id')),
+      variants: variants.length ? await lookups.variants(variants) : new Map(),
+    };
+  };
+  /** «insumo Queso, variante Grande»: lo que se descuenta al venderla. */
+  const componentText = (option: any, refs?: OptionRefs): string => {
+    const { component_product_id: product, component_variant_id: variant } = option;
+    const kind =
+      COMPONENT_KINDS[option.component_type as keyof typeof COMPONENT_KINDS];
+    return [
+      `${kind ?? 'producto'} ${refs?.products.get(product) ?? `id ${product}`}`,
+      variant && `variante ${refs?.variants.get(variant)?.name ?? `id ${variant}`}`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+  };
   const targets = (key: 'product_ids' | 'category_ids') => (row: ListRow) =>
     assignmentsOf(row)
       .map((entry: any) => entry[key === 'product_ids' ? 'product_id' : 'category_id'])
@@ -513,7 +551,7 @@ export function createProductOptionGroupTools(
               properties: {
                 name: { type: 'string' },
                 price_delta: { type: 'number', description: 'Precio extra' },
-                component_type: { type: 'string', enum: COMPONENT_KINDS },
+                component_type: { type: 'string', enum: Object.keys(COMPONENT_KINDS) },
                 component_product_id: {
                   type: 'number',
                   description: 'Producto o insumo que se descuenta',
@@ -527,7 +565,7 @@ export function createProductOptionGroupTools(
           },
           from: (row) => row.options.map(optionOf),
           compare: (value: any[]) => value.map(({ id: _id, ...option }) => option),
-          refs: idsOf('component_product_id'),
+          refs: optionRefs,
           // La opción se reconoce por su nombre: así conserva su historia y no
           // se apaga y se vuelve a crear en cada cambio.
           merge: (value, current) =>
@@ -544,7 +582,7 @@ export function createProductOptionGroupTools(
                 name: wanted,
               });
             }),
-          problem: (value: any[], names: Map<number, string>) => {
+          problem: (value: any[], refs?: OptionRefs) => {
             if (!value.length) return 'necesita al menos una opción';
             if (value.length > 50) return 'caben hasta 50 opciones';
             const seen = new Set<string>();
@@ -557,16 +595,23 @@ export function createProductOptionGroupTools(
                 return `el precio de «${option.name}» no puede ser negativo`;
               if (!(option.quantity > 0))
                 return `la cantidad de «${option.name}» debe ser mayor que cero`;
-              if (!names?.has(Number(option.component_product_id)))
+              const product = Number(option.component_product_id);
+              if (!refs?.products.has(product))
                 return `el producto de «${option.name}» no existe en esta tienda`;
+              const variant = option.component_variant_id;
+              if (
+                variant &&
+                refs.variants.get(Number(variant))?.product_id !== product
+              )
+                return `la variante de «${option.name}» no es de ese producto`;
             }
             return null;
           },
-          text: (value: any[], _other, names?: Map<number, string>) =>
+          text: (value: any[], _other, refs?: OptionRefs) =>
             value
               .map(
                 (option) =>
-                  `${option.name} +${pesos(option.price_delta)} (${quantityText(option.quantity)}${option.uom ? ` ${option.uom}` : ''} de ${names?.get(option.component_product_id) ?? `id ${option.component_product_id}`})`,
+                  `${option.name} +${pesos(option.price_delta)} (${quantityText(option.quantity)}${option.uom ? ` ${option.uom}` : ''} de ${componentText(option, refs)})`,
               )
               .join('; ') || 'ninguna',
         },
@@ -621,7 +666,10 @@ export function createProductOptionGroupTools(
         }),
       toUpdate: (values, current) => toGroup(values, groupBody(current)),
       // Volverlo obligatorio sube el mínimo a 1: al deshacer vuelve el suyo.
-      undoExtra: (row) => ({ min_select: row.min_select }),
+      undoExtra: (row, values) =>
+        values.is_required && !('min_select' in values) && row.min_select < 1
+          ? { left: { min_select: 1 }, back: { min_select: row.min_select } }
+          : undefined,
       create: (dto) => productOptionsService.create(dto),
       update: (id, dto) => productOptionsService.replace(id, dto),
       undoCreated: {
