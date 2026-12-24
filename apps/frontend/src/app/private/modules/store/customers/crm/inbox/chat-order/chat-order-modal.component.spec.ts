@@ -222,6 +222,8 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let phone: string;
   let promotions: jasmine.Spy;
   let optionGroups: jasmine.Spy;
+  let searchProducts: jasmine.Spy;
+  let saleUnits: { configFor: jasmine.Spy; resolveFor: jasmine.Spy; saleUnitsFor: () => unknown[] };
   const catalog = [
     product(101, 'Hamburguesa', 20000, { product_type: 'prepared', track_inventory: false }),
     product(102, 'Coca-Cola 400', 5000),
@@ -241,6 +243,17 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     addresses = [];
     phone = '300';
     optionGroups = jasmine.createSpy('getGroupsForProduct').and.returnValue(of([]));
+    searchProducts = jasmine
+      .createSpy('searchProducts')
+      .and.callFake(({ ids }: { ids?: number[] }) =>
+        of({ products: catalog.filter((p) => !ids || ids.includes(Number(p.id))) }),
+      );
+    const byPiece = { stockUnit: null, unitsPerCapture: 1, priceUnitQuantity: 1 };
+    saleUnits = {
+      configFor: jasmine.createSpy('configFor').and.returnValue(byPiece),
+      resolveFor: jasmine.createSpy('resolveFor').and.resolveTo(byPiece),
+      saleUnitsFor: () => [],
+    };
     promotions = jasmine.createSpy('getActivePromotions').and.returnValue(of({ data: [] }));
     inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
     inbox.orderDraft.and.returnValue(of(draftOf()));
@@ -287,18 +300,12 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         },
         {
           provide: PosProductService,
-          useValue: {
-            searchProducts: ({ ids }: { ids?: number[] }) =>
-              of({ products: catalog.filter((p) => !ids || ids.includes(Number(p.id))) }),
-          },
+          useValue: { searchProducts },
         },
         { provide: PosApiService, useValue: { getActivePromotions: promotions } },
         {
           provide: PosSaleUnitService,
-          useValue: {
-            configFor: () => ({ stockUnit: null, unitsPerCapture: 1, priceUnitQuantity: 1 }),
-            saleUnitsFor: () => [],
-          },
+          useValue: saleUnits,
         },
         { provide: PosScaleService, useValue: {} },
         { provide: PosProductOptionsService, useValue: { getGroupsForProduct: optionGroups } },
@@ -930,6 +937,103 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect(all('line-review-additions').length).toBe(0);
       await press('create-order');
       expect(notes()).toEqual(['sin cebolla']);
+    });
+  });
+
+  describe('the data of the product is still loading or failed', () => {
+    const CHEESE = {
+      id: 2, name: 'Extras', min_select: 0, max_select: 1, is_required: false, scope: 'per_unit',
+      options: [{ id: 9, name: 'Queso', price_delta: 3000 }],
+    };
+    const [burger, coke] = draftOf().lines;
+
+    beforeEach(() => {
+      settings = { product_options: { enabled: true } };
+      const other = {
+        ...coke.candidates[1],
+        option_ids: [9],
+        matched_additions: [{ option_id: 9, text: 'queso extra' }],
+      };
+      inbox.orderDraft.and.returnValue(
+        of(draftOf({
+          lines: [burger, { ...coke, additions: ['queso extra'], candidates: [coke.candidates[0], other] }],
+        })),
+      );
+    });
+
+    it('changing the product waits for its add-ons and then charges them', async () => {
+      const pending = new Subject<unknown[]>();
+      optionGroups.and.callFake((id: number) => (id === 103 ? pending : of([])));
+      await open();
+      await press('line-candidate', 1);
+      expect(text('line-loading')).toContain('Cargando las opciones');
+      expect(all('line-review-additions').length).toBe(0);
+      await press('create-order');
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledWith(jasmine.stringMatching('Cargando las opciones'));
+
+      pending.next([CHEESE]);
+      pending.complete();
+      await settle();
+      expect(all('line-loading').length).toBe(0);
+      // 2 × 20000 + (9000 + 3000) + 6000.
+      expect(text('order-total')).toContain('58000');
+      await press('create-order');
+      expect(inbox.createOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('a product by weight waits to know it and then asks for the weight', async () => {
+      let answer: (config: unknown) => void = () => undefined;
+      saleUnits.resolveFor.and.returnValue(new Promise((resolve) => (answer = resolve)));
+      settings = { pos: { scale: { enabled: true } } };
+      const [bottle] = catalog.filter((p) => p.id === '103');
+      searchProducts.and.callFake(({ ids }: { ids: number[] }) =>
+        of({
+          products: catalog
+            .filter((p) => ids.includes(Number(p.id)))
+            .map((p) => (p === bottle ? { ...p, pricing_type: 'weight' } : p)),
+        }),
+      );
+      await open();
+      await press('line-candidate', 1);
+      await press('create-order');
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+
+      answer({ stockUnit: null, unitsPerCapture: 1, priceUnitQuantity: 1 });
+      await settle();
+      expect(text('line-issue')).toContain('Indica el peso');
+      await press('create-order');
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+    });
+
+    it('add-ons that fail stop the order until «Reintentar»', async () => {
+      optionGroups.and.callFake((id: number) => (id === 103 ? throwError(() => new Error('red')) : of([])));
+      await open();
+      await press('line-candidate', 1);
+      expect(text('line-issue')).toContain('No se pudieron cargar las opciones');
+      await press('create-order');
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+      optionGroups.and.returnValue(of([CHEESE]));
+      await press('line-retry');
+      expect(text('order-total')).toContain('58000');
+    });
+
+    it('products that fail are not «no longer on sale» and «Reintentar» brings all of them', async () => {
+      searchProducts.and.returnValue(throwError(() => new Error('red')));
+      await open();
+      expect(all('line-issue').length).toBe(2);
+      expect(text('line-issue')).toContain('No se pudo cargar el producto');
+      searchProducts.and.returnValue(of({ products: catalog }));
+      await press('line-retry');
+      expect(all('line-issue').length).toBe(0);
+      expect(text('order-total')).toContain('51000');
+    });
+
+    it('one that did not come is no longer on sale and has nothing to retry', async () => {
+      searchProducts.and.returnValue(of({ products: catalog.slice(1) }));
+      await open();
+      expect(text('line-issue')).toContain('ya no está a la venta');
+      expect(all('line-retry').length).toBe(0);
     });
   });
 

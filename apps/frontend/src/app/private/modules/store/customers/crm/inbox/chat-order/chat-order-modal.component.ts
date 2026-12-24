@@ -470,13 +470,10 @@ export class ChatOrderModalComponent implements OnInit {
     }
     const merged = mergeLines(this.lines(), this.removedLines(), draft.lines);
     try {
-      await this.cart.loadProducts(
-        merged.flatMap((line) => [
-          ...(line.product_id === null ? [] : [line.product_id]),
-          ...line.candidates.map((candidate) => candidate.product_id),
-        ]),
+      await this.cart.load(
+        productIds(merged),
+        merged.flatMap((line) => line.candidates.map((candidate) => candidate.product_id)),
       );
-      await this.cart.loadDetails(productIds(merged));
     } catch (error) {
       if (seq !== this.seq) return;
       this.toast.error(parseApiError(error).userMessage);
@@ -533,11 +530,22 @@ export class ChatOrderModalComponent implements OnInit {
     const line = this.lineOf(key);
     if (!line) return;
     this.updateLine(withProduct(line, productId));
+    await this.loadLines([productId]);
+  }
+
+  /** Reads again whatever is missing of the lines on screen. */
+  protected async retryLines(): Promise<void> {
+    await this.loadLines(productIds(this.lines()));
+  }
+
+  /** The lines say it while it lasts, and are priced again at the end. */
+  private async loadLines(ids: number[]): Promise<void> {
+    const loaded = this.cart.load(ids);
+    this.reprice();
     try {
-      await this.cart.loadProducts([productId]);
-      await this.cart.loadDetails([productId]);
+      await loaded;
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (!this.destroyed) this.toast.error(parseApiError(error).userMessage);
     }
     if (!this.destroyed) this.reprice();
   }
@@ -564,15 +572,8 @@ export class ChatOrderModalComponent implements OnInit {
     });
   }
 
-  protected async askOptions(line: ChatOrderLine): Promise<void> {
-    if (!this.cart.optionGroups(line.product_id).length) {
-      // The groups could not be read before: try again.
-      await this.cart.loadDetails(productIds([line]));
-      if (this.destroyed) return;
-      this.reprice();
-      if (!this.cart.optionGroups(line.product_id).length) return;
-    }
-    this.optionsFor.set(line.key);
+  protected askOptions(line: ChatOrderLine): void {
+    if (this.cart.optionGroups(line.product_id).length) this.optionsFor.set(line.key);
   }
 
   protected onOptions(selection: PosOptionSelection): void {

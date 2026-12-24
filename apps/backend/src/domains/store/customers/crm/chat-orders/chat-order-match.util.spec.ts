@@ -21,6 +21,20 @@ describe('QUI-1312 · coincidencia entre lo que escribe el cliente y el catálog
     expect(matchScore('panes', 'Pan')).toBe(100);
   });
 
+  it('«cocacola» encuentra «Coca-Cola 400 ml» igual que «coca cola»', () => {
+    const name = 'Coca-Cola 400 ml';
+    expect(matchScore('cocacola', name)).toBe(matchScore('coca cola', name));
+    expect(matchStatus(rank('cocacola', [name]))).toBe('sure');
+    expect(matchStatus(rank('cocacolas', [name, 'Coca-Cola 1.5 L']))).toBe('doubtful');
+    expect(rank('cocacola 400', [name, 'Coca-Cola 250 ml'])[0].item.name).toBe(name);
+  });
+
+  it('juntar palabras no confunde medidas ni borra un «sin»', () => {
+    expect(matchStatus(rank('coca 15l', ['Coca 1.5L retornable']))).not.toBe('sure');
+    expect(matchStatus(rank('singas', ['Agua sin gas']))).not.toBe('sure');
+    expect(matchStatus(rank('cocacola', ['Cocada', 'Chocolate']))).not.toBe('sure');
+  });
+
   it('da siempre el mismo número y orden, sin importar cómo llegue el catálogo', () => {
     const names = ['Coca-Cola 400ml', 'Coca-Cola 1.5L', 'Coca-Cola Zero 400ml', 'Agua'];
     const byName = (list: string[]) =>

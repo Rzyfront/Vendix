@@ -83,11 +83,27 @@ import { ChatOrderLine, lineNote, reviewRequests, touch, unmatchedRequests } fro
           </button>
         </div>
       }
-      @if (issue(); as i) {
-        <p class="mt-1 flex items-start gap-1 text-xs font-semibold text-warning" role="alert" data-testid="line-issue">
-          <app-icon name="triangle-alert" [size]="14" class="shrink-0"></app-icon>
-          <span class="min-w-0 break-words">{{ i.text }}</span>
+      @if (loading()) {
+        <p class="mt-1 text-xs text-[var(--color-text-secondary)]" role="status" data-testid="line-loading">
+          {{ issue()?.text }}
         </p>
+      } @else if (issue(); as i) {
+        <div class="mt-1 flex flex-wrap items-center gap-x-3 text-xs font-semibold" role="alert" data-testid="line-issue">
+          <span class="flex min-w-0 items-start gap-1 text-warning">
+            <app-icon name="triangle-alert" [size]="14" class="shrink-0"></app-icon>
+            <span class="min-w-0 break-words">{{ i.text }}</span>
+          </span>
+          @if (i.retry) {
+            <button
+              type="button"
+              class="inline-flex min-h-10 items-center px-1 text-primary hover:underline sm:min-h-8"
+              data-testid="line-retry"
+              (click)="retryRequested.emit()"
+            >
+              Reintentar
+            </button>
+          }
+        </div>
       } @else if (priced()?.warning; as warning) {
         <p class="mt-1 break-words text-xs text-warning">{{ warning }}</p>
       }
@@ -105,12 +121,12 @@ import { ChatOrderLine, lineNote, reviewRequests, touch, unmatchedRequests } fro
           </button>
         </p>
       }
-      @if (product() && toReview().length) {
+      @if (product() && !loading() && toReview().length) {
         <p class="mt-1 break-words text-xs text-warning" data-testid="line-review-additions">
           Revisa las adiciones: {{ toReview().join(', ') }}
         </p>
       }
-      @if (product() && missing().length) {
+      @if (product() && !loading() && missing().length) {
         <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="line-unmatched">
           Sin opción en el catálogo, va en la nota: {{ missing().join(', ') }}
         </p>
@@ -238,6 +254,7 @@ export class ChatOrderLineComponent {
   readonly variantRequested = output<void>();
   readonly optionsRequested = output<void>();
   readonly measureRequested = output<void>();
+  readonly retryRequested = output<void>();
   readonly tierRemoved = output<void>();
 
   protected readonly chip =
@@ -253,6 +270,7 @@ export class ChatOrderLineComponent {
   protected readonly variants = computed(() => this.cart.variants(this.line().product_id));
   protected readonly measured = computed(() => this.cart.isMeasured(this.line().product_id));
   protected readonly issue = computed(() => this.priced()?.issue ?? null);
+  protected readonly loading = computed(() => this.issue()?.kind === 'loading');
   private readonly taken = computed(() => this.cart.taken(this.line()));
   protected readonly toReview = computed(() => reviewRequests(this.line(), this.taken()));
   protected readonly missing = computed(() =>
@@ -264,7 +282,7 @@ export class ChatOrderLineComponent {
     return line.touched.includes('note') ? line.note : lineNote(line, this.taken());
   });
   protected readonly hasOptions = computed(
-    () => this.cart.optionGroups(this.line().product_id).length > 0 || this.issue()?.kind === 'options',
+    () => this.cart.optionGroups(this.line().product_id).length > 0,
   );
   protected readonly variantLabel = computed(() => {
     const variant = this.variants().find((v) => Number(v.id) === this.line().variant_id);

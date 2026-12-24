@@ -1,3 +1,4 @@
+import { parseMoneyCell } from '../../../../../common/money-kernel/parse-money-cell';
 import { normalizeSearchText } from '../../../../../common/utils/search-text.util';
 import { matchTokens, wordSimilarity } from './chat-order-match.util';
 
@@ -160,9 +161,11 @@ function readQuantity(value: unknown): number {
   return Math.min(9999, Math.max(1, Math.round(quantity)));
 }
 
+/** «20.000» is twenty thousand; «20 mil» is left for the person to write. */
 function readAmount(value: unknown): number | null {
-  const amount = Number(value);
-  return Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) / 100 : null;
+  if (typeof value === 'string' && /[a-z]/i.test(value.replace(/\b(cop|pesos?)\b/gi, ''))) return null;
+  const amount = parseMoneyCell(value);
+  return amount !== null && amount > 0 ? Math.round(amount * 100) / 100 : null;
 }
 
 /** Measures said with words («litro y medio» → «1.5»). */

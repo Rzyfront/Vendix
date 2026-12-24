@@ -13,7 +13,7 @@ import {
  * word of the other side: equal (or only plural) = 1, misspelled = share of
  * common letter pairs (from 0.55), one starts the other = 0.6, one contains the
  * other = 0.55, otherwise 0. The same words written together or in another
- * order are a 100.
+ * order are a 100, and «cocacola» finds the «Coca-Cola» of «Coca-Cola 400 ml».
  *
  * «agua» is not «Aguacate»: a name that only resembles one of the customer's
  * words stays below any name that has them all (75 or more) and is never sure.
@@ -167,6 +167,31 @@ export function withoutAgreement(said: MatchText, name: MatchText): 'ok' | 'miss
 }
 
 /**
+ * The name with the words the customer wrote together: for «cocacola»,
+ * «Coca-Cola 400 ml» is «cocacola 400 ml». Only letters, so «15l» never
+ * becomes «1.5l», and never across a «sin».
+ */
+function joinAsSaid(said: MatchText, name: MatchText): MatchText {
+  const joinable = (word: string) => /^\p{L}+$/u.test(word) && !name.without.includes(word);
+  let tokens = name.tokens;
+  for (const word of said.tokens) {
+    const wanted = forms(word);
+    for (let from = 0; from < tokens.length - 1; from += 1) {
+      let run = tokens[from];
+      if (!word.startsWith(run) || !joinable(run)) continue;
+      for (let to = from + 1; to < tokens.length && run.length < word.length; to += 1) {
+        if (!joinable(tokens[to])) break;
+        run += tokens[to];
+        if (!wanted.includes(run)) continue;
+        tokens = [...tokens.slice(0, from), run, ...tokens.slice(to + 1)];
+        break;
+      }
+    }
+  }
+  return tokens === name.tokens ? name : { ...name, tokens };
+}
+
+/**
  * 0..100, integer: how much each name looks like what the customer wrote.
  * Words repeat a lot in a catalog, so every pair is compared only once.
  */
@@ -205,7 +230,8 @@ export function createMatcher(customerText: string): (name: MatchText) => number
     const weak = best.some((value) => value > 0 && value < CLEAR_WORD_SIMILARITY);
     return weak ? Math.min(score, MAX_WEAK_SCORE) : score;
   };
-  return (name) => {
+  return (original) => {
+    const name = joinAsSaid(said, original);
     const score = similarity(name);
     const agreement = withoutAgreement(said, name);
     if (agreement === 'opposite') return Math.min(score, MAX_OPPOSITE_SCORE);
@@ -229,8 +255,9 @@ const beginsWithSaid = (said: MatchText, name: MatchText): boolean =>
 function leadingFirst<T>(
   scored: ScoredCandidate<T>[],
   said: MatchText,
-  textOf: (item: T) => MatchText,
+  nameOf: (item: T) => MatchText,
 ): ScoredCandidate<T>[] {
+  const textOf = (item: T) => joinAsSaid(said, nameOf(item));
   const best = Math.max(
     0,
     ...scored

@@ -79,6 +79,21 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     });
   });
 
+  it.each([
+    ['20.000', 20000],
+    ['$ 1.250.000', 1250000],
+    ['20,000 COP', 20000],
+    ['20000.50', 20000.5],
+    [20000, 20000],
+    ['20 mil', null],
+    ['-500', null],
+    ['', null],
+    [null, null],
+  ])('el monto acordado %j se lee como %j', (amount, expected) => {
+    const { payments } = readExtraction({ payments: [{ method: 'Nequi', amount }] }, texts);
+    expect(payments[0].amount).toBe(expected);
+  });
+
   it('nunca falla con una respuesta rara y corrige cantidades imposibles', () => {
     expect(readExtraction(null, texts).lines).toEqual([]);
     expect(readExtraction({ lines: 'x', payments: {}, delivery: [] }, texts).lines).toEqual([]);

@@ -32,11 +32,19 @@ import type { PriceTier } from '../../../../price-tiers/interfaces';
 import { PriceTierCacheService } from '../../../../price-tiers/services/price-tier-cache.service';
 import { ChatOrderLine, ChatOrderMeasure, ChatOrderTaken, lineNote } from './chat-order-lines.utils';
 
-export type ChatOrderIssueKind = 'product' | 'variant' | 'options' | 'measure' | 'blocked';
+export type ChatOrderIssueKind =
+  | 'product'
+  | 'variant'
+  | 'options'
+  | 'measure'
+  | 'blocked'
+  | 'loading';
 
 export interface ChatOrderIssue {
   kind: ChatOrderIssueKind;
   text: string;
+  /** It could not be read: trying again may solve it. */
+  retry?: boolean;
 }
 
 /** What the screen shows of a line once the POS cart priced it. */
@@ -81,7 +89,9 @@ export class ChatOrderCartService {
   private readonly products = signal<ReadonlyMap<number, Product>>(new Map());
   private readonly groups = signal<ReadonlyMap<number, PosProductOptionGroup[]>>(new Map());
   private readonly captures = signal<ReadonlyMap<number, Capture>>(new Map());
-  private readonly failedGroups = signal<ReadonlySet<number>>(new Set());
+  /** Products being read right now: their lines wait, they are not «without add-ons». */
+  private readonly reading = signal<readonly number[]>([]);
+  private readonly failedProducts = signal<ReadonlySet<number>>(new Set());
   private promotions: unknown[] | null = null;
   /** The total on screen may be higher than the one the server saves. */
   readonly promotionsFailed = signal(false);
@@ -117,18 +127,43 @@ export class ChatOrderCartService {
     return (product.product_variants ?? []).filter((variant) => variant.is_active !== false);
   }
 
+  /** Everything needed to sell the chosen products; `shown` are only their options. */
+  async load(chosen: number[], shown: number[] = []): Promise<void> {
+    const ids = [...new Set([...chosen, ...shown])];
+    this.reading.update((current) => [...current, ...ids]);
+    try {
+      await this.loadProducts(ids);
+      await this.loadDetails(chosen);
+    } finally {
+      this.reading.update((current) => {
+        const next = [...current];
+        // One entry per reading: another one of the same product goes on.
+        for (const id of ids) next.splice(next.indexOf(id), 1);
+        return next;
+      });
+    }
+  }
+
   /** Products as the POS lists them; the ones not sellable simply do not come. */
-  async loadProducts(ids: number[]): Promise<void> {
-    const missing = [...new Set(ids)].filter((id) => !this.products().has(id));
+  private async loadProducts(ids: number[]): Promise<void> {
+    const missing = ids.filter((id) => !this.products().has(id));
     if (!missing.length) return;
-    const page = await firstValueFrom(
-      this.productService.searchProducts(
-        { ids: missing, pos_optimized: true, include_stock: true, exclude_plans: true },
-        1,
-        missing.length,
-      ),
-    );
-    this.remember(page.products);
+    try {
+      const page = await firstValueFrom(
+        this.productService.searchProducts(
+          { ids: missing, pos_optimized: true, include_stock: true, exclude_plans: true },
+          1,
+          missing.length,
+        ),
+      );
+      this.remember(page.products);
+      this.failedProducts.update(
+        (set) => new Set([...set].filter((id) => !missing.includes(id))),
+      );
+    } catch (error) {
+      this.failedProducts.update((set) => new Set([...set, ...missing]));
+      throw error;
+    }
   }
 
   async search(query: string): Promise<Product[]> {
@@ -144,8 +179,9 @@ export class ChatOrderCartService {
   }
 
   /** Add-ons and way of measuring of the chosen products. */
-  async loadDetails(ids: number[]): Promise<void> {
-    await Promise.all(
+  private async loadDetails(ids: number[]): Promise<void> {
+    // All of them end before the lines are priced again, also when one fails.
+    const results = await Promise.allSettled(
       [...new Set(ids)].map(async (id) => {
         const product = this.product(id);
         if (!product) return;
@@ -156,6 +192,8 @@ export class ChatOrderCartService {
         ]);
       }),
     );
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   /** The tier while it is still active, with its prices for these lines ready. */
@@ -403,14 +441,15 @@ export class ChatOrderCartService {
 
   private issueOf(line: ChatOrderLine): ChatOrderIssue | null {
     const product = this.product(line.product_id);
+    const reading = line.product_id !== null && this.reading().includes(line.product_id);
     if (!product) {
-      return {
-        kind: 'product',
-        text:
-          line.product_id === null
-            ? 'Elige el producto o quita esta línea.'
-            : 'Este producto ya no está a la venta: elige otro.',
-      };
+      if (line.product_id === null) {
+        return { kind: 'product', text: 'Elige el producto o quita esta línea.' };
+      }
+      if (reading) return { kind: 'loading', text: 'Cargando el producto…' };
+      return this.failedProducts().has(line.product_id)
+        ? { kind: 'product', text: 'No se pudo cargar el producto.', retry: true }
+        : { kind: 'product', text: 'Este producto ya no está a la venta: elige otro.' };
     }
     if (posProductNeedsSchedule(product)) {
       return { kind: 'blocked', text: 'Este servicio necesita fecha y hora: agéndalo en el POS.' };
@@ -422,8 +461,11 @@ export class ChatOrderCartService {
       return { kind: 'blocked', text: 'Este producto no tiene un precio de venta válido.' };
     }
     const id = Number(product.id);
-    if (this.failedGroups().has(id)) {
-      return { kind: 'options', text: 'No se pudieron cargar las adiciones. Intenta de nuevo.' };
+    // Not read yet is not «has none»: it would be sold without charging them.
+    if (!this.groups().has(id) || !this.captures().has(id)) {
+      return reading
+        ? { kind: 'loading', text: 'Cargando las opciones del producto…' }
+        : { kind: 'options', text: 'No se pudieron cargar las opciones del producto.', retry: true };
     }
     const chosen = this.chosenOptions(line);
     for (const group of this.optionGroups(id)) {
@@ -501,9 +543,8 @@ export class ChatOrderCartService {
         ? await firstValueFrom(this.optionsService.getGroupsForProduct(id))
         : [];
       this.groups.update((map) => new Map(map).set(id, groups));
-      this.failedGroups.update((set) => new Set([...set].filter((value) => value !== id)));
     } catch {
-      this.failedGroups.update((set) => new Set(set).add(id));
+      // Without its groups the line says it and offers to try again.
     }
   }
 

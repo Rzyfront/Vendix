@@ -8,6 +8,7 @@ import {
   recordChatOrder,
 } from '../../../orders/order-history/chat-order-origin.util';
 import { CreatePosPaymentDto } from '../../../payments/dto/create-pos-payment.dto';
+import { PRODUCT_NOT_PLAN_WHERE } from '../../../products/services/product-plan.util';
 import { matchPaymentMethod } from './chat-order-payment.util';
 import { ChatOrdersService } from './chat-orders.service';
 import { CreateChatOrderDto } from './dto/chat-orders.dto';
@@ -201,6 +202,13 @@ describe('QUI-1312 · ChatOrdersService', () => {
       const draft = await asUser(() => service.draft(5, { message_ids: [1] }, user));
       expect(draft.lines[0].candidates.map(({ product_id }) => product_id)).toEqual([31, 30]);
       expect(draft.lines[0].status).toBe('doubtful');
+    });
+
+    it('no propone planes de servicios: la ventana no los vende', async () => {
+      const { service, prisma } = setup();
+      await asUser(() => service.draft(5, { message_ids: [1] }, user));
+      const [{ where }] = prisma.products.findMany.mock.calls[0] as any;
+      expect(where).toMatchObject({ state: 'active', AND: [PRODUCT_NOT_PLAN_WHERE] });
     });
 
     it('sin saldo o con la IA caída responde vacío, no error', async () => {

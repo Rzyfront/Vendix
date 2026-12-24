@@ -125,6 +125,7 @@
               (variantRequested)="variantFor.set(line.key)"
               (optionsRequested)="askOptions(line)"
               (measureRequested)="askMeasure(line)"
+              (retryRequested)="retryLines()"
               (tierRemoved)="setTier([line.key], null)"
             ></app-crm-chat-order-line>
           } @empty {
