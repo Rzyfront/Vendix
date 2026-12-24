@@ -121,11 +121,13 @@ const groupIds = (access: SettingsAccess): string[] =>
 const routes = (items: readonly MenuItem[]): string[] =>
   items.flatMap((item) => [...(item.route ? [item.route] : []), ...routes(item.children ?? [])]);
 
+const PAYMENT_METHODS = 'store:payment_methods:manage';
+
 const PEOPLE: Record<string, Person> = {
   dueño: { role: 'owner', panel: {}, industries: ['restaurant', 'hospitality'] },
-  administrador: { role: 'admin', panel: ADMIN, permissions: ['invoicing:read', 'store:payments:view', 'store:templates:read'] },
+  administrador: { role: 'admin', panel: ADMIN, permissions: ['invoicing:read', 'store:payments:view', 'store:templates:read', PAYMENT_METHODS] },
   'administrador sin panel de configuración': { role: 'admin', panel: { ...ADMIN, settings: false } },
-  gerente: { role: 'manager', panel: MANAGER, permissions: ['store:payments:view'], industries: ['restaurant'] },
+  gerente: { role: 'manager', panel: MANAGER, permissions: ['store:payments:view', PAYMENT_METHODS], industries: ['restaurant'] },
   supervisor: { role: 'supervisor', panel: SUPERVISOR, industries: ['restaurant'] },
   cajero: { role: 'cashier', panel: CASHIER },
   contador: { role: 'accountant', panel: ACCOUNTANT, permissions: ['invoicing:read'] },
@@ -232,15 +234,24 @@ describe('Acceso a Configuración por rol', () => {
     }
   });
 
-  // «Métodos de Pago» opens today with the Configuración key alone.
-  it('quien tiene Usuarios ve solo eso y Métodos de pago, como en el menú de hoy', async () => {
-    const access = await accessOf(PEOPLE['solo usuarios']);
-    expect(groupIds(access)).toEqual(['usuarios', 'metodos-pago']);
-    expect(entryIds(access)).toEqual(['usuarios', 'metodos-pago']);
+  it('T37.6 · quien solo maneja Usuarios no ve Métodos de pago; con su permiso, sí', async () => {
+    const person = PEOPLE['solo usuarios'];
+    const access = await accessOf(person);
+    expect(groupIds(access)).toEqual(['usuarios']);
+    expect(entryIds(access)).toEqual(['usuarios']);
+    const permissions = [...person.permissions!, PAYMENT_METHODS];
+    expect(groupIds(await accessOf({ ...person, permissions }))).toEqual(['usuarios', 'metodos-pago']);
+  });
+
+  it('T37.6 · dueño, administrador y gerente conservan Métodos de pago', async () => {
+    for (const name of ['dueño', 'administrador', 'gerente']) {
+      expect(groupIds(await accessOf(PEOPLE[name]))).withContext(name).toContain('metodos-pago');
+    }
   });
 
   it('Cajas se encuentra en el buscador, pero no es una sección (P5)', async () => {
-    const access = await accessOf({ role: 'employee', panel: on('settings', 'settings_cash_registers') });
+    const person: Person = { role: 'employee', panel: on('settings', 'settings_cash_registers') };
+    const access = await accessOf({ ...person, permissions: [PAYMENT_METHODS] });
     expect(entryIds(access)).toContain('cajas');
     expect(groupIds(access)).toEqual(['metodos-pago']);
   });

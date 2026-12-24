@@ -183,6 +183,8 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/reservations/payment-requests': ['store:payment_requests:read'],
   // QUI-1197: módulo Pagos; su API exige `store:payments:view`.
   '/admin/payments': ['store:payments:view'],
+  // T37.6: antes lo veía cualquiera con Configuración; su API exige este permiso.
+  '/admin/settings/payments': ['store:payment_methods:manage'],
   // Vendix Print: equipos, impresoras y reglas. Quien solo imprime no la ve.
   '/admin/tools/vendix-print': ['store:vendix_print:read'],
 };

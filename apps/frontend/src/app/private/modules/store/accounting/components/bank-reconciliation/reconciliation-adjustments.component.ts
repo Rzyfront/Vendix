@@ -65,6 +65,11 @@ const cents = (value: number): number => Math.round(value * 100);
     InputComponent,
   ],
   template: `
+    @if (needsApprover() && cards().length > 0) {
+      <p class="mb-3 text-sm text-text-secondary" data-testid="needs-approver">
+        Solo el dueño o el contador pueden aprobar ajustes.
+      </p>
+    }
     @if (canApprove() && cards().length > 1) {
       <div
         class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface px-3 py-2"
@@ -340,8 +345,10 @@ export class ReconciliationAdjustmentsComponent {
 
   readonly overview = input.required<ReconciliationAdjustments>();
   readonly lines = input.required<ReconciliationReviewLine[]>();
-  /** Tiene permiso de contabilizar y la conciliación sigue abierta. */
+  /** Tiene permiso de aprobar y la conciliación sigue abierta. */
   readonly canApprove = input(false);
+  /** Sigue abierta, pero esta persona no puede aprobar. */
+  readonly needsApprover = input(false);
   readonly busy = input(false);
   readonly approved = output<AdjustmentApproval[]>();
   readonly discarded = output<AdjustmentChoice>();

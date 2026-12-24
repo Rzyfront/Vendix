@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { By } from '@angular/platform-browser';
@@ -84,10 +85,15 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
   let settings: jasmine.SpyObj<StoreSettingsService>;
-  let allowed = true;
+  const allowed = signal(true);
+  /** Permisos que le faltan a quien mira. */
+  const denied = signal<string[]>([]);
+  const owner = signal(false);
 
   const setup = (enabled = true) => {
-    allowed = true;
+    allowed.set(true);
+    denied.set([]);
+    owner.set(false);
     service = jasmine.createSpyObj<BankReconciliationService>(
       'BankReconciliationService',
       [
@@ -163,7 +169,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
               of({ id, code: '530505', name: 'Comisiones', accepts_entries: true }),
           },
         },
-        { provide: AuthFacade, useValue: { hasPermission: () => allowed } },
+        { provide: AuthFacade, useValue: { isOwner: () => owner(), hasPermission: (p: string) => allowed() && !denied().includes(p) } },
         {
           provide: BulkUploadLogService,
           useValue: { confirmDuplicate: () => Promise.resolve(true) },
@@ -710,7 +716,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(service.deleteStatementFile).toHaveBeenCalledOnceWith(5);
       expect(host.textContent).not.toContain('noviembre-inventado.pdf');
 
-      allowed = false;
+      allowed.set(false);
       const other = TestBed.createComponent(StatementFilesComponent);
       other.componentRef.setInput('accountId', 100);
       other.detectChanges();
@@ -1323,7 +1329,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(button('Reabrir')).toBeUndefined();
       TestBed.resetTestingModule();
       render(closed);
-      allowed = false;
+      allowed.set(false);
       fixture.componentInstance.review.set(review(closed));
       fixture.detectChanges();
       expect(button('Reabrir')).toBeUndefined();
@@ -1573,7 +1579,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
 
     it('E3 · sin permiso de contabilizar se ve, pero no se aprueba', () => {
       renderAdjustments({ proposals: [fee()] });
-      allowed = false;
+      allowed.set(false);
       fixture.componentInstance.adjustments.set(
         adjustments({ proposals: [fee()] }),
       );
@@ -1581,6 +1587,28 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(all('proposal').length).toBe(1);
       expect(button('Aprobar')).toBeUndefined();
       expect(button('Descartar')).toBeUndefined();
+    });
+
+    it('T37.7 · quien contabiliza pero no aprueba cruza, ve los ajustes y sabe quién aprueba', () => {
+      const component = renderAdjustments({ proposals: [fee()] });
+      denied.set(['store:accounting:bank_reconciliation:approve_adjustments']);
+      fixture.detectChanges();
+      expect(component.canMatch()).toBeTrue();
+      tab('Ajustes');
+      expect(all('proposal').length).toBe(1);
+      expect(text()).toContain('Solo el dueño o el contador pueden aprobar ajustes.');
+      expect(button('Aprobar')).toBeUndefined();
+      expect(button('Descartar')).toBeUndefined();
+      expect(button('Registrar ajuste')).toBeUndefined();
+    });
+
+    it('T37.7 · el dueño aprueba siempre y no ve el aviso', () => {
+      renderAdjustments({ proposals: [fee()] });
+      denied.set(['store:accounting:bank_reconciliation:approve_adjustments']);
+      owner.set(true);
+      tab('Ajustes');
+      expect(button('Aprobar')).toBeDefined();
+      expect(all('needs-approver').length).toBe(0);
     });
 
     it('E3 · sin contabilidad no hay ajustes ni aunque lleguen', () => {

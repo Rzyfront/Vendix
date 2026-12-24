@@ -285,6 +285,7 @@ const dayLabel = (value: string): string =>
                   [overview]="overview"
                   [lines]="rec.bank_transactions"
                   [canApprove]="canPost()"
+                  [needsApprover]="needsApprover()"
                   [busy]="adjustmentsBusy()"
                   (approved)="approveAdjustments($event)"
                   (discarded)="discardAdjustment($event)"
@@ -852,12 +853,24 @@ export class ReconciliationReviewComponent {
   );
   readonly canMatch = computed(() => this.canEdit() && this.booksReady());
 
-  readonly canPost = computed(
+  /** T37.7: aprobar es del dueño y del contador; cruzar y preparar, de más roles. */
+  private readonly isApprover = computed(
+    () =>
+      this.auth.isOwner() ||
+      this.auth.hasPermission(
+        'store:accounting:bank_reconciliation:approve_adjustments',
+      ),
+  );
+  private readonly adjustable = computed(
     () =>
       this.canMatch() &&
       this.showsAdjustments() &&
-      this.adjustments()?.can_adjust === true &&
-      this.auth.hasPermission('store:accounting:journal_entries:post'),
+      this.adjustments()?.can_adjust === true,
+  );
+  readonly canPost = computed(() => this.adjustable() && this.isApprover());
+  /** Se podrían aprobar, pero no por esta persona. */
+  readonly needsApprover = computed(
+    () => this.adjustable() && !this.isApprover(),
   );
   readonly canAskAi = computed(() => {
     const overview = this.adjustments();

@@ -337,5 +337,28 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh', 'toggle-archived', 'seed', 'create']);
       expect(component.tableActions().map((a) => a.label)).toEqual(['Editar', 'Archivar']);
     });
+
+    it('T37.5 · «Impuestos por Excel» solo en la tienda y con permiso de aprobar', async () => {
+      permissions.set(['store:products:taxes:approve']);
+      setup(page);
+      await fixture.whenStable();
+      const component = fixture.componentInstance;
+      const actions = () => component.dropdownActions().map((a) => a.action);
+      expect(actions()).toContain('tax-excel');
+      component.onActionClick('tax-excel');
+      expect(component.taxExcelOpen()).toBeTrue();
+      component.taxExcelOpen.set(false);
+
+      permissions.set([]);
+      expect(actions()).not.toContain('tax-excel');
+      component.onActionClick('tax-excel');
+      expect(component.taxExcelOpen()).toBeFalse();
+
+      TestBed.resetTestingModule();
+      permissions.set(['store:products:taxes:approve']);
+      setup(page, ORG);
+      await fixture.whenStable();
+      expect(fixture.componentInstance.dropdownActions().map((a) => a.action)).not.toContain('tax-excel');
+    });
   });
 });

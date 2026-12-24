@@ -159,6 +159,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   STORE_SLUG_INVALID:
     'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
   AUTH_PERM_001: 'No tiene permisos para realizar esta acción.',
+  PROD_TAX_APPROVE_001:
+    'Solo el dueño o el contador pueden aprobar cambios de impuestos de varios productos.',
   BANK_ACCOUNT_NOT_FOUND: 'No se encontró la cuenta bancaria.',
   BANK_ACCOUNT_DUPLICATE: 'Ya existe una cuenta bancaria con ese número.',
   BANK_ACCOUNT_ORG_MANAGED:

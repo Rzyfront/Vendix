@@ -40,6 +40,7 @@ import { taxErrorView } from '../../services/tax-request-error';
 import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
 import { ReferenceDocumentsCardComponent } from '../../components/reference-documents-card/reference-documents-card.component';
+import { TaxExcelModalComponent } from '../../../products/components/tax-excel-modal/tax-excel-modal.component';
 import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { OrgFiscalScopeSelectorComponent } from '../../../../organization/shared/components/org-fiscal-scope-selector.component';
@@ -69,6 +70,7 @@ type TaxesStats = TaxCategoryStats;
     PaginationComponent,
     EmptyStateComponent,
     TaxFormModalComponent,
+    TaxExcelModalComponent,
     ReferenceDocumentsCardComponent,
   ],
   templateUrl: './taxes-list-page.component.html',
@@ -104,6 +106,18 @@ export class TaxesListPageComponent implements OnInit {
       !this.readOnly &&
       (!this.isOrganization || this.auth.hasPermission('organization:taxes:delete')),
   );
+
+  /**
+   * T37.5: the accountant approves product taxes but has no product list, so
+   * the Excel lives here too. Store panel only: it works on store products.
+   */
+  readonly canUseTaxExcel = computed(
+    () =>
+      !this.readOnly &&
+      !this.isOrganization &&
+      this.auth.hasPermission('store:products:taxes:approve'),
+  );
+  readonly taxExcelOpen = signal(false);
 
   readonly taxes = signal<TaxCategory[]>([]);
   readonly stats = signal<TaxesStats>({
@@ -148,6 +162,13 @@ export class TaxesListPageComponent implements OnInit {
         ? { label: 'Ver activos', icon: 'list', action: 'toggle-archived' }
         : { label: 'Ver archivados', icon: 'archive', action: 'toggle-archived' },
     );
+    if (this.canUseTaxExcel()) {
+      actions.push({
+        label: 'Impuestos por Excel',
+        icon: 'percent',
+        action: 'tax-excel',
+      });
+    }
     if (this.canCreate()) {
       actions.push(
         { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
@@ -364,6 +385,9 @@ export class TaxesListPageComponent implements OnInit {
         break;
       case 'seed':
         if (this.canCreate()) this.seedDefaults();
+        break;
+      case 'tax-excel':
+        if (this.canUseTaxExcel()) this.taxExcelOpen.set(true);
         break;
       case 'toggle-archived':
         if (this.readOnly) break;
