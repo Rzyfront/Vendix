@@ -97,7 +97,9 @@ export class SettingsSectionPage {
 
   private readonly query = toSignal(this.route.queryParamMap, { initialValue: null });
   private readonly sectionId = toSignal(
-    this.route.paramMap.pipe(map((params) => params.get('section'))),
+    this.route.paramMap.pipe(
+      map((params) => params.get('section') ?? (this.route.snapshot.data['section'] as string)),
+    ),
     { initialValue: null },
   );
   /** Path of the open page; `null` while the tab only has rows. */
@@ -110,11 +112,10 @@ export class SettingsSectionPage {
     { initialValue: null },
   );
 
-  protected readonly tabs = computed(() =>
-    settingsTabs(
-      this.center.sections().find((section) => section.id === this.sectionId())?.groups ?? [],
-    ),
+  protected readonly groups = computed(
+    () => this.center.sections().find((section) => section.id === this.sectionId())?.groups ?? [],
   );
+  protected readonly tabs = computed(() => settingsTabs(this.groups()));
   protected readonly tab = computed(() =>
     requestedTab(
       this.tabs(),

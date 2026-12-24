@@ -25,10 +25,9 @@ import { SETTING_QUERY_PARAM } from '../settings-link';
   host: { class: 'block' },
   template: `
     <div
-      class="flex min-h-16 justify-between px-4 py-3 transition-colors"
+      class="flex min-h-16 justify-between rounded-2xl px-4 py-3 transition-colors"
       [class]="rowClass()"
       [class.bg-primary/10]="highlighted()"
-      [class.rounded-2xl]="highlighted()"
       [attr.data-highlighted]="highlighted() || null"
     >
       <div class="min-w-0 flex-1">
@@ -65,12 +64,12 @@ export class SettingRowComponent {
     () =>
       ({
         inline: 'items-center gap-4',
-        field: 'flex-col gap-2 sm:flex-row sm:items-center sm:gap-4',
+        field: 'flex-col gap-2 md:flex-row md:items-center md:gap-4',
         stacked: 'flex-col gap-2',
       })[this.layout()],
   );
   protected readonly controlClass = computed(
-    () => ({ inline: 'justify-end', field: 'w-full sm:w-64', stacked: '' })[this.layout()],
+    () => ({ inline: 'justify-end', field: 'w-full justify-end md:w-80', stacked: '' })[this.layout()],
   );
 
   private readonly requested = toSignal(

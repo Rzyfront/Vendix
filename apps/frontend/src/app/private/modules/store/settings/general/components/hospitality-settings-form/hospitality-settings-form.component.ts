@@ -278,7 +278,9 @@ export class HospitalitySettingsForm {
         const value = current[key as keyof HospitalitySettings];
         // What is being typed («2.0», «Spa ») already means the current value: leave it alone.
         if (control.dirty && this.outgoing(key, control) === value) continue;
-        if (value !== undefined) (control as FormControl<unknown>).setValue(value, { emitEvent: false });
+        // As text: `app-input` shows the number 0 as empty; `outgoing` sends it back as a number.
+        const shown = value === 0 ? '0' : value;
+        if (value !== undefined) (control as FormControl<unknown>).setValue(shown, { emitEvent: false });
         if (key === 'room_charge_origin') {
           const origin = this.roomChargeOriginControl.value;
           this.originChoice.set(ROOM_CHARGE_ORIGINS.includes(origin) ? origin : OTHER_ORIGIN);

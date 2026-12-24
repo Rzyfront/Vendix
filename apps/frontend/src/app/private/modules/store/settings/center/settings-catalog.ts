@@ -16,6 +16,7 @@
  */
 
 import type { TemplatesChannel } from '../../../../../shared/constants/templates-module.constant';
+import { SETTINGS_CENTER_ROUTE } from './settings-center.constant';
 
 export type SettingsIndustry = 'restaurant' | 'hospitality' | 'gym';
 
@@ -95,7 +96,9 @@ const NOTIFICACIONES = `${GENERAL}/notificaciones`;
 const HOTELERIA = `${GENERAL}/hoteleria`;
 const MESAS = `${GENERAL}/mesas`;
 const AGENDA = '/admin/orders/agenda';
-const ECOMMERCE = '/admin/ecommerce';
+export const ECOMMERCE = '/admin/ecommerce';
+/** Has its own editors: `pages/ecommerce-rules.page.ts`. */
+const COMERCIO = `${SETTINGS_CENTER_ROUTE}/comercio`;
 const AI_AGENTS = '/admin/settings/ai-agents';
 const TEMPLATES = '/admin/settings/templates';
 const TAX_SETUP = '/admin/invoicing/resolutions';
@@ -830,28 +833,32 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         id: 'publicacion',
         label: 'Publicación',
         menu: ECOMMERCE,
-        route: ECOMMERCE,
-        fragment: 'section-publication',
+        route: COMERCIO,
         former: ['Tienda en línea'],
         settings: [
           {
-            id: 'tienda-publicada', name: 'Tienda publicada', hint: 'Encender, apagar y mensaje', keywords: 'activar desactivada',
-            labels: ['Mensaje mientras la tienda está desactivada'],
+            id: 'tienda-publicada', name: 'Tienda publicada', hint: 'Apagada, no recibe pedidos', keywords: 'activar desactivada',
+            labels: ['Tienda activa', 'Mensaje mientras la tienda está desactivada'],
           },
-          { id: 'idioma-moneda-linea', name: 'Idioma, moneda y zona', hint: 'Los que ve tu cliente en línea', keywords: 'horaria' },
+          { id: 'moneda-linea', name: 'Moneda en línea', hint: 'La que ve tu cliente', keywords: 'pesos cop' },
+          { id: 'idioma-linea', name: 'Idioma en línea', hint: 'El que ve tu cliente' },
+          { id: 'zona-linea', name: 'Zona horaria en línea', hint: 'Para mostrar disponibilidad' },
         ],
       },
       {
         id: 'carrito-pago',
         label: 'Carrito y pago',
         menu: ECOMMERCE,
-        route: ECOMMERCE,
-        fragment: 'section-cart',
+        route: COMERCIO,
         former: ['Tienda en línea', 'Checkout'],
         settings: [
           {
             id: 'compra-registro', name: 'Compra con registro', hint: 'Pedir cuenta para comprar', keywords: 'requerir invitado',
             labels: ['Requerir registro'],
+          },
+          {
+            id: 'reservas-invitado', name: 'Reservar sin cuenta', hint: 'Con nombre, correo y teléfono', keywords: 'booking invitado',
+            labels: ['Permitir reservas sin iniciar sesión'],
           },
           {
             id: 'pedido-whatsapp', name: 'Pedido por WhatsApp', hint: 'Terminar la compra en el chat', keywords: 'checkout número',
@@ -862,8 +869,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             labels: ['Soporte de pago obligatorio'],
           },
           {
-            id: 'limites-carrito', name: 'Límites del carrito', hint: 'Cantidad y vencimiento', keywords: 'máximo expiración',
-            labels: ['Expiración (horas)', 'Cantidad máxima por item'],
+            id: 'maximo-producto', name: 'Máximo por producto', hint: '0 es sin límite', keywords: 'límites carrito unidades',
+            labels: ['Cantidad máxima por item'],
+          },
+          {
+            id: 'vencimiento-carrito', name: 'Vencimiento del carrito', hint: 'En horas; 0 es nunca', keywords: 'límites expira',
+            labels: ['Expiración (horas)'],
           },
           {
             id: 'impuestos-carrito', name: 'Impuestos en el carrito', hint: 'Mostrar el detalle', keywords: 'iva',
@@ -871,11 +882,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           },
           {
             id: 'sugerencias', name: 'Sugerencias antes de pagar', hint: 'Productos que suelen olvidar', keywords: 'recomendados',
-            labels: ['Sugerir productos antes de pagar', 'Categorías a sugerir', 'Productos puntuales'],
-          },
-          {
-            id: 'reservas-invitado', name: 'Reservar sin cuenta', hint: 'Solo con nombre y contacto', keywords: 'booking invitado',
-            labels: ['Permitir reservas sin iniciar sesión'],
+            labels: ['Sugerir productos antes de pagar', 'Título del paso', 'Categorías a sugerir', 'Productos puntuales'],
           },
         ],
       },
@@ -883,38 +890,35 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         id: 'catalogo',
         label: 'Catálogo',
         menu: ECOMMERCE,
-        route: ECOMMERCE,
-        fragment: 'section-catalog',
+        route: COMERCIO,
         former: ['Tienda en línea'],
         settings: [
           {
             id: 'productos-agotados', name: 'Productos agotados', hint: 'Mostrarlos en la tienda', keywords: 'sin stock',
             labels: ['Mostrar productos sin stock'],
           },
+          { id: 'variantes-linea', name: 'Variantes en línea', hint: 'Talla, color y más', labels: ['Mostrar variantes'] },
           {
-            id: 'variantes-resenas', name: 'Variantes y reseñas', hint: 'Qué muestra cada producto', keywords: 'calificación relacionados',
-            labels: [
-              'Permitir reseñas', 'Mostrar variantes', 'Productos relacionados', 'Productos por página',
-              'Permitir elegir presentación de venta', 'Mostrar tiempo de preparación',
-            ],
+            id: 'resenas', name: 'Reseñas', hint: 'Tus clientes califican', keywords: 'calificación opiniones',
+            labels: ['Permitir reseñas'],
+          },
+          { id: 'productos-relacionados', name: 'Productos relacionados', hint: 'Sugerir parecidos', keywords: 'similares' },
+          {
+            id: 'presentacion-linea', name: 'Presentación de venta', hint: 'El cliente elige bulto, kilo o rollo', keywords: 'unidad',
+            labels: ['Permitir elegir presentación de venta'],
           },
           {
-            id: 'filtros-linea', name: 'Filtros', hint: 'Cómo buscan tus clientes', keywords: 'rápidos avanzados',
-            labels: ['Habilitar filtros', 'Activar filtros rápidos'],
+            id: 'preparacion-linea', name: 'Preparación en línea', hint: 'Minutos aproximados en cada producto',
+            labels: ['Mostrar tiempo de preparación'],
           },
-        ],
-      },
-      {
-        id: 'diseno-linea',
-        label: 'Diseño',
-        menu: ECOMMERCE,
-        route: ECOMMERCE,
-        fragment: 'section-design',
-        former: ['Tienda en línea'],
-        settings: [
+          { id: 'productos-pagina', name: 'Productos por página', hint: 'De 1 a 100' },
           {
-            id: 'diseno-linea', name: 'Diseño de la tienda en línea', hint: 'Inicio, slider, marca y pie de página', keywords: 'banner footer redes qr',
-            labels: ['Secciones del Inicio', 'Platos fuera de horario', 'Slider Principal', 'Configuración del Footer', 'Logo de la tienda online', 'Mostrar el logo de la tienda en el slider'],
+            id: 'filtros-linea', name: 'Filtros', hint: 'Por precio, marca y más', keywords: 'avanzados',
+            labels: ['Habilitar filtros'],
+          },
+          {
+            id: 'filtros-rapidos', name: 'Filtros rápidos', hint: 'Categorías con un toque', keywords: 'barra',
+            labels: ['Activar filtros rápidos'],
           },
         ],
       },
@@ -922,16 +926,16 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         id: 'pedido-publico',
         label: 'Seguimiento del pedido',
         menu: ECOMMERCE,
-        route: ECOMMERCE,
-        fragment: 'section-public-order',
-        former: ['Tienda en línea'],
+        route: COMERCIO,
+        former: ['Tienda en línea', 'Visibilidad del Pedido Público'],
         settings: [
           {
-            id: 'seguimiento-pedido', name: 'Seguimiento del pedido', hint: 'Avance y tiempo estimado', keywords: 'barra preparación eta',
-            labels: [
-              'Visibilidad del Pedido Público', 'Ocultar tiempo estimado de preparación',
-              'Ocultar barra de seguimiento',
-            ],
+            id: 'ocultar-tiempo', name: 'Ocultar tiempo estimado', hint: 'El cliente no ve cuánto falta', keywords: 'eta',
+            labels: ['Ocultar tiempo estimado de preparación'],
+          },
+          {
+            id: 'ocultar-avance', name: 'Ocultar barra de avance', hint: 'El cliente no ve el progreso', keywords: 'estado',
+            labels: ['Ocultar barra de seguimiento'],
           },
         ],
       },
@@ -939,14 +943,35 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         id: 'adiciones',
         label: 'Adiciones',
         menu: GENERAL,
-        route: VENTA,
-        fragment: 'section-scheduled-orders',
+        route: COMERCIO,
         industryModule: 'orders_scheduled',
         former: ['General › Venta'],
         settings: [
           {
             id: 'adiciones-linea', name: 'Adiciones en línea', hint: 'El cliente personaliza su pedido', keywords: 'extras toppings',
             labels: ['Permitir adiciones en la tienda en línea'],
+          },
+        ],
+      },
+      {
+        // Visual, so it stays in Tienda en línea (P3).
+        id: 'diseno-linea',
+        label: 'Tienda en línea',
+        menu: ECOMMERCE,
+        route: ECOMMERCE,
+        fragment: 'section-design',
+        searchOnly: true,
+        settings: [
+          {
+            id: 'diseno-linea', name: 'Diseño de la tienda en línea', hint: 'Inicio, slider, marca y pie de página',
+            keywords: 'banner footer redes qr facebook instagram tiktok favicon portada',
+            labels: [
+              'Secciones del Inicio', 'Platos fuera de horario', 'Slider Principal', 'Configuración del Footer',
+              'Logo de la tienda online', 'Mostrar el logo de la tienda en el slider', 'Colores de la Marca',
+              'QR de la tienda online', 'Preguntas frecuentes', 'Sobre nosotros', 'Política de devoluciones',
+              'Información de envíos', 'Correo de soporte', 'Frase del footer', 'Redes sociales',
+              'Mostrar «Tienda creada con Vendix» en el pie',
+            ],
           },
         ],
       },

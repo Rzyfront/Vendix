@@ -1067,3 +1067,40 @@ export class UpdateStoreAvailabilityDto {
   @MaxLength(280)
   unavailable_message?: string;
 }
+
+/**
+ * QUI-1228 — operating rules shared by every sales app of the store
+ * (Configuración › Comercio electrónico). Only what is sent changes. Nothing
+ * visual (home, slider, brand, footer) is accepted here.
+ */
+export class UpdateEcommerceRulesDto {
+  @ApiPropertyOptional({ type: EcommerceGeneralDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EcommerceGeneralDto)
+  general?: EcommerceGeneralDto;
+
+  @ApiPropertyOptional({ type: EcommerceCatalogDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EcommerceCatalogDto)
+  catalog?: EcommerceCatalogDto;
+
+  @ApiPropertyOptional({ type: EcommerceCartDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EcommerceCartDto)
+  cart?: EcommerceCartDto;
+
+  @ApiPropertyOptional({ type: EcommerceCheckoutDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EcommerceCheckoutDto)
+  checkout?: EcommerceCheckoutDto;
+
+  @ApiPropertyOptional({ type: EcommerceOrdersDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EcommerceOrdersDto)
+  orders?: EcommerceOrdersDto;
+}
