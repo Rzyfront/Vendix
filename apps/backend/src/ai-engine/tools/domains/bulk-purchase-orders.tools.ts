@@ -1,0 +1,743 @@
+import { BadRequestException } from '@nestjs/common';
+import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { PurchaseOrdersService } from '../../../domains/store/orders/purchase-orders/purchase-orders.service';
+import { CreatePurchaseOrderDto } from '../../../domains/store/orders/purchase-orders/dto/create-purchase-order.dto';
+import {
+  approvedState,
+  asideNote,
+  bulkPreviewError,
+  describeAside,
+  INTERRUPTED,
+  isRefusal,
+  MAX_BULK_ITEMS,
+  notApplied,
+  pesos,
+  plural,
+  quantityText,
+  SetAside,
+  toNumberOrNull,
+  toolError,
+} from './bulk-write.helpers';
+import { readBack } from './read-back';
+import {
+  cleanString,
+  describeError,
+  toPositiveInt,
+  toValidatedDto,
+} from './tool-write-helpers';
+
+/**
+ * Varias órdenes de compra en UNA aprobación: una por proveedor, todas en
+ * borrador. La lista la dicta la persona o sale de lo que está por agotarse.
+ *
+ * Lo que se aprueba son cantidades y costos concretos, así que quedan firmados
+ * con la propuesta: al aplicar no se vuelve a sugerir nada. Lo que mientras
+ * tanto ya entró en otra orden se aparta, para no pedirlo dos veces.
+ */
+
+export interface BulkPurchaseOrderToolDeps {
+  purchaseOrdersService: PurchaseOrdersService;
+}
+
+type Context = Awaited<
+  ReturnType<PurchaseOrdersService['loadBulkPurchaseContextForAgent']>
+>;
+
+const LABEL = 'Órdenes de compra';
+const DOMAIN = 'purchasing';
+const READ_STOCK = 'store:inventory:stock_levels:read';
+
+interface PurchaseLine {
+  key: string;
+  productId: number;
+  variantId: number | null;
+  label: string;
+  /** En unidad de compra, como la pide la orden. */
+  quantity: number;
+  unit: string | null;
+  /** Costo por unidad de compra, sin impuestos. */
+  price: number;
+  /** Disponible hoy; solo cuando sale de lo que está por agotarse. */
+  available: number | null;
+  /** Órdenes sin terminar que ya traen el producto. */
+  onOrder: Array<{ id: number; number: string }>;
+}
+
+interface PurchaseGroup {
+  supplier: { id: number; name: string };
+  lines: PurchaseLine[];
+}
+
+interface PurchasePlan {
+  location: { id: number; name: string };
+  groups: PurchaseGroup[];
+  aside: SetAside[];
+  /** Por agotarse que no cupieron en esta aprobación. */
+  left: number;
+}
+
+type PlanResult =
+  | { ok: true; plan: PurchasePlan }
+  | { ok: false; message: string; nextStep?: string };
+
+interface WantedLine {
+  product_id: number;
+  product_variant_id: number | null;
+  supplier_id: number | null;
+  /** `null`: la sugerida. */
+  quantity: number | null;
+  unit_price: number | null;
+  available: number | null;
+  needed: number | null;
+}
+
+/** Lo firmado: exactamente lo que se va a pedir y lo ya pedido al proponerlo. */
+interface ApprovedPurchase {
+  location_id: number;
+  lines: Array<[number, number | null, number, number, number]>;
+  on_order: Record<string, number[]>;
+  aside: SetAside[];
+}
+
+const keyOf = (productId: number, variantId: number | null) =>
+  `${productId}:${variantId ?? 0}`;
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+const totalOf = (lines: readonly PurchaseLine[]) =>
+  round2(lines.reduce((sum, line) => sum + line.quantity * line.price, 0));
+
+const allLines = (plan: PurchasePlan) =>
+  plan.groups.flatMap((group) => group.lines);
+
+function canReadStock(): boolean {
+  const context = RequestContextService.getContext();
+  if (!context) return false;
+  if (context.is_super_admin) return true;
+  const held = context.permissions?.length
+    ? context.permissions
+    : (context.roles ?? []);
+  return held.includes(READ_STOCK);
+}
+
+function planLine(
+  context: Context,
+  wanted: WantedLine,
+): { supplierId: number; line: PurchaseLine } | SetAside {
+  const product = context.products.find((row) => row.id === wanted.product_id);
+  if (!product) {
+    return {
+      label: `Producto ${wanted.product_id || 'sin id'}`,
+      reason: 'no se encontró en esta tienda',
+    };
+  }
+  const variants: any[] = product.product_variants ?? [];
+  const variant = variants.find((row) => row.id === wanted.product_variant_id);
+  const base = product.sku ? `${product.name} (${product.sku})` : product.name;
+  const label = variant
+    ? `${base} — ${variant.name ?? variant.sku ?? `variante ${variant.id}`}`
+    : String(base);
+  const aside = (reason: string): SetAside => ({ label, reason });
+
+  if (product.state === 'archived') return aside('está archivado');
+  if (wanted.product_variant_id && !variant) {
+    return aside(
+      `la variante ${wanted.product_variant_id} no es de este producto`,
+    );
+  }
+  if (variants.length && !variant) {
+    return aside(
+      `falta decir cuál variante (${variants
+        .slice(0, 10)
+        .map((row) => `${row.name ?? row.sku ?? 'variante'}, id ${row.id}`)
+        .join('; ')})`,
+    );
+  }
+  if (product.uom_block) {
+    return aside(
+      'no tiene bien configurada su unidad de compra, y así no se podría recibir',
+    );
+  }
+
+  const links = context.supplier_links.filter(
+    (row) => row.product_id === product.id,
+  );
+  const supplierId = wanted.supplier_id ?? links[0]?.supplier_id ?? null;
+  if (!supplierId) return aside('no tiene proveedor: falta decir a cuál pedirlo');
+  const supplier = context.suppliers.find((row) => row.id === supplierId);
+  if (!supplier) {
+    return aside(`el proveedor ${supplierId} no se encontró en esta tienda`);
+  }
+  if (supplier.state !== 'active') {
+    return aside(`su proveedor ${supplier.name} no está activo`);
+  }
+  const link = links.find((row) => row.supplier_id === supplierId);
+
+  const factor = Number(product.purchase_factor ?? 1);
+  let { quantity } = wanted;
+  if (quantity === null && wanted.needed !== null) {
+    // Lo que falta está en unidades de inventario; la orden pide cajas o kilos.
+    quantity = Math.max(
+      Math.ceil(wanted.needed / factor),
+      link?.min_order_qty ?? 1,
+    );
+  }
+  if (quantity === null || !Number.isInteger(quantity) || quantity < 1) {
+    return aside('la cantidad debe ser un número entero mayor que cero');
+  }
+
+  const variantId = variant ? variant.id : null;
+  const last = context.last_costs.find(
+    (row) =>
+      row.supplier_id === supplierId &&
+      row.product_id === product.id &&
+      (row.product_variant_id ?? null) === variantId,
+  );
+  const stored =
+    link?.cost_per_unit ||
+    toNumberOrNull(variant?.cost_price) ||
+    toNumberOrNull(product.cost_price);
+  const price =
+    wanted.unit_price ??
+    last?.unit_price ??
+    (stored ? stored * factor : null);
+  if (price === null) return aside('no tiene costo registrado: falta decirlo');
+  if (price < 0) return aside('el costo no puede ser negativo');
+
+  const seen = new Map(
+    context.on_order
+      .filter(
+        (row) =>
+          row.product_id === product.id &&
+          (row.product_variant_id ?? null) === variantId,
+      )
+      .map((row) => [row.purchase_order_id, row.order_number]),
+  );
+  return {
+    supplierId,
+    line: {
+      key: keyOf(product.id, variantId),
+      productId: product.id,
+      variantId,
+      label,
+      quantity,
+      unit: product.purchase_uom?.code ?? null,
+      price: round2(price),
+      available: wanted.available,
+      onOrder: [...seen].map(([id, number]) => ({ id, number })),
+    },
+  };
+}
+
+export function createBulkPurchaseOrderTools(
+  deps: BulkPurchaseOrderToolDeps,
+): RegisteredTool[] {
+  const { purchaseOrdersService } = deps;
+
+  async function resolvePlan(
+    args: Record<string, any>,
+    storeId: number | undefined,
+    approved: ApprovedPurchase | null,
+  ): Promise<PlanResult> {
+    const fail = (message: string, nextStep?: string): PlanResult => ({
+      ok: false,
+      message,
+      nextStep,
+    });
+    if (!storeId) {
+      return fail(
+        'Sin tienda en contexto: las órdenes de compra se crean siempre dentro de una tienda.',
+      );
+    }
+    const items: any[] = Array.isArray(args.items) ? args.items : [];
+    const fromLowStock = !approved && args.from_low_stock === true;
+    if (!approved && !items.length === !fromLowStock) {
+      return fail(
+        'Di qué pedir: items (la lista) o from_low_stock: true (lo que está por agotarse), uno de los dos.',
+      );
+    }
+    if (items.length > MAX_BULK_ITEMS) {
+      return fail(
+        `Caben hasta ${MAX_BULK_ITEMS} productos por aprobación y llegaron ${items.length}.`,
+        `Parte la lista en grupos de ${MAX_BULK_ITEMS} y propón el primero.`,
+      );
+    }
+    if (fromLowStock && !canReadStock()) {
+      return fail(
+        'Tu rol no permite ver las existencias, así que no puedo calcular qué está por agotarse.',
+        'Pide la lista de productos y cantidades, o el permiso a quien administra los usuarios.',
+      );
+    }
+
+    const onlySupplier = toPositiveInt(args.supplier_id);
+    let wanted: WantedLine[] = approved
+      ? approved.lines.map(
+          ([product_id, product_variant_id, supplier_id, quantity, price]) => ({
+            product_id,
+            product_variant_id,
+            supplier_id,
+            quantity,
+            unit_price: price,
+            available: null,
+            needed: null,
+          }),
+        )
+      : items.map((item) => ({
+          product_id: toPositiveInt(item?.product_id) ?? 0,
+          product_variant_id: toPositiveInt(item?.product_variant_id),
+          supplier_id: toPositiveInt(item?.supplier_id) ?? onlySupplier,
+          quantity: toNumberOrNull(item?.quantity),
+          unit_price: toNumberOrNull(item?.unit_price),
+          available: null,
+          needed: null,
+        }));
+
+    const context = await purchaseOrdersService.loadBulkPurchaseContextForAgent({
+      product_ids: wanted.map((row) => row.product_id).filter(Boolean),
+      supplier_ids: [
+        ...wanted.map((row) => row.supplier_id),
+        onlySupplier,
+      ].filter((id): id is number => !!id),
+      ...(fromLowStock && {
+        low_stock: { category_id: toPositiveInt(args.category_id) },
+      }),
+    });
+
+    const askedLocation = approved?.location_id ?? args.location_id;
+    const location = askedLocation
+      ? context.locations.find((row) => row.id === Number(askedLocation))
+      : (context.locations.find((row) => row.is_default) ??
+        (context.locations.length === 1 ? context.locations[0] : undefined));
+    if (!location) {
+      const options = context.locations
+        .map((row) => `${row.name} (id ${row.id})`)
+        .join('; ');
+      return fail(
+        askedLocation
+          ? `La bodega ${askedLocation} no existe o no está activa en esta tienda.`
+          : 'Falta saber en qué bodega se recibe la mercancía.',
+        options
+          ? `Pregunta en cuál y pasa su location_id: ${options}.`
+          : 'La tienda no tiene bodegas activas: hay que crear una primero.',
+      );
+    }
+    if (onlySupplier && !context.suppliers.some((r) => r.id === onlySupplier)) {
+      return fail(
+        `El proveedor ${onlySupplier} no existe en esta tienda.`,
+        'Búscalo con find_supplier.',
+      );
+    }
+
+    if (fromLowStock) {
+      wanted = context.low_stock.map((row) => ({
+        product_id: row.product_id,
+        product_variant_id: row.product_variant_id,
+        supplier_id: null,
+        quantity: null,
+        unit_price: null,
+        available: row.available,
+        needed: row.needed,
+      }));
+      if (onlySupplier) {
+        const main = new Map<number, number>();
+        for (const link of context.supplier_links) {
+          if (!main.has(link.product_id)) {
+            main.set(link.product_id, link.supplier_id);
+          }
+        }
+        wanted = wanted.filter(
+          (row) => main.get(row.product_id) === onlySupplier,
+        );
+      }
+      if (!wanted.length) {
+        return fail(
+          `No hay productos por agotarse${onlySupplier ? ' de ese proveedor' : ''}: no hace falta pedir nada.`,
+        );
+      }
+    }
+
+    const plan: PurchasePlan = {
+      location,
+      groups: [],
+      aside: [...(approved?.aside ?? [])],
+      left: 0,
+    };
+    const times = new Map<string, number>();
+    const wantedKey = (row: WantedLine) =>
+      keyOf(row.product_id, row.product_variant_id);
+    for (const row of wanted) {
+      times.set(wantedKey(row), (times.get(wantedKey(row)) ?? 0) + 1);
+    }
+    const groups = new Map<number, PurchaseGroup>();
+    let count = 0;
+    for (const row of wanted) {
+      const outcome = planLine(context, row);
+      if ('reason' in outcome) {
+        plan.aside.push(outcome);
+        continue;
+      }
+      const { line, supplierId } = outcome;
+      if ((times.get(wantedKey(row)) ?? 0) > 1) {
+        if (!plan.aside.some((entry) => entry.label === line.label)) {
+          plan.aside.push({
+            label: line.label,
+            reason: 'viene repetido en la lista',
+          });
+        }
+        continue;
+      }
+      const known = approved?.on_order[line.key] ?? [];
+      const added = line.onOrder.filter(({ id }) => !known.includes(id));
+      // Lo sugerido nunca repite; lo que dictó la persona solo se le avisa.
+      if (added.length && (fromLowStock || approved)) {
+        plan.aside.push({
+          label: line.label,
+          reason: `ya viene en ${added.map(({ number }) => number).join(', ')}`,
+        });
+        continue;
+      }
+      if (count >= MAX_BULK_ITEMS) {
+        plan.left += 1;
+        continue;
+      }
+      count += 1;
+      const group = groups.get(supplierId) ?? {
+        supplier: context.suppliers.find((entry) => entry.id === supplierId)!,
+        lines: [],
+      };
+      group.lines.push(line);
+      groups.set(supplierId, group);
+    }
+    plan.groups = [...groups.values()].sort((a, b) =>
+      a.supplier.name.localeCompare(b.supplier.name, 'es'),
+    );
+    if (!plan.groups.length) {
+      return fail(
+        `No hay nada para pedir. ${describeAside(plan.aside)}.`,
+        'Aclara estas dudas con la persona en un solo mensaje y vuelve a llamar una vez con la lista completa.',
+      );
+    }
+    return { ok: true, plan };
+  }
+
+  function buildDto(
+    plan: PurchasePlan,
+    group: PurchaseGroup,
+    args: Record<string, any>,
+  ) {
+    return toValidatedDto(CreatePurchaseOrderDto, {
+      supplier_id: group.supplier.id,
+      location_id: plan.location.id,
+      items: group.lines.map((line) => ({
+        product_id: line.productId,
+        ...(line.variantId && { product_variant_id: line.variantId }),
+        quantity: line.quantity,
+        unit_price: line.price,
+      })),
+      ...(cleanString(args.expected_date) && {
+        expected_date: cleanString(args.expected_date),
+      }),
+      ...(cleanString(args.notes) && { notes: cleanString(args.notes) }),
+    });
+  }
+
+  function previewOf(
+    plan: PurchasePlan,
+    args: Record<string, any>,
+  ): ToolPreview {
+    const lines = allLines(plan);
+    const repeated = lines.filter((line) => line.onOrder.length);
+    const free = lines.filter((line) => line.price === 0);
+    const warnings = [
+      repeated.length
+        ? `⚠ Ya vienen en otra orden sin terminar: ${repeated
+            .map(
+              (line) =>
+                `${line.label} (${line.onOrder.map(({ number }) => number).join(', ')})`,
+            )
+            .join('; ')}.`
+        : null,
+      free.length
+        ? `⚠ Van con costo 0: ${free.map((line) => line.label).join(', ')}.`
+        : null,
+      plan.left
+        ? `Quedan ${plan.left} por agotarse para otra tanda: caben ${MAX_BULK_ITEMS} por aprobación.`
+        : null,
+      asideNote(plan.aside),
+    ].filter((note): note is string => note !== null);
+    const orders = plural(
+      plan.groups.length,
+      'orden de compra en borrador',
+      'órdenes de compra en borrador',
+    );
+    return {
+      status: warnings.length ? 'warning' : 'ok',
+      target: orders,
+      label: `Crear ${orders}`,
+      changes: plan.groups.flatMap((group) => [
+        {
+          field: `supplier:${group.supplier.id}`,
+          label: `Orden para ${group.supplier.name}`,
+          from: null,
+          to: `${plural(group.lines.length, 'producto', 'productos')}, ${pesos(totalOf(group.lines))}`,
+        },
+        ...group.lines.map((line) => ({
+          field: `line:${group.supplier.id}:${line.key}`,
+          label: line.label,
+          from:
+            line.available === null
+              ? null
+              : `Quedan ${quantityText(line.available)}`,
+          to: `Pedir ${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${pesos(line.price)} = ${pesos(totalOf([line]))}`,
+        })),
+      ]),
+      message: [
+        `Se reciben en ${plan.location.name}. Total ${pesos(totalOf(lines))}, sin impuestos.${cleanString(args.expected_date) ? ` Entrega esperada: ${cleanString(args.expected_date)}.` : ''} Quedan en borrador: aprobarlas y recibirlas es otro paso.`,
+        ...warnings,
+      ].join(' '),
+      domain: DOMAIN,
+      approvedState: {
+        location_id: plan.location.id,
+        lines: plan.groups.flatMap((group) =>
+          group.lines.map((line): ApprovedPurchase['lines'][number] => [
+            line.productId,
+            line.variantId,
+            group.supplier.id,
+            line.quantity,
+            line.price,
+          ]),
+        ),
+        on_order: Object.fromEntries(
+          repeated.map((line) => [line.key, line.onOrder.map(({ id }) => id)]),
+        ),
+        aside: plan.aside,
+      } satisfies ApprovedPurchase as Record<string, unknown>,
+    };
+  }
+
+  /** NO es atómico: cada orden se guarda aparte y se dice cuál no quedó. */
+  async function applyPlan(
+    plan: PurchasePlan,
+    args: Record<string, any>,
+    signal: AbortSignal | undefined,
+  ): Promise<string> {
+    const created: Array<{ id: number; group: PurchaseGroup }> = [];
+    const failed: SetAside[] = [];
+    // Una falla que no sea un rechazo pudo alcanzar a guardar.
+    let certain = true;
+    for (const group of plan.groups) {
+      const label = `Orden para ${group.supplier.name}`;
+      if (signal?.aborted) {
+        failed.push({ label, reason: INTERRUPTED });
+        continue;
+      }
+      try {
+        const checked = buildDto(plan, group, args);
+        if (!checked.ok) throw new BadRequestException(checked.message);
+        const order = await purchaseOrdersService.create(checked.dto);
+        created.push({ id: order.id, group });
+      } catch (error) {
+        certain &&= isRefusal(error);
+        failed.push({ label, reason: describeError(error).message });
+      }
+    }
+    if (!created.length) {
+      return (certain ? notApplied : toolError)(
+        `No se creó ninguna orden. ${describeAside(failed)}.`,
+        'Explica la razón; no repitas la misma propuesta sin corregirla.',
+      );
+    }
+    const orders: Array<Record<string, unknown>> = [];
+    for (const { id, group } of created) {
+      orders.push({
+        purchase_order_id: id,
+        proveedor: group.supplier.name,
+        ...(await readBack(
+          () => purchaseOrdersService.findOne(id),
+          (saved) => ({
+            numero: saved.order_number,
+            estado: saved.status,
+            productos: saved.purchase_order_items.length,
+            total: Number(saved.total_amount ?? 0),
+          }),
+          'get_purchase_order',
+        )),
+      });
+    }
+    return JSON.stringify({
+      // De primeros a propósito: `undo` los lee aunque la respuesta se recorte.
+      purchase_order_ids: created.map(({ id }) => id),
+      summary: [
+        `${created.length} de ${plural(plan.groups.length, 'orden quedó creada', 'órdenes quedaron creadas')} en borrador`,
+        failed.length ? `${failed.length} fallaron y NO se crearon` : '',
+        plan.aside.length ? `${plan.aside.length} se apartaron` : '',
+      ]
+        .filter(Boolean)
+        .join('; ')
+        .concat('.'),
+      ordenes: orders,
+      ...(failed.length && { fallaron: describeAside(failed) }),
+      ...(plan.aside.length && { apartados: describeAside(plan.aside) }),
+      next_step:
+        'Cuenta las órdenes creadas y lo que quedó por fuera. Se aprueban o reciben con approve_receive_purchase_order, solo si la persona lo pide.',
+    });
+  }
+
+  return [
+    {
+      name: 'create_purchase_orders',
+      version: '1',
+      domain: DOMAIN,
+      requiresConfirmation: true,
+      description:
+        'Arma de una vez las órdenes de compra de hasta 100 productos, una por proveedor, todas en borrador. Úsala para «pide lo que se está agotando», «hazme los pedidos de la semana» o una lista de productos de varios proveedores. No la uses para editar o cancelar una orden (manage_purchase_orders) ni para recibir mercancía (approve_receive_purchase_order). Requiere from_low_stock: true, o items con product_id y cantidad; proveedor, costo y bodega se completan con lo que la tienda ya tiene. Devuelve cada orden con su número y total; aparta lo que no tiene proveedor o costo, y lo que ya viene en camino. Propónla como ÚNICO paso de propose_write_batch: así la tarjeta ofrece Deshacer.',
+      parameters: {
+        type: 'object',
+        properties: {
+          from_low_stock: {
+            type: 'boolean',
+            description:
+              'true: pide lo que está en su mínimo o por debajo, con la cantidad de reorden de cada producto.',
+          },
+          items: {
+            type: 'array',
+            minItems: 1,
+            maxItems: MAX_BULK_ITEMS,
+            description:
+              'La lista completa, en vez de from_low_stock. Se reparte sola por proveedor.',
+            items: {
+              type: 'object',
+              properties: {
+                product_id: { type: 'number' },
+                product_variant_id: {
+                  type: 'number',
+                  description: 'Obligatorio si el producto tiene variantes.',
+                },
+                quantity: {
+                  type: 'number',
+                  description:
+                    'Entero, en la unidad en que se compra (cajas, kilos).',
+                },
+                unit_price: {
+                  type: 'number',
+                  description:
+                    'Costo sin impuestos. Si falta, el último que cobró ese proveedor.',
+                },
+                supplier_id: {
+                  type: 'number',
+                  description: 'Si falta, su proveedor preferido.',
+                },
+              },
+              required: ['product_id', 'quantity'],
+            },
+          },
+          supplier_id: {
+            type: 'number',
+            description:
+              'Con from_low_stock, solo lo de ese proveedor; con items, el proveedor de todos.',
+          },
+          category_id: {
+            type: 'number',
+            description: 'Con from_low_stock, solo esa categoría.',
+          },
+          location_id: {
+            type: 'number',
+            description:
+              'Bodega donde se recibe. Si falta, la principal de la tienda.',
+          },
+          expected_date: {
+            type: 'string',
+            description: 'Entrega esperada (YYYY-MM-DD).',
+          },
+          notes: { type: 'string', description: 'Nota para todas.' },
+        },
+      },
+      discovery: {
+        examples: [
+          {
+            intent: 'Pedir a cada proveedor lo que está por agotarse',
+            arguments: { from_low_stock: true },
+          },
+        ],
+        dependencies: ['find_products', 'find_supplier'],
+      },
+      // Cancelar va incluido porque es lo que hace «Deshacer».
+      requiredPermissions: [
+        'store:orders:purchase_orders:create',
+        'store:orders:purchase_orders:cancel',
+      ],
+      preview: async (args, context): Promise<ToolPreview> => {
+        const resolved = await resolvePlan(args, context.store_id, null);
+        if (!resolved.ok) {
+          return bulkPreviewError(
+            LABEL,
+            DOMAIN,
+            [resolved.message, resolved.nextStep].filter(Boolean).join(' '),
+          );
+        }
+        for (const group of resolved.plan.groups) {
+          const checked = buildDto(resolved.plan, group, args);
+          if (!checked.ok) return bulkPreviewError(LABEL, DOMAIN, checked.message);
+        }
+        return previewOf(resolved.plan, args);
+      },
+      handler: async (args, context) => {
+        try {
+          const resolved = await resolvePlan(
+            args,
+            context.store_id,
+            approvedState<ApprovedPurchase>(args),
+          );
+          if (!resolved.ok) {
+            return notApplied(resolved.message, resolved.nextStep);
+          }
+          return await applyPlan(resolved.plan, args, context.signal);
+        } catch (error) {
+          return toolError(
+            `No se pudieron crear las órdenes: ${describeError(error).message}`,
+            'Comprueba con list_purchase_orders si alguna alcanzó a crearse antes de volver a proponer.',
+          );
+        }
+      },
+      compensate: {
+        label: 'Cancelar las órdenes creadas',
+        capture: async () => ({ cancel_created: true }),
+        undo: async ({ handlerOutput }) => {
+          const ids = (
+            /"purchase_order_ids":\[([\d,]+)\]/.exec(handlerOutput)?.[1] ?? ''
+          )
+            .split(',')
+            .filter(Boolean)
+            .map(Number);
+          const cancelled: string[] = [];
+          const kept: string[] = [];
+          for (const id of ids) {
+            let number = String(id);
+            try {
+              const order = await purchaseOrdersService.findOne(id);
+              number = order.order_number;
+              // Aprobada, recibida o abonada: ya no es el borrador del lote.
+              if (order.status !== 'draft' || order.payment_status !== 'unpaid') {
+                kept.push(number);
+                continue;
+              }
+              await purchaseOrdersService.cancel(id, 'Deshecho desde Vex');
+              cancelled.push(number);
+            } catch {
+              kept.push(number);
+            }
+          }
+          if (!cancelled.length) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              'Las órdenes ya no están en borrador; no cancelé ninguna.',
+            );
+          }
+          return `${plural(cancelled.length, 'orden cancelada', 'órdenes canceladas')}.${kept.length ? ` Siguen igual: ${kept.join(', ')}, porque ya no eran un borrador sin pagos.` : ''}`;
+        },
+      },
+    },
+  ];
+}
