@@ -342,6 +342,7 @@ jobs:
           src/domains/store/vendix-print/vendix-print.delivery.spec.ts
           src/domains/store/vendix-print/vendix-print.routing.spec.ts
           src/domains/store/vendix-print/vendix-print.pairing.spec.ts
+          src/domains/store/vendix-print/vendix-print.contract.spec.ts
           src/domains/store/print-formats/lib/__tests__/fit-roll-paper.spec.ts
           src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
           src/domains/auth/waiter-address-permissions.spec.ts

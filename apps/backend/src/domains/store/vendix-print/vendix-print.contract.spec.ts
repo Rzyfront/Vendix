@@ -1,0 +1,90 @@
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
+import { ValidationPipe } from '@nestjs/common';
+import { buildVendixPrint, inStore } from '../../../testing/vendix-print.fixture';
+import {
+  ClaimPrintJobsDto,
+  PairPrintAgentDto,
+  PrintAgentHeartbeatDto,
+  PrintJobResultDto,
+  StartPrintJobDto,
+  SyncPrintersDto,
+} from './dto/print-agent.dto';
+import { ErrorCodes } from '../../../common/errors';
+
+/**
+ * Como dueño, quiero que un PC con una versión anterior de Vendix Print siga
+ * imprimiendo aunque Vendix se actualice primero.
+ *
+ * `contrato-v1.json` es lo que envía y lee la app ya instalada; sus pruebas en
+ * Rust usan el mismo archivo. Si este spec falla, el cambio deja sin imprimir a
+ * quien no ha actualizado: hay que volver a aceptar lo de antes.
+ */
+const contract = JSON.parse(
+  readFileSync(resolve(__dirname, '../../../../../print/contrato-v1.json'), 'utf8'),
+);
+const { peticiones, respuestas } = contract;
+const STORE = 1;
+
+/** El mismo filtro global de `main.ts`: un campo desconocido es un 400. */
+const pipe = new ValidationPipe({
+  transform: true,
+  whitelist: true,
+  forbidNonWhitelisted: true,
+  transformOptions: { enableImplicitConversion: true },
+});
+const accept = <T>(metatype: new () => T, body: unknown): Promise<T> =>
+  pipe.transform(body, { type: 'body', metatype });
+
+/** Todo lo que la app lee sigue ahí, con el mismo tipo. Puede haber más. */
+function expectReadable(actual: any, expected: any): void {
+  if (Array.isArray(expected)) {
+    expect(actual.length).toBeGreaterThan(0);
+    return expectReadable(actual[0], expected[0]);
+  }
+  for (const [key, value] of Object.entries(expected)) {
+    expect({ [key]: typeof actual[key] }).toEqual({ [key]: typeof value });
+  }
+}
+
+describe('Vendix Print — contrato v1 con la app instalada', () => {
+  it('acepta cada petición tal como la envía la app', async () => {
+    await accept(PairPrintAgentDto, peticiones.pair);
+    await accept(PrintAgentHeartbeatDto, peticiones.heartbeat);
+    await accept(SyncPrintersDto, peticiones.printers);
+    await accept(ClaimPrintJobsDto, peticiones.claim);
+    await accept(StartPrintJobDto, peticiones.start);
+    for (const result of peticiones.result) await accept(PrintJobResultDto, result);
+    await expect(accept(StartPrintJobDto, { ...peticiones.start, otro: 1 })).rejects.toThrow();
+  });
+
+  it('responde todo lo que la app lee, en el recorrido completo', async () => {
+    const t = buildVendixPrint();
+    const { code } = await inStore(STORE, () => t.agents.createPairingCode(), 9);
+    const body = await accept(PairPrintAgentDto, { ...peticiones.pair, code });
+    const link = await t.agents.pair(body);
+    expectReadable(link, respuestas.pair);
+    expect(link.token).toMatch(/^vdxp_[\w-]{43}$/);
+
+    const store = <T>(run: () => Promise<T>) => inStore(STORE, run);
+    const id = link.agent_id;
+    expectReadable(await store(() => t.agents.heartbeat(id, peticiones.heartbeat)), respuestas.heartbeat);
+    const printers = await accept(SyncPrintersDto, peticiones.printers);
+    expectReadable(await store(() => t.agents.syncPrinters(id, printers)), respuestas.printers);
+    const listed = await store(() => t.agents.agentPrinters(id));
+    expectReadable(listed, respuestas.printers);
+
+    await store(() => t.jobs.printTest(listed[0].id, 'pulsacion-1'));
+    const claimed = (await store(() => t.agentJobs.claim(id, peticiones.claim.limit))) as any[];
+    expectReadable(claimed, respuestas.claim);
+    const [{ id: job, claim_id }] = claimed;
+    expect(await store(() => t.agentJobs.start(id, job, claim_id))).toEqual(respuestas.start);
+    const done = await store(() => t.agentJobs.result(id, job, { ...peticiones.result[0], claim_id }));
+    expect(done).toEqual(respuestas.result);
+  });
+
+  it('el rechazo de un equipo desvinculado conserva su código', () => {
+    const { httpStatus, code } = ErrorCodes.VENDIX_PRINT_AGENT_UNAUTHORIZED_001;
+    expect({ status: httpStatus, error_code: code }).toEqual(contract.error_desvinculado);
+  });
+});
