@@ -201,18 +201,6 @@ describe('Rango de fechas de las listas', () => {
           requireOrgId: () => 1,
         }).listRuns(query),
     },
-    {
-      name: 'asientos de la plataforma',
-      column: 'entry_date',
-      run: (seen: Where[], query: object) =>
-        bare(PlatformJournalEntriesService, {
-          prisma: client('accounting_entries', seen),
-          requireContext: async () => ({
-            organization_id: 1,
-            accounting_entity_id: 1,
-          }),
-        }).findAll(query),
-    },
   ])('$name: cada extremo filtra por su cuenta', async ({ column, run }) => {
     const seen: Where[] = [];
     const [date_from, date_to] = ['2026-12-01', '2026-12-12'];
@@ -224,6 +212,26 @@ describe('Rango de fechas de las listas', () => {
       { gte },
       { lte },
       { gte, lte },
+      undefined,
+    ]);
+  });
+
+  it('asientos de la plataforma: cada extremo filtra por su cuenta y el último día entra completo', async () => {
+    const seen: Where[] = [];
+    const service = bare(PlatformJournalEntriesService, {
+      prisma: client('accounting_entries', seen),
+      requireContext: async () => ({ organization_id: 1, accounting_entity_id: 1 }),
+    });
+    const [date_from, date_to] = ['2026-12-01', '2026-12-12'];
+    for (const query of [{ date_from }, { date_to }, { date_from, date_to }, {}]) {
+      await service.findAll(query);
+    }
+    // El 13 guardado sin hora (00:00Z) cae en la noche local del 12: no es del 12.
+    const lte = { lte: LTE_DAY, not: new Date('2026-12-13T00:00:00.000Z') };
+    expect(seen.map((where) => where.AND?.[0].OR[0].entry_date)).toEqual([
+      { gte: GTE_DAY },
+      lte,
+      { gte: GTE_DAY, ...lte },
       undefined,
     ]);
   });
