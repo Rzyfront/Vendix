@@ -286,6 +286,8 @@ export class OrgAdjustmentsService {
       location.store_id,
       async () => {
         const created: InventoryAdjustment[] = [];
+        // Todo el lote antes del primer ajuste: cada uno abre su transacción.
+        await this.storeAdjustments.assertInventoryControl(dto.items);
         for (const item of dto.items) {
           const row = await this.storeAdjustments.createAdjustment(
             this.toStoreCreateDto(

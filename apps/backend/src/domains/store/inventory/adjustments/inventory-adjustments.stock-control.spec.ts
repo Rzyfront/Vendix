@@ -37,7 +37,11 @@ function setup(
       ),
       findFirst: jest.fn(
         async ({ where }: any) =>
-          products.find((row) => row.id === where.id) ?? null,
+          products.find(
+            (row) =>
+              row.id === where.id &&
+              (row.store_id ?? where.store_id) === where.store_id,
+          ) ?? null,
       ),
       update: jest.fn(),
     },
@@ -196,6 +200,37 @@ describe('ajustar un producto con el control apagado', () => {
     expect(error.errorCode).toBe(code);
     expect(prisma.products.update).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
+  });
+});
+
+describe('dueño del producto', () => {
+  it('no enciende un producto de otra tienda: la transacción no trae alcance', async () => {
+    const { service, prisma, applied } = setup([product(1, { store_id: 99 })]);
+    const error: any = await editor(() =>
+      service.createAdjustment(count(1, { enable_inventory_control: true })),
+    ).catch((e: any) => e);
+    expect(error.errorCode).toBe('PROD_FIND_001');
+    expect(prisma.products.update).not.toHaveBeenCalled();
+    expect(applied).not.toHaveBeenCalled();
+  });
+
+  it('la bodega central, sin tienda en contexto, valida dentro de la organización', async () => {
+    const { service, prisma, applied } = setup([]);
+    // Con alcance de tienda y sin tienda, `products` responde 403.
+    prisma.products.findMany.mockRejectedValue(new Error('store required'));
+    const findMany = jest.fn(async (_args: any) => [
+      product(2, { track_inventory: true }),
+    ]);
+    prisma.withoutScope = () => ({ products: { findMany } });
+    await RequestContextService.run(
+      { user_id: 3, organization_id: 6, permissions: [] } as any,
+      () => service.createAdjustment(count(2)),
+    );
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      id: { in: [2] },
+      stores: { organization_id: 6 },
+    });
+    expect(applied).toHaveBeenCalledTimes(1);
   });
 });
 

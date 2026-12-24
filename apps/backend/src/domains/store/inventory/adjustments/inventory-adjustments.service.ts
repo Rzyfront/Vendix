@@ -319,8 +319,10 @@ export class InventoryAdjustmentsService {
    *
    * Va aquí y no en `createAdjustmentInTransaction` porque archivar un
    * producto sin control también da de baja sus filas por ese camino.
+   *
+   * Pública para que un lote de organización valide todo antes de aplicar.
    */
-  private async assertInventoryControl(
+  async assertInventoryControl(
     items: ReadonlyArray<
       StockControlTarget & { enable_inventory_control?: boolean }
     >,
@@ -337,13 +339,24 @@ export class InventoryAdjustmentsService {
           .map((item) => Number(item.product_variant_id)),
       ),
     ];
-    const products = await this.prisma.products.findMany({
-      where: { id: { in: productIds } },
+    // La bodega central ajusta sin tienda en contexto, y ahí el cliente con
+    // alcance rechaza `products`: se lee con el filtro de la organización.
+    const db: any = RequestContextService.getStoreId()
+      ? this.prisma
+      : this.prisma.withoutScope();
+    const products: Array<
+      Prisma.productsGetPayload<{ select: typeof STOCK_CONTROL_PRODUCT_SELECT }>
+    > = await db.products.findMany({
+      where: { id: { in: productIds }, ...this.productTenantFilter() },
       select: STOCK_CONTROL_PRODUCT_SELECT,
     });
-    const variants = variantIds.length
-      ? await this.prisma.product_variants.findMany({
-          where: { id: { in: variantIds } },
+    const variants: Array<{
+      id: number;
+      name: string | null;
+      track_inventory_override: boolean | null;
+    }> = variantIds.length
+      ? await db.product_variants.findMany({
+          where: { id: { in: variantIds }, product_id: { in: productIds } },
           select: { id: true, name: true, track_inventory_override: true },
         })
       : [];
@@ -389,6 +402,14 @@ export class InventoryAdjustmentsService {
         : `Estos productos no manejan inventario: ${names}${more}. Enciende el control de inventario para poder ajustar sus existencias. No se cambió ninguna cantidad.`,
       { items: off },
     );
+  }
+
+  /** Dueño del producto: la tienda en contexto o, sin ella, la organización. */
+  private productTenantFilter(): Prisma.productsWhereInput {
+    const storeId = RequestContextService.getStoreId();
+    return storeId
+      ? { store_id: storeId }
+      : { stores: { organization_id: this.resolveAdjustmentActor().organizationId } };
   }
 
   /**
@@ -451,8 +472,10 @@ export class InventoryAdjustmentsService {
     const variantId = target.product_variant_id
       ? Number(target.product_variant_id)
       : null;
+    // `$transaction` entrega el cliente base, sin alcance de tienda: el dueño
+    // se filtra aquí o se encendería un producto de otra tienda.
     const product = await prisma.products.findFirst({
-      where: { id: productId },
+      where: { id: productId, ...this.productTenantFilter() },
       select: STOCK_CONTROL_PRODUCT_SELECT,
     });
     if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
