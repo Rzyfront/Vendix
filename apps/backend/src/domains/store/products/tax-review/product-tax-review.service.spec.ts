@@ -4,6 +4,7 @@ import {
   fakeStore,
   INC_8,
   IVA_19,
+  IVA_5,
   organizationTax,
   product,
   stateOf,
@@ -583,6 +584,27 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
       expect(await reverted()).toBe(false);
       await store.review.revertBatch(BATCH);
       expect(await reverted()).toBe(true);
+    });
+
+    it('si alguien lo cambió a mano entre dos pasadas del lote, vuelve a ESE impuesto', async () => {
+      const store = fakeStore([product(1, 'Queso campesino', IVA_19)]);
+      const sameBatch = async () =>
+        store.review.apply(await changesOf(store), { via: 'vex', batch_id: BATCH });
+      await sameBatch(); // 19 % → exento
+      await store.update(
+        1,
+        {
+          tax_category_ids: [IVA_5.id],
+          tax_inclusive_map: { [IVA_5.id]: true },
+          iva_excluded: false,
+          fiscal_category_code: null,
+        },
+        { tax_change: { via: 'manual' } },
+      );
+      const byHand = store.products.map(stateOf);
+      await sameBatch(); // 5 % → exento
+      expect(await store.review.revertBatch(BATCH)).toMatchObject({ applied: 1 });
+      expect(store.products.map(stateOf)).toEqual(byHand);
     });
 
     it('un cambio a mano de un solo producto también se deshace', async () => {

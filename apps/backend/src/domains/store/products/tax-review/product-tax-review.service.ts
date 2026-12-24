@@ -457,8 +457,12 @@ export class ProductTaxReviewService {
       const after = parseProductTaxState(row.new_values);
       if (!row.resource_id || !before || !after) continue;
       const known = byProduct.get(row.resource_id);
-      if (known) known.last = after;
-      else {
+      if (known) {
+        // Entre dos pasadas del mismo lote alguien lo cambió a mano: se vuelve a
+        // lo que dejó esa persona, no a lo que había antes.
+        if (!sameProductTaxState(known.last, before)) known.first = before;
+        known.last = after;
+      } else {
         byProduct.set(row.resource_id, {
           first: before,
           last: after,
