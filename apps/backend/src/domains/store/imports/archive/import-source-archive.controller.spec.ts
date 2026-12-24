@@ -197,7 +197,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
         return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: `Hoja${i}`, format: 'sheet' as const, table, ...(i === hidden ? { set_aside: 'hidden_sheet' as const } : {}) };
       });
       const { store_id, organization_id, id: run_id, public_id: run_public_id, user_id } = run;
-      await cascade.run({ store_id, organization_id, run_id, run_public_id, user_id, revision: 1, tables });
+      await cascade.run({ store_id, organization_id, run_id, run_public_id, user_id, revision: 1, attempt: 1, tables });
       return w.mem.tables.import_tables.filter((t) => t.source_id === source.id);
     }
 

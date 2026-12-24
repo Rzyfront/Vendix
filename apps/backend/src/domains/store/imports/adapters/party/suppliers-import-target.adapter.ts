@@ -4,13 +4,38 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { DOCUMENT_TYPE_CODES } from '@common/constants/document-types';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
-import type { ImportValidateScope } from '../../contracts/import-target-handler.types';
+import type { ApplyCtx, ImportValidateScope } from '../../contracts/import-target-handler.types';
 import type {
   FieldSpec,
   ImportRowIssue,
   ImportRowValidation,
   ImportStagingRow,
 } from '../../contracts/imports-contract';
+import {
+  changeOf,
+  decideRow,
+  derivedIssue,
+  documentForms,
+  nameKey,
+  sameDocument,
+  textKey,
+  type ExistingKey,
+} from '../../match/import-existing.core';
+import {
+  candidatesOf,
+  loadReadScope,
+  partiesWithDocument,
+  readExistingSuppliers,
+  requestReadScope,
+  type ExistingRawClient,
+  type ExistingReadScope,
+} from '../../match/import-existing.reader';
+import type {
+  ImportExistingDetail,
+  ImportExistingHooks,
+  ImportExistingVerdicts,
+  ImportMatchRow,
+} from '../../match/import-existing.types';
 import type { CreatedDependentsSpec } from '../../revert/posterior-activity.probe';
 import {
   canonicalPartyDocument,
@@ -136,6 +161,25 @@ function visibleSuppliersWhere(): Record<string, unknown> {
   };
 }
 
+/** Neither a code nor a NIT to take it from (R21-4): the importer never invents one. */
+const CODE_REQUIRED_MESSAGE = 'Falta el código del proveedor. Escribe su código o su NIT.';
+
+/** Text fields shown when the file says something else than the stored supplier. */
+const COMPARED_TEXT_FIELDS = [
+  'name',
+  'code',
+  'document_type',
+  'tax_regime',
+  'contact_person',
+  'email',
+  'website',
+  'payment_terms',
+  'currency',
+  'notes',
+  'bank_name',
+  'bank_account_number',
+] as const;
+
 interface SupplierByDocument {
   id: number;
   code: string;
@@ -163,7 +207,9 @@ const alphanumeric = (value: string): string =>
  *   gets its previous values back while nobody changed it after the import.
  *   The address is edited in place by the writer and is not restored.
  */
-export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
+export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks {
+  readonly derivedFields = ['code'] as const;
+
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
     super(inner, prisma, {
       key: 'suppliers',
@@ -220,7 +266,12 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
     rows: ImportStagingRow[],
     scope: ImportValidateScope,
   ): Promise<ImportRowValidation[]> {
-    const validations = await super.validateRows(rows, scope);
+    const validations = (await super.validateRows(rows, scope)).map((validation) => ({
+      ...validation,
+      issues: validation.issues.map((issue) =>
+        issue.code === 'required' && issue.field === 'code' ? { ...issue, message: CODE_REQUIRED_MESSAGE } : issue,
+      ),
+    }));
     const active = validations.filter((v) => v.action !== 'skip');
     if (active.length === 0) return validations;
     // A supplier the writer matches by code may be inactive or archived
@@ -277,6 +328,119 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
       );
     });
     return this.withReactivation(checked, scope, new Map(), ['exists_in_store']);
+  }
+
+  // ─── Repeated rows (§18.4.1) ────────────────────────────────────────────
+
+  /** A supplier without a code takes its NIT, without separators nor verification digit. */
+  deriveKeys(data: Record<string, unknown>): { data: Record<string, unknown>; issue?: ImportRowIssue } {
+    if (!isEmptyValue(data.code)) return { data };
+    const { number } = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+    if (!number) return { data };
+    return {
+      data: { ...data, code: number },
+      issue: derivedIssue('code', `La fila no trae código: se usará su NIT ${number}. Puedes cambiarlo.`),
+    };
+  }
+
+  findExisting(rows: ImportMatchRow[]): Promise<ImportExistingVerdicts> {
+    return this.compareExisting(
+      this.prisma.withoutScope() as unknown as ExistingRawClient,
+      requestReadScope(this.key),
+      rows,
+    );
+  }
+
+  recheckExisting(rows: ImportMatchRow[], ctx: ApplyCtx): Promise<ImportExistingVerdicts> {
+    return this.compareExisting(ctx.tx as unknown as ExistingRawClient, loadReadScope(ctx), rows);
+  }
+
+  /** Each supplier row stands alone. */
+  rowsTogether(): Promise<number[]> {
+    return Promise.resolve([]);
+  }
+
+  private async compareExisting(
+    db: ExistingRawClient,
+    scope: ExistingReadScope,
+    rows: ImportMatchRow[],
+  ): Promise<ImportExistingVerdicts> {
+    const facts = rows.map((row) => {
+      const doc = canonicalPartyDocument(row.data, DOCUMENT, 'nit_when_hyphenated');
+      return { row, document: { number: doc.number, type: doc.type } };
+    });
+    const found = await readExistingSuppliers(db, scope, {
+      codes: rows.map((row) => textKey(row.data.code)),
+      tax_ids: facts.flatMap(({ document }) => documentForms(document.number, document.type)),
+      names: rows.map((row) => nameKey(row.data.name)),
+    });
+    const out: ImportExistingVerdicts = new Map();
+    for (const { row, document } of facts) {
+      const keys: ExistingKey[] = [];
+      const code = textKey(row.data.code);
+      if (code) {
+        keys.push({
+          by: 'code',
+          field: 'code',
+          value: String(row.data.code).trim(),
+          derived: code === document.number?.toLowerCase(),
+          candidates: candidatesOf(found.code, [code]),
+        });
+      }
+      if (document.number) {
+        keys.push({
+          by: 'nit',
+          field: 'tax_id',
+          value: String(row.data.tax_id).trim(),
+          candidates: partiesWithDocument(found.tax_id, document),
+        });
+      }
+      const verdict = decideRow({
+        noun: 'proveedor',
+        keys,
+        name: isEmptyValue(row.data.name) ? null : { field: 'name', value: String(row.data.name).trim() },
+        homonyms: candidatesOf(found.name, [nameKey(row.data.name)]),
+      });
+      if (verdict) out.set(row.id, verdict);
+    }
+    return out;
+  }
+
+  async describeExisting(
+    rows: { id: number; existing_id: number; data: Record<string, unknown> }[],
+    ctx: ApplyCtx,
+  ): Promise<Map<number, ImportExistingDetail>> {
+    const out = new Map<number, ImportExistingDetail>();
+    if (rows.length === 0) return out;
+    const { store_id, organization_id } = ctx.snapshot;
+    const records = await ctx.tx.suppliers.findMany({
+      where: {
+        id: { in: [...new Set(rows.map((row) => row.existing_id))] },
+        organization_id,
+        OR: [{ store_id: null }, { store_id }],
+      },
+    });
+    const byId = new Map(records.map((record) => [record.id, record as unknown as Record<string, unknown>]));
+    for (const { id, existing_id, data } of rows) {
+      const record = byId.get(existing_id);
+      if (!record) continue;
+      const doc = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+      const sameNit = sameDocument(
+        { number: doc.number, type: doc.type },
+        { number: record.tax_id as string | null, type: record.document_type as string | null },
+      );
+      out.set(id, {
+        label: String(record.name ?? ''),
+        changes: [
+          ...COMPARED_TEXT_FIELDS.flatMap((field) => changeOf(field, record[field], data[field])),
+          ...(sameNit ? [] : changeOf('tax_id', record.tax_id, data.tax_id)),
+          ...changeOf('phone', record.phone, data.phone, 'phone'),
+          ...changeOf('mobile', record.mobile, data.mobile, 'phone'),
+          ...changeOf('lead_time_days', record.lead_time_days, data.lead_time_days, 'number'),
+        ],
+      });
+    }
+    return out;
   }
 
   /** Canonical document of a stored supplier equals the row's. */

@@ -144,6 +144,8 @@ export interface ImportApplyRowResult extends ApplyRowResult {
    * its item in this run.
    */
   items?: ImportApplyRowItem[];
+  /** Group of its items when it is not the one of the row (`row.group_key`). */
+  group_key?: string;
 }
 
 /** One `import_run_items` row the handler already captured. */

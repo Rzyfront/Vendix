@@ -2054,6 +2054,21 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     expect(w.db.rows('import_tables', { id: tableId })[0].target_key).toBe('products');
   });
 
+  it('una tabla que no es de ningún módulo no pasa a uno pidiéndolo directo a la API (u6-20)', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+    const other = aside(w, run, source, { status: 'unsupported', unsupported_kind: 'other' });
+    const revision = fresh(w, run).revision;
+    const error: any = await expectHttp(
+      asUser(AUTHOR, () => w.staging.moveTable(run.public_id, other.id, { revision, target_key: 'products' })),
+      422,
+      'IMPORT_ROW_INVALID',
+    );
+    expect(error.getResponse().message).toContain('no es de ningún módulo que se pueda importar');
+    expect(w.db.rows('import_tables', { id: other.id })[0]).toMatchObject({ target_key: null, status: 'unsupported' });
+    expect(fresh(w, run).revision).toBe(revision);
+  });
+
   describe('un kardex no carga sus cantidades, por el camino que sea (§18.3)', () => {
     const stockProducts = fakeHandler({
       key: 'products',

@@ -685,7 +685,7 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
             },
             { timeout: 15_000 },
           );
-          sale.catch(failed);
+          sale?.catch(failed);
         });
         await touch(tx, 'products', second.id).catch((error: unknown) => {
           failure = error;

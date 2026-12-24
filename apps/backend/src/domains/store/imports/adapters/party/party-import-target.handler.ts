@@ -41,6 +41,7 @@ import type {
   RelationSpec,
   RevertOutcome,
 } from '../../contracts/imports-contract';
+import type { ImportExistingHooks, ImportHomonym, ImportMatchRow } from '../../match/import-existing.types';
 import {
   CUSTOMER_DOCUMENT,
   type CustomersImportTargetAdapter,
@@ -585,9 +586,43 @@ function pageOptions(ctx: ApplyCtx): PageOptions {
   };
 }
 
+/**
+ * Party target whose repeated rows are detected (§18.4.1): customers and
+ * suppliers. The rule lives in the adapter; memberships have none.
+ */
+abstract class MatchedPartyImportTarget<
+  A extends PartyImportTargetAdapter & ImportExistingHooks,
+> extends PartyImportTarget<A> implements ImportExistingHooks {
+  readonly derivedFields: readonly string[] = this.adapter.derivedFields;
+
+  deriveKeys(data: Record<string, unknown>) {
+    return this.adapter.deriveKeys(data);
+  }
+
+  findExisting(rows: ImportMatchRow[], scope: ImportValidateScope) {
+    return this.adapter.findExisting(rows, scope);
+  }
+
+  recheckExisting(rows: ImportMatchRow[], ctx: ApplyCtx) {
+    return this.adapter.recheckExisting(rows, ctx);
+  }
+
+  rowsTogether(rows: ImportMatchRow[], scope: ImportValidateScope) {
+    return this.adapter.rowsTogether(rows, scope);
+  }
+
+  describeExisting(rows: Parameters<ImportExistingHooks['describeExisting']>[0], ctx: ApplyCtx) {
+    return this.adapter.describeExisting(rows, ctx);
+  }
+}
+
 /** Customers (writer `CustomersBulkService.uploadCustomers`). */
-export class CustomersImportTarget extends PartyImportTarget<CustomersImportTargetAdapter> {
+export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImportTargetAdapter> {
   override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
+
+  homonymOf(data: Record<string, unknown>): ImportHomonym {
+    return this.adapter.homonymOf(data);
+  }
 
   protected async write(
     rows: ImportStagingRow[],
@@ -675,7 +710,12 @@ export class CustomersImportTarget extends PartyImportTarget<CustomersImportTarg
 }
 
 /** Suppliers (writer `SuppliersService.create` / `update`). */
-export class SuppliersImportTarget extends PartyImportTarget<SuppliersImportTargetAdapter> {
+export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImportTargetAdapter> {
+  /** The code may come from the NIT, row by row: no column of its own is needed. */
+  headerCoveredFields(): readonly string[] {
+    return this.derivedFields;
+  }
+
   protected async write(
     rows: ImportStagingRow[],
     options: PageOptions,

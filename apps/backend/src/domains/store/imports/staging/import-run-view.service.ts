@@ -27,6 +27,7 @@ import {
   type ImportAiBatchReason,
   type ImportDecisionView,
   type ImportDocumentHeaderField,
+  type ImportExistingMatch,
   type ImportExtractedBy,
   type ImportFormatClass,
   type ImportRelationView,
@@ -51,11 +52,22 @@ import { importTableScopeRejection, type ImportScopedTable } from '../common/imp
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
+import {
+  IMPORT_EXISTING_CODES,
+  IMPORT_MATCHED_OTHER_STORE,
+  hasExistingHooks,
+  importKeepsExisting,
+  type ImportExistingChange,
+  type ImportExistingDetail,
+  type ImportExistingHooks,
+  type ImportMatchFilter,
+  type ImportMatchIssue,
+} from '../match/import-existing.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
-import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingTenant } from './import-staging.repository';
+import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingRowCount, type StagingTenant } from './import-staging.repository';
 import { importProgressSummary, importRunAiTokens } from '../progress/import-progress.event';
 import {
   applyStructural,
@@ -68,6 +80,7 @@ import {
   readLayoutOps,
   readRaw,
   tableColumns,
+  virtualColumns,
   writtenTexts,
   type StagingColumn,
 } from './staging-layout';
@@ -91,7 +104,20 @@ export interface StagingTableColumnSummary {
 }
 
 /** `ImportTableView` plus the mapped columns (`columns[].movement`, §7.6). */
-export type StagingTableView = ImportTableView & { columns: StagingTableColumnSummary[] };
+export type StagingTableView = ImportTableView & {
+  columns: StagingTableColumnSummary[];
+  /** Rows that repeat a record and are not loaded (§18.4.1); inside `counts.skip`. */
+  existing: ImportExistingCounts;
+};
+
+export interface ImportExistingCounts {
+  /** «Ya existe». */
+  existing: number;
+  /** «Posible repetido». */
+  possible: number;
+  /** Customers of another store of the organization. */
+  other_store: number;
+}
 
 /**
  * A movement of an included table the person cannot load (§5.5 «Cargar»,
@@ -130,11 +156,14 @@ export interface StagingRowsQuery {
   status?: ImportRowStatus;
   action?: ImportRowAction;
   error_code?: string;
+  match?: ImportMatchFilter;
 }
 
 export interface StagingRowCell {
   column: string;
   value: string;
+  /** Taken from another cell of the row (the barcode, the NIT); the person can write over it. */
+  derived?: true;
   /** Value of the matched record, when the update changes it. */
   before?: string;
   error?: { code: string; message: string };
@@ -152,8 +181,14 @@ export interface StagingRowView {
   issues: ImportRowIssue[];
   /** Values a reactivation replaces (`{ is_active: false }`, §9.4). */
   before?: Record<string, unknown>;
-  match?: { id: number; label?: string; code?: string };
+  /** Record an `update` row changes, or (`by`) what a repeated row matched. */
+  match?: { id: number; label?: string; code?: string } | StagingExistingMatch;
+  /** What the file says different of the record a repeated row matched; it is not written. */
+  changes?: ImportExistingChange[];
 }
+
+/** `ImportExistingMatch` without its changes, which go next to it in the row. */
+export type StagingExistingMatch = Omit<ImportExistingMatch, 'changes'>;
 
 export interface StagingRowsPageView {
   table_id: string;
@@ -180,8 +215,17 @@ export interface StagingColumnsView {
   revision: number;
   layout: 'grid' | 'raw' | null;
   columns: StagingColumnView[];
+  /** Fields without a column the row fills from another cell; their cells are editable too. */
+  derived_columns: { column: string; header: string; field: string }[];
   /** Required fields of the target without a column (§14.5 `column`). */
   required_missing: string[];
+}
+
+interface StagingRowMatches {
+  labels: Map<number, { label: string; code: string }>;
+  before: Map<number, Record<string, unknown>>;
+  /** By staging row id. */
+  existing: Map<number, ImportExistingDetail>;
 }
 
 const RELATION_SAMPLE_LIMIT = 2_000;
@@ -272,6 +316,7 @@ export class ImportRunViewService {
     const status = toImportRunStatus(run.status);
     const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
     const countsByTable = this.countsByTable(counts);
+    const existingByTable = this.existingByTable(counts);
     const sourceById = new Map(sources.map((s) => [s.id, s]));
     // Document lines go to the assistant of POP or Remisiones (u3-16): the
     // server builds the link («Llevar al asistente», §14.4).
@@ -282,7 +327,7 @@ export class ImportRunViewService {
       is_super_admin: !!viewerCtx.is_super_admin,
     };
     const tableViews = tables.map((t) => {
-      const view = this.tableView(t, sourceById.get(t.source_id), countsByTable);
+      const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
       return { ...view, ...documentLinesDeliveryView(view, run, viewer) };
     });
     const openDecisions = decisions.filter((d) => d.status === 'open');
@@ -399,6 +444,15 @@ export class ImportRunViewService {
       where.errors = { array_contains: [{ code: query.error_code }] };
       where.excluded = false;
     }
+    if (query.match) {
+      where.matched_by =
+        query.match === 'possible'
+          ? 'name'
+          : query.match === 'other_store'
+            ? IMPORT_MATCHED_OTHER_STORE
+            : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
+      where.excluded = false;
+    }
 
     const [total, rows] = await Promise.all([
       this.prisma.import_staging_rows.count({ where }),
@@ -409,7 +463,7 @@ export class ImportRunViewService {
         take: pageSize,
       }) as Promise<StagingRowRecord[]>,
     ]);
-    const columns = await this.columnsOf(run, table);
+    const columns = [...(await this.columnsOf(run, table)), ...this.derivedColumnsOf(table)];
     const matches = await this.matchesOf(run, table, rows, columns);
     return {
       table_id: tableId.toString(),
@@ -464,8 +518,31 @@ export class ImportRunViewService {
         ...(c.movement ? { movement: c.movement } : {}),
         ...(c.relation ? { relation: c.relation } : {}),
       })),
+      derived_columns: this.derivedColumnsOf(table).map((c) => ({ column: c.ref, header: c.header, field: c.field as string })),
       required_missing,
     };
+  }
+
+  /** Rule of the repeated rows of the table (§18.4.1), or `null`. */
+  private existingHooks(table: Pick<StagingTableRecord, 'target_key' | 'movement'>): ImportExistingHooks | null {
+    if (!table.target_key || !isImportTargetKey(table.target_key) || !importKeepsExisting(table.movement)) return null;
+    const handler = this.registry.get(table.target_key);
+    return hasExistingHooks(handler) ? handler : null;
+  }
+
+  /** Cells of the SKU or the supplier code when the file has no column for it (`@sku`). */
+  derivedColumnsOf(table: Pick<StagingTableRecord, 'target_key' | 'movement' | 'column_map'>): StagingColumn[] {
+    const fields = this.existingHooks(table)?.derivedFields ?? [];
+    if (fields.length === 0) return [];
+    const labels = new Map(this.fieldsOf(table).map((field) => [field.key, field.label]));
+    const mapped = readColumnMap(table.column_map).map((entry) => ({ field: entry.field ?? null }));
+    return virtualColumns(fields, mapped).map(({ ref, field }) => ({
+      ref,
+      column_index: null,
+      header: labels.get(field) ?? field,
+      field,
+      decided_by: 'rule',
+    }));
   }
 
   /** Every column of a table after its layout (shared with the edit service). */
@@ -735,7 +812,7 @@ export class ImportRunViewService {
   }
 
   countsByTable(
-    rows: { table_id: bigint; action: string; status: string; excluded: boolean; n: number }[],
+    rows: StagingRowCount[],
   ): Map<string, ImportTableCounts> {
     const out = new Map<string, ImportTableCounts>();
     for (const row of rows) {
@@ -755,6 +832,20 @@ export class ImportRunViewService {
     return out;
   }
 
+  /** Repeated rows of each table by what they matched. */
+  existingByTable(rows: readonly StagingRowCount[]): Map<string, ImportExistingCounts> {
+    const out = new Map<string, ImportExistingCounts>();
+    for (const row of rows) {
+      if (row.excluded || !row.matched_by) continue;
+      const c = out.get(row.table_id.toString()) ?? { existing: 0, possible: 0, other_store: 0 };
+      if (row.matched_by === IMPORT_MATCHED_OTHER_STORE) c.other_store += row.n;
+      else if (row.matched_by === 'name') c.possible += row.n;
+      else c.existing += row.n;
+      out.set(row.table_id.toString(), c);
+    }
+    return out;
+  }
+
   // ─── Pieces ─────────────────────────────────────────────────────────────
 
   private extractedBy(table: StagingTableRecord, source: StagingSourceRecord | undefined): ImportExtractedBy {
@@ -769,6 +860,7 @@ export class ImportRunViewService {
     table: StagingTableRecord,
     source: StagingSourceRecord | undefined,
     counts: Map<string, ImportTableCounts>,
+    existing: Map<string, ImportExistingCounts>,
   ): StagingTableView {
     const decidedBy = record(table.decided_by);
     const ignored = decidedBy.ignored_reason;
@@ -803,6 +895,7 @@ export class ImportRunViewService {
         warning: 0,
         excluded: 0,
       },
+      existing: existing.get(table.id.toString()) ?? { existing: 0, possible: 0, other_store: 0 },
       columns: this.tableColumnsSummary(table),
       ...(notices.length ? { notices } : {}),
     };
@@ -1078,11 +1171,12 @@ export class ImportRunViewService {
     table: StagingTableRecord,
     rows: StagingRowRecord[],
     columns: StagingColumn[],
-  ): Promise<{ labels: Map<number, { label: string; code: string }>; before: Map<number, Record<string, unknown>> }> {
+  ): Promise<StagingRowMatches> {
     const labels = new Map<number, { label: string; code: string }>();
     const before = new Map<number, Record<string, unknown>>();
+    const existing = await this.existingOf(run, table, rows);
     const updates = rows.filter((r) => r.action === 'update' && r.existing_id !== null);
-    if (updates.length === 0 || !table.target_key) return { labels, before };
+    if (updates.length === 0 || !table.target_key) return { labels, before, existing };
     const lookup = IMPORT_LOOKUPS[table.target_key];
     if (lookup) {
       const keys = updates
@@ -1110,7 +1204,29 @@ export class ImportRunViewService {
         this.logger.debug(`before of ${table.target_key} not available: ${(err as Error)?.message}`);
       }
     }
-    return { labels, before };
+    return { labels, before, existing };
+  }
+
+  /** Label and changes of the records the rows of the page repeat, as they are now. */
+  private async existingOf(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    rows: StagingRowRecord[],
+  ): Promise<Map<number, ImportExistingDetail>> {
+    const hooks = this.existingHooks(table);
+    const matched = rows.flatMap((row) =>
+      row.matched_by && row.existing_id !== null
+        ? [{ id: Number(row.id), existing_id: row.existing_id, matched_by: row.matched_by, data: record(row.data) }]
+        : [],
+    );
+    if (!hooks || matched.length === 0) return new Map();
+    try {
+      return await hooks.describeExisting(matched, this.readCtx(run));
+    } catch (err) {
+      // The row still says what it repeats; only the comparison is missing.
+      this.logger.warn(`existing records of ${table.target_key} not available: ${(err as Error)?.message}`);
+      return new Map();
+    }
   }
 
   /**
@@ -1140,14 +1256,17 @@ export class ImportRunViewService {
     row: StagingRowRecord,
     table: StagingTableRecord,
     columns: StagingColumn[],
-    matches: { labels: Map<number, { label: string; code: string }>; before: Map<number, Record<string, unknown>> },
+    matches: StagingRowMatches,
   ): StagingRowView {
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const raw = readRaw(row.raw);
     const values = layoutRow(row.row_ref, raw, layout) ?? {};
     const written = writtenTexts(raw, layout);
     const readings = fieldReadings(this.fieldsOf(table));
-    const issues = Array.isArray(row.errors) ? [...(row.errors as ImportRowIssue[])] : [];
+    const stored = Array.isArray(row.errors) ? (row.errors as ImportMatchIssue[]) : [];
+    const issues: ImportRowIssue[] = stored.map(({ match: _match, ...issue }) => issue);
+    const data = record(row.data);
+    const derivedFields = new Set(stored.filter((i) => i.code === IMPORT_EXISTING_CODES.derived).map((i) => i.field));
     // The extractor's doubt (AI page still cut, value not recovered, §7.2)
     // lives in `raw` because revalidation rebuilds `errors`.
     if (raw.doubt && !issues.some((i) => i.code === raw.doubt!.code)) {
@@ -1157,18 +1276,27 @@ export class ImportRunViewService {
     const reactivated = record(raw.before);
     const cells: StagingRowCell[] = columns.map((column) => {
       // As it will be loaded: a code that looks like a date shows the code.
-      const value = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
+      const read = cellForField(values[column.ref] ?? '', readings.get(column.field ?? ''), written[column.ref]);
+      const derived = !read && !!column.field && derivedFields.has(column.field);
+      const value = derived ? String(data[column.field as string] ?? '') : read;
       const error = column.field ? issues.find((i) => i.field === column.field && i.severity === 'error') : undefined;
       const was = column.field && prior ? prior[column.field] : undefined;
       return {
         column: column.ref,
         value,
+        ...(derived ? { derived: true as const } : {}),
         ...(was !== undefined && was !== null && String(was) !== value ? { before: String(was) } : {}),
         ...(error ? { error: { code: error.code, message: error.message } } : {}),
       };
     });
-    const match =
-      row.existing_id !== null
+    const detail = matches.existing.get(Number(row.id));
+    const match = row.matched_by
+      ? {
+          ...(stored.find((i) => i.match)?.match ?? { by: row.matched_by as StagingExistingMatch['by'] }),
+          ...(row.existing_id !== null ? { existing_id: row.existing_id } : {}),
+          ...(detail ? { label: detail.label } : {}),
+        }
+      : row.existing_id !== null
         ? {
             id: row.existing_id,
             ...(matches.labels.get(row.existing_id) ?? {}),
@@ -1186,6 +1314,8 @@ export class ImportRunViewService {
       issues,
       ...(Object.keys(reactivated).length ? { before: reactivated } : {}),
       ...(match ? { match } : {}),
+      // A key taken from another cell is not something the file says.
+      ...(detail ? { changes: detail.changes.filter((change) => !derivedFields.has(change.field)) } : {}),
     };
   }
 }

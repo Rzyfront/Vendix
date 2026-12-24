@@ -10,6 +10,7 @@ import {
   tenantSql,
 } from '../../common/import-tenant-sql';
 import type {
+  ApplyCtx,
   ImportValidateScope,
   RevertCtx,
 } from '../../contracts/import-target-handler.types';
@@ -22,6 +23,35 @@ import type {
   LaterActivity,
   RevertOutcome,
 } from '../../contracts/imports-contract';
+import {
+  changeOf,
+  coarseNameKey,
+  decideRow,
+  documentForms,
+  phoneKey,
+  sameDocument,
+  textKey,
+  type ExistingKey,
+  type TypedDocument,
+} from '../../match/import-existing.core';
+import {
+  candidatesOf,
+  customerLabel,
+  customerNames,
+  loadReadScope,
+  partiesWithDocument,
+  readExistingCustomers,
+  requestReadScope,
+  type ExistingRawClient,
+  type ExistingReadScope,
+} from '../../match/import-existing.reader';
+import type {
+  ImportExistingDetail,
+  ImportExistingHooks,
+  ImportExistingVerdicts,
+  ImportHomonym,
+  ImportMatchRow,
+} from '../../match/import-existing.types';
 import type {
   CreatedDependentsSpec,
   PosteriorActivityProbe,
@@ -340,6 +370,13 @@ function withScopedUsers<T extends object>(client: T): T {
 const normalizedEmail = (value: unknown): string | null =>
   isEmptyValue(value) ? null : String(value).trim().toLowerCase();
 
+/** Document of a row; the type only when the file says it. */
+function rowDocument(data: Record<string, unknown>): TypedDocument {
+  const doc = canonicalPartyDocument(data, CUSTOMER_DOCUMENT, 'by_person_type');
+  const written = !isEmptyValue(data.document_type) || isJuridicaPersonType(data.person_type);
+  return { number: doc.number, type: written ? doc.type : null };
+}
+
 interface EmailOwner {
   id: number;
   email: string | null;
@@ -372,7 +409,9 @@ interface EmailOwner {
  *   customer data did not change and the location is not removed (the writer
  *   does not return its id).
  */
-export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
+export class CustomersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks {
+  readonly derivedFields: readonly string[] = [];
+
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
     super(inner, withScopedUsers(prisma), {
       key: 'customers',
@@ -470,6 +509,177 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
       await this.archivedByDocument(checked, dataById),
       ['customer_exists', 'exists_in_store'],
     );
+  }
+
+  // ─── Repeated rows (§18.4.1) ────────────────────────────────────────────
+
+  /** A customer has no key to take from another field. */
+  deriveKeys(data: Record<string, unknown>): { data: Record<string, unknown> } {
+    return { data };
+  }
+
+  findExisting(rows: ImportMatchRow[]): Promise<ImportExistingVerdicts> {
+    return this.compareExisting(this.rawClient(), requestReadScope(this.key), rows);
+  }
+
+  recheckExisting(rows: ImportMatchRow[], ctx: ApplyCtx): Promise<ImportExistingVerdicts> {
+    return this.compareExisting(ctx.tx as unknown as ExistingRawClient, loadReadScope(ctx), rows);
+  }
+
+  homonymOf(data: Record<string, unknown>): ImportHomonym {
+    return {
+      names: customerNames(data),
+      phone: phoneKey(data.phone),
+      strong: rowDocument(data).number !== null || !isEmptyValue(data.email),
+    };
+  }
+
+  /**
+   * Rows of the table that share a name with `rows`: the first one that will
+   * be created decides for the next ones.
+   */
+  async rowsTogether(rows: ImportMatchRow[], scope: ImportValidateScope): Promise<number[]> {
+    if (scope.run_id === undefined) return [];
+    const { store_id } = requestReadScope(this.key);
+    const names = new Set(rows.flatMap((row) => customerNames(row.data)));
+    const ids = new Set<number>();
+    let pending = [...names];
+    // A row may join two names (full name and legal name): follow them.
+    while (pending.length > 0) {
+      const field = (key: string) => Prisma.sql`coalesce(r."data" ->> ${key}::text, '')`;
+      const letters = (value: Prisma.Sql) =>
+        Prisma.sql`regexp_replace(lower(normalize(${value}, NFD)), '[^a-z0-9]', '', 'g')`;
+      const coarse = [...new Set(pending.map(coarseNameKey))].filter(Boolean);
+      if (coarse.length === 0) break;
+      const found = await importScopedQueryRaw<{ id: bigint | number; data: Record<string, unknown> | null }[]>(
+        this.rawClient(),
+        importScopedSql`
+          SELECT r."id", r."data" FROM "import_staging_rows" r
+          WHERE ${tenantSql({ store_id }, 'r')} AND r."run_id" = ${scope.run_id}
+            AND r."table_id"::text = ${scope.table_id} AND r."excluded" = false
+            AND (${letters(Prisma.sql`${field('first_name')} || ${field('last_name')}`)} = ANY(${coarse}::text[])
+              OR ${letters(field('full_name'))} = ANY(${coarse}::text[])
+              OR ${letters(field('legal_name'))} = ANY(${coarse}::text[]))`,
+      );
+      const next = new Set<string>();
+      for (const row of found) {
+        const own = customerNames(row.data ?? {});
+        if (!own.some((name) => names.has(name))) continue;
+        ids.add(Number(row.id));
+        for (const name of own) if (!names.has(name)) next.add(name);
+      }
+      for (const name of next) names.add(name);
+      pending = [...next];
+    }
+    return [...ids];
+  }
+
+  private rawClient(): ExistingRawClient {
+    return (this.prisma as unknown as { withoutScope(): unknown }).withoutScope() as ExistingRawClient;
+  }
+
+  private async compareExisting(
+    db: ExistingRawClient,
+    scope: ExistingReadScope,
+    rows: ImportMatchRow[],
+  ): Promise<ImportExistingVerdicts> {
+    const facts = rows.map((row) => ({ row, document: rowDocument(row.data), names: customerNames(row.data) }));
+    const found = await readExistingCustomers(db, scope, {
+      documents: facts.flatMap(({ document }) => documentForms(document.number, document.type)),
+      emails: rows.map((row) => textKey(row.data.email)),
+      names: facts.flatMap(({ names }) => names),
+    });
+    const out: ImportExistingVerdicts = new Map();
+    for (const { row, document, names } of facts) {
+      const keys: ExistingKey[] = [];
+      if (document.number) {
+        keys.push({
+          by: 'document',
+          field: 'document_number',
+          value: String(row.data.document_number).trim(),
+          candidates: partiesWithDocument(found.document, document),
+        });
+      }
+      const email = textKey(row.data.email);
+      if (email) {
+        keys.push({ by: 'email', field: 'email', value: email, candidates: candidatesOf(found.email, [email]) });
+      }
+      const nameField = ['first_name', 'full_name', 'legal_name'].find((field) => !isEmptyValue(row.data[field]));
+      const verdict = decideRow({
+        noun: 'cliente',
+        keys,
+        name: nameField
+          ? {
+              field: nameField,
+              value:
+                nameField === 'first_name'
+                  ? customerLabel({
+                      first_name: String(row.data.first_name).trim(),
+                      last_name: isEmptyValue(row.data.last_name) ? null : String(row.data.last_name).trim(),
+                      legal_name: null,
+                    })
+                  : String(row.data[nameField]).trim(),
+            }
+          : null,
+        homonyms: candidatesOf(found.name, names),
+      });
+      if (verdict) out.set(row.id, verdict);
+    }
+    return out;
+  }
+
+  /** Only customers of this store: nothing of another store is ever read here. */
+  async describeExisting(
+    rows: { id: number; existing_id: number; data: Record<string, unknown> }[],
+    ctx: ApplyCtx,
+  ): Promise<Map<number, ImportExistingDetail>> {
+    const out = new Map<number, ImportExistingDetail>();
+    if (rows.length === 0) return out;
+    const { store_id, organization_id } = ctx.snapshot;
+    const records = await ctx.tx.users.findMany({
+      where: {
+        id: { in: [...new Set(rows.map((row) => row.existing_id))] },
+        organization_id,
+        store_users: { some: { store_id } },
+      },
+      select: {
+        id: true,
+        first_name: true,
+        last_name: true,
+        legal_name: true,
+        document_type: true,
+        document_number: true,
+        email: true,
+        phone: true,
+      },
+    });
+    const byId = new Map(records.map((record) => [record.id, record]));
+    for (const { id, existing_id, data } of rows) {
+      const record = byId.get(existing_id);
+      if (!record) continue;
+      const label = customerLabel(record);
+      const document = { number: record.document_number, type: record.document_type };
+      out.set(id, {
+        label,
+        changes: [
+          ...changeOf('first_name', record.first_name, data.first_name),
+          ...changeOf('last_name', record.last_name === '-' ? null : record.last_name, data.last_name),
+          ...changeOf('full_name', label, isEmptyValue(data.first_name) ? data.full_name : null),
+          ...changeOf('legal_name', record.legal_name, data.legal_name),
+          ...changeOf(
+            'document_type',
+            record.document_type,
+            isEmptyValue(data.document_type) ? null : String(data.document_type).trim().toUpperCase(),
+          ),
+          ...(sameDocument(rowDocument(data), document)
+            ? []
+            : changeOf('document_number', record.document_number, data.document_number)),
+          ...changeOf('email', record.email?.toLowerCase(), normalizedEmail(data.email)),
+          ...changeOf('phone', record.phone, data.phone, 'phone'),
+        ],
+      });
+    }
+    return out;
   }
 
   /**
