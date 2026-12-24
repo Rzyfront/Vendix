@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { PosComponent, resolvePosPaymentCustomerName } from './pos.component';
 
 describe('POS paid-order customer name', () => {
@@ -365,9 +365,23 @@ describe('POS apply customer tier from the order', () => {
     expect(cartService.applyTierToCartItems).toHaveBeenCalledWith(
       ['a', 'c'],
       jasmine.objectContaining({ id: 7 }),
+      jasmine.any(Array),
     );
     expect(toastService.success).toHaveBeenCalledWith('Tarifa "Mayorista" aplicada a 2 producto(s)');
     expect(component.customerTierPromptState()).toBeNull();
+  });
+
+  it('QUI-1224 T37.2: un precio escrito mientras se confirma la tarifa se compara con el de antes', () => {
+    const { component, cartService } = harness({ tier: { id: 7, name: 'Mayorista' } });
+    const before = [tierLine('a')];
+    const state = signal<any>({ items: before });
+    cartService.getCurrentState = state;
+    const tiers = new Subject<any>();
+    component.priceTierCache.getActiveTiers = () => tiers;
+    component.onApplyCustomerTier();
+    state.set({ items: [{ ...before[0], finalPrice: 1, isPriceOverridden: true }] });
+    tiers.next([{ id: 7, name: 'Mayorista' }]);
+    expect(cartService.applyTierToCartItems.calls.mostRecent().args[2]).toBe(before);
   });
 
   it('si la tarifa del cliente cambió, usa la nueva y avisa si ya no está activa', () => {
