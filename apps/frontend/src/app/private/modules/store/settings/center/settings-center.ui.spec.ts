@@ -4,6 +4,7 @@ import { Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import { StickyHeaderComponent } from '../../../../../shared/components/sticky-header/sticky-header.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { SettingsCenterShellComponent } from './components/settings-center-shell.component';
 import { SettingsSectionsModalComponent } from './components/settings-sections-modal.component';
@@ -41,6 +42,19 @@ class EditorPage {
   }
 }
 
+/** A screen of a module, with its own header and actions. */
+@Component({
+  standalone: true,
+  imports: [StickyHeaderComponent],
+  template: `
+    <app-sticky-header title="Título del módulo" [actions]="actions" />
+    <p class="module-page">Contenido</p>
+  `,
+})
+class ModulePage {
+  readonly actions = [{ id: 'new', label: 'Nuevo', variant: 'primary' as const }];
+}
+
 describe('Configuración · plantilla', () => {
   let harness: RouterTestingHarness;
   let dialog: jasmine.SpyObj<DialogService>;
@@ -67,7 +81,11 @@ describe('Configuración · plantilla', () => {
             children: [
               { path: '', pathMatch: 'full', component: SettingsHomePage },
               { path: 'negocio', component: EditorPage, canDeactivate: [settingsLeaveGuard] },
-              { path: ':section', component: SettingsSectionPage, canDeactivate: [settingsLeaveGuard] },
+              {
+                path: ':section',
+                component: SettingsSectionPage,
+                children: [{ path: 'dominios', component: ModulePage }],
+              },
             ],
           },
         ]),
@@ -174,10 +192,19 @@ describe('Configuración · plantilla', () => {
     await harness.navigateByUrl('/admin/configuracion/equipo');
     await settle();
     expect(active()).toBe('Usuarios');
-    // One group: nothing to choose.
     await harness.navigateByUrl('/admin/configuracion/plantillas');
     await settle();
-    expect(tabs().length).toBe(0);
+    expect(tabs().map((tab) => tab.textContent?.trim())).toEqual(['Impresión', 'Correo', 'WhatsApp']);
+  });
+
+  it('una pestaña con editor lo muestra ahí mismo, sin el encabezado de su módulo', async () => {
+    await harness.navigateByUrl('/admin/configuracion/legal/dominios?ajuste=dominios');
+    await settle();
+    expect(root().querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Dominios');
+    expect(root().querySelector('.module-page')?.textContent).toContain('Contenido');
+    expect(root().querySelector('.embedded-frame app-sticky-header')?.textContent).not.toContain('Título del módulo');
+    expect(root().querySelector('.embedded-frame app-sticky-header')?.textContent).toContain('Nuevo');
+    expect(root().querySelector('app-settings-group')).toBeNull();
   });
 
   it('un enlace con ?ajuste abre su pestaña y resalta solo esa fila', async () => {

@@ -480,6 +480,12 @@ export class DianConfigComponent {
       this.onConfigure(axis);
       return;
     }
+    // Fuera de Facturación (Configuración), el detalle sigue en su módulo.
+    const base: unknown = this.route.snapshot.data['axisDetailBase'];
+    if (typeof base === 'string') {
+      void this.router.navigate([base, axis.configuration_type]);
+      return;
+    }
     void this.router.navigate([axis.configuration_type], {
       relativeTo: this.route,
     });

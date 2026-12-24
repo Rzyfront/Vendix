@@ -7,6 +7,10 @@ import { MenuFilterService } from '../../../../../core/services/menu-filter.serv
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import type { MenuItem } from '../../../../../shared/components/sidebar/sidebar.component';
 import {
+  TEMPLATES_LEGACY_PANEL_PATHS,
+  TEMPLATES_READ_PERMISSIONS,
+} from '../../../../../shared/constants/templates-module.constant';
+import {
   SETTINGS_ENTRIES,
   SETTINGS_SECTIONS,
   type SettingEntry,
@@ -73,15 +77,38 @@ export class SettingsCenterService {
       ),
     );
     if (![...open].some((group) => own.has(group.menu) && !group.searchOnly)) return NO_ACCESS;
+    const placed = new Map([...open].map((group) => [group, this.gather(group, visible)]));
 
     return {
       sections: SETTINGS_SECTIONS.map((section) => {
-        const groups = section.groups.filter((group) => open.has(group) && !group.searchOnly);
+        const groups = section.groups
+          .filter((group) => open.has(group) && !group.searchOnly)
+          .map((group) => placed.get(group) ?? group);
         const names = groups.filter((group) => group.namesSection).map((group) => group.label);
         return { ...section, groups, hint: names.join(' · ') || section.hint };
       }).filter((section) => section.groups.length > 0),
-      entries: SETTINGS_ENTRIES.filter((entry) => open.has(entry.group)),
+      entries: SETTINGS_ENTRIES.filter((entry) => open.has(entry.group)).map((entry) => ({
+        ...entry,
+        group: placed.get(entry.group) ?? entry.group,
+      })),
     };
+  }
+
+  /** The same settings in the screen that gathers them, when the person can open it too. */
+  private gather(group: SettingsGroupDef, visible: ReadonlySet<string>): SettingsGroupDef {
+    const place = group.gathered;
+    return place &&
+      visible.has(place.menu) &&
+      this.holdsAny(place.permissionAnyOf) &&
+      this.menuFilter.canOpenFiscalRoute(place.route, 'store')
+      ? { ...group, route: place.route }
+      : group;
+  }
+
+  private holdsAny(permissions: readonly string[]): boolean {
+    return (
+      this.authFacade.isOwner() || permissions.some((permission) => this.authFacade.hasPermission(permission))
+    );
   }
 
   private groupOpens(group: SettingsGroupDef): boolean {
@@ -92,10 +119,13 @@ export class SettingsCenterService {
     if (group.industry === 'gym' && !this.authFacade.isGym()) return false;
     if (group.industryModule && !this.menuFilter.industryAllowsModule(group.industryModule)) return false;
     if (group.openModule && !this.menuFilter.openAnyOfKeys([group.openModule]).length) return false;
+    if (group.permissionAnyOf && !this.holdsAny(group.permissionAnyOf)) return false;
     if (
-      group.permissionAnyOf &&
-      !isOwner &&
-      !group.permissionAnyOf.some((permission) => this.authFacade.hasPermission(permission))
+      group.templates &&
+      !(
+        this.menuFilter.isPanelPathVisible(TEMPLATES_LEGACY_PANEL_PATHS[group.templates]) &&
+        this.holdsAny(TEMPLATES_READ_PERMISSIONS[group.templates])
+      )
     ) {
       return false;
     }

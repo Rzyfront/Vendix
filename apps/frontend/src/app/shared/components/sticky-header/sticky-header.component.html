@@ -1,9 +1,9 @@
 <div
   [ngClass]="{
-    'border-b border-gray-200 shadow-sm rounded-b-lg mb-2 md:mb-3': true,
-    'bg-surface/95 backdrop-blur-sm -mx-2 md:-mx-4': variant() === 'default',
-    'bg-surface/80 backdrop-blur-md': variant() === 'glass',
-    'bg-surface': variant() === 'solid',
+    'border-b border-gray-200 shadow-sm rounded-b-lg mb-2 md:mb-3': !embedded,
+    'bg-surface/95 backdrop-blur-sm -mx-2 md:-mx-4': !embedded && variant() === 'default',
+    'bg-surface/80 backdrop-blur-md': !embedded && variant() === 'glass',
+    'bg-surface': !embedded && variant() === 'solid',
   }"
 >
   @if (visibleTabs().length) {
@@ -86,9 +86,12 @@
     </div>
   }
 
+  @if (!embedded || hasVisibleActions()) {
   <div
     class="max-w-[1600px] mx-auto sticky-header-main-row flex flex-row items-center justify-between gap-2 md:gap-3 p-1.5 md:px-6 md:py-2"
+    [class.!px-0]="embedded"
   >
+    @if (!embedded) {
     <div class="flex items-center gap-2 md:gap-4 min-w-0 flex-1">
       <!-- Back Button -->
       @if (showBackButton()) {
@@ -185,8 +188,10 @@
       </div>
     </div>
 
+    }
+
     <!-- Metadata & Actions Section -->
-    <div class="flex items-center gap-2 md:gap-4 flex-shrink-0">
+    <div class="flex items-center gap-2 md:gap-4 flex-shrink-0" [class.ml-auto]="embedded">
       <!-- Metadata -->
       @if (metadataContent()) {
         <div class="hidden md:block text-xs text-gray-400 italic">
@@ -230,6 +235,7 @@
       </div>
     </div>
   </div>
+  }
   <!-- Additive slot: a second row that stays fixed with the header (for
        example the Editar / Vista previa switch of an editor on a phone).
        Without projected content it renders nothing. -->

@@ -7,8 +7,10 @@ import {
   ReactiveFormsModule,
   Validators } from '@angular/forms';
 
+import { firstValueFrom } from 'rxjs';
 import { finalize, startWith } from 'rxjs/operators';
 
+import { registerEmbeddedDraft } from '../../../settings/center/settings-embedded-draft';
 import { PayrollService } from '../../services/payroll.service';
 import {
   PayrollRules,
@@ -579,7 +581,17 @@ export class PayrollSettingsComponent {
 
   readonly hasChanges = computed(() => this.modifiedKeys().size > 0);
 
+  /** In Configuración the common bar saves; here, the button of the header. */
+  private readonly embedded = registerEmbeddedDraft({
+    dirty: this.hasChanges,
+    saving: this.saving,
+    valid: this.formValid,
+    save: () => this.saveChanges(),
+    discard: () => this.form.patchValue(this.baseline() ?? {}),
+  });
+
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
+    if (this.embedded) return [];
     const saving = this.saving();
     return [
       {
@@ -764,7 +776,7 @@ export class PayrollSettingsComponent {
   }
 
   onHeaderAction(actionId: string): void {
-    if (actionId === 'save') this.saveChanges();
+    if (actionId === 'save') void this.saveChanges();
   }
 
   private onYearChange(): void {
@@ -926,29 +938,26 @@ export class PayrollSettingsComponent {
     return patch;
   }
 
-  saveChanges(): void {
-    if (!this.hasChanges() || this.saving() || !this.formValid()) return;
+  /** `true` when the server kept the values. */
+  async saveChanges(): Promise<boolean> {
+    if (!this.hasChanges() || this.saving() || !this.formValid()) return false;
 
     const patch = this.buildPatch();
     this.saving.set(true);
-    this.payrollService
-      .updatePayrollRules(+this.yearControl.value, patch)
-      .pipe(
-        takeUntilDestroyed(this.destroyRef),
-        finalize(() => this.saving.set(false)),
-      )
-      .subscribe({
-        next: (res) => {
-          const values = this.rulesToFormValues(res.data);
-          this.baseline.set(values);
-          this.form.patchValue(values);
-          this.toastService.success(
-            'Reglas de nómina actualizadas exitosamente',
-          );
-        },
-        error: () => {
-          this.toastService.error('Error al actualizar las reglas de nómina');
-        } });
+    try {
+      const res = await firstValueFrom(
+        this.payrollService.updatePayrollRules(+this.yearControl.value, patch),
+      );
+      const values = this.rulesToFormValues(res.data);
+      this.baseline.set(values);
+      this.form.patchValue(values);
+      this.toastService.success('Reglas de nómina actualizadas exitosamente');
+      return true;
+    } catch {
+      this.toastService.error('Error al actualizar las reglas de nómina');
+      return false;
+    } finally {
+      this.saving.set(false);
+    }
   }
 }
-

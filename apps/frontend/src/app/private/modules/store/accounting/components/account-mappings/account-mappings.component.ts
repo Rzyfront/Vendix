@@ -6,14 +6,16 @@ import {
   effect,
   untracked,
   DestroyRef,
+  Injector,
 } from '@angular/core';
 import { NgClass } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
+import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
 
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { of, catchError } from 'rxjs';
+import { of, catchError, firstValueFrom } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { environment } from '../../../../../../../environments/environment';
@@ -23,6 +25,7 @@ import { PlanPaywallService } from '../../../../../../core/services/plan-paywall
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 
+import { registerEmbeddedDraft } from '../../../settings/center/settings-embedded-draft';
 import { AccountMapping } from '../../interfaces/accounting.interface';
 import {
   selectAccountMappings,
@@ -31,6 +34,8 @@ import {
 import {
   loadAccountMappings,
   saveAccountMappings,
+  saveAccountMappingsFailure,
+  saveAccountMappingsSuccess,
   resetAccountMappings,
 } from '../../state/actions/accounting.actions';
 import {
@@ -230,6 +235,20 @@ export class AccountMappingsComponent {
   readonly has_custom_mappings = signal(false);
   readonly flow_toggles = signal<Record<string, boolean>>({});
   readonly flows_loaded = signal(false);
+
+  private readonly injector = inject(Injector);
+  /** Only for the common bar of Configuración: the list has its own loading. */
+  private readonly savingDraft = signal(false);
+  /** In Configuración the common bar saves; here, the button of the card. */
+  protected readonly embedded = registerEmbeddedDraft({
+    dirty: this.has_changes,
+    saving: this.savingDraft,
+    save: () => this.saveDraft(),
+    discard: () => {
+      this.changed_mappings.set(new Map());
+      this.has_changes.set(false);
+    },
+  });
 
   constructor() {
     this.store.dispatch(loadAccountMappings({}));
@@ -470,6 +489,26 @@ export class AccountMappingsComponent {
       }),
     );
     this.store.dispatch(saveAccountMappings({ mappings }));
+  }
+
+  /** The same save, waiting for the answer. */
+  private async saveDraft(): Promise<boolean> {
+    if (this.readOnlyOrganization()) return false;
+    this.savingDraft.set(true);
+    try {
+      const answer = firstValueFrom(
+        this.injector
+          .get(Actions)
+          .pipe(ofType(saveAccountMappingsSuccess, saveAccountMappingsFailure)),
+      );
+      this.saveMappings();
+      const saved = (await answer).type === saveAccountMappingsSuccess.type;
+      // The rows keep the choice on screen until the list comes back.
+      if (saved) this.has_changes.set(false);
+      return saved;
+    } finally {
+      this.savingDraft.set(false);
+    }
   }
 
   async resetMappings(): Promise<void> {

@@ -14,6 +14,9 @@ import {
   ToastService,
 } from '../../../../shared/components';
 import { ApiErrorService } from '../../../../core/services/api-error.service';
+import { EMBEDDED_FRAME } from '../../../../shared/components/sticky-header/embedded-frame.token';
+import { SettingRowComponent } from '../settings/center/components/setting-row.component';
+import { SettingsGroupComponent } from '../settings/center/components/settings-group.component';
 import { UvtValuesModalComponent } from './components/uvt-values-modal.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 
@@ -43,6 +46,8 @@ function changesStats(view: unknown): view is StatsChangingView {
     AlertBannerComponent,
     ButtonComponent,
     UvtValuesModalComponent,
+    SettingRowComponent,
+    SettingsGroupComponent,
   ],
   template: `
     <div class="w-full">
@@ -84,6 +89,15 @@ function changesStats(view: unknown): view is StatsChangingView {
         />
       </div>
 
+      @if (embedded) {
+        <!-- The figures stay in Contabilidad; the UVT is a setting. -->
+        <app-settings-group class="mb-4" label="UVT" [titled]="false">
+          <app-setting-row settingId="uvt" name="UVT vigente" [hint]="uvtLabel()">
+            <app-button variant="outline" size="sm" (clicked)="openUvtModal()">Editar</app-button>
+          </app-setting-row>
+        </app-settings-group>
+      }
+
       @if (loadError(); as msg) {
         <app-alert-banner variant="danger" icon="alert-triangle" heading="No se pudieron cargar las cifras de retenciones">
           {{ msg }}
@@ -124,6 +138,9 @@ export class WithholdingTaxComponent {
   private destroyRef = inject(DestroyRef);
   private toast = inject(ToastService);
   private errors = inject(ApiErrorService);
+
+  /** Shown in «Impuestos y numeración», without the figures. */
+  protected readonly embedded = inject(EMBEDDED_FRAME, { optional: true }) === true;
 
   readonly currentYear = new Date().getFullYear();
   readonly stats = signal<WithholdingStats | null>(null);

@@ -6,21 +6,21 @@ import {
   OnInit,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormBuilder, FormControl, ReactiveFormsModule } from '@angular/forms';
+import { firstValueFrom } from 'rxjs';
 
 import {
   BadgeComponent,
   ButtonComponent,
-  CardComponent,
   DialogService,
   IconComponent,
   SelectorComponent,
   SelectorOption,
-  SettingToggleComponent,
   StickyHeaderActionButton,
   StickyHeaderComponent,
   ToastService,
+  ToggleComponent,
 } from '../../../../../../../shared/components/index';
 
 import {
@@ -31,6 +31,10 @@ import {
 import { ManufacturingPlantsService, ManufacturingSettingsService } from '../../../services';
 import { PlantFormModalComponent } from '../../components/plant-form-modal/plant-form-modal.component';
 import { managerName, productCountLabel, userCountLabel } from '../../components/plant-form-modal/plant-form.util';
+import { SettingRowComponent } from '../../../../settings/center/components/setting-row.component';
+import { SettingsGroupComponent } from '../../../../settings/center/components/settings-group.component';
+import { sameValue } from '../../../../settings/center/same-value';
+import { registerEmbeddedDraft } from '../../../../settings/center/settings-embedded-draft';
 import { InventoryService } from '../../../../inventory/services/inventory.service';
 
 interface SettingsFormShape {
@@ -46,9 +50,10 @@ interface SettingsFormShape {
   imports: [
     ReactiveFormsModule,
     StickyHeaderComponent,
-    CardComponent,
+    SettingRowComponent,
+    SettingsGroupComponent,
+    ToggleComponent,
     SelectorComponent,
-    SettingToggleComponent,
     ButtonComponent,
     IconComponent,
     BadgeComponent,
@@ -103,7 +108,21 @@ export class PlantSettingsPageComponent implements OnInit {
     lot_required: this.fb.nonNullable.control(false),
   });
 
-  readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
+  private readonly formValue = toSignal(this.form.valueChanges, { initialValue: this.form.value });
+  /** Last values read from or kept by the server. */
+  private readonly savedValue = signal(this.form.getRawValue());
+  private readonly dirty = computed(
+    () => !this.isLoading() && !sameValue({ ...this.savedValue(), ...this.formValue() }, this.savedValue()),
+  );
+  /** In Configuración the common bar saves; here, the button of the header. */
+  protected readonly embedded = registerEmbeddedDraft({
+    dirty: this.dirty,
+    saving: this.isSaving,
+    save: () => this.save(),
+    discard: () => this.form.reset(this.savedValue()),
+  });
+
+  readonly headerActions = computed<StickyHeaderActionButton[]>(() => this.embedded ? [] : [
     {
       id: 'save',
       label: 'Guardar cambios',
@@ -245,38 +264,39 @@ export class PlantSettingsPageComponent implements OnInit {
       cost_method: s.cost_method ?? 'fifo',
       lot_required: !!s.lot_required,
     });
+    this.savedValue.set(this.form.getRawValue());
   }
 
   onHeaderAction(actionId: string): void {
-    if (actionId === 'save') this.save();
+    if (actionId === 'save') void this.save();
   }
 
-  save(): void {
-    if (this.isSaving()) return;
+  /** `true` when the server kept the values. */
+  async save(): Promise<boolean> {
+    if (this.isSaving()) return false;
     const raw = this.form.getRawValue();
     this.isSaving.set(true);
-    this.settingsService
-      .update({
-        default_input_location_id:
-          raw.default_input_location_id != null ? Number(raw.default_input_location_id) : null,
-        default_output_location_id:
-          raw.default_output_location_id != null ? Number(raw.default_output_location_id) : null,
-        cost_method: raw.cost_method,
-        lot_required: raw.lot_required,
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (s) => {
-          this.patch(s);
-          this.isSaving.set(false);
-          this.toastService.success('Configuración de planta guardada');
-        },
-        error: (error) => {
-          this.isSaving.set(false);
-          this.toastService.error(
-            typeof error === 'string' ? error : 'Error al guardar la configuración',
-          );
-        },
-      });
+    try {
+      const saved = await firstValueFrom(
+        this.settingsService.update({
+          default_input_location_id:
+            raw.default_input_location_id != null ? Number(raw.default_input_location_id) : null,
+          default_output_location_id:
+            raw.default_output_location_id != null ? Number(raw.default_output_location_id) : null,
+          cost_method: raw.cost_method,
+          lot_required: raw.lot_required,
+        }),
+      );
+      this.patch(saved);
+      this.toastService.success('Configuración de planta guardada');
+      return true;
+    } catch (error) {
+      this.toastService.error(
+        typeof error === 'string' ? error : 'Error al guardar la configuración',
+      );
+      return false;
+    } finally {
+      this.isSaving.set(false);
+    }
   }
 }

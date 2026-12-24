@@ -1571,7 +1571,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/invoicing/resolutions',
-      title: 'Resoluciones',
+      title: 'Impuestos y numeración',
       parent: 'Facturación',
       icon: 'hash',
     },

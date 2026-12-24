@@ -8,19 +8,19 @@
     (actionClicked)="onHeaderAction($event)"
   />
 
-  <div class="px-2 pt-3 md:px-4 md:pt-4">
-    <app-card
-      title="Plantas de producción"
-      subtitle="Cada planta consume de su bodega de insumos y entrega en su bodega de terminado"
-      [overflow]="'visible'"
-    >
-      <div class="flex justify-end mb-3">
-        <app-button variant="primary" size="sm" (clicked)="openPlantForm(null)">
+  <div class="flex flex-col gap-4" [class.py-3]="!embedded">
+    <app-settings-group label="Plantas de producción" [titled]="false">
+      <app-setting-row
+        settingId="planta"
+        name="Plantas de producción"
+        hint="Cada una con sus propias bodegas"
+      >
+        <app-button variant="outline" size="sm" (clicked)="openPlantForm(null)">
           <app-icon slot="icon" name="plus" [size]="16"></app-icon>
           Nueva planta
         </app-button>
-      </div>
-
+      </app-setting-row>
+      <div class="px-4 py-3">
       @if (plantsLoading() && plants().length === 0) {
         <p class="text-sm text-text-secondary">Cargando plantas…</p>
       } @else if (plantsError(); as msg) {
@@ -30,7 +30,7 @@
         </div>
       } @else if (plants().length === 0) {
         <p class="text-sm text-text-secondary">
-          Aún no hay plantas. Mientras tanto, las órdenes usan las bodegas por defecto de abajo.
+          Aún no hay plantas: las órdenes usan las bodegas por defecto.
         </p>
       } @else {
         <ul class="divide-y divide-border">
@@ -91,57 +91,76 @@
           }
         </ul>
       }
-    </app-card>
+      </div>
+    </app-settings-group>
+
+    <form [formGroup]="form" class="flex flex-col gap-4">
+      <app-settings-group label="Bodegas por defecto">
+        <app-setting-row
+          settingId="bodega-insumos"
+          entry="planta"
+          name="Bodega de insumos"
+          hint="Para órdenes sin planta"
+          layout="field"
+        >
+          <app-selector
+            class="w-full"
+            formControlName="default_input_location_id"
+            ariaLabel="Bodega de insumos"
+            placeholder="La bodega por defecto de la tienda"
+            [options]="locationOptions()"
+            [searchable]="true"
+            size="sm"
+            [disabled]="isLoading()"
+          />
+        </app-setting-row>
+        <app-setting-row
+          settingId="bodega-terminado"
+          entry="planta"
+          name="Bodega de producto terminado"
+          hint="A donde entra lo producido"
+          layout="field"
+        >
+          <app-selector
+            class="w-full"
+            formControlName="default_output_location_id"
+            ariaLabel="Bodega de producto terminado"
+            placeholder="La bodega por defecto de la tienda"
+            [options]="locationOptions()"
+            [searchable]="true"
+            size="sm"
+            [disabled]="isLoading()"
+          />
+        </app-setting-row>
+      </app-settings-group>
+      <app-settings-group label="Costeo y lotes">
+        <app-setting-row
+          settingId="metodo-costeo"
+          entry="planta"
+          name="Método de costeo"
+          hint="Cómo se valora lo que consumes"
+          layout="field"
+        >
+          <app-selector
+            class="w-full"
+            formControlName="cost_method"
+            ariaLabel="Método de costeo"
+            [options]="costMethodOptions"
+            size="sm"
+            [disabled]="isLoading()"
+          />
+        </app-setting-row>
+        <app-setting-row
+          settingId="lote-obligatorio"
+          entry="planta"
+          name="Exigir lote en el producto terminado"
+          hint="Se pide al completar la orden"
+        >
+          <app-toggle formControlName="lot_required" ariaLabel="Exigir lote en el producto terminado" />
+        </app-setting-row>
+      </app-settings-group>
+    </form>
   </div>
-
-  <form [formGroup]="form" class="px-2 py-3 md:p-4 space-y-4">
-    <app-card
-      title="Bodegas por defecto"
-      subtitle="Solo para órdenes sin planta: cada planta usa sus propias bodegas"
-      [overflow]="'visible'"
-    >
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <app-selector
-          formControlName="default_input_location_id"
-          label="Bodega de insumos"
-          placeholder="Bodega por defecto de la tienda"
-          helpText="Se usa para verificar faltantes y consumir los insumos."
-          [options]="locationOptions()"
-          [searchable]="true"
-          [disabled]="isLoading()"
-        />
-        <app-selector
-          formControlName="default_output_location_id"
-          label="Bodega de producto terminado"
-          placeholder="Bodega por defecto de la tienda"
-          helpText="Aquí ingresa el producto terminado al completar una orden."
-          [options]="locationOptions()"
-          [searchable]="true"
-          [disabled]="isLoading()"
-        />
-      </div>
-    </app-card>
-
-    <app-card
-      title="Costeo y lotes"
-      subtitle="Cómo se valoriza el consumo y si el producto terminado se registra por lote"
-      [overflow]="'visible'"
-    >
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-        <app-selector
-          formControlName="cost_method"
-          label="Método de costeo"
-          [options]="costMethodOptions"
-          [disabled]="isLoading()"
-        />
-        <app-setting-toggle
-          formControlName="lot_required"
-          label="Exigir lote en el producto terminado"
-          description="Al completar una orden se pedirá el número de lote."
-        />
-      </div>
-    </app-card>
-  </form>
 
   <app-plant-form-modal
     [(isOpen)]="plantModalOpen"
