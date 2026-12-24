@@ -537,7 +537,8 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       const lost = w.bucket.versionsOf(key);
       await w.s3.deleteFile(key, lost[0].versionId);
       await expect(asAuthor(h.a, () => w.lifecycle.confirm(child.public_id, { revision: 0 }))).rejects.toMatchObject({
-        errorCode: 'IMPORT_INFRA_UNAVAILABLE',
+        errorCode: 'IMPORT_RUN_STATE_CONFLICT',
+        response: { message: expect.stringContaining('elimine su archivo original') },
       });
       expect((await runRow(h, child.id)).status).toBe('ready');
       expect(w.alerts.capture).toHaveBeenCalledTimes(1);
@@ -619,7 +620,7 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [widgetHandler('products', { failSku: 'K-2' })]);
       const { run, job } = await setupRun(h, h.a, skus('K', 2), {
-        context: { module: 'products', confirm: { mode: 'save_only', skip_invalid: true } },
+        context: { module: 'products', confirm: { mode: 'load', skip_invalid: true } },
       });
       expect(await env.runner.execute(job, JOB)).toBe('completed');
       await h.tx.$executeRawUnsafe(
@@ -635,7 +636,7 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       expect(row.context).not.toHaveProperty('confirm');
       expect(row.decided_by).toEqual({ stock_history: true });
       const [parent] = await h.tx.$queryRawUnsafe<any[]>(`SELECT context FROM import_runs WHERE id = $1`, run.id);
-      expect(parent.context.confirm.mode).toBe('save_only');
+      expect(parent.context.confirm.mode).toBe('load');
     });
   });
 

@@ -375,6 +375,7 @@ export class ImportRunControlService {
               apply_order: table.apply_order,
               status: 'ready',
               row_count: count,
+              is_payroll: table.is_payroll,
             },
             select: { id: true },
           });
@@ -392,6 +393,7 @@ export class ImportRunControlService {
               WHERE s."run_id" = ${parent.id} AND s."table_id" = ${table.id} AND ${tenantSql(store, 's')}
                 AND s."status" = 'error' AND s."excluded" = false`,
           );
+          await this.saveRetryLedger(tx, parent.store_id, created.id, copy.id);
         }
         await this.copyDecisions(tx, parent, created.id, tableMap);
         return { child: created, created: true };
@@ -414,6 +416,22 @@ export class ImportRunControlService {
   }
 
   // ─── Internals ──────────────────────────────────────────────────────────
+
+  /**
+   * The rows the child received are the ones it retries, with their number in
+   * the file (§18.1): nothing of the rest of the parent's table counts here.
+   */
+  private async saveRetryLedger(tx: ImportApplyDb, storeId: number, runId: number, tableId: bigint): Promise<void> {
+    await importScopedExecuteRaw(
+      tx,
+      importScopedSql`UPDATE "import_tables" t SET "row_ledger" = c.ledger
+        FROM (SELECT jsonb_build_object('received', COUNT(*), 'first_row', MIN(s."row_number"),
+                  'last_row', MAX(s."row_number"), 'discarded', '[]'::jsonb, 'retry', true) AS ledger
+                FROM "import_staging_rows" s
+                WHERE s."run_id" = ${runId} AND s."table_id" = ${tableId} AND ${tenantSql({ store_id: storeId }, 's')}) c
+        WHERE t."id" = ${tableId} AND t."run_id" = ${runId} AND ${tenantSql({ store_id: storeId }, 't')}`,
+    );
+  }
 
   /**
    * The decisions the person already took on the parent (run-wide ones and
