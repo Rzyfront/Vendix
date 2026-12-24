@@ -212,7 +212,11 @@ Además, **antes de publicar**, con las credenciales del backend y una clave que
 
 ```bash
 aws s3api head-object --bucket <bucket> --key imports-archive/no-existe   # esperado: 404
+aws s3api head-object --bucket <bucket> --key imports/no-existe           # esperado: 404
 ```
+
+El segundo cubre los archivos de más de 5 MB que no terminaron de subir: con 403 el
+análisis lo toma como una caída de S3 y falla toda la importación, no solo ese archivo.
 
 Un `HeadObject` no lleva `s3:prefix`, así que la condición de `ImportsArchiveList`
 podría no cumplirse y responder 403 (sin comprobar en AWS). Con 403 ninguna
