@@ -2390,9 +2390,11 @@ export class PopComponent implements OnInit, OnDestroy {
   onNavigateToSettings(): void {
     this.showOrderConfirmModal.set(false);
     // QUI-859: la ruta `/store/settings/general` no existe en el admin y caía
-    // al catch-all (dashboard). La configuración logística real vive en
-    // `/admin/settings/general/logistica`.
-    this.router.navigate(['/admin/settings/general/logistica']);
+    // al catch-all (dashboard). El costeo comparte pantalla y fragmento con
+    // Existencias: `ajuste` lo distingue (QUI-1228).
+    this.router.navigate(['/admin/settings/general/logistica'], {
+      queryParams: { ajuste: 'costeo-inventario' },
+    });
   }
 
   /**

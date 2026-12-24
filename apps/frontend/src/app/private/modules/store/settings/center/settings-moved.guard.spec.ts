@@ -47,6 +47,10 @@ const MOVED: Readonly<Record<string, string>> = {
   '/admin/settings/general/facturacion': 'facturacion/emision',
   '/admin/settings/general/facturacion#section-vat-exempt': 'facturacion/servicios-exentos#section-vat-exempt',
   '/admin/settings/general/logistica': 'inventario/existencias',
+  // «Cambiar estrategia →» of the reception, and a module turned off for the store.
+  '/admin/settings/general/logistica?ajuste=costeo-inventario': 'inventario/costeo?ajuste=costeo-inventario',
+  '/admin/settings/general/negocio?ajuste=modulos-tienda': 'equipo/modulos?ajuste=modulos-tienda',
+  '/admin/settings/general/mesas?ajuste=impresion-comandas': 'industria/restaurante?ajuste=impresion-comandas',
   '/admin/settings/general/logistica#section-operations': 'ventas/tiempos-pedido#section-operations',
   '/admin/settings/general/logistica#section-membership': 'industria/gimnasio?ajuste=acceso-segundo-plano#section-membership',
   '/admin/settings/general/logistica#section-dispatch': 'industria/despachos?ajuste=flujo-despacho#section-dispatch',
@@ -130,6 +134,9 @@ describe('Direcciones viejas de Configuración (QUI-1228)', () => {
 
   it('quien no puede abrir Configuración conserva la pantalla de siempre', async () => {
     expect(await open('/admin/settings/general/venta#section-tips', [])).toBe('/admin/settings/general/venta#section-tips');
+    expect(await open('/admin/settings/general/logistica?ajuste=costeo-inventario', [])).toBe(
+      '/admin/settings/general/logistica?ajuste=costeo-inventario',
+    );
     expect(await open('/admin/settings/users', [])).toBe('/admin/settings/users');
   });
 

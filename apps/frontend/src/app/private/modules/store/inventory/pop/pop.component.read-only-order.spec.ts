@@ -134,4 +134,14 @@ describe('PopComponent — QUI-1078 OC abierta por :id', () => {
     );
     expect(toast.warning).not.toHaveBeenCalledWith(READ_ONLY_MESSAGE);
   });
+
+  it('«Cambiar estrategia →» abre el costeo, no las existencias (QUI-1228)', async () => {
+    const component = await openWithRoute(null);
+
+    component.onNavigateToSettings();
+
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/general/logistica'], {
+      queryParams: { ajuste: 'costeo-inventario' },
+    });
+  });
 });

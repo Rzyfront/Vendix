@@ -5922,7 +5922,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     {
       value: PROFILE_NONE,
       label: 'Sin perfil · configuración de la tienda',
-      description: 'El AIU se resuelve desde Configuración → Facturación e impuestos → Perfiles de factura.',
+      description: 'Escribe el AIU en esta factura o usa un perfil.',
     },
     ...this.profilesForType().map((entry) => ({
       value: entry.id,
@@ -8038,7 +8038,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     return {
       // `profile` y `store` se separan porque el usuario tiene que saber DÓNDE
       // ir a cambiar lo que está heredando: con perfil, el objeto sale de la
-      // versión del perfil y Configuración → Facturación e impuestos → Perfiles de factura no lo toca.
+      // versión del perfil y la configuración de la tienda no lo toca.
       source: own
         ? 'invoice'
         : inherited
@@ -8093,7 +8093,7 @@ export class InvoiceCreatePageComponent implements OnInit {
   /**
    * Dónde se cambia lo que este documento hereda.
    *
-   * Con perfil elegido, mandar al usuario a Configuración → Facturación e impuestos → Perfiles de factura sería
+   * Con perfil elegido, mandar al usuario a la configuración de la tienda sería
    * mandarlo a una pantalla que NO afecta a este documento: el backend deriva el
    * AIU de la versión del perfil y no lee el setting ni como respaldo.
    */
@@ -8101,7 +8101,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     const profile = this.selectedProfile();
     return profile
       ? `Déjalo vacío para heredar el del perfil «${profile.name}».`
-      : 'Déjalo vacío para heredar el de Configuración → Facturación e impuestos → Perfiles de factura.';
+      : 'Escríbelo en esta factura o usa un perfil.';
   });
 
   /** Retención efectiva: la calculada por conceptos, o la escrita a mano. */

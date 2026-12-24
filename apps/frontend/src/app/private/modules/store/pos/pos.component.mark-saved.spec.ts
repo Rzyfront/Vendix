@@ -123,3 +123,16 @@ describe('POS «Cobrar saldo» y la propina que la orden ya traía (QUI-1362)', 
     expect(dto.amount).toBe(110000);
   });
 });
+
+// QUI-1228 — «¿Necesitas modificar los horarios?» lleva a los horarios, no a los datos de la tienda.
+describe('POS fuera de horario: botón de Configuración (QUI-1228)', () => {
+  it('abre la dirección de los horarios', () => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const navigate = jasmine.createSpy('navigate');
+    Object.assign(component, { router: { navigate } });
+
+    component.goToSettings();
+
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/general/venta'], { fragment: 'section-hours' });
+  });
+});

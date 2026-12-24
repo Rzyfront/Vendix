@@ -27,6 +27,7 @@ interface Place {
  * QUI-1228 (P10) · The new address of an old one of `/admin/settings`, or `null`
  * when it stays: details, module screens, and whoever cannot open the new place,
  * who keeps the screen of always. `sections` are those the person can open.
+ * `?ajuste` names one setting, for places that share a screen and a fragment.
  */
 export function movedSettingsUrl(
   url: UrlTree,
@@ -42,7 +43,10 @@ export function movedSettingsUrl(
       .filter((group) => group.hosted && group.route === path)
       .map((group) => ({ section, group })),
   );
+  const asked = queryParams[SETTING_QUERY_PARAM];
+  const byName = places.find(({ group }) => !!asked && group.settings.some(({ id }) => id === asked));
   const named =
+    byName ??
     places.find(({ group }) => !!fragment && group.fragment === fragment) ??
     places.find(
       ({ group }) =>
@@ -65,7 +69,7 @@ export function movedSettingsUrl(
   const shared = section.groups.filter((other) => settingsTabOf(other).id === tab).length > 1;
   return router.createUrlTree([settingsTabRoute(section.id, tab)], {
     queryParams:
-      named && shared ? { ...queryParams, [SETTING_QUERY_PARAM]: group.settings[0].id } : queryParams,
+      named && !byName && shared ? { ...queryParams, [SETTING_QUERY_PARAM]: group.settings[0].id } : queryParams,
     fragment: fragment ?? undefined,
   });
 }
