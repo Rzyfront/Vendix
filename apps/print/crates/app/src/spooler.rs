@@ -2,18 +2,29 @@
 
 use serde::Serialize;
 use std::time::{Duration, Instant};
+use vendix_print_core::job::Fault;
 use vendix_print_core::layout::DriverPage;
 use windows::Win32::Graphics::Gdi::{
     CreateICW, DEVMODEW, DeleteDC, GetDeviceCaps, HORZRES, LOGPIXELSX, PHYSICALOFFSETX, PHYSICALWIDTH,
 };
 use windows::Win32::Graphics::Printing::{
-    ClosePrinter, DOC_INFO_1W, EndDocPrinter, EndPagePrinter, EnumPrintersW, GetPrinterW, OpenPrinterW,
+    AbortPrinter, ClosePrinter, DOC_INFO_1W, EndDocPrinter, EndPagePrinter, EnumJobsW, EnumPrintersW, GetPrinterW,
+    JOB_CONTROL_DELETE, JOB_INFO_1W, JOB_STATUS_BLOCKED_DEVQ, JOB_STATUS_COMPLETE, JOB_STATUS_DELETED,
+    JOB_STATUS_DELETING, JOB_STATUS_ERROR, JOB_STATUS_OFFLINE, JOB_STATUS_PAPEROUT, JOB_STATUS_PRINTED,
+    JOB_STATUS_PRINTING, JOB_STATUS_USER_INTERVENTION, OpenPrinterW,
     PRINTER_ATTRIBUTE_WORK_OFFLINE, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W,
     PRINTER_STATUS_DOOR_OPEN, PRINTER_STATUS_ERROR, PRINTER_STATUS_NOT_AVAILABLE, PRINTER_STATUS_OFFLINE,
-    PRINTER_STATUS_PAPER_JAM, PRINTER_STATUS_PAPER_OUT, PRINTER_STATUS_PAUSED, StartDocPrinterW, StartPagePrinter,
-    WritePrinter,
+    PRINTER_STATUS_PAPER_JAM, PRINTER_STATUS_PAPER_OUT, PRINTER_STATUS_PAUSED, SetJobW, StartDocPrinterW,
+    StartPagePrinter, WritePrinter,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+/// Algunos controladores lo dejan puesto aunque impriman: no basta para negarse.
+const VAGUE_ERROR: &str = "Windows reporta un error";
+/// Cuánto se espera a que la impresora se recupere sola.
+const STUCK: Duration = Duration::from_secs(8);
+/// Una hoja que no termina en este tiempo, aunque Windows no diga por qué.
+const TOO_LONG: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct WinPrinter {
@@ -58,7 +69,7 @@ fn status(info: &PRINTER_INFO_2W) -> Result<(), &'static str> {
         (PRINTER_STATUS_OFFLINE, "Sin conexión"),
         (PRINTER_STATUS_NOT_AVAILABLE, "No disponible"),
         (PRINTER_STATUS_PAUSED, "En pausa"),
-        (PRINTER_STATUS_ERROR, "Windows reporta un error"),
+        (PRINTER_STATUS_ERROR, VAGUE_ERROR),
     ] {
         if info.Status & bit != 0 {
             return Err(name);
@@ -92,6 +103,37 @@ fn driver_page(name: &HSTRING, devmode: *const DEVMODEW) -> Option<DriverPage> {
     }
 }
 
+fn describe(i: &PRINTER_INFO_2W) -> WinPrinter {
+    let name = text(i.pPrinterName);
+    let state = status(i);
+    WinPrinter {
+        driver: text(i.pDriverName),
+        port: text(i.pPortName),
+        ready: state.is_ok(),
+        status: state.err().unwrap_or("Lista").into(),
+        page: driver_page(&HSTRING::from(&name), i.pDevMode),
+        name,
+    }
+}
+
+/// Una impresora, como está ahora mismo.
+pub fn find(name: &str) -> Result<WinPrinter, String> {
+    Printer::open(name)?
+        .info(describe)
+        .ok_or_else(|| format!("Windows no informa cómo está la impresora «{name}»."))
+}
+
+/// La impresora, si se le puede mandar algo. Con ella apagada o sin papel la hoja
+/// quedaría en la cola de Windows y saldría después, por sorpresa.
+pub fn ready(name: &str) -> Result<WinPrinter, Fault> {
+    let p = find(name)?;
+    if p.ready || p.status == VAGUE_ERROR {
+        Ok(p)
+    } else {
+        Err(format!("No se envió: {}.", p.status.to_lowercase()).into())
+    }
+}
+
 pub fn list() -> Result<Vec<WinPrinter>, String> {
     let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
     let (mut needed, mut count) = (0, 0);
@@ -107,21 +149,94 @@ pub fn list() -> Result<Vec<WinPrinter>, String> {
     let infos = unsafe { std::slice::from_raw_parts(buffer.0.as_ptr().cast::<PRINTER_INFO_2W>(), count as usize) };
     let mut out: Vec<WinPrinter> = infos
         .iter()
-        .map(|i| {
-            let name = text(i.pPrinterName);
-            let state = status(i);
-            WinPrinter {
-                driver: text(i.pDriverName),
-                port: text(i.pPortName),
-                ready: state.is_ok(),
-                status: state.err().unwrap_or("Lista").into(),
-                page: driver_page(&HSTRING::from(&name), i.pDevMode),
-                name,
-            }
-        })
+        .map(describe)
         .collect();
     out.sort_by_key(|p| p.name.to_lowercase());
     Ok(out)
+}
+
+struct QueuedJob {
+    id: u32,
+    document: String,
+    status: u32,
+}
+
+impl QueuedJob {
+    fn is(&self, bits: u32) -> bool {
+        self.status & bits != 0
+    }
+
+    fn trouble(&self) -> Option<&'static str> {
+        [
+            (JOB_STATUS_PAPEROUT, "Sin papel"),
+            (JOB_STATUS_OFFLINE, "Sin conexión"),
+            (JOB_STATUS_USER_INTERVENTION, "La impresora necesita atención"),
+            (JOB_STATUS_ERROR | JOB_STATUS_BLOCKED_DEVQ, "La impresora no responde"),
+        ]
+        .into_iter()
+        .find_map(|(bits, name)| self.is(bits).then_some(name))
+    }
+}
+
+/// Trabajos de la cola con ese nombre de documento.
+pub fn jobs_named(name: &str, document: &str) -> Vec<u32> {
+    let jobs = Printer::open(name).ok().and_then(|p| p.jobs()).unwrap_or_default();
+    jobs.iter().filter(|j| j.document.contains(document)).map(|j| j.id).collect()
+}
+
+/// Espera a que esos trabajos salgan de la cola de Windows. Si se atascan los
+/// quita: no deben salir solos más tarde, cuando alguien ya los mandó a otra parte.
+pub fn settle(name: &str, ids: &[u32]) -> Result<(), Fault> {
+    let unsure = || Fault::doubtful("Windows dejó de informar qué pasó. Mira si salió en el papel.");
+    let printer = Printer::open(name).map_err(|_| unsure())?;
+    let start = Instant::now();
+    let mut stuck: Option<Instant> = None;
+    let mut started = false;
+    let why = loop {
+        let jobs = printer.jobs().ok_or_else(unsure)?;
+        let mine: Vec<&QueuedJob> = jobs
+            .iter()
+            .filter(|j| ids.contains(&j.id) && !j.is(JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE))
+            .collect();
+        if mine.is_empty() {
+            return Ok(());
+        }
+        if mine.iter().any(|j| j.is(JOB_STATUS_DELETING | JOB_STATUS_DELETED)) {
+            return Err(Fault::doubtful("Alguien la quitó de la cola de Windows. Mira si alcanzó a salir."));
+        }
+        started |= mine.iter().any(|j| j.is(JOB_STATUS_PRINTING));
+        let trouble = mine
+            .iter()
+            .find_map(|j| j.trouble())
+            .or_else(|| printer.state().and_then(|(s, _)| s.err()));
+        match trouble {
+            Some(why) if stuck.get_or_insert_with(Instant::now).elapsed() > STUCK => break why,
+            None if start.elapsed() > TOO_LONG => break "La impresora no termina",
+            Some(_) => {}
+            None => stuck = None,
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    for id in ids {
+        let _ = unsafe { SetJobW(printer.0, *id, 0, None, JOB_CONTROL_DELETE) };
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    let gone = loop {
+        let left = printer.jobs().is_none_or(|jobs| jobs.iter().any(|j| ids.contains(&j.id)));
+        if !left || Instant::now() > end {
+            break !left;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if !gone {
+        return Err(Fault::doubtful(format!(
+            "{why}. Sigue en la cola de Windows y puede salir después: bórrala allí antes de repetir."
+        )));
+    }
+    if started {
+        return Err(Fault::doubtful(format!("{why}. Mira si alcanzó a salir algo antes de repetir.")));
+    }
+    Err(format!("{why}. No salió y se quitó de la cola de Windows.").into())
 }
 
 /// Cierra la impresora pase lo que pase.
@@ -135,8 +250,7 @@ impl Printer {
         Ok(Self(h))
     }
 
-    /// Estado y trabajos en espera.
-    fn state(&self) -> Option<(Result<(), &'static str>, u32)> {
+    fn info<T>(&self, read: impl FnOnce(&PRINTER_INFO_2W) -> T) -> Option<T> {
         let mut needed = 0;
         let _ = unsafe { GetPrinterW(self.0, 2, None, &mut needed) };
         if needed == 0 {
@@ -145,8 +259,32 @@ impl Printer {
         let mut buffer = Buffer::new(needed);
         unsafe { GetPrinterW(self.0, 2, Some(buffer.bytes()), &mut needed) }.ok()?;
         // SAFETY: Windows llenó una estructura al inicio del bloque, que está alineado.
-        let info = unsafe { &*buffer.0.as_ptr().cast::<PRINTER_INFO_2W>() };
-        Some((status(info), info.cJobs))
+        Some(read(unsafe { &*buffer.0.as_ptr().cast::<PRINTER_INFO_2W>() }))
+    }
+
+    /// Estado y trabajos en espera.
+    fn state(&self) -> Option<(Result<(), &'static str>, u32)> {
+        self.info(|i| (status(i), i.cJobs))
+    }
+
+    /// Los trabajos de la cola. `None`: Windows no contestó.
+    fn jobs(&self) -> Option<Vec<QueuedJob>> {
+        let (mut needed, mut count) = (0, 0);
+        let first = unsafe { EnumJobsW(self.0, 0, 500, 1, None, &mut needed, &mut count) };
+        if needed == 0 {
+            return first.is_ok().then(Vec::new);
+        }
+        // Holgura por si entra otro trabajo entre las dos preguntas.
+        let mut buffer = Buffer::new(needed + 4096);
+        unsafe { EnumJobsW(self.0, 0, 500, 1, Some(buffer.bytes()), &mut needed, &mut count) }.ok()?;
+        // SAFETY: Windows llenó `count` estructuras al inicio del bloque, que está alineado.
+        let infos = unsafe { std::slice::from_raw_parts(buffer.0.as_ptr().cast::<JOB_INFO_1W>(), count as usize) };
+        let read = |j: &JOB_INFO_1W| QueuedJob {
+            id: j.JobId,
+            document: text(j.pDocument),
+            status: j.Status,
+        };
+        Some(infos.iter().map(read).collect())
     }
 }
 
@@ -156,8 +294,8 @@ impl Drop for Printer {
     }
 }
 
-/// Manda los bytes tal cual: el controlador no los toca.
-pub fn send_raw(name: &str, title: &str, bytes: &[u8]) -> Result<(), String> {
+/// Manda los bytes tal cual: el controlador no los toca. Devuelve el trabajo.
+pub fn send_raw(name: &str, title: &str, bytes: &[u8]) -> Result<u32, Fault> {
     let failed = |step: &str| {
         format!(
             "Windows no aceptó el trabajo ({step}): {}",
@@ -173,8 +311,9 @@ pub fn send_raw(name: &str, title: &str, bytes: &[u8]) -> Result<(), String> {
         pDatatype: PWSTR(kind.as_mut_ptr()),
     };
     unsafe {
-        if StartDocPrinterW(printer.0, 1, &doc) == 0 {
-            return Err(failed("inicio"));
+        let job = StartDocPrinterW(printer.0, 1, &doc);
+        if job == 0 {
+            return Err(failed("inicio").into());
         }
         let mut result = Ok(());
         if StartPagePrinter(printer.0).as_bool() {
@@ -192,10 +331,13 @@ pub fn send_raw(name: &str, title: &str, bytes: &[u8]) -> Result<(), String> {
         } else {
             result = Err(failed("página"));
         }
-        if !EndDocPrinter(printer.0).as_bool() && result.is_ok() {
+        if result.is_err() {
+            let _ = AbortPrinter(printer.0);
+        } else if !EndDocPrinter(printer.0).as_bool() {
             result = Err(failed("cierre"));
         }
-        result
+        // Windows pudo ir imprimiendo lo que ya tenía.
+        result.map(|()| job).map_err(Fault::doubtful)
     }
 }
 

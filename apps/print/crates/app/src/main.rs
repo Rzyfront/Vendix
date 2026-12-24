@@ -1,29 +1,41 @@
-//! Vendix Print para Windows: ícono junto al reloj, ventana de pruebas e impresión.
+//! Vendix Print para Windows: ícono junto al reloj, ventana, vínculo con Vendix e
+//! impresión. Cada cosa que puede tardar vive en su hilo (`link`, `worker`,
+//! `survey`); este solo atiende la ventana.
 #![windows_subsystem = "windows"]
 
 mod autostart;
 mod design;
+mod http;
+mod link;
 mod selftest;
 mod spooler;
+mod survey;
 mod system;
 mod worker;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+use survey::{Ask, Survey};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{Window, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use vendix_print_core::agent::{Note, State};
+use vendix_print_core::api::{Me, Reported};
 use vendix_print_core::config::{Choice, Settings};
 use vendix_print_core::job::{DocKind, Job, Opinion, Record, Target, Via, network};
+use vendix_print_core::journal::Journal;
+use vendix_print_core::layout::{paper_warning, roll_of};
 use vendix_print_core::mono::png_rgba;
 use vendix_print_core::report::{self, Machine};
-use worker::{Order, Reply};
+use vendix_print_core::server::Server;
+use worker::{Order, Reply, SheetOrder};
 use wry::{WebContext, WebView, WebViewBuilder};
 
 const ICON: &[u8] = include_bytes!("../../../assets/icono-32.png");
@@ -35,7 +47,9 @@ enum Signal {
     Show,
     Quit,
     Page(String),
-    Worker(Reply),
+    Tested(Record),
+    Survey(Survey),
+    Link(State, Vec<Note>),
 }
 
 /// Lo que pide la ventana.
@@ -44,6 +58,10 @@ enum Signal {
 enum Request {
     Listo,
     Actualizar,
+    Vincular {
+        codigo: String,
+    },
+    Desvincular,
     Imprimir {
         id: String,
         doc: DocKind,
@@ -59,9 +77,6 @@ enum Request {
     Ajustar {
         id: String,
         ajuste: Choice,
-    },
-    Revisar {
-        id: String,
     },
     Inicio {
         activo: bool,
@@ -82,13 +97,36 @@ struct PrinterView {
     estado: String,
     lista: bool,
     red: bool,
+    /// Cómo la llama la tienda y qué papel le puso, si está vinculada.
+    vendix: Option<String>,
     #[serde(flatten)]
     ajuste: Choice,
 }
 
 #[derive(Serialize)]
+struct LinkView<'a> {
+    vinculado: bool,
+    conectado: bool,
+    esperando: bool,
+    tienda: &'a str,
+    equipo: &'a str,
+    problema: &'a str,
+    pendientes: usize,
+}
+
+#[derive(Serialize)]
+struct LineView<'a> {
+    fecha: &'a str,
+    texto: &'a str,
+    mal: bool,
+}
+
+#[derive(Serialize)]
 struct View<'a> {
     version: &'a str,
+    enlace: LinkView<'a>,
+    registro: Vec<LineView<'a>>,
+    buscando: bool,
     impresoras: Vec<PrinterView>,
     pruebas: &'a [Record],
     ocupado: usize,
@@ -104,8 +142,25 @@ struct Screen {
     _context: WebContext,
 }
 
+/// Lo que necesita saber quien imprime sin preguntarle a la ventana, que puede
+/// estar detenida en un cuadro de «Guardar como».
+#[derive(Default)]
+struct Wiring {
+    networks: Vec<String>,
+    direct: Vec<String>,
+}
+
+type SharedWiring = Arc<Mutex<Wiring>>;
+
 struct App {
     data: PathBuf,
+    wiring: SharedWiring,
+    journal: Journal,
+    state: State,
+    pairing: bool,
+    surveying: bool,
+    survey: Sender<Ask>,
+    link: Sender<link::Msg>,
     settings: Settings,
     printers: Vec<spooler::WinPrinter>,
     health: BTreeMap<String, (bool, String)>,
@@ -132,16 +187,97 @@ fn main() {
     if args.first().is_some_and(|a| a == "--autoprueba") {
         std::process::exit(selftest::run(&args[1..]));
     }
+    let pairing = args.first().is_some_and(|a| a == "--vincular");
     let background = autostart::launched_by_windows();
-    let result = match system::SingleInstance::acquire(!background) {
-        Ok(None) => return,
+    let result = match system::SingleInstance::acquire(!background && !pairing) {
+        // Con la app abierta se vincula desde su ventana.
+        Ok(None) => std::process::exit(if pairing { 4 } else { 0 }),
         Ok(Some(instance)) => system::data_dir().map(|data| (instance, data)),
         Err(e) => Err(e),
     };
     match result {
+        Ok((_instance, data)) if pairing => {
+            let code = args.get(1).map(String::as_str).unwrap_or_default();
+            let linked = load_settings(&data).and_then(|s| link::pair_once(&setup(&data, &s), code));
+            std::process::exit(i32::from(linked.is_err()));
+        }
         Ok((instance, data)) => run(instance, data, background),
         Err(e) => alert(&e),
     }
+}
+
+fn settings_file(data: &Path) -> PathBuf {
+    data.join("ajustes.json")
+}
+
+/// Los ajustes, con el identificador de esta instalación ya guardado.
+fn load_settings(data: &Path) -> Result<Settings, String> {
+    let mut s = Settings::load(&settings_file(data));
+    if s.installation_id.is_empty() {
+        s.installation_id = system::new_id()?;
+        s.save(&settings_file(data))?;
+    }
+    Ok(s)
+}
+
+fn setup(data: &Path, settings: &Settings) -> link::Setup {
+    link::Setup {
+        data: data.to_owned(),
+        me: Me {
+            installation_id: settings.installation_id.clone(),
+            name: system::computer_name(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            os_version: system::windows_version(),
+        },
+        server: Server::choose(&settings.server),
+    }
+}
+
+/// Une los dos hilos: las hojas del vínculo van a la impresora y lo que pasó con
+/// ellas vuelve al vínculo, sin pasar por la ventana.
+fn connect(
+    data: &Path,
+    settings: &Settings,
+    wiring: SharedWiring,
+    send: impl Fn(Signal) + Clone + Send + 'static,
+) -> (Sender<Order>, Sender<link::Msg>) {
+    let back: Arc<Mutex<Option<Sender<link::Msg>>>> = Arc::default();
+    let orders = worker::spawn(data.to_owned(), {
+        let (back, send) = (back.clone(), send.clone());
+        move |reply| {
+            let message = match reply {
+                Reply::Tested(record) => return send(Signal::Tested(record)),
+                Reply::Sent(claim) => link::Msg::Sent(claim),
+                Reply::Done(claim, outcome) => link::Msg::Done(claim, outcome),
+            };
+            if let Some(link) = &*back.lock().unwrap_or_else(PoisonError::into_inner) {
+                let _ = link.send(message);
+            }
+        }
+    });
+    // El vínculo puede entregar una hoja apenas arranca: el camino de vuelta se
+    // cierra antes de soltarlo.
+    let mut return_path = back.lock().unwrap_or_else(PoisonError::into_inner);
+    let link = link::spawn(
+        setup(data, settings),
+        {
+            let orders = orders.clone();
+            move |sheet| {
+                let w = wiring.lock().unwrap_or_else(PoisonError::into_inner);
+                let target = Target::from_key(&sheet.printer_key, &w.networks);
+                let _ = orders.send(Order::Sheet(SheetOrder {
+                    direct: w.direct.contains(&target.id()),
+                    target,
+                    sheet,
+                    allowed_at: SystemTime::now(),
+                }));
+            }
+        },
+        move |state, notes| send(Signal::Link(state, notes)),
+    );
+    *return_path = Some(link.clone());
+    drop(return_path);
+    (orders, link)
 }
 
 fn run(instance: system::SingleInstance, data: PathBuf, background: bool) -> ! {
@@ -180,12 +316,23 @@ fn run(instance: system::SingleInstance, data: PathBuf, background: bool) -> ! {
         }
     })));
 
-    let orders = worker::spawn(data.clone(), {
-        let send = send.clone();
-        move |r| send(Signal::Worker(r))
+    // Tras una actualización o una falla vuelve sola, sin abrir la ventana.
+    system::reopen_after_update(autostart::BACKGROUND_FLAG);
+    let settings = load_settings(&data).unwrap_or_else(|e| {
+        alert(&e);
+        std::process::exit(1);
     });
+    let wiring = SharedWiring::default();
+    let (orders, link) = connect(&data, &settings, wiring.clone(), send.clone());
     let mut app = App {
-        settings: Settings::load(&data.join("ajustes.json")),
+        wiring,
+        journal: Journal::open(&data.join("registro.txt")),
+        state: State::default(),
+        pairing: false,
+        surveying: false,
+        survey: survey::spawn(move |s| send(Signal::Survey(s))),
+        link,
+        settings,
         data,
         printers: Vec::new(),
         health: BTreeMap::new(),
@@ -198,6 +345,7 @@ fn run(instance: system::SingleInstance, data: PathBuf, background: bool) -> ! {
         screen: None,
     };
     app.first_run();
+    app.share();
 
     let mut tray: Option<TrayIcon> = None;
     event_loop.run(move |event, target, flow| {
@@ -220,7 +368,14 @@ fn run(instance: system::SingleInstance, data: PathBuf, background: bool) -> ! {
                 *flow = ControlFlow::Exit;
             }
             Event::UserEvent(Signal::Page(message)) => app.on_page(&message),
-            Event::UserEvent(Signal::Worker(reply)) => app.on_worker(reply),
+            Event::UserEvent(Signal::Tested(record)) => app.on_tested(record),
+            Event::UserEvent(Signal::Survey(survey)) => app.on_survey(survey),
+            Event::UserEvent(Signal::Link(state, notes)) => {
+                app.on_link(state, notes);
+                if let Some(t) = &tray {
+                    let _ = t.set_tooltip(Some(app.summary()));
+                }
+            }
             // Cerrar la ventana libera su memoria; la app sigue junto al reloj.
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -270,9 +425,42 @@ impl App {
     }
 
     fn save(&mut self) {
-        if let Err(e) = self.settings.save(&self.data.join("ajustes.json")) {
+        if let Err(e) = self.settings.save(&settings_file(&self.data)) {
             self.say(true, e);
         }
+        self.share();
+    }
+
+    /// Pone al día a quien imprime con las impresoras y ajustes de este equipo.
+    fn share(&self) {
+        let direct = self.settings.choices.iter().filter(|(_, c)| c.direct);
+        *self.wiring.lock().unwrap_or_else(PoisonError::into_inner) = Wiring {
+            networks: self.settings.network.clone(),
+            direct: direct.map(|(id, _)| id.clone()).collect(),
+        };
+    }
+
+    /// Pide una ronda por las impresoras.
+    fn look(&mut self) {
+        self.surveying = self
+            .survey
+            .send(Ask {
+                networks: self.settings.network.clone(),
+                repeat: self.state.linked,
+            })
+            .is_ok();
+    }
+
+    /// Para el ícono junto al reloj.
+    fn summary(&self) -> String {
+        let s = &self.state;
+        let text = match (s.linked, s.online) {
+            (false, _) => format!("{TITLE} · Sin vincular"),
+            (true, true) => format!("{TITLE} · Conectado a {}", s.store),
+            (true, false) => format!("{TITLE} · Sin conexión con Vendix"),
+        };
+        // Windows corta el texto del ícono en 127 letras.
+        text.chars().take(120).collect()
     }
 
     fn order(&mut self, order: Order) {
@@ -334,12 +522,24 @@ impl App {
         let Ok(request) = serde_json::from_str::<Request>(message) else {
             return;
         };
-        self.say(false, "");
+        // Al abrir la ventana se conserva el aviso de lo que falló al arrancar.
+        if !matches!(request, Request::Listo) {
+            self.say(false, "");
+        }
         match request {
-            Request::Listo | Request::Actualizar => self.order(Order::List),
+            Request::Listo | Request::Actualizar => self.look(),
+            Request::Vincular { codigo } => {
+                self.pairing = self.link.send(link::Msg::Pair(codigo)).is_ok();
+                if !self.pairing {
+                    self.say(true, "No se pudo abrir la cola de impresión. Cierra Vendix Print y ábrelo de nuevo.");
+                }
+            }
+            Request::Desvincular => {
+                let _ = self.link.send(link::Msg::Unlink);
+            }
             Request::Imprimir { id, doc, via } => {
                 if let Some(target) = Target::from_id(&id) {
-                    let choice = self.settings.choice(&id);
+                    let choice = self.choice(&id);
                     let job = Job {
                         number: self.settings.next_number(),
                         doc,
@@ -350,15 +550,15 @@ impl App {
                         date: system::now(),
                     };
                     self.save();
-                    self.order(Order::Print(job));
+                    self.order(Order::Test(job));
                 }
             }
             Request::Agregar { ip, puerto } => {
-                let added = network(&ip, &puerto).and_then(|t| self.settings.add_network(&t).map(|()| t));
+                let added = network(&ip, &puerto).and_then(|t| self.settings.add_network(&t));
                 match added {
-                    Ok(t) => {
+                    Ok(()) => {
                         self.save();
-                        self.order(Order::Check(t));
+                        self.look();
                     }
                     Err(e) => self.say(true, e),
                 }
@@ -367,18 +567,14 @@ impl App {
                 self.settings.remove_network(&id);
                 self.health.remove(&id);
                 self.save();
+                self.look();
             }
             Request::Ajustar { id, ajuste } => {
                 self.settings.choices.insert(id, ajuste);
                 self.save();
             }
-            Request::Revisar { id } => {
-                if let Some(t) = Target::from_id(&id) {
-                    self.order(Order::Check(t));
-                }
-            }
             Request::Inicio { activo } => {
-                if let Err(e) = autostart::set(activo) {
+                if let Err(e) = autostart::choose(activo) {
                     self.say(true, e);
                 }
                 self.autostart = autostart::enabled();
@@ -399,47 +595,116 @@ impl App {
         self.refresh();
     }
 
-    fn on_worker(&mut self, reply: Reply) {
+    fn on_tested(&mut self, record: Record) {
         self.pending = self.pending.saturating_sub(1);
-        match reply {
-            Reply::Printers(Ok(list)) => {
-                self.health.retain(|id, _| id.starts_with("red:"));
+        match &record.error {
+            Some(e) => self.say(true, format!("Prueba {}: {e}", record.number)),
+            None => self.say(
+                false,
+                format!("Prueba {} enviada. Mira el papel y marca cómo salió.", record.number),
+            ),
+        }
+        self.settings.add_record(record);
+        self.save();
+        self.refresh();
+    }
+
+    fn on_survey(&mut self, survey: Survey) {
+        self.surveying = false;
+        match survey.windows {
+            Ok(list) => {
                 self.printers = list;
+                self.health = survey.networks.into_iter().map(|(id, ok, text)| (id, (ok, text))).collect();
+                let _ = self.link.send(link::Msg::Printers(self.reported()));
             }
-            Reply::Printers(Err(e)) => self.say(true, e),
-            Reply::Health(target, ready, text) => {
-                self.health.insert(target.id(), (ready, text));
-            }
-            Reply::Printed(record) => {
-                match &record.error {
-                    Some(e) => self.say(true, format!("Prueba {}: {e}", record.number)),
-                    None => self.say(
-                        false,
-                        format!("Prueba {} enviada. Mira el papel y marca cómo salió.", record.number),
-                    ),
-                }
-                self.settings.add_record(record);
-                self.save();
-            }
+            // Una lista a medias marcaría como perdidas las que sí están.
+            Err(e) => self.say(true, e),
         }
         self.refresh();
+    }
+
+    fn on_link(&mut self, state: State, notes: Vec<Note>) {
+        self.pairing = false;
+        let changed = state.linked != self.state.linked;
+        self.state = state;
+        for note in notes {
+            self.say(note.bad, note.text.clone());
+            self.journal.add(&system::now(), note);
+        }
+        if changed {
+            self.look();
+        }
+        self.refresh();
+    }
+
+    /// Las impresoras de este equipo, como se le informan a Vendix.
+    fn reported(&self) -> Vec<Reported> {
+        let installed = self.printers.iter().filter(|p| !is_virtual(p)).map(|p| {
+            let target = Target::Windows(p.name.clone());
+            let id = target.id();
+            let choice = self.choice(&id);
+            let paper_width_mm = choice.roll.paper_mm();
+            // En Vendix se elige el papel; aquí solo se avisa si no cuadra.
+            let configured = self.configured(&target.key()).map_or(paper_width_mm, |c| c.paper_width_mm);
+            let warning = p.page.filter(|_| !choice.direct).and_then(|d| paper_warning(d, configured));
+            Reported {
+                key: target.key(),
+                name: p.name.clone(),
+                connection: "windows",
+                paper_width_mm,
+                is_available: p.ready,
+                status_message: if p.ready { warning } else { Some(p.status.clone()) },
+            }
+        });
+        let network = self.settings.network.iter().filter_map(|id| {
+            let target = Target::from_id(id)?;
+            let (ready, text) = self.health.get(id).cloned()?;
+            Some(Reported {
+                key: target.key(),
+                name: target.label(),
+                connection: "network",
+                paper_width_mm: self.choice(id).roll.paper_mm(),
+                is_available: ready,
+                status_message: Some(text),
+            })
+        });
+        installed.chain(network).collect()
+    }
+
+    /// Lo que la persona eligió para esa impresora o, si no ha tocado nada, el
+    /// rollo que dice su controlador.
+    fn choice(&self, id: &str) -> Choice {
+        self.settings.choices.get(id).copied().unwrap_or_else(|| {
+            let installed = |p: &&spooler::WinPrinter| Target::Windows(p.name.clone()).id() == id;
+            Choice {
+                roll: roll_of(self.printers.iter().find(installed).and_then(|p| p.page)),
+                ..Choice::default()
+            }
+        })
+    }
+
+    fn configured(&self, key: &str) -> Option<&vendix_print_core::api::Configured> {
+        self.state.printers.iter().find(|c| c.printer_key == key)
+    }
+
+    /// «Cocina · 80 mm», como la tienda la ve.
+    fn in_vendix(&self, key: &str) -> Option<String> {
+        let c = self.configured(key)?;
+        let off = if c.is_active { "" } else { " · apagada" };
+        Some(format!("{} · {} mm{off}", c.name, c.paper_width_mm))
     }
 
     fn views(&self) -> Vec<PrinterView> {
         let installed = self.printers.iter().filter(|p| !is_virtual(p)).map(|p| {
             let id = Target::Windows(p.name.clone()).id();
-            let (lista, estado) = self
-                .health
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| (p.ready, p.status.clone()));
             PrinterView {
                 nombre: p.name.clone(),
                 detalle: format!("{} · {}", p.driver, p.port),
-                estado,
-                lista,
+                estado: p.status.clone(),
+                lista: p.ready,
                 red: false,
-                ajuste: self.settings.choice(&id),
+                vendix: self.in_vendix(&p.name),
+                ajuste: self.choice(&id),
                 id,
             }
         });
@@ -449,13 +714,15 @@ impl App {
                 .get(id)
                 .cloned()
                 .unwrap_or_else(|| (true, "Sin revisar".into()));
+            let target = Target::from_id(id)?;
             Some(PrinterView {
-                nombre: Target::from_id(id)?.label(),
+                nombre: target.label(),
                 detalle: "Agregada por dirección, sin instalar en Windows".into(),
                 estado,
                 lista,
                 red: true,
-                ajuste: self.settings.choice(id),
+                vendix: self.in_vendix(&target.key()),
+                ajuste: self.choice(id),
                 id: id.clone(),
             })
         });
@@ -466,6 +733,25 @@ impl App {
         let Some(screen) = &self.screen else { return };
         let view = View {
             version: env!("CARGO_PKG_VERSION"),
+            enlace: LinkView {
+                vinculado: self.state.linked,
+                conectado: self.state.online,
+                esperando: self.pairing,
+                tienda: &self.state.store,
+                equipo: &self.state.name,
+                problema: &self.state.problem,
+                pendientes: self.state.open_sheets,
+            },
+            registro: self
+                .journal
+                .recent()
+                .map(|(date, note)| LineView {
+                    fecha: date,
+                    texto: &note.text,
+                    mal: note.bad,
+                })
+                .collect(),
+            buscando: self.surveying,
             impresoras: self.views(),
             pruebas: &self.settings.records,
             ocupado: self.pending,
@@ -506,6 +792,12 @@ impl App {
             .into(),
             autostart: self.autostart,
             printers,
+            link: self.summary(),
+            journal: self
+                .journal
+                .recent()
+                .map(|(date, n)| format!("{date} · {}{}", if n.bad { "ERROR · " } else { "" }, n.text))
+                .collect(),
             date: date.clone(),
         };
         let name = format!("reporte-vendix-print-{}.txt", date.replace(':', "").replace(' ', "-"));

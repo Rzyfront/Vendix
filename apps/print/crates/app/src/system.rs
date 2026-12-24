@@ -1,11 +1,15 @@
 //! Datos del equipo: carpeta propia, hora local, versión de Windows, copia única.
 
 use std::path::PathBuf;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
+use windows::Win32::Security::Cryptography::{
+    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+};
+use windows::Win32::System::Recovery::{REGISTER_APPLICATION_RESTART_FLAGS, RegisterApplicationRestart};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::core::w;
+use windows::core::{GUID, HSTRING, PCWSTR, w};
 use windows_registry::LOCAL_MACHINE;
 
 /// `%LOCALAPPDATA%\VendixPrint`. Instalada como paquete, Windows la redirige a la suya.
@@ -22,6 +26,62 @@ pub fn now() -> String {
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
     )
+}
+
+pub fn computer_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC con Windows".into())
+}
+
+/// Identificador al azar para esta instalación.
+pub fn new_id() -> Result<String, String> {
+    GUID::new().map(|g| format!("{g:?}")).map_err(|e| e.message())
+}
+
+/// Si Windows cierra la app para actualizarla, o si falla, la vuelve a abrir junto
+/// al reloj. Sin esto una actualización dejaría la cocina sin imprimir.
+pub fn reopen_after_update(arguments: &str) {
+    let _ = unsafe { RegisterApplicationRestart(&HSTRING::from(arguments), REGISTER_APPLICATION_RESTART_FLAGS(0)) };
+}
+
+fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
+    CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr().cast_mut(),
+    }
+}
+
+/// Copia lo que entregó Windows y libera su memoria.
+fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
+    // SAFETY: Windows reservó `cbData` bytes en `pbData` y ahora son nuestros.
+    unsafe {
+        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(out.pbData.cast())));
+        bytes
+    }
+}
+
+/// Cifra con la cuenta de Windows de la persona.
+pub fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptProtectData(
+            &blob(bytes),
+            PCWSTR::null(),
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+    }
+    .map_err(|e| format!("Windows no pudo proteger el vínculo: {}", e.message()))?;
+    Ok(take(out))
+}
+
+pub fn unprotect(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    unsafe { CryptUnprotectData(&blob(bytes), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out) }.ok()?;
+    Some(take(out))
 }
 
 pub fn windows_version() -> String {

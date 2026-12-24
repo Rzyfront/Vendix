@@ -20,6 +20,7 @@
   small, .muted { color: var(--muted); font-size: 12.5px; }
   .grow { flex: 1; min-width: 0; }
   main { max-width: 860px; margin: 0 auto; padding: 16px 20px 28px; display: grid; gap: 16px; }
+  [hidden] { display: none !important; }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
   .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
   #impresoras, #pruebas { margin-top: 12px; }
@@ -27,6 +28,7 @@
   .item:last-child { padding-bottom: 0; }
   .row { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 12px; }
   .chip { border-radius: 999px; padding: 2px 10px; font-size: 12.5px; background: var(--primary-soft); color: var(--primary-dark); }
+  .chip.gris { background: var(--soft); color: var(--muted); }
   .chip.mal { background: var(--error-soft); color: var(--error); }
   button { min-height: 36px; padding: 6px 14px; border: 1px solid var(--control); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
   button:hover { background: var(--soft); }
@@ -39,6 +41,10 @@
   label.check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text); }
   label.check input { width: 18px; height: 18px; accent-color: var(--primary-dark); }
   input[type=text], select { min-height: 36px; padding: 6px 10px; border: 1px solid var(--control); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; }
+  summary { cursor: pointer; margin-top: 12px; color: var(--muted); font-size: 13px; }
+  #codigo { width: 12em; font: 600 18px/1 ui-monospace, Consolas, monospace; letter-spacing: .12em; text-transform: uppercase; }
+  #registro { margin: 12px 0 0; padding: 0; list-style: none; max-height: 260px; overflow: auto; }
+  #registro li { padding: 6px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
   .tests { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 12px; }
   .tests > div { background: var(--soft); border-radius: 10px; padding: 10px; }
   .tests p { margin: 0 0 8px; font-weight: 600; font-size: 13px; }
@@ -52,29 +58,54 @@
 </head>
 <body>
 <header>
-  <div class="grow"><h1>Vendix Print</h1><small>Prueba de impresión · versión <span id="version"></span></small></div>
-  <button class="main" id="reporte">Guardar reporte</button>
+  <div class="grow"><h1>Vendix Print</h1><small>Versión <span id="version"></span></small></div>
+  <span id="conexion" class="chip"></span>
 </header>
 <main>
   <div id="aviso" role="status" aria-live="polite"></div>
 
-  <section class="card">
-    <div class="head"><h2>Impresoras de este equipo</h2><button id="actualizar">Actualizar lista</button></div>
-    <p class="muted">Prueba cada una de las dos formas y compara los papeles.</p>
-    <div id="impresoras"></div>
-  </section>
-
-  <section class="card">
-    <h2>Agregar impresora de red</h2>
-    <form class="row" id="agregar">
-      <label>Dirección IP<input type="text" id="ip" placeholder="192.168.1.50" autocomplete="off" required></label>
-      <label>Puerto<input type="text" id="puerto" value="9100" size="6" inputmode="numeric" required></label>
-      <button>Agregar</button>
+  <section class="card" id="sin-vincular" hidden>
+    <h2>Vincular con Vendix</h2>
+    <p class="muted">En Vendix abre Herramientas → Vendix Print → «Vincular equipo» y escribe aquí el código.</p>
+    <form class="row" id="vincular">
+      <label>Código<input type="text" id="codigo" placeholder="ABCD-2345" maxlength="12" autocomplete="off" spellcheck="false" required></label>
+      <button class="main" id="boton-vincular">Vincular</button>
     </form>
   </section>
 
+  <section class="card" id="vinculado" hidden>
+    <div class="head">
+      <div class="grow"><h2 id="tienda"></h2><small id="detalle-enlace"></small></div>
+      <button class="link" id="desvincular">Quitar vínculo</button>
+    </div>
+    <div class="row" id="confirmar" hidden>
+      <span class="grow">Este equipo dejará de imprimir lo de esta tienda.</span>
+      <button id="no-desvincular">Volver</button>
+      <button id="si-desvincular">Quitar vínculo</button>
+    </div>
+  </section>
+
   <section class="card">
-    <h2>Resultados</h2>
+    <div class="head"><h2>Impresoras de este equipo</h2><button id="actualizar">Actualizar</button></div>
+    <p class="muted">Qué imprime cada una y su papel se eligen en Vendix.</p>
+    <div id="impresoras"></div>
+    <details>
+      <summary>Agregar una impresora de red</summary>
+      <form class="row" id="agregar">
+        <label>Dirección IP<input type="text" id="ip" placeholder="192.168.1.50" autocomplete="off" required></label>
+        <label>Puerto<input type="text" id="puerto" value="9100" size="6" inputmode="numeric" required></label>
+        <button>Agregar</button>
+      </form>
+    </details>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Registro</h2><button id="reporte">Guardar reporte</button></div>
+    <ul id="registro"></ul>
+  </section>
+
+  <section class="card" id="resultados" hidden>
+    <h2>Resultados de las pruebas</h2>
     <div id="pruebas"></div>
   </section>
 
@@ -90,7 +121,9 @@
   const VIAS = { diseno: 'Diseño de Vendix', rapida: 'Rápida' };
   const ROLLOS = { 80: '80 mm', 58: '58 mm' };
   const LETRAS = { pc850: 'Normal', wpc1252: 'Alternativa 1', pc858: 'Alternativa 2' };
-  let anterior = { impresoras: '', pruebas: '' };
+  let anterior = { impresoras: '', pruebas: '', registro: '' };
+  const abiertas = new Set(); // pruebas desplegadas, por impresora
+  const PASO = { false: 'Con su controlador', true: 'Directo, sin controlador' };
   let ultimo = null;
 
   // Todo entra como texto: un nombre de impresora nunca se interpreta como HTML.
@@ -108,7 +141,7 @@
   }
 
   function impresora(p, ocupado) {
-    const ajustar = (cambio) => pedir('ajustar', { id: p.id, ajuste: { roll: p.roll, charset: p.charset, ...cambio } });
+    const ajustar = (cambio) => pedir('ajustar', { id: p.id, ajuste: { roll: p.roll, charset: p.charset, direct: p.direct, ...cambio } });
     const pruebas = el('div', { className: 'tests' });
     for (const [doc, nombre] of Object.entries(DOCS)) {
       const caja = el('div', {}, el('p', { textContent: `Imprimir ${nombre.toLowerCase()}` }));
@@ -119,16 +152,23 @@
       }
       pruebas.append(caja);
     }
+    const detalles = el('details', { open: abiertas.has(p.id) },
+      el('summary', { textContent: 'Pruebas y ajustes' }),
+      el('div', { className: 'row' },
+        p.red ? null : lista('Cómo imprime', PASO, String(p.direct), (v) => ajustar({ direct: v === 'true' })),
+        lista('Rollo de la prueba', ROLLOS, p.roll, (roll) => ajustar({ roll })),
+        lista('Letras (solo Rápida)', LETRAS, p.charset, (charset) => ajustar({ charset }))),
+      p.red ? null : el('p', { className: 'muted', textContent: 'Usa «Directo» solo con impresoras de tickets, si no cortan o sacan papel de más.' }),
+      pruebas);
+    detalles.ontoggle = () => (detalles.open ? abiertas.add(p.id) : abiertas.delete(p.id));
     return el('div', { className: 'item' },
       el('div', { className: 'head' },
-        el('div', { className: 'grow' }, el('h3', { textContent: p.nombre }), el('small', { textContent: p.detalle })),
+        el('div', { className: 'grow' },
+          el('h3', { textContent: p.nombre }),
+          el('small', { textContent: p.vendix ? `En Vendix: ${p.vendix}` : p.detalle })),
+        p.red ? el('button', { className: 'link', textContent: 'Quitar', onclick: () => pedir('quitar', { id: p.id }) }) : null,
         el('span', { className: p.lista ? 'chip' : 'chip mal', textContent: p.estado })),
-      el('div', { className: 'row' },
-        lista('Rollo', ROLLOS, p.roll, (roll) => ajustar({ roll })),
-        lista('Letras (solo Rápida)', LETRAS, p.charset, (charset) => ajustar({ charset })),
-        el('button', { textContent: 'Revisar estado', disabled: ocupado, onclick: () => pedir('revisar', { id: p.id }) }),
-        p.red ? el('button', { className: 'link', textContent: 'Quitar', onclick: () => pedir('quitar', { id: p.id }) }) : null),
-      pruebas);
+      detalles);
   }
 
   function prueba(r) {
@@ -155,6 +195,21 @@
             el('div', { className: 'row' }, boton('bien', 'Salió bien'), boton('mal', 'Con problemas'), el('label', { className: 'grow' }, nota))));
   }
 
+  function enlace(e) {
+    $('sin-vincular').hidden = e.vinculado;
+    $('vinculado').hidden = !e.vinculado;
+    if (!e.vinculado) $('confirmar').hidden = true;
+    $('boton-vincular').disabled = e.esperando;
+    $('boton-vincular').textContent = e.esperando ? 'Vinculando…' : 'Vincular';
+    $('tienda').textContent = e.tienda;
+    const pendientes = e.pendientes === 1 ? ' · 1 impresión en curso' : e.pendientes ? ` · ${e.pendientes} impresiones en curso` : '';
+    $('detalle-enlace').textContent = `Este equipo: ${e.equipo}${pendientes}`;
+    const c = $('conexion');
+    c.textContent = !e.vinculado ? 'Sin vincular' : e.conectado ? 'Conectado' : e.problema ? 'Sin conexión' : 'Conectando…';
+    c.className = !e.vinculado || (!e.conectado && !e.problema) ? 'chip gris' : e.conectado ? 'chip' : 'chip mal';
+    c.title = e.problema;
+  }
+
   // Lo llama la app cada vez que algo cambia.
   function pintar(v) {
     ultimo = v;
@@ -163,26 +218,42 @@
     $('aviso').textContent = ocupado ? 'Trabajando…' : v.aviso;
     $('aviso').className = !ocupado && v.falla ? 'mal' : '';
     $('inicio').checked = v.inicio;
-    $('actualizar').disabled = ocupado;
+    $('actualizar').disabled = v.buscando;
+    enlace(v.enlace);
 
-    const impresoras = JSON.stringify([v.impresoras, ocupado]);
+    const impresoras = JSON.stringify([v.impresoras, ocupado, v.buscando && !v.impresoras.length]);
     if (impresoras !== anterior.impresoras) {
       anterior.impresoras = impresoras;
       $('impresoras').replaceChildren(...(v.impresoras.length
         ? v.impresoras.map((p) => impresora(p, ocupado))
-        : [el('p', { textContent: ocupado ? 'Buscando…' : 'Windows no tiene impresoras de papel instaladas. Instala la tuya o agrégala por su dirección aquí abajo.' })]));
+        : [el('p', { textContent: v.buscando ? 'Buscando…' : 'Windows no tiene impresoras de papel instaladas. Instala la tuya o agrégala por su dirección aquí abajo.' })]));
     }
-    // Si la persona está escribiendo un comentario, se espera a que termine.
-    const pruebas = JSON.stringify(v.pruebas);
+    const registro = JSON.stringify(v.registro);
+    if (registro !== anterior.registro) {
+      anterior.registro = registro;
+      $('registro').replaceChildren(...(v.registro.length
+        ? v.registro.map((l) => el('li', {}, el('small', { textContent: l.fecha }), el('div', { className: l.mal ? 'error' : '', textContent: l.texto })))
+        : [el('li', { className: 'muted', textContent: 'Aquí queda cada impresión y cada falla.' })]));
+    }
+    // Guardar un comentario no redibuja: el clic que lo termina puede ser justo el
+    // de «Salió bien». Tampoco se redibuja mientras la persona escribe.
+    const pruebas = JSON.stringify(v.pruebas.map((r) => ({ ...r, comment: '' })));
     if (pruebas !== anterior.pruebas && !(document.activeElement.type === 'text' && $('pruebas').contains(document.activeElement))) {
       anterior.pruebas = pruebas;
-      $('pruebas').replaceChildren(...(v.pruebas.length
-        ? v.pruebas.slice().reverse().map(prueba)
-        : [el('p', { className: 'muted', textContent: 'Aquí aparece cada prueba que imprimas.' })]));
+      $('resultados').hidden = !v.pruebas.length;
+      $('pruebas').replaceChildren(...v.pruebas.slice().reverse().map(prueba));
     }
   }
 
   $('pruebas').addEventListener('focusout', () => setTimeout(() => ultimo && pintar(ultimo)));
+  $('vincular').onsubmit = (e) => {
+    e.preventDefault();
+    pedir('vincular', { codigo: $('codigo').value });
+    $('boton-vincular').disabled = true;
+  };
+  $('desvincular').onclick = () => { $('confirmar').hidden = false; $('no-desvincular').focus(); };
+  $('no-desvincular').onclick = () => { $('confirmar').hidden = true; $('desvincular').focus(); };
+  $('si-desvincular').onclick = () => { $('confirmar').hidden = true; $('codigo').value = ''; pedir('desvincular'); };
   $('actualizar').onclick = () => pedir('actualizar');
   $('reporte').onclick = () => pedir('reporte');
   $('inicio').onchange = (e) => pedir('inicio', { activo: e.target.checked });

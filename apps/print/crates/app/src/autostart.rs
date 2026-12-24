@@ -12,6 +12,9 @@ use windows_registry::CURRENT_USER;
 /// Con esto Windows la abre solo junto al reloj, sin ventana.
 pub const BACKGROUND_FLAG: &str = "--segundo-plano";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Aquí anota Windows lo que la persona apagó en el Administrador de tareas o en
+/// Configuración → Inicio, sin tocar la entrada de `Run`.
+const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const NAME: &str = "VendixPrint";
 
 pub fn is_packaged() -> bool {
@@ -42,7 +45,26 @@ pub fn enabled() -> bool {
     if is_packaged() {
         return on_worker(|| task().and_then(|t| t.State()).is_ok_and(is_on)).unwrap_or(false);
     }
-    CURRENT_USER.open(RUN_KEY).and_then(|k| k.get_string(NAME)).is_ok()
+    CURRENT_USER.open(RUN_KEY).and_then(|k| k.get_string(NAME)).is_ok() && !blocked()
+}
+
+/// El primer byte es impar cuando está apagado.
+fn blocked() -> bool {
+    CURRENT_USER
+        .open(APPROVED_KEY)
+        .and_then(|k| k.get_value(NAME))
+        .is_ok_and(|v| v.first().is_some_and(|b| b % 2 == 1))
+}
+
+/// La persona lo pidió en la app: también quita el bloqueo de Windows.
+pub fn choose(on: bool) -> Result<(), String> {
+    if on && !is_packaged() && blocked() {
+        CURRENT_USER
+            .create(APPROVED_KEY)
+            .and_then(|k| k.remove_value(NAME))
+            .map_err(|e| e.message())?;
+    }
+    set(on)
 }
 
 pub fn set(on: bool) -> Result<(), String> {

@@ -1,9 +1,10 @@
 //! Vía «Diseño de Vendix»: un WebView2 sin ventana imprime el HTML en silencio.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
-use vendix_print_core::html::{MEASURE_JS, height_mm};
+use vendix_print_core::html::{file_url, height_mm};
+use vendix_print_core::job::Fault;
 use vendix_print_core::mono::Mono;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PRINT_MEDIA_SIZE_CUSTOM, COREWEBVIEW2_PRINT_MEDIA_SIZE_DEFAULT, COREWEBVIEW2_PRINT_STATUS,
@@ -27,6 +28,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, Interface, PCWSTR};
 
 const LIMIT: Duration = Duration::from_secs(45);
+/// Un logo que no baja no puede dejar a la cocina sin comanda: pasado esto se
+/// imprime con lo que haya cargado.
+const LOAD: Duration = Duration::from_secs(12);
+/// `NavigateToString` acepta 2 MB; cada letra ocupa dos bytes.
+const INLINE: usize = 900_000;
 const MM_PER_INCH: f64 = 25.4;
 
 fn explain(e: windows::core::Error) -> String {
@@ -46,12 +52,16 @@ pub fn pump(wait: Duration) {
 }
 
 fn wait<T>(rx: &Receiver<T>, step: &str) -> Result<T, String> {
+    wait_for(rx, step, LIMIT)
+}
+
+fn wait_for<T>(rx: &Receiver<T>, step: &str, limit: Duration) -> Result<T, String> {
     let start = Instant::now();
     loop {
         match rx.try_recv() {
             Ok(v) => return Ok(v),
             Err(TryRecvError::Disconnected) => return Err(format!("WebView2 se cerró al {step}")),
-            Err(TryRecvError::Empty) if start.elapsed() > LIMIT => {
+            Err(TryRecvError::Empty) if start.elapsed() > limit => {
                 return Err(format!("WebView2 no respondió al {step}"));
             }
             Err(TryRecvError::Empty) => pump(Duration::from_millis(20)),
@@ -63,6 +73,8 @@ pub struct Engine {
     env: ICoreWebView2Environment,
     controller: ICoreWebView2Controller,
     view: ICoreWebView2,
+    /// Para una hoja demasiado grande para pasarla de memoria.
+    file: PathBuf,
 }
 
 /// Página ya cargada y medida, lista para imprimir.
@@ -103,10 +115,24 @@ impl Engine {
                 .map_err(explain)?;
         }
         let view = unsafe { controller.CoreWebView2() }.map_err(explain)?;
-        Ok(Self { env, controller, view })
+        unsafe {
+            // La hoja viene de Vendix, pero es un papel: no ejecuta nada. Lo que
+            // mide y ajusta la app sí funciona con esto apagado.
+            let s = view.Settings().map_err(explain)?;
+            s.SetIsScriptEnabled(false).map_err(explain)?;
+            s.SetIsWebMessageEnabled(false).map_err(explain)?;
+            s.SetAreDefaultScriptDialogsEnabled(false).map_err(explain)?;
+        }
+        Ok(Self {
+            env,
+            controller,
+            view,
+            file: data.join("hoja.html"),
+        })
     }
 
-    pub fn load(&self, html: &str, width_mm: f64) -> Result<Page, String> {
+    /// `measure` es el JS que prepara la página y devuelve su alto en píxeles CSS.
+    pub fn load(&self, html: &str, width_mm: f64, measure: &str) -> Result<Page, String> {
         let (tx, rx) = channel();
         let handler = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
             let _ = tx.send(());
@@ -117,13 +143,21 @@ impl Engine {
             self.view
                 .add_NavigationCompleted(&handler, &mut token)
                 .map_err(explain)?;
-            let loaded = self
-                .view
-                .NavigateToString(&HSTRING::from(html))
-                .map_err(explain)
-                .and_then(|()| wait(&rx, "cargar el documento"));
+            let opened = if html.len() < INLINE {
+                self.view.NavigateToString(&HSTRING::from(html)).map_err(explain)
+            } else {
+                let url = HSTRING::from(file_url(&self.file.to_string_lossy()));
+                std::fs::write(&self.file, html)
+                    .map_err(|e| format!("No se pudo preparar la hoja: {e}"))
+                    .and_then(|()| self.view.Navigate(&url).map_err(explain))
+            };
+            if opened.is_ok() && wait_for(&rx, "cargar el documento", LOAD).is_err() {
+                let _ = self.view.Stop();
+                let _ = wait_for(&rx, "cargar el documento", Duration::from_secs(2));
+            }
             let _ = self.view.remove_NavigationCompleted(token);
-            loaded?;
+            let _ = std::fs::remove_file(&self.file);
+            opened?;
         }
 
         let (tx, rx) = channel();
@@ -131,7 +165,7 @@ impl Engine {
             let _ = tx.send(result.map(|()| value));
             Ok(())
         }));
-        unsafe { self.view.ExecuteScript(&HSTRING::from(MEASURE_JS), &handler) }.map_err(explain)?;
+        unsafe { self.view.ExecuteScript(&HSTRING::from(measure), &handler) }.map_err(explain)?;
         let px: f64 = wait(&rx, "medir el documento")?
             .map_err(explain)?
             .parse()
@@ -164,7 +198,7 @@ impl Engine {
         printer: &str,
         page: Page,
         custom: bool,
-    ) -> Result<windows::core::Result<COREWEBVIEW2_PRINT_STATUS>, String> {
+    ) -> Result<windows::core::Result<COREWEBVIEW2_PRINT_STATUS>, Fault> {
         let (tx, rx) = channel();
         let handler = PrintCompletedHandler::create(Box::new(move |result, status| {
             let _ = tx.send(result.map(|()| status));
@@ -185,13 +219,14 @@ impl Engine {
             Err(e) => Ok(Err(e)),
             // Ya se entregó: si no contesta, no se sabe si salió y no se repite solo.
             Ok(()) => {
-                wait(&rx, "imprimir").map_err(|e| format!("{e}. Mira si salió algo en el papel antes de repetir."))
+                wait(&rx, "imprimir")
+                    .map_err(|e| Fault::doubtful(format!("{e}. Mira si salió algo en el papel antes de repetir.")))
             }
         }
     }
 
     /// Devuelve `false` si el controlador no aceptó un papel a la medida y se usó el suyo.
-    pub fn print(&self, printer: &str, page: Page) -> Result<bool, String> {
+    pub fn print(&self, printer: &str, page: Page) -> Result<bool, Fault> {
         let mut custom = true;
         let mut result = self.print_once(printer, page, custom)?;
         // Solo se reintenta cuando rechazó los ajustes: en ese caso no imprimió nada.
@@ -204,7 +239,9 @@ impl Engine {
             COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE => {
                 Err("La impresora no está disponible: apagada, desconectada o con error en Windows.".into())
             }
-            _ => Err("Windows reportó un error al imprimir.".into()),
+            _ => Err(Fault::doubtful(
+                "Windows reportó un error al imprimir. Mira si salió algo en el papel antes de repetir.",
+            )),
         }
     }
 

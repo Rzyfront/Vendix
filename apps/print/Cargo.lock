@@ -2293,7 +2293,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "vendix-print"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rfd",
  "serde",
@@ -2310,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "vendix-print-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "image",
  "qrcode",

@@ -5,7 +5,7 @@
 //! el nombre de una impresora de Windows. Con `diseno=` o `rapida=` adelante,
 //! solo se prueba esa vía.
 
-use crate::system;
+use crate::{spooler, system};
 use crate::worker::Worker;
 use std::path::Path;
 use vendix_print_core::job::{DocKind, Job, Target, Via, network};
@@ -16,7 +16,7 @@ pub fn run(args: &[String]) -> i32 {
     let [folder, targets @ ..] = args else { return 2 };
     let folder = Path::new(folder);
     let mut worker = Worker::new(folder.to_path_buf());
-    let printers = match worker.list() {
+    let printers = match spooler::list() {
         Ok(all) => all
             .iter()
             .map(|p| format!("{} | {} | {} | {} | {:?}", p.name, p.driver, p.port, p.status, p.page))
