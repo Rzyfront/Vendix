@@ -484,7 +484,7 @@ export class PaystubPdfBuilder {
       .font('Helvetica-Oblique')
       .fontSize(8)
       .text(
-        'Este resultado es una ayuda para el cálculo: debe revisarlo el contador antes de pagar.',
+        'Este resultado es una ayuda: debe revisarlo el contador antes de pagar.',
         MARGIN,
         doc.y,
         { width: CONTENT_WIDTH },

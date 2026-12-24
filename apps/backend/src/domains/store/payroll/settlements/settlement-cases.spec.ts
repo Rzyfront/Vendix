@@ -686,6 +686,60 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     );
   });
 
+  // Revisión r7: el cambio de fin de año no entra al promedio de las cesantías.
+  const year_end_notice = 'El salario cambió a finales de 2025';
+  it.each([
+    ['aumento en diciembre', '2026-01-31', [2, 2, 2, 3], 3, true],
+    ['rebaja en diciembre', '2026-01-31', [3, 3, 3, 2], 2, true],
+    ['tres meses completos', '2026-01-31', [2, 2, 3, 3], 3, false], // como 13a
+    ['un día antes de los tres meses', '2026-01-29', [2, 2, 3, 3], 3, true],
+    ['aumento de enero', '2026-01-31', [2, 2, 2, 2], 3, false], // como 13b
+    ['sin cambio', '2026-01-31', [3, 3, 3, 3], 3, false],
+    ['retiro en abril', '2026-04-30', [2, 2, 2, 3], 3, false],
+  ])(
+    '30. %s, retiro el %s: aviso de cambio de fin de año',
+    (_name, end, last_months, current, expected) => {
+      const calc = settle('2024-01-01', end, current * 1_000_000, {
+        salary_history: last_months.map((salary, i) =>
+          month(2025, 8 + i, salary * 1_000_000),
+        ),
+      });
+      expect(calc.detail.severance_base).toBe(current * 1_000_000 + 249_095);
+      expect(calc.detail.warnings.join(' ').includes(year_end_notice)).toBe(
+        expected,
+      );
+    },
+  );
+
+  it('30b. sin la nómina de diciembre: avisa, y el integral nunca', () => {
+    const extra = { salary_history: [month(2025, 10, 20_000_000)] };
+    const notice = (salary_type: string) =>
+      settle('2024-01-01', '2026-01-31', 25_000_000, { ...extra, salary_type })
+        .detail.warnings.join(' ')
+        .includes(year_end_notice);
+    expect(notice('ordinary')).toBe(true);
+    expect(notice('integral')).toBe(false);
+  });
+
+  it.each([
+    [1_423_500, 'indefinite', true],
+    [SMMLV - 1, 'fixed_term', true],
+    [SMMLV, 'indefinite', false],
+    [1_423_500, 'apprentice', false], // apoyo de sostenimiento
+    [1_423_500, 'service', false], // honorarios
+  ])(
+    '31. ficha con %i (%s): aviso de salario menor al mínimo = %s',
+    (salary, contract_type, expected) => {
+      const calc = settle('2026-01-01', '2026-03-31', salary, {
+        contract_type,
+      });
+      expect(
+        calc.detail.warnings.join(' ').includes('es menor al salario mínimo'),
+      ).toBe(expected);
+      expect(calc.detail.severance_base).toBe(salary + 249_095);
+    },
+  );
+
   it('año sin decreto cargado: usa la última cifra oficial y lo advierte', () => {
     const calc = settle('2027-01-01', '2027-03-31', SMMLV);
     expect(calc.detail.minimum_wage).toBe(SMMLV);

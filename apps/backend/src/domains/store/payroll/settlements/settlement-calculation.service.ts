@@ -18,6 +18,7 @@ import {
   monthsBefore,
   payrollCoverage,
   SalaryAverage,
+  salaryChangedBeforeYear,
   salaryChangedWithin,
   SalaryPeriod,
   withinContract,
@@ -199,7 +200,7 @@ export class SettlementCalculationService {
     ].find(isPartial);
     if (partial_average) {
       warnings.push(
-        `El promedio salarial usa solo ${num(partial_average.days_used)} de los ${num(partial_average.window_days)} días del período: los demás no tienen nómina aprobada en Vendix. Puede salir más alto o más bajo que el real: compáralo con lo pagado en esos días.`,
+        `El promedio salarial usa solo ${num(partial_average.days_used)} de los ${num(partial_average.window_days)} días del período: los demás no tienen nómina aprobada en Vendix. Compáralo con lo pagado en esos días.`,
       );
     } else {
       // Fixed pay in the visible payrolls says nothing about the missing ones.
@@ -212,9 +213,9 @@ export class SettlementCalculationService {
         // Integral salary has no cesantías or prima for a raise to lower.
         const raise_note = is_integral
           ? ''
-          : ' También se supuso el salario actual: si hubo un aumento reciente, las cesantías o la prima pueden ser menores.';
+          : ' Y si hubo un aumento reciente, las cesantías o la prima pueden ser menores.';
         warnings.push(
-          `Solo ${num(coverage.covered_days)} de los ${num(coverage.window_days)} días del último año anteriores al mes de retiro tienen nómina aprobada en Vendix. En los demás se supuso que no hubo comisiones, horas extra ni otros pagos variables: si los hubo, el valor real puede ser mayor.${raise_note}`,
+          `Solo ${num(coverage.covered_days)} de los ${num(coverage.window_days)} días del último año anteriores al mes de retiro tienen nómina aprobada en Vendix. Si en los demás hubo comisiones, horas extra u otros pagos variables, el valor real puede ser mayor.${raise_note}`,
         );
       }
     }
@@ -301,6 +302,28 @@ export class SettlementCalculationService {
         );
       }
     } else {
+      // The fixed salary is only averaged inside the settled year.
+      if (
+        salaryChangedBeforeYear(
+          salary_history,
+          monthsBefore(termination_date, 3),
+          year_start,
+          base_salary,
+        )
+      ) {
+        warnings.push(
+          `El salario cambió a finales de ${year - 1} y ese cambio no se promedió en las cesantías. Con el promedio del último año (CST art. 253) serían menores si subió, o mayores si bajó: revísalo con tu contador.`,
+        );
+      }
+      // Apprentices and contractors are not paid a legal minimum wage.
+      if (
+        base_salary < legal.minimum_wage &&
+        !['apprentice', 'service'].includes(contract_type)
+      ) {
+        warnings.push(
+          `El salario de la ficha (${money(base_salary)}) es menor al salario mínimo (${money(legal.minimum_wage)}). Si trabaja jornada completa, corrige la ficha: el valor real es mayor.`,
+        );
+      }
       steps.push(
         {
           concept: 'severance',
@@ -324,7 +347,7 @@ export class SettlementCalculationService {
       // CST art. 306: prima is paid in June and December, maybe before this.
       if ([5, 11].includes(termination_date.getUTCMonth())) {
         warnings.push(
-          `La prima de este semestre (${money(bonus)}) se sumó completa porque se supone que no se ha pagado. Si ya se le pagó al empleado, ese valor está de más.`,
+          `La prima de este semestre (${money(bonus)}) se sumó completa. Si ya se le pagó al empleado, ese valor está de más.`,
         );
       }
       // Ley 50 de 1990 art. 99: last year's cesantías are due by February 14.

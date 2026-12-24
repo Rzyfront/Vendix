@@ -192,7 +192,7 @@ interface BreakdownRow {
             }
           </details>
           <p class="text-xs text-text-secondary">
-            Este resultado es una ayuda para el cálculo: debe revisarlo tu contador antes de pagar.
+            Este resultado es una ayuda: debe revisarlo tu contador antes de pagar.
           </p>
           <!-- 6. DEDUCTIONS -->
           <div>

@@ -194,6 +194,33 @@ export function salaryChangedWithin(
 }
 
 /**
+ * True when the salary changed after `window_start` but before `year_start`,
+ * so the change is left out of the average of the settled year.
+ *
+ * A raise that starts with the year (the usual one) does not count: the last
+ * payroll of December still has the old salary. When that payroll is missing,
+ * the current salary is compared instead.
+ */
+export function salaryChangedBeforeYear(
+  history: SalaryPeriod[],
+  window_start: Date,
+  year_start: Date,
+  current_salary: number,
+): boolean {
+  if (window_start >= year_start) return false;
+  const year_end = new Date(year_start.getTime() - DAY_MS);
+  const december = history.find(
+    (period) => period.start <= year_end && period.end >= year_end,
+  );
+  return salaryChangedWithin(
+    history.filter((period) => period.start < year_start),
+    window_start,
+    year_end,
+    december?.base_salary ?? current_salary,
+  );
+}
+
+/**
  * Start of the last `months` months of service, counting the end date.
  *
  * A termination that closes its commercial month (day 30, 31 or the last of
