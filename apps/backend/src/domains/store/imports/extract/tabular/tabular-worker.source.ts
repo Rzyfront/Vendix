@@ -320,6 +320,32 @@ function showWholeNumbers(XLSX, ws, range, from, to) {
   }
 }
 
+/**
+ * Columns whose only «d.ddd» figures are numbers of the workbook: «1.250» is
+ * 1.25 there, whatever separator the system that wrote it uses. A typed
+ * «5.000» in the same column leaves the doubt.
+ */
+const THREE_DECIMALS = /^[1-9]\d{0,2}\.\d{3}$/;
+function nativeDecimalsOf(XLSX, ws, range) {
+  const data = ws['!data'];
+  const found = new Set();
+  const typed = new Set();
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cell = data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
+      if (!cell || cell.v == null) continue;
+      const shown = String(cell.w == null ? cell.v : cell.w);
+      if (shown.length > 16) continue;
+      const figure = shown.replace(/[^\d.,]/g, '');
+      if (!THREE_DECIMALS.test(figure)) continue;
+      // The value tells a real decimal from a format that paints a dot.
+      const native = cell.t === 'n' && Math.abs(Math.abs(cell.v) - Number(figure)) < 0.00051;
+      (native ? found : typed).add(c - range.s.c);
+    }
+  }
+  return [...found].filter((c) => !typed.has(c));
+}
+
 async function xlsxExtract() {
   if (failOnBomb()) return;
   const XLSX = require(paths.xlsx);
@@ -333,6 +359,7 @@ async function xlsxExtract() {
     if (!range) continue;
     if (countSheet(XLSX, s.ws, range).n === 0) continue;
     const merges = mergesOf(s.ws, range);
+    const native = nativeDecimalsOf(XLSX, s.ws, range);
     for (let r = range.s.r; r <= range.e.r; r += CHUNK) {
       const end = Math.min(r + CHUNK - 1, range.e.r);
       showWholeNumbers(XLSX, s.ws, range, r, end);
@@ -344,6 +371,7 @@ async function xlsxExtract() {
       for (let i = 0; i < rows.length; i++) if (isBlankRow(rows[i])) rows[i] = [];
       const chunk = { table_key: s.table_key, locator: s.name, rows, first_row_number: r + 1, done: end >= range.e.r };
       if (r === range.s.r && merges.length) chunk.merges = merges;
+      if (r === range.s.r && native.length) chunk.native_decimals = native;
       await emit(chunk);
     }
   }

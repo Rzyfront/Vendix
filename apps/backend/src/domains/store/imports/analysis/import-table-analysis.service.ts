@@ -105,6 +105,8 @@ interface NormalizedPart {
   batches: NormalizedRowBatch[];
   /** Only once the raw table ended. */
   tables?: NormalizedTable[];
+  /** `RawTableChunk.native_decimals` of the raw table. */
+  native?: number[];
 }
 
 const EMPTY_FILE_MESSAGE = 'No encontramos una tabla con datos en este archivo.';
@@ -266,6 +268,7 @@ export class ImportTableAnalysisService {
         source,
         part.locator,
         part.tables.map((t) => t.columns),
+        part.native,
       );
       if (this.declare(source, part.raw_key, semantics)) redeclared = true;
       for (const table of part.tables) {
@@ -312,7 +315,7 @@ export class ImportTableAnalysisService {
       locale: NORMALIZER_DEFAULT_LOCALE,
       today: new Date(run.created_at).toISOString().slice(0, 10),
     });
-    const sessions = new Map<string, { session: TableNormalizerSession; locator: string }>();
+    const sessions = new Map<string, { session: TableNormalizerSession; locator: string; native?: number[] }>();
     for await (const chunk of extractor.extract(
       { ...meta, buffer },
       { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal },
@@ -326,6 +329,7 @@ export class ImportTableAnalysisService {
         }
         open = {
           locator: chunk.locator,
+          native: chunk.native_decimals,
           session: normalizer.session(sessionMeta(source, chunk, source.semantics.get(chunk.table_key))),
         };
         sessions.set(chunk.table_key, open);
@@ -342,11 +346,12 @@ export class ImportTableAnalysisService {
         locator: chunk.locator,
         batches: [...batches, ...end.batches],
         tables: end.tables,
+        native: open.native,
       };
     }
-    for (const [raw_key, { session, locator }] of sessions) {
+    for (const [raw_key, { session, locator, native }] of sessions) {
       const end = session.finish();
-      yield { raw_key, locator, batches: end.batches, tables: end.tables };
+      yield { raw_key, locator, batches: end.batches, tables: end.tables, native };
     }
   }
 
@@ -358,6 +363,7 @@ export class ImportTableAnalysisService {
       source,
       chunk.locator,
       session.finish().tables.map((t) => t.columns),
+      chunk.native_decimals,
     );
   }
 
@@ -365,9 +371,10 @@ export class ImportTableAnalysisService {
     source: TabularSource,
     locator: string,
     tables: readonly (readonly NormalizedColumn[])[],
+    native: readonly number[] = [],
   ): Semantics {
     const sheet = isWorkbook(source, locator) ? sheetNameOf(locator) : undefined;
-    return Object.assign(
+    const out = Object.assign(
       {},
       ...tables.map((columns) =>
         sourceProfileColumnSemantics(
@@ -377,6 +384,14 @@ export class ImportTableAnalysisService {
         ),
       ),
     ) as Semantics;
+    // The profile declares how its system WRITES figures; these are numbers.
+    for (const column of tables.flat()) {
+      const declared = out[column.header_key];
+      if (declared?.decimal_separator && native.includes(column.source_index)) {
+        out[column.header_key] = { ...declared, decimal_separator: '.' };
+      }
+    }
+    return out;
   }
 
   /** Remembers the declared types of a table; `true` when it learned something new. */
@@ -472,7 +487,7 @@ export class ImportTableAnalysisService {
     stages: AnalysisStages,
     signal: AbortSignal,
   ): Promise<void> {
-    const open = new Map<string, { table: StagedTable; from: number; buffer: StagingExtractedRow[] }>();
+    const open = new Map<string, { table: StagedTable; from: number; before: number; buffer: StagingExtractedRow[] }>();
     for (const table of tables) {
       const id = await this.staging.ensureTable(run, {
         source_id: source.row.id,
@@ -482,17 +497,19 @@ export class ImportTableAnalysisService {
       });
       if (id === null) throw new ImportAnalysisCancelledError();
       const from = await this.staging.resumeFrom(run, id);
-      if (from < table.last_row_number) open.set(table.normalized_key, { table, from, buffer: [] });
+      if (from < table.last_row_number) open.set(table.normalized_key, { table, from, before: 0, buffer: [] });
       else await stages.advance(table.rows);
     }
     if (!open.size) return;
 
-    const flush = async (entry: { table: StagedTable; buffer: StagingExtractedRow[] }) => {
+    const flush = async (entry: { table: StagedTable; before: number; buffer: StagingExtractedRow[] }) => {
       if (!entry.buffer.length) return;
       await stages.checkpoint();
       const { id, table_key } = entry.table;
       await this.staging.writeRows(run, { id, source_id: source.row.id, table_key }, entry.buffer);
-      await stages.advance(entry.buffer.length);
+      // The rows a killed attempt had written count as done too.
+      await stages.advance(entry.before + entry.buffer.length);
+      entry.before = 0;
       entry.buffer = [];
     };
     const buffer = await this.download(source);
@@ -501,7 +518,10 @@ export class ImportTableAnalysisService {
         const entry = open.get(batch.table_key);
         if (!entry) continue;
         for (const row of batch.rows) {
-          if (row.row_number <= entry.from) continue;
+          if (row.row_number <= entry.from) {
+            entry.before++;
+            continue;
+          }
           entry.buffer.push({ row_number: row.row_number, ...stagedRow(row, entry.table.columns) });
           if (entry.buffer.length >= IMPORT_LIMITS.stagingWriteChunkRows) await flush(entry);
         }

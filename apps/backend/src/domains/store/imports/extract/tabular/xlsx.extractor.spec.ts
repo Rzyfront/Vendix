@@ -404,6 +404,18 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
       ['7701234567890', '12345678901234', '123456789.12', '00042', '0.125', '3/4/26', '7701234567891', '0.3'],
       ['-770123456789', 'SKU-7.70123E+12', '0.00000012', '00007', '1.250', '12/4/26', '1500', '12.5'],
     ]);
+    expect(chunks[0].native_decimals).toEqual([4]);
+  });
+
+  it('says which «d.ddd» figures are numbers of the workbook (u6-24)', async () => {
+    const buffer = buildXlsx(
+      { Hoja1: [['Peso', 'Precio', 'Mixta', 'Pintada'], [1.25, '5.000', 1.25, 1250], [2.5, '45.900', '5.000', 2500]] },
+      'xlsx',
+      { formats: { A2: '0.000', A3: '0.000', C2: '0.000', D2: '0"."000', D3: '0"."000' } },
+    );
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer), ctx));
+    // A typed «5.000», alone or mixed, and a dot painted by the format stay in doubt.
+    expect(chunks[0].native_decimals).toEqual([0]);
   });
 
   it('hands the merged ranges of each sheet in its first chunk only (u6-24)', async () => {

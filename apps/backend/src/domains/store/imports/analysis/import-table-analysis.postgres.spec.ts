@@ -26,7 +26,8 @@ import { PartyImportTargetsRegistrar } from '../adapters/party/party-import-targ
 import { ProductsImportTargetsRegistrar } from '../adapters/products-import-targets.registrar';
 import { ImportCascadePersistenceService } from '../classify/cascade/cascade-persistence.service';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
-import { SIIGO_NUBE_PRODUCTS } from '../classify/catalog/fixtures/source-exports.fixtures-spec';
+import { canonicalPartyDocument } from '../adapters/party/import-party-document';
+import { SIIGO_NUBE_PRODUCTS, WORLD_OFFICE_THIRD_PARTIES } from '../classify/catalog/fixtures/source-exports.fixtures-spec';
 import {
   IMPORT_ANALYZE_AI_QUEUE,
   IMPORT_ANALYZE_QUEUE,
@@ -42,6 +43,7 @@ import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { ImportAnalyzeProcessor } from './import-analyze.processor';
+import { ImportTableAnalysisService } from './import-table-analysis.service';
 
 /**
  * u6-24 · el análisis lee, clasifica y guarda las filas de Excel y CSV
@@ -489,6 +491,86 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect((await openCards(run)).map((c) => c.kind)).not.toContain('duplicate');
   });
 
+  const CUSTOMER_DOC = { type: 'document_type', number: 'document_number', dv: 'verification_digit', personType: 'person_type' };
+
+  it('clientes con el dígito de verificación en su columna: la cédula y el NIT llegan sin él pegado', async () => {
+    const [header, company, person] = WORLD_OFFICE_THIRD_PARTIES.rows as string[][];
+    const run = await analyzed(a, {
+      'clientes.csv': csv([
+        ['Nombres', 'Apellidos', 'Tipo de documento', 'Número de documento', 'DV', 'Correo'],
+        ['Ana', 'Pérez', 'CC', '1020304050', '8', 'ana@correo.test'],
+        ['Luis', 'Gómez', 'CC', '79456123', '2', 'luis@correo.test'],
+        ['Granos SAS', '', 'NIT', '900123456', '8', 'granos@correo.test'],
+      ]),
+      'world-office.xlsx': xlsx({ Terceros: [header, company, [person[0], '1020304050', '8', ...person.slice(3)]] }),
+    });
+    const [list, exported] = await tablesOf(run);
+    expect(list.target_key).toBe('customers');
+    const rows = await rowsOf(run, list);
+    expect(rows.map((r) => r.data.document_number)).toEqual(['1020304050', '79456123', '900123456']);
+    expect(rows.map((r) => canonicalPartyDocument(r.data, CUSTOMER_DOC, 'by_person_type').number)).toEqual(['1020304050', '79456123', '900123456']);
+    const at = Number(columnAt(exported, 'Identificación'));
+    expect((await rowsOf(run, exported)).map((r) => r.raw.cells[at])).toEqual(['900123456', '1020304050']);
+  });
+
+  it('códigos con forma de fecha, unidades y porcentajes: cada campo carga lo suyo, y Revisar muestra lo mismo', async () => {
+    const run = await analyzed(a, {
+      'lista.csv': csv([
+        ['Nombre', 'Clave', 'Precio', 'Peso', 'Contenido', 'IVA'],
+        ['Arroz', '10-02-01', 3000, '500 g', '500 ml', '19%'],
+        ['Frijol', '11-02-01', 5000, '250 g', '750 ml', '5%'],
+        ['Lenteja', '12-02-01', 4000, '1 kg', '1 l', '19%'],
+      ]),
+    });
+    const [table] = await tablesOf(run);
+    expect(fieldsOf(table)).toMatchObject({ Clave: 'sku', Peso: 'weight', IVA: 'tax_category_names' });
+    await setColumn(a, run, table, 'Contenido', 'description');
+    const rows = await rowsOf(run);
+    expect(rows.map((r) => [r.data.sku, r.data.weight, r.data.description, r.data.tax_category_names])).toEqual([
+      ['10-02-01', '500 g', '500 ml', '19%'],
+      ['11-02-01', '250 g', '750 ml', '5%'],
+      ['12-02-01', '1', '1 l', '19%'],
+    ]);
+    // Grams never enter as kilos: the row says so.
+    const wrong = rows.map((r) => (r.errors as Row[]).some((e) => e.field === 'weight' && e.severity === 'error'));
+    expect(wrong).toEqual([true, true, false]);
+    const page = await inStore(a, async () => app.get(ImportRunViewService).rowsPage((await runOf(run)) as any, table.id, {} as any));
+    const shown = (page.rows as Row[]).map((r) =>
+      ['Clave', 'Peso', 'Contenido', 'IVA'].map((h) => (r.cells as Row[]).find((c) => c.column === columnAt(table, h))!.value),
+    );
+    expect(shown[0]).toEqual(['10-02-01', '500 g', '500 ml', '19%']);
+  });
+
+  it('Siigo con costos numéricos de 3 decimales, todos «d.ddd»: 1,25 no se lee como 1.250', async () => {
+    const [company, title, header, ...data] = siigo();
+    const cost = header.indexOf('Costo promedio');
+    const native = data.slice(0, 2).map((row, i) => row.map((v, c) => (c === cost ? [1.25, 2.5][i] : v)));
+    const letter = XLSX.utils.encode_col(cost);
+    const run = await analyzed(a, {
+      'siigo.xlsx': xlsx({ Productos: [company, title, header, ...native] }, (sheet) => {
+        for (const row of [4, 5]) sheet[`${letter}${row}`].z = '0.000';
+      }),
+    });
+    const [table] = await tablesOf(run);
+    expect(table.source_system).toBe('siigo');
+    expect((await rowsOf(run)).map((r) => Number(r.raw.cells[cost]))).toEqual([1.25, 2.5]);
+  });
+
+  it('tablas «más adelante» y no soportadas: quedan registradas y sin filas', async () => {
+    const run = await analyzed(a, {
+      'productos.csv': csv([PRODUCT_HEADERS, ...products(2)]),
+      'activos.csv': csv([['Activo fijo', 'Valor', 'Vida útil'], ['Nevera', 2000000, 10], ['Horno', 3000000, 10]]),
+      'habitaciones.csv': csv([['Habitación', 'Capacidad', 'Piso'], ['Suite 1', 2, 1], ['Suite 2', 4, 1]]),
+    });
+    const tables = await tablesOf(run);
+    expect(tables.map((t) => [t.status, t.unsupported_kind ?? t.deferred_kind])).toEqual([
+      [expect.any(String), null],
+      ['unsupported', 'fixed_assets'],
+      ['deferred', 'rooms'],
+    ]);
+    expect(await Promise.all(tables.map(async (t) => (await rowsOf(run, t)).length))).toEqual([2, 0, 0]);
+  });
+
   it('matar el worker a mitad de la escritura y reintentar deja las mismas filas, sin duplicar', async () => {
     const run = await upload(a, { 'grande.csv': csv([PRODUCT_HEADERS, ...products(2_500)]) });
     const repo = app.get(ImportStagingRepository);
@@ -505,12 +587,26 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await rowsOf(run)).toHaveLength(IMPORT_LIMITS.stagingWriteChunkRows);
 
     const sizes: number[] = [];
+    const advanced: number[] = [];
+    const lane = ImportTableAnalysisService.prototype as any;
+    const writeSource = lane.writeSource;
+    jest.spyOn(lane, 'writeSource').mockImplementation(function (this: unknown, ...args: any[]) {
+      const advance = args[3].advance.bind(args[3]);
+      args[3].advance = async (by: number) => {
+        advanced.push(by);
+        await advance(by);
+      };
+      // Later stages count their own rows.
+      return writeSource.apply(this, args).finally(() => (args[3].advance = advance));
+    });
     jest.spyOn(repo, 'insertChunk').mockImplementation(async (...args) => {
       sizes.push(args[3].length);
       return insert(...args);
     });
     expect(await work(jobOf(a, run, 0))).toEqual({ outcome: 'analyzed' });
     expect(sizes).toEqual([1_000, 500]);
+    // The bar counts the rows of the first attempt too.
+    expect(advanced).toEqual([2_000, 500]);
     expect(await tablesOf(run)).toHaveLength(1);
     const rows = await rowsOf(run);
     expect(rows.map((r) => r.data.sku)).toEqual(products(2_500).map((p) => p[1]));
@@ -916,10 +1012,58 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect((await openCards(run)).map((c) => c.kind)).toContain('staging_capacity');
     expect(await rowsOf(run)).toHaveLength(0);
 
+    // A row by hand would take the number of one of the file.
+    const [table] = await tablesOf(run);
+    await expect(edit(a, run, (s, revision) => s.addRows(run.public_id, table.id, { revision, count: 3 }))).rejects.toMatchObject({
+      message: expect.stringContaining('vuelve a analizar'),
+    });
+
     jest.restoreAllMocks();
     await reanalyze(a, run);
     expect((await openCards(run)).map((c) => c.kind)).not.toContain('staging_capacity');
-    expect(await rowsOf(run)).toHaveLength(3);
+    expect((await rowsOf(run)).map((r) => r.data.sku)).toEqual(['SKU-1', 'SKU-2', 'SKU-3']);
+    await edit(a, run, (s, revision) => s.addRows(run.public_id, table.id, { revision }));
+    expect(await rowsOf(run)).toHaveLength(4);
+  });
+
+  it('versión corregida sin cupo: lo que la persona mapea entretanto en la tabla viva sigue al reintentar', async () => {
+    const file = (n: number) => csv([[...PRODUCT_HEADERS, 'Zeta'], ...products(n).map((p) => [...p, 'nota'])]);
+    const run = await analyzed(a, { 'uno.csv': file(2) });
+    const [source] = await sourcesOf(run);
+    const [table] = await tablesOf(run);
+    jest.spyOn(app.get(ImportStagingRepository), 'liveStagingRuns').mockResolvedValue([
+      { public_id: 'otro', number: 1, created_at: new Date(), rows: IMPORT_LIMITS.maxLiveStagingRowsPerStore },
+    ] as any);
+    await addFile(a, run, 'uno v2.csv', file(3), source.id);
+    expect((await openCards(run)).map((c) => c.kind)).toContain('staging_capacity');
+    await setColumn(a, run, table, 'Zeta', 'description');
+
+    jest.restoreAllMocks();
+    await reanalyze(a, run);
+    const [fixed, ...others] = await liveTables(run);
+    expect(others).toEqual([]);
+    expect(fieldsOf(fixed)).toMatchObject({ Zeta: 'description', SKU: 'sku' });
+    expect((await rowsOf(run)).map((r) => r.data.description)).toEqual(['nota', 'nota', 'nota']);
+    expect((await openCards(run)).filter((c) => c.kind === 'column')).toEqual([]);
+  });
+
+  it('avisos: el de proveedores se va si la persona usa la columna, el de formato al responder, y Revisar los entrega', async () => {
+    const list = [['Arroz', 'A-1', '$ 5.000', 'P-1'], ['Café', 'C-1', '$ 45.900', 'P-2']];
+    const run = await analyzed(a, { 'uno.xlsx': xlsx({ Hoja1: [[...PRODUCT_HEADERS, 'Código proveedor'], ...list] }) });
+    const [table] = await tablesOf(run);
+    const shown = async () => (((await review(a, run)).tables as Row[])[0].notices ?? []).map((n: Row) => n.key).sort();
+    const [doubt, supplier] = ['imports.notice.doubtful_format', 'imports.notice.supplier_column_not_loaded'];
+    expect(await shown()).toEqual([doubt, supplier]);
+    const card = (await openCards(run)).find((c) => c.kind === 'format')!;
+    await edit(a, run, (s, revision) => s.decide(run.public_id, card.id, { revision, value: 'comma' }));
+    expect(await shown()).toEqual([supplier]);
+    await setColumn(a, run, table, 'Código proveedor', 'sku');
+    expect((await rowsOf(run)).map((r) => r.data.sku)).toEqual(['P-1', 'P-2']);
+    expect(await shown()).toEqual([]);
+    await reanalyze(a, run);
+    expect(await shown()).toEqual([]);
+    await setColumn(a, run, table, 'Código proveedor', null);
+    expect(await shown()).toEqual([supplier]);
   });
 
   it.each([
