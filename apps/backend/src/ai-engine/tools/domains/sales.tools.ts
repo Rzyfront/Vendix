@@ -7,6 +7,7 @@ import {
   ProductsAnalyticsQueryDto,
   SalesAnalyticsQueryDto,
 } from '../../../domains/store/analytics/dto/analytics-query.dto';
+import { withReadMany } from '../read-many';
 
 export interface SalesToolDeps {
   salesAnalyticsService: SalesAnalyticsService;
@@ -122,7 +123,7 @@ function resolveChannel(args: Record<string, any>): ChannelResult {
 export function createSalesTools(deps: SalesToolDeps): RegisteredTool[] {
   const { salesAnalyticsService, productsAnalyticsService } = deps;
 
-  return [
+  return withReadMany([
     // ─── get_sales_report ────────────────────────────────────────────
     {
       name: 'get_sales_report',
@@ -354,5 +355,5 @@ export function createSalesTools(deps: SalesToolDeps): RegisteredTool[] {
         }
       },
     },
-  ];
+  ]);
 }

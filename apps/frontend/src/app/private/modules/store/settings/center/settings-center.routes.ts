@@ -6,7 +6,7 @@ import { settingsLeaveGuard } from './settings-leave.guard';
 
 /**
  * QUI-1228 · `/admin/configuracion`: the list of sections, and one page per
- * section. Not linked from the menu until `SETTINGS_SECTIONS_MENU_ENABLED`.
+ * section. The old addresses arrive through `settings-moved.guard.ts`.
  *
  * A section that gets its own editors declares its path before `:section`,
  * with `settingsCenterGuard`, `settingsLeaveGuard` and `data: { section: '<id>' }`.

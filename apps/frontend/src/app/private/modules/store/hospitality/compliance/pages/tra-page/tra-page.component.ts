@@ -187,7 +187,7 @@ function dateTime(value: string): string {
                 @if (!s.enabled) {
                   <p class="text-text-secondary">
                     El reporte a la TRA está apagado. Actívalo en
-                    <a routerLink="/admin/settings/general/hoteleria" class="font-medium text-primary underline">Configuración → Hotelería</a>.
+                    <a routerLink="/admin/settings/general/hoteleria" class="font-medium text-primary underline">Configuración → Industria → Hotelería</a>.
                   </p>
                 } @else if (s.notice; as notice) {
                   <p role="status" class="flex items-start gap-1.5 font-medium text-warning" data-testid="tra-notice">
@@ -208,7 +208,7 @@ function dateTime(value: string): string {
                   }
                   @if (!s.rnt_number) {
                     · Falta el RNT en
-                    <a routerLink="/admin/settings/general/hoteleria" class="font-medium text-primary underline">Configuración → Hotelería</a>.
+                    <a routerLink="/admin/settings/general/hoteleria" class="font-medium text-primary underline">Configuración → Industria → Hotelería</a>.
                   }
                 </p>
                 <p class="text-xs text-text-secondary">

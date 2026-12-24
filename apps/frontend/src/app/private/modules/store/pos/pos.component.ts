@@ -1946,7 +1946,7 @@ export class PosComponent {
   }
 
   goToSettings(): void {
-    this.router.navigate(['/admin/settings/general']);
+    this.router.navigate(['/admin/settings/general/venta'], { fragment: 'section-hours' });
   }
 
   goToDashboard(): void {

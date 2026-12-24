@@ -3725,7 +3725,7 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
                     }}» y mida entre {{ note.min }} y {{ note.max }}
                     caracteres; la actual mide {{ note.length }}. Descríbelo
                     arriba, en <strong>Objeto del contrato</strong>, o —si es
-                    siempre el mismo— en Ajustes → Facturación → AIU. Sin eso
+                    siempre el mismo— en Configuración → Facturación e impuestos → Perfiles de factura. Sin eso
                     la emisión se rechaza y el documento no llega a tomar
                     consecutivo.
                   </app-alert-banner>
@@ -5922,7 +5922,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     {
       value: PROFILE_NONE,
       label: 'Sin perfil · configuración de la tienda',
-      description: 'El AIU se resuelve desde Ajustes → Facturación → AIU.',
+      description: 'Escribe el AIU en esta factura o usa un perfil.',
     },
     ...this.profilesForType().map((entry) => ({
       value: entry.id,
@@ -8038,7 +8038,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     return {
       // `profile` y `store` se separan porque el usuario tiene que saber DÓNDE
       // ir a cambiar lo que está heredando: con perfil, el objeto sale de la
-      // versión del perfil y Ajustes → Facturación → AIU no lo toca.
+      // versión del perfil y la configuración de la tienda no lo toca.
       source: own
         ? 'invoice'
         : inherited
@@ -8093,7 +8093,7 @@ export class InvoiceCreatePageComponent implements OnInit {
   /**
    * Dónde se cambia lo que este documento hereda.
    *
-   * Con perfil elegido, mandar al usuario a Ajustes → Facturación → AIU sería
+   * Con perfil elegido, mandar al usuario a la configuración de la tienda sería
    * mandarlo a una pantalla que NO afecta a este documento: el backend deriva el
    * AIU de la versión del perfil y no lee el setting ni como respaldo.
    */
@@ -8101,7 +8101,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     const profile = this.selectedProfile();
     return profile
       ? `Déjalo vacío para heredar el del perfil «${profile.name}».`
-      : 'Déjalo vacío para heredar el de Ajustes → Facturación → AIU.';
+      : 'Escríbelo en esta factura o usa un perfil.';
   });
 
   /** Retención efectiva: la calculada por conceptos, o la escrita a mano. */
@@ -11147,7 +11147,7 @@ export class InvoiceCreatePageComponent implements OnInit {
             'Objeto del contrato AIU',
             note.length > note.max
               ? `El objeto del contrato AIU deja la nota CAV03 en ${note.length} caracteres y el máximo es ${note.max}. Recórtalo.`
-              : 'La operación es AIU (09) y no hay objeto del contrato. La regla CAV03 exige la nota en la línea de Administración: descríbelo en la sección AIU o en Ajustes → Facturación.',
+              : 'La operación es AIU (09) y no hay objeto del contrato. La regla CAV03 exige la nota en la línea de Administración: descríbelo en la sección AIU o en Configuración → Facturación e impuestos → Perfiles de factura.',
             'aiu_contract_object',
           ),
         );

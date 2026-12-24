@@ -214,6 +214,96 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(customers.updateCustomerAddress).not.toHaveBeenCalled();
   });
 
+  it('QUI-1312: an address typed in a chat enters as a new one, never over a saved one', () => {
+    const state = cart();
+    mount({ ...state, linkedOrderId: null, shippingContext: null } as unknown as CartState);
+    component.prefillTypedAddress({
+      address_line1: 'calle 10 #5-20', city: 'Cali', state_province: 'Valle del Cauca', country_code: 'CO',
+    } as never);
+    fixture.detectChanges();
+    expect(component.addressId()).toBeNull();
+    expect(component.address()?.address_line1).toBe('calle 10 #5-20');
+    expect(component.address()?.city).toBe('Cali');
+    expect(customers.createCustomerAddress).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1312: only what the person does marks the address as made by hand', () => {
+    const state = cart();
+    mount({ ...state, linkedOrderId: null, shippingContext: null } as unknown as CartState);
+    const typed = {
+      address_line1: 'calle 10 #5-20', city: 'Cali', state_province: 'Valle del Cauca', country_code: 'CO',
+    } as never;
+    const form = () => {
+      const view = renderClientDeliveryDetails();
+      view.detectChanges();
+      const debug = view.rootNodes
+        .map((node) => getDebugNode(node))
+        .filter((node): node is DebugElement => node instanceof DebugElement)
+        .map((node) => node.query(By.directive(AddressFormFieldsComponent)))
+        .find((node) => !!node);
+      return debug!.componentInstance as AddressFormFieldsComponent;
+    };
+    expect(component.addressByHand()).toBeFalse();
+    component.onSavedAddressTap(33);
+    expect(component.addressByHand()).toBeTrue();
+    component.prefillTypedAddress(typed);
+    const fields = form();
+    fixture.detectChanges();
+    expect(component.addressByHand()).toBeFalse();
+    // Only the pin of the map, without typing anything.
+    fields.onLocated({ lat: 3.4, lng: -76.5 });
+    expect(component.address()).toEqual(
+      jasmine.objectContaining({ address_line1: 'calle 10 #5-20', latitude: 3.4, longitude: -76.5, pin_confirmed: true }),
+    );
+    expect(component.addressByHand()).toBeTrue();
+    // Placed again with its pin: it is not an edit.
+    component.prefillTypedAddress(component.address()!);
+    fixture.detectChanges();
+    expect(component.addressByHand()).toBeFalse();
+  });
+
+  describe('QUI-1312: a saved address corrected in a chat order', () => {
+    const open = (orderOnly: boolean) => {
+      fixture.componentRef.setInput('addressForOrderOnly', orderOnly);
+      mount({ ...cart(), linkedOrderId: null, shippingContext: null } as unknown as CartState);
+      component.editSavedAddress(33);
+      fixture.detectChanges();
+    };
+    const edited = { ...originalAddress, address_line1: 'Calle 10 #5-28' };
+
+    it('travels whole and without the id of the old one', () => {
+      open(true);
+      expect(component.buildShippingContext()?.shippingAddressId).toBe(33);
+      component.onAddressChange(edited, true);
+      const context = component.buildShippingContext()!;
+      expect(context.shippingAddressId).toBeUndefined();
+      expect(context.shippingAddress).toEqual(jasmine.objectContaining({
+        address_line1: 'Calle 10 #5-28', address_line2: 'Piso 2', city: 'Cali', postal_code: '760001',
+        latitude: 3.45, longitude: -76.5, recipient_phone: '3001234567',
+      }));
+      expect(customers.updateCustomerAddress).not.toHaveBeenCalled();
+      // Written back as it was: it is the saved one again.
+      component.onAddressChange({ ...originalAddress }, true);
+      expect(component.buildShippingContext()?.shippingAddressId).toBe(33);
+    });
+
+    it('only its pin moved also counts', () => {
+      open(true);
+      component.onAddressChange({ ...originalAddress, latitude: 3.4, longitude: -76.4, pin_confirmed: true }, false);
+      const context = component.buildShippingContext()!;
+      expect(context.shippingAddressId).toBeUndefined();
+      expect(context.shippingAddress).toEqual(jasmine.objectContaining({ latitude: 3.4, longitude: -76.4 }));
+    });
+
+    it('at the register nothing changes', () => {
+      open(false);
+      component.onAddressChange(edited, true);
+      const context = component.buildShippingContext()!;
+      expect(context.shippingAddressId).toBe(33);
+      expect(context.shippingAddress.address_line2).toBeUndefined();
+    });
+  });
+
   it('navigation and the real form initial country/municipality callbacks are not edits', () => {
     mount();
     component.goToShipSubStep(1);

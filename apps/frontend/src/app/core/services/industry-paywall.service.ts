@@ -9,7 +9,7 @@ import {
   type ModuleIndustry,
 } from '../../shared/constants/module-industries';
 
-/** Where the store industries are edited (Configuración → General → Negocio). */
+/** Where the store industries are edited (Configuración → Negocio). */
 export const INDUSTRY_SETTINGS_ROUTE = '/admin/settings/general/negocio';
 
 /**

@@ -208,6 +208,7 @@ import {
   type PosManualShippingAudit,
 } from '../orders/order-history/shipping-override-audit.util';
 import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
+import { claimChatOrder, recordChatOrder } from '../orders/order-history/chat-order-origin.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
@@ -1811,6 +1812,9 @@ export class PaymentsService {
             customerId: createPosPaymentDto.customer_id,
           });
         }
+        // QUI-1312 — orden desde una conversación: candado y repetidas.
+        const chatOrigin = createPosPaymentDto.chat_origin;
+        if (chatOrigin) await claimChatOrder(tx, ctxStoreId, chatOrigin);
         // 1. Create or update order. Backend recalculates promotions/coupon
         // server-side and returns the persistence-ready snapshots so this
         // function can write `order_promotions` + `coupon_uses` consistently.
@@ -1843,6 +1847,19 @@ export class PaymentsService {
           origin: 'pos',
           items: order.order_items,
         });
+        if (chatOrigin) {
+          if (!this.orderHistory) throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_004);
+          await recordChatOrder(
+            this.orderHistory,
+            tx,
+            {
+              id: order.id,
+              store_id: order.store_id,
+              organization_id: order.stores?.organization_id ?? null,
+            },
+            chatOrigin,
+          );
+        }
         // Pedido programado: toma el cupo bajo el bloqueo de la tienda en la
         // misma transacción; franja llena o sin anticipación revierte la venta.
         if (createPosPaymentDto.schedule && !createPosPaymentDto.is_draft) {
@@ -1942,8 +1959,9 @@ export class PaymentsService {
               chargeDto,
               partialPlan ? partialPlan.paid : directPayable,
             );
-        // QUI-1341 — un cobro que se confirma después puede no entrar nunca, y la
-        // venta anterior ya estaría cancelada.
+        // QUI-1341 — un cobro en línea puede no entrar nunca, y la venta anterior ya
+        // estaría cancelada. Contra entrega sí se acepta: la venta nueva queda en
+        // firme y su saldo se cobra al entregar.
         if (replacedSale && paymentRoute.isDigitalPayment) {
           throw new VendixHttpException(ErrorCodes.ORD_REPLACE_SALE_001);
         }

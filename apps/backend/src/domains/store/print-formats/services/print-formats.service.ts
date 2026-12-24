@@ -862,7 +862,7 @@ export class PrintFormatsService {
     if (settings?.invoicing?.pos?.auto_emit === true) return;
     throw new VendixHttpException(
       ErrorCodes.PRINT_AUTO_PRINT_REQUIRES_AUTO_EMIT_001,
-      'La factura electrónica POS solo puede imprimirse automáticamente si se emite automáticamente. Activa primero la emisión automática en mostrador en Configuración → General → Facturación.',
+      'La factura electrónica POS solo puede imprimirse automáticamente si se emite automáticamente. Activa primero la emisión automática en mostrador en Configuración → Facturación e impuestos → Emisión.',
     );
   }
 

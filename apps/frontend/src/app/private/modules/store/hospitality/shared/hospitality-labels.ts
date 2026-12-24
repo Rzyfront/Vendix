@@ -57,7 +57,7 @@ export function entryPermitLabel(value: string | null | undefined): string {
  * unknown reason is shown as it came.
  */
 const VAT_EXEMPTION_REASON_PHRASES: ReadonlyArray<[RegExp, string]> = [
-  [/^La tienda no tiene RNT/, `Falta el ${HOSPITALITY_TERMS.rnt} del hotel (Configuración → Hotelería)`],
+  [/^La tienda no tiene RNT/, `Falta el ${HOSPITALITY_TERMS.rnt} del hotel (Configuración → Industria → Hotelería)`],
   [/^Registra al titular/, 'Falta registrar al titular de la reserva'],
   [/pasaporte/, 'Falta el pasaporte del titular'],
   [/nacionalidad extranjera/, 'Falta la nacionalidad extranjera del titular'],

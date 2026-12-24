@@ -58,7 +58,7 @@ const NO_CONTEXT = guidedError(
 /**
  * Permission the registry demands before listing or running the memory
  * tools: the one that edits the store's settings, where Vex is switched on
- * and its memory is managed (Ajustes → Agentes IA). Cashiers, waiters and
+ * and its memory is managed (Configuración → Inteligencia artificial). Cashiers, waiters and
  * the like lack it, so `/mcp` does not even list these tools for them.
  */
 export const MEMORY_TOOL_PERMISSION = 'store:settings:update';
@@ -72,7 +72,7 @@ const MEMORY_ROLES: ReadonlySet<string> = new Set([
 /** One answer for every refusal: the caller never learns which rule failed. */
 const NOT_ALLOWED = guidedError(
   'La memoria de la tienda no está disponible en esta sesión.',
-  'Solo un propietario o administrador la gestiona, desde Vex o desde Ajustes → Agentes IA.',
+  'Solo un propietario o administrador la gestiona, desde Vex o desde Configuración → Inteligencia artificial.',
 );
 
 /**

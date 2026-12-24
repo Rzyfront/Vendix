@@ -809,6 +809,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
   CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
   CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
+  CRM_CHAT_ORDER_001: 'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',
+  CRM_CHAT_ORDER_002: 'Estos mensajes ya generaron una orden.',
+  CRM_CHAT_ORDER_003: 'La forma de pago elegida ya no está disponible en la tienda. Elige otra.',
+  CRM_CHAT_ORDER_004: 'No se pudo crear la orden. Intenta de nuevo.',
+  CRM_CHAT_ORDER_005: 'El punto de venta está fuera del horario de atención.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.
@@ -837,7 +842,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   STATION_012: 'Este servicio se reserva con una estación: elige un horario con estación disponible.',
   STATION_013: 'La atención incluye campos que no pertenecen al formulario de recepción del servicio.',
   STATION_009: 'La duración o el horario elegido no es válido para esta estación (o ya pasó). Revisa la hora de inicio y de fin.',
-  STATION_014: 'Para usar el QR público, configura y activa un dominio en Configuración > Dominios.',
+  STATION_014: 'Para usar el QR público, configura y activa un dominio en Configuración → Legal y dominios.',
   STATION_016: 'Ese horario está fuera del horario de atención. Elige un horario dentro de la jornada de la estación.',
   STATION_017: 'La duración del servicio debe ser múltiplo del bloque de reserva de la estación.',
   STATION_018: 'La estación asignada a este profesional no puede atender esta reserva. Elige otra estación.',
@@ -1396,9 +1401,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
    * llegar a donde se elige el suyo.
    */
   INVOICING_AIU_001:
-    'La base gravable del AIU es menor al 10% del valor del contrato, que es el mínimo legal para los servicios del artículo 462-1 (aseo y cafetería, vigilancia y servicios temporales de empleo). Sube el AIU o, si tu contrato es de construcción de bien inmueble, cambia el régimen en Configuración → Facturación → AIU.',
+    'La base gravable del AIU es menor al 10% del valor del contrato, que es el mínimo legal para los servicios del artículo 462-1 (aseo y cafetería, vigilancia y servicios temporales de empleo). Sube el AIU o, si tu contrato es de construcción de bien inmueble, cambia el régimen en Configuración → Facturación e impuestos → Perfiles de factura.',
   INVOICING_AIU_002:
-    'Falta el objeto del contrato AIU, o no tiene la longitud que exige la DIAN (entre 20 y 5.000 caracteres). Descríbelo en Configuración → Facturación → AIU: viaja en la línea de Administración y sin él la DIAN rechaza el documento.',
+    'Falta el objeto del contrato AIU, o no tiene la longitud que exige la DIAN (entre 20 y 5.000 caracteres). Descríbelo en Configuración → Facturación e impuestos → Perfiles de factura: viaja en la línea de Administración y sin él la DIAN rechaza el documento.',
   INVOICING_AIU_003:
     'Una línea está marcada como componente AIU (Administración, Imprevistos o Utilidad) pero el documento no es un contrato AIU. Cambia el tipo de operación a AIU o quita la marca de la línea: como está, el componente se ignora y la línea se factura como una venta normal.',
 

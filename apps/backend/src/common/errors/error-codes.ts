@@ -11123,6 +11123,34 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Indica un monto mayor a cero o elige un pedido del cliente.',
   },
+  // QUI-1312: orden desde los mensajes seleccionados.
+  CRM_CHAT_ORDER_001: {
+    code: 'CRM_CHAT_ORDER_001',
+    httpStatus: 422,
+    devMessage:
+      'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',
+  },
+  // `details.orders`: las que ya salieron de esos mensajes.
+  CRM_CHAT_ORDER_002: {
+    code: 'CRM_CHAT_ORDER_002',
+    httpStatus: 409,
+    devMessage: 'Estos mensajes ya generaron una orden.',
+  },
+  CRM_CHAT_ORDER_003: {
+    code: 'CRM_CHAT_ORDER_003',
+    httpStatus: 422,
+    devMessage: 'La forma de pago elegida ya no está disponible en la tienda.',
+  },
+  CRM_CHAT_ORDER_004: {
+    code: 'CRM_CHAT_ORDER_004',
+    httpStatus: 503,
+    devMessage: 'No se pudo crear la orden. Intenta de nuevo.',
+  },
+  CRM_CHAT_ORDER_005: {
+    code: 'CRM_CHAT_ORDER_005',
+    httpStatus: 422,
+    devMessage: 'El punto de venta está fuera del horario de atención.',
+  },
   CRM_CHAT_QUOTE_001: {
     code: 'CRM_CHAT_QUOTE_001',
     httpStatus: 422,

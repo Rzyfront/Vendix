@@ -22,6 +22,7 @@ import { VendixHttpException, ErrorCodes } from '../../common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VexiConfirmationService } from '../../domains/store/vexi/vexi-confirmation.service';
 import { validateToolArgs } from './tool-args.validator';
+import { auditedScheduling } from './parallel-reads';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../../domains/store/vexi/vexi-confirmation.service';
 import {
@@ -190,6 +191,7 @@ export class AIToolRegistry {
       this.logger.warn(`Tool "${tool.name}" is being overwritten`);
     }
     tool.version ??= DEFAULT_TOOL_VERSION;
+    tool.scheduling ??= auditedScheduling(tool);
     this.tools.set(tool.name, tool);
     this.logger.log(
       `Registered tool: ${tool.name} (${tool.domain}) v${tool.version}`,

@@ -958,7 +958,7 @@ export class VexiRealtimeService {
       `"${config.label}" (${config.provider} / ${config.sdk_type}), que no expone ` +
       `el Realtime API: sólo el sdk_type "openai_compatible" lo hace. ` +
       `Apúntala a un proveedor OpenAI-compatible con /realtime, o usa el motor ` +
-      `"pipeline" en Ajustes → Vexi → Motor de voz, que sí funciona con ` +
+      `"pipeline" en Configuración → Inteligencia artificial, «Motor de voz», que sí funciona con ` +
       `${config.provider}.`
     );
   }

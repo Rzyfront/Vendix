@@ -1269,39 +1269,17 @@ export class PosPaymentService {
   }
 
   /**
-   * Guardar borrador de orden
+   * Cuerpo de un borrador («Crear orden»), sin código de vendedor. Lo comparten
+   * `saveDraft` y la orden armada desde un chat (QUI-1312): una sola versión de
+   * qué viaja por línea, promoción y envío.
    */
-  /**
-   * Guarda el carrito como borrador (`is_draft: true`, sin pago).
-   *
-   * `shipping` es el contexto del wizard de Envío. Sin él, un borrador
-   * guardado DESDE ese wizard nacía como orden de mostrador: método, costo,
-   * dirección y notas de envío se perdían en silencio y la orden quedaba sin
-   * forma de despacharse. Cuando viene, el borrador persiste las mismas claves
-   * que `processShippingSale` y el total incluye el costo del envío.
-   */
-  saveDraft(
+  buildDraftPayload(
     cartState: CartState,
-    createdBy: string,
+    user_id: ReturnType<StoreContextService['getUserId']>,
     customerAlias?: string,
     shipping?: PosShippingSaleData | null,
-  ): Observable<any> {
-    // Drafts are NOT transactional — no cash register session required.
-    if (shipping?.manualCostOverride &&
-      (shipping.manualShippingPrice == null ||
-        !Number.isFinite(shipping.manualShippingPrice) || shipping.manualShippingPrice < 0)) {
-      return throwError(() => new Error('Calcula el costo manual de envío antes de guardar.'));
-    }
-    const user_id = this.storeContextService.getUserId();
-    if (!user_id) {
-      return throwError(() => new Error('Usuario no identificado.'));
-    }
-
-    // QUI-1089: a draft also creates the station booking with the order, so
-    // the "station + add-ons" rule applies here too.
-    const stationWithOptions = stationBookingWithOptionsBlocker(cartState);
-    if (stationWithOptions) return throwError(() => new Error(stationWithOptions));
-
+    takeawayOrder = false,
+  ): Record<string, any> {
     const register_id = this.getRegisterId(); // Optional for drafts
 
     // Drafts: backend still recalculates discounts when saved.
@@ -1313,12 +1291,12 @@ export class PosPaymentService {
     // mutuamente excluyente con customer_id; nunca ''.
     const customer = cartState.customer;
     const effectiveAlias = (customerAlias ?? '').trim() || undefined;
-    const draft_data: Record<string, any> = {
+    return {
       ...(customer?.id ? { customer_id: customer.id } : {}),
       ...(effectiveAlias && !customer?.id ? { customer_alias: effectiveAlias } : {}),
       ...(customer?.email ? { customer_email: customer.email } : {}),
       store_id: this.getStoreId(),
-      items: this.mapCartItemsForPos(cartState),
+      items: this.mapCartItemsForPos(cartState, takeawayOrder),
       subtotal: Number(cartState.summary.subtotal.toFixed(2)),
       tax_amount: Number(cartState.summary.taxAmount.toFixed(2)),
       promotion_ids: this.getAppliedPromotionIds(cartState),
@@ -1355,7 +1333,6 @@ export class PosPaymentService {
         : {}),
       ...(register_id ? { register_id } : {}),
       seller_user_id: user_id,
-      ...this.sellerCode?.payload(),
       internal_notes: shipping?.deliveryNotes || cartState.notes || '',
       // B7 — el borrador también debe conservar la nota de envío en el canal
       // que el ticket de despacho lee (`order.notes`), no solo en
@@ -1363,8 +1340,46 @@ export class PosPaymentService {
       notes: buildShippingNotes(cartState.notes, shipping?.deliveryNotes) || undefined,
       update_inventory: false,
     };
+  }
 
-    return this.http.post<any>(this.apiUrl, draft_data).pipe(
+  /**
+   * Guardar borrador de orden
+   */
+  /**
+   * Guarda el carrito como borrador (`is_draft: true`, sin pago).
+   *
+   * `shipping` es el contexto del wizard de Envío. Sin él, un borrador
+   * guardado DESDE ese wizard nacía como orden de mostrador: método, costo,
+   * dirección y notas de envío se perdían en silencio y la orden quedaba sin
+   * forma de despacharse. Cuando viene, el borrador persiste las mismas claves
+   * que `processShippingSale` y el total incluye el costo del envío.
+   */
+  saveDraft(
+    cartState: CartState,
+    createdBy: string,
+    customerAlias?: string,
+    shipping?: PosShippingSaleData | null,
+  ): Observable<any> {
+    // Drafts are NOT transactional — no cash register session required.
+    if (shipping?.manualCostOverride &&
+      (shipping.manualShippingPrice == null ||
+        !Number.isFinite(shipping.manualShippingPrice) || shipping.manualShippingPrice < 0)) {
+      return throwError(() => new Error('Calcula el costo manual de envío antes de guardar.'));
+    }
+    const user_id = this.storeContextService.getUserId();
+    if (!user_id) {
+      return throwError(() => new Error('Usuario no identificado.'));
+    }
+
+    // QUI-1089: a draft also creates the station booking with the order, so
+    // the "station + add-ons" rule applies here too.
+    const stationWithOptions = stationBookingWithOptionsBlocker(cartState);
+    if (stationWithOptions) return throwError(() => new Error(stationWithOptions));
+
+    return this.http.post<any>(this.apiUrl, {
+      ...this.buildDraftPayload(cartState, user_id, customerAlias, shipping),
+      ...this.sellerCode?.payload(),
+    }).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {

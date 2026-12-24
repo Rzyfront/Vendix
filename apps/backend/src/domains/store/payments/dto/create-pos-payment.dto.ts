@@ -1,3 +1,4 @@
+import type { ChatOrderOrigin } from '../../orders/order-history/chat-order-origin.util';
 import {
   IsSellerCode,
   normalizeSellerCodeInput,
@@ -812,6 +813,12 @@ export class CreatePosPaymentDto {
    * ValidationPipe rechaza el campo si llega en la petición.
    */
   resolved_seller_user_id?: number | null;
+
+  /**
+   * QUI-1312 · Conversación de la que salió la orden. SOLO servidor: sin
+   * decoradores, así que el ValidationPipe rechaza el campo si llega en la petición.
+   */
+  chat_origin?: ChatOrderOrigin;
 
   @IsOptional()
   @IsString()

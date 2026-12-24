@@ -8,6 +8,7 @@ import { SuppliersService } from '../../../domains/store/inventory/suppliers/sup
 import { SupplierQueryDto } from '../../../domains/store/inventory/suppliers/dto/supplier-query.dto';
 import { CreateInventorySupplierDto } from '../../../domains/store/inventory/suppliers/dto/create-supplier.dto';
 import { UpdateSupplierDto } from '../../../domains/store/inventory/suppliers/dto/update-supplier.dto';
+import { withReadMany } from '../read-many';
 
 export interface SupplierToolDeps {
   suppliersService: SuppliersService;
@@ -154,7 +155,7 @@ function compactSupplier(s: any) {
 export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
   const { suppliersService } = deps;
 
-  return [
+  return withReadMany([
     // ─── O-38: find_supplier (READ) ────────────────────────────────────
     {
       name: 'find_supplier',
@@ -803,5 +804,5 @@ export function createSupplierTools(deps: SupplierToolDeps): RegisteredTool[] {
         }
       },
     },
-  ];
+  ]);
 }
