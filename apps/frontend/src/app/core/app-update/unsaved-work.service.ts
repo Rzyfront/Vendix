@@ -58,6 +58,11 @@ export class UnsavedWorkService {
     if (saved) this.lastSavedAt = Date.now();
   }
 
+  /** Hora del último guardado que terminó bien. */
+  get savedAt(): number {
+    return this.lastSavedAt;
+  }
+
   hasMutationInFlight(): boolean {
     return this.inFlight > 0;
   }

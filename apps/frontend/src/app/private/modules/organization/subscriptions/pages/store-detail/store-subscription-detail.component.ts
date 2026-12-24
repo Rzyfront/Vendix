@@ -10,6 +10,7 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { OrgSubscriptionsService } from '../../services/org-subscriptions.service';
 import { StoreSubscription } from '../../interfaces/org-subscription.interface';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-store-subscription-detail',
@@ -153,6 +154,7 @@ import { StoreSubscription } from '../../interfaces/org-subscription.interface';
   `,
 })
 export class StoreSubscriptionDetailComponent implements OnInit {
+  private readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   private destroyRef = inject(DestroyRef);
@@ -180,7 +182,7 @@ export class StoreSubscriptionDetailComponent implements OnInit {
   }
 
   goBack(): void {
-    this.router.navigate(['/admin/subscriptions']);
+    this.panelHistory.back('/admin/subscriptions');
   }
 
   viewInvoices(): void {

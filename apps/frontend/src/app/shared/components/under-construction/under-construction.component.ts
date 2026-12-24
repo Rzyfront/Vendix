@@ -1,7 +1,8 @@
 import { Component, input, inject, computed } from '@angular/core';
 
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { IconComponent } from '../icon/icon.component';
+import { PanelHistoryService } from '../../services/panel-history.service';
 
 @Component({
   selector: 'app-under-construction',
@@ -32,16 +33,16 @@ import { IconComponent } from '../icon/icon.component';
   `,
 })
 export class UnderConstructionComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   readonly titleInput = input('En Construcción');
   readonly descriptionInput = input('Este módulo está siendo desarrollado y estará disponible próximamente.');
 
   private route = inject(ActivatedRoute);
-  private router = inject(Router);
 
   readonly title = computed(() => this.route.snapshot.data['title'] || this.titleInput());
   readonly description = computed(() => this.route.snapshot.data['description'] || this.descriptionInput());
 
   goBack(): void {
-    window.history.back();
+    this.panelHistory.back('/admin');
   }
 }

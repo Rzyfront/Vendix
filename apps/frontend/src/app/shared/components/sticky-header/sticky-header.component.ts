@@ -18,6 +18,7 @@ import { ButtonComponent } from '../button/button.component';
 import { BadgeComponent, type BadgeVariant } from '../badge/badge.component';
 import { EMBEDDED_FRAME } from './embedded-frame.token';
 import { ListUrlStateService } from '../../services/list-url-state.service';
+import { PanelHistoryService } from '../../services/panel-history.service';
 
 export interface StickyHeaderActionButton {
   id: string;
@@ -91,7 +92,13 @@ export class StickyHeaderComponent implements AfterViewInit {
   icon = input<string>('box');
   variant = input<StickyHeaderVariant>('glass');
   showBackButton = input<boolean>(false);
+  /**
+   * QUI-1374 — destino de respaldo: el botón vuelve a la pantalla anterior real
+   * y solo usa este cuando no hay (enlace directo, pestaña nueva).
+   */
   backRoute = input<string | string[]>('/');
+  /** El destino lo pidió quien abrió la pantalla (`return_to`…): manda sobre el camino. */
+  backExplicit = input<boolean>(false);
   /**
    * Release-853 paso 12 — queryParams opcionales del botón back (p. ej.
    * `{ page: fromPage }` para volver al listado en la misma página).
@@ -99,6 +106,7 @@ export class StickyHeaderComponent implements AfterViewInit {
    */
   backQueryParams = input<Params | undefined>(undefined);
   private readonly listUrl = inject(ListUrlStateService);
+  private readonly panelHistory = inject(PanelHistoryService);
   /** QUI-1331 — sin `backQueryParams`, se vuelve al listado con sus últimos filtros. */
   readonly backParams = computed<Params | undefined>(() => {
     const explicit = this.backQueryParams();
@@ -177,6 +185,13 @@ export class StickyHeaderComponent implements AfterViewInit {
     this.setupTabsObserver();
     this.checkTabsOverflow();
     queueMicrotask(() => this.scrollActiveTabIntoView(this.activeTab()));
+  }
+
+  goBack(): void {
+    this.panelHistory.back(this.backRoute(), {
+      queryParams: this.backParams(),
+      explicit: this.backExplicit(),
+    });
   }
 
   onActionClick(id: string): void {

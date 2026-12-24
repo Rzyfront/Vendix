@@ -68,6 +68,7 @@ import {
   RecipeProductVariant,
   ReplaceRecipeItemDto,
 } from '../../interfaces';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 
 interface RecipeFormShape {
   // Recetas por variante (paso 6): la selección del yield es una clave
@@ -131,6 +132,7 @@ function atLeastOneItemValidator(control: AbstractControl): ValidationErrors | n
   styleUrl: './recipe-form-page.component.scss',
 })
 export class RecipeFormPageComponent implements OnInit {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly fb = inject(FormBuilder);
   private readonly recipesService = inject(RecipesService);
   private readonly productsService = inject(ProductsService);
@@ -919,10 +921,16 @@ export class RecipeFormPageComponent implements OnInit {
     void this.router.navigate(['/admin/restaurant-ops/recipes']);
   }
 
+  /** «Volver»: el destino pedido por quien abrió la receta manda; si no, la pantalla anterior. */
+  private leave(): void {
+    const target = this.returnUrl();
+    this.panelHistory.back(target ?? '/admin/restaurant-ops/recipes', { explicit: !!target });
+  }
+
   private cancel(): void {
     // En lectura no hay nada que descartar: "Volver" sale a la lista (o al origen).
     if (this.isViewing()) {
-      this.navigateBack();
+      this.leave();
       return;
     }
     if (this.form.dirty || this.itemsArray.dirty) {
@@ -936,11 +944,11 @@ export class RecipeFormPageComponent implements OnInit {
         })
         .then((confirmed: boolean) => {
           if (confirmed) {
-            this.navigateBack();
+            this.leave();
           }
         });
     } else {
-      this.navigateBack();
+      this.leave();
     }
   }
 

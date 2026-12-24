@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router, RouterLink } from '@angular/router';
+import { Router } from '@angular/router';
 import { Subscription } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
@@ -40,6 +40,7 @@ import { ProductionOrderDetailModalComponent } from '../../../restaurant-ops/pro
 import { ProductionOrdersService } from '../../../restaurant-ops/production/services/production-orders.service';
 import { ProductionOrderRef } from '../../../restaurant-ops/production/interfaces/production-order.interface';
 import { fullDate } from '../../utils/ymd.util';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 /** Clase en <body> que activa las reglas de impresión de esta página. */
 const PRINT_BODY_CLASS = 'production-list-printing';
@@ -51,7 +52,6 @@ const PRINT_BODY_CLASS = 'production-list-printing';
   // Sin encapsulación: las reglas @media print deben alcanzar el <body>.
   encapsulation: ViewEncapsulation.None,
   imports: [
-    RouterLink,
     ButtonComponent,
     IconComponent,
     SpinnerComponent,
@@ -213,12 +213,14 @@ const PRINT_BODY_CLASS = 'production-list-printing';
           Insumos consolidados
         </h1>
         <div class="pl-toolbar-group">
-          <a routerLink="/admin/scheduled-orders/day">
-            <app-button variant="ghost" size="sm">
-              <app-icon slot="icon" name="arrow-left" [size]="16"></app-icon>
-              Lista de producción
-            </app-button>
-          </a>
+          <app-button
+            variant="ghost"
+            size="sm"
+            (clicked)="panelHistory.back('/admin/scheduled-orders/day', { explicit: true })"
+          >
+            <app-icon slot="icon" name="arrow-left" [size]="16"></app-icon>
+            Lista de producción
+          </app-button>
           <input
             type="date"
             class="pl-date"
@@ -339,6 +341,7 @@ const PRINT_BODY_CLASS = 'production-list-printing';
   `,
 })
 export class ProductionListPageComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private readonly api = inject(ScheduledOrdersApiService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly toast = inject(ToastService);

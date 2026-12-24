@@ -9,7 +9,6 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, map, of } from 'rxjs';
 import { DatePipe } from '@angular/common';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
-import { Router } from '@angular/router';
 import {
   ButtonComponent,
   IconComponent,
@@ -28,6 +27,7 @@ import {
   UnassignedPayment,
   AssignableBankAccount,
 } from '../../interfaces/accounting.interface';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 /**
  * E.2 (CP-POLLO-ARABE-727 / cross-ref QUI-728) — pagos sin asignar.
@@ -320,10 +320,10 @@ import {
   `,
 })
 export class UnassignedPaymentsComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
   private reconciliationService = inject(BankReconciliationService);
   private toastService = inject(ToastService);
-  private router = inject(Router);
 
   // ── Listado
   payments = signal<UnassignedPayment[]>([]);
@@ -419,7 +419,7 @@ export class UnassignedPaymentsComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((enabled) =>
-        this.router.navigate([bankReconciliationPath(enabled)]),
+        this.panelHistory.back(bankReconciliationPath(enabled), { explicit: true }),
       );
   }
 

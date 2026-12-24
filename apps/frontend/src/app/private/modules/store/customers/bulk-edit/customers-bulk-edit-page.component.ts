@@ -51,7 +51,6 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { AbstractControl, FormControl, FormGroup } from '@angular/forms';
-import { Router } from '@angular/router';
 import type { Observable } from 'rxjs';
 
 import {
@@ -96,6 +95,7 @@ import {
   MAX_BULK_CUSTOMER_FILTER_IDS,
 } from './bulk-edit-customers.interface';
 import { CustomersBulkEditService } from './customers-bulk-edit.service';
+import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 
 /** Tamaño de página del panel de resultados. */
 const PAGE_SIZE = 20;
@@ -116,13 +116,13 @@ const PAGE_SIZE = 20;
   templateUrl: './customers-bulk-edit-page.component.html',
 })
 export class CustomersBulkEditPageComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly bulkEditService = inject(CustomersBulkEditService);
   private readonly customersService = inject(CustomersService);
   private readonly crmService = inject(CrmService);
   private readonly priceTiersService = inject(PriceTiersService);
   private readonly authFacade = inject(AuthFacade);
   private readonly toastService = inject(ToastService);
-  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -503,7 +503,7 @@ export class CustomersBulkEditPageComponent {
 
   onHeaderAction(actionId: string): void {
     if (actionId === 'back') {
-      void this.router.navigate(['/admin/customers/all']);
+      this.panelHistory.back('/admin/customers/all');
       return;
     }
     if (actionId === 'apply') {
