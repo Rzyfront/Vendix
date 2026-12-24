@@ -53,6 +53,7 @@ import {
   type ShouldAutoPrintDispatchTicketContext,
 } from '../../../../../shared/services/print/dispatch-ticket-autoprint';
 import type { PrintTrigger } from '../../../../../shared/services/print';
+import type { PrintOptions } from '../models/ticket.model';
 import { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-ticket-data.model';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -1861,11 +1862,17 @@ private authFacade = inject(AuthFacade);
       invoiceDataQrUrl: this.derivedInvoiceDataQrUrl(),
       electronicInvoice: this.electronicInvoice() ?? undefined };
 
-    this.ticketService.printTicket(ticketData, { printReceipt: true, trigger }).subscribe({
+    let announced = false;
+    const options: PrintOptions = {
+      printReceipt: true,
+      trigger,
+      onAnnounced: () => (announced = true),
+    };
+    this.ticketService.printTicket(ticketData, options).subscribe({
       next: (success: boolean) => {
         this.finishPrinting();
         if (success) {
-          this.toastService.success('Ticket enviado a impresión');
+          if (!announced) this.toastService.success('Ticket enviado a impresión');
         } else if (trigger === 'explicit') {
           this.toastService.error('Error al imprimir ticket');
         }

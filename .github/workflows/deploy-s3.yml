@@ -3,6 +3,11 @@ name: Deploy Frontend to AWS
 on:
   push:
     branches: [main]
+    # La app de Windows no forma parte de la web: un cambio solo suyo no la vuelve a desplegar.
+    paths-ignore:
+      - 'apps/print/**'
+      - 'apps/README.md'
+      - '.github/workflows/print.yml'
   workflow_dispatch:
 
 env:

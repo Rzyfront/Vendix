@@ -91,6 +91,7 @@ jobs:
             backend:
               - *shared
               - 'apps/backend/**'
+              - 'apps/print/contrato-v1.json'
               - 'scripts/tz-audit.sh'
               - 'scripts/tenant-host-audit.sh'
               - 'scripts/prisma-singleton-audit.sh'
@@ -357,6 +358,12 @@ jobs:
           src/domains/auth/services/concurrent-sessions.service.spec.ts
           src/domains/store/security/store-security.service.spec.ts
           src/testing/permission-decorator-scan.spec.ts
+          src/domains/auth/vendix-print-permissions.spec.ts
+          src/domains/store/vendix-print/vendix-print.delivery.spec.ts
+          src/domains/store/vendix-print/vendix-print.routing.spec.ts
+          src/domains/store/vendix-print/vendix-print.pairing.spec.ts
+          src/domains/store/vendix-print/vendix-print.contract.spec.ts
+          src/domains/store/print-formats/lib/__tests__/fit-roll-paper.spec.ts
           src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
           src/domains/auth/waiter-address-permissions.spec.ts
           src/domains/auth/cashier-kitchen-print-mark.spec.ts
@@ -1739,6 +1746,11 @@ jobs:
           --include='**/core/interceptors/subscription-paywall.plan-sale.spec.ts'
           --include='**/private/layouts/store-admin/apps-menu.util.spec.ts'
           --include='**/private/layouts/store-admin/store-admin-menu-items.spec.ts'
+          --include='**/private/layouts/store-admin/store-admin-tools-menu.spec.ts'
+          --include='**/shared/services/vendix-print/vendix-print-live.service.spec.ts'
+          --include='**/shared/services/vendix-print/direct-print.service.spec.ts'
+          --include='**/shared/components/print-issues/print-issues.spec.ts'
+          --include='**/store/tools/vendix-print/vendix-print.page.spec.ts'
           --include='**/store/cash-registers/cash-registers.component.spec.ts'
           --include='**/settings/center/**/*.spec.ts'
           --include='**/memberships/access/components/access-settings-forms.spec.ts'

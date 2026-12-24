@@ -154,4 +154,6 @@ export interface PrintOptions {
   openCashDrawer?: boolean;
   printReceipt?: boolean;
   smsReceipt?: boolean;
+  /** Vendix Print ya avisó cómo quedó el envío: la pantalla no lo repite. */
+  onAnnounced?: () => void;
 }

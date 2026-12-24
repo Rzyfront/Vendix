@@ -381,6 +381,25 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     ).toBeNull();
   });
 
+  it('si Vendix Print ya avisó cómo quedó el envío, no sale un segundo aviso', () => {
+    const ENVIADO = 'Ticket enviado a impresión';
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', sampleOrder);
+    fixture.detectChanges();
+    mockToastService.success.calls.reset();
+
+    mockTicketService.printTicket.and.callFake((_t: unknown, options: { onAnnounced(): void }) => {
+      options.onAnnounced();
+      return of(true);
+    });
+    component.printReceipt();
+    expect(mockToastService.success).not.toHaveBeenCalledWith(ENVIADO);
+
+    mockTicketService.printTicket.and.returnValue(of(true));
+    component.printReceipt();
+    expect(mockToastService.success).toHaveBeenCalledWith(ENVIADO);
+  });
+
   it('1. Venta sin FE dispara auto-impresion inmediata', async () => {
     mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(true));
     activeFiscalAreasSignal.set([]); // Tienda sin invoicing

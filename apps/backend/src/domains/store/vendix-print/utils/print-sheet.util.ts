@@ -1,0 +1,46 @@
+import { DirectPrintFormat, PrintNotice } from '../vendix-print.constants';
+
+/**
+ * Lo que el navegador le agrega hoy a la hoja antes de imprimirla
+ * (`DocumentPrintService` en la web). Vendix Print recibe la hoja del servidor,
+ * así que se agrega aquí para que el papel diga lo mismo por los dos caminos.
+ * Si cambia uno, cambia el otro.
+ */
+const GUARD_STYLE =
+  '<style data-vx-print-guard>' +
+  'html,body{max-width:100%;overflow-wrap:anywhere;}' +
+  'img,svg{max-width:100%;height:auto;}' +
+  'table{table-layout:fixed;}' +
+  '</style>';
+
+const NOTICE_HTML: Record<PrintNotice, string> = {
+  fe_pending:
+    '<div style="border:1.5px dashed #000;text-align:center;font-family:Arial,sans-serif;' +
+    'font-size:11px;font-weight:bold;padding:6px;margin:0 0 8px;box-sizing:border-box;max-width:100%;overflow-wrap:anywhere;">' +
+    'COPIA INFORMATIVA — NO ES FACTURA ELECTRÓNICA</div>',
+  pre_bill:
+    '<div class="vx-pre-bill-notice" style="text-align:center;font-family:Arial,sans-serif;' +
+    'font-size:10px;line-height:1.2;margin:0 0 4px;box-sizing:border-box;max-width:100%;">Pre-cuenta</div>',
+};
+
+/** Orden en el papel: «Pre-cuenta» encima del recuadro de copia informativa. */
+const NOTICE_ORDER: readonly PrintNotice[] = ['pre_bill', 'fe_pending'];
+
+/** Solo el tiquete lleva rótulos: una factura o una comanda nunca. */
+export const noticesFor = (
+  format: DirectPrintFormat | null,
+  notices: readonly PrintNotice[] = [],
+): PrintNotice[] =>
+  format === 'pos_sale_ticket' ? NOTICE_ORDER.filter((n) => notices.includes(n)) : [];
+
+export function finishSheet(html: string, notices: readonly PrintNotice[]): string {
+  const marks = notices.map((n) => NOTICE_HTML[n]).join('');
+  const marked = !marks
+    ? html
+    : /<body[^>]*>/i.test(html)
+      ? html.replace(/<body[^>]*>/i, (body) => `${body}${marks}`)
+      : `${marks}${html}`;
+  return /<\/head\s*>/i.test(marked)
+    ? marked.replace(/<\/head\s*>/i, (head) => `${GUARD_STYLE}${head}`)
+    : marked;
+}
