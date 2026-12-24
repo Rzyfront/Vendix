@@ -1,4 +1,5 @@
 import { ClassifierClientService } from '../../../../../ai-engine/classifier/classifier-client.service';
+import { INVENTORY_ADJUSTMENT_IMPORT_FIELDS } from '../../adapters/inventory-adjustments.import-target';
 import { IMPORT_CLASSIFIER_PROFILE } from '../../ai/import-ai.constants';
 import { ImportClassifierQuotaService } from '../../ai/import-classifier-quota.service';
 import { IMPORT_DEFERRED_KINDS, type ImportDeferredKind, type ImportDeferredKindEntry } from '../../contracts/imports-contract';
@@ -8,11 +9,12 @@ import { isClassifierSafeText } from '../masker';
 import { MappingCacheService } from '../mapping-cache.service';
 import { cascadeCanConfirm, cascadeConfirmableTables } from './can-confirm';
 import type { CascadeTableInput, CascadeTableResult } from './cascade.types';
-import { IMPORT_CASCADE_MAX_K_CALLS } from './cascade.types';
+import { IMPORT_CASCADE_MAX_K_CALLS, cascadeTableRef } from './cascade.types';
 import { formatDoubts, formatOpForChoice } from './format-ops';
 import { ImportCascadeService } from './import-cascade.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import {
+  CascadeTargetCatalog,
   RegistryCascadeTargetCatalog,
   StaticCascadeTargetCatalog,
   defaultMovementImpact,
@@ -113,6 +115,7 @@ function harness(
     paused?: boolean;
     deferredKinds?: Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>>;
     extraSpecs?: CascadeTargetSpec[];
+    catalog?: CascadeTargetCatalog;
     cachePrisma?: ReturnType<typeof memoryCachePrisma>;
     profiles?: ImportSourceProfileRegistry;
     usage?: typeof USAGE;
@@ -160,7 +163,7 @@ function harness(
   const cachePrisma = options.cachePrisma ?? memoryCachePrisma();
   const cache = new MappingCacheService(cachePrisma as any);
   const service = new ImportCascadeService(
-    catalog(options.extraSpecs),
+    options.catalog ?? catalog(options.extraSpecs),
     classifier,
     quota,
     cache,
@@ -1248,7 +1251,7 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
       ...RUN,
       ai_disabled: true,
       // Not even when the person started from inventory adjustments.
-      context: { module: 'inventory_adjustments' },
+      context_hint: 'inventory_adjustments',
       tables: [sheet('s1', rowsOf(headers))],
     });
     expect(table(result, 's1')).toMatchObject({ status: 'unsupported', unsupported_kind: kind, target: { key: null } });
@@ -1257,6 +1260,47 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
     if (kind === 'inventory_movements') {
       expect(cards.flatMap((d) => d.options.map((o) => o.value))).not.toContain('inventory_adjustments');
     }
+  });
+
+  describe('un kardex con las columnas reales de Ajustes', () => {
+    const REAL: CascadeTargetSpec = { ...INVENTORY_SPEC, fields: [...INVENTORY_ADJUSTMENT_IMPORT_FIELDS] };
+    const real = () => harness({ deferredKinds: IMPORT_DEFERRED_KINDS, catalog: new StaticCascadeTargetCatalog([...new RegistryCascadeTargetCatalog().list(), REAL]) });
+    const kardex = (headers: string[]) => {
+      const row = (i: number) =>
+        headers.map((h) =>
+          /fecha/i.test(h) ? `2025-11-0${i + 1}` : /cantidad/i.test(h) ? `${10 - i}` : /costo/i.test(h) ? '1200' : /tipo|motivo|e\/s|operaci/i.test(h) ? (i % 2 ? 'Salida' : 'Entrada') : /sku|c[oó]digo|referencia/i.test(h) ? `A${i}` : `Dato ${i}`,
+        );
+      return [headers, row(0), row(1), row(2)];
+    };
+
+    it.each([
+      [['Fecha', 'SKU', 'Producto', 'Tipo', 'Cantidad', 'Bodega']],
+      [['Fecha', 'Código', 'Producto', 'Motivo', 'Cantidad', 'Bodega']],
+      [['Fecha', 'SKU', 'Tipo', 'Cantidad', 'Costo unitario']],
+      [['Fecha', 'Código', 'Descripción', 'Tipo', 'Cantidad', 'Costo']],
+      [['Fecha', 'Referencia', 'Producto', 'E/S', 'Cantidad', 'Bodega']],
+      [['Fecha', 'SKU', 'Bodega origen', 'Bodega destino', 'Cantidad']],
+      [['SKU', 'Tipo', 'Cantidad']],
+    ])('%j queda como historial, sin ofrecer Ajustes', async (headers) => {
+      for (const context_hint of [null, 'inventory_adjustments', 'products'] as const) {
+        const result = await real().service.classify({ ...RUN, ai_disabled: true, context_hint, tables: [sheet('s1', kardex(headers))] });
+        const t = table(result, 's1');
+        expect(t).toMatchObject({ status: 'unsupported', unsupported_kind: 'inventory_movements', target: { key: null } });
+        expect(t.decisions.flatMap((d) => d.options.map((o) => o.value))).not.toContain('inventory_adjustments');
+      }
+    });
+
+    it('un nuevo análisis no lo lleva a Ajustes por lo que la persona eligió antes, ni carga su Cantidad en Productos', async () => {
+      const tables = [sheet('s1', kardex(['Fecha', 'SKU', 'Nombre', 'Tipo', 'Cantidad']))];
+      const ref = cascadeTableRef(tables[0].source_id, tables[0].table_key);
+      const again = async (target: string) =>
+        table(await real().service.classify({ ...RUN, ai_disabled: true, person_targets: { [ref]: target }, tables }), 's1');
+      expect(await again('inventory_adjustments')).toMatchObject({ status: 'unsupported', unsupported_kind: 'inventory_movements' });
+      const products = await again('products');
+      expect(products).toMatchObject({ target: { key: 'products' }, stock_history: true });
+      expect(products.column_map.map((c) => c.field)).not.toContain('stock_quantity');
+      expect(products.decisions.filter((d) => d.kind === 'column_movement')).toEqual([]);
+    });
   });
 
   it('un destino apagado sale como «próxima versión», nunca como el módulo que se le parece', async () => {

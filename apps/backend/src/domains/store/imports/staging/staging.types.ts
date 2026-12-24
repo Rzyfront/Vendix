@@ -152,6 +152,15 @@ export interface StagingTableRecord {
   created_at?: Date;
 }
 
+/**
+ * `import_tables.decided_by` key: the table is a kardex (§18.3). It survives a
+ * change of module, a new analysis and a retry, so its quantities never
+ * load as stock.
+ */
+export const STOCK_HISTORY_KEY = 'stock_history';
+export const STOCK_HISTORY_MESSAGE =
+  'Un historial de movimientos no se carga como existencias: cambiaría tu stock con entradas y salidas que ya pasaron.';
+
 /** `import_runs.context` key: sources added since the last analysis (§3.1 etapa 0). */
 export const IMPORT_PENDING_ANALYSIS_KEY = 'pending_analysis_sources';
 

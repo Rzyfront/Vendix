@@ -224,6 +224,28 @@ function bestDeferred(
   return hinted && enabled.score - hinted.score < RULE_MIN_MARGIN ? hinted.key : null;
 }
 
+/** The decisive shape of a table by its headers, its sheet and its sampled cells. */
+function contentSignature(input: CascadeTableInput) {
+  const columns = input.table?.columns ?? [];
+  return decisiveHeaderSignature(
+    columns.map((c) => c.header),
+    input.sheet_name,
+    (input.table?.rows ?? []).map((row) => columns.map((c) => row.cells[c.index]?.raw ?? '')),
+  );
+}
+
+/**
+ * §18.3 · the table is a kardex, whatever module the person moved it to: its
+ * quantities already happened, so they never load as stock. A recognised
+ * export of another system is what its profile says.
+ */
+export function isStockHistory(input: CascadeTableInput, profiles?: ImportSourceProfileRegistry | null): boolean {
+  if (!input.table) return false;
+  const match = profiles?.match(input.table.columns.map((c) => c.header), input.sheet_name);
+  const kind = match ? match.sheet.unsupported : contentSignature(input)?.kind;
+  return kind === 'inventory_movements';
+}
+
 /** Default movement R picks when the table did not say (low impact first). */
 export function defaultMovement(spec: CascadeTargetSpec): MovementKind | undefined {
   const movements = spec.movements;
@@ -335,7 +357,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   // costos» stays in its module (D11: classified by its content).
   // Except the decisive shapes (a CUFE, an invoice number with date and
   // total): those win even over a strong candidate.
-  const decisive = decisiveHeaderSignature(headers, input.sheet_name);
+  const decisive = contentSignature(input);
   const offKind = decisive
     ? null
     : (offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ?? bestDeferred(scored, options, table.columns));

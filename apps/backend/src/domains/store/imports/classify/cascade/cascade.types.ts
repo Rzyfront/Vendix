@@ -232,6 +232,8 @@ export interface CascadeTableResult {
   /** Label and route of today's «Carga con plantilla» of a deferred table. */
   deferred?: ImportDeferredKindEntry;
   unsupported_kind?: ImportUnsupportedKind;
+  /** §18.3: the table is a kardex, also in the module the person moved it to. */
+  stock_history?: true;
   decisions: CascadeDecisionDraft[];
   notices: CascadeNotice[];
   /** Columns with data the `supplier_column_not_loaded` notice is about. */

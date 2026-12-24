@@ -8,6 +8,7 @@ import { cascadeTableRef } from './cascade.types';
 import type { CascadeFormatOp, CascadeRunResult, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import type { MovementKind } from '../../contracts/imports-contract';
 import { columnsByHeader, movedRef } from '../../staging/staging-layout';
+import { STOCK_HISTORY_KEY } from '../../staging/staging.types';
 
 /**
  * Writes the cascade outcome of one analysis (§4.3 «el análisis es
@@ -39,7 +40,7 @@ import { columnsByHeader, movedRef } from '../../staging/staging-layout';
  *
  * JSON shapes (read by u2-04 / u5-03):
  * - `column_map`: `{ column_index, header, field, confidence, decided_by, split_of? }[]`.
- * - `decided_by`: `{ target, movement, notices, cache_hit?, deferred?, classifier_payload_sha256? }`.
+ * - `decided_by`: `{ target, movement, notices, stock_history?, cache_hit?, deferred?, classifier_payload_sha256? }`.
  * - `import_decisions.suggested`: `{ value, column_index, split_of?, target_key,
  *   confidence, details }` (`value: null` and `suggested_by: null` = «Elige
  *   tú»); `chosen`: `{ value }`. Never a header nor a value: the table lives
@@ -671,6 +672,7 @@ export class ImportCascadePersistenceService {
       target: table.target,
       movement: table.movement,
       notices: table.notices,
+      ...(table.stock_history ? { [STOCK_HISTORY_KEY]: true } : {}),
       ...(table.cache_hit ? { cache_hit: table.cache_hit } : {}),
       ...(table.deferred ? { deferred: { label_key: table.deferred.label_key, ...(table.deferred.route ? { route: table.deferred.route } : {}) } } : {}),
       ...(table.classifier_payload_sha256

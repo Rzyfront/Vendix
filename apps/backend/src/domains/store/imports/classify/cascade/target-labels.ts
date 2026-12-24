@@ -148,3 +148,6 @@ export const IMPORT_CASCADE_NOTICES = {
   /** «Formato dudoso» on a column nobody resolved (D20). */
   doubtfulFormat: 'imports.notice.doubtful_format',
 } as const;
+
+/** Fields of a non-inventory target that move stock: `column_movement` card (§5.3.2 b). */
+export const IMPORT_STOCK_FIELDS: ReadonlySet<string> = new Set(['stock_quantity', 'stock', 'initial_stock', 'quantity_on_hand']);

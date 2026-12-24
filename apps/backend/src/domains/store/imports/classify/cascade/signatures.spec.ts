@@ -114,6 +114,62 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     expect(decisiveHeaderSignature(headers)).toBeNull();
   });
 
+  /** Every shape a reviewer slipped past the first signature, plus their neighbours. */
+  it.each([
+    [['Fecha', 'SKU', 'Producto', 'Tipo', 'Cantidad', 'Bodega']],
+    [['Fecha', 'Código', 'Producto', 'Motivo', 'Cantidad', 'Bodega']],
+    [['Fecha', 'SKU', 'Tipo', 'Cantidad']],
+    [['Fecha', 'SKU', 'Tipo', 'Cantidad', 'Costo unitario']],
+    [['Fecha', 'Código', 'Descripción', 'Tipo', 'Cantidad', 'Costo']],
+    [['Fecha', 'Referencia', 'Producto', 'E/S', 'Cantidad', 'Bodega']],
+    [['Fecha', 'SKU', 'Operación', 'Cantidad']],
+    [['Fecha', 'SKU', 'Bodega origen', 'Bodega destino', 'Cantidad']],
+    [['SKU', 'Producto', 'Bodega origen', 'Bodega destino', 'Cantidad']],
+    [['SKU', 'Producto', 'Ingresos', 'Egresos', 'Saldo']],
+    [['Fecha', 'SKU', 'Tipo', 'Cantidad', 'Costo total', 'Saldo']],
+    [['Fecha', 'SKU', 'Producto', 'Tipo', 'Cantidad', 'Precio']],
+    [['Fecha registro', 'SKU', 'Tipo mov.', 'Cantidad']],
+  ])('kardex por sus encabezados: %j', (headers) => {
+    expect(decisiveHeaderSignature(headers)).toMatchObject({ kind: 'inventory_movements' });
+  });
+
+  it('kardex por el nombre de la hoja «Movimientos», solo si lleva producto y cantidad', () => {
+    expect(decisiveHeaderSignature(['Código', 'Producto', 'Cantidad'], 'Movimientos')).toMatchObject({ kind: 'inventory_movements' });
+    expect(decisiveHeaderSignature(['Referencia', 'Descripción', 'Valor'], 'Movimientos')).toBeNull();
+  });
+
+  it.each([
+    ['dice entrada o salida, sin fecha', ['SKU', 'Clasificación', 'Cantidad'], [['A1', 'Entrada compra', '10'], ['B2', 'Salida', '3']]],
+    ['dice E o S', ['SKU', 'Mvt', 'Cantidad'], [['A1', 'E', '10'], ['B2', 'S', '3']]],
+    ['nombra compras y ventas con fecha', ['Fecha', 'SKU', 'Detalle', 'Cantidad'], [['2025-11-01', 'A1', 'Compra', '10'], ['2025-11-02', 'B2', 'Venta', '3']]],
+    ['resta cantidades', ['Fecha', 'SKU', 'Producto', 'Cantidad'], [['2025-11-01', 'A1', 'Café', '10'], ['2025-11-01', 'B2', 'Té', '-3']]],
+    ['repite el producto en otra fecha', ['Fecha', 'SKU', 'Producto', 'Cantidad', 'Bodega'], [['2025-11-01', 'A1', 'Café', '10', 'P'], ['2025-11-02', 'A1', 'Café', '3', 'P']]],
+  ])('kardex por sus filas: %s', (_name, headers, rows) => {
+    expect(decisiveHeaderSignature(headers, undefined, rows)).toMatchObject({ kind: 'inventory_movements' });
+  });
+
+  it.each([
+    ['conteo de un día', ['Fecha', 'SKU', 'Producto', 'Cantidad', 'Bodega'], [['2025-11-01', 'A1', 'Café', '10', 'P'], ['2025-11-01', 'A1', 'Café', '3', 'Norte']]],
+    ['tipo de producto en una lista con precio', ['Nombre', 'SKU', 'Tipo', 'Precio', 'Cantidad', 'Fecha'], [['Café', 'A1', 'Producto', '900', '4', '2025-11-01'], ['Corte', 'B2', 'Servicio', '800', '1', '2025-11-02']]],
+    ['tallas', ['SKU', 'Talla', 'Cantidad'], [['A1', 'S', '10'], ['B2', 'M', '3']]],
+  ])('no es kardex: %s', (_name, headers, rows) => {
+    expect(decisiveHeaderSignature(headers, undefined, rows)).toBeNull();
+  });
+
+  it.each([
+    [['Nombre', 'SKU', 'Precio', 'Costo', 'Cantidad', 'Proveedor', 'Fecha de compra']],
+    [['SKU', 'Producto', 'Cantidad', 'Costo', 'Precio', 'Fecha de compra']],
+    [['Nombre', 'SKU', 'Precio', 'Comisión vendedor', 'Precio de venta']],
+  ])('una lista de productos con su precio no es historial: %j', (headers) => {
+    expect(decisiveHeaderSignature(headers)).toBeNull();
+  });
+
+  it('esas mismas columnas sí son compras si el producto vuelve con otra fecha', () => {
+    const headers = ['SKU', 'Producto', 'Cantidad', 'Costo', 'Precio', 'Fecha de compra'];
+    const rows = [['A1', 'Café', '10', '500', '900', '2025-11-01'], ['A1', 'Café', '5', '550', '900', '2025-12-01']];
+    expect(decisiveHeaderSignature(headers, undefined, rows)).toMatchObject({ kind: 'purchases_history' });
+  });
+
   it('contabilidad y cartera solo mientras su destino está apagado', () => {
     const off = () => true;
     expect(offModuleSignature(['Código cuenta', 'Nombre cuenta'], off)).toBe('chart_of_accounts');
@@ -122,6 +178,7 @@ describe('datos históricos de §18.3 (u6-00): decisivos, nunca un módulo parec
     expect(offModuleSignature(['Cliente', 'Documento', 'Teléfono', 'Factura', 'Saldo'], off)).toBe('receivables_opening');
     expect(offModuleSignature(['Proveedor', 'Factura', 'Vencimiento', 'Valor'], off)).toBe('payables_opening');
     expect(offModuleSignature(['Código', 'Nombre', 'Precio', 'Cuenta contable'], off)).toBeNull();
+    expect(offModuleSignature(['Nombre', 'Apellido', 'Dirección', 'Ciudad', 'Cuenta contable'], off)).toBeNull();
     expect(offModuleSignature(['Proveedor', 'NIT', 'Banco', 'Cuenta bancaria', 'Crédito'], off)).toBeNull();
     expect(offModuleSignature(['Código cuenta', 'Nombre cuenta'], () => false)).toBeNull();
   });

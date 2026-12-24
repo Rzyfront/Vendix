@@ -47,6 +47,7 @@ import {
   defaultMovement,
   forcedTargetRule,
   isProductTarget,
+  isStockHistory,
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
@@ -60,6 +61,7 @@ import {
   IMPORT_IGNORE_COLUMN,
   IMPORT_IGNORE_COLUMN_LABEL,
   IMPORT_MOVEMENT_LABELS,
+  IMPORT_STOCK_FIELDS as STOCK_FIELDS,
   IMPORT_TARGET_LABELS,
   IMPORT_UNSUPPORTED_LABELS,
 } from './target-labels';
@@ -72,8 +74,6 @@ import {
 export const IMPORT_CASCADE_DEFERRED_KINDS = Symbol('IMPORT_CASCADE_DEFERRED_KINDS');
 export type CascadeDeferredKinds = Readonly<Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>>>;
 
-/** Fields of a non-inventory target that move stock: `column_movement` card (§5.3.2 b). */
-const STOCK_FIELDS = new Set(['stock_quantity', 'stock', 'initial_stock', 'quantity_on_hand']);
 const STOCK_MOVEMENTS: MovementKind[] = ['initial_stock', 'stock_count', 'stock_adjustment'];
 /** Column questions offer the fields of at most this many candidate targets. */
 const K_CANDIDATE_TARGETS = 3;
@@ -314,6 +314,13 @@ export class ImportCascadeService {
         continue;
       }
       const w = this.startWork(table, rule, specs, byPerson);
+      if (byPerson && isStockHistory(table, this.profiles)) {
+        // §18.3: in Products a kardex may name its products, never their stock.
+        result.stock_history = true;
+        for (const [index, current] of w.state) {
+          if (current.field && STOCK_FIELDS.has(current.field)) w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
+        }
+      }
       work.push(w);
       results.push(result);
     }
@@ -455,6 +462,8 @@ export class ImportCascadeService {
       done.decisions = [personCard()];
       return { done };
     }
+    // A corrected file that turned out to be a kardex does not follow the old choice (§18.3).
+    if (value === 'inventory_adjustments' && isStockHistory(table, this.profiles)) return null;
     const spec = specs.find((s) => s.key === value && !this.deferredKinds[s.key as ImportDeferredKind]);
     return spec ? { rule: forcedTargetRule(table, spec) } : null;
   }
@@ -903,7 +912,7 @@ export class ImportCascadeService {
     const fieldKeys = new Set(spec?.fields.map((f) => f.key) ?? []);
     const highTarget = !!spec && spec.movements.every((m) => spec!.impact(m) === 'high');
     const columnOptions: ImportDecisionOption[] = [
-      ...(spec?.fields ?? []).map((f) => ({ value: f.key, label: f.label })),
+      ...(spec?.fields ?? []).filter((f) => !base.stock_history || !STOCK_FIELDS.has(f.key)).map((f) => ({ value: f.key, label: f.label })),
       { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
     ];
     const columnMap: CascadeColumnDecision[] = [];
