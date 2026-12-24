@@ -185,7 +185,9 @@ describe('MenuFilterService.diagnose', () => {
       panel_ui: { STORE_ADMIN: { inventory: false } },
     });
     authFacade.isModuleVisible.and.returnValue(false);
-    expect(service.diagnose(item()).blockedBy).toBe('store_panel_ui');
+    const result = service.diagnose(item());
+    expect(result.blockedBy).toBe('store_panel_ui');
+    expect(result.fixPath).toBe('/admin/settings/general/negocio?ajuste=modulos-tienda');
   });
 
   it('detecta el bloqueo por store_type', () => {

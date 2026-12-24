@@ -33,7 +33,7 @@ describe('H3.9 — VAT exemption of a non-resident tourist', () => {
 
     it('a store without RNT cannot apply it', () => {
       expect(vatExemptionBlockers('  ', tourist)).toEqual([
-        'La tienda no tiene RNT: regístralo en Configuración → Hotelería',
+        'La tienda no tiene RNT: regístralo en Configuración → Industria → Hotelería',
       ]);
     });
 

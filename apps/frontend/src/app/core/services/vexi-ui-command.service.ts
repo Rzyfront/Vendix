@@ -4,6 +4,7 @@ import { Store } from '@ngrx/store';
 import { Actions, ofType } from '@ngrx/effects';
 import { firstValueFrom, map, race, timer } from 'rxjs';
 import { MenuFilterService } from './menu-filter.service';
+import { arrivedAt } from '../../private/modules/store/settings/center/settings-center.constant';
 import { ReportsActions } from '../../private/modules/store/reports/state/reports.actions';
 import { selectSelectedReport } from '../../private/modules/store/reports/state/reports.selectors';
 import { getReportById } from '../../private/modules/store/reports/config/report-registry';
@@ -304,7 +305,7 @@ export class VexiUiCommandService {
       });
     }
 
-    if (!landedOn.startsWith(entry.route)) {
+    if (!arrivedAt(entry.route, landedOn)) {
       return JSON.stringify({
         status: 'redirected',
         target: entry.label,

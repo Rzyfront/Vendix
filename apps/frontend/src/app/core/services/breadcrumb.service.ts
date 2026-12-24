@@ -2109,6 +2109,8 @@ export class BreadcrumbService {
       icon: 'star',
     },
 
+    { path: '/admin/cash-registers', title: 'Cajas', parent: 'Finanzas', icon: 'monitor' },
+
     // Configuración (QUI-1228): the section name is in the page header.
     { path: '/admin/configuracion', title: 'Configuración', icon: 'settings' },
     { path: '/admin/configuracion/:section', title: 'Configuración', icon: 'settings' },

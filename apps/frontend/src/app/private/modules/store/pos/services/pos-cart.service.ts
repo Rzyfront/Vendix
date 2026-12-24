@@ -4198,7 +4198,7 @@ export class PosCartService {
         const packageHint =
           requiredPerUnit > 1 ? ` (${requiredPerUnit} unidades por empaque)` : '';
         const visibleAvailable = Math.max(0, availableStock);
-        const stockAdvice = 'Actualiza el inventario o pide habilitar «Permitir sobreventa» en Configuración → Logística.';
+        const stockAdvice = 'Actualiza el inventario o pide habilitar «Permitir sobreventa» en Configuración → Inventario y compras.';
         errors.push({
           field: 'quantity',
           message: currentCartQuantity > 0

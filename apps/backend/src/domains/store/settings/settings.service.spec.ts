@@ -639,7 +639,7 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
     it('un PATCH que no menciona vex conserva el true explícito', async () => {
       await service.updateSettings({ inventory: { low_stock_threshold: 5 } });
 
-      expect(stored.vex).toEqual({ enabled: true });
+      expect(stored.vex).toEqual({ enabled: true, floating_avatar: false });
     });
 
     it('el interruptor se mueve en ambas direcciones', async () => {
@@ -647,10 +647,10 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
       // PATCH responden 200 con el valor viejo: el interruptor que se niega
       // a moverse en silencio.
       await service.updateSettings({ vex: { enabled: false } });
-      expect(stored.vex).toEqual({ enabled: false });
+      expect(stored.vex).toEqual({ enabled: false, floating_avatar: false });
 
       await service.updateSettings({ vex: { enabled: true } });
-      expect(stored.vex).toEqual({ enabled: true });
+      expect(stored.vex).toEqual({ enabled: true, floating_avatar: false });
     });
 
     it('una tienda sin bloque vex lo lee apagado', async () => {
@@ -672,7 +672,7 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
 
       await service.updateSettings({ vex: { enabled: true } });
 
-      expect(stored.vex).toEqual({ enabled: true });
+      expect(stored.vex).toEqual({ enabled: true, floating_avatar: false });
       expect(stored.vexi).toEqual({
         enabled: true,
         voice_engine: 'pipeline',
@@ -948,6 +948,32 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
     it('un PATCH que no menciona product_options lo conserva', async () => {
       await service.updateSettings({ inventory: { low_stock_threshold: 5 } });
       expect(stored.product_options).toEqual({ enabled: true, allow_online: false });
+    });
+  });
+
+  describe('sección carrier: tarifa por defecto del repartidor (QUI-1228)', () => {
+    const tariff = { mode: 'per_route', amount: '12500.50', currency: 'COP' };
+
+    it('se guarda y deja lo demás como estaba', async () => {
+      sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+      let stored: any = { ...STORED_WITH_CASH_REGISTER_ON, dispatch: { order_state_update_mode: 'live' } };
+      prisma.store_settings.findUnique.mockImplementation(async () => ({ store_id: STORE_ID, settings: stored }));
+      prisma.store_settings.upsert.mockImplementation(async ({ update }: any) => {
+        stored = update.settings;
+        return { store_id: STORE_ID, settings: stored };
+      });
+      await service.updateSettings({ carrier: { default_tariff: tariff } } as any);
+      expect(stored.carrier).toEqual({ default_tariff: tariff });
+      expect(stored.dispatch.order_state_update_mode).toBe('live');
+      expect(stored.pos.cash_register.enabled).toBe(true);
+    });
+
+    it('rechaza un modo desconocido y un valor negativo', async () => {
+      const check = (default_tariff: unknown) =>
+        validate(plainToInstance(UpdateSettingsDto, { carrier: { default_tariff } }));
+      expect(await check(tariff)).toEqual([]);
+      expect(await check({ ...tariff, mode: 'por-kilo' })).toHaveLength(1);
+      expect(await check({ ...tariff, amount: '-1' })).toHaveLength(1);
     });
   });
 
