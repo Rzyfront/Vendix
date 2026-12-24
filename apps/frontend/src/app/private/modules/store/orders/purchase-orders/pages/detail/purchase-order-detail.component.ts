@@ -23,6 +23,7 @@ import {
   ToastService,
   DialogService,
 } from '../../../../../../../shared/components/index';
+import { PurchaseTaxConfirmService } from '../../../../../../../shared/components/purchase-tax-confirm-modal';
 import { extractApiError } from '../../../../../../../shared/utils/http-error.util';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
@@ -829,6 +830,7 @@ export class StorePurchaseOrderDetailComponent {
   private readonly printService = inject(PurchaseOrderPrintService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
+  private readonly purchaseTaxConfirm = inject(PurchaseTaxConfirmService);
   private readonly currency = inject(CurrencyFormatService);
 
   readonly loading = signal(true);
@@ -1501,9 +1503,23 @@ export class StorePurchaseOrderDetailComponent {
     });
     if (!ok) return;
     this.actionLoading.set(true);
-    this.service.approvePurchaseOrder(p.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => { this.toast.success('Orden aprobada'); this.actionLoading.set(false); this.reload(); },
-      error: (err) => { this.actionLoading.set(false); this.toast.error(this._errorText(err, 'No se pudo aprobar la orden.')); },
+    let taxesSaved = false;
+    this.purchaseTaxConfirm.approve(
+      () => this.service.approvePurchaseOrder(p.id),
+      (lines) => this.service.confirmLineTaxes(p.id, lines).pipe(tap(() => (taxesSaved = true))),
+    ).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (approved) => {
+        this.actionLoading.set(false);
+        if (!approved) return;
+        this.toast.success('Orden aprobada');
+        this.reload();
+      },
+      error: (err) => {
+        this.actionLoading.set(false);
+        this.toast.error(this._errorText(err, 'No se pudo aprobar la orden.'));
+        // El IVA ya cambió el total aunque la aprobación no pasara.
+        if (taxesSaved) this.reload();
+      },
     });
   }
 

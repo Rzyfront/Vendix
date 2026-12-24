@@ -6,6 +6,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { tap } from 'rxjs';
 import { Router, RouterModule } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 
@@ -21,6 +22,7 @@ import {
   StepsLineItem,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { PurchaseTaxConfirmService } from '../../../../../../shared/components/purchase-tax-confirm-modal';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
@@ -686,6 +688,7 @@ export class OrgPurchaseOrderCreateComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
+  private readonly purchaseTaxConfirm = inject(PurchaseTaxConfirmService);
   private readonly currencyPipe = inject(CurrencyPipe);
 
   readonly currentStep = signal(1);
@@ -1033,8 +1036,21 @@ export class OrgPurchaseOrderCreateComponent {
       }),
     };
 
+    // Este formulario no captura IVA: al aprobar se pregunta. Si la persona
+    // cierra sin responder, la orden queda en borrador y se abre su detalle.
+    let received = receiveNow;
     const request = receiveNow
-      ? this.service.createApproveAndReceive(dto, this.buildReceiveNotes())
+      ? this.service.createApproveAndReceive(
+          dto,
+          this.buildReceiveNotes(),
+          (id) =>
+            this.purchaseTaxConfirm
+              .approve(
+                () => this.service.approve(id),
+                (lines) => this.service.confirmLineTaxes(id, lines),
+              )
+              .pipe(tap((approved) => (received = approved !== null))),
+        )
       : this.service.create(dto);
 
     request
@@ -1043,7 +1059,7 @@ export class OrgPurchaseOrderCreateComponent {
         next: (res) => {
           this.submitting.set(false);
           this.toast.success(
-            receiveNow
+            received
               ? 'Orden de compra creada y recibida'
               : 'Orden de compra creada',
           );

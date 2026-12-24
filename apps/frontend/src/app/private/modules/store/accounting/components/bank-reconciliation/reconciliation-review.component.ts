@@ -333,6 +333,9 @@ const dayLabel = (value: string): string =>
                             <span class="font-semibold text-text-primary">{{ cause.label }}</span>
                             · {{ cause.reason }}
                           </p>
+                          @if (cause.notice) {
+                            <p class="mt-1 font-semibold text-text-primary">{{ cause.notice }}</p>
+                          }
                           @for (item of cause.candidates; track item.kind + item.id) {
                             <a
                               class="flex min-h-11 items-center font-semibold text-primary-on-tint underline md:min-h-8"
@@ -544,6 +547,7 @@ const dayLabel = (value: string): string =>
         @if (manualLine(); as line) {
           <vendix-reconciliation-manual-adjustment-modal
             [target]="lineOption(line)"
+            [notice]="causes().get(line.id)?.notice"
             [busy]="busy()"
             (confirmed)="createAdjustment(line, $event)"
             (closed)="manualLine.set(null)"
