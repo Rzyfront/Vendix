@@ -65,7 +65,9 @@ export class SettingsSectionPage {
   private readonly route = inject(ActivatedRoute);
   private readonly query = toSignal(this.route.queryParamMap, { initialValue: null });
   private readonly sectionId = toSignal(
-    this.route.paramMap.pipe(map((params) => params.get('section'))),
+    this.route.paramMap.pipe(
+      map((params) => params.get('section') ?? (this.route.snapshot.data['section'] as string)),
+    ),
     { initialValue: null },
   );
 

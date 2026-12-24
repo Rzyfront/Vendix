@@ -4,8 +4,10 @@ import { Router, RouterLink } from '@angular/router';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { highlightTokenParts } from '../../../../../../shared/utils/highlight-parts';
 import type { SettingEntry } from '../settings-catalog';
+import { SETTINGS_CENTER_ROUTE } from '../settings-center.constant';
 import { SettingsCenterService } from '../settings-center.service';
 import { searchSettings } from '../settings-search';
+import { SETTING_QUERY_PARAM } from './setting-row.component';
 
 const MAX_RESULTS = 12;
 
@@ -24,7 +26,7 @@ const MAX_RESULTS = 12;
             <a
               class="flex min-h-11 items-center gap-3 rounded-xl px-3 py-2 transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               [routerLink]="entry.group.route"
-              [queryParams]="entry.group.queryParams"
+              [queryParams]="paramsOf(entry)"
               [fragment]="entry.group.fragment"
               (click)="opened.emit(entry)"
             >
@@ -65,9 +67,16 @@ export class SettingsSearchResultsComponent {
   openFirst(): void {
     const [entry] = this.results();
     if (!entry) return;
-    const { route, queryParams, fragment } = entry.group;
-    void this.router.navigate([route], { queryParams, fragment });
+    const { route, fragment } = entry.group;
+    void this.router.navigate([route], { queryParams: this.paramsOf(entry), fragment });
     this.opened.emit(entry);
+  }
+
+  /** A setting edited inside Configuración opens on its own row. */
+  protected paramsOf({ id, group }: SettingEntry) {
+    return group.route.startsWith(SETTINGS_CENTER_ROUTE)
+      ? { ...group.queryParams, [SETTING_QUERY_PARAM]: id }
+      : group.queryParams;
   }
 
   protected parts(text: string) {

@@ -6,6 +6,7 @@ import { STORE_ADMIN_MENU_ITEMS } from '../../../../layouts/store-admin/store-ad
 import { MenuFilterService } from '../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import type { MenuItem } from '../../../../../shared/components/sidebar/sidebar.component';
+import { SETTINGS_CENTER_ROUTE } from './settings-center.constant';
 import {
   SETTINGS_ENTRIES,
   SETTINGS_SECTIONS,
@@ -100,6 +101,8 @@ export class SettingsCenterService {
       return false;
     }
     // Same layers as `panelUiGuard`, so no link bounces the person.
-    return this.menuFilter.canOpenFiscalRoute(group.route, 'store');
+    // An editor inside Configuración answers to the entry it came from.
+    const route = group.route.startsWith(SETTINGS_CENTER_ROUTE) ? group.menu : group.route;
+    return this.menuFilter.canOpenFiscalRoute(route, 'store');
   }
 }
