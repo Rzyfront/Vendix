@@ -1,8 +1,11 @@
+import { DestroyRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { firstValueFrom, of } from 'rxjs';
+import { firstValueFrom, NEVER, of } from 'rxjs';
 
 import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { PosCheckoutShellComponent } from '../components/pos-checkout-shell/pos-checkout-shell.component';
+import { PosComponent } from '../pos.component';
 import { PosPaymentService } from './pos-payment.service';
 import { PosSaleReplacementService } from './pos-sale-replacement.service';
 
@@ -80,5 +83,57 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
     await firstValueFrom(payments.processCreditSaleWithTerms(cart(7), terms, 'current_user'));
     expect(post.calls.mostRecent().args[1].replaces_order_id).toBe(10);
     expect(service.active()).toBeNull();
+  });
+
+  /** Como cajero, no quiero que la orden anterior siga debiendo sin que nadie lo avise. */
+  describe('lo que no confirma la venta no suelta el reemplazo en silencio', () => {
+    const filled = (customerId: number) => ({
+      ...cart(customerId),
+      items: [{ itemType: 'product', quantity: 1, product: { id: 5, product_type: 'prepared' } }],
+    });
+    const reached = jasmine.createSpy('reached');
+    /** Solo lo que toca cada botón antes de guardar; `reached` = siguió de largo. */
+    const press = (button: 'kitchen' | 'tableKitchen' | 'openRoom' | 'confirmRoom', customerId: number) => {
+      const kitchen = button === 'kitchen' || button === 'tableKitchen';
+      const host = Object.create((kitchen ? PosComponent : PosCheckoutShellComponent).prototype);
+      Object.assign(host, {
+        saleReplacement: service,
+        cartState: () => filled(customerId),
+        selectedCustomer: () => ({ id: customerId }),
+        loading: { set: () => undefined },
+        destroyRef: TestBed.inject(DestroyRef),
+        restaurantIntegration: {
+          currentTableSession: () => (button === 'tableKitchen' ? { id: 3, order_id: 30 } : null),
+          createCounterDraftOrder: () => (reached(), NEVER),
+          addItemsToTableSession: () => (reached(), NEVER),
+        },
+        integration: { createCounterDraftOrder: () => (reached(), NEVER) },
+        canChargeToRoom: () => true,
+        checkoutActionsLocked: () => false,
+        customerAliasForPayload: () => undefined,
+        roomChargeBusy: Object.assign(() => false, { set: () => undefined }),
+        roomChargeOrderId: null,
+        roomChargeOpen: { set: reached },
+      });
+      if (kitchen) host.onFireKitchen();
+      else if (button === 'openRoom') host.openRoomCharge();
+      else host.onRoomChargeConfirmed({ reservation_room_id: 1 });
+    };
+
+    beforeEach(() => reached.calls.reset());
+
+    for (const button of ['kitchen', 'tableKitchen', 'openRoom', 'confirmRoom'] as const) {
+      it(`${button}: avisa y no guarda nada; sin reemplazo funciona como siempre`, () => {
+        press(button, 7);
+        expect(reached).not.toHaveBeenCalled();
+        expect(toast.warning).toHaveBeenCalledOnceWith(ERROR_MESSAGES['ORD_REPLACE_SALE_001']);
+        expect(service.active()).not.toBeNull();
+
+        service.clear();
+        press(button, 7);
+        expect(reached).toHaveBeenCalledTimes(1);
+        expect(toast.warning).toHaveBeenCalledTimes(1);
+      });
+    }
   });
 });

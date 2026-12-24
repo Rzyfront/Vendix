@@ -2613,6 +2613,8 @@ export class PosComponent {
   }
 
   onFireKitchen(): void {
+    // QUI-1341 — la comanda deja los platos en un borrador o en la mesa y vacía el carrito.
+    if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
     const session = this.restaurantIntegration.currentTableSession();
     // No open table → counter / takeaway flow (mostrador / para llevar).
     if (!session?.order_id) {

@@ -3961,10 +3961,7 @@ export class PosCheckoutShellComponent {
     if (!state || !(state.items?.length ?? 0)) return;
 
     // QUI-1341 — un borrador no confirma la venta que cancela la anterior.
-    if (this.saleReplacement.matches(state)) {
-      this.toastService.warning(ERROR_MESSAGES['ORD_REPLACE_SALE_001']);
-      return;
-    }
+    if (this.saleReplacement.blocksUnconfirmed(state)) return;
 
     // A station schedule whose deposit quote was never read: read it again, then save (or say why not).
     if (state.linkedOrderId == null && linesMissingStationCharge(state).length > 0) {
@@ -4510,6 +4507,8 @@ export class PosCheckoutShellComponent {
 
   openRoomCharge(): void {
     if (!this.canChargeToRoom() || this.checkoutActionsLocked()) return;
+    // QUI-1341 — cargar a la habitación guarda un borrador, no confirma la venta.
+    if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
     this.roomChargeOpen.set(true);
   }
 
@@ -4535,6 +4534,7 @@ export class PosCheckoutShellComponent {
   onRoomChargeConfirmed(room: InHouseRoom): void {
     const state = this.cartState();
     if (!state?.items?.length || this.roomChargeBusy()) return;
+    if (this.saleReplacement.blocksUnconfirmed(state)) return;
     this.roomChargeBusy.set(true);
     const draftState = state.customer?.id != null ? state : { ...state, customer: null };
     const orderId$ =

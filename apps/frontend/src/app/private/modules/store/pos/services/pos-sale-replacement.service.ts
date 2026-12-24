@@ -53,6 +53,16 @@ export class PosSaleReplacementService {
     return this.matches(cart) ? { replaces_order_id: this.current()!.id } : {};
   }
 
+  /**
+   * Un borrador, una comanda o un cargo a la habitación no confirman la venta que
+   * cancela la anterior: avisa y devuelve `true` para no soltar el reemplazo en silencio.
+   */
+  blocksUnconfirmed(cart: Pick<CartState, 'customer' | 'linkedOrderId'> | null | undefined): boolean {
+    if (!this.matches(cart)) return false;
+    this.toast.warning(ERROR_MESSAGES['ORD_REPLACE_SALE_001']);
+    return true;
+  }
+
   /** Con la venta nueva guardada: cuenta qué pasó con la anterior. */
   finish(result: ReplacedOrderResult | null | undefined): void {
     if (!result) return;
