@@ -37,7 +37,7 @@ export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
   opening_balances: 'Saldos iniciales',
   journal_entries: 'Asientos contables',
   document_lines: 'Líneas de documento',
-  received_documents_xml: 'Facturas recibidas en XML',
+  received_documents_xml: 'Documento recibido (XML)',
 };
 
 /** What each target holds: the criterion K reads for a `target` option. */

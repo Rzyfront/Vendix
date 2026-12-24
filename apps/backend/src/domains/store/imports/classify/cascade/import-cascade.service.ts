@@ -55,7 +55,7 @@ import { hasPayrollHeaders, hiddenSheetMayBePayroll, isPastStock, isSupplierData
 import { maskClassifierText } from '../masker';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
-import { CascadeTargetCatalog, type CascadeTargetSpec } from './target-catalog';
+import { CascadeTargetCatalog, IMPORT_FORMAT_TARGETS, type CascadeTargetSpec } from './target-catalog';
 import {
   IMPORT_CASCADE_NOTICES,
   IMPORT_DEFERRED_LABELS,
@@ -711,7 +711,8 @@ export class ImportCascadeService {
 
   private targetOptions(specs: readonly CascadeTargetSpec[]): ImportDecisionOption[] {
     return specs
-      .filter((s) => !this.deferredKinds[s.key as ImportDeferredKind])
+      // A format target is never a choice: no table becomes an electronic document.
+      .filter((s) => !this.deferredKinds[s.key as ImportDeferredKind] && !IMPORT_FORMAT_TARGETS.has(s.key))
       .map((s) => ({ value: s.key, label: IMPORT_TARGET_LABELS[s.key] }));
   }
 
