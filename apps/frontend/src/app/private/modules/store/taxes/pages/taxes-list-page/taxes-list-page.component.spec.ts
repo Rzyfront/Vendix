@@ -52,6 +52,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
 
   const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('ORGANIZATION');
   const permissions = signal<string[]>([]);
+  const owner = signal(true);
   /** F4-R7: session fiscal status read by the setup band (null = not loaded). */
   const fiscalStatus = signal<unknown>(null);
 
@@ -81,7 +82,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
             userOrganization: signal({ id: 1 }),
             fiscalStatus,
             activeFiscalAreas: signal([]),
-            isOwner: () => true,
+            isOwner: () => owner(),
             hasAnyRole: () => false,
             hasPermission: (p: string) => permissions().includes(p),
             selectedAppType: () => 'STORE_ADMIN',
@@ -338,7 +339,8 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       expect(component.tableActions().map((a) => a.label)).toEqual(['Editar', 'Archivar']);
     });
 
-    it('T37.5 · «Impuestos por Excel» solo en la tienda y con permiso de aprobar', async () => {
+    it('T37.5 · «Impuestos por Excel» solo en la tienda y con permiso de aprobar; el dueño siempre', async () => {
+      owner.set(false);
       permissions.set(['store:products:taxes:approve']);
       setup(page);
       await fixture.whenStable();
@@ -353,6 +355,9 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       expect(actions()).not.toContain('tax-excel');
       component.onActionClick('tax-excel');
       expect(component.taxExcelOpen()).toBeFalse();
+
+      owner.set(true);
+      expect(actions()).toContain('tax-excel');
 
       TestBed.resetTestingModule();
       permissions.set(['store:products:taxes:approve']);

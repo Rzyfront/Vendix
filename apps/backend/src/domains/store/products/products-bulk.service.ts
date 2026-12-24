@@ -170,6 +170,8 @@ export class ProductsBulkService {
 
   private readonly TAXES_NOT_APPROVED =
     'Los impuestos quedaron como estaban: solo el dueño o el contador pueden aprobar ese cambio.';
+  private readonly TAXES_WILL_NOT_CHANGE =
+    'Los impuestos quedarán como están: solo el dueño o el contador pueden aprobar ese cambio.';
 
   private initialLoadLocationKey(storeId: number, sessionId: string): string {
     return `tmp/bulk-products/${storeId}/${sessionId}.initial-load.json`;
@@ -1674,6 +1676,16 @@ export class ProductsBulkService {
       }
     >();
 
+    // T37.5: impuestos actuales, solo si quien sube el archivo no los aprueba.
+    const currentTaxes = canApproveTaxesInContext()
+      ? null
+      : await this.loadCurrentTaxes(
+          products
+            .filter((p) => p.tax_category_ids !== undefined)
+            .map((p) => activeProductBySku(p.sku)?.id)
+            .filter((id): id is number => id !== undefined),
+        );
+
     // 6. Analyze each product
     const analysisItems: BulkProductAnalysisItemDto[] = [];
     let ready = 0;
@@ -1913,6 +1925,23 @@ export class ProductsBulkService {
             field: 'sku',
           });
         }
+      }
+
+      const fileTaxes = this.parseTaxIds(product.tax_category_ids);
+      if (
+        currentTaxes &&
+        fileTaxes &&
+        item.existing_product_id !== undefined &&
+        this.differsFromTaxes(
+          currentTaxes.get(item.existing_product_id) ?? [],
+          fileTaxes,
+        )
+      ) {
+        item.warnings.push({
+          code: 'TAXES_NOT_APPROVED',
+          message: this.TAXES_WILL_NOT_CHANGE,
+          field: 'tax_category_ids',
+        });
       }
 
       const hasInventoryQuantity = this.hasInitialLoadQuantity(product);
@@ -4611,16 +4640,8 @@ export class ProductsBulkService {
       if (product.tax_category_ids === this.NULL_MARKER) {
         // Se resuelve en el mapper como arreglo vacío para limpiar asignaciones.
       } else {
-        const rawTaxIds =
-          typeof product.tax_category_ids === 'string'
-            ? product.tax_category_ids.split(',')
-            : Array.isArray(product.tax_category_ids)
-              ? product.tax_category_ids
-              : [];
-        const taxCategoryIds = rawTaxIds
-          .map((id: any) => parseInt(id.toString().trim(), 10))
-          .filter((id: number) => !isNaN(id) && id > 0);
-        if (rawTaxIds.length > 0 && taxCategoryIds.length === 0) {
+        const taxCategoryIds = this.parseTaxIds(product.tax_category_ids);
+        if (taxCategoryIds === undefined) {
           delete product.tax_category_ids;
         } else {
           product.tax_category_ids = taxCategoryIds;
@@ -5154,11 +5175,50 @@ export class ProductsBulkService {
       where: { product_id: productId },
       select: { tax_category_id: true },
     });
-    const wanted = new Set(taxCategoryIds);
-    return (
-      current.length !== wanted.size ||
-      current.some((row) => !wanted.has(row.tax_category_id))
+    return this.differsFromTaxes(
+      current.map((row) => row.tax_category_id),
+      taxCategoryIds,
     );
+  }
+
+  private differsFromTaxes(current: number[], wantedIds: number[]): boolean {
+    const wanted = new Set(wantedIds);
+    return (
+      current.length !== wanted.size || current.some((id) => !wanted.has(id))
+    );
+  }
+
+  /** Impuestos que pide la celda; `undefined` = no pide ninguno válido. */
+  private parseTaxIds(value: unknown): number[] | undefined {
+    if (value === undefined) return undefined;
+    if (value === this.NULL_MARKER) return [];
+    const raw: unknown[] =
+      typeof value === 'string'
+        ? value.split(',')
+        : Array.isArray(value)
+          ? value
+          : [];
+    const ids = raw
+      .map((id) => parseInt(String(id).trim(), 10))
+      .filter((id) => !isNaN(id) && id > 0);
+    return raw.length > 0 && ids.length === 0 ? undefined : ids;
+  }
+
+  private async loadCurrentTaxes(
+    productIds: number[],
+  ): Promise<Map<number, number[]>> {
+    const byProduct = new Map<number, number[]>();
+    if (productIds.length === 0) return byProduct;
+    const rows = await this.prisma.product_tax_assignments.findMany({
+      where: { product_id: { in: Array.from(new Set(productIds)) } },
+      select: { product_id: true, tax_category_id: true },
+    });
+    for (const row of rows) {
+      const ids = byProduct.get(row.product_id) ?? [];
+      ids.push(row.tax_category_id);
+      byProduct.set(row.product_id, ids);
+    }
+    return byProduct;
   }
 
   private mapToUpdateProductDto(product: BulkProductItemDto): any {

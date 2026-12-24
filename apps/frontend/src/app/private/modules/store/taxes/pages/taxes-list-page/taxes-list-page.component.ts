@@ -115,7 +115,8 @@ export class TaxesListPageComponent implements OnInit {
     () =>
       !this.readOnly &&
       !this.isOrganization &&
-      this.auth.hasPermission('store:products:taxes:approve'),
+      (this.auth.isOwner() ||
+        this.auth.hasPermission('store:products:taxes:approve')),
   );
   readonly taxExcelOpen = signal(false);
 

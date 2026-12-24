@@ -300,6 +300,18 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
         .and.returnValue(of({ success: true, data: { status: 'approved' } }));
     });
 
+    it('T37.5: avisa cuando la compra no cambió impuestos de productos', () => {
+      const tax_warning = 'La compra no cambió los impuestos de «Arroz»';
+      po['createPurchaseOrder'].and.returnValue(
+        of({ success: true, data: { id: 774, order_number: 'PO-774', total_amount: 0, status: 'draft', tax_warning } }),
+      );
+      cart.currentState = lineState(0);
+      confirmCreateAndPay();
+
+      expect(toast.warning).toHaveBeenCalledWith(tax_warning);
+      expect(component.orderResult()?.id).toBe(774);
+    });
+
     it('total 0 con pago inmediato: no registra pago, termina con éxito y marca el pago como omitido', () => {
       cart.currentState = lineState(0);
       confirmCreateAndPay();
