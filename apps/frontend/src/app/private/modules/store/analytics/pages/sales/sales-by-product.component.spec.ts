@@ -28,7 +28,7 @@ describe('SalesByProductComponent (QUI-1354)', () => {
       revenue: 100,
     }));
     api = jasmine.createSpyObj('AnalyticsService', ['getSalesByProduct', 'exportReport']);
-    api.getSalesByProduct.and.returnValue(of({ data: rows } as never));
+    api.getSalesByProduct.and.returnValue(of({ data: rows }) as never);
     api.exportReport.and.returnValue(of(new Blob(['x'])));
     TestBed.configureTestingModule({
       providers: [
