@@ -1,6 +1,10 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
+import {
+  localInstantFilter,
+  resolveOrganizationTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { RequestContextService } from '@common/context/request-context.service';
 
 import { OrgMovementQueryDto } from './dto/org-movement-query.dto';
@@ -70,9 +74,11 @@ export class OrgMovementsService {
     };
 
     if (query.start_date || query.end_date) {
-      where.created_at = {};
-      if (query.start_date) where.created_at.gte = new Date(query.start_date);
-      if (query.end_date) where.created_at.lte = new Date(query.end_date);
+      const tz = await resolveOrganizationTimezoneOrDefault(
+        this.orgPrisma,
+        organization_id,
+      );
+      where.created_at = localInstantFilter(query.start_date, query.end_date, tz);
     }
 
     if (query.search) {

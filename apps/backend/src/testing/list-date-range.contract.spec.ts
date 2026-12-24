@@ -1,0 +1,198 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { MovementsService } from '../domains/store/inventory/movements/movements.service';
+import { PurchaseOrdersService } from '../domains/store/orders/purchase-orders/purchase-orders.service';
+import { SessionsService } from '../domains/store/cash-registers/sessions/sessions.service';
+import { InvoicingService } from '../domains/store/invoicing/invoicing.service';
+import { MembershipAccessService } from '../domains/store/membership-access/membership-access.service';
+import { ReviewsService } from '../domains/store/reviews/reviews.service';
+import { ManufacturingOrdersService } from '../domains/store/manufacturing/orders/manufacturing-orders.service';
+import { resolveCreatedRange } from '../domains/store/customers/crm/conversations/crm-email-filters';
+import { OrgMovementsService } from '../domains/organization/inventory/movements/org-movements.service';
+import { OrganizationOrdersService } from '../domains/organization/orders/organization-orders.service';
+import { OrganizationAuditService } from '../domains/organization/audit/audit.service';
+
+/**
+ * Lists of the panel read `Desde`/`Hasta` as the store's own day and hour: the
+ * last day counts whole and an hour narrows the result to that minute.
+ */
+type Where = Record<string, any>;
+
+const GTE_DAY = new Date('2026-12-01T05:00:00.000Z');
+const LTE_DAY = new Date('2026-12-13T04:59:59.999Z');
+const GTE_HOUR = new Date('2026-12-01T13:00:00.000Z');
+const LTE_HOUR = new Date('2026-12-12T23:30:59.999Z');
+
+/** Service without its constructor: only the list query matters here. */
+function bare<T extends object>(type: { prototype: T }, fields: object): any {
+  return Object.assign(Object.create(type.prototype), fields);
+}
+
+function table(seen: Where[]) {
+  return {
+    findMany: async (args: { where: Where }) => {
+      seen.push(args.where);
+      return [];
+    },
+    count: async () => 0,
+  };
+}
+
+const settings = {
+  store_settings: {
+    findFirst: async () => ({
+      settings: {},
+      stores: { timezone: 'America/Bogota' },
+    }),
+  },
+};
+
+function client(name: string, seen: Where[]) {
+  return {
+    ...settings,
+    withoutScope: () => ({ ...settings, [name]: table(seen) }),
+    getScopedWhere: async () => ({}),
+    getStoreIdsForOrg: async () => [1],
+    manufacturing_plant_users: { findMany: async () => [] },
+    [name]: table(seen),
+  };
+}
+
+const LISTS: Array<{
+  name: string;
+  column: string;
+  run: (seen: Where[], from: string, to: string) => Promise<unknown>;
+}> = [
+  {
+    name: 'movimientos de inventario',
+    column: 'created_at',
+    run: (seen, start_date, end_date) =>
+      bare(MovementsService, {
+        prisma: client('inventory_movements', seen),
+        movementOrigin: { describeList: async () => new Map() },
+      }).findAll({ start_date, end_date }),
+  },
+  {
+    name: 'órdenes de compra',
+    column: 'order_date',
+    run: (seen, start_date, end_date) =>
+      bare(PurchaseOrdersService, {
+        prisma: client('purchase_orders', seen),
+      }).findAll({ start_date, end_date }),
+  },
+  {
+    name: 'cajas',
+    column: 'opened_at',
+    run: (seen, date_from, date_to) =>
+      bare(SessionsService, {
+        prisma: client('cash_register_sessions', seen),
+      }).findAll({ date_from, date_to }),
+  },
+  {
+    name: 'accesos',
+    column: 'access_at',
+    run: (seen, date_from, date_to) =>
+      bare(MembershipAccessService, {
+        prisma: client('membership_access_logs', seen),
+        attachCustomer: async () => [],
+      }).listLogs({ date_from, date_to }),
+  },
+  {
+    name: 'reseñas de pedidos',
+    column: 'created_at',
+    run: (seen, date_from, date_to) =>
+      bare(ReviewsService, {
+        prisma: client('order_reviews', seen),
+      }).findAllOrderReviews({ date_from, date_to }),
+  },
+  {
+    name: 'órdenes de producción de planta',
+    column: 'created_at',
+    run: (seen, date_from, date_to) =>
+      bare(ManufacturingOrdersService, {
+        prisma: client('production_orders', seen),
+      }).findAll({ date_from, date_to }),
+  },
+  {
+    name: 'correos del CRM',
+    column: 'created_at',
+    run: async (seen, date_from, date_to) => {
+      const range = await resolveCreatedRange(settings as never, 1, {
+        date_from,
+        date_to,
+      });
+      seen.push({ created_at: range });
+    },
+  },
+  {
+    name: 'movimientos de la organización',
+    column: 'created_at',
+    run: (seen, start_date, end_date) =>
+      bare(OrgMovementsService, {
+        orgPrisma: client('inventory_movements', seen),
+      }).findAll({ start_date, end_date }),
+  },
+  {
+    name: 'órdenes de la organización',
+    column: 'created_at',
+    run: (seen, date_from, date_to) =>
+      bare(OrganizationOrdersService, {
+        prisma: client('orders', seen),
+        buildScopedOrdersWhere: async () => ({}),
+        responseService: { paginated: () => undefined },
+      }).findAll({ date_from, date_to }),
+  },
+  {
+    name: 'auditoría de la organización',
+    column: 'created_at',
+    run: (seen, from_date, to_date) =>
+      bare(OrganizationAuditService, {
+        prismaService: client('audit_logs', seen),
+      }).getAuditLogs({ from_date, to_date }),
+  },
+];
+
+describe('Rango de fechas de las listas', () => {
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 1, organization_id: 1 } as never);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each(LISTS)('$name: días completos y horas', async ({ column, run }) => {
+    const seen: Where[] = [];
+    await run(seen, '2026-12-01', '2026-12-12');
+    await run(seen, '2026-12-01T08:00', '2026-12-12T18:30');
+    expect(seen.map((where) => where[column])).toEqual([
+      { gte: GTE_DAY, lte: LTE_DAY },
+      { gte: GTE_HOUR, lte: LTE_HOUR },
+    ]);
+  });
+
+  it('facturas: la búsqueda y la fecha se cumplen a la vez', async () => {
+    const seen: Where[] = [];
+    await bare(InvoicingService, {
+      prisma: client('invoices', seen),
+      retry_queue: { getRetryStatusByInvoiceIds: async () => new Map() },
+    }).findAll({
+      search: 'FV1',
+      date_from: '2026-12-01',
+      date_to: '2026-12-12',
+    });
+    expect(seen[0].OR).toHaveLength(4);
+    expect(seen[0].AND).toEqual([
+      {
+        OR: [
+          {
+            issue_date: {
+              gte: GTE_DAY,
+              lte: LTE_DAY,
+              not: new Date('2026-12-13T00:00:00.000Z'),
+            },
+          },
+          { issue_date: { equals: new Date('2026-12-01T00:00:00.000Z') } },
+        ],
+      },
+    ]);
+  });
+});

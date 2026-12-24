@@ -191,6 +191,25 @@ export async function resolveOrganizationTimezone(
   return resolveTimezoneCascade(columnTz, jsonTz);
 }
 
+/**
+ * {@link resolveOrganizationTimezone} for a list filter: a failed settings read
+ * must not take the whole list down, so it falls back to the default timezone.
+ */
+export async function resolveOrganizationTimezoneOrDefault(
+  prisma: { withoutScope: () => unknown },
+  organizationId: number | null | undefined,
+): Promise<string> {
+  if (organizationId == null) return DEFAULT_STORE_TIMEZONE;
+  try {
+    return await resolveOrganizationTimezone(
+      prisma.withoutScope() as StoreSettingsReader,
+      organizationId,
+    );
+  } catch {
+    return DEFAULT_STORE_TIMEZONE;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Wall-clock <-> UTC conversion (Intl-based, dependency-free, DST-safe)
 // ---------------------------------------------------------------------------
@@ -952,6 +971,89 @@ export function resolveLocalDateRange(
           999,
           safeTz,
         ),
+  };
+}
+
+/** `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`: a day (and minute) of the store. */
+const LOCAL_RANGE_END = /^\d{4}-\d{2}-\d{2}(T([01]\d|2[0-3]):[0-5]\d)?$/;
+
+/** True when the range end needs the store timezone (it is not an instant). */
+export function isLocalRangeEnd(value: string | null | undefined): boolean {
+  return !!value && LOCAL_RANGE_END.test(value);
+}
+
+/**
+ * Prisma filter for the optional `Desde`/`Hasta` of a list over a TIMESTAMP
+ * column (`created_at`, `opened_at`, ...). Each end applies on its own. A day
+ * or a day with hour is read in the store timezone and the last day (or minute)
+ * is included whole; a full ISO instant (other clients of the same endpoint) is
+ * applied as is. Returns `undefined` when there is nothing to filter by.
+ */
+export function localInstantFilter(
+  from: string | null | undefined,
+  to: string | null | undefined,
+  tz: string,
+): { gte?: Date; lte?: Date } | undefined {
+  if (!from && !to) return undefined;
+  const bound = (value: string, end: 'startDate' | 'endDate') =>
+    isLocalRangeEnd(value)
+      ? resolveLocalDateRange({ date_from: value, date_to: value }, tz)[end]
+      : new Date(value);
+  return {
+    ...(from && { gte: bound(from, 'startDate') }),
+    ...(to && { lte: bound(to, 'endDate') }),
+  };
+}
+
+/**
+ * Same as {@link localInstantFilter} for a DATE-ONLY column (`entry_date`,
+ * `expense_date`): whole days in the column's own naive space, any hour ignored.
+ */
+export function dateOnlyFilter(
+  from: string | null | undefined,
+  to: string | null | undefined,
+): { gte?: Date; lte?: Date } | undefined {
+  if (!from && !to) return undefined;
+  return {
+    // tz-audit:ignore — naive-space boundaries for an ALREADY-LOCAL business date.
+    ...(from && { gte: new Date(`${rangeCalendarDay(from)}T00:00:00.000Z`) }),
+    // tz-audit:ignore — naive-space boundaries for an ALREADY-LOCAL business date.
+    ...(to && { lte: new Date(`${rangeCalendarDay(to)}T23:59:59.999Z`) }),
+  };
+}
+
+/**
+ * Filter by FISCAL day over `invoices.issue_date`, which mixes real instants
+ * with bare calendar dates stored as naive UTC midnight. Follows the same split
+ * as {@link fiscalIssueDate}, so a document is found on the day it declares.
+ */
+export function fiscalDayFilter(
+  from: string | null | undefined,
+  to: string | null | undefined,
+  tz: string,
+): { OR: Array<{ issue_date: Record<string, unknown> }> } | undefined {
+  const day_from = from ? rangeCalendarDay(from) : undefined;
+  const day_to = to ? rangeCalendarDay(to) : undefined;
+  const instants = localInstantFilter(day_from, day_to, tz);
+  if (!instants) return undefined;
+  const naive = (day: string, plus = 0) => {
+    // tz-audit:ignore — naive midnight of an ALREADY-LOCAL calendar date.
+    const date = new Date(`${day}T00:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() + plus);
+    return date;
+  };
+  return {
+    OR: [
+      {
+        issue_date: {
+          ...instants,
+          // The day after's bare date falls inside the last local evening.
+          ...(day_to && { not: naive(day_to, 1) }),
+        },
+      },
+      // The first day's bare date falls before its local 00:00.
+      ...(day_from ? [{ issue_date: { equals: naive(day_from) } }] : []),
+    ],
   };
 }
 

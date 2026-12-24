@@ -87,11 +87,11 @@ export class CrmConversationsQueryDto {
 
   /** Day of the store's timezone, `YYYY-MM-DD`. */
   @IsOptional()
-  @Matches(CALENDAR_DAY, { message: 'date_from must be a date in YYYY-MM-DD format' })
+  @Matches(CALENDAR_DAY, { message: 'date_from must be a date in YYYY-MM-DD or YYYY-MM-DDTHH:mm format' })
   date_from?: string;
 
   @IsOptional()
-  @Matches(CALENDAR_DAY, { message: 'date_to must be a date in YYYY-MM-DD format' })
+  @Matches(CALENDAR_DAY, { message: 'date_to must be a date in YYYY-MM-DD or YYYY-MM-DDTHH:mm format' })
   date_to?: string;
 
   @IsOptional()

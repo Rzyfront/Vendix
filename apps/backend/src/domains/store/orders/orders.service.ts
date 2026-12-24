@@ -64,8 +64,9 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   DEFAULT_STORE_TIMEZONE,
+  isLocalRangeEnd,
+  localInstantFilter,
   resolveStoreTimezone,
-  zonedWallClockToUtc,
 } from '@common/utils/store-timezone.util';
 import { OrderStatsDto } from './dto/order-stats.dto';
 import { S3Service } from '@common/services/s3.service';
@@ -369,8 +370,6 @@ export function splitTaxSnapshotAcrossRates(
 }
 
 export { SORTABLE_COLUMNS, type SortableOrderColumn } from './dto/order-query.dto';
-
-const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * QUI-1063 — local projection of the `lodging_folio.reservation` read by
@@ -1421,31 +1420,20 @@ export class OrdersService {
    * (only `gte`, only `lte`, both or none). A date-only value (`YYYY-MM-DD`, the
    * bulk-operations date filter) is a CALENDAR day in the store timezone: from
    * local 00:00 to local 23:59:59.999, so «hoy a hoy» is the whole local day
-   * instead of the empty `[00:00Z, 00:00Z]`. A full ISO instant (the main list
-   * presets) is applied as is.
+   * instead of the empty `[00:00Z, 00:00Z]`; `YYYY-MM-DDTHH:mm` narrows it to
+   * that minute. A full ISO instant (other clients) is applied as is.
    */
   private async createdAtRange(
     date_from?: string,
     date_to?: string,
   ): Promise<Prisma.DateTimeFilter | undefined> {
     if (!date_from && !date_to) return undefined;
-    const isDateOnly = (v?: string) => !!v && DATE_ONLY_PATTERN.test(v);
     let tz = DEFAULT_STORE_TIMEZONE;
-    if (isDateOnly(date_from) || isDateOnly(date_to)) {
+    if (isLocalRangeEnd(date_from) || isLocalRangeEnd(date_to)) {
       const store_id = RequestContextService.getContext()?.store_id;
       if (store_id) tz = await resolveStoreTimezone(this.prisma, store_id);
     }
-    const bound = (v: string, endOfDay: boolean): Date => {
-      if (!isDateOnly(v)) return new Date(v);
-      const [y, m, d] = v.split('-').map(Number);
-      return endOfDay
-        ? zonedWallClockToUtc(y, m, d, 23, 59, 59, 999, tz)
-        : zonedWallClockToUtc(y, m, d, 0, 0, 0, 0, tz);
-    };
-    return {
-      ...(date_from && { gte: bound(date_from, false) }),
-      ...(date_to && { lte: bound(date_to, true) }),
-    };
+    return localInstantFilter(date_from, date_to, tz);
   }
 
   async findAll(query: OrderQueryDto) {

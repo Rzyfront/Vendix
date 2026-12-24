@@ -63,7 +63,9 @@ import {
   localDateString,
   dateOnlyString,
   daysBetweenDateStrings,
+  localInstantFilter,
   resolveStoreTimezone,
+  resolveStoreTimezoneOrDefault,
   DEFAULT_STORE_TIMEZONE,
 } from '@common/utils/store-timezone.util';
 import { AccountsPayableService } from '../../accounts-payable/accounts-payable.service';
@@ -3278,13 +3280,11 @@ export class PurchaseOrdersService {
 
     // Add date range filter
     if (query.start_date || query.end_date) {
-      where.order_date = {};
-      if (query.start_date) {
-        where.order_date.gte = new Date(query.start_date);
-      }
-      if (query.end_date) {
-        where.order_date.lte = new Date(query.end_date);
-      }
+      const tz = await resolveStoreTimezoneOrDefault(
+        this.prisma,
+        RequestContextService.getContext()?.store_id,
+      );
+      where.order_date = localInstantFilter(query.start_date, query.end_date, tz);
     }
 
     // Add total amount range filter
