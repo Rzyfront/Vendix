@@ -1786,7 +1786,10 @@ export class PosComponent {
     const consumed = this.visibleProductSelection()?.consumedQuery() ?? null;
     if (!isCheckoutShortcutTarget(event.target, consumed)) return;
     event.preventDefault();
-    this.onCheckout();
+    // QUI-1224 — en la tabla espera lo que se está guardando y la lista de precios, como F9.
+    const saleDocument = this.tableLayout() ? this.documentView() : undefined;
+    if (saleDocument) saleDocument.proceedToPayment();
+    else this.onCheckout();
   }
 
   /**

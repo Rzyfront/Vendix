@@ -76,6 +76,7 @@ describe('POS Enter abre el cobro (R7 · Enter 1)', () => {
       isQuotationMode: () => modes.quotation,
       isLayawayMode: () => modes.layaway,
       isCharging: () => modes.charging,
+      tableLayout: () => false,
       visibleProductSelection: () => selection,
       onCheckout: jasmine.createSpy('onCheckout'),
     });

@@ -34,6 +34,7 @@ import { PosSaleUnitService } from '../../services/pos-sale-unit.service';
 import { PosScaleService } from '../../services/pos-scale.service';
 import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosStationBookingService } from '../../services/pos-station-booking.service';
+import { PosComponent } from '../../pos.component';
 import { PosDocumentSearchComponent } from '../pos-document-search/pos-document-search.component';
 import { PosProductSelectionComponent } from '../pos-product-selection.component';
 import { DOCUMENT_TIER_KEY, PosDocumentComponent } from './pos-document.component';
@@ -567,6 +568,30 @@ describe('Venta en tabla (QUI-1224)', () => {
       again.complete();
       await pause();
       await settle(fixture);
+      expect(host.charged).toBe(1);
+      expect(price()).toBe(4500);
+    });
+
+    it('Enter la espera igual que F9: no abre el cobro a precio normal', async () => {
+      const { host, price, arrive } = await lateTier();
+      const pos = Object.create(PosComponent.prototype);
+      Object.assign(pos, {
+        cartState: TestBed.inject(PosCartService).cartState,
+        hasAnyModalOpen: () => false,
+        isQuotationMode: () => false,
+        isLayawayMode: () => false,
+        isCharging: () => false,
+        visibleProductSelection: () => undefined,
+        tableLayout: () => true,
+        documentView: () => host.document(),
+        onCheckout: () => host.charged++,
+      });
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+      pos.handleCheckoutShortcut(enter);
+      await pause();
+      expect(enter.defaultPrevented).toBeTrue();
+      expect(host.charged).toBe(0);
+      await arrive();
       expect(host.charged).toBe(1);
       expect(price()).toBe(4500);
     });
