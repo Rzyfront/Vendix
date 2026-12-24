@@ -451,14 +451,6 @@ export class VendorSupportDocumentsService {
     _userId: number | null,
   ) {
     const ctx = await this.requirePlatformContext();
-    if (dto.account_code) {
-      await this.requireAccountCodeExists(
-        ctx.organization_id,
-        ctx.accounting_entity_id,
-        dto.account_code,
-      );
-    }
-
     await this.withLockedDocument(
       id,
       ctx.organization_id,
@@ -484,6 +476,11 @@ export class VendorSupportDocumentsService {
         const columns = buildVendorSupportColumns(merged);
 
         if (actions.can_edit) {
+          await this.requireAccountCodeExists(
+            ctx.organization_id,
+            ctx.accounting_entity_id,
+            merged.account_code,
+          );
           const withholding = await this.resolveWithholdings(
             ctx.organization_id,
             merged.withholding_concept_ids ?? [],

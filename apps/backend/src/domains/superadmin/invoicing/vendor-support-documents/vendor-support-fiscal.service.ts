@@ -155,8 +155,28 @@ export class VendorSupportFiscalService {
       this.countTransmissions(['queued', 'retrying', 'submitted', 'signing', 'signed']),
     ]);
 
+    // Antes de activarlo aún no hay fila propia: se usarán las credenciales de
+    // facturación, así que son las que dicen si falta algo.
+    const credentials =
+      config ??
+      (platform
+        ? await this.prisma.withoutScope().dian_configurations.findFirst({
+            where: {
+              organization_id: platform.organization_id,
+              store_id: null,
+              configuration_type: 'invoicing',
+            },
+            orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+          })
+        : null);
+
     return {
       settings,
+      credentials_ready: Boolean(
+        credentials?.certificate_s3_key &&
+          credentials.software_id &&
+          credentials.software_pin_encrypted,
+      ),
       platform_organization_id: platform?.organization_id ?? null,
       accounting_entity_id: platform?.accounting_entity_id ?? null,
       dian_config: config ? this.maskConfig(config) : null,

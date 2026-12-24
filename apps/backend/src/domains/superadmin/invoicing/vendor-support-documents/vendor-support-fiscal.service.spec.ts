@@ -575,6 +575,15 @@ describe('VendorSupportFiscalService', () => {
     });
   });
 
+  it.each([
+    ['con certificado, software y PIN', { certificate_s3_key: 'c', software_id: 's', software_pin_encrypted: 'p' }, true],
+    ['sin certificado', { software_id: 's', software_pin_encrypted: 'p' }, false],
+  ])('credenciales del documento soporte: %s', async (_name, config, ready) => {
+    const { service, mocks } = createService();
+    mocks.dianConfigurations.findUnique.mockResolvedValue(config);
+    expect((await service.getConfig()).credentials_ready).toBe(ready);
+  });
+
   it('declara los datos reales del proveedor, los ítems y el pago elegidos', () => {
     const { service } = createService();
     const data = service.buildProviderData(fullDoc as any, 'DSP101');
