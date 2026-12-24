@@ -1229,6 +1229,7 @@ jobs:
           --include='**/service-stations/session-page/utils/session-pre-bill.util.spec.ts'
           --include='**/super-admin/dashboard/dashboard.stats-layout.spec.ts'
           --include='**/shared/directives/app-image.directive.spec.ts'
+          --include='**/global-user-modals/global-user-modals.component.spec.ts'
           --include='**/ecommerce/services/catalog.service.shared-requests.spec.ts'
           --include='**/ecommerce/components/quick-filters-bar/quick-filters-bar.component.spec.ts'
           --include='**/orders/services/orders-list-sse.service.spec.ts'

@@ -690,6 +690,10 @@
 @defer (when is_auth_modal_open(); prefetch on idle) {
 <app-auth-modal [isOpen]="is_auth_modal_open()" [initialMode]="auth_modal_mode()" [storeLogo]="store_logo()"
   [storeName]="store_name()" (closed)="closeAuthModal()"></app-auth-modal>
+} @loading (after 150ms) {
+  <div class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40" role="status" aria-label="Cargando">
+    <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-white"></div>
+  </div>
 }
 
 <!-- Footer Modals -->
