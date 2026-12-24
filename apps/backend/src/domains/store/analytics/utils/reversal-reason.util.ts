@@ -137,7 +137,7 @@ export function isMeaninglessReason(text: string | null | undefined): boolean {
 
 /** Support or clean-up work written in the reason itself. */
 export function isSupportReason(text: string | null | undefined): boolean {
-  return /\bsoporte\b|masiv|limpieza|depuraci|cleanup/.test(normalizeReason(text));
+  return /\bsoporte\b|masiv|\blimpieza (de )?(soporte|datos|ordenes|pedidos|cuentas|ventas|pruebas?)\b|depuraci|cleanup/.test(normalizeReason(text));
 }
 
 /** Written by the system itself (`…: cancelación automática`), never by a person. */

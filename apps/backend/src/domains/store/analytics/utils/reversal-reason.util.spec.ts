@@ -106,6 +106,8 @@ describe('QUI-1349 · motivos agrupados por parecido', () => {
   it('reconoce el trabajo de soporte', () => {
     expect(isSupportReason('Limpieza de soporte')).toBe(true);
     expect(isSupportReason('Cancelación masiva')).toBe(true);
+    expect(isSupportReason('Limpieza de órdenes viejas')).toBe(true);
     expect(isSupportReason('no lo quiere')).toBe(false);
+    expect(isSupportReason('limpieza de mesa')).toBe(false);
   });
 });

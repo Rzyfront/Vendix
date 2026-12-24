@@ -332,7 +332,7 @@ export class SaleReversalsAnalyticsService {
         })),
       },
       /** Options of the «Quién lo hizo» filter: everybody of the period. */
-      people: groupBy(current.rows, personGroup).map((g) => ({
+      people: groupBy(current.rows, personGroup, Infinity).map((g) => ({
         id: Number(g.key),
         name: g.label,
       })),
@@ -528,6 +528,8 @@ export class SaleReversalsAnalyticsService {
         ORDER BY oi.cancelled_at DESC LIMIT ${cap}`),
       // Orders cancelled as a whole. The moment comes from the history; older
       // orders keep it in their flow notes; without both, the last change.
+      // A sale charged to a hotel room also closes its order as cancelled, but
+      // it was sold: its lines live on in the guest's account.
       this.read<CancelledOrderRow>(Prisma.sql`
         SELECT * FROM (
           SELECT o.id, o.internal_notes, o.subtotal_amount, o.tax_amount,
@@ -554,6 +556,9 @@ export class SaleReversalsAnalyticsService {
           ) ev ON TRUE
           WHERE o.store_id = ${storeId} AND o.state = 'cancelled'
             AND o.updated_at >= ${new Date(start.getTime() - 3_600_000)}
+            AND NOT EXISTS (
+              SELECT 1 FROM lodging_room_charges rc WHERE rc.source_order_id = o.id
+            )
         ) c
         WHERE c.cancelled_at >= ${start} AND c.cancelled_at <= ${end}
         ORDER BY c.cancelled_at DESC LIMIT ${cap}`),
@@ -618,9 +623,9 @@ export class SaleReversalsAnalyticsService {
       this.saleContexts(storeId, detail ? orderIds : [], refunds),
     ]);
     const recipeCosts = await this.recipeCosts(
+      storeId,
       detail ? [...lines, ...aliveLines, ...partialLines] : [],
       kitchen,
-      partials,
       end,
     );
 
@@ -901,30 +906,41 @@ export class SaleReversalsAnalyticsService {
    * and by the days between sending to the kitchen and the end of the period.
    */
   private async recipeCosts(
+    storeId: number,
     lines: readonly LineRow[],
     kitchen: ReadonlyMap<number, KitchenRow>,
-    partials: readonly EventRow[],
     end: Date,
   ): Promise<Map<number, RecipeCost>> {
     const organizationId = RequestContextService.getContext()?.organization_id;
     const sent = lines.filter((l) => kitchen.get(l.id)?.fired_at);
     if (!sent.length || !organizationId) return new Map();
     const first = Math.min(...sent.map((l) => kitchen.get(l.id)!.fired_at!.getTime()));
-    const rows = await this.read<{ order_item_id: number; cost: Money }>(Prisma.sql`
-      SELECT t.order_item_id, SUM(ABS(t.total_cost)) AS cost
-      FROM inventory_transactions t
-      WHERE t.organization_id = ${organizationId}
-        AND t.created_at >= ${new Date(first - 3_600_000)} AND t.created_at <= ${end}
-        AND t.order_item_id = ANY(${unique(sent.map((l) => l.id))}::int[])
-        AND t.quantity_change < 0
-      GROUP BY t.order_item_id`);
+    const ids = unique(sent.map((l) => l.id));
+    const [rows, cuts] = await Promise.all([
+      this.read<{ order_item_id: number; cost: Money }>(Prisma.sql`
+        SELECT t.order_item_id, SUM(ABS(t.total_cost)) AS cost
+        FROM inventory_transactions t
+        WHERE t.organization_id = ${organizationId}
+          AND t.created_at >= ${new Date(first - 3_600_000)} AND t.created_at <= ${end}
+          AND t.order_item_id = ANY(${ids}::int[])
+          AND t.quantity_change < 0
+        GROUP BY t.order_item_id`),
+      // Every part cancelled after sending it, also outside the period.
+      this.read<{ order_item_id: number; created_at: Date; units_before: Money }>(Prisma.sql`
+        SELECT e.order_item_id, e.created_at, e.payload->>'quantity_before' AS units_before
+        FROM order_events e
+        WHERE e.store_id = ${storeId}
+          AND e.order_id = ANY(${unique(sent.map((l) => l.order_id))}::int[])
+          AND e.order_item_id = ANY(${ids}::int[])
+          AND e.event_type = 'item_cancelled' AND e.payload->>'partial' = 'true'`),
+    ]);
 
     // Units sent to the kitchen, before any part of the line was cancelled.
     const units = new Map(lines.map((l) => [l.id, l.quantity]));
-    for (const event of partials) {
-      const id = event.order_item_id ?? 0;
-      const before = Number(event.payload?.['quantity_before'] ?? 0);
-      units.set(id, Math.max(units.get(id) ?? 0, before));
+    for (const cut of cuts) {
+      const id = cut.order_item_id;
+      if (cut.created_at < kitchen.get(id)!.fired_at!) continue;
+      units.set(id, Math.max(units.get(id) ?? 0, num(cut.units_before)));
     }
     return new Map(
       rows.map((r) => [
@@ -1137,6 +1153,9 @@ function orderReason(order: CancelledOrderRow): string | null {
   } catch {
     // Not flow notes: free text, handled below.
   }
+  // A cancelled hotel booking keeps its reason after its number.
+  const booking = /^Reserva \S+ (?:cancelada|marcada como no-show): (.+)$/s.exec(notes);
+  if (booking) return booking[1].trim();
   // Unfinished online payments leave their explanation as plain notes.
   return classifyReversalReason(notes) === 'automatic' ? notes : null;
 }

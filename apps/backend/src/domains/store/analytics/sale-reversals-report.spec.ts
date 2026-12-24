@@ -89,6 +89,8 @@ const ANSWERS: Array<[RegExp, unknown[]]> = [
       },
     ],
   ],
+  // Parts of a line cancelled at any time: before the general one below.
+  [/AS units_before/, []],
   [
     /'partial' = 'true'/,
     [
@@ -262,6 +264,58 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
     const sql = queries.find((q) => /FROM payments p/.test(q.text))!.text.replace(/\s+/g, ' ');
     expect(sql).toContain("p.state = 'cancelled' AND ( (o.state = 'cancelled' AND p.paid_at IS NOT NULL)");
     expect(sql).toContain('r.payment_id = p.id');
+  });
+
+  it('un consumo cargado a la habitación es una venta, no una cancelación', async () => {
+    await service.getSummary(period as never);
+    const reads = queries.filter((q) => /has_refunded_lines/.test(q.text));
+    expect(reads).toHaveLength(2); // the period and the previous one
+    for (const { text } of reads) {
+      expect(text.replace(/\s+/g, ' ')).toContain(
+        'NOT EXISTS ( SELECT 1 FROM lodging_room_charges rc WHERE rc.source_order_id = o.id )',
+      );
+    }
+  });
+
+  it.each([
+    ['Reserva H-0025 cancelada: cambio de planes', 'cambio de planes'],
+    ['Reserva H-0025 marcada como no-show: no llegó', 'no llegó'],
+    ['Reserva H-0025 cancelada', null],
+  ])('la reserva de hotel cancelada conserva su motivo: «%s»', async (internal_notes, reason) => {
+    const [order] = ANSWERS.find(([p]) => p.source === 'has_refunded_lines')![1] as object[];
+    await answering('has_refunded_lines', [{ ...order, internal_notes }], async () => {
+      const { data } = await service.getList({ ...period, view: 'sales' } as never);
+      const sale = (data as any[]).find((s) => s.order_id === 2);
+      expect(sale.movements[0]).toMatchObject({ reason, person_name: 'Sin registro' });
+    });
+  });
+
+  it('el costo de cocina reparte lo enviado aunque parte se cancelara antes del período', async () => {
+    const costWith = async (rows: unknown[]) => {
+      let cost: number | null = null;
+      await answering('AS units_before', rows, async () => {
+        const { data } = await service.getList({ ...period, view: 'kitchen' } as never);
+        cost = (data as any[])[0].cost;
+      });
+      return cost;
+    };
+    const cut = { order_item_id: 1, units_before: '2' };
+    // Two were sent for 3.500; one was already cancelled days before the period.
+    expect(await costWith([{ ...cut, created_at: at('16:55') }])).toBe(1750);
+    // Cancelled before sending: it never took ingredients.
+    expect(await costWith([{ ...cut, created_at: at('16:40') }])).toBe(3500);
+  });
+
+  it('el filtro de personas las ofrece todas', async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => ({
+      id: 500 + i, order_id: 3, order_item_id: 3, event_type: 'item_cancelled', created_at: at('19:00'),
+      actor_user_id: 100 + i, actor_label: `Persona ${i}`, actor_type: 'user',
+      payload: { partial: true, quantity_cancelled: 1, reason: 'Agotado' },
+    }));
+    await answering("'partial' = 'true'", rows, async () => {
+      const { people } = await service.getSummary(period as never);
+      expect(people.filter((p) => p.id >= 100)).toHaveLength(60);
+    });
   });
 
   it('marca como masivas las cancelaciones seguidas aunque cambie el minuto, y no las espaciadas', async () => {
