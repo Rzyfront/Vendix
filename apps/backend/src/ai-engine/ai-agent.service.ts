@@ -567,6 +567,7 @@ export const WRITE_BATCH_ROUTING_RULE = [
   'Envía todos los cambios en una sola llamada (máximo 100 pasos; el sistema arma tarjetas de hasta 25). Si son más de 100, propón lotes de 100, nunca cambios sueltos.',
   'Las herramientas save_* reciben muchos elementos en items: una sola llamada (o un solo paso del lote) por lista, no un paso por elemento.',
   'Tarifa a muchos productos («aplícale la tarifa X a todos mis productos»): llama UNA vez a preview_product_price_tiers (all_active_products: true si son todos) y propón sus batch_steps tal cual en UNA llamada a propose_write_batch; no listes productos uno por uno. Si no falta ninguno, dilo y no propongas lote.',
+  'Lista entera con una sola herramienta: varios precios o una categoría → set_prices; pedidos a proveedores → create_purchase_orders; varias recetas → create_recipes; promoción que ya debe valer → create_promotion con activate: true. Cada una va como ÚNICO paso del lote con la lista completa (hasta 100 productos): ella misma aparta los dudosos y calcula los valores; no la partas en un paso por producto.',
   'Lo irreversible (anular, eliminar, pagos, DIAN, envíos) no entra al lote: va solo, con su propia confirmación.',
   'Nada se aplica hasta que la persona aprueba la tarjeta con su botón; un mensaje dictado o escrito no aprueba cambios, y nunca digas que algo se aplicó antes de esa aprobación.',
 ].join(' ');

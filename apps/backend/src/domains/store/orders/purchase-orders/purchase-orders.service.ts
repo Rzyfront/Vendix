@@ -23,6 +23,7 @@ import {
   CheckBulkPurchaseLinesDto,
 } from './dto/check-bulk-lines.dto';
 import { matchBulkPurchaseLines } from './purchase-order-bulk-lines.util';
+import { loadBulkPurchaseContext } from './purchase-order-bulk-context';
 import { PurchaseOrderQueryDto } from './dto/purchase-order-query.dto';
 import { ReceivePurchaseOrderDto } from './dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from './dto/register-payment.dto';
@@ -2430,6 +2431,37 @@ export class PurchaseOrdersService {
       orderBy: { id: 'asc' },
     });
     return firstStore?.id ?? null;
+  }
+
+  /**
+   * Contexto de `create_purchase_orders` (solo lecturas, todo de esta tienda).
+   * `purchase_factor` es el mismo que aplicará la recepción; `uom_block` dice
+   * por qué el producto no se podría recibir todavía.
+   */
+  async loadBulkPurchaseContextForAgent(
+    params: Omit<Parameters<typeof loadBulkPurchaseContext>[1], 'store_id'>,
+  ) {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const context = await loadBulkPurchaseContext(this.prisma, {
+      ...params,
+      store_id,
+    });
+    return {
+      ...context,
+      products: context.products.map((product) => {
+        const uom = resolvePurchaseUomFactor(product);
+        return {
+          ...product,
+          uom_block: uom.kind === 'blocked' ? uom.reason : null,
+          purchase_factor:
+            uom.kind === 'blocked'
+              ? 1
+              : PurchaseOrdersService.applyUoMConversion(product, 1, 1)
+                  .purchaseFactor,
+        };
+      }),
+    };
   }
 
   async create(createPurchaseOrderDto: CreatePurchaseOrderDto) {

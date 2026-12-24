@@ -302,6 +302,31 @@ export class PromotionsService {
     return { targets, skipped, code_problem };
   }
 
+  /**
+   * En qué quedaría una promoción con estas fechas si se activara ya: `active`,
+   * `scheduled` (empieza después) o `expired` (ya terminó). No escribe nada.
+   */
+  async previewActivation(dto: {
+    start_date: string;
+    end_date?: string;
+  }): Promise<string> {
+    const clock = await this.getStoreClock();
+    return this.effectiveState(
+      {
+        state: 'active',
+        start_date: normalizePromotionDate(
+          dto.start_date,
+          'start',
+          clock.timezone,
+        ),
+        end_date: dto.end_date
+          ? normalizePromotionDate(dto.end_date, 'end', clock.timezone)
+          : null,
+      },
+      clock,
+    );
+  }
+
   async create(dto: CreatePromotionDto) {
     const scope = dto.scope || 'order';
     const rule_type: PromotionRuleType = dto.rule_type || 'flat';

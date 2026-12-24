@@ -83,6 +83,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // El puente HTTP no declara: `write_endpoint` sobre una ruta fiscal o
   // contable siempre reconfirma por su ruta (`PlanApprovalService`).
   'ai-engine/tools/bridge/api-bridge.tools.ts': 'operation',
+  'ai-engine/tools/domains/bulk-purchase-orders.tools.ts': 'operation',
+  'ai-engine/tools/domains/bulk-recipes.tools.ts': 'operation',
   'ai-engine/tools/domains/capability-request.tools.ts': 'operation',
   'ai-engine/tools/domains/cash-register.tools.ts': 'operation',
   'ai-engine/tools/domains/catalog-taxonomy.tools.ts': 'operation',
@@ -113,6 +115,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/reservations.tools.ts': 'operation',
   'ai-engine/tools/domains/returns.tools.ts': 'operation',
   'ai-engine/tools/domains/services.tools.ts': 'operation',
+  'ai-engine/tools/domains/set-prices.tools.ts': 'operation',
   'ai-engine/tools/domains/shipping.tools.ts': 'operation',
   // Listas de la tienda: categorías de gasto, cajas, habitaciones, estaciones…
   'ai-engine/tools/domains/lodging-lists.tools.ts': 'operation',

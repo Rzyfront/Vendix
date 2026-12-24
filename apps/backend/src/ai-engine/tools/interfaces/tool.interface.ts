@@ -178,6 +178,12 @@ export interface RegisteredTool {
   accessReason?: string;
   requiresConfirmation?: boolean;
   /**
+   * The handler checks each row of its list against the approved state and sets
+   * aside only the ones that moved. A batch that waited then runs it instead of
+   * expiring whole because one row changed.
+   */
+  revalidatesRows?: boolean;
+  /**
    * FV0 — responsibility notice of a fiscal or accounting write. The registry
    * copies it onto every `ToolPreview` it hands out, so the confirmation and
    * batch cards show the notice without trusting the model. Only valid with

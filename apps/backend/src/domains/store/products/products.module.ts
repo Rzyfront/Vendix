@@ -7,6 +7,7 @@ import { createProductTools } from '../../../ai-engine/tools/domains/products.to
 import { createVariantTools } from '../../../ai-engine/tools/domains/variants.tools';
 import { createPricingTools } from '../../../ai-engine/tools/domains/pricing.tools';
 import { createProductWriteTools } from '../../../ai-engine/tools/domains/writes.tools';
+import { createSetPricesTools } from '../../../ai-engine/tools/domains/set-prices.tools';
 import { SettingsService } from '../settings/settings.service';
 import { ProductsService } from './products.service';
 import { ProductsController } from './products.controller';
@@ -162,6 +163,11 @@ export class ProductsModule implements OnModuleInit {
       createProductWriteTools({
         productsService: this.productsService,
       }),
+    );
+
+    // `set_prices`: precios de una lista o categoría en una sola aprobación.
+    this.toolRegistry.registerMany(
+      createSetPricesTools({ productsService: this.productsService }),
     );
   }
 }
