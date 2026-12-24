@@ -923,6 +923,7 @@ jobs:
           src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
           src/domains/store/analytics/sale-reversals-report.spec.ts
           src/domains/store/analytics/services/sale-reversals/sale-reversals.signals.spec.ts
+          src/domains/store/analytics/services/sale-reversals/refund-split.util.spec.ts
           src/domains/store/analytics/services/sale-reversals/cash-session-attribution.spec.ts
           src/domains/store/cash-registers/sessions/cash-session-reversals.util.spec.ts
           src/domains/store/cash-registers/sessions/session-reversals.service.spec.ts

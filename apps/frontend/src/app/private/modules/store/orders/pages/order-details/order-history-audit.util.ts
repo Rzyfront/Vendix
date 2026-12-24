@@ -140,6 +140,13 @@ const DELIVERY_TYPE_LABELS: Record<string, string> = {
   other: 'Otro',
 };
 
+/** QUI-1378 — lo que se aclaró de un producto entregado y cancelado. */
+const EXPLAINED_OUTCOME_LABELS: Partial<Record<string, string>> = {
+  returned: 'Volvió a inventario',
+  lost: 'Se dio de baja o se perdió',
+  other: 'Otra explicación',
+};
+
 const CHANNEL_LABELS: Record<string, string> = {
   pos: 'POS',
   ecommerce: 'Tienda online',
@@ -287,6 +294,12 @@ export function auditEventLabel(
       return typeof qty === 'number'
         ? `Ítem agregado — ${qty} × ${productName}`
         : `Ítem agregado — ${productName}`;
+    }
+    case 'item_outcome_explained': {
+      const outcome = EXPLAINED_OUTCOME_LABELS[String(payload['outcome'])];
+      const note = typeof payload['note'] === 'string' ? payload['note'].trim() : '';
+      const detail = [outcome, note].filter(Boolean).join(': ');
+      return `Aclaró qué pasó con ${productName}${detail ? ` — ${detail}` : ''}`;
     }
     case 'item_cancelled': {
       // QUI-1333 — cancelación parcial: cuántas de cuántas. La línea entera

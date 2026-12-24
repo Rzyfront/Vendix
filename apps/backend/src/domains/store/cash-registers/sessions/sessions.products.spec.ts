@@ -213,7 +213,7 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
     it('con el bloque, ninguna otra cifra del cierre cambia ni un peso', async () => {
       const { generated_at: _a, ...before } = await service.getCloseReport(SESSION_ID);
       const block = { cancellations: { count: 1, total: 99999, tax: 0 } };
-      const closeBlock = jest.fn().mockResolvedValue(block);
+      const closeBlock = jest.fn().mockResolvedValue({ reversals: block });
       const { generated_at: _b, reversals, ...after } =
         await withReversals(closeBlock).getCloseReport(SESSION_ID);
       expect(after).toEqual(before);
@@ -226,7 +226,7 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
     });
 
     it('sin nada cancelado ni devuelto el reporte es el de siempre', async () => {
-      const report = await withReversals(jest.fn().mockResolvedValue(null)).getCloseReport(SESSION_ID);
+      const report = await withReversals(jest.fn().mockResolvedValue({})).getCloseReport(SESSION_ID);
       expect(report).not.toHaveProperty('reversals');
     });
 

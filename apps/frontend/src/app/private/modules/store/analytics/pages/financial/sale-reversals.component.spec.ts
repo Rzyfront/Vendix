@@ -155,6 +155,9 @@ describe('SaleReversalsComponent', () => {
     expect(api.getSaleReversalsList.calls.mostRecent().args[0]).toEqual(expected as never);
     component.exportReport();
     expect(api.exportReport).toHaveBeenCalledOnceWith('financial/reversals', expected as never);
+    expect(download.calls.mostRecent().args[1]).toEqual({
+      base: 'devoluciones_y_cancelaciones_sesion_77', range: null,
+    });
     // Una sesión no tiene ventas propias con qué comparar.
     expect(text()).not.toContain('4,3 %');
   });

@@ -98,20 +98,21 @@ describe('QUI-1378 · canceladas y devueltas de una sesión de caja', () => {
     await expect(fine.service.explain(77, 'otra', { outcome: 'lost' })).rejects.toMatchObject({ status: 404 });
   });
 
-  it('si el bloque falla, el cierre se entrega sin él', async () => {
+  it('si el bloque falla, el cierre se entrega y lo dice; sin nada que mostrar, no', async () => {
     const { service, analytics } = setup();
     jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
     analytics.forCashSession.mockRejectedValue(new Error('timeout'));
-    await expect(service.closeBlock(SESSION, [])).resolves.toBeNull();
+    await expect(service.closeBlock(SESSION, [])).resolves.toEqual({ reversals_failed: true });
+    await expect(setup([]).service.closeBlock(SESSION, [])).resolves.toEqual({});
   });
 
   it('la opción de la tienda decide si se imprime el listado; sin elegir, se imprime', async () => {
     const { service, prisma } = setup();
-    expect((await service.closeBlock(SESSION, []))!.show_detail).toBe(true);
+    expect((await service.closeBlock(SESSION, [])).reversals!.show_detail).toBe(true);
     prisma.store_settings.findUnique.mockResolvedValue({
       settings: { pos: { cash_register: { reversals_detail_in_close: false } } },
     });
-    expect((await service.closeBlock(SESSION, []))!.show_detail).toBe(false);
+    expect((await service.closeBlock(SESSION, [])).reversals!.show_detail).toBe(false);
   });
 
   it('«Otra explicación» exige decir cuál; las demás no', () => {

@@ -98,11 +98,20 @@ export const inBothGroupsNote = (count: number): string =>
     ? '1 orden está en los dos grupos: no la sumes dos veces'
     : `${count} órdenes están en los dos grupos: no las sumes dos veces`;
 
+/** QUI-1378 — canceladas en el turno que no se pudieron asignar a una caja. */
+export const unassignedNote = (count: number): string =>
+  count === 1
+    ? '1 cancelación de este turno no tiene caja identificada: está en el reporte por período'
+    : `${count} cancelaciones de este turno no tienen caja identificada: están en el reporte por período`;
+
+export const REVERSALS_FAILED_NOTE = 'No se pudieron cargar las canceladas y devueltas';
+
 /** QUI-1378 — mismas cifras y mismo listado corto que el tiquete. */
 function reversalLines(
-  { reversals: rv }: CashSessionCloseReport,
+  { reversals: rv, reversals_failed }: CashSessionCloseReport,
   money: (n: number) => string,
 ): string[] {
+  if (reversals_failed) return ['', REVERSALS_FAILED_NOTE];
   if (!rv) return [];
   const group = (
     label: string,
@@ -129,6 +138,7 @@ function reversalLines(
     ...group('Devueltas', 'refund', rv.refunds),
     ...(rv.show_detail && rv.more > 0 ? [`y ${rv.more} más`] : []),
     ...(rv.in_both > 0 ? [inBothGroupsNote(rv.in_both)] : []),
+    ...(rv.unassigned > 0 ? [unassignedNote(rv.unassigned)] : []),
     ...(rv.money.cash_out > 0
       ? [`Salió de la caja en efectivo: ${money(rv.money.cash_out)}`]
       : []),

@@ -25,6 +25,7 @@ const TOTALS: CashCloseReversals = {
   refunds: { count: 1, total: 10000, tax: 1597 },
   money: { cash_out: 10000, other_out: 0, never_entered: 80000 },
   in_both: 1,
+  unassigned: 0,
   unexplained: { count: 1, total: 25000 },
   show_detail: true,
   rows: [
@@ -131,6 +132,14 @@ describe('CashSessionReversalsComponent (QUI-1378)', () => {
     ]) {
       expect(text()).toContain(part);
     }
+  });
+
+  it('avisa las canceladas del turno sin caja identificada', async () => {
+    await open();
+    expect(byId('reversals-unassigned')).toBeNull();
+    fixture.componentRef.setInput('totals', { ...TOTALS, unassigned: 1 });
+    await fixture.whenStable();
+    expect(byId('reversals-unassigned')!.textContent).toContain('1 cancelación de este turno');
   });
 
   it('la orden se abre con el regreso a esta sesión, y cierra la ventana', async () => {
@@ -310,5 +319,14 @@ describe('Tiquete local del cierre: canceladas y devueltas (QUI-1378)', () => {
 
   it('sin nada cancelado ni devuelto el tiquete no cambia', () => {
     expect(service.buildBody(report())).not.toContain('Canceladas y devueltas');
+  });
+
+  it('dice si no se pudieron cargar y si alguna no tiene caja', () => {
+    expect(service.buildBody({ ...report(), reversals_failed: true })).toContain(
+      'No se pudieron cargar las canceladas y devueltas',
+    );
+    expect(service.buildBody(report({ ...TOTALS, unassigned: 1 }))).toContain(
+      '1 cancelación de este turno no tiene caja identificada',
+    );
   });
 });

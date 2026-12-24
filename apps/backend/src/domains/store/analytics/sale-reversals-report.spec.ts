@@ -66,6 +66,7 @@ const sale = (id: number, extra: Record<string, unknown> = {}) => ({
 });
 
 const ANSWERS: Array<[RegExp, unknown[]]> = [
+  [/AS in_cash/, []], // what refunds took out of the cash registers (QUI-1378)
   [/e\.event_type = \?/, []], // explanations (QUI-1378)
   [/AS revenue/, [{ revenue: '100000' }]],
   [
@@ -658,19 +659,63 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
 
     it('un reembolso dice si devolvió efectivo, también con «Medio de pago original»', async () => {
       const [refund] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
-      const inCash = async (extra: object) => {
-        let result: boolean | undefined;
+      const other = async (extra: object) => {
+        let result: number | undefined;
         await answering('FROM refunds r', [{ ...refund, ...extra }], async () => {
           const { rows } = await service.forCashSession(window as never);
-          result = rows.find((r) => r.kind === 'refund')!.refund_in_cash;
+          result = rows.find((r) => r.kind === 'refund')!.refund_other;
         });
         return result;
       };
-      expect(await inCash({ refund_method: 'cash' })).toBe(true);
-      expect(await inCash({ refund_method: 'bank_transfer', payment_is_cash: true })).toBe(false);
-      expect(await inCash({ refund_method: 'original_payment', payment_is_cash: true })).toBe(true);
-      expect(await inCash({ refund_method: 'original_payment', payment_is_cash: false })).toBe(false);
-      expect(await inCash({ refund_method: 'original_payment', payment_is_cash: null })).toBe(false);
+      expect(await other({ refund_method: 'cash' })).toBe(0);
+      expect(await other({ refund_method: 'bank_transfer', payment_is_cash: true })).toBe(11900);
+      expect(await other({ refund_method: 'original_payment', payment_is_cash: true })).toBe(0);
+      expect(await other({ refund_method: 'original_payment', payment_is_cash: false })).toBe(11900);
+      expect(await other({ refund_method: 'original_payment', payment_is_cash: null })).toBe(11900);
+      // With withholding, only the net left the store.
+      expect(await other({ refund_method: 'bank_transfer', withholding_reversed: '300' })).toBe(11600);
+    });
+
+    it('una venta mixta devuelta por «Pago original» muestra los dos medios, con el efectivo cobrado primero', async () => {
+      const [refund] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
+      const payment = (id: number, method: string, amount: string, is_cash: boolean) => ({
+        id, order_id: 4, paid_at: at('18:30'), collector_id: null, collector_name: null, method, amount, is_cash,
+      });
+      const out = {
+        order_id: 4, reference: 'refund:41', payment_id: 1, method: 'Efectivo', amount: '60000',
+        in_cash: true, created_at: at('20:00'),
+      };
+      const mixed = {
+        ...refund, amount: '100000', refund_method: 'original_payment', payment_id: 1,
+        payment_method: 'Efectivo', payment_is_cash: true,
+      };
+      await answering('FROM refunds r', [mixed], () =>
+        answering('FROM payments p', [payment(1, 'Efectivo', '60000', true), payment(2, 'Tarjeta', '40000', false)], () =>
+          answering('AS in_cash', [out], async () => {
+            const { rows } = await service.forCashSession(window as never);
+            expect(rows.find((r) => r.kind === 'refund')).toMatchObject({
+              amount: 100000, refund_other: 40000, refund_paid_by: ['Efectivo', 'Tarjeta'],
+            });
+          }),
+        ),
+      );
+    });
+
+    it('una cancelación que ninguna caja puede reclamar se cuenta aparte', async () => {
+      await answering('s\\.opened_by', [{ ...window, opened_by: 5 }, other], () =>
+        answering('AS origin', [link(1, null), link(2, 77), link(3, 77)], async () => {
+          const { rows, unassigned } = await service.forCashSession(window as never);
+          expect(unassigned).toBe(1);
+          expect(rows.some((r) => r.kind === 'cancellation' && r.order_id === 1)).toBe(false);
+        }),
+      );
+    });
+
+    it('el Excel de una sesión no escribe un período que no aplicó', async () => {
+      const text = (query: object) =>
+        download(query as never).then((w) => JSON.stringify(w.worksheets.map((s) => s.getSheetValues())));
+      expect(await text(period)).toContain('Desde');
+      expect(await text({ ...period, ...session })).not.toContain('Desde');
     });
 
     it('al aclararlo deja de estar pendiente y queda quién y cuándo, sin tocar el dato original', async () => {

@@ -33,7 +33,7 @@ const row = (partial: Partial<ReversalRow>): ReversalRow => ({
   explanation: null,
   cost: null,
   refund_id: null,
-  refund_method: null, refund_paid_by: null, refund_in_cash: false,
+  refund_method: null, refund_paid_by: [], refund_other: 0,
   minutes_since_payment: null,
   items: [],
   ...partial,

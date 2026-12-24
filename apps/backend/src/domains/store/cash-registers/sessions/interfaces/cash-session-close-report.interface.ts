@@ -126,6 +126,8 @@ export interface CashCloseReversals {
   in_both: number;
   /** Productos entregados y cancelados sin motivo claro que nadie explicó. */
   unexplained: { count: number; total: number };
+  /** Órdenes canceladas en el turno sin caja identificable: fuera de estos totales. */
+  unassigned: number;
   /** Opción de la tienda: imprimir el listado o solo los totales. */
   show_detail: boolean;
   /** Listado corto; `more` = órdenes que no caben. */
@@ -229,5 +231,7 @@ export interface CashSessionCloseReport {
   products_sold?: CashCloseProductsSold;
   /** QUI-1378 — ausente si no hubo nada cancelado ni devuelto. */
   reversals?: CashCloseReversals;
+  /** QUI-1378 — hubo un error al leerlas: no es lo mismo que «no hubo nada». */
+  reversals_failed?: true;
   generated_at: string;
 }

@@ -109,7 +109,9 @@ export function groupReversals(
       collector_name: sale?.collector?.name ?? null,
       refund_methods:
         first.kind === 'refund'
-          ? distinct(list.map((r) => r.refund_paid_by ?? r.refund_method))
+          ? distinct(
+              list.flatMap((r) => (r.refund_paid_by.length ? r.refund_paid_by : [r.refund_method])),
+            )
           : (cancellation_methods.get(first.order_id) ?? []),
       unexplained: list.filter((r) => r.unexplained).length,
       items: list.flatMap(itemsOf),
@@ -209,7 +211,6 @@ export function moneyOut(
 
   let cash_out = 0;
   let other_out = 0;
-  const cashByOrder = new Map<number, number>();
   for (const m of movements) {
     const reference = m.reference ?? '';
     const order_id = refundOrder.get(reference) ?? m.order_id;
@@ -226,32 +227,26 @@ export function moneyOut(
     const value = cents(m.amount);
     if (m.is_cash) {
       cash_out += value;
-      if (order_id !== null) {
-        cashByOrder.set(order_id, (cashByOrder.get(order_id) ?? 0) + value);
-      }
     } else if (order_id === null || !refunded.has(order_id)) {
       other_out += value;
     }
   }
-  for (const order_id of refunded) {
-    const own = refunds.filter((r) => r.order_id === order_id);
-    const all = own.reduce((sum, r) => sum + cents(r.amount), 0);
-    const notCash = own
-      .filter((r) => !r.refund_in_cash)
-      .reduce((sum, r) => sum + cents(r.amount), 0);
-    // A sale paid with several methods can go back part in cash.
-    other_out += Math.max(0, Math.min(notCash, all - (cashByOrder.get(order_id) ?? 0)));
-  }
+  for (const refund of refunds) other_out += cents(refund.refund_other);
   return { cash_out: cash_out / 100, other_out: other_out / 100 };
 }
 
 /** Block of the closing report; `null` when nothing was cancelled or refunded. */
 export function buildCloseReversals(
-  data: { rows: readonly ReversalRow[]; sales: ReadonlyMap<number, SaleContext> },
+  data: {
+    rows: readonly ReversalRow[];
+    sales: ReadonlyMap<number, SaleContext>;
+    unassigned?: number;
+  },
   movements: readonly MoneyOutMovement[],
   show_detail: boolean,
 ): CashCloseReversals | null {
-  if (!data.rows.length) return null;
+  const unassigned = data.unassigned ?? 0;
+  if (!data.rows.length && !unassigned) return null;
   const cancellations = data.rows.filter((r) => r.kind === 'cancellation');
   const refunds = data.rows.filter((r) => r.kind === 'refund');
   const unexplained = cancellations.filter((r) => r.unexplained);
@@ -282,6 +277,7 @@ export function buildCloseReversals(
       count: unexplained.length,
       total: total(unexplained.map((r) => r.amount)),
     },
+    unassigned,
     show_detail,
     rows: ordered.slice(0, CLOSE_REVERSALS_ROWS).map((g) => ({
       kind: g.kind,

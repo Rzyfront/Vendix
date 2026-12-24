@@ -241,6 +241,7 @@ describe('CashSessionCloseDataProvider', () => {
       refunds: { count: 1, total: 10000, tax: 1597 },
       money: { cash_out: 10000, other_out: 0, never_entered: 80000 },
       in_both: 1,
+      unassigned: 0,
       unexplained: { count: 1, total: 25000 },
       show_detail: true,
       rows: [
@@ -252,6 +253,15 @@ describe('CashSessionCloseDataProvider', () => {
 
     it('sin reversals el cierre no cambia (sin «Canceladas y devueltas»)', async () => {
       expect(await render(() => undefined)).not.toContain('Canceladas y devueltas');
+    });
+
+    it('dice si no se pudieron cargar y si alguna no tiene caja', async () => {
+      expect(await render((cr) => (cr.reversals_failed = true))).toContain(
+        'No se pudieron cargar las canceladas y devueltas',
+      );
+      expect(await render((cr) => (cr.reversals = { ...reversals(), unassigned: 2 }))).toContain(
+        '2 cancelaciones de este turno no tienen caja identificada',
+      );
     });
 
     it('con reversals pinta cantidad, valor, impuesto, listado, «y N más» y lo que falta explicar', async () => {

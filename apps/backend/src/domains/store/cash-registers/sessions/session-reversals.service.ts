@@ -17,7 +17,7 @@ import {
   groupReversals,
   type MoneyOutMovement,
 } from './cash-session-reversals.util';
-import type { CashCloseReversals } from './interfaces/cash-session-close-report.interface';
+import type { CashSessionCloseReport } from './interfaces/cash-session-close-report.interface';
 import { cashMethodLabel } from './sales-by-method.util';
 
 const SCOPE_SELECT = {
@@ -45,24 +45,25 @@ export class SessionReversalsService {
     private readonly order_history: OrderHistoryService,
   ) {}
 
-  /** Block of the closing report; `null` = nothing to show. */
+  /** Block of the closing report; empty = nothing was cancelled or refunded. */
   async closeBlock(
     session: CashSessionScope,
     movements: readonly MoneyOutMovement[],
-  ): Promise<CashCloseReversals | null> {
+  ): Promise<Pick<CashSessionCloseReport, 'reversals' | 'reversals_failed'>> {
     try {
       const [data, show_detail] = await Promise.all([
         this.analytics.forCashSession(session),
         this.showDetailInClose(session.store_id),
       ]);
-      return buildCloseReversals(data, movements, show_detail);
+      const reversals = buildCloseReversals(data, movements, show_detail);
+      return reversals ? { reversals } : {};
     } catch (error) {
-      // Informative block: the closing is delivered without it.
+      // Informative block: the closing is delivered without it, and says so.
       this.logger.error(
         `Cancelled and refunded orders of cash session ${session.id} could not be read`,
         error instanceof Error ? error.stack : String(error),
       );
-      return null;
+      return { reversals_failed: true };
     }
   }
 

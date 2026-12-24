@@ -19,7 +19,7 @@ const row = (partial: Partial<ReversalRow> = {}): ReversalRow => ({
   tax: 800, at: t('12:00'), reason: 'Demora', reason_category: 'delay',
   person: { id: 7, name: 'Ana' }, tags: [], stage: 'before_send', delivered_at: null,
   delivered_by: null, food: null, station: null, unexplained: false, explanation: null, cost: null,
-  refund_id: null, refund_method: null, refund_paid_by: null, refund_in_cash: false, minutes_since_payment: null, items: [], ...partial,
+  refund_id: null, refund_method: null, refund_paid_by: [], refund_other: 0, minutes_since_payment: null, items: [], ...partial,
 });
 
 const sale = (partial: Partial<SaleContext> = {}): SaleContext => ({
@@ -28,7 +28,7 @@ const sale = (partial: Partial<SaleContext> = {}): SaleContext => ({
   payments: [], paid_in_cash: false, table_name: 'Mesa 4', session_closings: [], ...partial,
 } as SaleContext);
 const sales = (partial: Partial<SaleContext> = {}) => new Map([[1, sale(partial)]]);
-const paid = (amount: number, at = t('11:00')) => ({ at, amount });
+const paid = (amount: number, at = t('11:00')) => ({ id: 1, at, amount, method: 'Efectivo', is_cash: true });
 
 describe('QUI-1378 · dinero que nunca entró', () => {
   it('una orden cancelada antes de cobrar nunca entró', () => {
@@ -87,10 +87,11 @@ describe('QUI-1378 · listado', () => {
   });
 
   it('«Medio de pago original» dice cuál fue cuando se sabe', () => {
-    const refund = (refund_paid_by: string | null) =>
+    const refund = (refund_paid_by: string[]) =>
       row({ key: 'refund:1', kind: 'refund', refund_method: 'Medio de pago original', refund_paid_by });
-    expect(groupReversals([refund('Nequi')], sales())[0].refund_methods).toEqual(['Nequi']);
-    expect(groupReversals([refund(null)], sales())[0].refund_methods).toEqual(['Medio de pago original']);
+    expect(groupReversals([refund(['Nequi'])], sales())[0].refund_methods).toEqual(['Nequi']);
+    expect(groupReversals([refund(['Efectivo', 'Tarjeta'])], sales())[0].refund_methods).toEqual(['Efectivo', 'Tarjeta']);
+    expect(groupReversals([refund([])], sales())[0].refund_methods).toEqual(['Medio de pago original']);
   });
 
   it('lo pendiente muestra también el destino que quedó guardado', () => {
@@ -109,7 +110,7 @@ describe('QUI-1378 · dinero que salió por las órdenes del listado', () => {
     order_id: 1, reference: null, amount: 50000, is_cash: true, ...partial,
   });
   const refund = (partial: Partial<ReversalRow> = {}) =>
-    row({ key: 'refund:9', kind: 'refund', refund_id: 9, amount: 10000, refund_in_cash: true, ...partial });
+    row({ key: 'refund:9', kind: 'refund', refund_id: 9, amount: 10000, ...partial });
   const cancelled = row({ whole_order: true, amount: 50000 });
 
   it('un cobro anulado y vuelto a cobrar no es de ninguna orden del listado', () => {
@@ -133,14 +134,14 @@ describe('QUI-1378 · dinero que salió por las órdenes del listado', () => {
   });
 
   it('una devolución por transferencia se ve aunque la tienda no registre ese movimiento', () => {
-    const transfer = refund({ amount: 100000, refund_in_cash: false });
+    const transfer = refund({ amount: 100000, refund_other: 100000 });
     expect(moneyOut([], [], [transfer])).toEqual({ cash_out: 0, other_out: 100000 });
     const recorded = move({ reference: 'refund:9', amount: 100000, is_cash: false });
     expect(moneyOut([recorded], [], [transfer])).toEqual({ cash_out: 0, other_out: 100000 });
   });
 
   it('una venta pagada con dos medios se reparte', () => {
-    const mixed = refund({ amount: 100000.1, refund_in_cash: false });
+    const mixed = refund({ amount: 100000.1, refund_other: 70000 });
     const cash = move({ reference: 'refund:9', amount: 30000.1 });
     expect(moneyOut([cash], [], [mixed])).toEqual({ cash_out: 30000.1, other_out: 70000 });
   });
@@ -160,10 +161,16 @@ describe('QUI-1378 · bloque del cierre', () => {
     expect(buildCloseReversals({ rows: [], sales: new Map() }, [], true)).toBeNull();
   });
 
+  it('una cancelación sin caja identificada avisa, aunque no haya nada más', () => {
+    expect(buildCloseReversals({ rows: [], sales: new Map(), unassigned: 2 }, [], true)).toMatchObject({
+      unassigned: 2, cancellations: { count: 0, total: 0 }, rows: [],
+    });
+  });
+
   it('cuenta órdenes, separa grupos y dice qué salió', () => {
     const block = buildCloseReversals(
       {
-        rows: [row(), row({ key: 'item:2' }), row({ key: 'refund:1', kind: 'refund', amount: 3500, tax: 100, refund_id: 1, refund_in_cash: true })],
+        rows: [row(), row({ key: 'item:2' }), row({ key: 'refund:1', kind: 'refund', amount: 3500, tax: 100, refund_id: 1 })],
         sales: sales(),
       },
       [{ order_id: 1, reference: 'refund:1', amount: 3500, is_cash: true }],

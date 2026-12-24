@@ -22,7 +22,11 @@ import {
   PRINT_FISCAL_WATERMARK_MAX_OPACITY,
   fiscalMisplacedImageSections,
 } from '../lib/print-fiscal-images';
-import { inBothGroupsNote } from '../../cash-registers/sessions/blind-close-email.template';
+import {
+  inBothGroupsNote,
+  REVERSALS_FAILED_NOTE,
+  unassignedNote,
+} from '../../cash-registers/sessions/blind-close-email.template';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 
@@ -2687,6 +2691,7 @@ export class PrintLayoutComposerService {
             reversalGroup('Devueltas', rv.refunds, 'refund') +
             (rv.show_detail && rv.more > 0 ? empty(`y ${rv.more} más`) : '') +
             (rv.in_both > 0 ? empty(inBothGroupsNote(rv.in_both)) : '') +
+            (rv.unassigned > 0 ? empty(unassignedNote(rv.unassigned)) : '') +
             table(
               (rv.money.cash_out > 0
                 ? row('Salió de la caja en efectivo', fmt(rv.money.cash_out))
@@ -2704,7 +2709,9 @@ export class PrintLayoutComposerService {
                 )}${fmt(rv.unexplained.total)}</div>`
               : ''),
         )
-      : '';
+      : r.reversals_failed
+        ? block('Canceladas y devueltas', empty(REVERSALS_FAILED_NOTE))
+        : '';
 
     return `
       <div class="print-section section-cash-session-report" data-section-id="${esc(sid)}">

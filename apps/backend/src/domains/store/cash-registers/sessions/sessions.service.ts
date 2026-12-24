@@ -1700,8 +1700,10 @@ export class SessionsService {
       ? await this.buildCloseProductsSummary(session.store_id, session.id)
       : null;
     // QUI-1378 — informativo: se calcula aparte y no toca ninguna cifra de arriba.
-    const reversals =
-      (await this.session_reversals?.closeBlock(session, moneyOutMovements(movements))) ?? null;
+    const reversals = await this.session_reversals?.closeBlock(
+      session,
+      moneyOutMovements(movements),
+    );
 
     return {
       session: {
@@ -1807,7 +1809,7 @@ export class SessionsService {
         },
       },
       ...(products_sold ? { products_sold } : {}),
-      ...(reversals ? { reversals } : {}),
+      ...reversals,
       generated_at: new Date().toISOString(),
     };
   }

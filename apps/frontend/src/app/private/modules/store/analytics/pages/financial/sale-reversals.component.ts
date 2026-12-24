@@ -643,9 +643,14 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   }
 
   exportReport(): void {
+    // Con una sesión el período no aplica: el archivo se llama como la sesión.
+    const session = this.cashSessionId();
+    const base = 'devoluciones_y_cancelaciones';
     this.downloads.download(
       this.analyticsService.exportReport('financial/reversals', this.query()),
-      { base: 'devoluciones_y_cancelaciones', range: this.dateRange() },
+      session
+        ? { base: `${base}_sesion_${session}`, range: null }
+        : { base, range: this.dateRange() },
       this.exporting,
     );
   }

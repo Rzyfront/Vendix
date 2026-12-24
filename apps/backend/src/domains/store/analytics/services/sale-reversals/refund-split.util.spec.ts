@@ -1,0 +1,69 @@
+import { type RefundPayout, type RefundToSplit, splitRefund } from './refund-split.util';
+import type { SalePayment } from './sale-reversals.types';
+
+const at = (hhmm: string) => new Date(`2026-12-10T${hhmm}:00Z`);
+const CASH: SalePayment = { id: 1, at: at('10:00'), amount: 60000, method: 'Efectivo', is_cash: true };
+const CARD: SalePayment = { id: 2, at: at('10:00'), amount: 40000, method: 'Tarjeta', is_cash: false };
+const sale = (payments: SalePayment[], state = 'refunded') => ({ state, payments });
+const refund = (partial: Partial<RefundToSplit> = {}): RefundToSplit => ({
+  id: 9, created_at: at('12:00'), amount: 100000, withholding: 0, refund_method: 'original_payment',
+  payment_id: 1, payment_method: 'Efectivo', payment_is_cash: true, ...partial,
+});
+const payout = (partial: Partial<RefundPayout> = {}): RefundPayout => ({
+  order_id: 1, reference: 'refund:9', payment_id: 1, method: 'Efectivo', amount: 60000,
+  in_cash: true, created_at: at('12:00'), ...partial,
+});
+const BOTH = { other: 40000, paid_by: ['Efectivo', 'Tarjeta'] };
+
+describe('QUI-1378 · reparto de una devolución entre efectivo y otros medios', () => {
+  it('venta mixta: da igual cuál se cobró primero', () => {
+    expect(splitRefund(refund(), sale([CASH, CARD]), [payout()])).toEqual(BOTH);
+    const cardFirst = [{ ...CARD, id: 1 }, { ...CASH, id: 2 }];
+    const linkedToCard = refund({ payment_id: 1, payment_method: 'Tarjeta', payment_is_cash: false });
+    expect(splitRefund(linkedToCard, sale(cardFirst), [payout({ payment_id: 2 })])).toEqual(BOTH);
+  });
+
+  it('sin movimientos de caja sigue la regla de la devolución: primero el efectivo', () => {
+    expect(splitRefund(refund(), sale([CASH, CARD]), [])).toEqual(BOTH);
+    expect(splitRefund(refund({ amount: 50000 }), sale([CASH, CARD]), [])).toEqual({
+      other: 0, paid_by: ['Efectivo'],
+    });
+    // An earlier refund already used the cash.
+    const before = payout({ reference: 'refund:8', created_at: at('11:00') });
+    expect(splitRefund(refund({ amount: 40000 }), sale([CASH, CARD]), [before])).toEqual({
+      other: 40000, paid_by: ['Tarjeta'],
+    });
+  });
+
+  it('con movimientos de los otros medios, el resto fue efectivo', () => {
+    const card = payout({ payment_id: 2, method: 'Tarjeta', amount: 40000, in_cash: false });
+    expect(splitRefund(refund(), sale([CASH, CARD]), [card])).toEqual(BOTH);
+  });
+
+  it('la retención no es dinero que salió', () => {
+    const transfer = refund({ withholding: 2500, refund_method: 'bank_transfer' });
+    expect(splitRefund(transfer, sale([CASH]), []).other).toBe(97500);
+    expect(splitRefund(refund({ withholding: 2500 }), sale([CASH, CARD]), [payout()]).other).toBe(37500);
+  });
+
+  it('todo en efectivo nunca es «otros medios», aunque saliera de otra caja', () => {
+    expect(splitRefund(refund(), sale([{ ...CASH, amount: 100000 }]), []).other).toBe(0);
+    expect(splitRefund(refund({ refund_method: 'cash' }), sale([CASH, CARD]), []).other).toBe(0);
+  });
+
+  it('cancelar una venta mixta deja una devolución por medio: la de tarjeta es toda tarjeta', () => {
+    const leg = refund({ amount: 40000, payment_id: 2, payment_method: 'Tarjeta', payment_is_cash: false });
+    expect(splitRefund(leg, sale([CASH, CARD], 'cancelled'), [])).toEqual({
+      other: 40000, paid_by: ['Tarjeta'],
+    });
+  });
+
+  it('con varios medios que no son efectivo y sin registro, no se inventa cuál', () => {
+    const nequi = { ...CARD, id: 3, method: 'Nequi' };
+    const { other, paid_by } = splitRefund(
+      refund({ amount: 140000 }), sale([CASH, CARD, nequi]), [payout()],
+    );
+    expect(other).toBe(80000);
+    expect(paid_by).toEqual(['Efectivo', 'Medio de pago original']);
+  });
+});

@@ -17,6 +17,8 @@ import {
 } from '../components/cash-session-report.component';
 import {
   inBothGroupsNote,
+  REVERSALS_FAILED_NOTE,
+  unassignedNote,
   type CashSessionCloseReport,
   type SessionReversalKind,
 } from './pos-cash-register.service';
@@ -330,6 +332,7 @@ export class CashSessionReportPrintService {
             reversalGroup('Devueltas', 'refund', rv.refunds) +
             (rv.show_detail && rv.more > 0 ? empty(`y ${rv.more} más`) : '') +
             (rv.in_both > 0 ? empty(inBothGroupsNote(rv.in_both)) : '') +
+            (rv.unassigned > 0 ? empty(unassignedNote(rv.unassigned)) : '') +
             table(
               (rv.money.cash_out > 0 ? row('Salió de la caja en efectivo', fmt(rv.money.cash_out)) : '') +
                 (rv.money.other_out > 0 ? row('Devuelto por otros medios', fmt(rv.money.other_out)) : '') +
@@ -343,7 +346,9 @@ export class CashSessionReportPrintService {
                 )}${fmt(rv.unexplained.total)}</div>`
               : ''),
         )
-      : '';
+      : r.reversals_failed
+        ? section('Canceladas y devueltas', empty(REVERSALS_FAILED_NOTE))
+        : '';
 
     // QUI-1288 — solo con «Incluir productos vendidos en el cierre» activa.
     const ps = r.products_sold;

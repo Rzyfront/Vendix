@@ -118,13 +118,21 @@ export interface ReversalRow {
   cost: number | null;
   refund_id: number | null;
   refund_method: string | null;
-  /** The method behind «Medio de pago original», when the refund says which payment. */
-  refund_paid_by: string | null;
-  /** The refund gave the money back in cash. */
-  refund_in_cash: boolean;
+  /** The methods behind «Medio de pago original», when they are known. */
+  refund_paid_by: string[];
+  /** Money of the refund given back by methods other than cash. */
+  refund_other: number;
   /** Minutes between collecting the sale and giving the money back. */
   minutes_since_payment: number | null;
   items: RefundedItem[];
+}
+
+export interface SalePayment {
+  id: number;
+  at: Date | null;
+  amount: number;
+  method: string | null;
+  is_cash: boolean;
 }
 
 export interface SaleContext {
@@ -139,7 +147,7 @@ export interface SaleContext {
   paid_at: Date | null;
   payment_methods: string[];
   /** Money received for the sale, to know what had really entered. */
-  payments: Array<{ at: Date | null; amount: number }>;
+  payments: SalePayment[];
   paid_in_cash: boolean;
   table_name: string | null;
   /** Closings of the cash sessions the sale went through. */

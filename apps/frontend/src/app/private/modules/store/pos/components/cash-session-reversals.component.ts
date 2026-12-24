@@ -28,6 +28,7 @@ import {
   SessionReversalItem,
   SessionReversalKind,
   inBothGroupsNote,
+  unassignedNote,
 } from '../services/pos-cash-register.service';
 
 const PAGE_SIZE = 20;
@@ -164,6 +165,10 @@ const OUTCOMES: { value: ReversalOutcome; label: string }[] = [
 
       @if (t.in_both > 0 && !onlyUnexplained()) {
         <p class="crv-meta" data-testid="reversals-in-both">{{ inBothNote(t.in_both) }}</p>
+      }
+
+      @if (t.unassigned > 0) {
+        <p class="crv-meta" data-testid="reversals-unassigned">{{ unassignedNote(t.unassigned) }}</p>
       }
 
       @if (moneyLines().length) {
@@ -356,6 +361,7 @@ export class CashSessionReversalsComponent {
 
   readonly outcomes = OUTCOMES;
   readonly inBothNote = inBothGroupsNote;
+  readonly unassignedNote = unassignedNote;
   readonly lists = signal<Record<SessionReversalKind, ListState>>({
     cancellation: EMPTY,
     refund: EMPTY,

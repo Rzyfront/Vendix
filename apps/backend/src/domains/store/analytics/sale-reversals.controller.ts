@@ -246,10 +246,13 @@ export class SaleReversalsController {
       },
     ];
 
-    await emitReportExport(res, 'devoluciones_y_cancelaciones', sheets, {
+    // A cash session ignores the period: the file does not name one.
+    const session = query.cash_session_id;
+    const base = 'devoluciones_y_cancelaciones';
+    await emitReportExport(res, session ? `${base}_sesion_${session}` : base, sheets, {
       title: 'Devoluciones y cancelaciones',
       tz,
-      range: query,
+      range: session ? undefined : query,
       filters,
     });
   }

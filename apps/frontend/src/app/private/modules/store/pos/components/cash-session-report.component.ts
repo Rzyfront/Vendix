@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, input } from '@an
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
-import { CashSessionCloseReport } from '../services/pos-cash-register.service';
+import { CashSessionCloseReport, REVERSALS_FAILED_NOTE } from '../services/pos-cash-register.service';
 
 /**
  * Etiquetas de método de pago: el backend manda `method` crudo, sin label.
@@ -339,6 +339,9 @@ export function cashDiffLabel(diff: number | null | undefined): string {
         @if (cancelled(); as c) {
           <div class="csr-row"><span>{{ r.reversals ? 'Cobradas y luego anuladas' : 'Canceladas / reembolsadas' }} ({{ c.count }})</span><span class="csr-num">{{ c.total | currency }}</span></div>
         }
+        @if (r.reversals_failed) {
+          <p class="csr-empty" role="status" data-testid="reversals-failed">{{ reversalsFailedNote }}</p>
+        }
       </section>
 
       @if (!hasNew()) {
@@ -474,6 +477,7 @@ export function cashDiffLabel(diff: number | null | undefined): string {
   ],
 })
 export class CashSessionReportComponent {
+  readonly reversalsFailedNote = REVERSALS_FAILED_NOTE;
   readonly report = input.required<CashSessionCloseReport>();
 
   private readonly settings = inject(StoreSettingsFacade);

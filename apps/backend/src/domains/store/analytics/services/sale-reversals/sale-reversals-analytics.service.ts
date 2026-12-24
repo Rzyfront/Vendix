@@ -35,6 +35,7 @@ import {
   REVERSAL_REASON_LABELS,
 } from '../../utils/reversal-reason.util';
 import { type OrderSessions, sessionOfCancellation, type SessionWindow } from './cash-session-attribution';
+import { paysOriginalMethod, type RefundPayout, splitRefund } from './refund-split.util';
 import { buildReviewSignals } from './sale-reversals.signals';
 import {
   deliveryStateOf,
@@ -144,10 +145,12 @@ interface RefundRow {
   created_at: Date;
   amount: Money;
   tax_refund: Money;
+  withholding_reversed: Money;
   reason: string | null;
   refund_method: string | null;
   person_id: number | null;
   person_name: string | null;
+  payment_id: number | null;
   payment_paid_at: Date | null;
   payment_method: string | null;
   payment_is_cash: boolean | null;
@@ -180,6 +183,7 @@ interface SaleRow {
 }
 
 interface PaymentRow {
+  id: number;
   order_id: number;
   paid_at: Date | null;
   collector_id: number | null;
@@ -447,6 +451,8 @@ export class SaleReversalsAnalyticsService {
     rows: ReversalRow[];
     sales: ReadonlyMap<number, SaleContext>;
     truncated: boolean;
+    /** Orders cancelled during the session that no cash register can claim. */
+    unassigned: number;
   }> {
     const movements = await this.prisma.cash_register_movements.findMany({
       where: { session_id: session.id, type: 'refund', reference: { startsWith: 'refund:' } },
@@ -462,7 +468,7 @@ export class SaleReversalsAnalyticsService {
       refundIds: refunds.map((r) => r.id),
     });
     const cancelled = dataset.rows.filter((r) => r.kind === 'cancellation');
-    if (!cancelled.length) return dataset;
+    if (!cancelled.length) return { ...dataset, unassigned: 0 };
 
     const orderIds = unique(cancelled.map((r) => r.order_id));
     const [sessions, links] = await Promise.all([
@@ -502,12 +508,17 @@ export class SaleReversalsAnalyticsService {
       }
       orders.set(link.order_id, order);
     }
+    const owner = new Map(
+      cancelled.map((r) => [r.key, sessionOfCancellation(r, sessions, orders)]),
+    );
+    const orphans = cancelled.filter(
+      (r) =>
+        owner.get(r.key) === null && !r.tags.includes('bulk') && !r.tags.includes('automatic'),
+    );
     return {
       ...dataset,
-      rows: dataset.rows.filter(
-        (r) =>
-          r.kind === 'refund' || sessionOfCancellation(r, sessions, orders) === session.id,
-      ),
+      rows: dataset.rows.filter((r) => r.kind === 'refund' || owner.get(r.key) === session.id),
+      unassigned: unique(orphans.map((r) => r.order_id)).length,
     };
   }
 
@@ -761,8 +772,8 @@ export class SaleReversalsAnalyticsService {
         ORDER BY e.created_at DESC LIMIT ${cap}`),
       // The same rows as «Reembolsos».
       this.read<RefundRow>(Prisma.sql`
-        SELECT r.id, r.order_id, r.created_at, r.amount, r.tax_refund, r.reason,
-          r.refund_method, u.id AS person_id, ${fullName('u')} AS person_name,
+        SELECT r.id, r.order_id, r.created_at, r.amount, r.tax_refund,
+          r.withholding_reversed, r.reason, r.payment_id, r.refund_method, u.id AS person_id, ${fullName('u')} AS person_name,
           p.paid_at AS payment_paid_at,
           COALESCE(spm.display_name, sys.display_name) AS payment_method,
           (sys.type::text = 'cash') AS payment_is_cash, s.closed_at AS session_closed_at
@@ -814,10 +825,11 @@ export class SaleReversalsAnalyticsService {
       ...partialItemIds,
       ...refundLines.map((l) => l.order_item_id),
     ]);
-    const [events, kitchen, sales] = await Promise.all([
+    const [events, kitchen, sales, payouts] = await Promise.all([
       this.itemEvents(storeId, unique(lines.map((l) => l.order_id))),
       this.kitchenTimes(storeId, detail ? itemIds : []),
       this.saleContexts(storeId, detail ? orderIds : [], refunds),
+      this.refundPayouts(storeId, detail ? refunds : []),
     ]);
     const recipeCosts = await this.recipeCosts(
       storeId,
@@ -928,6 +940,15 @@ export class SaleReversalsAnalyticsService {
       const items = (linesByRefund.get(refund.id) ?? []).map((line) =>
         refundedItem(line, kitchen.get(line.order_item_id), refund.created_at),
       );
+      const split = splitRefund(
+        {
+          ...refund,
+          amount: num(refund.amount),
+          withholding: num(refund.withholding_reversed),
+        },
+        sales.get(refund.order_id),
+        payouts.get(refund.order_id) ?? [],
+      );
       const paidAt = refund.payment_paid_at ?? sales.get(refund.order_id)?.paid_at ?? null;
       rows.push({
         ...emptyRow(),
@@ -952,10 +973,8 @@ export class SaleReversalsAnalyticsService {
         refund_method: refund.refund_method
           ? (METHOD_LABELS[refund.refund_method] ?? refund.refund_method)
           : null,
-        refund_paid_by: refund.refund_method?.startsWith('original')
-          ? (refund.payment_method ?? null)
-          : null,
-        refund_in_cash: refundInCash(refund, sales.get(refund.order_id)),
+        refund_paid_by: split.paid_by,
+        refund_other: split.other,
         minutes_since_payment:
           paidAt && refund.created_at >= paidAt
             ? Math.round((refund.created_at.getTime() - paidAt.getTime()) / 60_000)
@@ -1214,6 +1233,34 @@ export class SaleReversalsAnalyticsService {
     }
   }
 
+  /** What the refunds of those orders took out of any cash session, by order. */
+  private async refundPayouts(
+    storeId: number,
+    refunds: readonly RefundRow[],
+  ): Promise<Map<number, RefundPayout[]>> {
+    const orderIds = unique(
+      refunds.filter((r) => paysOriginalMethod(r.refund_method)).map((r) => r.order_id),
+    );
+    if (!orderIds.length) return new Map();
+    const rows = await this.read<Omit<RefundPayout, 'amount'> & { amount: Money }>(Prisma.sql`
+      SELECT m.order_id, m.reference, m.payment_id, ABS(m.amount) AS amount, m.created_at,
+        COALESCE(m.payment_method = 'cash', FALSE) AS in_cash,
+        COALESCE(spm.display_name, sys.display_name) AS method
+      FROM cash_register_movements m
+      LEFT JOIN payments p ON p.id = m.payment_id
+      LEFT JOIN store_payment_methods spm ON spm.id = p.store_payment_method_id
+      LEFT JOIN system_payment_methods sys ON sys.id = spm.system_payment_method_id
+      WHERE m.store_id = ${storeId} AND m.type::text = 'refund'
+        AND m.order_id = ANY(${orderIds}::int[])
+      ORDER BY m.id`);
+    const byOrder = new Map<number, RefundPayout[]>();
+    for (const row of rows) {
+      const payout = { ...row, amount: num(row.amount) };
+      byOrder.set(row.order_id, [...(byOrder.get(row.order_id) ?? []), payout]);
+    }
+    return byOrder;
+  }
+
   private async saleContexts(
     storeId: number,
     orderIds: number[],
@@ -1236,7 +1283,7 @@ export class SaleReversalsAnalyticsService {
           ON su.id = COALESCE(o.seller_user_id, o.created_by_user_id, ses.opened_by)
         WHERE o.store_id = ${storeId} AND o.id = ANY(${orderIds}::int[])`),
       this.read<PaymentRow>(Prisma.sql`
-        SELECT p.order_id, COALESCE(p.paid_at, p.created_at) AS paid_at,
+        SELECT p.id, p.order_id, COALESCE(p.paid_at, p.created_at) AS paid_at,
           u.id AS collector_id, ${fullName('u')} AS collector_name,
           COALESCE(spm.display_name, sys.display_name) AS method, p.amount,
           COALESCE(sys.type::text = 'cash', FALSE) AS is_cash
@@ -1295,7 +1342,13 @@ export class SaleReversalsAnalyticsService {
       const sale = sales.get(p.order_id);
       if (!sale) continue;
       sale.paid_at ??= p.paid_at;
-      sale.payments.push({ at: p.paid_at, amount: num(p.amount) });
+      sale.payments.push({
+        id: p.id,
+        at: p.paid_at,
+        amount: num(p.amount),
+        method: p.method,
+        is_cash: p.is_cash,
+      });
       if (p.collector_id && (!sale.collector || sale.collector.id === 0)) {
         sale.collector = {
           id: p.collector_id,
@@ -1349,17 +1402,11 @@ function emptyRow(): ReversalRow {
     cost: null,
     refund_id: null,
     refund_method: null,
-    refund_paid_by: null,
-    refund_in_cash: false,
+    refund_paid_by: [],
+    refund_other: 0,
     minutes_since_payment: null,
     items: [],
   };
-}
-
-/** Paid back in cash. Without a payment on it, only when the sale was all cash. */
-function refundInCash(refund: RefundRow, sale: SaleContext | undefined): boolean {
-  if (!refund.refund_method?.startsWith('original')) return refund.refund_method === 'cash';
-  return refund.payment_is_cash ?? (!!sale?.paid_in_cash && sale.payment_methods.length <= 1);
 }
 
 function refundedItem(

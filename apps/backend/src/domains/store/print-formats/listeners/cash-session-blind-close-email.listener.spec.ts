@@ -200,6 +200,7 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
     refunds: { count: 1, total: 10000, tax: 1597 },
     money: { cash_out: 10000, other_out: 0, never_entered: 80000 },
     in_both: 2,
+    unassigned: 0,
     unexplained: { count: 1, total: 25000 },
     show_detail: true,
     rows: [
@@ -236,6 +237,15 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
 
   it('sin nada cancelado ni devuelto el correo no cambia', () => {
     expect(text()).not.toContain('CANCELADAS Y DEVUELTAS');
+  });
+
+  it('dice si no se pudieron cargar y si alguna no tiene caja', () => {
+    const failed = buildBlindCloseEmail({
+      report: { ...REPORT, reversals_failed: true }, storeName: 'T', openedAt: 'a', closedAt: 'b',
+    }).text;
+    expect(failed).toContain('No se pudieron cargar las canceladas y devueltas');
+    expect(text({ ...REVERSALS, unassigned: 1 })).toContain('1 cancelación de este turno no tiene caja identificada');
+    expect(text(REVERSALS)).not.toContain('caja identificada');
   });
 });
 
