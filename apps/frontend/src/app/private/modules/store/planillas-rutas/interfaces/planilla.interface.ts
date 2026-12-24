@@ -91,6 +91,15 @@ export interface DispatchNoteItemSummary {
   total_price: string | number;
   product?: { id: number; name: string } | null;
   product_variant?: { id: number; name?: string | null; sku?: string | null } | null;
+  /** Serials dispatched on the line (absent when it has none). */
+  serials?: Array<{ id: number; serial_number: string }>;
+}
+
+/** Combined collection: amount per payment method. */
+export interface StopPaymentBreakdown {
+  cash?: number;
+  transfer?: number;
+  card?: number;
 }
 
 export interface DispatchNoteSummary {
@@ -169,6 +178,8 @@ export interface DispatchRouteStop {
   withholding_breakdown?: { retefuente?: number; reteiva?: number; reteica?: number } | null;
   credit_amount: string | number;
   payment_method?: string | null;
+  /** Set only when the customer paid with several methods. */
+  payment_breakdown?: StopPaymentBreakdown | null;
   notes?: string | null;
   settled_at?: string | null;
   released_at?: string | null;
@@ -315,6 +326,8 @@ export interface PartialStopItemDto {
   reason_note?: string;
   disposition: PartialItemDisposition;
   disposition_reason?: string;
+  /** Serials that were not delivered (lines dispatched with serials). */
+  serial_number_ids?: number[];
 }
 
 export interface SettleStopDto {
@@ -327,7 +340,10 @@ export interface SettleStopDto {
   withholding_amount?: number;
   withholding_breakdown?: { retefuente?: number; reteiva?: number; reteica?: number };
   payment_method?: string;
+  payment_breakdown?: StopPaymentBreakdown;
   notes?: string;
+  /** Why the customer rejected it. */
+  reason?: string;
 }
 
 export interface CreateStopDto {

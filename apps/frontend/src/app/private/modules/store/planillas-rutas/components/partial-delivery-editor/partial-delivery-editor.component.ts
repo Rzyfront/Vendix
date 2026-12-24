@@ -36,6 +36,8 @@ interface LineState {
   note: string;
   disposition: PartialItemDisposition;
   dispositionReason: string;
+  /** Serials marked as not delivered. */
+  serials: number[];
 }
 
 let editorSeq = 0;
@@ -89,6 +91,28 @@ const fromCents = (c: number): number => c / 100;
               class="w-full px-2 py-2 text-sm border border-border rounded-md bg-surface text-text-primary focus:ring-1 focus:ring-primary-600 focus:border-primary-600"
             />
           </div>
+
+          @if (asksSerials(line)) {
+            <fieldset [attr.data-testid]="'serials_' + line.id">
+              <legend class="block text-xs font-medium text-text-secondary mb-1">
+                Seriales no entregados ({{ state(line.id).serials.length }} de
+                {{ state(line.id).qty }})
+              </legend>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3">
+                @for (serial of line.serials; track serial.id) {
+                  <label class="flex min-h-11 items-center gap-2 text-sm text-text-primary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      class="h-4 w-4 flex-shrink-0"
+                      [checked]="state(line.id).serials.includes(serial.id)"
+                      (change)="toggleSerial(line.id, serial.id)"
+                    />
+                    <span class="min-w-0 break-all">{{ serial.serial_number }}</span>
+                  </label>
+                }
+              </div>
+            </fieldset>
+          }
 
           @if (state(line.id).qty > 0) {
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -186,6 +210,11 @@ const fromCents = (c: number): number => c / 100;
               La orden ya está pagada: no hay nada que recaudar.
             }
           </p>
+          @if (cardDue() === 0 && undeliveredAmount() > 0) {
+            <p class="text-xs text-amber-700" data-testid="prepaid_refund_due">
+              Hay {{ undeliveredAmount() | currency }} por devolver al cliente. Regístralo en la orden.
+            </p>
+          }
         } @else {
           <p class="text-[11px] font-bold uppercase tracking-wide text-text-secondary">
             Recaudo
@@ -276,6 +305,7 @@ export class PartialDeliveryEditorComponent {
     note: '',
     disposition: 'restock',
     dispositionReason: '',
+    serials: [],
   };
 
   readonly pendingNum = computed(() =>
@@ -336,6 +366,9 @@ export class PartialDeliveryEditorComponent {
       if (s.qty > dispatched) {
         errs.push(`${this.itemName(line)}: no puede superar lo despachado (${dispatched}).`);
       }
+      if (this.asksSerials(line) && s.serials.length !== s.qty) {
+        errs.push(`${this.itemName(line)}: elige ${s.qty} serial(es) no entregado(s).`);
+      }
       if (s.qty > 0 && s.disposition === 'discard' && !s.dispositionReason.trim()) {
         errs.push(`${this.itemName(line)}: indica el motivo para desechar.`);
       }
@@ -361,6 +394,7 @@ export class PartialDeliveryEditorComponent {
       };
       if (s.note.trim()) dto.reason_note = s.note.trim();
       if (s.disposition === 'discard') dto.disposition_reason = s.dispositionReason.trim();
+      if (this.asksSerials(line)) dto.serial_number_ids = s.serials;
       partial_items.push(dto);
     }
     return {
@@ -390,7 +424,26 @@ export class PartialDeliveryEditorComponent {
   }
 
   unitValue(line: DispatchNoteItemSummary): number {
-    return Number(line.unit_price) || 0;
+    const dispatched = Number(line.dispatched_quantity) || 0;
+    // What the customer pays per unit: with tax and discount, like the totals below.
+    return dispatched > 0
+      ? fromCents(Math.round(toCents(Number(line.total_price)) / dispatched))
+      : Number(line.unit_price) || 0;
+  }
+
+  /** Part of a line with serials comes back: the user says which ones. */
+  asksSerials(line: DispatchNoteItemSummary): boolean {
+    const qty = this.state(line.id).qty;
+    return qty > 0 && qty < (line.serials?.length ?? 0);
+  }
+
+  toggleSerial(id: number, serialId: number): void {
+    const { serials } = this.state(id);
+    this.patch(id, {
+      serials: serials.includes(serialId)
+        ? serials.filter((s) => s !== serialId)
+        : [...serials, serialId],
+    });
   }
 
   private patch(id: number, change: Partial<LineState>): void {
