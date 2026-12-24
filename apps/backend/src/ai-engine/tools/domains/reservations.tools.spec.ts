@@ -1116,6 +1116,42 @@ describe('reservations.tools · contrato T4', () => {
       expect(deps.reservationsService.confirm).not.toHaveBeenCalled();
     });
 
+    it('un rechazo solo dice «no aplicado» si la reserva releída sigue igual', async () => {
+      const { deps, tools } = buildTools();
+      const refuse = () =>
+        deps.reservationsService.complete.mockRejectedValueOnce(
+          new BadRequestException('No se puede completar.'),
+        );
+      const args = { booking_id: 81, action: 'complete' };
+
+      deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      refuse();
+      expect((await run(tools, 'transition_booking', args)).error_code).toBe(
+        'INVALID_ARGS',
+      );
+
+      deps.reservationsService.findOne
+        .mockResolvedValueOnce(BOOKING_ROW)
+        .mockResolvedValueOnce({ ...BOOKING_ROW, status: 'completed' });
+      refuse();
+      expect(
+        (await run(tools, 'transition_booking', args)).error_code,
+      ).toBeUndefined();
+    });
+
+    it('cancelar rechazado queda por verificar: pudo cerrar enlaces de pago', async () => {
+      const { deps, tools } = buildTools();
+      deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      deps.reservationsService.cancel.mockRejectedValue(
+        new BadRequestException('No se puede cancelar.'),
+      );
+      const answer = await run(tools, 'transition_booking', {
+        booking_id: 81,
+        action: 'cancel',
+      });
+      expect(answer.error_code).toBeUndefined();
+    });
+
     it('(c) el service lanza → {error, next_step}', async () => {
       const { deps, tools } = buildTools();
       deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
@@ -1344,6 +1380,27 @@ describe('reservations.tools · contrato T4', () => {
         deps.reservationsService.approveRescheduleRequest,
       ).toHaveBeenCalledWith(5, { decidedByUserId: 9 });
     });
+
+    it.each([
+      ['pending', 'INVALID_ARGS'],
+      ['rejected', undefined],
+    ])(
+      'approve rechazado y solicitud releída %s → código %s',
+      async (status, code) => {
+        const { deps, tools } = buildTools();
+        deps.reservationsService.getRescheduleRequestForAgent
+          .mockResolvedValueOnce(REQUEST_ROW)
+          .mockResolvedValueOnce({ ...REQUEST_ROW, status });
+        deps.reservationsService.approveRescheduleRequest.mockRejectedValue(
+          new BadRequestException('La solicitud venció.'),
+        );
+        const answer = await run(tools, 'reschedule_booking', {
+          action: 'approve',
+          request_id: 5,
+        });
+        expect(answer.error_code).toBe(code);
+      },
+    );
 
     it('(e) preview reject: warning con motivo que recibe el cliente', async () => {
       const { deps, tools } = buildTools();

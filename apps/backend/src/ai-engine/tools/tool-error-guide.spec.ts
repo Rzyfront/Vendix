@@ -3,11 +3,13 @@ import { ErrorCodes, VendixHttpException } from '../../common/errors';
 import {
   httpErrorMessage,
   isReadableSpanish,
+  refusedWrite,
   toolErrorMessage,
   toolFailure,
   withToolNextStep,
 } from './tool-error-guide';
 import { TOOL_ERROR_MESSAGES_ES } from './tool-error-messages.es';
+import { normalizeToolResult } from './tool-result.normalizer';
 
 describe('tool-error-guide', () => {
   it('a missing cash session offers to open it', () => {
@@ -18,6 +20,21 @@ describe('tool-error-guide', () => {
     expect(failure.error_code).toBe('CASH_SESSION_REQUIRED_001');
     expect(failure.next_step).toContain('¿La abro con qué base?');
     expect(failure.next_step).toContain('open_cash_session');
+  });
+
+  it('a refused write says it was not applied; an unknown failure never does', () => {
+    const say = 'El periodo no se creó.';
+    const refused = refusedWrite(new NotFoundException('No existe'), say);
+    expect(refused.next_step).toBe(say);
+    expect(
+      normalizeToolResult(JSON.stringify(refused), { write: true }),
+    ).toMatchObject({ status: 'recoverable_error', effect_status: 'not_applied' });
+
+    const unknown = refusedWrite(new Error('ECONNRESET'), say);
+    expect(JSON.stringify(unknown)).not.toContain(say);
+    expect(
+      normalizeToolResult(JSON.stringify(unknown), { write: true }),
+    ).toMatchObject({ status: 'unknown_effect', effect_status: 'unknown' });
   });
 
   it('a refused HTTP response never shows its status or raw body', () => {

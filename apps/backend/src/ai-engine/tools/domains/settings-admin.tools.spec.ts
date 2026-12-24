@@ -4,6 +4,7 @@ import {
   SettingsAdminToolDeps,
 } from './settings-admin.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 
 /**
  * Pasos 7+12 track B — contrato F-82..F-94 settings-admin (6 reads P0 +
@@ -831,6 +832,33 @@ describe('settings-admin.tools · F-82..F-94', () => {
         message: 'Se otorgan: store:orders:create.',
         domain: 'settings-admin',
       });
+    });
+
+    it.each(['system', 'organization'])(
+      'sad: un rol de alcance %s no llega a la tarjeta y dice qué hacer',
+      async (scope) => {
+        const { tools, deps } = buildTools();
+        deps.rolesService.findOne.mockResolvedValue({ ...ROLES[0], scope });
+        const out = await preview(tools, 'assign_role_permissions', {
+          role_id: 2,
+          permission_ids: [12],
+        });
+        expect(out.status).toBe('error');
+        expect(out.message).toMatch('create_store_role');
+      },
+    );
+
+    it('sad: si el servicio rechaza el rol, queda como no aplicado', async () => {
+      const { tools, deps } = buildTools();
+      deps.rolesService.assignPermissions.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.ROLE_SCOPE_001),
+      );
+      const out = await run(tools, 'assign_role_permissions', {
+        role_id: 2,
+        permission_ids: [12],
+      });
+      expect(out.error_code).toBe('ROLE_SCOPE_001');
+      expect(out.next_step).toMatch('create_store_role');
     });
 
     it('happy: otorga y devuelve el rol', async () => {

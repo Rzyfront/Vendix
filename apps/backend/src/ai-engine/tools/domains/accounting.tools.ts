@@ -23,7 +23,7 @@ import { CreateJournalEntryDto } from '../../../domains/store/accounting/journal
 import { CreateFiscalPeriodDto } from '../../../domains/store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
 import { CreateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/create-account.dto';
 import { UpdateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/update-account.dto';
-import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { refusedWrite, toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
 
 /**
@@ -1839,6 +1839,7 @@ export function createAccountingTools(
         if (!resolved.ok) {
           return {
             error: resolved.message,
+            error_code: 'INVALID_ARGS',
             ...(resolved.nextStep && { next_step: resolved.nextStep }),
           };
         }
@@ -1862,11 +1863,10 @@ export function createAccountingTools(
               'Asiento creado en borrador. Para contabilizarlo usa post_journal_entry citando este ID.',
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El asiento no se creó. Verifica con list_fiscal_periods que el periodo siga abierto y con find_puc_account que las cuentas existan.',
-          };
+          return refusedWrite(
+            error,
+            'El asiento no se creó. Verifica con list_fiscal_periods que el periodo siga abierto y con find_puc_account que las cuentas existan.',
+          );
         }
       }),
     },
@@ -1907,6 +1907,13 @@ export function createAccountingTools(
             `El asiento está ${entry.status}: solo se contabilizan borradores. Revisa su estado con get_journal_entry.`,
           );
         }
+        const period = entry.fiscal_period;
+        if (period?.status && period.status !== 'open') {
+          return writePreviewError(
+            entrySubject(entry),
+            `El periodo «${period.name}» no está abierto, así que el asiento no se puede contabilizar. Mira los periodos con list_fiscal_periods; reabrir un mes lo pide la persona (reopen_fiscal_period).`,
+          );
+        }
         return {
           status: 'ok',
           target: entrySubject(entry),
@@ -1934,6 +1941,7 @@ export function createAccountingTools(
         if (!resolved.ok) {
           return {
             error: resolved.message,
+            error_code: 'INVALID_ARGS',
             ...(resolved.nextStep && { next_step: resolved.nextStep }),
           };
         }
@@ -1941,6 +1949,7 @@ export function createAccountingTools(
         if (entry.status !== 'draft') {
           return {
             error: `El asiento ${entry.entry_number ?? entry.id} ya no está en borrador (estado actual: ${entry.status}). No se posteó nada.`,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Revisa el estado vigente con get_journal_entry antes de proponer de nuevo.',
           };
@@ -1959,11 +1968,10 @@ export function createAccountingTools(
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El asiento no se posteó. Si el periodo se cerró entre la propuesta y la aprobación, mueve el asiento a un periodo abierto.',
-          };
+          return refusedWrite(
+            error,
+            'El asiento no se posteó. Si el periodo se cerró entre la propuesta y la aprobación, mueve el asiento a un periodo abierto.',
+          );
         }
       }),
     },
@@ -2043,6 +2051,7 @@ export function createAccountingTools(
         if (!checked.ok) {
           return {
             error: `${checked.message} No se anuló nada.`,
+            error_code: 'INVALID_ARGS',
             ...(checked.nextStep && { next_step: checked.nextStep }),
           };
         }
@@ -2078,11 +2087,10 @@ export function createAccountingTools(
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El asiento no se anuló. Revisa su estado con get_journal_entry.',
-          };
+          return refusedWrite(
+            error,
+            'El asiento no se anuló. Revisa su estado con get_journal_entry.',
+          );
         }
       }),
     },
@@ -2176,6 +2184,7 @@ export function createAccountingTools(
         if (!validated.ok) {
           return {
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Corrige los campos (nombre, inicio < fin, formato YYYY-MM-DD) y vuelve a proponer.',
           };
@@ -2193,11 +2202,10 @@ export function createAccountingTools(
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El periodo no se creó. Si otro usuario creó un periodo solapado entre la propuesta y la aprobación, revisa list_fiscal_periods.',
-          };
+          return refusedWrite(
+            error,
+            'El periodo no se creó. Si otro usuario creó un periodo solapado entre la propuesta y la aprobación, revisa list_fiscal_periods.',
+          );
         }
       }),
     },
@@ -2279,6 +2287,7 @@ export function createAccountingTools(
         if (!fiscal_period_id) {
           return {
             error: 'fiscal_period_id inválido.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Resuelve el periodo con list_fiscal_periods.',
           };
         }
@@ -2291,12 +2300,14 @@ export function createAccountingTools(
         if (!period) {
           return {
             error: `No existe el periodo fiscal ${fiscal_period_id}. No se cerró nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Verifica el ID con list_fiscal_periods.',
           };
         }
         if (period.status !== 'open') {
           return {
             error: `El periodo "${period.name}" ya está ${period.status}. No se cerró nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Elige un periodo abierto con list_fiscal_periods.',
           };
         }
@@ -2316,11 +2327,10 @@ export function createAccountingTools(
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El periodo no se cerró. Si entraron borradores entre la propuesta y la aprobación, contabilízalos o elimínalos primero.',
-          };
+          return refusedWrite(
+            error,
+            'El periodo no se cerró. Si entraron borradores entre la propuesta y la aprobación, contabilízalos o elimínalos primero.',
+          );
         }
       }),
     },
@@ -2454,6 +2464,7 @@ export function createAccountingTools(
         if (!validated.ok) {
           return {
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Corrige los campos (código, nombre, tipo, naturaleza) y vuelve a proponer.',
           };
@@ -2479,11 +2490,10 @@ export function createAccountingTools(
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'La cuenta no se creó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
-          };
+          return refusedWrite(
+            error,
+            'La cuenta no se creó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
+          );
         }
       }),
     },
@@ -2632,6 +2642,7 @@ export function createAccountingTools(
         if (!account_id) {
           return {
             error: 'account_id inválido.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Resuelve la cuenta con find_puc_account.',
           };
         }
@@ -2644,6 +2655,7 @@ export function createAccountingTools(
         if (!account) {
           return {
             error: `No existe la cuenta ${account_id}. No se cambió nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Verifica el ID con find_puc_account.',
           };
         }
@@ -2661,6 +2673,7 @@ export function createAccountingTools(
         if (!Object.keys(payload).length) {
           return {
             error: 'No enviaste ningún campo a cambiar. No se cambió nada.',
+            error_code: 'INVALID_ARGS',
             next_step:
               'Indica al menos uno de: code, name, parent_id, is_active, accepts_entries.',
           };
@@ -2669,6 +2682,7 @@ export function createAccountingTools(
         if (!validated.ok) {
           return {
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step: 'Corrige los campos y vuelve a proponer.',
           };
         }
@@ -2690,11 +2704,10 @@ export function createAccountingTools(
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'La cuenta no se actualizó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
-          };
+          return refusedWrite(
+            error,
+            'La cuenta no se actualizó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
+          );
         }
       }),
     },
@@ -2810,6 +2823,7 @@ export function createAccountingTools(
           return {
             error:
               'Sin organización en contexto: los mapeos se resuelven por organización y tienda.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Entra a tu tienda u organización con tu sesión y pídelo desde ahí.',
           };
         }
@@ -2818,6 +2832,7 @@ export function createAccountingTools(
         if (!mapping_key || !account_code) {
           return {
             error: 'mapping_key y account_code son obligatorios.',
+            error_code: 'INVALID_ARGS',
             next_step:
               'Lista las claves con list_account_mappings y la cuenta con find_puc_account.',
           };
@@ -2828,6 +2843,7 @@ export function createAccountingTools(
         if (!account) {
           return {
             error: `La cuenta PUC ${account_code} no existe. No se cambió nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Busca el código correcto con find_puc_account.',
           };
         }
@@ -2843,6 +2859,7 @@ export function createAccountingTools(
         if (!current) {
           return {
             error: `La clave "${mapping_key}" no existe en el catálogo. No se cambió nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Lista las claves válidas con list_account_mappings.',
           };
         }
@@ -2865,11 +2882,10 @@ export function createAccountingTools(
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El mapeo no se actualizó. Verifica la clave con list_account_mappings.',
-          };
+          return refusedWrite(
+            error,
+            'El mapeo no se actualizó. Verifica la clave con list_account_mappings.',
+          );
         }
       }),
     },
@@ -2938,6 +2954,7 @@ export function createAccountingTools(
           return {
             error:
               'Sin organización en contexto: los mapeos se resuelven por organización y tienda.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Entra a tu tienda u organización con tu sesión y pídelo desde ahí.',
           };
         }
@@ -2955,6 +2972,7 @@ export function createAccountingTools(
           return {
             error:
               'Ya no hay personalizaciones que borrar (alguien las quitó entre la propuesta y la aprobación). No se cambió nada.',
+            error_code: 'INVALID_ARGS',
             next_step:
               'Verifica el estado con list_account_mappings.',
           };
@@ -2977,11 +2995,10 @@ export function createAccountingTools(
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El reset no se aplicó. Verifica el estado con list_account_mappings.',
-          };
+          return refusedWrite(
+            error,
+            'El reset no se aplicó. Verifica el estado con list_account_mappings.',
+          );
         }
       }),
     },
@@ -3068,6 +3085,7 @@ export function createAccountingTools(
         if (!failure_id) {
           return {
             error: 'No identifiqué el asiento pendiente.',
+            error_code: 'INVALID_ARGS',
             next_step:
               'Elige uno de la lista de list_entry_failures y usa su failure_ref.',
           };
@@ -3097,6 +3115,7 @@ export function createAccountingTools(
         if (failure.resolved_at) {
           return {
             error: `${shown.label}: ese asiento automático ya quedó registrado. No se encoló nada.`,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Lista los pendientes con list_entry_failures.',
           };
@@ -3118,14 +3137,16 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
+            ...refusedWrite(
+              error,
+              'El reintento no se encoló. Verifica el fallo con list_entry_failures.',
+            ),
             error: sanitizeFailureMessage(
               toolErrorMessage(error),
               failure.store_id != null
                 ? store_names.get(failure.store_id)
                 : null,
             ),
-            next_step:
-              'El reintento no se encoló. Verifica el fallo con list_entry_failures.',
           };
         }
       }),

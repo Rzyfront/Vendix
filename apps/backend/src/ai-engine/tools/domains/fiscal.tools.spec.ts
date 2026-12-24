@@ -2,7 +2,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { createFiscalTools, FiscalToolDeps } from './fiscal.tools';
 import { AIToolRegistry } from '../ai-tool-registry';
 import { RegisteredTool } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 
 /**
  * Paso 6 track A — contrato F-14 / F-16 / F-18 (reads P0 fiscal-ops).
@@ -764,6 +764,25 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
         due_date: '2026-09-20',
       });
       expect(answer.next_step).toContain('list_fiscal_obligations');
+    });
+
+    it('un rechazo del servicio lleva código; un fallo interno queda por verificar', async () => {
+      const { deps, tools } = buildTools();
+      const args = { period_year: 2026, period_month: 7 };
+
+      deps.obligationsService.generateForContext.mockRejectedValueOnce(
+        new VendixHttpException(ErrorCodes.FISCAL_PERIOD_NOT_OPEN),
+      );
+      const refused = await run(tools, 'generate_fiscal_obligations', args);
+      expect(refused.error_code).toBe('FISCAL_PERIOD_NOT_OPEN');
+      expect(refused.next_step).toBeTruthy();
+
+      deps.obligationsService.generateForContext.mockRejectedValueOnce(
+        new Error('timeout'),
+      );
+      const unknown = await run(tools, 'generate_fiscal_obligations', args);
+      expect(unknown.error).toBeTruthy();
+      expect(unknown.error_code).toBeUndefined();
     });
 
     it('mes inválido → preview error, generate intacto', async () => {

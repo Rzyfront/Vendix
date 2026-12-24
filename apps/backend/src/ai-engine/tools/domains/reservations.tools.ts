@@ -32,7 +32,7 @@ import {
   isDateOnlyBooking,
 } from '../../../domains/store/reservations/service-plans/service-plan-pricing.util';
 import { toMinutes } from '../../../common/utils/schedule-window.util';
-import { toolErrorMessage } from '../tool-error-guide';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 
 export interface ReservationsToolDeps {
   reservationsService: ReservationsService;
@@ -351,6 +351,30 @@ export function createReservationsTools(
   /** La reserva como quedó guardada, para responder con hechos. */
   const readSavedBooking = (id: number) =>
     readBack(() => reservationsService.findOne(id), compactBooking, 'get_booking');
+
+  /** A code tells Vex "nothing was applied": only when the service refused (4xx). */
+  const refusedCode = (error: unknown): { error_code?: string } => {
+    const { error_code } = toolFailure(error, 'reservations');
+    return error_code ? { error_code } : {};
+  };
+
+  /**
+   * A booking can also refuse after saving part of the change, so the code
+   * needs a second proof: read again, the booking is as it was before.
+   */
+  async function refusalCode(
+    error: unknown,
+    bookingId: number,
+    before: any,
+  ): Promise<{ error_code?: string }> {
+    const refused = refusedCode(error);
+    // Without `before` the service was never asked to change anything.
+    if (!refused.error_code || !before) return refused;
+    const footprint = (b: any) =>
+      JSON.stringify([b.status, b.provider_id, b.date, b.start_time, b.end_time]);
+    const after = await reservationsService.findOne(bookingId).catch(() => null);
+    return after && footprint(after) === footprint(before) ? refused : {};
+  }
 
   /** true si el servicio es de reserva libre; ante cualquier duda, false (comportamiento previo). */
   async function isFreeBookingService(productId: number): Promise<boolean> {
@@ -1058,6 +1082,7 @@ export function createReservationsTools(
         if (String(args.action ?? '') !== 'create') {
           return JSON.stringify({
             error: 'manage_bookings hoy solo crea (action=create).',
+            error_code: 'INVALID_ARGS',
             next_step: 'Usa action=create; para mover una cita existente usa reschedule_booking.',
           });
         }
@@ -1097,6 +1122,7 @@ export function createReservationsTools(
         if (!validated.ok) {
           return JSON.stringify({
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step: 'Corrige los campos indicados y vuelve a proponer la reserva.',
           });
         }
@@ -1104,6 +1130,7 @@ export function createReservationsTools(
         if (!dto) {
           return JSON.stringify({
             error: SERVICE_REQUIRED_MESSAGE,
+            error_code: 'INVALID_ARGS',
             next_step: 'Corrige los campos indicados y vuelve a proponer la reserva.',
           });
         }
@@ -1112,6 +1139,7 @@ export function createReservationsTools(
         if (!timing.ok) {
           return JSON.stringify({
             error: timing.message,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Pasa start_time y end_time (HH:mm): solo los servicios de uno o más días se reservan sin hora.',
           });
@@ -1138,6 +1166,7 @@ export function createReservationsTools(
               .catch(() => []);
             return JSON.stringify({
               error: `El slot ${date} ${start}–${end} se ocupó antes de aplicar.`,
+              error_code: 'INVALID_ARGS',
               alternativas: alternatives.slice(0, 8).map((slot) => ({
                 fecha: slot.date,
                 inicio: slot.start_time,
@@ -1335,6 +1364,7 @@ export function createReservationsTools(
         if (!(BOOKING_TRANSITIONS as readonly string[]).includes(action)) {
           return JSON.stringify({
             error: `action "${args.action}" no existe. Valores válidos: ${BOOKING_TRANSITIONS.join(', ')}.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Usa confirm, start, cancel, complete, no_show o check_in.',
           });
         }
@@ -1342,11 +1372,13 @@ export function createReservationsTools(
         if (!startProvider.ok) {
           return JSON.stringify({
             error: startProvider.message,
+            error_code: 'INVALID_ARGS',
             next_step: 'Quita provider_id o úsalo con action=start.',
           });
         }
+        let before: any;
         try {
-          const before: any = await reservationsService.findOne(bookingId);
+          before = await reservationsService.findOne(bookingId);
           let after: any;
           switch (action) {
             case 'confirm':
@@ -1376,6 +1408,7 @@ export function createReservationsTools(
             default:
               return JSON.stringify({
                 error: `action "${args.action}" no existe.`,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Usa confirm, start, cancel, complete, no_show o check_in.',
               });
           }
@@ -1400,6 +1433,10 @@ export function createReservationsTools(
         } catch (error: any) {
           return JSON.stringify({
             error: `No se pudo mover la reserva: ${toolErrorMessage(error)}`,
+            // Cancelling closes payment links before it can refuse.
+            ...(action === 'cancel' && before
+              ? {}
+              : await refusalCode(error, bookingId, before)),
             next_step:
               'Mira el estado actual con get_booking: se confirma desde pendiente y la llegada solo desde confirmada en tiendas de servicios u hotel. Si falta el abono, regístralo en la reserva desde el panel de Reservas.',
           });
@@ -1694,6 +1731,7 @@ export function createReservationsTools(
         if (!(RESCHEDULE_ACTIONS as readonly string[]).includes(action)) {
           return JSON.stringify({
             error: `action "${action}" no existe. Valores válidos: ${RESCHEDULE_ACTIONS.join(', ')}.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Usa reschedule, approve o reject.',
           });
         }
@@ -1702,6 +1740,7 @@ export function createReservationsTools(
           if (!Number.isFinite(bookingId) || bookingId < 1) {
             return JSON.stringify({
               error: `booking_id inválido: "${args.booking_id}".`,
+              error_code: 'INVALID_ARGS',
               next_step: 'Lista las reservas con list_bookings y usa su booking_id.',
             });
           }
@@ -1715,12 +1754,13 @@ export function createReservationsTools(
           if (!validated.ok) {
             return JSON.stringify({
               error: validated.message,
+              error_code: 'INVALID_ARGS',
               next_step: 'Corrige los campos indicados y vuelve a proponer.',
             });
           }
+          let before: any;
           try {
-            const before: any =
-              await reservationsService.findOne(bookingId);
+            before = await reservationsService.findOne(bookingId);
             if (
               !(RESCHEDULABLE_BOOKING_STATUSES as readonly string[]).includes(
                 before.status,
@@ -1728,6 +1768,7 @@ export function createReservationsTools(
             ) {
               return JSON.stringify({
                 error: `La reserva cambió a estado '${before.status}': solo se reprograma desde '${RESCHEDULABLE_BOOKING_STATUSES.join("' o '")}'.`,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Lee la reserva con get_booking para ver su estado actual.',
               });
             }
@@ -1752,6 +1793,7 @@ export function createReservationsTools(
                 .catch(() => []);
               return JSON.stringify({
                 error: `El slot ${date} ${dto.start_time}–${dto.end_time} se ocupó antes de aplicar.`,
+                error_code: 'INVALID_ARGS',
                 alternativas: alternatives.slice(0, 8).map((slot) => ({
                   fecha: slot.date,
                   inicio: slot.start_time,
@@ -1797,6 +1839,7 @@ export function createReservationsTools(
           } catch (error: any) {
             return JSON.stringify({
               error: `No se pudo reprogramar: ${toolErrorMessage(error)}`,
+              ...(await refusalCode(error, bookingId, before)),
               next_step:
                 'Lee la reserva con get_booking y verifica el slot con check_booking_availability.',
             });
@@ -1806,6 +1849,7 @@ export function createReservationsTools(
         if (!Number.isFinite(userId) || userId < 1) {
           return JSON.stringify({
             error: 'No sé qué usuario está decidiendo, y cada decisión queda a su nombre.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Inicia sesión en el panel o decide la solicitud desde Reservas.',
           });
         }
@@ -1813,6 +1857,7 @@ export function createReservationsTools(
         if (!Number.isFinite(requestId) || requestId < 1) {
           return JSON.stringify({
             error: `request_id inválido: "${args.request_id}".`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Toma el request_id de la solicitud pendiente en Reservas en el panel.',
           });
         }
@@ -1825,12 +1870,14 @@ export function createReservationsTools(
           if (!current) {
             return JSON.stringify({
               error: `La solicitud ${requestId} no existe en esta tienda.`,
+              error_code: 'INVALID_ARGS',
               next_step: 'Revisa la solicitud pendiente en el panel de Reservas y usa su request_id.',
             });
           }
           if (current.status !== 'pending') {
             return JSON.stringify({
               error: `La solicitud ya está en estado '${current.status}': solo las pendientes se deciden.`,
+              error_code: 'INVALID_ARGS',
               next_step: 'Mira con get_booking el horario actual de la reserva: esa solicitud ya no se puede decidir.',
             });
           }
@@ -1843,6 +1890,7 @@ export function createReservationsTools(
             if (!validated.ok) {
               return JSON.stringify({
                 error: validated.message,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Corrige el motivo (decision_reason) y propón la decisión con reschedule_booking.',
               });
             }
@@ -1870,6 +1918,7 @@ export function createReservationsTools(
           if (!validated.ok) {
             return JSON.stringify({
               error: validated.message,
+              error_code: 'INVALID_ARGS',
               next_step: 'Pide al usuario un motivo de al menos 3 caracteres.',
             });
           }
@@ -1889,6 +1938,12 @@ export function createReservationsTools(
         } catch (error: any) {
           return JSON.stringify({
             error: `No se pudo decidir la solicitud: ${toolErrorMessage(error)}`,
+            // Approving an expired request rejects it and then refuses.
+            ...((await reservationsService
+              .getRescheduleRequestForAgent(context.store_id as number, requestId)
+              .catch(() => null))?.status === 'pending'
+              ? refusedCode(error)
+              : {}),
             next_step: 'Revisa en el panel de Reservas si la solicitud sigue pendiente antes de decidir de nuevo.',
           });
         }
@@ -2379,6 +2434,7 @@ export function createReservationsTools(
         if (!(PROVIDER_ACTIONS as readonly string[]).includes(action)) {
           return JSON.stringify({
             error: `action "${action}" no existe. Valores válidos: ${PROVIDER_ACTIONS.join(', ')}.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Usa una de las acciones que admite manage_booking_providers.',
           });
         }
@@ -2407,6 +2463,7 @@ export function createReservationsTools(
             if (!validated.ok) {
               return JSON.stringify({
                 error: validated.message,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Corrige los campos indicados y vuelve a proponer.',
               });
             }
@@ -2430,6 +2487,7 @@ export function createReservationsTools(
             if (!validated.ok) {
               return JSON.stringify({
                 error: validated.message,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Corrige los días indicados y vuelve a proponer.',
               });
             }
@@ -2438,6 +2496,7 @@ export function createReservationsTools(
               if (businessDayBlocks(item).some((b) => isZeroLengthBlock(b.start_time, b.end_time))) {
                 return JSON.stringify({
                   error: `Día ${item.day_of_week} (${DAY_NAMES[item.day_of_week]}): ${ZERO_LENGTH_HINT}.`,
+                  error_code: 'INVALID_ARGS',
                   next_step: 'Corrige el día indicado y vuelve a proponer.',
                 });
               }
@@ -2458,6 +2517,7 @@ export function createReservationsTools(
           if (!Number.isFinite(providerId) || providerId < 1) {
             return JSON.stringify({
               error: `provider_id inválido: "${args.provider_id}".`,
+              error_code: 'INVALID_ARGS',
               next_step: 'Toma el provider_id de get_booking o de Reservas en el panel.',
             });
           }
@@ -2485,6 +2545,7 @@ export function createReservationsTools(
             if (!validated.ok) {
               return JSON.stringify({
                 error: validated.message,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Corrige los campos indicados y vuelve a proponer.',
               });
             }
@@ -2496,6 +2557,7 @@ export function createReservationsTools(
             ) {
               return JSON.stringify({
                 error: 'No hay nada que cambiar.',
+                error_code: 'INVALID_ARGS',
                 next_step:
                   'Pasa al menos uno de display_name, avatar_url, bio, is_active, sort_order o uses_store_hours.',
               });
@@ -2516,6 +2578,7 @@ export function createReservationsTools(
             if (!Number.isFinite(productId) || productId < 1) {
               return JSON.stringify({
                 error: `product_id inválido: "${args.product_id}".`,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Busca el servicio con find_products y pasa su product_id.',
               });
             }
@@ -2534,6 +2597,7 @@ export function createReservationsTools(
             if (!Number.isFinite(productId) || productId < 1) {
               return JSON.stringify({
                 error: `product_id inválido: "${args.product_id}".`,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Busca el servicio con find_products y pasa su product_id.',
               });
             }
@@ -2571,6 +2635,7 @@ export function createReservationsTools(
             if (!validated.ok) {
               return JSON.stringify({
                 error: validated.message,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Corrige el horario indicado y vuelve a proponer.',
               });
             }
@@ -2596,6 +2661,7 @@ export function createReservationsTools(
             if (!validated.ok) {
               return JSON.stringify({
                 error: validated.message,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Corrige la excepción indicada y vuelve a proponer.',
               });
             }
@@ -2603,6 +2669,7 @@ export function createReservationsTools(
             if (hoursError) {
               return JSON.stringify({
                 error: hoursError,
+                error_code: 'INVALID_ARGS',
                 next_step: 'Corrige el horario especial y vuelve a proponer.',
               });
             }
@@ -2624,6 +2691,7 @@ export function createReservationsTools(
           if (!Number.isFinite(exceptionId) || exceptionId < 1) {
             return JSON.stringify({
               error: `exception_id inválido: "${args.exception_id}".`,
+              error_code: 'INVALID_ARGS',
               next_step: 'Revisa las excepciones del prestador en Reservas en el panel y pasa exception_id.',
             });
           }
@@ -2638,6 +2706,8 @@ export function createReservationsTools(
         } catch (error: any) {
           return JSON.stringify({
             error: `No se pudo aplicar el cambio: ${toolErrorMessage(error)}`,
+            // Every action checks first and saves in one step.
+            ...refusedCode(error),
             next_step: 'Revisa en el panel de Reservas qué quedó guardado y confirma los ids del prestador, el servicio o la excepción.',
           });
         }

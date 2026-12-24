@@ -8,7 +8,11 @@ import { StoreRolesService } from '../../../domains/store/roles/store-roles.serv
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
-import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import {
+  TOOL_ERROR_NEXT_STEPS,
+  toolErrorMessage,
+  toolFailure,
+} from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
 
 /**
@@ -744,6 +748,7 @@ export function createSettingsAdminTools(
         if (!patch) {
           return {
             error: 'Sin cambios: pasa al menos un campo fiscal.',
+            error_code: 'INVALID_ARGS',
             next_step:
               'Mira los datos actuales con get_fiscal_data y envía los campos a corregir.',
           };
@@ -844,12 +849,14 @@ export function createSettingsAdminTools(
         ) {
           return {
             error: 'Áreas inválidas: usa invoicing, accounting y/o payroll.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Mira las áreas y su estado con get_fiscal_status.',
           };
         }
         if (!context.organization_id) {
           return {
             error: 'Sin organización en contexto.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Reintenta dentro de una sesión autenticada.',
           };
         }
@@ -865,6 +872,7 @@ export function createSettingsAdminTools(
         if (locked.length > 0) {
           return {
             error: `No se puede reiniciar, está(n) bloqueada(s): ${locked.map((a) => FISCAL_AREA_LABELS[a]).join(', ')}.`,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Un área bloqueada ya tiene registros fiscales y no se reinicia. Mira el motivo con get_fiscal_status.',
           };
@@ -937,7 +945,7 @@ export function createSettingsAdminTools(
       version: '1',
       domain: 'settings-admin',
       description:
-        'Da más permisos de tienda a un rol. Úsala para «que el cajero pueda hacer descuentos». No la uses para cambiar los roles de una persona (assign_store_user_roles) ni para crear un rol (create_store_role). Requiere un rol propio de la tienda (los de sistema y organización no se editan) y permisos de editar usuarios. Primero list_store_roles, luego get_role_permissions y list_available_permissions para los id. Solo permisos de tienda: nunca de superadministrador. Devuelve el rol y lo otorgado.',
+        'Da más permisos de tienda a un rol. Úsala para «que el rol Mostrador pueda hacer descuentos». No la uses para cambiar los roles de una persona (assign_store_user_roles) ni para crear un rol (create_store_role). Requiere un rol propio de la tienda (los de sistema y organización no se editan) y permisos de editar usuarios. Primero list_store_roles, luego get_role_permissions y list_available_permissions para los id. Solo permisos de tienda: nunca de superadministrador. Devuelve el rol y lo otorgado.',
       parameters: {
         type: 'object',
         properties: {
@@ -986,6 +994,13 @@ export function createSettingsAdminTools(
           return previewError(
             'Asignar permisos',
             `No se pudo leer el rol o sus permisos: ${toolErrorMessage(error)}.`,
+            'settings-admin',
+          );
+        }
+        if (role?.scope && role.scope !== 'store') {
+          return previewError(
+            `Rol ${role.name ?? role_id}`,
+            TOOL_ERROR_NEXT_STEPS.ROLE_SCOPE_001,
             'settings-admin',
           );
         }
@@ -1040,6 +1055,7 @@ export function createSettingsAdminTools(
         if (!isValidRoleId(role_id) || !permission_ids) {
           return {
             error: 'role_id o permission_ids inválidos.',
+            error_code: 'INVALID_ARGS',
             next_step:
               'Consigue los id con list_store_roles y list_available_permissions.',
           };
@@ -1055,23 +1071,15 @@ export function createSettingsAdminTools(
         if (rejected.length > 0) {
           return {
             error: `Rechazado: ${rejected.join(', ')} no es otorgable (solo store:* activos; superadmin:* jamás).`,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Pide solo IDs de list_available_permissions.',
           };
         }
-        let updated: unknown;
-        try {
-          updated = await deps.rolesService.assignPermissions(role_id, {
-            permission_ids,
-          } as any);
-        } catch (error: any) {
-          if (error?.errorCode !== 'ROLE_SCOPE_001') throw error;
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'Los roles de sistema o de la organización no se editan desde la tienda. Crea uno propio con create_store_role y dale ahí los permisos.',
-          };
-        }
+        const updated: unknown = await deps.rolesService.assignPermissions(
+          role_id,
+          { permission_ids } as any,
+        );
         return {
           assigned: true,
           role_id,
@@ -1161,6 +1169,7 @@ export function createSettingsAdminTools(
         if (name.length < 2 || name.length > 50) {
           return {
             error: 'El nombre del rol debe tener entre 2 y 50 caracteres.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Reintenta con un nombre válido y único en la tienda.',
           };
         }
@@ -1174,6 +1183,7 @@ export function createSettingsAdminTools(
         ) {
           return {
             error: `Ya existe un rol visible con el nombre "${name}".`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Elige otro nombre; revisa los existentes con list_store_roles.',
           };
         }

@@ -88,6 +88,9 @@ export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   INV_MOVEMENT_LOCATION_001: LOCATION_NEXT_STEP,
   INV_TRANSFER_VALIDATE_001: LOCATION_NEXT_STEP,
 
+  ROLE_SCOPE_001:
+    'Los roles de sistema o de la organización no se editan desde la tienda. Crea uno propio con create_store_role y dale ahí los permisos.',
+
   AI_AGENT_004:
     'Dile a la persona que su usuario no tiene ese permiso; un administrador lo asigna en Configuración › Usuarios y roles. No lo intentes por otro camino.',
 };
@@ -325,6 +328,18 @@ export function toolFailure(error: unknown, domain?: string): ToolFailure {
       : {}),
     ...(next ? { next_step: next } : {}),
   };
+}
+
+/**
+ * Same body for a write whose service checks everything BEFORE it saves: a
+ * refusal then proves nothing was applied, so `not_applied` may say it. Any
+ * other failure keeps no code and no such claim, and Vex checks the record.
+ */
+export function refusedWrite(error: unknown, not_applied: string): ToolFailure {
+  const failure = toolFailure(error);
+  return failure.error_code
+    ? { ...failure, next_step: failure.next_step ?? not_applied }
+    : failure;
 }
 
 /**

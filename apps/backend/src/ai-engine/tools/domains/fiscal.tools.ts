@@ -21,7 +21,7 @@ import {
   MarkFiscalSubmittedDto,
 } from '../../../domains/fiscal-operations/dto/fiscal-operations.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { refusedWrite, toolFailure } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
 
 /**
@@ -854,6 +854,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         if (!validated.ok) {
           return {
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step: 'Corrige los campos del periodo y vuelve a proponer.',
           };
         }
@@ -877,11 +878,10 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               'Revisa el detalle con list_fiscal_obligations.',
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'Las obligaciones no se generaron. Verifica el periodo y las responsabilidades del NIT.',
-          };
+          return refusedWrite(
+            error,
+            'Las obligaciones no se generaron. Verifica el periodo y las responsabilidades del NIT.',
+          );
         }
       }),
     },
@@ -1017,6 +1017,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         if (!validated.ok) {
           return {
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step: 'Corrige los campos y vuelve a proponer.',
           };
         }
@@ -1039,11 +1040,10 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
             next_step: `Revisa el borrador con get_declaration_draft citando draft_id=${draft.id} antes de aprobar.`,
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El borrador no se creó. Verifica el periodo y que la obligación exista con list_fiscal_obligations.',
-          };
+          return refusedWrite(
+            error,
+            'El borrador no se creó. Verifica el periodo y que la obligación exista con list_fiscal_obligations.',
+          );
         }
       }),
     },
@@ -1119,12 +1119,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           'recalcula',
         );
         if (!found.ok) {
-          return { error: found.message, next_step: found.nextStep };
+          return { error: found.message, error_code: 'INVALID_ARGS', next_step: found.nextStep };
         }
         const draft = found.draft;
         if (LOCKED_DRAFT_STATUSES.includes(draft.status)) {
           return {
             error: `El borrador ${draft.id} pasó a ${draft.status} entre la propuesta y la aprobación: ya no se puede recalcular. No se cambió nada.`,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Revisa el estado vigente con get_declaration_draft.',
           };
@@ -1148,11 +1149,10 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
             next_step: `Revisa el recálculo con get_declaration_draft citando draft_id=${recalculated.id}.`,
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El borrador no se recalculó. Revisa su estado con get_declaration_draft.',
-          };
+          return refusedWrite(
+            error,
+            'El borrador no se recalculó. Revisa su estado con get_declaration_draft.',
+          );
         }
       }),
     },
@@ -1241,12 +1241,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           'aprueba',
         );
         if (!found.ok) {
-          return { error: found.message, next_step: found.nextStep };
+          return { error: found.message, error_code: 'INVALID_ARGS', next_step: found.nextStep };
         }
         const draft = found.draft;
         if (draft.status === 'approved') {
           return {
             error: `El borrador ${draft.id} ya está aprobado. No se cambió nada.`,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Para presentarlo usa mark_declaration_submitted.',
           };
@@ -1254,6 +1255,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         if (draft.status !== 'ready' && draft.status !== 'needs_review') {
           return {
             error: `El borrador ${draft.id} está ${draft.status}: solo se aprueban borradores listos. No se aprobó nada.`,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Si los movimientos cambiaron, recalcúlalo con recalculate_declaration y vuelve a proponer.',
           };
@@ -1276,11 +1278,10 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               'Borrador aprobado y congelado. Para dejar constancia de su presentación usa mark_declaration_submitted.',
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'El borrador no se aprobó. Revisa su estado con get_declaration_draft.',
-          };
+          return refusedWrite(
+            error,
+            'El borrador no se aprobó. Revisa su estado con get_declaration_draft.',
+          );
         }
       }),
     },
@@ -1394,12 +1395,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           'marca como presentada',
         );
         if (!found.ok) {
-          return { error: found.message, next_step: found.nextStep };
+          return { error: found.message, error_code: 'INVALID_ARGS', next_step: found.nextStep };
         }
         const draft = found.draft;
         if (draft.status !== 'approved' && draft.status !== 'rejected') {
           return {
             error: `El borrador ${draft.id} está ${draft.status}: solo se marca como presentada una declaración aprobada. No se cambió nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Apruébala primero con approve_declaration.',
           };
         }
@@ -1411,6 +1413,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         if (!validated.ok) {
           return {
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Corrige submitted_at (ISO) y vuelve a proponer.',
           };
@@ -1431,11 +1434,10 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'La declaración no se marcó como presentada. Si exige evidencia adjunta, súbela desde el módulo fiscal.',
-          };
+          return refusedWrite(
+            error,
+            'La declaración no se marcó como presentada. Si exige evidencia adjunta, súbela desde el módulo fiscal.',
+          );
         }
       }),
     },
@@ -1590,11 +1592,12 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           'evalúa',
         );
         if (!found.ok) {
-          return { error: found.message, next_step: found.nextStep };
+          return { error: found.message, error_code: 'INVALID_ARGS', next_step: found.nextStep };
         }
         if (found.session.status === 'closed') {
           return {
             error: `La sesión ${found.session.id} ya está cerrada. No se evaluó nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Lista las sesiones abiertas con list_close_sessions.',
           };
         }
@@ -1622,11 +1625,10 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               'Si no quedan fallos bloqueantes, la sesión puede aprobarse y cerrarse con close_fiscal_session.',
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'Los checks no se evaluaron. Revisa la sesión con list_close_sessions.',
-          };
+          return refusedWrite(
+            error,
+            'Los checks no se evaluaron. Revisa la sesión con list_close_sessions.',
+          );
         }
       }),
     },
@@ -1720,12 +1722,13 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           'cierra',
         );
         if (!found.ok) {
-          return { error: found.message, next_step: found.nextStep };
+          return { error: found.message, error_code: 'INVALID_ARGS', next_step: found.nextStep };
         }
         const session = found.session;
         if (session.status !== 'approved' && session.status !== 'ready') {
           return {
             error: `La sesión ${session.id} está ${session.status}: solo se cierran sesiones aprobadas o listas. No se cerró nada.`,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Corre run_close_checks y revisa list_close_sessions.',
           };
@@ -1749,11 +1752,10 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
             },
           };
         } catch (error: any) {
-          return {
-            error: toolErrorMessage(error),
-            next_step:
-              'La sesión no se cerró. Si la re-validación en caliente encontró fallos bloqueantes, resuélvelos y repite run_close_checks.',
-          };
+          return refusedWrite(
+            error,
+            'La sesión no se cerró. Si la re-validación en caliente encontró fallos bloqueantes, resuélvelos y repite run_close_checks.',
+          );
         }
       }),
     },
