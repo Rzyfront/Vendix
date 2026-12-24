@@ -864,7 +864,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Estado de la caja: si hay turno abierto, quién lo abrió, con qué base y cuánto efectivo debería haber. Úsala para «está abierta la caja» o «cuánto llevamos hoy». No la uses para analizar un cierre ya hecho (get_cash_session_close_report) ni para abrir o cerrar caja (open_cash_session, close_cash_session). No tiene requisitos; con cierre de caja ciego no se entrega el arqueo de una caja sin cerrar. Devuelve el turno y, si se puede, el arqueo: ventas por método, entradas, salidas, devoluciones y efectivo esperado, que es la cifra oficial: no la recalcules.',
+        'Estado de la caja: si hay turno abierto, quién lo abrió, con qué base y cuánto efectivo debería haber. Úsala para «¿hay caja abierta?», «cuánto llevamos hoy» o antes de record_cash_movement y close_cash_session. No la uses para analizar un cierre ya hecho (get_cash_session_close_report) ni para el historial de turnos (list_cash_sessions). No tiene requisitos; con cierre de caja ciego no se entrega el arqueo de una caja sin cerrar. Devuelve el turno y, si se puede, el arqueo: ventas por método, entradas, salidas, devoluciones y efectivo esperado, que es la cifra oficial: no la recalcules. Con view=open_session devuelve en session solo la caja abierta más reciente de la tienda, o null, sin arqueo.',
       parameters: {
         type: 'object',
         properties: {
@@ -878,6 +878,21 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             type: 'number',
             description:
               'Consulta una sesión concreta, incluso ya cerrada. Ignora scope.',
+          },
+          view: {
+            type: 'string',
+            enum: ['summary', 'open_session'],
+            description:
+              'summary (por defecto): turno y arqueo. open_session: solo la caja abierta, sin cifras del turno.',
+          },
+          user_id: {
+            type: 'number',
+            description: 'Con open_session: solo la abierta por este usuario.',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'Con open_session: trae la sesión completa (por defecto false).',
           },
         },
       },
@@ -1167,7 +1182,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Crea una orden de venta nueva con sus renglones, sin cobrarla. Úsala para «anota un pedido de 2 cafés para Marta». No la uses para cobrar en el acto (create_pos_payment) ni para cambiar una orden ya creada (manage_order_items). Requiere al menos un renglón y stock: la tienda por defecto no vende sin existencias, confírmalas antes con check_stock_availability o get_product; los platos preparados con variantes exigen la variante. Si nombra un cliente, sácale el customer_id con find_customer; sin cliente queda como venta de mostrador. Devuelve la orden creada con su número y total. Ejemplo: items con product_name "Café", quantity 2, unit_price 4000.',
+        'Crea una orden de venta nueva con sus renglones, sin cobrarla. Úsala para «anota un pedido de 2 cafés para Marta». No la uses para cobrar en el acto (create_pos_payment) ni para cambiar una orden ya creada (manage_order_items). Requiere al menos un renglón y stock: la tienda por defecto no vende sin existencias, confírmalas antes con get_stock_levels o get_product; los platos preparados con variantes exigen la variante. Si nombra un cliente, sácale el customer_id con find_customer; sin cliente queda como venta de mostrador. Devuelve la orden creada con su número y total. Ejemplo: items con product_name "Café", quantity 2, unit_price 4000.',
       parameters: {
         type: 'object',
         properties: {
@@ -1319,7 +1334,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             changes: [],
             message:
               `Sin stock suficiente y la tienda no permite sobreventa: ${formatShortfalls(short)}. ` +
-              'Ajusta las cantidades o consulta check_stock_availability para ver el disponible real.',
+              'Ajusta las cantidades o consulta get_stock_levels para ver el disponible real.',
           };
         }
         return {
@@ -1415,7 +1430,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             return JSON.stringify({
               error: `Sin stock suficiente: ${formatShortfalls(short)}.`,
               next_step:
-                'Ajusta las cantidades al disponible real (check_stock_availability) o pide al dueño activar la sobreventa en ajustes de inventario.',
+                'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa en ajustes de inventario.',
             });
           }
           const created: any = await ordersService.create(validated.dto, {
@@ -1442,7 +1457,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             return JSON.stringify({
               error: `Sin stock suficiente: ${fresh.length ? formatShortfalls(fresh) : info.message}.`,
               next_step:
-                'Ajusta las cantidades al disponible real (check_stock_availability) o pide al dueño activar la sobreventa en ajustes de inventario.',
+                'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa en ajustes de inventario.',
             });
           }
           return JSON.stringify({
@@ -1593,7 +1608,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             changes: [],
             message:
               `Sin stock suficiente y la tienda no permite sobreventa: ${formatShortfalls(short)}. ` +
-              'Ajusta las cantidades o consulta check_stock_availability.',
+              'Ajusta las cantidades o consulta get_stock_levels.',
           };
         }
         return {
@@ -1655,7 +1670,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             return JSON.stringify({
               error: `Sin stock suficiente: ${formatShortfalls(short)}.`,
               next_step:
-                'Ajusta las cantidades al disponible real (check_stock_availability) o pide al dueño activar la sobreventa.',
+                'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa.',
             });
           }
           const updated: any = await ordersService.updateOrderItems(
@@ -1683,7 +1698,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             return JSON.stringify({
               error: `Sin stock suficiente: ${fresh.length ? formatShortfalls(fresh) : info.message}.`,
               next_step:
-                'Ajusta las cantidades al disponible real (check_stock_availability) o pide al dueño activar la sobreventa.',
+                'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa.',
             });
           }
           return JSON.stringify({
@@ -1905,7 +1920,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               error: `El cobro se bloqueó por falta de stock: ${info.message}.`,
               ...refusal,
               next_step:
-                'Revisa el disponible con check_stock_availability; el cobro exige stock salvo sobreventa explícita en ajustes.',
+                'Revisa el disponible con get_stock_levels; el cobro exige stock salvo sobreventa explícita en ajustes.',
             });
           }
           return JSON.stringify({

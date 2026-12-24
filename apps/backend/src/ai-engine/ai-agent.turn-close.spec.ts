@@ -40,6 +40,7 @@ describe('Contrato de cierre de turno (finish_turn)', () => {
       getAvailableDefinitions: jest.fn(() => names.map(def)),
       getDeniedPermissions: jest.fn(() => []),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: () => true,
       get: (n: string) =>
         names.includes(n) ? { name: n, domain: 'products' } : undefined,

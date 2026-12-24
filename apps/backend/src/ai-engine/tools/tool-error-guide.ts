@@ -16,7 +16,7 @@ export interface ToolFailure {
 }
 
 const OPEN_CASH_NEXT_STEP =
-  'Pregunta «Necesitas abrir caja. ¿La abro con qué base?» y con la respuesta usa open_cash_session. Si ya hay una abierta, mírala con get_active_cash_session.';
+  'Pregunta «Necesitas abrir caja. ¿La abro con qué base?» y con la respuesta usa open_cash_session. Si ya hay una abierta, mírala con get_cash_session_status (view=open_session).';
 const PERIOD_NEXT_STEP =
   'Mira qué meses están abiertos con list_fiscal_periods y propone una fecha de un mes abierto. Reabrir un mes lo pide la persona: es reopen_fiscal_period.';
 const DIAN_NEXT_STEP =
@@ -47,7 +47,7 @@ export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   CASH_SESSION_PENDING_006:
     'Mira el cierre con get_cash_session_close_report; no hay nada más que cerrar.',
   CASH_MOVEMENT_FOREIGN_SESSION_001:
-    'Mira la caja de la persona con get_active_cash_session; quien abrió la otra caja registra ese movimiento.',
+    'Mira la caja de la persona con get_cash_session_status (view=open_session); quien abrió la otra caja registra ese movimiento.',
   CASH_MOVEMENT_NOTES_REQUIRED_001:
     'Pregunta el motivo del egreso y pásalo en notes.',
   CASH_REGISTER_LOCATION_REQUIRED_001:
@@ -67,7 +67,7 @@ export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   DIAN_CERT_004: DIAN_NEXT_STEP,
   INVOICING_PENDING_001: DIAN_NEXT_STEP,
   DIAN_CONN_001:
-    'La DIAN no respondió. Mira el estado con get_dian_status y espera unos minutos antes de volver a intentar.',
+    'La DIAN no respondió. Mira el estado con get_emit_readiness (sin invoice_id) y espera unos minutos antes de volver a intentar.',
   INVOICING_RESOLUTION_001: RESOLUTION_NEXT_STEP,
   INVOICING_RESOLUTION_002: RESOLUTION_NEXT_STEP,
   INVOICING_RESOLUTION_ESTABLISHMENT_002: RESOLUTION_NEXT_STEP,
@@ -107,7 +107,7 @@ export const DOMAIN_NEXT_STEPS: Readonly<Record<string, string>> = {
   bulk_import:
     'Pide a la persona que vuelva a adjuntar el archivo y revísalo con list_attachments.',
   'cash-register':
-    'Mira la caja con get_active_cash_session o busca la sesión con list_cash_sessions.',
+    'Mira la caja con get_cash_session_status (view=open_session) o busca la sesión con list_cash_sessions.',
   customers:
     'Busca al cliente con find_customer y usa el id que devuelve. Los segmentos, etiquetas y tareas se ven con list_crm_segments, list_crm_tags y list_crm_tasks.',
   dispatch:

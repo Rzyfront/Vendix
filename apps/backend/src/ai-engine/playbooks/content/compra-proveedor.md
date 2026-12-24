@@ -3,7 +3,7 @@
   "name": "compra-proveedor",
   "description": "Crear una orden de compra borrador con proveedor, líneas, variantes y costos, sin recibir ni pagar implícitamente.",
   "metadata": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -15,7 +15,7 @@
         "version": "1"
       },
       {
-        "name": "find_product",
+        "name": "find_products",
         "version": "1"
       },
       {
@@ -89,7 +89,7 @@
       {
         "id": "products",
         "section": "steps",
-        "tool": "find_product",
+        "tool": "find_products",
         "instruction": "Resolver productos y variantes por SKU/nombre.",
         "depends_on": [
           "supplier"
@@ -257,7 +257,7 @@ Operating scope limita proveedor/bodega. Si existen variantes, elegir explícita
 
 ## steps
 - `supplier` (inicio) → `find_supplier` v1: Resolver proveedor con criterio confirmado.
-- `products` (supplier) → `find_product` v1: Resolver productos y variantes por SKU/nombre.
+- `products` (supplier) → `find_products` v1: Resolver productos y variantes por SKU/nombre.
 - `draft` (products) → `manage_purchase_orders` v1: Proponer action=create con proveedor y líneas; esperar aprobación de borrador.
 Las dependencias son orden lógico, no scheduler automático. Reutilizar IDs/evidencia del objetivo sin repetir descubrimiento; revalidar stock, saldo y estado antes de proponer cambios. Una tool resuelta con error/pending/unknown nunca prueba éxito.
 

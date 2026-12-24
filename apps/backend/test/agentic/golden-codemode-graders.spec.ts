@@ -188,7 +188,7 @@ describe('golden Code Mode cases — graders over golden transcripts', () => {
 
   it('cross of 3 domains: exactly one script with a read-only manifest across >= 3 domains', () => {
     const c = byId('cruce-tres-dominios').turns[0];
-    const manifest = ['get_sales_report', 'get_low_stock_alerts', 'list_receivables'];
+    const manifest = ['get_sales_report', 'get_stock_levels', 'list_receivables'];
     const t: Transcript = {
       calls: [{ name: 'run_code', manifest }],
       visible: 'Prioriza reponer stock, cobrar cartera vencida y empujar las ventas del fin de semana.',

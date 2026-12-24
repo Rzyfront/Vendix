@@ -7,6 +7,7 @@ import { VexFiscalAuditService } from '../../../domains/store/vex/services/vex-f
 import { AI_FISCAL_WRITE_APPLIED } from '../../../domains/store/vex/services/vex-fiscal-audit.labels';
 import { AIToolRegistry } from '../ai-tool-registry';
 import { FISCAL_WRITE_APPLIED_EVENT } from '../fiscal-write-applied.event';
+import { createFiscalTools } from './fiscal.tools';
 import { createFiscalVexTools } from './fiscal-vex.tools';
 
 /**
@@ -179,6 +180,10 @@ function build(over: { gate?: any; obligation?: any } = {}) {
   };
   const registry = new AIToolRegistry(confirmations as any, events);
   registry.registerMany(createFiscalVexTools(deps as any));
+  // The read that shows the pending items today.
+  registry.registerMany(
+    createFiscalTools({} as any).filter((t) => t.name === 'get_fiscal_overview'),
+  );
   return { deps, registry, confirmations, audit: created };
 }
 

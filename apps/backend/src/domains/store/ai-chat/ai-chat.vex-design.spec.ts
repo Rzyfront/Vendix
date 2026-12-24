@@ -2,6 +2,10 @@ import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VEX_DESIGN_TOOL_NAMES } from '../../../ai-engine/tools/domains/vex-design.tools';
+import { isVexOnlyTool } from '../../../ai-engine/tools/surface-tools';
+import { WA_TEMPLATE_DESIGN_TOOL_NAMES } from '../customers/crm/templates/vex-design/wa-template-design.types';
+import { VEX_EMAIL_DESIGN_TOOL_NAMES } from '../email-vex-design/email-vex-design.types';
+import { VEX_FLOW_DESIGN_TOOL_NAMES } from '../workflows/vex-design/workflow-vex-design.types';
 import { VEX_DESIGN_CONVERSATION_SURFACE } from '../apps/vex-design/vex-design.types';
 import { AIChatService } from './ai-chat.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -359,7 +363,18 @@ describe('AIChatService — seguridad y alcance del chat de diseño con Vex', ()
     expect(hGeneral.runStream).not.toHaveBeenCalled();
   });
 
-  it('excluye VEX_DESIGN_TOOL_NAMES en turnos normales de /admin/vex (sin design_context)', async () => {
+  it('las 17 herramientas de diseño solo existen en su editor: ningún turno normal las recibe', async () => {
+    const editorOnly = [
+      ...VEX_DESIGN_TOOL_NAMES,
+      ...VEX_FLOW_DESIGN_TOOL_NAMES,
+      ...WA_TEMPLATE_DESIGN_TOOL_NAMES,
+      ...VEX_EMAIL_DESIGN_TOOL_NAMES,
+      ...PRINT_TEMPLATE_DESIGN_TOOL_NAMES,
+    ];
+    expect(new Set(editorOnly).size).toBe(17);
+    // Vexi y los clientes MCP descartan toda herramienta propia de Vex.
+    expect(editorOnly.filter((name) => !isVexOnlyTool(name))).toEqual([]);
+
     const h = buildHarness({
       conversation: { metadata: { agent_key: 'vex' } },
     });
@@ -372,7 +387,7 @@ describe('AIChatService — seguridad y alcance del chat de diseño con Vex', ()
     await collectStream(h.service);
 
     const streamArgs = h.runStream.mock.calls[0][0];
-    for (const toolName of [...VEX_DESIGN_TOOL_NAMES, ...PRINT_TEMPLATE_DESIGN_TOOL_NAMES]) {
+    for (const toolName of editorOnly) {
       expect(streamArgs.agent_denied_tools).toContain(toolName);
     }
 
@@ -381,7 +396,7 @@ describe('AIChatService — seguridad y alcance del chat de diseño con Vex', ()
       h.service.sendMessage(7, { content: 'Resumen de inventario' }),
     );
     const syncArgs = h.runSync.mock.calls[0][0];
-    for (const toolName of VEX_DESIGN_TOOL_NAMES) {
+    for (const toolName of editorOnly) {
       expect(syncArgs.agent_denied_tools).toContain(toolName);
     }
   });

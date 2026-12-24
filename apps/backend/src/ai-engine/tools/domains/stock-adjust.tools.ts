@@ -1270,7 +1270,7 @@ function findProductsTool(
     domain: 'inventory',
     readOnly: true,
     description:
-      'Busca hasta 100 productos de una sola vez por nombre, SKU o código de barras, tal como los dictó la persona. Úsala siempre que haya más de un producto, como «carga este conteo de bebidas» o «busca estos productos», en vez de repetir find_product. No la uses para un solo producto (find_product) ni para ver existencias por bodega de todo el inventario (get_stock_levels). No tiene requisitos. Devuelve, por cada uno, si lo encontró, si es dudoso (con opciones) o si no existe, con precio base, existencias, bodega y si maneja inventario, y junta en questions las dudas de bodega, repetidos y diferencias de conteo para hacer UNA sola ronda de preguntas. Ejemplo: {"items": [{"name": "Coca-Cola 400 ml", "quantity": 24}]}',
+      'Encuentra productos del catálogo como los nombraría una persona, por SKU o por código de barras: uno con query, o hasta 100 de una sola vez con items. Úsala para «la coca cola de litro», «carga este conteo de bebidas» y siempre como primer paso antes de cualquier acción que necesite product_id; si hay más de un producto, una sola llamada con items. No la uses para recorrer el catálogo con filtros (list_products), para la ficha completa (get_product) ni para ver existencias por bodega de todo el inventario (get_stock_levels). Requiere query o items. Devuelve, con query, precio con impuestos, existencias y TODAS las variantes con su product_variant_id (hay que elegir una antes de operar); si hay varias coincidencias, pregunta cuál es, no elijas tú. Con items devuelve, por cada uno, si lo encontró, si es dudoso (con opciones) o si no existe, con precio base, existencias, bodega y si maneja inventario, y junta en questions las dudas de bodega, repetidos y diferencias de conteo para hacer UNA sola ronda de preguntas. Ejemplo: {"items": [{"name": "Coca-Cola 400 ml", "quantity": 24}]}',
     parameters: {
       type: 'object',
       properties: {
@@ -1299,9 +1299,23 @@ function findProductsTool(
           type: 'number',
           description: 'Bodega, si la persona ya la dijo.',
         },
+        query: {
+          type: 'string',
+          description:
+            'Un solo producto: nombre, marca, SKU o código de barras tal como lo dijo el usuario. Acepta texto parcial y sin tildes.',
+        },
+        limit: {
+          type: 'number',
+          description: 'Con query: cuántas coincidencias traer (por defecto 10, máximo 25).',
+        },
+        include_archived: {
+          type: 'boolean',
+          description:
+            'Con query: incluir productos eliminados. Por defecto false; úsalo solo si el usuario pregunta expresamente por uno eliminado.',
+        },
       },
-      required: ['items'],
     },
+    requiredAlone: ['items'],
     requiredPermissions: ['store:products:read'],
     handler: async (args, context) => {
       if (!context.store_id) {

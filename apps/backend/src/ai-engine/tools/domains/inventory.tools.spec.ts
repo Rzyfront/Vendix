@@ -1128,4 +1128,56 @@ describe('inventory.tools · las listas dicen cuánto hay de verdad', () => {
     expect(out.sin_control).toContain('adjust_stock');
     expect(out.alcance).toContain('Principal');
   });
+
+  it('¿alcanza? responde por la bodega que se pregunta, sin sumarle las otras', async () => {
+    const services = {
+      inventoryIntegrationService: {
+        validateConsolidatedStockAvailability: jest.fn().mockResolvedValue({
+          isAvailable: true,
+          totalAvailable: 55,
+          locations: [
+            { locationId: 4, locationName: 'Norte', available: 50, type: 'warehouse' },
+            { locationId: 3, locationName: 'Sur', available: 5, type: 'warehouse' },
+          ],
+          suggestedAllocation: [{ locationId: 4, quantity: 40 }],
+        }),
+      } as any,
+      adjustmentsService: {
+        loadStockControlForAgent: jest.fn().mockResolvedValue([]),
+      } as any,
+    };
+    const ask = (args: Record<string, unknown>) =>
+      run('check_stock_availability', { product_id: 12, quantity: 40, ...args }, services);
+
+    const south = await ask({ location_id: 3 });
+    expect(south).toMatchObject({
+      is_available: false,
+      total_available: 5,
+      available_elsewhere: 50,
+    });
+    expect(south.summary).toBe(
+      'No alcanza en Sur: hay 5 disponibles y se necesitan 40. En otras bodegas hay 50',
+    );
+    expect(await ask({ location_id: 4 })).toMatchObject({
+      is_available: true,
+      suggested_allocation: [{ locationId: 4, quantity: 40 }],
+    });
+    // Sin bodega, como siempre: suma todas.
+    const all = await ask({});
+    expect(all).toMatchObject({ is_available: true, total_available: 55 });
+    expect(all).not.toHaveProperty('available_elsewhere');
+  });
+
+  it('lo que hay que reponer se puede pedir de un solo producto', async () => {
+    const alert = (productId: number) => ({ productId, reorderPoint: 5, currentStock: 1 });
+    const services = {
+      inventoryIntegrationService: {
+        getLowStockAlerts: jest.fn().mockResolvedValue([alert(1), alert(2)]),
+      } as any,
+    };
+    expect((await run('get_low_stock_alerts', {}, services)).data).toHaveLength(2);
+    expect((await run('get_low_stock_alerts', { product_id: 2 }, services)).data).toEqual([
+      expect.objectContaining({ product_id: 2 }),
+    ]);
+  });
 });

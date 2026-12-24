@@ -42,6 +42,8 @@ export function createVexBlockTools({
   return [
     {
       name: 'vex_render_table',
+      // «ordénala», «solo las de Medellín»: what comes after showing a table.
+      discovery: { dependencies: ['vex_block_transform'] },
       access: 'public',
       accessReason:
         "Renders or reads blocks of the caller's own Vex conversation from data already in the turn; reads no business table.",
