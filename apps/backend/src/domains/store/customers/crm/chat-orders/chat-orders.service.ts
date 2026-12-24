@@ -30,10 +30,15 @@ import {
 } from './chat-order-extraction.util';
 import {
   clearWinner,
+  createMatcher,
   matchScore,
+  MatchStatus,
   matchStatus,
+  MatchText,
+  matchText,
   OPTION_SCORE,
   rankCandidates,
+  ScoredCandidate,
 } from './chat-order-match.util';
 import { matchPaymentMethod, StorePaymentOption } from './chat-order-payment.util';
 import { CreateChatOrderDto, DraftChatOrderDto } from './dto/chat-orders.dto';
@@ -67,6 +72,7 @@ interface CatalogVariant {
 interface CatalogProduct {
   id: number;
   name: string;
+  words: MatchText;
   variants: CatalogVariant[];
 }
 
@@ -357,15 +363,25 @@ export class ChatOrdersService {
 
   private async matchLines(storeId: number, lines: ExtractedLine[]) {
     const catalog = await this.sellableCatalog();
-    const matched = lines.map((line) => {
+    const matched: Array<{
+      line: ExtractedLine;
+      wanted: string;
+      ranked: ScoredCandidate<CatalogProduct>[];
+      status: MatchStatus;
+    }> = [];
+    for (const line of lines) {
       const wanted = line.variant ? `${line.product} ${line.variant}` : line.product;
+      const whole = createMatcher(wanted);
+      const alone = line.variant ? createMatcher(line.product) : null;
       const ranked = rankCandidates(catalog, (product) =>
-        product.variants.length
-          ? Math.max(matchScore(line.product, product.name), matchScore(wanted, product.name))
-          : matchScore(wanted, product.name),
+        alone && product.variants.length
+          ? Math.max(alone(product.words), whole(product.words))
+          : whole(product.words),
       );
-      return { line, wanted, ranked, status: matchStatus(ranked) };
-    });
+      matched.push({ line, wanted, ranked, status: matchStatus(ranked) });
+      // A big catalog never holds the other requests of the server.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     // Add-ons only for the options shown on lines that ask for one.
     const optionProductIds = [
       ...new Set(
@@ -491,6 +507,7 @@ export class ChatOrdersService {
         products.push({
           id: row.id,
           name: row.name,
+          words: matchText(row.name),
           variants: row.product_variants.map((variant) => ({
             id: variant.id,
             name: variantLabel(variant),

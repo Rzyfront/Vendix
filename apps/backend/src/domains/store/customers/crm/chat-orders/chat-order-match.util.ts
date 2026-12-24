@@ -10,19 +10,26 @@ import {
  *   C = part of the customer's words found in the store's name
  *   P = part of the store's name the customer said
  * Every word weighs its length and contributes its similarity to the closest
- * word of the other side: equal (or only plural) = 1, one starts the other =
- * 0.92, one contains the other = 0.85, misspelled = share of common letter
- * pairs (from 0.55), otherwise 0. The same words written together or in
- * another order are a 100.
+ * word of the other side: equal (or only plural) = 1, misspelled = share of
+ * common letter pairs (from 0.55), one starts the other = 0.6, one contains the
+ * other = 0.55, otherwise 0. The same words written together or in another
+ * order are a 100.
+ *
+ * «agua» is not «Aguacate»: a name that only resembles one of the customer's
+ * words stays below any name that has them all (75 or more) and is never sure.
  *
  * Pure and deterministic: the same text and catalog always give the same
  * number. The AI never produces or changes it.
  */
 const CUSTOMER_WEIGHT = 0.75;
 const NAME_WEIGHT = 0.25;
-const PREFIX_SIMILARITY = 0.92;
-const CONTAINED_SIMILARITY = 0.85;
+const PREFIX_SIMILARITY = 0.6;
+const CONTAINED_SIMILARITY = 0.55;
 const MIN_TYPO_SIMILARITY = 0.55;
+/** Below this a word only resembles the other one. */
+const CLEAR_WORD_SIMILARITY = 0.75;
+/** Under the 75 of a name with every word of the customer. */
+const MAX_WEAK_SCORE = 74;
 
 /** From here on a name is worth showing. */
 export const MIN_CANDIDATE_SCORE = 45;
@@ -99,26 +106,61 @@ export function wordSimilarity(a: string, b: string): number {
   return typo >= MIN_TYPO_SIMILARITY ? typo : 0;
 }
 
-function coverage(words: string[], other: string[]): number {
-  let total = 0;
-  let found = 0;
-  for (const word of words) {
-    const best = other.reduce((max, o) => Math.max(max, wordSimilarity(word, o)), 0);
-    total += word.length;
-    found += word.length * best;
-  }
-  return total ? found / total : 0;
+/** A text ready to compare: each name of the catalog is normalized only once. */
+export interface MatchText {
+  tokens: string[];
+  joined: string;
+}
+
+export function matchText(text: unknown): MatchText {
+  const tokens = matchTokens(text);
+  return { tokens, joined: tokens.join('') };
+}
+
+/**
+ * 0..100, integer: how much each name looks like what the customer wrote.
+ * Words repeat a lot in a catalog, so every pair is compared only once.
+ */
+export function createMatcher(customerText: string): (name: MatchText) => number {
+  const said = matchText(customerText);
+  const known = new Map<string, number[]>();
+  const similarities = (word: string): number[] => {
+    let values = known.get(word);
+    if (!values) known.set(word, (values = said.tokens.map((own) => wordSimilarity(own, word))));
+    return values;
+  };
+  return (name) => {
+    if (!said.tokens.length || !name.tokens.length) return 0;
+    if (said.joined === name.joined) return 100;
+    const best = said.tokens.map(() => 0);
+    let named = 0;
+    let namedLength = 0;
+    for (const word of name.tokens) {
+      let top = 0;
+      similarities(word).forEach((value, index) => {
+        if (value > best[index]) best[index] = value;
+        if (value > top) top = value;
+      });
+      named += word.length * top;
+      namedLength += word.length;
+    }
+    let found = 0;
+    let saidLength = 0;
+    said.tokens.forEach((word, index) => {
+      found += word.length * best[index];
+      saidLength += word.length;
+    });
+    const score = Math.round(
+      100 * (CUSTOMER_WEIGHT * (found / saidLength) + NAME_WEIGHT * (named / namedLength)),
+    );
+    const weak = best.some((value) => value > 0 && value < CLEAR_WORD_SIMILARITY);
+    return weak ? Math.min(score, MAX_WEAK_SCORE) : score;
+  };
 }
 
 /** 0..100, integer. */
 export function matchScore(customerText: string, name: string): number {
-  const said = matchTokens(customerText);
-  const named = matchTokens(name);
-  if (!said.length || !named.length) return 0;
-  if (said.join('') === named.join('')) return 100;
-  const value =
-    CUSTOMER_WEIGHT * coverage(said, named) + NAME_WEIGHT * coverage(named, said);
-  return Math.round(value * 100);
+  return createMatcher(customerText)(matchText(name));
 }
 
 /** Best first; ties by shorter name, then alphabetical, then id: always the same order. */

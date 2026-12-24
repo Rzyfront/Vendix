@@ -54,6 +54,27 @@ describe('QUI-1312 · coincidencia entre lo que escribe el cliente y el catálog
     expect(ranked[0].score).toBeLessThan(100);
   });
 
+  it.each([
+    ['agua', ['Aguacate', 'Aguardiente', 'Agua Cristal sin gas botella 600ml'], 'Agua Cristal sin gas botella 600ml'],
+    ['pan', ['Panela', 'Pan tajado integral', 'Pan de queso grande'], 'Pan de queso grande'],
+    ['sal', ['Salchipapa', 'Sal refinada marina gruesa'], 'Sal refinada marina gruesa'],
+    ['coca', ['Cocada', 'Coca-Cola 400ml', 'Coca-Cola 1.5L'], 'Coca-Cola 1.5L'],
+    ['café', ['Cafetera', 'Café americano'], 'Café americano'],
+    ['agua cristal', ['Aguacate Cristal', 'Agua Cristal sin gas botella familiar retornable'], 'Agua Cristal sin gas botella familiar retornable'],
+  ])('«%s»: la palabra exacta gana a la que solo empieza igual', (said, names, expected) => {
+    expect(rank(said, names)[0].item.name).toBe(expected);
+  });
+
+  it.each([
+    ['agua', 'Aguacate'],
+    ['pan', 'Panela'],
+    ['naranja', 'Naranjada'],
+    ['cola', 'Chocolate'],
+    ['agua cristal', 'Aguacate Cristal'],
+  ])('«%s» nunca da «%s» como seguro, aunque sea lo único', (said, name) => {
+    expect(matchStatus(rank(said, [name]))).not.toBe('sure');
+  });
+
   it('una medida distinta no se confunde por parecido', () => {
     expect(matchScore('coca 400ml', 'Coca-Cola 400ml')).toBeGreaterThan(
       matchScore('coca 400ml', 'Coca-Cola 250ml'),
