@@ -31,6 +31,11 @@ import {
   isAgentAbort,
 } from './tasks/agent-deadline';
 import {
+  AgentProgressGuard,
+  AgentTaskMemory,
+  taskDataHash,
+} from './tasks/agent-task-memory';
+import {
   AgentRecoveryService,
   AgentRecoveryState,
   RecoveryDecision,
@@ -122,6 +127,7 @@ import {
   AgentPlan,
   AgentPlanHook,
   isAgentPlanTool,
+  userQuestions,
 } from './interfaces/agent-plan.interface';
 import {
   AIToolDefinition,
@@ -601,21 +607,21 @@ export const TURN_CLOSE_NUDGE =
   'No cerraste el turno y no ejecutaste nada. Si tenías algo que hacer, hazlo ahora con la herramienta que corresponda; si ya terminaste, llama a finish_turn.';
 
 /**
- * T8 — exploration budget of a Vex turn outside a plan. Conversation 309 spent
- * 58 reads over five turns and wrote nothing. Past this many read-only calls
- * the turn stops exploring and answers with what it knows and the one fact it
- * still lacks. Proposing a batch and closing the turn never count.
+ * E6 — a Vex turn stops when it goes round in circles, not after a number of
+ * reads (`AgentProgressGuard`): a count of 34 products needs its 34 answers.
+ * It is told once; if it keeps going, it closes with what it knows.
  */
-export const VEX_DISCOVERY_BUDGET_PER_TURN = 10;
-const DISCOVERY_BUDGET_EXEMPT = new Set([
-  'propose_write_batch',
-  'finish_turn',
-  'ask_user',
-]);
+export const NO_PROGRESS_NUDGE =
+  '(interno) Tus últimas consultas no trajeron información nueva. No las repitas: con lo que ya tienes, propón el cambio, haz una sola ronda de preguntas con ask_user o responde.';
+export const NO_PROGRESS_CLOSING =
+  'Ya no puedes usar más herramientas en este turno: las últimas consultas no trajeron información nueva. Responde ahora en pocas frases con lo que sí sabes, con datos concretos, y di exactamente qué dato te falta para terminar. No prometas hacerlo después ni digas que algo se aplicó.';
 
-/** Closing instruction once the exploration budget is spent. */
-export const DISCOVERY_BUDGET_CLOSING =
-  'Se agotó el presupuesto de exploración de este turno: ya no puedes usar más herramientas. Responde ahora en pocas frases con lo que sí sabes, con datos concretos, y di exactamente qué dato o herramienta te falta para terminar. No prometas hacerlo después ni digas que algo se aplicó.';
+/** E6 — one round of questions per task. Vex, when `ask_user` is on offer. */
+export const ONE_QUESTION_ROUND_RULE = [
+  'Dudas: consulta primero todo lo que puedas leer y reúne TODAS las dudas de la tarea; pregúntalas juntas, una sola vez, con ask_user (campo questions, una por duda, con las opciones reales que encontraste).',
+  'No preguntes lo que puedes consultar ni lo que la persona ya respondió, y no pidas permiso para consultar.',
+  'Con sus respuestas sigue hasta la tarjeta sin otra ronda. Si una duda quedó sin responder, aparta ese elemento, di por qué y propón el resto.',
+].join(' ');
 
 /**
  * T4 — Vex never promises work: either a write is persisted for approval in
@@ -753,6 +759,9 @@ function withoutRenderedBlock(result: string): string {
     return result;
   }
 }
+
+/** Readings checked at once before a proposal; the same cap as a turn's reads. */
+const TASK_REFRESH_CONCURRENCY = 3;
 
 @Injectable()
 export class AIAgentService {
@@ -1775,6 +1784,14 @@ export class AIAgentService {
         }
       }
       const result = step.value;
+      if (!result.aborted)
+        try {
+          await session.saveTaskMemory?.();
+        } catch (error) {
+          this.logger.warn(
+            `Task memory not saved: ${error instanceof Error ? error.message : 'unknown error'}`,
+          );
+        }
       result.objective = await session.finish(result);
       if (result.objective.semantic_status === 'completed_verified') {
         try {
@@ -1857,6 +1874,75 @@ export class AIAgentService {
     const storeId = RequestContextService.asyncLocalStorage.getStore()?.store_id;
     if (!storeId || !this.entitlements) return false;
     return planGrantsVexCapability(this.entitlements, storeId, 'code_mode');
+  }
+
+  /** Reviewed reads without side effects: safe together and safe to remember. */
+  private isAuditedRead(name: string): boolean {
+    const tool = this.toolRegistry.get(name);
+    return (
+      tool?.readOnly === true &&
+      !tool.clientSide &&
+      !tool.requiresConfirmation &&
+      tool.scheduling?.parallelSafe === true &&
+      tool.scheduling?.idempotent_read === true &&
+      !tool.scheduling.depends_on?.length &&
+      !isAgentPlanTool(tool.name) &&
+      !/^(ui_|vex_|search_|load_playbook|load_recipe)/.test(tool.name)
+    );
+  }
+
+  /**
+   * E6: reads again what an earlier turn of this task had read, right before a
+   * proposal. Returns only what changed since; a read that fails now is left to
+   * the preview, which always checks the live data.
+   */
+  private async refreshTaskReadings(
+    memory: AgentTaskMemory,
+    params: AgentRunParams,
+  ): Promise<Array<{ tool: string; args: unknown; content: string }>> {
+    const readings = memory.takeUnverified();
+    if (!readings.length) return [];
+    const allowed = new Set(
+      (await this.resolveRoutedAuthority(params)).map((d) =>
+        this.toolRegistry.canonicalName(d.function.name),
+      ),
+    );
+    const changed: Array<{ tool: string; args: unknown; content: string }> = [];
+    const pending = readings.filter(
+      ({ tool }) => allowed.has(tool) && this.isAuditedRead(tool),
+    );
+    for (let i = 0; i < pending.length; i += TASK_REFRESH_CONCURRENCY)
+      await Promise.all(
+        pending
+          .slice(i, i + TASK_REFRESH_CONCURRENCY)
+          .map(async ({ tool, args, data_hash }) => {
+            try {
+              const now = await this.toolRegistry.executeToolResult(
+                tool,
+                args,
+                params.conversation_id
+                  ? { conversationId: params.conversation_id }
+                  : {},
+              );
+              if (now.status !== 'ok') return;
+              const content = await this.compactToolResult(
+                tool,
+                JSON.stringify(now),
+                params,
+                undefined,
+                args,
+              );
+              memory.remember(tool, args, content, now.data);
+              if (taskDataHash(now.data) !== data_hash)
+                changed.push({ tool, args, content });
+            } catch (error) {
+              this.logger.warn(
+                `Task reading not refreshed (${tool}): ${error instanceof Error ? error.message : 'unknown error'}`,
+              );
+            }
+          }),
+      );
+    return changed;
   }
 
   /** B authority is rebuilt per inference AND execution; relevance never grants it. */
@@ -2428,6 +2514,16 @@ export class AIAgentService {
     if (writeBatchOffered)
       messages.push({ role: 'system', content: WRITE_BATCH_ROUTING_RULE });
 
+    // E6: only where the question can really be asked (chat turns have a hook).
+    if (
+      isVex &&
+      params.plan &&
+      (routingSession ? routingAuthority : filteredTools).some(
+        (d) => this.toolRegistry.canonicalName(d.function.name) === 'ask_user',
+      )
+    )
+      messages.push({ role: 'system', content: ONE_QUESTION_ROUND_RULE });
+
     // F5: bulk-import conduct rules, Vex only and only when a bulk_* tool is in
     // this turn's authority (turns without bulk tools remain byte-identical).
     const bulkImportOffered =
@@ -2546,6 +2642,18 @@ export class AIAgentService {
         ),
       );
     }
+
+    // E6: what earlier turns of this same task read and asked, right before the
+    // person's message. Business data, filtered by what they may use now.
+    const taskMemory = isVex ? params.durable?.taskMemory : undefined;
+    const remembered = taskMemory?.render(
+      new Set(
+        (await this.resolveRoutedAuthority(params)).map((d) =>
+          this.toolRegistry.canonicalName(d.function.name),
+        ),
+      ),
+    );
+    if (remembered) messages.push({ role: 'system', content: remembered });
 
     messages.push({
       role: 'user',
@@ -2706,9 +2814,9 @@ export class AIAgentService {
           this.toolRegistry.canonicalName(d.function.name) ===
           'get_store_settings',
       );
-    // T8: read-only calls of this Vex turn and whether the budget closed it.
-    let discoveryCalls = 0;
-    let discoveryExhausted = false;
+    // E6: what each round of this Vex turn brought, and whether it closed it.
+    const progress = isVex ? new AgentProgressGuard() : null;
+    let noProgress = false;
     // Time spent blocked on the browser (`ui_*` results). It is the person's
     // screen latency, not the model's work, so it must not eat the turn budget.
     let waitedMs = 0;
@@ -3145,33 +3253,6 @@ export class AIAgentService {
           toolCallsThisTurn += response.tool_calls.length - closers;
           if (closers === response.tool_calls.length)
             response = { ...response, tool_calls: undefined };
-        }
-
-        // T8: exploration budget (Vex, outside a plan). Once spent, a round
-        // that asks for more reads is not run: the turn closes with what it
-        // knows. The unanswered calls are never pushed into the history.
-        if (isVex && !params.plan && response.tool_calls?.length) {
-          const reads = response.tool_calls.filter((call) => {
-            const name = this.toolRegistry.canonicalName(call.function.name);
-            return (
-              !DISCOVERY_BUDGET_EXEMPT.has(name) &&
-              this.toolRegistry.isReadOnly(name)
-            );
-          }).length;
-          if (reads > 0 && discoveryCalls >= VEX_DISCOVERY_BUDGET_PER_TURN) {
-            discoveryExhausted = true;
-            this.logger.warn(
-              JSON.stringify({
-                event: 'agent_discovery_budget',
-                outcome: 'closed',
-                store_id: context?.store_id ?? null,
-                reads: discoveryCalls,
-                iteration,
-              }),
-            );
-            break;
-          }
-          discoveryCalls += reads;
         }
 
         // Tool calls are honoured whatever `finish_reason` says: several
@@ -3614,24 +3695,21 @@ export class AIAgentService {
         }
 
         const isParallelRead = (call: ScheduledToolCall): boolean => {
-          const tool = this.toolRegistry.get(call.tool_name);
           return (
-            tool?.readOnly === true &&
-            !tool.clientSide &&
-            !tool.requiresConfirmation &&
-            tool.scheduling?.parallelSafe === true &&
-            tool.scheduling?.idempotent_read === true &&
-            !tool.scheduling.depends_on?.length &&
-            !isAgentPlanTool(tool.name) &&
-            !/^(ui_|vex_|search_|load_playbook|load_recipe)/.test(tool.name) &&
-            !isReversalToolCall(tool.name, JSON.stringify(call.arguments)) &&
+            this.isAuditedRead(call.tool_name) &&
+            // Already answered in this turn: the serial circuit hands it back.
+            !taskMemory?.recall(call.tool_name, call.arguments) &&
+            !isReversalToolCall(
+              call.tool_name,
+              JSON.stringify(call.arguments),
+            ) &&
             // Its own list takes the slots of the objective.
-            !isReadManyCall(tool.name, call.arguments) &&
+            !isReadManyCall(call.tool_name, call.arguments) &&
             // A failure still open, or this same call with its page pending:
             // the serial circuit decides call by call.
             !recoveryPolicy.holdsParallelRead(
               recoveryState,
-              tool.name,
+              call.tool_name,
               call.arguments,
             )
           );
@@ -4159,6 +4237,24 @@ export class AIAgentService {
             // any `tool_call` frame is emitted.
             if (params.plan && isAgentPlanTool(toolName)) {
               let planContent: string;
+              const asking =
+                toolName === 'ask_user' ? userQuestions(toolArgs).questions : [];
+              const repeated = taskMemory?.repeatedQuestions(asking) ?? [];
+              if (repeated.length) {
+                toolOutcome = 'partial';
+                messages.push({
+                  role: 'tool',
+                  content: JSON.stringify({
+                    ok: false,
+                    error: 'Eso ya lo preguntaste en esta tarea.',
+                    ya_preguntado: repeated,
+                    next_step:
+                      'Busca la respuesta en los mensajes de la persona y úsala. Si no la dio, aparta ese elemento y sigue con el resto. Vuelve a preguntar, todo junto, solo si su respuesta no se entiende.',
+                  }),
+                  tool_call_id: toolCall.id,
+                });
+                continue;
+              }
               try {
                 const executePlan = () =>
                   withinDeadline(() =>
@@ -4215,6 +4311,7 @@ export class AIAgentService {
                   if (toolName === 'ask_user') {
                     toolOutcome = 'awaiting_input';
                     observeOutcome('awaiting_input');
+                    taskMemory?.noteAsked(asking);
                   }
                   messages.push({
                     role: 'tool',
@@ -4387,6 +4484,72 @@ export class AIAgentService {
                       suppressed.next_action ??
                       'No repetiré la llamada sin un cambio útil.',
                     execution: toolReceipt(suppressed),
+                  },
+                };
+                continue;
+              }
+            }
+
+            const known =
+              parallelResults.has(toolCall.id) || !this.isAuditedRead(toolName)
+                ? null
+                : taskMemory?.recall(toolName, toolArgs);
+            if (known) {
+              // Same question, same answer: neither run, metered nor stored again.
+              toolOutcome = 'partial';
+              durableCheckpointed = true;
+              messages.push({
+                role: 'tool',
+                content: known.content,
+                tool_call_id: toolCall.id,
+              });
+              yield {
+                type: 'tool_result',
+                tool: {
+                  id: toolCall.id,
+                  name: toolName,
+                  summary: 'Ya lo había consultado.',
+                  execution: observedReceipt(),
+                },
+              };
+              continue;
+            }
+            if (
+              taskMemory &&
+              (toolName === 'propose_write_batch' ||
+                this.toolRegistry.get(toolName)?.requiresConfirmation === true)
+            ) {
+              const changed = await withinDeadline(() =>
+                this.refreshTaskReadings(taskMemory, params),
+              );
+              if (changed.length) {
+                toolOutcome = 'partial';
+                durableResult = normalizeToolResult({
+                  error: 'Los datos cambiaron desde que los consultaste.',
+                  error_code: 'TASK_DATA_CHANGED',
+                  next_step:
+                    'Recalcula con los datos nuevos y vuelve a proponer el cambio.',
+                });
+                messages.push({
+                  role: 'tool',
+                  content: JSON.stringify({
+                    applied: false,
+                    error_code: 'TASK_DATA_CHANGED',
+                    error:
+                      'No se propuso todavía: estos datos cambiaron desde que los consultaste.',
+                    datos_nuevos: changed,
+                    next_step:
+                      'Recalcula con los datos nuevos y vuelve a proponer. Si no afectan el cambio, propónlo igual.',
+                  }),
+                  tool_call_id: toolCall.id,
+                });
+                yield {
+                  type: 'tool_result',
+                  tool: {
+                    id: toolCall.id,
+                    name: toolName,
+                    summary: 'Algunos datos cambiaron; los estoy revisando.',
+                    execution: observedReceipt(),
                   },
                 };
                 continue;
@@ -4771,6 +4934,20 @@ export class AIAgentService {
               // reference, so the receipt stays `observed` (no `truncated`, no
               // recovery instruction, no incomplete_data).
               if (normalized && result !== safeRaw) normalized.compacted = true;
+              if (
+                normalized.status === 'ok' &&
+                normalized.freshness === 'observed' &&
+                !parallelAudited.has(toolCall.id) &&
+                this.isAuditedRead(toolName)
+              )
+                taskMemory?.remember(
+                  toolName,
+                  toolArgs,
+                  result,
+                  normalized.data,
+                );
+              else if (!this.toolRegistry.isReadOnly(toolName))
+                taskMemory?.forgetReadings();
 
               toolsUsed.push({
                 name: toolName,
@@ -5300,6 +5477,35 @@ export class AIAgentService {
         // raises semanticHalt, and breaking first dropped the narration of the
         // write the person must approve into the exhausted branch.
         if (semanticHalt) break;
+        if (progress) {
+          const answers = new Map(
+            messages
+              .filter((m) => m.role === 'tool' && m.tool_call_id)
+              .map((m) => [m.tool_call_id!, m.content]),
+          );
+          const verdict = progress.recordRound(
+            response.tool_calls.map((call) => ({
+              tool: this.toolRegistry.canonicalName(call.function.name),
+              args: call.function.arguments,
+              content: String(answers.get(call.id) ?? ''),
+            })),
+          );
+          if (verdict !== 'ok')
+            this.logger.warn(
+              JSON.stringify({
+                event: 'agent_no_progress',
+                outcome: verdict === 'stop' ? 'closed' : 'warned',
+                store_id: context?.store_id ?? null,
+                iteration,
+              }),
+            );
+          if (verdict === 'stop') {
+            noProgress = true;
+            break;
+          }
+          if (verdict === 'warn')
+            messages.push({ role: 'system', content: NO_PROGRESS_NUDGE });
+        }
         grantFreeDiscoveryRound();
       }
 
@@ -5319,7 +5525,13 @@ export class AIAgentService {
       // Budget exhausted (iterations or clock) with the plan still open: do not
       // close with a summary the person did not ask for. Signal the client to
       // fire another turn; the persisted plan carries the state over.
-      if (!semanticHalt && params.plan && (await params.plan.snapshot())) {
+      // Not when it stopped for going in circles: another turn would do the same.
+      if (
+        !semanticHalt &&
+        !noProgress &&
+        params.plan &&
+        (await params.plan.snapshot())
+      ) {
         this.eventEmitter.emit('ai.agent.completed', {
           iterations: iteration,
           tools_used: toolsUsed.length,
@@ -5367,8 +5579,8 @@ export class AIAgentService {
       let closing = '';
       if (!timedOut && !uncertainEffect)
         closing = await inferClosing(
-          discoveryExhausted
-            ? DISCOVERY_BUDGET_CLOSING
+          noProgress
+            ? NO_PROGRESS_CLOSING
             : 'Ya no puedes usar más herramientas en este turno. Responde ahora con lo que hayas averiguado: si encontraste algo, dilo con los datos concretos; si no, dile con naturalidad qué te faltó y qué le sugieres hacer. No menciones herramientas, rutas, reintentos ni límites internos.',
         );
 

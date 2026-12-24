@@ -778,9 +778,12 @@ describe('AIAgentService.runAgentStream', () => {
   });
 
   it('(vex-ii) vex default budget is 40 iterations, default stays 10', async () => {
-    // T8 caps READ calls of a Vex turn (VEX_DISCOVERY_BUDGET_PER_TURN); this
-    // pins the iteration budget, so the filler tool is not a read here.
-    registry.isReadOnly = () => false;
+    // E6 closes a Vex turn that learns nothing; this pins the iteration
+    // budget, so every round brings something new.
+    let round = 0;
+    executeTool.mockImplementation(async () =>
+      JSON.stringify({ ok: true, round: ++round }),
+    );
     chat.mockImplementation((_msgs: any, opts: any) =>
       opts && Object.keys(opts).length === 0
         ? ok({ content: 'cierre' })
@@ -1489,8 +1492,11 @@ describe('AIAgentService.runAgentStream', () => {
   });
 
   it('(rx2-b2) explicit row max_iterations=40 runs 40 iterations without a plan', async () => {
-    // Iteration budget, not the T8 read budget: the filler tool is not a read.
-    registry.isReadOnly = () => false;
+    // Iteration budget, not the E6 brake: every round brings something new.
+    let round = 0;
+    executeTool.mockImplementation(async () =>
+      JSON.stringify({ ok: true, round: ++round }),
+    );
     chat.mockImplementation((_msgs: any, opts: any) =>
       opts && Object.keys(opts).length === 0
         ? ok({ content: 'cierre' })
