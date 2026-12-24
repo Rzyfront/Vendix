@@ -19,7 +19,7 @@ const cases = [
   // SEO-TECH-03 encendido en tiendas: /precios no es ruta de la tienda → 404 real.
   ['/precios', 'tienda-demo.vendix.online', {}, '/precios'],
   ['/precios', 'midominio.com', {}, '/precios'],
-  ['/legal/privacidad', 'vendix.online', {}, '/index.html'],
+  ['/legal/privacidad', 'vendix.online', {}, '/marketing/shell.html'],
   ['/catalog/aceite-1.5l', 'tienda-demo.vendix.online', {}, '/index.html'],
   ['/main-ABC.js', 'vendix.online', {}, '/main-ABC.js'],
   ['/no-existe.js', 'vendix.online', {}, '/no-existe.js'],
@@ -50,27 +50,36 @@ const cases = [
   ['/pricing', 'tienda-demo.vendix.online', {}, '/index.html'],
   // SEO-TECH-03: en tiendas, /sectores/restaurantes ya no es ruta conocida: 404 real, no la comercial.
   ['/sectores/restaurantes', 'mesura.beauty', {}, '/sectores/restaurantes'],
-  ['/pricing/', 'vendix.online', {}, '/index.html'],
+  ['/pricing/', 'vendix.online', {}, '/marketing/shell.html'],
   // SEO-TECH-02: la portada comercial se sirve prerenderizada, también con UTM (la query no cambia la URI).
   ['/', 'vendix.online', {}, '/marketing/index.html'],
   ['/', 'vendix.online', { utm_source: { value: 'ig' } }, '/marketing/index.html'],
   ['/', 'VENDIX.ONLINE', {}, '/marketing/index.html'],
   ['/index.html', 'vendix.online', {}, '/index.html'],
-  ['/ayuda', 'vendix.online', {}, '/noindex/index.html'],
-  ['/pqr/consultar/T-123', 'vendix.online', {}, '/noindex/index.html'],
-  ['/pqr/gracias/T-123', 'vendix.online', {}, '/noindex/index.html'],
-  ['/legal/cookies', 'vendix.online', {}, '/index.html'],
-  ['/guias/cierre-de-caja', 'vendix.online', {}, '/index.html'],
-  ['/auth/login', 'vendix.online', {}, '/noindex/index.html'],
-  ['/auth/verify-email', 'vendix.online', { token: { value: 'x' } }, '/noindex/index.html'],
-  ['/admin/dashboard', 'vendix.online', {}, '/noindex/index.html'],
-  ['/super-admin/dashboard', 'vendix.online', {}, '/noindex/index.html'],
-  ['/superadmin/dashboard', 'vendix.online', {}, '/noindex/index.html'],
-  ['/repartos/pool', 'vendix.online', {}, '/noindex/index.html'],
-  ['/onboarding', 'vendix.online', {}, '/noindex/index.html'],
-  ['/reset-password', 'vendix.online', { token: { value: 'x' } }, '/noindex/index.html'],
+  ['/ayuda', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/pqr/consultar/T-123', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/pqr/gracias/T-123', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/legal/cookies', 'vendix.online', {}, '/marketing/shell.html'],
+  // SEO-TECH-04 (resto): las guías publicadas y la comparativa salen prerenderizadas; una guía
+  // inexistente apunta a un objeto que no existe (S3 da 404). /guias, la barra final y las tiendas no cambian.
+  ['/guias/cierre-de-caja', 'vendix.online', {}, '/marketing/guias/cierre-de-caja/index.html'],
+  ['/guias/no-existe', 'vendix.online', {}, '/marketing/guias/no-existe/index.html'],
+  ['/comparativas/software-pos-colombia', 'vendix.online', {}, '/marketing/comparativas/software-pos-colombia/index.html'],
+  ['/guias', 'vendix.online', {}, '/marketing/shell.html'],
+  ['/guias/cierre-de-caja/', 'vendix.online', {}, '/marketing/shell.html'],
+  ['/guias/a/b', 'vendix.online', {}, '/marketing/shell.html'],
+  ['/guias/Cierre_De_Caja', 'vendix.online', {}, '/marketing/shell.html'],
+  ['/guias/cierre-de-caja', 'tienda-demo.vendix.online', {}, '/guias/cierre-de-caja'],
+  ['/auth/login', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/auth/verify-email', 'vendix.online', { token: { value: 'x' } }, '/marketing/shell-noindex.html'],
+  ['/admin/dashboard', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/super-admin/dashboard', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/superadmin/dashboard', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/repartos/pool', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/onboarding', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/reset-password', 'vendix.online', { token: { value: 'x' } }, '/marketing/shell-noindex.html'],
   // Puente del signup de WhatsApp: ruta de la app (200, no 404) y sin indexar.
-  ['/integraciones/whatsapp/conectar', 'vendix.online', { origin: { value: 'https://mitienda.com' }, nonce: { value: 'n' } }, '/noindex/index.html'],
+  ['/integraciones/whatsapp/conectar', 'vendix.online', { origin: { value: 'https://mitienda.com' }, nonce: { value: 'n' } }, '/marketing/shell-noindex.html'],
   // SEO-TECH-04 arriba: ayuda, PQR, auth y paneles reciben la shell con noindex en el HTML.
   // Los prefijos de tienda siguen reescribiéndose en cualquier host (enlaces con token).
   ['/pedido/0b6f5c1e', 'vendix.online', {}, '/index.html'],
@@ -108,16 +117,29 @@ for (const host of STORE_HOSTS) {
 }
 // En vendix.online las páginas comerciales indexables no reciben noindex; los archivos nunca.
 for (const uri of ['/', '/pricing', '/legal/terminos', '/legal/privacidad', '/legal/cookies', '/soluciones/software-pos', '/sectores/restaurantes', '/implementacion', '/migracion', '/comparativas/software-pos-colombia', '/guias/cierre-de-caja', '/ayudax', '/authors'])
-  assert.notStrictEqual(result(handler(event(uri, 'vendix.online'))), '/noindex/index.html', `vendix.online${uri}`);
+  assert.doesNotMatch(result(handler(event(uri, 'vendix.online'))), /noindex/, `vendix.online${uri}`);
 for (const [uri, host] of [['/auth/app.js', 'vendix.online'], ['/cart/logo.png', 'mesura.beauty'], ['/.well-known/x', 'mesura.beauty']])
-  assert.notStrictEqual(result(handler(event(uri, host))), '/noindex/index.html', `${host}${uri} archivo`);
+  assert.doesNotMatch(result(handler(event(uri, host))), /noindex/, `${host}${uri} archivo`);
 // Solo GET/HEAD; un POST sigue con la shell de siempre. www sigue redirigiendo antes.
-assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'HEAD'))), '/noindex/index.html');
+assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'HEAD'))), '/marketing/shell-noindex.html');
 assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'POST'))), '/index.html');
 assert.strictEqual(result(handler(event('/pricing', 'vendix.online', {}, 'HEAD'))), '/marketing/pricing/index.html');
 assert.notStrictEqual(result(handler(event('/pricing', 'vendix.online', {}, 'POST'))), '/marketing/pricing/index.html');
+assert.strictEqual(result(handler(event('/guias/cierre-de-caja', 'vendix.online', {}, 'HEAD'))), '/marketing/guias/cierre-de-caja/index.html');
+assert.notStrictEqual(result(handler(event('/guias/cierre-de-caja', 'vendix.online', {}, 'POST'))), '/marketing/guias/cierre-de-caja/index.html');
 assert.strictEqual(result(handler(event('/cart', 'www.mesura.beauty'))), '301 https://mesura.beauty/cart');
 console.log('ok SEO-TECH-04 noindex en el HTML servido');
+
+// La marca Vendix en la vista previa es solo de vendix.online: ninguna tienda recibe una shell de marca,
+// y ninguna página de la app en vendix.online se queda con la neutra («Tienda en línea»).
+for (const host of [...STORE_HOSTS, 'www.tienda.vendix.online', 'vendix.online.evil.test'])
+  for (const uri of [...storeNoindex, ...storeIndexable, '/legal/terminos', '/pricing', '/guias/cierre-de-caja', '/ayuda'])
+    assert.doesNotMatch(result(handler(event(uri, host))), /^\/marketing\//, `${host}${uri} sin marca Vendix`);
+for (const uri of ['/legal/terminos', '/legal/privacidad', '/legal/cookies', '/ayuda', '/ayuda/', '/pqr', '/pqr/consultar', '/auth/login', '/auth/register',
+  '/onboarding', '/admin/dashboard', '/repartos/pool', '/guias/cierre-de-caja/', '/comparativas/software-pos-colombia/'])
+  for (const method of ['GET', 'HEAD'])
+    assert.match(result(handler(event(uri, 'vendix.online', {}, method))), /^\/marketing\/shell(-noindex)?\.html$/, `vendix.online${uri} con marca`);
+console.log('ok marca Vendix en las páginas de vendix.online sin HTML propio');
 
 // QUI-1332: el archivo de versión y la shell con la que se compara pasan sin cambios en todos los hosts;
 // si no, las apps abiertas recibirían HTML (o la portada comercial) y nunca sabrían de una versión nueva.

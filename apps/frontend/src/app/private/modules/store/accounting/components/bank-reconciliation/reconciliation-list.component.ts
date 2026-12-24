@@ -13,12 +13,15 @@ import {
   ListSearchBarComponent,
   ModalComponent,
   SelectorComponent,
+  SettingToggleComponent,
   StatsComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type { SelectorOption } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsService } from '../../../settings/general/services/store-settings.service';
 import { bankReconciliationPath } from './bank-reconciliation-path.util';
 import { parseMoneyField } from './money-field.util';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
@@ -41,6 +44,7 @@ import {
     ModalComponent,
     InputComponent,
     SelectorComponent,
+    SettingToggleComponent,
     CurrencyPipe,
     DatePipe,
   ],
@@ -269,6 +273,16 @@ import {
         </div>
       </app-card>
 
+      @if (canSetReopen()) {
+        <app-setting-toggle
+          class="mx-2 md:mx-0"
+          label="Permitir reabrir conciliaciones cerradas"
+          [ngModel]="allowReopen()"
+          (ngModelChange)="setAllowReopen($event)"
+          [disabled]="savingReopen()"
+        ></app-setting-toggle>
+      }
+
       <!-- Create Modal -->
       <app-modal
         [isOpen]="isCreateModalOpen()"
@@ -338,6 +352,8 @@ export class ReconciliationListComponent {
   private dialogService = inject(DialogService);
   private toastService = inject(ToastService);
   private router = inject(Router);
+  private auth = inject(AuthFacade);
+  private storeSettings = inject(StoreSettingsService);
 
   reconciliations = signal<BankReconciliation[]>([]);
   bankAccounts = signal<BankAccount[]>([]);
@@ -350,6 +366,13 @@ export class ReconciliationListComponent {
 
   /** QUI-1330: conciliación nueva, detrás del interruptor por tienda. */
   newFlow = signal(false);
+
+  /** P11: se puede configurar que nadie reabra lo cerrado. */
+  allowReopen = signal(true);
+  savingReopen = signal(false);
+  canSetReopen = computed(
+    () => this.newFlow() && this.auth.hasPermission('store:settings:update'),
+  );
 
   basePath = computed(() => bankReconciliationPath(this.newFlow()));
 
@@ -410,7 +433,10 @@ export class ReconciliationListComponent {
       .getCapabilities()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) => this.newFlow.set(res.data?.enabled === true),
+        next: (res) => {
+          this.newFlow.set(res.data?.enabled === true);
+          this.allowReopen.set(res.data?.allow_reopen !== false);
+        },
         error: () => this.newFlow.set(false),
       });
     this.reconciliationService
@@ -438,6 +464,28 @@ export class ReconciliationListComponent {
     this.reconciliationService.getBankAccounts().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => this.bankAccounts.set(res.data || []),
     });
+  }
+
+  setAllowReopen(allow_reopen: boolean): void {
+    if (this.savingReopen()) return;
+    this.allowReopen.set(allow_reopen);
+    this.savingReopen.set(true);
+    this.storeSettings
+      .saveSettingsNow({ bank_reconciliation: { allow_reopen } })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.savingReopen.set(false);
+          this.toastService.success('Cambio guardado');
+        },
+        error: (err) => {
+          this.savingReopen.set(false);
+          this.allowReopen.set(!allow_reopen);
+          this.toastService.error(
+            parseApiError(err).userMessage || 'No pudimos guardar el cambio',
+          );
+        },
+      });
   }
 
   onSearch(term: string): void {

@@ -12,6 +12,10 @@ import {
   yearsOfRange,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import {
+  ADJUSTMENT_SOURCE,
+  ROUNDING_SOURCE,
+} from '../bank-reconciliation/statement-causes.util';
 
 type EntryStatus = 'draft' | 'posted' | 'voided';
 
@@ -161,7 +165,18 @@ export async function voidEntryWithReversal(
     },
     select: { id: true },
   });
-  if (reconciled) {
+  // El redondeo del periodo no tiene movimiento con el que cruzarse.
+  const adjusted =
+    reconciled ??
+    (await tx.bank_reconciliation_adjustments.findFirst({
+      where: {
+        accounting_entry_id: entry.id,
+        status: 'approved',
+        reconciliation: { status: 'completed', closing_basis: { not: null } },
+      },
+      select: { id: true },
+    }));
+  if (adjusted) {
     throw new VendixHttpException(ErrorCodes.ACC_ENTRY_RECONCILED);
   }
 
@@ -401,20 +416,34 @@ export class JournalEntryFlowService {
    * the entry is of the current year and no declaration covering its date was
    * presented; otherwise the void stops with «Requiere decisión del contador»
    * and the impact in view. Open month: the reversal stays in the same period.
+   *
+   * QUI-1330: la reversión de un ajuste de conciliación lleva además la fecha
+   * del original. Con la de hoy, el mes que se está conciliando se queda con
+   * el gasto anulado.
    */
   private async resolveVoidPlacement(entry: {
     entry_number: string;
     entry_date: Date;
     accounting_entity_id: number | null;
+    fiscal_period_id: number;
+    source_type: string | null;
     total_debit: unknown;
     fiscal_period: { name: string; status: string };
   }): Promise<{
     fiscal_period_id: number;
     entry_date: Date;
-    description_suffix: string;
+    description_suffix?: string;
   } | null> {
     const period = entry.fiscal_period;
-    if (period.status === 'open') return null;
+    if (period.status === 'open') {
+      return entry.source_type === ADJUSTMENT_SOURCE ||
+        entry.source_type === ROUNDING_SOURCE
+        ? {
+            fiscal_period_id: entry.fiscal_period_id,
+            entry_date: entry.entry_date,
+          }
+        : null;
+    }
 
     const now = new Date();
     const entry_year = new Date(entry.entry_date).getUTCFullYear();

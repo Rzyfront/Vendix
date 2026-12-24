@@ -2008,6 +2008,25 @@ export const ERROR_MESSAGES: Record<string, string> = {
   BANK_RECONCILIATION_BALANCE_MISMATCH:
     'Todo está cruzado, pero los saldos no coinciden. Revisa los saldos del extracto.',
   BANK_RECONCILIATION_PENDING_ITEMS: 'Todavía hay movimientos sin cruzar.',
+  BANK_RECONCILIATION_INVALID_MATCHES:
+    'Hay cruces que ya no sirven porque el registro cambió. Deshazlos y vuelve a intentar.',
+  BANK_RECONCILIATION_REOPEN_NOT_ALLOWED:
+    'Esta conciliación no se puede reabrir: hay un periodo posterior cerrado o la tienda no lo permite.',
+  BANK_RECONCILIATION_HAS_HISTORY:
+    'No se puede eliminar: ya se cerró alguna vez o tiene un ajuste sin anular.',
+  BANK_RECONCILIATION_REPORT_NOT_FOUND:
+    'Esta conciliación no tiene informe de cierre.',
+  BANK_RECONCILIATION_ADJUSTMENT_CHANGED:
+    'Este ajuste cambió o ya se aprobó. Revisa la lista antes de continuar.',
+  BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT:
+    'Elige una cuenta contable activa que acepte movimientos y que no sea la del banco.',
+  BANK_RECONCILIATION_ADJUSTMENT_PARTS:
+    'Reparte el descuento en comisión, IVA y retenciones según el soporte. La suma debe ser exacta.',
+  BANK_RECONCILIATION_ADJUSTMENT_POSTED:
+    'Este movimiento tiene un ajuste contabilizado. Anula primero el asiento en Contabilidad → Asientos.',
+  BANK_RECONCILIATION_ADJUSTMENT_NOT_ALLOWED:
+    'Los ajustes solo se registran en tiendas con contabilidad activa.',
+  BANK_RECONCILIATION_AI_UNAVAILABLE: 'La ayuda con IA no está disponible.',
   ACC_ENTRY_RECONCILED:
     'Este asiento hace parte de una conciliación bancaria completada y no se puede anular.',
   BANK_TRANSACTION_NOT_FOUND:

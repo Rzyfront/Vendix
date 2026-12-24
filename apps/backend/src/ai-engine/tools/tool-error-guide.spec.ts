@@ -22,6 +22,20 @@ describe('tool-error-guide', () => {
     expect(failure.next_step).toContain('open_cash_session');
   });
 
+  it('an operation held for approval is not proposed twice nor given as done', () => {
+    const held = toolFailure(
+      new VendixHttpException(
+        ErrorCodes.WORKFLOW_APPROVAL_PENDING,
+        'Pendiente de aprobación (Pago a proveedor): solicitud FLU-000123.',
+      ),
+      'receivables-payables',
+    );
+    expect(held.error).toContain('FLU-000123');
+    expect(held.error_code).toBe('WORKFLOW_APPROVAL_PENDING');
+    expect(held.next_step).toMatch(/no la propongas otra vez/i);
+    expect(held.next_step).toMatch(/aprueben/);
+  });
+
   it('a refused write says it was not applied; an unknown failure never does', () => {
     const say = 'El periodo no se creó.';
     const refused = refusedWrite(new NotFoundException('No existe'), say);

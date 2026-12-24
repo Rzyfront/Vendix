@@ -73,6 +73,8 @@ export interface StoreSettings {
   credit_reminders?: CreditRemindersSettings;
   /** Bandeja de clientes (QUI-1198). Ausente = respuestas al correo de la tienda. */
   crm?: CrmSettings;
+  /** Conciliación bancaria nueva (QUI-1330). */
+  bank_reconciliation?: { enabled?: boolean; allow_reopen?: boolean };
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
   home_panel?: HomePanelSettings;
   /**

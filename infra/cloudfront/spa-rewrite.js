@@ -82,37 +82,6 @@ var MARKETING_PAGES = {
   // Comparativa aprobada el 2026-12-03 (SEO-OPS-30).
   '/comparativas/software-pos-colombia': true
 };
-// Prefijos de la app en vendix.online: rutas con parámetros (/pqr/consultar/:n),
-// guías, autenticación y paneles privados (super admin, organización, tienda,
-// repartos), más los enlaces que envía el backend (onboarding, reset-password).
-var MARKETING_PREFIXES = [
-  '/pqr',
-  '/guias',
-  '/auth',
-  '/admin',
-  '/super-admin',
-  '/superadmin',
-  '/repartos',
-  '/onboarding',
-  '/reset-password',
-  '/authenticate',
-  // Puente del signup de WhatsApp: Meta solo responde en vendix.online.
-  '/integraciones'
-];
-
-function isMarketingAppRoute(uri) {
-  var path = uri.length > 1 && endsWith(uri, '/') ? uri.substring(0, uri.length - 1) : uri;
-  if (MARKETING_PAGES[path]) {
-    return true;
-  }
-  for (var i = 0; i < MARKETING_PREFIXES.length; i++) {
-    var prefix = MARKETING_PREFIXES[i];
-    if (path === prefix || path.indexOf(prefix + '/') === 0) {
-      return true;
-    }
-  }
-  return false;
-}
 
 // SEO-TECH-02 (aprobado por Adel el 10-nov): la portada de vendix.online se
 // sirve con su HTML comercial prerenderizado (texto, H1, enlaces, canonical y
@@ -122,8 +91,8 @@ function isMarketingAppRoute(uri) {
 // apps/frontend/scripts/marketing-host-selector.cjs.
 var MARKETING_ROOT_OBJECT = '/marketing/index.html';
 
-// SEO-TECH-02: prerenderizadas en /marketing<ruta>/index.html (lista: prerender-routes.marketing.txt).
-var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1 };
+// SEO-TECH-02/04: en /marketing<ruta>/index.html (prerender-routes.marketing.txt) + guías por prefijo.
+var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1, '/comparativas/software-pos-colombia': 1 };
 
 // SEO-TECH-04: las rutas que no deben indexarse reciben una copia de la shell con
 // <meta name="robots" content="noindex, follow"> en el HTML servido (la sube
@@ -134,6 +103,10 @@ var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/se
 // PQR y paneles. Portada, catálogo, productos, novedades, ofertas y cartas no
 // están aquí: siguen indexables. Solo GET/HEAD.
 var NOINDEX_OBJECT = '/noindex/index.html';
+// Las mismas shells con la marca Vendix en la vista previa (título, descripción, OG): lo que
+// vendix.online sirve sin HTML propio (legales, ayuda, PQR, auth, paneles). Nunca a una tienda.
+var BRAND_OBJECT = '/marketing/shell.html';
+var BRAND_NOINDEX_OBJECT = '/marketing/shell-noindex.html';
 var MARKETING_NOINDEX_PREFIXES = [
   '/ayuda',
   '/pqr',
@@ -148,6 +121,8 @@ var MARKETING_NOINDEX_PREFIXES = [
   // Puente del signup de WhatsApp: Meta solo responde en vendix.online.
   '/integraciones'
 ];
+// Todos los prefijos de la app en vendix.online: los noindex y las guías.
+var MARKETING_PREFIXES = MARKETING_NOINDEX_PREFIXES.concat('/guias');
 var STORE_NOINDEX_PREFIXES = [
   '/cart',
   '/wishlist',
@@ -186,6 +161,11 @@ function matchesPrefix(uri, prefixes) {
     }
   }
   return false;
+}
+
+function isMarketingAppRoute(uri) {
+  var path = uri.length > 1 && endsWith(uri, '/') ? uri.substring(0, uri.length - 1) : uri;
+  return MARKETING_PAGES[path] || matchesPrefix(uri, MARKETING_PREFIXES);
 }
 
 function isNoindexRoute(host, uri) {
@@ -246,18 +226,20 @@ function handler(event) {
     return redirect('https://' + host.substring(4) + uri + queryString(request.querystring));
   }
 
-  if (host === MARKETING_HOST && uri === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+  var isRead = request.method === 'GET' || request.method === 'HEAD';
+  var isMarketingRead = isRead && host === MARKETING_HOST;
+  if (isMarketingRead && uri === '/') {
     request.uri = MARKETING_ROOT_OBJECT;
     return request;
   }
-  if (host === MARKETING_HOST && MARKETING_PRERENDERED[uri] && (request.method === 'GET' || request.method === 'HEAD')) {
+  if (isMarketingRead && (MARKETING_PRERENDERED[uri] || /^\/guias\/[a-z0-9-]+$/.test(uri))) {
     request.uri = '/marketing' + uri + '/index.html';
     return request;
   }
 
-  if ((request.method === 'GET' || request.method === 'HEAD') &&
-      uri.substring(uri.lastIndexOf('/') + 1).indexOf('.') === -1 && isNoindexRoute(host, uri)) {
-    request.uri = NOINDEX_OBJECT;
+  var lastSegment = uri.substring(uri.lastIndexOf('/') + 1);
+  if (isRead && lastSegment.indexOf('.') === -1 && isNoindexRoute(host, uri)) {
+    request.uri = isMarketingRead ? BRAND_NOINDEX_OBJECT : NOINDEX_OBJECT;
     return request;
   }
 
@@ -268,7 +250,6 @@ function handler(event) {
     }
   }
 
-  var lastSegment = uri.substring(uri.lastIndexOf('/') + 1);
   if (lastSegment.indexOf('.') === -1) {
     if (host === MARKETING_HOST && !isMarketingAppRoute(uri)) {
       return request;
@@ -276,7 +257,7 @@ function handler(event) {
     if (STORE_UNKNOWN_404 && host !== MARKETING_HOST && !isStoreAppRoute(uri)) {
       return request;
     }
-    request.uri = '/index.html';
+    request.uri = isMarketingRead ? BRAND_OBJECT : '/index.html';
   }
 
   return request;

@@ -674,7 +674,10 @@ export interface CodeModeToolDeps {
   blocks: AnalysisBlocksPort;
   entitlements: CodeModeEntitlementPort;
   /** Live registry view, to tell a write from an unknown tool before invoking. */
-  registry: { get(name: string): RegisteredTool | undefined };
+  registry: {
+    get(name: string): RegisteredTool | undefined;
+    canonicalName(name: string): string;
+  };
   /** Release-owned allowlist; `eligible` also re-checks the live definition. */
   policy: {
     allowlisted(name: unknown): boolean;
@@ -877,7 +880,9 @@ export function createCodeModeTools({
         const refused: string[] = [];
         const unauthorized: string[] = [];
         for (const name of manifest) {
-          const tool = registry.get(name);
+          // A script written with the old name of a joined read still runs.
+          const canonical = registry.canonicalName(name);
+          const tool = registry.get(canonical);
           if (!tool) refused.push(name);
           else if (
             tool.readOnly !== true ||
@@ -887,7 +892,7 @@ export function createCodeModeTools({
           )
             writes.push(name);
           else if (!policy.eligible(tool)) refused.push(name);
-          else if (!invocation.initialNames.includes(name))
+          else if (!invocation.initialNames.includes(canonical))
             unauthorized.push(name);
         }
         if (writes.length)

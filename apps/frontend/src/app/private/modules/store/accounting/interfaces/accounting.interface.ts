@@ -562,6 +562,8 @@ export type ReconciliationBasis = 'ledger' | 'sales';
 export interface BankReconciliationCapabilities {
   enabled: boolean;
   basis: ReconciliationBasis | null;
+  /** P11: la tienda puede decidir que nadie reabre lo cerrado. */
+  allow_reopen?: boolean;
 }
 
 export type ReconciliationSupportKind = 'entry' | 'payment' | 'expense';
@@ -581,6 +583,10 @@ export interface ReconciliationSupport {
   closed_period?: boolean;
   /** Fecha en los días vecinos al periodo: se ofrece, no es obligatorio. */
   neighbor?: boolean;
+  /** Quedó pendiente en un cierre anterior. */
+  carried?: boolean;
+  /** Asiento del saldo inicial: no pasó por el banco. */
+  opening?: boolean;
 }
 
 export type ReconciliationSupportRef = Pick<ReconciliationSupport, 'kind' | 'id'>;
@@ -596,6 +602,8 @@ export interface ReconciliationSuggestion {
 export interface ReconciliationReviewLine extends BankTransaction {
   match_id: number | null;
   is_matched: boolean;
+  /** Quedó pendiente en un cierre anterior. */
+  carried?: boolean;
   /** Ya la usa otra conciliación: aquí no se puede cruzar. */
   blocked_by?: 'other_reconciliation';
   suggestions?: ReconciliationSuggestion[];
@@ -627,6 +635,117 @@ export interface ReconciliationBooks {
   partial?: boolean;
 }
 
+/** QUI-1330 (E4) — un cierre y, si la hubo, su reapertura. */
+export interface ReconciliationClosing {
+  id: number;
+  closed_at: string;
+  closed_by: string | null;
+  note: string | null;
+  reopened_at: string | null;
+  reopened_by: string | null;
+  reopen_reason: string | null;
+}
+
+/** Lo que quedó sin cruzar al cerrar; el valor lleva su signo. */
+export interface ReconciliationPendingItem {
+  date: string;
+  label?: string;
+  description: string;
+  amount: number;
+}
+
+export interface ReconciliationCause {
+  bank_transaction_id: number;
+  kind: string;
+  label: string;
+  reason: string;
+  source: 'rules' | 'ai';
+  /** Ventas o cartera por el mismo valor: decide una persona (P8). */
+  candidates: { kind: 'order' | 'receivable'; id: number; label: string }[];
+}
+
+export interface AdjustmentAccount {
+  id: number;
+  code: string;
+  name: string;
+}
+
+/** QUI-1330 (E3) — ajuste sugerido: no es un asiento hasta aprobarlo. */
+export interface AdjustmentProposal {
+  key: string;
+  concept: string;
+  label: string;
+  reason: string;
+  source: 'rules' | 'ai';
+  confidence: number;
+  amount: number;
+  bank_transaction_ids: number[];
+  supports: (Pick<ReconciliationSupport, 'kind' | 'id' | 'label' | 'date'> & {
+    amount: number;
+  })[];
+  account: AdjustmentAccount | null;
+  account_fixed: boolean;
+  /** Traslado: el movimiento del otro banco. */
+  counterpart?: { bank_account_name: string; date: string; description: string };
+  /** El gasto que ya está en los libros y se pasa a este banco. */
+  recorded?: {
+    id: number;
+    label: string;
+    description: string;
+    date: string;
+    amount: number;
+  }[];
+  /** Otro registro por el mismo valor que conviene revisar antes de aprobar. */
+  notice?: string;
+  /** Descuento de tarjetas: se reparte según el soporte antes de aprobar. */
+  parts?: AdjustmentPart[];
+}
+
+export interface AdjustmentPart {
+  concept: string;
+  label: string;
+  account: AdjustmentAccount | null;
+}
+
+export interface AppliedAdjustment {
+  id: number;
+  concept: string;
+  label: string;
+  amount: number;
+  movements: number;
+  /** Las cuentas a las que fue: varias si se repartió. */
+  parts: {
+    label: string;
+    amount: number;
+    account: AdjustmentAccount | null;
+  }[];
+  accounting_entry_id: number | null;
+  entry_number: string | null;
+  voided: boolean;
+  approved_by: string | null;
+  approved_at: string;
+}
+
+export interface ReconciliationAdjustments {
+  can_adjust: boolean;
+  ai: 'available' | 'no_quota' | 'off';
+  can_ask_ai: number;
+  causes: ReconciliationCause[];
+  proposals: AdjustmentProposal[];
+  applied: AppliedAdjustment[];
+}
+
+export interface AdjustmentChoice {
+  key: string;
+  bank_transaction_ids: number[];
+}
+
+export interface AdjustmentApproval extends AdjustmentChoice {
+  account_id?: number;
+  amount: number;
+  parts?: { concept: string; account_id: number; amount: number }[];
+}
+
 export interface ReconciliationReview {
   id: number;
   bank_account_id: number;
@@ -646,6 +765,18 @@ export interface ReconciliationReview {
   books: ReconciliationBooks | null;
   /** Saldo final − (saldo inicial + movimientos importados). */
   statement_gap?: number | null;
+  /** Parte de la diferencia que no sale de ningún pendiente. */
+  unidentified?: number | null;
+  /** Cruzado con registros de después del periodo. */
+  later_matched?: number | null;
+  has_invalid_matches?: boolean;
+  closings?: ReconciliationClosing[];
+  /** Solo en lo cerrado: lo que pasó al periodo siguiente. */
+  closing_pending?: {
+    bank: ReconciliationPendingItem[];
+    records: ReconciliationPendingItem[];
+  } | null;
+  can_reopen?: boolean;
   matches: ReconciliationReviewMatch[];
   bank_transactions: ReconciliationReviewLine[];
   supports: ReconciliationSupport[];

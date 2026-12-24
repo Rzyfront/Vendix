@@ -352,6 +352,7 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/domains/auth/store-security-permission.spec.ts
+          src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
           src/domains/auth/strategies/jwt.strategy.spec.ts
           src/domains/auth/auth.service.spec.ts
           src/domains/auth/auth.controller.session-limit.spec.ts
@@ -987,6 +988,7 @@ jobs:
           src/ai-engine/tools/domains/settings-admin.tools.spec.ts
           src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
           src/ai-engine/tools/domains/payments.tools.spec.ts
+          src/ai-engine/tools/domains/dispatch.tools.spec.ts
           src/ai-engine/tools/domains/reporting.tools.spec.ts
           src/ai-engine/tools/tool-sheets.spec.ts
           src/ai-engine/tools/tool-error-guide.spec.ts
@@ -996,6 +998,8 @@ jobs:
           src/ai-engine/tools/tool-router.service.spec.ts
           src/ai-engine/tools/tool-router.agent-core.spec.ts
           src/ai-engine/sandbox/codemode-allowlist.spec.ts
+          src/ai-engine/sandbox/codemode-bridge.service.spec.ts
+          src/ai-engine/tools/domains/code-execution.code-mode.spec.ts
           src/ai-engine/tools/domains/inventory.tools.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
@@ -1060,6 +1064,8 @@ jobs:
           src/domains/store/accounting/bank-reconciliation/bank-reconciliation-findings.spec.ts
           src/domains/store/accounting/bank-reconciliation/statement-matching.util.spec.ts
           src/domains/store/accounting/bank-reconciliation/statement-reconciliation.service.spec.ts
+          src/domains/store/accounting/bank-reconciliation/statement-causes.util.spec.ts
+          src/domains/store/accounting/bank-reconciliation/reconciliation-closing.spec.ts
           src/domains/store/accounting/bank-reconciliation/bank-transactions.service.spec.ts
           src/domains/store/accounting/bank-reconciliation/reconciliation-isolation.spec.ts
           src/domains/store/accounting/bank-reconciliation/bank-statements.service.spec.ts
@@ -1252,6 +1258,10 @@ jobs:
           --include='**/core/utils/marketing-surface.util.spec.ts'
           --include='**/core/utils/keyboard-modality.util.spec.ts'
           --include='**/store/store-scoped-stats-caches.spec.ts'
+          --include='**/core/services/route-manager.service.title.spec.ts'
+          --include='**/core/utils/vendix-document-title.util.spec.ts'
+          --include='**/vendix-landing/vendix-landing.navigation.spec.ts'
+          --include='**/guides/sector-guide.component.spec.ts'
           --include='**/core/services/breadcrumb.service.super-admin.spec.ts'
           --include='**/core/services/breadcrumb.service.org-admin.spec.ts'
           --include='**/legal/document-viewer/legal-document-metadata.spec.ts'
@@ -1541,6 +1551,7 @@ jobs:
           --include='**/shared/services/image-upload.service.spec.ts'
           --include='**/shared/components/image-source-modal/image-source-modal.component.spec.ts'
           --include='**/store/products/services/product-image-uploads.service.spec.ts'
+          --include='**/store/products/services/product-missing-photos.service.spec.ts'
           --include='**/store/products/services/products.service.bulk-images.spec.ts'
           --include='**/store/products/utils/lighten-image-zip.spec.ts'
           --include='**/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts'
@@ -1666,6 +1677,7 @@ jobs:
           --include='**/products/bulk-edit/bulk-selection-panel.categories.spec.ts'
           --include='**/products/utils/product-list-url.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
+          --include='**/products/pages/product-create-page/product-create-page.retried-photo.spec.ts'
           --include='**/products/utils/reserved-inventory-change.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'
           --include='**/products/utils/variant-stock-requirements.util.spec.ts'

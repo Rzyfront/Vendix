@@ -35,6 +35,8 @@ jobs:
       # SEO-TECH-03: toda ruta de primer nivel de Angular que sirven las tiendas está en STORE_SEGMENTS.
       - run: node infra/cloudfront/store-routes-drift.test.cjs
       - run: node apps/frontend/scripts/make-noindex-shell.test.cjs
+      # SEO-TECH-04 (resto): shell compartida neutra y copia con marca para el respaldo del deploy.
+      - run: node --test apps/frontend/scripts/make-brand-shell.test.cjs
       # Guías comerciales: contenido completo, plantillas que compilan y guardias del registro de claims.
       - run: node --test apps/frontend/src/app/public/landing/guides/sector-guides.test.cjs
       # SEO-TECH-15: puerta editorial. Un claim nuevo en la web comercial (cifra, porcentaje, «ilimitado»,
@@ -62,6 +64,9 @@ jobs:
       # SEO-TECH-04: la shell noindex sale del artefacto real de producción (HTML ya procesado por el build).
       - name: Produce noindex shell from the production artifact
         run: node apps/frontend/scripts/make-noindex-shell.cjs
+      # SEO-TECH-04 (resto): la copia con marca también sale del artefacto real (falla si la shell no es neutra).
+      - name: Produce brand shell from the production artifact
+        run: node apps/frontend/scripts/make-brand-shell.cjs
       - uses: actions/upload-artifact@v4
         with:
           name: marketing-html-preview

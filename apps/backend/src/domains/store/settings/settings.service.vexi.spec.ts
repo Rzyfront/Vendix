@@ -92,6 +92,12 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
     expect(stored.restaurant).toMatchObject({ kds_voice_enabled: true, qr_auto_fire: false });
   });
 
+  it('«Permitir reabrir» no apaga la conciliación nueva, ni al revés (QUI-1330)', async () => {
+    stored = { bank_reconciliation: { enabled: true } };
+    await service.updateSettings({ bank_reconciliation: { allow_reopen: false } } as any);
+    expect(stored.bank_reconciliation).toEqual({ enabled: true, allow_reopen: false });
+  });
+
   describe('asientos automáticos (QUI-1228)', () => {
     const toggle = (accounting: Record<string, boolean>) =>
       service.updateSettings({ module_flows: { accounting } } as any);

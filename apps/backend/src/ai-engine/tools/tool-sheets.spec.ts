@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
 import type { RegisteredTool } from './interfaces/tool.interface';
 import { searchableDescription } from './tool-catalog';
@@ -140,6 +142,27 @@ describe('tool sheets', () => {
         (tool) =>
           NEED_EXAMPLE.includes(tool.name) && !/Ejemplo/.test(tool.description),
       ),
+    ).toEqual([]);
+  });
+
+  it('a note that hands a file over names the arguments vex_render_file takes', () => {
+    const accepted = Object.keys(
+      tools.find((tool) => tool.name === 'vex_render_file')!.parameters
+        .properties,
+    );
+    const dir = join(__dirname, 'domains');
+    const notes = readdirSync(dir)
+      .filter((file) => /\.tools\.ts$/.test(file))
+      .flatMap((file) =>
+        [
+          ...readFileSync(join(dir, file), 'utf8').matchAll(
+            /vex_render_file pasando (\w+) y (\w+)/g,
+          ),
+        ].map(([, first, second]) => ({ file, args: [first, second] })),
+      );
+    expect(new Set(notes.map((note) => note.file)).size).toBeGreaterThanOrEqual(6);
+    expect(
+      notes.filter((note) => note.args.some((arg) => !accepted.includes(arg))),
     ).toEqual([]);
   });
 

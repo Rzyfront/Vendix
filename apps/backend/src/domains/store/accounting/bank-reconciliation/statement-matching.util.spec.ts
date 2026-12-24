@@ -52,7 +52,8 @@ describe('proposeMatches · uno a uno', () => {
       [line()],
       [support(), support({ id: 2, description: 'pago qr' })],
     );
-    expect(match).toMatchObject({ rule: 'exact', confidence: 1 });
+    // Hay otro registro igual: se cruza, pero como probable.
+    expect(match).toMatchObject({ rule: 'exact', confidence: 0.75 });
     expect(match.supports[0].id).toBe(2);
   });
 
