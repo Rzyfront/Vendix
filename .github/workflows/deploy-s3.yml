@@ -86,9 +86,10 @@ jobs:
           node scripts/make-noindex-shell.test.cjs
           node scripts/make-noindex-shell.cjs
 
-      # SEO-TECH-04 (resto): la shell compartida es neutra (la reciben todas las tiendas). Esta copia
-      # con la marca de Vendix solo se usa como respaldo de la portada y de las páginas comerciales
-      # si falla el build comercial, para que vendix.online nunca se comparta como «Tienda en línea».
+      # SEO-TECH-04 (resto): la shell compartida es neutra (la reciben todas las tiendas). Estas copias
+      # con la marca de Vendix son solo de vendix.online: las reciben legales, ayuda, PQR, registro,
+      # ingreso y paneles (spa-rewrite.js → /marketing/shell*.html) y sirven de respaldo de la portada
+      # y de las páginas comerciales si falla el build comercial.
       - name: Build brand shell (SEO-TECH-04)
         working-directory: apps/frontend
         run: |
@@ -151,6 +152,16 @@ jobs:
             --cache-control "public,max-age=0,must-revalidate" \
             --content-type "text/html"
 
+          # SEO-TECH-04 (resto): shells con la marca Vendix, solo para vendix.online (spa-rewrite.js).
+          aws s3 cp apps/frontend/dist/brand-shell/index.html \
+            s3://${{ env.S3_BUCKET }}/marketing/shell.html \
+            --cache-control "public,max-age=0,must-revalidate" \
+            --content-type "text/html"
+          aws s3 cp apps/frontend/dist/brand-shell/noindex.html \
+            s3://${{ env.S3_BUCKET }}/marketing/shell-noindex.html \
+            --cache-control "public,max-age=0,must-revalidate" \
+            --content-type "text/html"
+
           # SEO-TECH-02: HTML del build comercial, que solo se sirve en vendix.online/.
           # Sube después de la shell neutra.
           if [ "${{ steps.marketing_html.outcome }}" = "success" ]; then
@@ -186,7 +197,7 @@ jobs:
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
       # SEO-TECH-15: publica DEVELOPMENT → LIVE con el ETag probado en "Test CloudFront function".
-      # Va después del sync y la invalidación porque la función apunta a /marketing/index.html y
+      # Va después del sync y la invalidación porque la función apunta a /marketing/** y
       # /noindex/index.html. Nunca asocia ni quita la función de la distribución.
       # IAM del deploy: cloudfront:DescribeFunction, GetFunction, UpdateFunction, TestFunction,
       # PublishFunction (vendix-spa-rewrite) y GetDistributionConfig (E1I27OYFJX7VYJ).
@@ -199,7 +210,7 @@ jobs:
           infra/cloudfront/apply-spa-rewrite.sh publish
 
       # Confirma que LIVE es el código nuevo, espera la propagación y exige varias pasadas seguidas con
-      # MARKETING_PAGES en 200 y la ruta inexistente en 404. Si no, republica el código LIVE anterior
+      # MARKETING_PAGES y las guías publicadas en 200 y las rutas inexistentes en 404. Si no, republica el código LIVE anterior
       # (respaldado de AWS en "Test CloudFront function") y deja el job en rojo.
       - name: Verify marketing pages or roll back (SEO-TECH-15)
         if: steps.spa_rewrite.outputs.changed == 'true'

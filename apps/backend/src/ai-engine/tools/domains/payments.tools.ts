@@ -283,7 +283,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
           },
           customer_email: {
             type: 'string',
-            description: 'Correo del cliente (requerido en new_order).',
+            description: 'Correo del cliente (requerido en new_order). Si ya es cliente, sale de find_customer con detail.',
           },
           customer_name: {
             type: 'string',
@@ -559,13 +559,19 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
           const info = describeToolError(error);
           // A code says "nothing was applied". Not after a system failure, nor
           // when new_order may have created the order before the payment was
-          // refused (PAY_*): Vex checks instead of charging again.
+          // refused (PAY_*, or the cash session closed in between: that code
+          // comes out both before and after the order is saved). Vex checks
+          // instead of charging again.
           const refused = toolFailure(error, 'payments').error_code;
+          const cashClosed = refused === 'CASH_SESSION_REQUIRED_001';
           const orderMayExist =
-            mode === 'new_order' && !!refused?.startsWith('PAY_');
+            mode === 'new_order' &&
+            (cashClosed || !!refused?.startsWith('PAY_'));
           return toolError(
             info.message,
-            toolNextStep(info.code) ??
+            (orderMayExist && cashClosed
+              ? 'La orden pudo quedar creada sin pagar: búscala con find_order antes de repetir nada. Pregunta «Necesitas abrir caja. ¿La abro con qué base?» y ábrela con open_cash_session. Si la orden existe, cóbrala con existing_order y no la crees otra vez; si no existe, propón la venta de nuevo.'
+              : toolNextStep(info.code)) ??
               'Verifica con get_order el saldo de la orden, las existencias y que el medio siga habilitado antes de volver a cobrar.',
             orderMayExist ? undefined : refused,
           );
