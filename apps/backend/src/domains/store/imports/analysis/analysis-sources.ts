@@ -60,18 +60,43 @@ export interface SourceSelection {
  * Which files an analysis reads: the added or corrected ones when the run
  * says so, every file otherwise, and never one a corrected file replaced.
  * `unfinished` are files of an earlier analysis that never reached the
- * staging (it stopped at a cap): they are read too.
+ * staging (it stopped at a cap): they are read too. `unreadable` are the ones
+ * an earlier analysis could not read: a corrected file that failed replaces
+ * nothing, the file it was meant for is still the good one.
  */
 export function selectAnalysisSources(
   sources: readonly FastLaneSourceRow[],
   only: readonly number[],
   unfinished: ReadonlySet<number>,
+  unreadable: ReadonlySet<number> = new Set(),
 ): SourceSelection {
-  const replaced = new Set(sources.flatMap((s) => replacedSourceId(s) ?? []));
-  const live = sources.filter((s) => !replaced.has(s.id));
+  // A full analysis reads every file again, the failed ones included.
+  const failed = (s: FastLaneSourceRow) => only.length > 0 && unreadable.has(s.id) && !only.includes(s.id);
+  const replaced = new Set(sources.filter((s) => !failed(s)).flatMap((s) => replacedChain(s, sources)));
+  // A failed correction of a file corrected again since then is history too.
+  const live = sources.filter((s) => !replaced.has(s.id) && !(failed(s) && replaced.has(replacedSourceId(s) ?? -1)));
   if (!only.length) return { selected: live, kept: [] };
   const wanted = (s: FastLaneSourceRow) => only.includes(s.id) || unfinished.has(s.id);
   return { selected: live.filter(wanted), kept: live.filter((s) => !wanted(s)) };
+}
+
+/**
+ * The file that counts when the corrected `source` cannot be read: the
+ * nearest one it replaces that could be, unless another corrected file
+ * already took its place. `null` when there is none.
+ */
+export function stillGoodSource(
+  source: FastLaneSourceRow,
+  sources: readonly FastLaneSourceRow[],
+  unreadable: ReadonlySet<number>,
+): FastLaneSourceRow | null {
+  const chain = replacedChain(source, sources);
+  const old = sources.find((s) => s.id === chain.find((id) => !unreadable.has(id)));
+  if (!old) return null;
+  const corrected = sources.some(
+    (s) => s.id !== source.id && !unreadable.has(s.id) && replacedChain(s, sources).includes(old.id),
+  );
+  return corrected ? null : old;
 }
 
 const AI_KIND: Partial<Record<ImportFormatClass, ImportAiWork['kind']>> = {

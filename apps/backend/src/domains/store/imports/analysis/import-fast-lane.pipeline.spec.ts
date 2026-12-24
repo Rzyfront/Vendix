@@ -459,6 +459,45 @@ describe('ImportFastLanePipeline · qué archivos analiza y cómo termina (u6-24
     expect(broken.analysed()).toEqual([[1, []]]);
   });
 
+  describe('la versión corregida no se pudo leer (con analysis_sources, como la manda el botón)', () => {
+    const broken = (id: number, replaces: number) => ({ ...source(id, 'x.bin', null, GARBAGE), origin_ref: `replaces_source:${replaces}` });
+    const staged = [{ source_id: 1, status: 'pending', row_count: 2 }];
+
+    it('sigue la anterior, sin releerla ni tocar sus tablas, y se dice cuál falló', async () => {
+      const h = harness([csv(1, covered), broken(2, 1)], { run: { context: { analysis_sources: [2] } }, tables: staged });
+      expect(await h.analyze()).toMatchObject({ status: 'ready', error_detail: { sources: [{ source_id: 2 }] } });
+      expect(downloads(h)).toEqual(['imports/3/7/run/2']);
+      expect(h.analysed()).toEqual([]);
+    });
+
+    it('si la anterior tampoco se leía, vale la que ella corregía', async () => {
+      const old = { source_id: 2, code: 'file_unreadable', message: 'dañado' };
+      const h = harness([csv(1, covered), broken(2, 1), broken(3, 2)], {
+        run: { context: { analysis_sources: [3] }, error_detail: { sources: [old] } },
+        tables: staged,
+      });
+      expect(await h.analyze()).toMatchObject({ status: 'ready' });
+      expect(downloads(h)).toEqual(['imports/3/7/run/3']);
+    });
+
+    it('solo con encabezados cuenta igual: si la anterior no se había leído, se lee', async () => {
+      const problem = { source_id: 2, code: 'file_unreadable', message: 'sin datos' };
+      const h = harness([csv(1), csv(2, { origin_ref: 'replaces_source:1' })]);
+      const walk = h.tables.analyze.getMockImplementation()!;
+      h.tables.analyze.mockImplementationOnce(async (...args) => ({ ...(await walk(...args)), problems: [problem] }) as never);
+      expect(await h.analyze()).toMatchObject({ status: 'ready', error_detail: { sources: [problem] } });
+      expect(h.tables.analyze.mock.calls.map(([, s]) => (s as Row[]).map((x) => x.row.id))).toEqual([[2], [1]]);
+    });
+  });
+
+  it('ningún archivo trae datos: nunca un «Listo» vacío', async () => {
+    const problems = [{ source_id: 1, code: 'file_unreadable', message: 'sin datos' }];
+    await expect(harness([csv(1)], { analysed: { problems } }).analyze()).rejects.toMatchObject({
+      name: 'ImportAnalysisUnreadableError',
+      userMessage: 'sin datos',
+    });
+  });
+
   it('el tope de filas cuenta los archivos que ya estaban y abre su tarjeta: no se confirma sin el agregado', async () => {
     const h = harness([csv(1, { ...covered, row_count_estimate: 50_000 }), csv(2)], {
       run: { context: { analysis_sources: [2] } },

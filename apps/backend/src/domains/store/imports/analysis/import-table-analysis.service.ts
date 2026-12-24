@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { sourceProfileColumnSemantics } from '../classify/catalog/source-profile-catalog';
@@ -176,11 +177,13 @@ export class ImportTableAnalysisService {
       await stages.advance(1);
     }
     await stages.checkpoint();
-    const staged = layouts.length ? await this.classify(run, layouts, heads) : [];
+    const replaced = await this.pairReplaced(run, sources, layouts);
+    const staged = layouts.length ? await this.classify(run, layouts, heads, replaced) : [];
     await stages.done();
 
     // ── Stage 5: the rows ──
-    await stages.start('relating', staged.length);
+    // Counted by rows: one large file must not look stuck.
+    await stages.start('relating', staged.reduce((sum, t) => sum + t.rows, 0));
     if (staged.length && !(await this.reserve(run, sources, staged))) {
       await stages.done();
       return { problems, fits: false };
@@ -189,7 +192,6 @@ export class ImportTableAnalysisService {
       const tables = staged.filter((t) => t.source === source);
       if (!tables.length) continue;
       await this.writeSource(run, source, tables, stages, signal);
-      await stages.advance(tables.length);
     }
     await stages.done();
 
@@ -200,7 +202,7 @@ export class ImportTableAnalysisService {
         run,
         source,
         staged.filter((t) => t.source === source),
-        layouts.some((t) => t.source === source),
+        replaced,
         stages,
       );
     }
@@ -396,8 +398,8 @@ export class ImportTableAnalysisService {
     run: StagingRunRecord,
     layouts: readonly TableLayout[],
     heads: ReadonlyMap<number, string>,
+    replaced: ReplacedTables,
   ): Promise<StagedTable[]> {
-    const refOf = (t: TableLayout) => `${t.source.row.id}:${t.table_key}`;
     const tables: CascadeTableInput[] = layouts.map((t) => ({
       table_id: refOf(t),
       source_id: t.source.row.id,
@@ -410,6 +412,7 @@ export class ImportTableAnalysisService {
       table: { columns: t.columns, rows: t.sample },
       ...(t.sheet_name ? { sheet_name: t.sheet_name } : {}),
       ...(heads.has(t.source.row.id) ? { head_text: heads.get(t.source.row.id) } : {}),
+      ...correctsOf(t, replaced.twins.get(refOf(t))),
     }));
     const result = await this.cascade.run({
       run_id: run.id,
@@ -480,6 +483,7 @@ export class ImportTableAnalysisService {
       if (id === null) throw new ImportAnalysisCancelledError();
       const from = await this.staging.resumeFrom(run, id);
       if (from < table.last_row_number) open.set(table.normalized_key, { table, from, buffer: [] });
+      else await stages.advance(table.rows);
     }
     if (!open.size) return;
 
@@ -488,6 +492,7 @@ export class ImportTableAnalysisService {
       await stages.checkpoint();
       const { id, table_key } = entry.table;
       await this.staging.writeRows(run, { id, source_id: source.row.id, table_key }, entry.buffer);
+      await stages.advance(entry.buffer.length);
       entry.buffer = [];
     };
     const buffer = await this.download(source);
@@ -511,38 +516,61 @@ export class ImportTableAnalysisService {
     run: StagingRunRecord,
     source: TabularSource,
     tables: readonly StagedTable[],
-    readable: boolean,
+    replaced: ReplacedTables,
     stages: AnalysisStages,
   ): Promise<void> {
-    const old = readable && source.replaces.length ? await this.replacedTables(run, source.replaces) : [];
-    const left = new Map(old.map((t) => [t.id.toString(), t]));
+    const left = new Map((replaced.old.get(source.row.id) ?? []).map((t) => [t.id.toString(), t]));
     for (const table of tables) {
       await stages.checkpoint();
-      // The same sheet of the file it corrects, the nearest correction first.
-      const twins = source.replaces.flatMap((id) =>
-        old.filter((t) => t.source_id === id && t.table_key === table.table_key),
-      );
-      if (twins.length) {
-        for (const twin of twins) {
-          await this.staging.reconcileCorrectedTable(run, twin.id, table.id);
-          left.delete(twin.id.toString());
-        }
-      } else {
-        await this.staging.prepareTable(run, table.id);
+      const twins = replaced.twins.get(refOf(table)) ?? [];
+      for (const twin of twins) {
+        await this.staging.reconcileCorrectedTable(run, twin.id, table.id);
+        left.delete(twin.id.toString());
       }
+      if (!twins.length) await this.staging.prepareTable(run, table.id);
       await stages.advance(table.rows);
     }
     // Sheets the corrected file no longer has leave the run with the old file.
     for (const table of left.values()) await this.retire(run, table, tables[0]?.id ?? null);
   }
 
-  private async replacedTables(run: StagingRunRecord, sourceIds: readonly number[]): Promise<ReplacedTable[]> {
-    const rows = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, source_id: { in: [...sourceIds] } },
-      select: { id: true, source_id: true, table_key: true, decided_by: true },
-      orderBy: { id: 'asc' },
-    })) as ReplacedTable[];
-    return rows.filter((t) => !isStagingTableReplaced(t));
+  /**
+   * The live tables of the files each readable source corrects, and which
+   * table of the new file takes the place of each one. What the person wrote
+   * by hand is not part of the old file: it stays.
+   */
+  private async pairReplaced(
+    run: StagingRunRecord,
+    sources: readonly TabularSource[],
+    layouts: readonly TableLayout[],
+  ): Promise<ReplacedTables> {
+    const out: ReplacedTables = { old: new Map(), twins: new Map() };
+    for (const source of sources) {
+      const fresh = layouts.filter((t) => t.source === source);
+      if (!source.replaces.length || !fresh.length) continue;
+      const rows = (await this.prisma.import_tables.findMany({
+        where: { run_id: run.id, source_id: { in: [source.row.id, ...source.replaces] }, is_manual: false },
+        select: { id: true, source_id: true, table_key: true, locator: true, column_map: true, decided_by: true },
+        orderBy: { id: 'asc' },
+      })) as ReplacedTable[];
+      const keyOf = new Map(
+        rows.filter((t) => t.source_id === source.row.id).map((t) => [t.id.toString(), t.table_key]),
+      );
+      const old = rows.filter((t) => t.source_id !== source.row.id);
+      out.old.set(source.row.id, old.filter((t) => !isStagingTableReplaced(t)));
+      // The nearest correction first.
+      for (const id of source.replaces) {
+        const before = old.filter((t) => t.source_id === id);
+        // A killed worker had already moved some tables: those pairs are taken.
+        const taken = new Set(before.map((t) => keyOf.get(replacedBy(t) ?? '')));
+        const pairs = pairTables(
+          fresh.filter((t) => !taken.has(t.table_key)),
+          before.filter((t) => !isStagingTableReplaced(t)),
+        );
+        for (const [table, twin] of pairs) out.twins.set(refOf(table), [...(out.twins.get(refOf(table)) ?? []), twin]);
+      }
+    }
+    return out;
   }
 
   private async retire(run: StagingRunRecord, table: ReplacedTable, by: bigint | null): Promise<void> {
@@ -565,7 +593,77 @@ interface ReplacedTable {
   id: bigint;
   source_id: number;
   table_key: string;
+  locator: string | null;
+  column_map: unknown;
   decided_by: unknown;
+}
+
+interface ReplacedTables {
+  /** Live tables of the files a source corrects, by id of that source. */
+  old: Map<number, ReplacedTable[]>;
+  /** Tables each new table takes the place of (`refOf`), the nearest correction first. */
+  twins: Map<string, ReplacedTable[]>;
+}
+
+const refOf = (t: TableLayout): string => `${t.source.row.id}:${t.table_key}`;
+
+function replacedBy(table: ReplacedTable): string | null {
+  const value = (table.decided_by as Record<string, unknown> | null)?.[STAGING_REPLACED_BY_KEY];
+  return typeof value === 'string' ? value : null;
+}
+
+/** Header keys of a stored table, in column order (the parts of a split are not columns of the file). */
+function oldHeaders(table: ReplacedTable): string[] {
+  return (Array.isArray(table.column_map) ? (table.column_map as Record<string, unknown>[]) : [])
+    .filter((c) => typeof c?.column_index === 'number')
+    .map((c) => headerKey(String(c.header ?? '')));
+}
+
+const newHeaders = (table: TableLayout): string[] => table.columns.map((c) => c.header_key);
+
+/**
+ * Which table of the corrected file is each old one. The position in the
+ * file (`table_key`) comes last: a sheet added in front moves all the others.
+ */
+function pairTables(
+  fresh: readonly TableLayout[],
+  old: readonly ReplacedTable[],
+): [TableLayout, ReplacedTable][] {
+  const sameHeaders = (n: TableLayout, o: ReplacedTable) => newHeaders(n).join('|') === oldHeaders(o).join('|');
+  const sameSheet = (n: TableLayout, o: ReplacedTable) => n.sheet_name !== undefined && n.locator.slice(0, 120) === o.locator;
+  const rules: ((n: TableLayout, o: ReplacedTable) => boolean)[] = [
+    (n, o) => sameSheet(n, o) && sameHeaders(n, o),
+    sameHeaders,
+    sameSheet,
+    (n, o) => n.table_key === o.table_key,
+  ];
+  const pairs: [TableLayout, ReplacedTable][] = [];
+  const free = { fresh: [...fresh], old: [...old] };
+  for (const rule of rules) {
+    for (const table of [...free.fresh]) {
+      const twin = free.old.find((o) => rule(table, o));
+      if (!twin) continue;
+      pairs.push([table, twin]);
+      free.fresh.splice(free.fresh.indexOf(table), 1);
+      free.old.splice(free.old.indexOf(twin), 1);
+    }
+  }
+  return pairs;
+}
+
+/**
+ * The table whose choices the new one starts from: its nearest twin, only
+ * when they share at least half of their columns. Another list under the same
+ * sheet name or position gets its own reading.
+ */
+function correctsOf(table: TableLayout, twins: readonly ReplacedTable[] = []): Pick<CascadeTableInput, 'corrects'> {
+  const headers = new Set(newHeaders(table));
+  const twin = twins.find((t) => {
+    const before = new Set(oldHeaders(t));
+    const shared = [...before].filter((h) => headers.has(h)).length;
+    return shared > 0 && shared * 2 >= Math.min(before.size, headers.size);
+  });
+  return twin ? { corrects: twin.id } : {};
 }
 
 /** Spreadsheets, also inside a ZIP: SheetJS renders their cells in en-US. */

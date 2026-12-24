@@ -30,8 +30,8 @@ import {
   analysisSourcesOf,
   pendingAiWork,
   replacedChain,
-  replacedSourceId,
   selectAnalysisSources,
+  stillGoodSource,
   type FastLaneSourceRow,
 } from './analysis-sources';
 import {
@@ -110,7 +110,9 @@ function pdfLimitMessage(error: unknown): string | null {
  *   tables, mapping, cards and rows in the staging, without AI. The run ends
  *   `ready`, or `needs_input/decisions` with a blocking card open.
  * - An added or corrected file (`context.analysis_sources`) is the only one
- *   read; a file replaced by a corrected one is never read again.
+ *   read; a file replaced by a corrected one is never read again. When the
+ *   corrected one cannot be read, the file it replaces still counts, with its
+ *   rows and the person's edits.
  *
  * Reads its own store only (`StorePrismaService` scoped by the job's isolated
  * context) and writes only `import_*` rows of the run: no domain write
@@ -142,7 +144,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     }
 
     const run = await this.runRecord(ctx);
-    const { selected, kept, all, only } = await this.sourcesOf(run);
+    const { selected, kept, all, unreadable, isStaged } = await this.sourcesOf(run);
 
     // `reading` counts bytes (its unit in `initialImportStageProgress`).
     await stage.start(
@@ -150,37 +152,55 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       selected.reduce((sum, s) => sum + Number(s.size_bytes), 0),
     );
     let outcomes: SourceOutcome[] = [];
-    const queue = [...selected];
-    for (let source = queue.shift(); source; source = queue.shift()) {
-      await stage.checkpoint();
-      const outcome = await this.readSource(ctx.run, source, ctx.signal);
-      outcomes.push(outcome);
-      // The corrected file cannot be read: the one it replaces still counts.
-      const old = outcome.problem && !only ? replacedSourceId(source) : null;
-      const fallback = old === null ? undefined : all.find((s) => s.id === old);
-      if (fallback && !outcomes.some((o) => o.source_id === fallback.id)) queue.push(fallback);
-      await stage.advance(selected.includes(source) ? Number(source.size_bytes) : 0);
-    }
+    const problems: SourceProblem[] = [];
+    /** The corrected file cannot be read: the one it replaces still counts, with what the person did there. */
+    const fallBack = (source: FastLaneSourceRow): FastLaneSourceRow[] => {
+      unreadable.add(source.id);
+      const old = stillGoodSource(source, all, unreadable);
+      if (!old || kept.includes(old) || outcomes.some((o) => o.source_id === old.id)) return [];
+      if (!isStaged(old)) return [old];
+      // Its rows are already in the preview: nothing to read again.
+      kept.push(old);
+      return [];
+    };
+    /** E0–E1 of each file, and of the ones they replace while they cannot be read. */
+    const read = async (files: readonly FastLaneSourceRow[]): Promise<SourceOutcome[]> => {
+      const good: SourceOutcome[] = [];
+      const queue = [...files];
+      for (let source = queue.shift(); source; source = queue.shift()) {
+        await stage.checkpoint();
+        const outcome = await this.readSource(ctx.run, source, ctx.signal);
+        unreadable.delete(source.id);
+        if (outcome.problem) {
+          problems.push({ source_id: source.id, ...outcome.problem });
+          const next = fallBack(source);
+          queue.push(...next.filter((s) => !queue.includes(s)));
+        } else {
+          good.push(outcome);
+          outcomes.push(outcome);
+        }
+        if (stage.running('reading')) await stage.advance(selected.includes(source) ? Number(source.size_bytes) : 0);
+      }
+      return good;
+    };
+    let pending = await read(selected);
     await stage.done();
 
-    await stage.start('detecting', outcomes.length);
+    await stage.start('detecting', selected.length);
     // A run without stored sources has nothing to analyze: never an empty
     // `ready`.
-    if (outcomes.length === 0 && kept.length === 0) {
+    if (selected.length === 0 && kept.length === 0) {
       throw new ImportAnalysisUnreadableError(NO_SOURCES_MESSAGE);
     }
-    if (kept.length === 0 && outcomes.every((o) => o.problem)) {
+    /** Nothing to review: no file could be read, now nor before. */
+    const assertReadable = async (): Promise<void> => {
+      if (outcomes.length || kept.some((s) => !unreadable.has(s.id)) || (await this.hasStagedRows(run.id))) return;
       // One file: its own cause (e.g. the page limit); several: the summary.
       throw new ImportAnalysisUnreadableError(
-        outcomes.length === 1
-          ? (outcomes[0].problem?.message ?? ALL_UNREADABLE_MESSAGE)
-          : ALL_UNREADABLE_MESSAGE,
+        problems.length === 1 ? problems[0].message : ALL_UNREADABLE_MESSAGE,
       );
-    }
-    const problems: SourceProblem[] = outcomes.flatMap((o) =>
-      o.problem ? [{ source_id: o.source_id, ...o.problem }] : [],
-    );
-    outcomes = outcomes.filter((o) => !o.problem);
+    };
+    await assertReadable();
     await stage.done();
 
     const finish = async (rowLimit?: ImportRowLimit): Promise<ImportAnalysisResult> => {
@@ -195,35 +215,44 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       };
     };
 
-    const rowLimit = importRunRowLimit([
-      ...outcomes.map(({ verification: v }) =>
-        v.row_count_estimate == null
-          ? null
-          : { rows: v.row_count_estimate, atLeast: v.row_count_lower_bound },
-      ),
-      ...kept.map((s) => s.row_count_estimate),
-    ]);
-    if (rowLimit) {
-      for (const key of ['classifying', 'relating', 'validating'] as const) await stage.skip(key);
-      return finish(rowLimit);
+    for (;;) {
+      const rowLimit = importRunRowLimit([
+        ...outcomes.map(({ verification: v }) =>
+          v.row_count_estimate == null
+            ? null
+            : { rows: v.row_count_estimate, atLeast: v.row_count_lower_bound },
+        ),
+        ...kept.filter((s) => !unreadable.has(s.id)).map((s) => s.row_count_estimate),
+      ]);
+      if (rowLimit) {
+        for (const key of ['classifying', 'relating', 'validating'] as const) await stage.skip(key);
+        return finish(rowLimit);
+      }
+      const tabular = pending.filter((o) => !o.ai_work && !NOT_TABULAR.includes(o.verification.format ?? ''));
+      const analysed = await this.tables.analyze(
+        run,
+        tabular.map((o) => ({
+          row: o.row,
+          verification: o.verification,
+          replaces: replacedChain(o.row, all),
+          semantics: new Map(),
+        })),
+        stage,
+        ctx.signal,
+      );
+      problems.push(...analysed.problems);
+      if (analysed.row_limit) return finish(analysed.row_limit);
+      // The store's staging is full: its card comes first («Reintentar análisis»).
+      if (!analysed.fits) return finish();
+      // Without a table with data (only headers) the file is as good as
+      // unreadable: the one it corrects still counts.
+      const failed = new Set(analysed.problems.map((p) => p.source_id));
+      const empty = outcomes.filter((o) => failed.has(o.source_id)).map((o) => o.row);
+      outcomes = outcomes.filter((o) => !failed.has(o.source_id));
+      pending = await read(empty.flatMap(fallBack));
+      if (!pending.length) break;
     }
-
-    const tabular = outcomes.filter((o) => !o.ai_work && !NOT_TABULAR.includes(o.verification.format ?? ''));
-    const analysed = await this.tables.analyze(
-      run,
-      tabular.map((o) => ({
-        row: o.row,
-        verification: o.verification,
-        replaces: replacedChain(o.row, all),
-        semantics: new Map(),
-      })),
-      stage,
-      ctx.signal,
-    );
-    problems.push(...analysed.problems);
-    if (analysed.row_limit) return finish(analysed.row_limit);
-    // The store's staging is full: its card comes first («Reintentar análisis»).
-    if (!analysed.fits) return finish();
+    await assertReadable();
 
     const aiWork = [
       ...outcomes.map((o) => o.ai_work).filter((w): w is ImportAiWork => w !== null),
@@ -267,7 +296,10 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     selected: FastLaneSourceRow[];
     kept: FastLaneSourceRow[];
     all: FastLaneSourceRow[];
-    only: boolean;
+    /** Files an earlier analysis could not read. */
+    unreadable: Set<number>;
+    /** Whether an earlier analysis already covered a file. */
+    isStaged: (source: FastLaneSourceRow) => boolean;
   }> {
     const all = (await this.prisma.import_sources.findMany({
       where: { run_id: run.id, storage_status: 'stored' },
@@ -287,7 +319,13 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     })) as FastLaneSourceRow[];
     const only = analysisSourcesOf(run.context);
     const unfinished = only.length ? await this.unfinished(run, all, only) : new Set<number>();
-    return { ...selectAnalysisSources(all, only, unfinished), all, only: only.length > 0 };
+    const unreadable = new Set(sourceProblems(run.error_detail).map((p) => p.source_id));
+    return {
+      ...selectAnalysisSources(all, only, unfinished, unreadable),
+      all,
+      unreadable,
+      isStaged: (s) => only.length > 0 && !only.includes(s.id) && !unfinished.has(s.id),
+    };
   }
 
   /**
@@ -522,6 +560,10 @@ class StageWalker implements AnalysisStages {
       throw this.ctx.signal.reason ?? new Error('aborted');
     }
     if (await this.ctx.isCancelled()) throw new ImportAnalysisCancelledError();
+  }
+
+  running(key: ImportAnalysisStageKey): boolean {
+    return this.progress[IMPORT_ANALYSIS_STAGES.indexOf(key)].status === 'running';
   }
 
   async start(key: ImportAnalysisStageKey, total: number): Promise<void> {

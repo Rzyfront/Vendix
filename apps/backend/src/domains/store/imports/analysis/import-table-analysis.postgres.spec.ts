@@ -24,6 +24,7 @@ import { SuppliersBulkImportHandler } from '../../bulk-import/handlers/suppliers
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
 import { PartyImportTargetsRegistrar } from '../adapters/party/party-import-targets.registrar';
 import { ProductsImportTargetsRegistrar } from '../adapters/products-import-targets.registrar';
+import { ImportCascadePersistenceService } from '../classify/cascade/cascade-persistence.service';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
 import { SIIGO_NUBE_PRODUCTS } from '../classify/catalog/fixtures/source-exports.fixtures-spec';
 import {
@@ -333,6 +334,19 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
   /** «Revisar» as the person sees it. */
   const review = (store: SpecStore, run: SpecRun): Promise<Row> =>
     inStore(store, async () => app.get(ImportRunViewService).view((await runOf(run)) as any));
+  /** An edit of the person in Revisar, through the real service. */
+  const edit = <T>(store: SpecStore, run: SpecRun, fn: (staging: ImportStagingService, revision: number) => Promise<T>) =>
+    inStore(store, async () => fn(app.get(ImportStagingService), (await runOf(run)).revision));
+  const columnAt = (table: Row, header: string): string =>
+    String((table.column_map as Row[]).findIndex((c) => c.header === header));
+  const setColumn = (store: SpecStore, run: SpecRun, table: Row, header: string, field: string | null) =>
+    edit(store, run, (s, revision) => s.setColumn(run.public_id, table.id, columnAt(table, header), { revision, field }));
+  const editCell = (store: SpecStore, run: SpecRun, table: Row, row: Row, header: string, value: string) =>
+    edit(store, run, (s, revision) =>
+      s.editRow(run.public_id, table.id, row.row_ref, { revision, cells: { [columnAt(table, header)]: value } }),
+    );
+  const liveTables = async (run: SpecRun): Promise<Row[]> =>
+    (await tablesOf(run)).filter((t) => !t.decided_by?.replaced_by);
   const fieldsOf = (table: Row): Row =>
     Object.fromEntries((table.column_map as Row[]).map((c) => [c.header, c.field]));
   const noticesOf = (table: Row): string[] => (table.decided_by.notices as Row[]).map((n) => n.key);
@@ -437,7 +451,12 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
       staging.decide(run.public_id, card.id, { revision: await revision(), value: 'products' } as any),
     );
     expect((await tablesOf(run))[0].target_key).toBe('products');
-    expect(await rowsOf(run)).toHaveLength(2);
+    await setColumn(a, run, table, 'Alfa', 'name');
+    await setColumn(a, run, table, 'Beta', 'sku');
+    expect((await rowsOf(run)).map((r) => r.data)).toEqual([
+      expect.objectContaining({ name: 'x1', sku: 'y1' }),
+      expect.objectContaining({ name: 'x2', sku: 'y2' }),
+    ]);
   });
 
   it('matar el worker a mitad de la escritura y reintentar deja las mismas filas, sin duplicar', async () => {
@@ -544,6 +563,157 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     // «Reintentar análisis» never brings the replaced file back.
     await reanalyze(a, run);
     expect(await rowsOf(run)).toHaveLength(4);
+  });
+
+  it('versión corregida de un archivo mapeado a mano: siguen el módulo, las columnas y la edición, sin volver a preguntar', async () => {
+    const rare = [['Alfa', 'Beta', 'Gama'], ['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']];
+    const run = await analyzed(a, { 'raro.csv': csv(rare) });
+    const [source] = await sourcesOf(run);
+    const [table] = await tablesOf(run);
+    const [card] = await openCards(run);
+    await edit(a, run, (s, revision) => s.decide(run.public_id, card.id, { revision, value: 'products' } as any));
+    await setColumn(a, run, table, 'Alfa', 'name');
+    await setColumn(a, run, table, 'Beta', 'sku');
+    await editCell(a, run, table, (await rowsOf(run))[0], 'Alfa', 'Nombre a mano');
+
+    await addFile(a, run, 'raro v2.csv', csv([...rare, ['x3', 'y3', 'z3']]), source.id);
+    const [fixed, ...others] = await liveTables(run);
+    expect(others).toEqual([]);
+    expect(fixed).toMatchObject({ target_key: 'products', row_count: 3 });
+    expect(fieldsOf(fixed)).toEqual({ Alfa: 'name', Beta: 'sku', Gama: null });
+    expect((await rowsOf(run)).map((r) => r.data)).toEqual([
+      expect.objectContaining({ name: 'Nombre a mano', sku: 'y1' }),
+      expect.objectContaining({ name: 'x2', sku: 'y2' }),
+      expect.objectContaining({ name: 'x3', sku: 'y3' }),
+    ]);
+    expect((await openCards(run)).map((c) => c.kind)).not.toContain('target');
+  });
+
+  it('versión corregida: la columna puesta a mano la sigue aunque cambie de lugar, y la hoja «No importar» sigue fuera', async () => {
+    const headers = [...PRODUCT_HEADERS, 'Zeta'];
+    const list = products(3).map((p) => [...p, `nota ${p[1]}`]);
+    const notes = [PRODUCT_HEADERS, ...products(2, 80)];
+    const run = await analyzed(a, { 'lista.xlsx': xlsx({ Productos: [headers, ...list], Vieja: notes }) });
+    const [source] = await sourcesOf(run);
+    const [table, old] = await tablesOf(run);
+    await setColumn(a, run, table, 'Zeta', 'description');
+    await edit(a, run, (s, revision) => s.moveTable(run.public_id, old.id, { revision, target_key: null }));
+
+    const moved = [['Zeta', ...PRODUCT_HEADERS], ...list.map((p) => [p[3], ...p.slice(0, 3)])];
+    await addFile(a, run, 'lista v2.xlsx', xlsx({ Vieja: notes, Productos: moved }), source.id);
+    const live = await liveTables(run);
+    expect(live.map((t) => [t.locator, t.status === 'skipped'])).toEqual([['Vieja', true], ['Productos', false]]);
+    expect(fieldsOf(live[1])).toMatchObject({ Zeta: 'description', SKU: 'sku' });
+    expect(await rowsOf(run)).toHaveLength(3);
+  });
+
+  it('versión corregida: conserva la edición de una fila igual aunque sea del SKU, y aunque la hoja cambie de posición', async () => {
+    const run = await analyzed(a, { 'lista.xlsx': xlsx({ Productos: [PRODUCT_HEADERS, ...products(3)] }) });
+    const [source] = await sourcesOf(run);
+    const [table] = await tablesOf(run);
+    const [first, second] = await rowsOf(run);
+    await editCell(a, run, table, first, 'SKU', 'SKU-NUEVO');
+    await editCell(a, run, table, second, 'Nombre', 'A mano');
+
+    const book = { Clientes: customers(2), Productos: [PRODUCT_HEADERS, ...products(4)] };
+    await addFile(a, run, 'lista v2.xlsx', xlsx(book), source.id);
+    const live = Object.fromEntries((await liveTables(run)).map((t) => [t.locator, t]));
+    expect(Object.values(live).map((t) => t.target_key).sort()).toEqual(['customers', 'products']);
+    expect((await rowsOf(run, live.Productos)).map((r) => [r.data.sku, r.data.name])).toEqual([
+      ['SKU-NUEVO', 'Producto 1'],
+      ['SKU-2', 'A mano'],
+      ['SKU-3', 'Producto 3'],
+      ['SKU-4', 'Producto 4'],
+    ]);
+  });
+
+  it.each([
+    ['dañada', () => Buffer.from([0x00, 0x01, 0x02, 0x03, 0xff, 0xfe, 0x00, 0x00, 0x13])],
+    ['solo con encabezados', () => xlsx({ Productos: [PRODUCT_HEADERS] })],
+  ])('versión corregida %s: sigue el archivo anterior con sus ediciones, y la siguiente corrección buena sí entra', async (_name, broken) => {
+    const run = await analyzed(a, { 'lista.xlsx': xlsx({ Productos: [PRODUCT_HEADERS, ...products(3)] }) });
+    const [source] = await sourcesOf(run);
+    const [table] = await tablesOf(run);
+    await editCell(a, run, table, (await rowsOf(run))[0], 'Nombre', 'A mano');
+
+    const bad = await addFile(a, run, 'lista v2.xlsx', broken(), source.id);
+    const after = await runOf(run);
+    expect(after.status).not.toBe('failed');
+    expect(after.error_detail.sources).toEqual([expect.objectContaining({ source_id: bad })]);
+    expect((await rowsOf(run, table)).map((r) => r.data.name)).toEqual(['A mano', 'Producto 2', 'Producto 3']);
+    expect((await review(a, run)).tables).toHaveLength(1);
+
+    // Another file added meanwhile does not lose sight of the good one.
+    await addFile(a, run, 'otro.csv', csv([PRODUCT_HEADERS, ...products(2, 40)]));
+    expect(await rowsOf(run)).toHaveLength(5);
+    expect((await runOf(run)).error_detail.sources).toEqual([expect.objectContaining({ source_id: bad })]);
+
+    await addFile(a, run, 'lista v3.xlsx', xlsx({ Productos: [PRODUCT_HEADERS, ...products(4)] }), bad);
+    expect((await rowsOf(run)).map((r) => r.data.name).sort()).toEqual(
+      ['A mano', 'Producto 2', 'Producto 3', 'Producto 4', 'Producto 40', 'Producto 41'].sort(),
+    );
+    expect((await runOf(run)).error_detail?.sources).toBeUndefined();
+  });
+
+  it.each([
+    ['al guardar las columnas', () => jest.spyOn(ImportCascadePersistenceService.prototype as any, 'followPerson')],
+    ['al escribir las filas', () => jest.spyOn(app.get(ImportStagingRepository), 'insertChunk')],
+  ])('matar el worker %s de la versión corregida: el reintento conserva lo de la persona', async (_name, step) => {
+    const run = await analyzed(a, { 'lista.xlsx': xlsx({ Productos: [[...PRODUCT_HEADERS, 'Zeta'], ...products(3).map((p) => [...p, 'n'])] }) });
+    const [source] = await sourcesOf(run);
+    const [table] = await tablesOf(run);
+    await setColumn(a, run, table, 'Zeta', 'description');
+    await editCell(a, run, table, (await rowsOf(run))[0], 'SKU', 'SKU-NUEVO');
+    step().mockRejectedValueOnce(new Error('SIGKILL'));
+    jest.spyOn(app.get(ImportAnalysisRunWriter), 'fail').mockResolvedValue(false);
+    const lifecycle = app.get(ImportRunLifecycleService);
+    const body = xlsx({ Productos: [[...PRODUCT_HEADERS, 'Zeta'], ...products(4).map((p) => [...p, 'n'])] });
+    await inStore(a, () =>
+      lifecycle.uploadSmall(run.public_id, { buffer: body, mimetype: XLSX_MIME, originalname: 'v2.xlsx' }, { replaces_source_id: source.id }),
+    );
+    await inStore(a, async () => lifecycle.analyze(run.public_id, { revision: (await runOf(run)).revision }));
+    await work(jobs.at(-1)!);
+    expect(await runOf(run)).toMatchObject({ status: 'analyzing' });
+    expect(await work(jobs.at(-1)!)).toEqual({ outcome: 'analyzed' });
+    const [fixed, ...others] = await liveTables(run);
+    expect(others).toEqual([]);
+    expect(fieldsOf(fixed)).toMatchObject({ Zeta: 'description' });
+    expect((await rowsOf(run)).map((r) => r.data.sku)).toEqual(['SKU-NUEVO', 'SKU-2', 'SKU-3', 'SKU-4']);
+  });
+
+  it('un código con puntos se guarda como vino, y solo se vuelve número en un campo de cifras', async () => {
+    const run = await analyzed(a, {
+      'raro.csv': csv([['Nombre', 'Llave', 'Modelo'], ['Uno', '01.02.003', '10.500'], ['Dos', '01.02.004', '11.500']]),
+    });
+    const [table] = await tablesOf(run);
+    expect((await rowsOf(run)).map((r) => r.raw.cells)).toEqual([['Uno', '01.02.003', '10.500'], ['Dos', '01.02.004', '11.500']]);
+    if (table.target_key !== 'products') {
+      await edit(a, run, (s, revision) => s.moveTable(run.public_id, table.id, { revision, target_key: 'products' }));
+    }
+    await setColumn(a, run, table, 'Llave', 'sku');
+    await setColumn(a, run, table, 'Modelo', 'base_price');
+    expect((await rowsOf(run)).map((r) => [r.data.sku, r.data.base_price])).toEqual([
+      ['01.02.003', '10500'],
+      ['01.02.004', '11500'],
+    ]);
+  });
+
+  it('un archivo solo con encabezados no termina «Listo» y vacío', async () => {
+    const run = await upload(a, { 'vacio.csv': csv([PRODUCT_HEADERS]) });
+    await expect(work(jobOf(a, run, 0))).rejects.toThrow('IMPORT_ANALYSIS_FILE_UNREADABLE');
+    expect(await runOf(run)).toMatchObject({ status: 'failed', failure_code: 'file_unreadable' });
+  });
+
+  it('versión corregida: la tabla que la persona escribió a mano no es del archivo y se queda', async () => {
+    const run = await analyzed(a, { 'uno.csv': csv([PRODUCT_HEADERS, ...products(2)]) });
+    const [source] = await sourcesOf(run);
+    const manual = await edit(a, run, (s, revision) =>
+      s.createManualTable(run.public_id, { revision, target_key: 'products', source_id: source.id }),
+    );
+    const table = (await tablesOf(run)).find((t) => String(t.id) === manual.table_id)!;
+    await edit(a, run, (s, revision) => s.addRows(run.public_id, table.id, { revision }));
+    await addFile(a, run, 'uno v2.csv', csv([PRODUCT_HEADERS, ...products(3)]), source.id);
+    expect((await liveTables(run)).map((t) => [t.is_manual, t.row_count]).sort()).toEqual([[false, 3], [true, 1]]);
   });
 
   it('volver a analizar no crea tablas ni filas y conserva lo decidido', async () => {
