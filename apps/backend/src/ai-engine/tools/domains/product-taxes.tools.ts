@@ -188,7 +188,7 @@ export function createProductTaxTools({
                 condition_ok: {
                   type: 'boolean',
                   description:
-                    'true solo si la persona confirmó la condición de la categoría.',
+                    'true solo si la persona confirmó en el chat que ese producto es de la categoría y cumple su condición.',
                 },
               },
               required: ['product_id', 'fiscal_category_code', 'confidence'],
@@ -300,7 +300,7 @@ export function createProductTaxTools({
           condition_ok: {
             type: 'boolean',
             description:
-              'true solo si la persona confirmó la condición de la categoría.',
+              'true solo si la persona confirmó en el chat que esos productos son de la categoría y cumplen su condición.',
           },
           batch_id: {
             type: 'string',
@@ -320,25 +320,34 @@ export function createProductTaxTools({
         const { suggestion } = first;
         const aside = asideText(plan.aside);
         const priced = plan.items.filter((row) => row.change.price.changes);
-        // La condición la confirma quien aprueba: se le dice en la tarjeta.
-        const confirms = first.condition_ok && !!suggestion?.condition;
+        // Quien aprueba confirma la condición y lo que era dudoso: se le dice.
+        const lowers = plan.items.some((row) => row.lowers);
+        const confirms =
+          first.condition_ok || (lowers && !!suggestion?.condition);
+        const extra = (words: string[]) =>
+          first.condition_ok && words.length
+            ? `. Su nombre también dice «${words.join('», «')}»`
+            : '';
         return {
           status: aside || priced.length || confirms ? 'warning' : 'ok',
           target:
             plan.items.length === 1 ? first.name : plural(plan.items.length),
           label: `${suggestion?.category}: ${suggestion?.tax} en ${plural(plan.items.length)}`,
-          changes: plan.items.map(({ change }) => ({
+          changes: plan.items.map(({ change, name_extra }) => ({
             field: `tax:${change.product_id}`,
             label: change.name,
             from: change.from,
-            to: change.price.changes
-              ? `${change.to}. ${change.price.text}`
-              : change.to,
+            to: `${change.to}${extra(name_extra)}${
+              change.price.changes ? `. ${change.price.text}` : ''
+            }`,
           })),
           message: [
+            `Confianza ${first.confidence}. Motivo: ${groupReason(plan.items)}`,
             priced.length
               ? `El precio final al cliente cambia en ${plural(priced.length)}.`
               : 'El precio final al cliente no cambia.',
+            first.condition_ok &&
+              `Al aprobar confirmas que ${plan.items.length === 1 ? 'es' : 'todos son'} «${suggestion?.category}».`,
             suggestion?.condition &&
               `${confirms ? 'Al aprobar confirmas que se cumple' : 'Condición'}: ${suggestion.condition}`,
             suggestion?.source && `Norma: ${suggestion.source}.`,
@@ -382,7 +391,7 @@ export function createProductTaxTools({
             {
               via: 'vex',
               batch_id: isTaxBatchId(args.batch_id) ? args.batch_id : undefined,
-              reason: cleanString(args.reason) ?? ready[0].reason,
+              reason: groupReason(ready),
               signal: context.signal,
             },
           );
@@ -696,7 +705,10 @@ function describeReview(
           fiscal_category_code: group[0].suggestion.code,
           product_ids: group.map((item) => item.product_id),
           confidence: group[0].confidence,
-          reason: group.length === 1 ? group[0].reason : undefined,
+          // Con varios motivos, la tarjeta los vuelve a armar con la tabla.
+          reason: group.every((item) => item.reason === group[0].reason)
+            ? group[0].reason
+            : undefined,
           batch_id,
           ...(group[0].condition_ok && { condition_ok: true }),
         },
@@ -705,13 +717,13 @@ function describeReview(
     },
     next_step: [
       ready.length
-        ? 'Si la persona solo pidió analizar, cuéntaselo y ofrece aplicarlo. Si pidió corregir, llama UNA vez a propose_write_batch con batch_steps tal cual: podrá aprobar todo o solo unos grupos.'
+        ? 'Una tarjeta admite hasta 500 productos; si son más, usa otra. Para dejar uno por fuera, quita su id del paso. Si la persona solo pidió analizar, cuéntaselo y ofrece aplicarlo. Si pidió corregir, llama UNA vez a propose_write_batch con batch_steps tal cual: podrá aprobar todo o solo unos grupos.'
         : '',
       ready.some((item) => item.confidence === 'media')
         ? 'Antes de proponer los de confianza media, comprueba que el nombre sí sea de esa categoría; si no, corrígelos con proposals.'
         : '',
       doubts.length
-        ? 'Las dudas no se cambian, aunque las vuelvas a enviar con proposals: di cuáles son para el contador y cuáles confirma la persona.'
+        ? 'Las dudas no se cambian. Las de «contador» no las vuelvas a enviar: di que las resuelve el contador. Las de «tienda» pregúntaselas a la persona, producto por producto; solo si las confirma, vuelve a revisar con proposals y condition_ok true.'
         : '',
       unknown.length
         ? 'Clasifica los de without_suggestion con get_official_tax_table y vuelve a revisar con proposals.'
@@ -728,6 +740,13 @@ function describeReview(
 
 const changeFingerprint = (change: ProductTaxChange) =>
   `${taxFingerprint(change.before)}>${taxFingerprint(change.after)}`;
+
+/** Un solo motivo para el grupo, aunque sus productos coincidan por varios. */
+function groupReason(items: ReadonlyArray<{ reason: string }>): string {
+  const reasons = [...new Set(items.map((item) => item.reason))];
+  const more = reasons.length - 2;
+  return `${reasons.slice(0, 2).join(' ')}${more > 0 ? ` Y ${more} motivos más.` : ''}`;
+}
 
 const revertSummary = (applied: number, failed: number) =>
   `${plural(applied)} con el impuesto que tenía${applied === 1 ? '' : 'n'} antes.${

@@ -30,16 +30,20 @@ import {
   parseProductTaxState,
   sameProductTaxState,
 } from '../services/product-tax-change.util';
+import { effectiveTaxType } from '../services/product-tax-combination.util';
 import {
   fiscalCodeKind,
   matchTaxCategory,
   productKind,
+  TAX_CONFIDENCES,
   type TaxConfidence,
 } from './product-tax-match.util';
 import {
   compareTax,
   currentTaxKey,
   findStoreTax,
+  GENERAL_TAX_KEY,
+  lowersTax,
   officialTaxKey,
   planTaxChange,
   type TaxPlanProduct,
@@ -107,6 +111,7 @@ const PRODUCT_SELECT = {
     take: 1,
   },
   fiscal_category_code: true,
+  brands: { select: { name: true } },
   product_categories: { select: { categories: { select: { name: true } } } },
   product_tax_assignments: {
     select: {
@@ -121,6 +126,7 @@ type ProductRow = Prisma.productsGetPayload<{ select: typeof PRODUCT_SELECT }>;
 
 export interface TaxReviewProduct extends TaxPlanProduct {
   product_type: string;
+  brand: string | null;
   categories: string[];
 }
 
@@ -292,6 +298,8 @@ export class ProductTaxReviewService {
       current: describeProductTaxState(taxStateOf(product)),
       recent_sales: 0,
       condition_ok: proposal?.condition_ok === true,
+      lowers: false,
+      name_extra: [],
     };
     const found = this.suggest(product, context, proposal);
     if (!found) {
@@ -330,6 +338,8 @@ export class ProductTaxReviewService {
     }
     return {
       ...base,
+      lowers: lowersTax(current, wanted),
+      name_extra: found.extra,
       status,
       suggestion: {
         code: suggestion.category.code,
@@ -465,6 +475,9 @@ export class ProductTaxReviewService {
       ),
     ]);
     const current = new Map(products.map((product) => [product.id, product]));
+    const charges_iva = isVatResponsible(
+      await this.settingsService.getFiscalData(),
+    );
     const changes: ProductTaxChange[] = [];
     const skipped: TaxApplyItemResult[] = [];
     for (const [product_id, entry] of byProduct) {
@@ -491,6 +504,16 @@ export class ProductTaxReviewService {
       }
       if (entry.first.assignments.some((row) => !taxes.has(row.tax_category_id))) {
         skip('El impuesto que tenía antes ya no existe en la tienda.');
+        continue;
+      }
+      if (
+        !charges_iva &&
+        entry.first.assignments.some(
+          (row) =>
+            effectiveTaxType(taxes.get(row.tax_category_id)?.tax_type) === 'iva',
+        )
+      ) {
+        skip('Antes tenía IVA y tu tienda ya no figura como responsable de IVA.');
         continue;
       }
       changes.push(this.restoreChange(product, entry.first, taxes));
@@ -565,6 +588,8 @@ export class ProductTaxReviewService {
       }
     >();
     const reverted = new Map<string, Set<number>>();
+    // Un lote deshecho y vuelto a aplicar con el mismo id está vigente.
+    const live = new Set<string>();
     for (const row of rows) {
       const undone = metadataText(row.metadata, 'reverts_batch_id');
       if (undone && row.resource_id) {
@@ -573,6 +598,13 @@ export class ProductTaxReviewService {
       }
       // Deshacer un lote grande va por tandas: en el historial es una sola fila.
       const batch_id = undone ? null : metadataText(row.metadata, 'batch_id');
+      if (
+        batch_id &&
+        row.resource_id &&
+        !reverted.get(batch_id)?.has(row.resource_id)
+      ) {
+        live.add(batch_id);
+      }
       const key = undone ? `revert-${undone}` : (batch_id ?? `row-${row.id}`);
       let batch = batches.get(key);
       if (!batch) {
@@ -632,6 +664,7 @@ export class ProductTaxReviewService {
         // Con una parte sin deshacer, el resto todavía se puede deshacer.
         let is_reverted =
           batch_id !== null &&
+          !live.has(batch_id) &&
           [...ids].every((id) => reverted.get(batch_id)?.has(id));
         if (truncated && undone) {
           products = await countBy('reverts_batch_id', undone);
@@ -663,6 +696,8 @@ export class ProductTaxReviewService {
     reason: string;
     /** Otra categoría igual de parecida, con otro impuesto. */
     ambiguous: string[];
+    /** Palabras del nombre que la tabla no explica. */
+    extra: string[];
   } | null {
     const byCode = (code: string) =>
       context.official.find((row) => row.category.code === code) ?? null;
@@ -678,15 +713,33 @@ export class ProductTaxReviewService {
       const disputed =
         !!match &&
         (match.alternatives.length > 0 ||
-          (match.confidence === 'alta' &&
+          (match.exact_phrase &&
             match.suggestion.tax.code !== suggestion.tax.code));
+      const same = match?.suggestion.category.code === suggestion.category.code;
+      // «Alta» solo la da la tabla (o la clasificación guardada), no quien propone.
+      const ceiling: TaxConfidence =
+        product.fiscal_category_code === suggestion.category.code
+          ? 'alta'
+          : match && (same || match.confidence === 'baja')
+            ? match.confidence
+            : 'media';
+      const stated = proposal.confidence ?? 'media';
       return {
         suggestion,
+        // `TAX_CONFIDENCES` va de más a menos: gana la más baja.
         confidence:
-          match?.confidence === 'baja'
-            ? 'baja'
-            : (proposal.confidence ?? 'media'),
-        reason: proposal.reason?.trim() || `Es «${suggestion.category.name}».`,
+          TAX_CONFIDENCES[
+            Math.max(
+              TAX_CONFIDENCES.indexOf(ceiling),
+              TAX_CONFIDENCES.indexOf(stated),
+            )
+          ],
+        reason:
+          proposal.reason?.trim() ||
+          (match && same
+            ? matchReason(match.matched)
+            : `Es «${suggestion.category.name}».`),
+        extra: match && same ? match.extra : [],
         ambiguous: disputed
           ? [match.suggestion.category.name, ...match.alternatives].filter(
               (name) => name !== suggestion.category.name,
@@ -703,6 +756,7 @@ export class ProductTaxReviewService {
         confidence: 'alta',
         reason: `El producto ya está clasificado como «${saved.category.name}».`,
         ambiguous: [],
+        extra: [],
       };
     }
     const match = matchTaxCategory(product, context.official);
@@ -710,8 +764,9 @@ export class ProductTaxReviewService {
       return {
         suggestion: match.suggestion,
         confidence: match.confidence,
-        reason: `Coincide con «${match.matched}» de la tabla oficial.`,
+        reason: matchReason(match.matched),
         ambiguous: match.alternatives,
+        extra: match.extra,
       };
     }
     if (product.product_type === 'prepared' && context.restaurant) {
@@ -722,6 +777,7 @@ export class ProductTaxReviewService {
           confidence: 'media',
           reason: 'Es un plato preparado en tu restaurante.',
           ambiguous: [],
+          extra: [],
         };
       }
     }
@@ -787,13 +843,31 @@ export class ProductTaxReviewService {
         );
       }
     }
+    if (proposal?.condition_ok) return null;
     const condition = category.data.condition;
+    const ask = (text: string): Doubt => ({
+      for: 'tienda',
+      text: [text, condition].filter(Boolean).join(' '),
+    });
+    const wanted = officialTaxKey(tax.data);
+    // Una palabra de más puede sacar al producto de un trato especial, no de la
+    // tarifa general. Un plato se reconoce por su tipo, no por cómo se llame.
     if (
-      condition &&
-      !proposal?.condition_ok &&
-      (confidence !== 'alta' || /\buvt\b/i.test(condition))
+      found.extra.length &&
+      wanted !== GENERAL_TAX_KEY &&
+      wantedKind !== 'prepared'
     ) {
-      return { for: 'tienda', text: `Confirma esto antes de cambiarlo: ${condition}` };
+      return ask(
+        `Su nombre también dice «${found.extra.join('», «')}». Confirma que es «${category.name}» antes de cambiarlo.`,
+      );
+    }
+    if (confidence !== 'alta' && lowersTax(current, wanted)) {
+      return ask(
+        `El cambio le baja el impuesto. Confirma que es «${category.name}» antes de hacerlo.`,
+      );
+    }
+    if (condition && (confidence !== 'alta' || /\buvt\b/i.test(condition))) {
+      return ask('Confirma esto antes de cambiarlo:');
     }
     return null;
   }
@@ -856,6 +930,7 @@ export class ProductTaxReviewService {
       product_type: String(row.product_type ?? 'physical'),
       iva_excluded: row.iva_excluded === true,
       fiscal_category_code: row.fiscal_category_code ?? null,
+      brand: row.brands?.name ?? null,
       variant_prices: (row.product_variants ?? []).length > 0,
       price: row.is_on_sale && sale > 0 ? sale : Number(row.base_price ?? 0),
       categories: (row.product_categories ?? []).flatMap((link) =>
@@ -994,6 +1069,9 @@ function taxStatus(current: string, wanted: string | null): TaxReviewStatus {
     ? 'excluido_vs_exento'
     : 'no_corresponde';
 }
+
+const matchReason = (phrase: string) =>
+  `Coincide con «${phrase}» de la tabla oficial.`;
 
 function withoutAccents(text: string): string {
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');

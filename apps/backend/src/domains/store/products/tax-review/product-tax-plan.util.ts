@@ -68,6 +68,23 @@ export function officialTaxKey(tax: OfficialTaxRateData): string | null {
   return `${tax.tax_type}:${tax.rate}`;
 }
 
+/**
+ * El cambio le baja o le quita el impuesto a un producto que hoy lo cobra: si la
+ * categoría está mal, la tienda deja de declararlo sin que nadie lo note.
+ */
+export function lowersTax(current: string, wanted: string | null): boolean {
+  const [type, rate] = current.split(':');
+  if (!Number(rate) || wanted === null) return false;
+  const [wantedType, wantedRate] = wanted.split(':');
+  return (
+    Number(wantedRate ?? 0) < Number(rate) ||
+    (type === 'iva' && wantedType !== 'iva')
+  );
+}
+
+/** Tarifa general: rige para todo lo que la norma no exceptúa. */
+export const GENERAL_TAX_KEY = 'iva:0.19';
+
 /** Impuesto de la tienda con ese tipo y tarifa; prefiere el que ya usa. */
 export function findStoreTax(
   tax: OfficialTaxRateData,

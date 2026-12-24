@@ -117,6 +117,12 @@ describe('product-taxes.tools (QUI-1209)', () => {
       expect.objectContaining({ label: 'Queso campesino' }),
     ]);
     expect(preview.message).toContain('Norma:');
+    expect(preview.message).toContain(
+      'Confianza alta. Motivo: Coincide con «Queso campesino»',
+    );
+    // Deja de cobrar 19 %: quien aprueba confirma la condición.
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain('Al aprobar confirmas que se cumple:');
 
     const args = {
       ...step.arguments,
@@ -187,6 +193,50 @@ describe('product-taxes.tools (QUI-1209)', () => {
     expect(preview.status).toBe('warning');
     expect(preview.message).toContain('Al aprobar confirmas que se cumple:');
     expect(preview.message).toContain('50 UVT');
+  });
+
+  it('un nombre dudoso solo llega a la tarjeta confirmado, y se dice cuál', async () => {
+    const { run, tools, store } = setup([product(1, 'Lápiz labial', IVA_19)]);
+    const first = await run('review_product_taxes');
+    expect(first.data.batch_steps).toEqual([]);
+    expect(first.data.doubts[0]).toMatchObject({ product_id: 1, for: 'tienda' });
+
+    const again = await run('review_product_taxes', {
+      proposals: [
+        {
+          product_id: 1,
+          fiscal_category_code: 'LAPICES',
+          confidence: 'alta',
+          condition_ok: true,
+        },
+      ],
+    });
+    const [step] = again.data.batch_steps;
+    const preview = await tools
+      .get('assign_product_taxes')!
+      .preview!(step.arguments, {} as any);
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain('Confianza media.');
+    expect(preview.message).toContain('Al aprobar confirmas que es «Lápices».');
+    expect(preview.changes[0].to).toContain('«labial»');
+    expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it('un grupo con varios motivos los muestra y los guarda', async () => {
+    const { run, tools, store } = setup([
+      product(1, 'Pan tajado', IVA_19),
+      product(2, 'Pan francés', IVA_19),
+    ]);
+    const { data } = await run('review_product_taxes');
+    expect(data.batch_steps).toHaveLength(1);
+    const args = data.batch_steps[0].arguments;
+    const both = /«Pan tajado».*«Pan francés»/;
+    const preview = await tools
+      .get('assign_product_taxes')!
+      .preview!(args, {} as any);
+    expect(preview.message).toMatch(both);
+    await run('assign_product_taxes', args);
+    expect(store.logs[0].metadata.reason).toMatch(both);
   });
 
   it('deshace un cambio completo desde el historial', async () => {

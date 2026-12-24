@@ -64,7 +64,7 @@ export interface TaxProposalInput {
   fiscal_category_code: string;
   confidence?: TaxConfidence;
   reason?: string | null;
-  /** La condición legal de la categoría ya se revisó para estos productos. */
+  /** La persona confirmó la categoría y su condición para estos productos. */
   condition_ok?: boolean;
 }
 
@@ -120,8 +120,12 @@ export interface ProductTaxReviewItem {
   doubt: string | null;
   /** Quién resuelve la duda: el contador, o la persona desde su tienda. */
   doubt_for: 'contador' | 'tienda' | null;
-  /** La persona ya confirmó la condición legal de la categoría. */
+  /** La persona ya confirmó la categoría y su condición legal. */
   condition_ok: boolean;
+  /** El cambio le baja o le quita el impuesto que cobra hoy. */
+  lowers: boolean;
+  /** Palabras del nombre que la tabla no explica: «chocolatada». */
+  name_extra: string[];
   /** Listo para aprobarse. */
   change: ProductTaxChange | null;
   /** Ventas recientes con el impuesto que tiene hoy. */

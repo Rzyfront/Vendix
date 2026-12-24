@@ -5,6 +5,10 @@ import type { FiscalCategorySuggestion } from '../../official-fiscal/official-fi
  * nombre. Es deliberadamente simple y explicable: cuenta palabras completas del
  * nombre de la categoría o de sus ejemplos. Ante la duda baja la confianza, y
  * con confianza baja no se cambia nada.
+ *
+ * «Alta» exige que el nombre EMPIECE por la frase oficial y que lo que sobre sea
+ * neutro (marca, tamaño, presentación): «Hamburguesa carne de res» no es carne
+ * de res, y «Leche entera chocolatada» puede no ser leche.
  */
 export type TaxConfidence = 'alta' | 'media' | 'baja';
 
@@ -17,6 +21,10 @@ export interface TaxCategoryMatch {
   matched: string;
   /** Otras categorías igual de parecidas, con otro impuesto. */
   alternatives: string[];
+  /** Palabras del nombre que la tabla no explica: «chocolatada», «labial». */
+  extra: string[];
+  /** El nombre empieza por una frase oficial de varias palabras. */
+  exact_phrase: boolean;
 }
 
 /** Categorías que solo aplican a servicios y a comida preparada en el local. */
@@ -57,6 +65,23 @@ const CHANGES_NATURE = new Set(
   ].map(singular),
 );
 
+/** Palabras que no cambian lo que el producto es: presentación y tamaño. */
+const NEUTRAL = new Set(
+  [
+    'bolsa', 'caja', 'paquete', 'paca', 'botella', 'garrafa', 'bandeja',
+    'cubeta', 'unidad', 'und', 'docena', 'gramo', 'gr', 'grs', 'kilo', 'kg',
+    'libra', 'lb', 'litro', 'lt', 'ml', 'cc', 'oz', 'grande', 'mediano',
+    'mediana', 'pequeño', 'pequeña', 'familiar', 'fresco', 'fresca',
+    'nacional', 'tradicional', 'aa', 'aaa',
+    // Marcas de venta general cuyo nombre no dice otra cosa.
+    'alpina', 'colanta', 'alqueria', 'parmalat', 'freskaleche', 'diana', 'roa',
+    'florhuila', 'kikes', 'bimbo', 'comapan', 'refisal', 'brisa', 'norma',
+    'scribe', 'mirado',
+  ].flatMap(taxTokens),
+);
+
+const isNeutral = (word: string) => /^x?\d/.test(word) || NEUTRAL.has(word);
+
 /** Quita tildes, signos y plurales sencillos: «Huevos» y «huevo» son lo mismo. */
 export function taxTokens(text: string | null | undefined): string[] {
   return (text ?? '')
@@ -94,12 +119,20 @@ export function fiscalCodeKind(code: string) {
 }
 
 export function matchTaxCategory(
-  product: { name: string; product_type?: string | null },
+  product: {
+    name: string;
+    product_type?: string | null;
+    /** Marca registrada del producto: sus palabras no generan duda. */
+    brand?: string | null;
+  },
   categories: readonly FiscalCategorySuggestion[],
 ): TaxCategoryMatch | null {
   const words = taxTokens(product.name);
   if (!words.length) return null;
   const present = new Set(words);
+  const brand = new Set(taxTokens(product.brand));
+  // Lo que el producto es: «Bolsa leche entera» empieza por «leche».
+  const head = words.find((word) => !isNeutral(word)) ?? words[0];
   const kind = productKind(product.product_type);
 
   let best: Array<{ item: FiscalCategorySuggestion; phrase: string }> = [];
@@ -115,9 +148,10 @@ export function matchTaxCategory(
       if (!tokens.length || !tokens.every((token) => present.has(token))) {
         continue;
       }
-      // Varias palabras > la primera palabra del nombre > una palabra suelta.
+      // Varias palabras > una palabra. Si el nombre no empieza por ella, es
+      // una mención («Pizza pan tajado») y vale lo mínimo.
       const value =
-        tokens.length > 1 ? 10 + tokens.length : tokens[0] === words[0] ? 2 : 1;
+        tokens[0] !== head ? 1 : tokens.length > 1 ? 10 + tokens.length : 2;
       if (value > score) {
         score = value;
         phrase = text;
@@ -135,6 +169,18 @@ export function matchTaxCategory(
   const altered = words.some(
     (word) => CHANGES_NATURE.has(word) && !named.has(word),
   );
+  // Los demás ejemplos de la categoría también la describen: «carne molida».
+  const known = new Set([
+    ...named,
+    ...first.item.category.data.examples.flatMap(taxTokens),
+  ]);
+  const extra = [
+    ...new Set(
+      words.filter(
+        (word) => !known.has(word) && !isNeutral(word) && !brand.has(word),
+      ),
+    ),
+  ];
   const alternatives = rest.filter(
     (row) => row.item.tax.code !== first.item.tax.code,
   );
@@ -142,10 +188,12 @@ export function matchTaxCategory(
     suggestion: first.item,
     matched: first.phrase,
     alternatives: alternatives.map((row) => row.item.category.name),
+    extra,
+    exact_phrase: bestScore > 10,
     confidence:
       alternatives.length || bestScore === 1 || altered
         ? 'baja'
-        : bestScore > 10
+        : bestScore > 10 && !extra.length
           ? 'alta'
           : 'media',
   };

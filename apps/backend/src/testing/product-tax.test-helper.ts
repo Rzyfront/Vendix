@@ -195,6 +195,9 @@ export function fakeStore(
   } = {},
 ) {
   const taxes = options.taxes ?? [IVA_19, IVA_5, EXENTO, INC_8];
+  const fiscal = {
+    tax_responsibilities: options.responsibilities ?? ['O-48', 'O-33'],
+  };
   const logs: Array<Record<string, any>> = [];
   const update = jest.fn(
     async (
@@ -318,14 +321,12 @@ export function fakeStore(
     { update } as unknown as ProductsService,
     official as unknown as OfficialFiscalQueryService,
     {
-      getFiscalData: async () => ({
-        tax_responsibilities: options.responsibilities ?? ['O-48', 'O-33'],
-      }),
+      getFiscalData: async () => fiscal,
     } as unknown as SettingsService,
     { emit } as unknown as EventEmitter2,
     {
       requireFiscalScope: async () => options.fiscal_scope ?? 'STORE',
     } as unknown as FiscalScopeService,
   );
-  return { review, prisma, update, logs, emit, official, products };
+  return { review, prisma, update, logs, emit, official, products, fiscal };
 }

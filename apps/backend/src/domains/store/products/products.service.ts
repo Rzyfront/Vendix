@@ -5368,10 +5368,11 @@ export class ProductsService {
                 storeId: existingProduct.store_id,
                 existingTaxCategoryIds: previous.map((a) => a.tax_category_id),
               });
-              // F4 — resolver tax_type de las categorías para bloquear IVA en
-              // comercios no responsables antes de escribir las asignaciones.
-              await this.assertProductVatAssignmentAllowed(tax_categories);
             }
+            // F4 — resolver tax_type de las categorías para bloquear IVA en
+            // comercios no responsables antes de escribir las asignaciones.
+            // También al deshacer: la responsabilidad pudo cambiar desde entonces.
+            await this.assertProductVatAssignmentAllowed(tax_categories);
 
             const catalogById = new Map<number, (typeof tax_categories)[number]>(
               tax_categories.map((tc): [number, (typeof tax_categories)[number]] => [

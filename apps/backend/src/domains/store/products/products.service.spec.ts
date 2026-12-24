@@ -1563,6 +1563,17 @@ describe('ProductsService', () => {
         errorCode: 'PROD_TAX_COMBO_001',
       });
     });
+
+    it('deshacer no devuelve IVA a una tienda que ya no es responsable', async () => {
+      const write = arrange([row(4, 'Consumo 8%')], [row(3, 'IVA 19%')]);
+      mockSettingsService.getFiscalData.mockReset().mockResolvedValueOnce({
+        tax_responsibilities: ['O-49'],
+      });
+      await expect(
+        save({ tax_category_ids: [3] }, { via: 'revert', batch_id: 'r' }),
+      ).rejects.toMatchObject({ errorCode: 'FISCAL_VAT_NOT_RESPONSIBLE_001' });
+      expect(write).not.toHaveBeenCalled();
+    });
   });
 
   // r5 H2 — el formulario de producto reenvía siempre account_code (y el de

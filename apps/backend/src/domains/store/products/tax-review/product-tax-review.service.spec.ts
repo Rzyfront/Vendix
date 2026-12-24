@@ -180,6 +180,81 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
     });
   });
 
+  describe('un producto gravado no pierde el IVA por parecerse a otro', () => {
+    const NAMES = [
+      'Empanada carne de res',
+      'Hamburguesa carne de res',
+      'Leche entera chocolatada',
+      'Agua con gas limón',
+      'Pizza pan tajado',
+      'Salero sal de mesa',
+      'Sal de frutas',
+      'Sal de baño',
+      'Lápiz labial',
+      'Lápiz de ojos',
+      'Colores para el cabello',
+    ];
+
+    it.each(NAMES)('%s: queda en duda y sin cambio', async (name) => {
+      const [item] = (await fakeStore([product(1, name, IVA_19)]).review.review())
+        .items;
+      expect(item.change).toBeNull();
+      expect(item.doubt).toBeTruthy();
+    });
+
+    it('la duda dice qué palabra sobra y la condición de la norma', async () => {
+      const store = fakeStore([product(1, 'Leche entera chocolatada', IVA_19)]);
+      const [item] = (await store.review.review()).items;
+      expect(item.doubt_for).toBe('tienda');
+      expect(item.doubt).toContain('«chocolatada»');
+      expect(item.doubt).toContain('bebidas lácteas');
+    });
+
+    it('sin confirmación, insistir con confianza alta no lo cambia', async () => {
+      const row = product(1, 'Lápiz labial', IVA_19);
+      const propose = async (condition_ok: boolean) =>
+        (
+          await fakeStore([row]).review.evaluateProposals([
+            {
+              product_id: 1,
+              fiscal_category_code: 'LAPICES',
+              confidence: 'alta',
+              condition_ok,
+            },
+          ])
+        ).items[0];
+      expect(await propose(false)).toMatchObject({
+        change: null,
+        confidence: 'media',
+        doubt_for: 'tienda',
+      });
+      expect((await propose(true)).change).not.toBeNull();
+    });
+
+    it('una palabra suelta tampoco baja el impuesto sin confirmar', async () => {
+      const [item] = (
+        await fakeStore([product(1, 'Mortadela', IVA_19)]).review.review()
+      ).items;
+      expect(item).toMatchObject({ change: null, doubt_for: 'tienda', lowers: true });
+    });
+
+    it('si Vex clasifica un nombre desconocido, bajar el IVA se confirma', async () => {
+      const { items } = await fakeStore([
+        product(1, 'Zxqwv', IVA_19),
+      ]).review.evaluateProposals([
+        { product_id: 1, fiscal_category_code: 'SAL', confidence: 'alta' },
+      ]);
+      expect(items[0]).toMatchObject({ change: null, confidence: 'media' });
+    });
+
+    it('la tarifa general se asigna aunque el nombre traiga más palabras', async () => {
+      const [item] = (
+        await fakeStore([product(1, 'Camisas polo azul')]).review.review()
+      ).items;
+      expect(item.change?.after.assignments[0].tax_category_id).toBe(19);
+    });
+  });
+
   describe('una propuesta no quita la duda del nombre', () => {
     const propose = async (
       name: string,
@@ -393,6 +468,36 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
         unchanged: 1,
       });
       expect(store.update).not.toHaveBeenCalled();
+    });
+
+    it('no devuelve IVA si la tienda dejó de ser responsable', async () => {
+      const store = three();
+      await store.review.apply(await changesOf(store), {
+        via: 'vex',
+        batch_id: BATCH,
+      });
+      const applied = store.products.map(stateOf);
+      store.fiscal.tax_responsibilities = ['O-49'];
+      const result = await store.review.revertBatch(BATCH);
+      // El tercero no tenía impuesto: ese sí vuelve a como estaba.
+      expect(result).toMatchObject({ applied: 1, failed: 2 });
+      expect(result.results[1].message).toContain('responsable de IVA');
+      expect(store.products.slice(0, 2).map(stateOf)).toEqual(applied.slice(0, 2));
+    });
+
+    it('un lote deshecho y vuelto a aplicar no figura como deshecho', async () => {
+      const store = three();
+      const changes = await changesOf(store);
+      const reverted = async () =>
+        (await store.review.history()).find((row) => row.batch_id === BATCH)
+          ?.reverted;
+      await store.review.apply(changes, { via: 'vex', batch_id: BATCH });
+      await store.review.revertBatch(BATCH);
+      expect(await reverted()).toBe(true);
+      await store.review.apply(changes, { via: 'vex', batch_id: BATCH });
+      expect(await reverted()).toBe(false);
+      await store.review.revertBatch(BATCH);
+      expect(await reverted()).toBe(true);
     });
 
     it('un lote inexistente o un id mal escrito no existe', async () => {
