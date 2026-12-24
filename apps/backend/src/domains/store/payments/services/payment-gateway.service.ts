@@ -35,6 +35,7 @@ import { knownWompiTransactionId, saveWompiTransactionId } from '../utils/wompi-
 import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-closed.util';
 import { creditAbonoRefund } from '../utils/order-balance-sync.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
+import type { ChargeLineTaxes } from '../interfaces/charge-line-taxes.interface';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
 
 /** Consulta de si la pasarela ya devolvió: hay una persona esperando la respuesta. */
@@ -520,6 +521,8 @@ export class PaymentGatewayService {
       items: any[];
       billingAddressId?: number;
       shippingAddressId?: number;
+      /** Impuesto por línea, en el orden de `items`. Nunca viene del cliente. */
+      lineTaxes?: ChargeLineTaxes[];
     },
     options?: Parameters<PaymentGatewayService['processPayment']>[1],
   ): Promise<PaymentResult> {
@@ -1148,7 +1151,7 @@ export class PaymentGatewayService {
         created_by_user_id: currentCollectorUserId(),
         shipping_address_id: paymentData.shippingAddressId,
         order_items: {
-          create: paymentData.items.map((item: any) => ({
+          create: paymentData.items.map((item: any, index: number) => ({
             product_id: item.productId,
             product_variant_id: item.productVariantId,
             product_name: item.productName,
@@ -1160,6 +1163,12 @@ export class PaymentGatewayService {
             tax_rate: item.taxRate,
             tax_amount_item: item.taxAmountItem,
             updated_at: new Date(),
+            ...(paymentData.lineTaxes?.[index] && {
+              final_unit_price: paymentData.lineTaxes[index].final_unit_price,
+              order_item_taxes: {
+                create: paymentData.lineTaxes[index].order_item_taxes,
+              },
+            }),
           })),
         },
       },

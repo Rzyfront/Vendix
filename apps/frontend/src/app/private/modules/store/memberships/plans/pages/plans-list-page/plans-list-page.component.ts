@@ -109,8 +109,8 @@ export class MembershipPlansListPageComponent implements OnInit {
       label: 'Precio',
       sortable: true,
       priority: 1,
-      transform: (value: number | string | null) =>
-        this.currencyFormat.format(value ?? 0),
+      transform: (value: number | string | null, plan?: GymPlan) =>
+        this.priceText(value, plan),
     },
     {
       key: 'duration_days',
@@ -172,8 +172,8 @@ export class MembershipPlansListPageComponent implements OnInit {
         key: 'price',
         label: 'Precio',
         icon: 'tag',
-        transform: (v: number | string | null) =>
-          this.currencyFormat.format(v ?? 0),
+        transform: (v: number | string | null, plan?: GymPlan) =>
+          this.priceText(v, plan),
       },
       {
         key: 'duration_days',
@@ -183,6 +183,14 @@ export class MembershipPlansListPageComponent implements OnInit {
       },
     ],
   };
+
+  /** Con impuesto se muestra el total que se cobra. */
+  private priceText(price: number | string | null, plan?: GymPlan): string {
+    const tax = plan?.tax_breakdown;
+    return tax
+      ? `${this.currencyFormat.format(tax.total)} con ${tax.name}`
+      : this.currencyFormat.format(price ?? 0);
+  }
 
   ngOnInit(): void {
     this.loadPlans();
