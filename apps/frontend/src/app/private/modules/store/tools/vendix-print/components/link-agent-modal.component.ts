@@ -92,8 +92,9 @@ export class LinkAgentModalComponent {
   protected readonly error = signal<string | null>(null);
   protected readonly loading = signal(false);
   protected readonly linked = signal(false);
+  /** En el tiempo de `performance.now()`: no depende de la hora del equipo. */
   private readonly expiresAt = signal(0);
-  private readonly now = signal(Date.now());
+  private readonly now = signal(performance.now());
 
   private readonly secondsLeft = computed(() =>
     Math.max(0, Math.ceil((this.expiresAt() - this.now()) / 1000)),
@@ -115,7 +116,7 @@ export class LinkAgentModalComponent {
         untracked(() => this.linked.set(true));
       }
     });
-    const clock = setInterval(() => this.now.set(Date.now()), 1000);
+    const clock = setInterval(() => this.now.set(performance.now()), 1000);
     const check = setInterval(() => this.check.emit(), CHECK_EVERY_MS);
     inject(DestroyRef).onDestroy(() => {
       clearInterval(clock);
@@ -129,9 +130,10 @@ export class LinkAgentModalComponent {
     this.error.set(null);
     this.code.set(null);
     try {
-      const { code, expires_at } = await firstValueFrom(this.api.createPairingCode());
-      this.now.set(Date.now());
-      this.expiresAt.set(new Date(expires_at).getTime());
+      const { code, expires_in_seconds } = await firstValueFrom(this.api.createPairingCode());
+      const received = performance.now();
+      this.now.set(received);
+      this.expiresAt.set(received + expires_in_seconds * 1000);
       this.code.set(code);
     } catch (error) {
       this.error.set(extractApiErrorMessage(error));

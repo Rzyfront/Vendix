@@ -51,6 +51,12 @@ describe('Vendix Print — vinculación y token del equipo', () => {
     expect(req.user.id ?? req.user.user_id).toBeUndefined();
   });
 
+  it('la duración del código va en segundos, no como hora del servidor', async () => {
+    expect(await inStore(STORE, () => t.agents.createPairingCode())).toEqual({
+      code: expect.any(String), expires_in_seconds: 600,
+    });
+  });
+
   it('el código sirve una sola vez, también con dos canjes a la vez', async () => {
     const code = await newCode();
     const results = await Promise.allSettled([

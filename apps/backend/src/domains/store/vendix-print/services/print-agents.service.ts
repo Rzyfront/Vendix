@@ -74,7 +74,8 @@ export class PrintAgentsService {
     }
     return {
       code: formatPairingCode(code),
-      expires_at: new Date(Date.now() + PAIRING_CODE_TTL_SECONDS * 1000).toISOString(),
+      // Duración, no hora: el reloj de quien mira la pantalla puede estar corrido.
+      expires_in_seconds: PAIRING_CODE_TTL_SECONDS,
     };
   }
 

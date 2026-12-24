@@ -27,9 +27,12 @@ export class VendixPrintApiService {
     return this.http.get<{ data: PrintSummary }>(`${this.baseUrl}/summary`).pipe(data());
   }
 
-  createPairingCode(): Observable<{ code: string; expires_at: string }> {
+  createPairingCode(): Observable<{ code: string; expires_in_seconds: number }> {
     return this.http
-      .post<{ data: { code: string; expires_at: string } }>(`${this.baseUrl}/pairing-codes`, {})
+      .post<{ data: { code: string; expires_in_seconds: number } }>(
+        `${this.baseUrl}/pairing-codes`,
+        {},
+      )
       .pipe(data());
   }
 

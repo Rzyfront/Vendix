@@ -86,11 +86,15 @@ export class VendixPrintLiveService {
       return;
     }
     if (!this.started || generation !== this.generation) return;
-    const before = this._summary() && this.issueCount();
+    // Solo se avisa lo que falló: una hoja que espera a un equipo desconectado no
+    // es una falla. La cuenta la línea del panel y se lo dice `announceSent` a quien la envió.
+    const before = this._summary()?.needs_attention;
     this._summary.set(summary);
     this.changes.update((n) => n + 1);
     this.syncConnection();
-    if (before !== null && this.issueCount() > before && !this.issuesOpen()) this.announceIssues();
+    if (before !== undefined && summary.needs_attention > before && !this.issuesOpen()) {
+      this.announceIssues();
+    }
   }
 
   isOffline(printerId: number): boolean {

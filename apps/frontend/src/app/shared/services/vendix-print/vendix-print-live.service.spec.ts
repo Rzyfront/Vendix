@@ -143,9 +143,16 @@ describe('VendixPrintLiveService', () => {
     await live.announceSent(job);
     expect(toast.success).toHaveBeenCalledTimes(1);
 
-    api.summary.and.returnValue(of(summary({ printers: [{ ...PRINTER, is_online: false }] })));
+    api.summary.and.returnValue(
+      of(summary({ printers: [{ ...PRINTER, is_online: false }], waiting_offline: 1 })),
+    );
     await live.announceSent(job);
     expect(toast.success).toHaveBeenCalledTimes(1);
+    // Un solo aviso, y nunca «no salió»: la hoja solo espera.
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(toast.warning.calls.mostRecent().args[1]).toBe('Equipo desconectado');
+    expect(toast.show).not.toHaveBeenCalled();
+    expect(live.issueCount()).toBe(1);
     expect(toast.warning.calls.mostRecent().args[0]).toContain('PC caja');
   });
 

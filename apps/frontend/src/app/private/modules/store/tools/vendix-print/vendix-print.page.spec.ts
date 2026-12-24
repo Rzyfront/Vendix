@@ -122,7 +122,7 @@ describe('VendixPrintPage', () => {
     api.removeRoute.and.returnValue(of({}));
     api.revokeAgent.and.returnValue(of({}));
     api.createPairingCode.and.callFake(() =>
-      of({ code: 'ABCD-2345', expires_at: new Date(Date.now() + 600_000).toISOString() }),
+      of({ code: 'ABCD-2345', expires_in_seconds: 600 }),
     );
     toast = jasmine.createSpyObj<ToastService>('toast', ['success', 'error']);
     TestBed.configureTestingModule({
@@ -179,7 +179,7 @@ describe('VendixPrintPage', () => {
 
   it('un código vencido ofrece generar otro', async () => {
     api.createPairingCode.and.returnValue(
-      of({ code: 'ABCD-2345', expires_at: new Date(Date.now() - 1000).toISOString() }),
+      of({ code: 'ABCD-2345', expires_in_seconds: 0 }),
     );
     await open();
     button('Vincular equipo')!.click();
@@ -188,6 +188,38 @@ describe('VendixPrintPage', () => {
     button('Generar otro código')!.click();
     await settle();
     expect(api.createPairingCode).toHaveBeenCalledTimes(2);
+  });
+
+  it('el código cuenta su duración aunque la hora del equipo esté adelantada', async () => {
+    spyOn(Date, 'now').and.returnValue(new Date('2099-01-01').getTime());
+    await open();
+    button('Vincular equipo')!.click();
+    await settle();
+    expect(text()).toContain('ABCD-2345');
+    expect(text()).toContain('Vence en 10:00');
+  });
+
+  it('si falla el guardado, el interruptor y el papel vuelven a lo guardado', async () => {
+    api.agents.and.returnValue(of([agent()]));
+    api.updatePrinter.and.returnValue(throwError(() => new Error('sin internet')));
+    await open();
+    const toggle = () =>
+      document.body.querySelector<HTMLElement>('[data-testid="printer-7"] button[aria-pressed]')!;
+    const paper = () =>
+      document.body.querySelector<HTMLSelectElement>('[data-testid="printer-7"] select')!;
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    toggle().click();
+    await settle();
+    expect(api.updatePrinter).toHaveBeenCalledWith(7, { is_active: false });
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+
+    const saved = paper().selectedOptions[0].textContent;
+    paper().selectedIndex = Array.from(paper().options).findIndex((o) => o.textContent !== saved && !o.disabled);
+    paper().dispatchEvent(new Event('change'));
+    await settle();
+    expect(api.updatePrinter).toHaveBeenCalledTimes(2);
+    expect(paper().selectedOptions[0].textContent).toBe(saved);
+    expect(toast.error).toHaveBeenCalledTimes(2);
   });
 
   it('muestra el estado del equipo e imprime una prueba', async () => {

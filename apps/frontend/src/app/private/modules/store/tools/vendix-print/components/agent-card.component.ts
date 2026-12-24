@@ -64,7 +64,7 @@ const PAPER_WIDTHS = [80, 58];
       </div>
 
       <ul class="mt-3 divide-y divide-border border-t border-border">
-        @for (row of printers(); track row.printer.id) {
+        @for (row of printers(); track row.key) {
           <li
             class="flex flex-col gap-3 py-3 md:flex-row md:items-center"
             [attr.data-testid]="'printer-' + row.printer.id"
@@ -137,6 +137,8 @@ export class PrintAgentCardComponent {
   readonly changed = output<void>();
 
   protected readonly testing = signal<number | null>(null);
+  /** Sube al fallar un guardado: interruptor y papel vuelven a lo que está guardado. */
+  private readonly attempt = signal(0);
 
   protected readonly lastSeen = computed(() => {
     const at = this.agent().last_seen_at;
@@ -151,6 +153,7 @@ export class PrintAgentCardComponent {
         ? PAPER_WIDTHS
         : [...PAPER_WIDTHS, printer.paper_width_mm];
       return {
+        key: `${printer.id}-${this.attempt()}`,
         printer,
         label,
         tone,
@@ -233,6 +236,7 @@ export class PrintAgentCardComponent {
       void this.live.refresh();
     } catch (error) {
       this.toast.error(extractApiErrorMessage(error));
+      this.attempt.update((n) => n + 1);
     }
     this.changed.emit();
   }
