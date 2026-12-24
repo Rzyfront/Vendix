@@ -1,4 +1,8 @@
-import { loadBulkPurchaseContext, neededQuantity } from './purchase-order-bulk-context';
+import {
+  inheritedTaxes,
+  loadBulkPurchaseContext,
+  neededQuantity,
+} from './purchase-order-bulk-context';
 
 describe('neededQuantity', () => {
   it.each([
@@ -10,6 +14,54 @@ describe('neededQuantity', () => {
     ['siempre pide al menos una', {}, 0, 0, 1],
   ])('%s', (_name, product, threshold, available, expected) => {
     expect(neededQuantity(product, threshold, available)).toBe(expected);
+  });
+});
+
+describe('inheritedTaxes', () => {
+  const line = (over: any = {}) => ({
+    quantity_ordered: 10,
+    tax_rate: null,
+    tax_type: 'iva',
+    purchase_order_item_taxes: [],
+    ...over,
+  });
+
+  it('distingue «sin impuesto» de «no se sabe»', () => {
+    expect(inheritedTaxes(line())).toBeNull();
+    expect(inheritedTaxes(line({ tax_rate: '0' }))).toEqual([]);
+    expect(inheritedTaxes(line({ tax_rate: '19.00' }))).toEqual([
+      { tax_type: 'iva', calc_mode: 'percent', tax_rate: 19 },
+    ]);
+  });
+
+  it('hereda la tarifa y no el monto que imprimió la factura', () => {
+    const [iva, ibua] = inheritedTaxes(
+      line({
+        purchase_order_item_taxes: [
+          {
+            tax_type: 'iva',
+            calc_mode: 'percent',
+            tax_rate: '19',
+            base_mode: 'net_plus_prior',
+            sequence: 30,
+            is_inclusive: true,
+            amount_override: '1899.99',
+          },
+          {
+            tax_type: 'ibua',
+            calc_mode: 'fixed_per_unit',
+            fixed_amount_per_unit: null,
+            tax_amount: '500',
+            sequence: 10,
+          },
+        ],
+      }),
+    )!;
+    expect(iva).toMatchObject({ tax_rate: 19, base_mode: 'net_plus_prior' });
+    expect(iva).not.toHaveProperty('amount_override');
+    // El costo heredado ya es el neto: el impuesto siempre se suma.
+    expect(iva).not.toHaveProperty('is_inclusive');
+    expect(ibua.fixed_amount_per_unit).toBe(50);
   });
 });
 
@@ -34,6 +86,7 @@ describe('loadBulkPurchaseContext', () => {
       ]),
       suppliers: many([{ id: 10, name: 'S', state: 'active' }]),
       purchase_orders: many(),
+      $queryRaw: jest.fn(async () => []),
     } as any;
   }
 
@@ -69,6 +122,54 @@ describe('loadBulkPurchaseContext', () => {
     ]);
     expect(context.locations.find((row) => row.is_default)?.id).toBe(6);
     expect(context.supplier_links[0].cost_per_unit).toBe(12.5);
+  });
+
+  it('sin proveedor vinculado usa el de la última compra, si se le puede pedir', async () => {
+    const prisma = prismaWith([], []);
+    prisma.supplier_products = many();
+    prisma.$queryRaw = jest.fn(async () => [
+      { item_id: 1, order_id: 1 },
+      { item_id: 2, order_id: 2 },
+    ]);
+    const goods = { state: 'active', supplier_category: 'goods', store_id: null };
+    const item = (product_id: number) => ({
+      product_id,
+      product_variant_id: null,
+      quantity_ordered: 1,
+      unit_price_net: '800',
+      unit_cost: '800',
+      tax_rate: '19',
+      tax_type: 'iva',
+      purchase_order_item_taxes: [],
+    });
+    // De la compra más reciente a la más vieja.
+    prisma.purchase_orders.findMany.mockResolvedValueOnce([
+      {
+        supplier_id: 7,
+        suppliers: { ...goods, state: 'inactive' },
+        purchase_order_items: [item(1)],
+      },
+      {
+        supplier_id: 8,
+        suppliers: { ...goods, store_id: 99 },
+        purchase_order_items: [item(1)],
+      },
+      { supplier_id: 10, suppliers: goods, purchase_order_items: [item(1)] },
+      { supplier_id: 11, suppliers: goods, purchase_order_items: [item(1)] },
+    ]);
+    const context = await loadBulkPurchaseContext(prisma, {
+      store_id: 1,
+      product_ids: [1],
+    });
+    expect(context.supplier_links).toEqual([
+      { product_id: 1, supplier_id: 10, cost_per_unit: null, min_order_qty: null },
+    ]);
+    expect(prisma.suppliers.findMany.mock.calls[0][0].where.id.in).toEqual([10]);
+    expect(context.last_costs[2]).toMatchObject({
+      supplier_id: 10,
+      unit_price: 800,
+      taxes: [{ tax_type: 'iva', tax_rate: 19 }],
+    });
   });
 
   it('acota proveedores y bodegas a la tienda', async () => {

@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { resolvePurchaseLineTaxes } from '../../../common/money-kernel/purchase-line-taxes';
 import { PurchaseOrdersService } from '../../../domains/store/orders/purchase-orders/purchase-orders.service';
 import { CreatePurchaseOrderDto } from '../../../domains/store/orders/purchase-orders/dto/create-purchase-order.dto';
 import {
@@ -11,6 +12,7 @@ import {
   describeAside,
   INTERRUPTED,
   isRefusal,
+  listLabels,
   MAX_BULK_ITEMS,
   notApplied,
   pesos,
@@ -44,6 +46,7 @@ export interface BulkPurchaseOrderToolDeps {
 type Context = Awaited<
   ReturnType<PurchaseOrdersService['loadBulkPurchaseContextForAgent']>
 >;
+type LineTax = NonNullable<Context['last_costs'][number]['taxes']>[number];
 
 const LABEL = 'Órdenes de compra';
 const DOMAIN = 'purchasing';
@@ -59,6 +62,10 @@ interface PurchaseLine {
   unit: string | null;
   /** Costo por unidad de compra, sin impuestos. */
   price: number;
+  /** Los que se suman al costo; `null` = nadie los ha confirmado. */
+  taxes: LineTax[] | null;
+  net: number;
+  tax: number;
   /** Disponible hoy; solo cuando sale de lo que está por agotarse. */
   available: number | null;
   /** Órdenes sin terminar que ya traen el producto. */
@@ -89,6 +96,8 @@ interface WantedLine {
   /** `null`: la sugerida. */
   quantity: number | null;
   unit_price: number | null;
+  /** `undefined`: los de la última compra a ese proveedor. */
+  taxes?: LineTax[] | null;
   available: number | null;
   needed: number | null;
 }
@@ -96,9 +105,12 @@ interface WantedLine {
 /** Lo firmado: exactamente lo que se va a pedir y lo ya pedido al proponerlo. */
 interface ApprovedPurchase {
   location_id: number;
-  lines: Array<[number, number | null, number, number, number]>;
+  lines: Array<
+    [number, number | null, number, number, number, LineTax[] | null]
+  >;
   on_order: Record<string, number[]>;
-  aside: SetAside[];
+  /** Ya escrito y con tope: lo apartado puede ser miles. */
+  aside: { count: number; text: string } | null;
 }
 
 const keyOf = (productId: number, variantId: number | null) =>
@@ -106,8 +118,32 @@ const keyOf = (productId: number, variantId: number | null) =>
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
-const totalOf = (lines: readonly PurchaseLine[]) =>
-  round2(lines.reduce((sum, line) => sum + line.quantity * line.price, 0));
+/** Neto, impuestos y total, redondeados como los guarda la orden. */
+function totalsOf(lines: readonly PurchaseLine[]) {
+  const net = round2(lines.reduce((sum, line) => sum + line.net, 0));
+  const tax = round2(lines.reduce((sum, line) => sum + line.tax, 0));
+  return { net, tax, total: round2(net + tax) };
+}
+
+/** «$1.000 + $190 de impuestos = $1.190», o solo el valor si no hay. */
+function totalsText(lines: readonly PurchaseLine[]): string {
+  const { net, tax, total } = totalsOf(lines);
+  return tax
+    ? `${pesos(net)} + ${pesos(tax)} de impuestos = ${pesos(total)}`
+    : pesos(total);
+}
+
+/** El IVA que dijo la persona, en porcentaje; `0` es «sin impuesto». */
+const saidTax = (rate: number): LineTax[] =>
+  rate > 0 ? [{ tax_type: 'iva', calc_mode: 'percent', tax_rate: rate }] : [];
+
+const taxText = (tax: LineTax) =>
+  tax.calc_mode === 'fixed_per_unit'
+    ? `${tax.tax_type.toUpperCase()} ${pesos(tax.fixed_amount_per_unit ?? 0)} por unidad`
+    : `${tax.tax_type.toUpperCase()} ${quantityText(tax.tax_rate ?? 0)} %`;
+
+/** ¿Es un porcentaje? 0,19 sería un IVA de 0,19 %: casi siempre un error. */
+const isPercent = (rate: number) => rate === 0 || (rate >= 1 && rate <= 100);
 
 const allLines = (plan: PurchasePlan) =>
   plan.groups.flatMap((group) => group.lines);
@@ -122,9 +158,29 @@ function canReadStock(): boolean {
   return held.includes(READ_STOCK);
 }
 
+/** ¿Falló solo porque el número de la orden ya existía? */
+function isOrderNumberTaken(error: unknown): boolean {
+  const e = error as {
+    code?: string;
+    meta?: {
+      target?: unknown;
+      driverAdapterError?: { cause?: { constraint?: unknown } };
+    };
+  } | null;
+  return (
+    e?.code === 'P2002' &&
+    JSON.stringify([
+      e.meta?.target,
+      e.meta?.driverAdapterError?.cause?.constraint,
+    ]).includes('order_number')
+  );
+}
+
 function planLine(
   context: Context,
   wanted: WantedLine,
+  /** IVA para lo que no trae uno propio ni de su última compra. */
+  defaultTax: number | null,
 ): { supplierId: number; line: PurchaseLine } | SetAside {
   const product = context.products.find((row) => row.id === wanted.product_id);
   if (!product) {
@@ -206,6 +262,21 @@ function planLine(
   if (price === null) return aside('no tiene costo registrado: falta decirlo');
   if (price < 0) return aside('el costo no puede ser negativo');
 
+  const taxes =
+    wanted.taxes !== undefined
+      ? wanted.taxes
+      : (last?.taxes ?? (defaultTax === null ? null : saidTax(defaultTax)));
+  // El mismo cálculo con el que la orden guarda sus totales.
+  const amounts = resolvePurchaseLineTaxes({
+    unit_price: round2(price),
+    quantity,
+    prices_include_tax: false,
+    taxes: (taxes ?? []).map(({ tax_rate, ...tax }) => ({
+      ...tax,
+      rate: tax_rate,
+    })),
+  });
+
   const seen = new Map(
     context.on_order
       .filter(
@@ -225,6 +296,9 @@ function planLine(
       quantity,
       unit: product.purchase_uom?.code ?? null,
       price: round2(price),
+      taxes,
+      net: amounts.net_total,
+      tax: amounts.tax_total,
       available: wanted.available,
       onOrder: [...seen].map(([id, number]) => ({ id, number })),
     },
@@ -271,20 +345,41 @@ export function createBulkPurchaseOrderTools(
       );
     }
 
+    const defaultTax = toNumberOrNull(args.tax_rate);
+    const oddTax = [defaultTax, ...items.map((i) => toNumberOrNull(i?.tax_rate))]
+      .find((rate) => rate !== null && !isPercent(rate));
+    if (!approved && oddTax != null) {
+      return fail(
+        `El IVA va en porcentaje, de 1 a 100 (19 es 19 %), o 0 si no tiene; llegó ${oddTax}.`,
+      );
+    }
+
     const onlySupplier = toPositiveInt(args.supplier_id);
     let wanted: WantedLine[] = approved
       ? approved.lines.map(
-          ([product_id, product_variant_id, supplier_id, quantity, price]) => ({
+          ([
+            product_id,
+            product_variant_id,
+            supplier_id,
+            quantity,
+            price,
+            taxes,
+          ]) => ({
             product_id,
             product_variant_id,
             supplier_id,
             quantity,
             unit_price: price,
+            taxes,
             available: null,
             needed: null,
           }),
         )
       : items.map((item) => ({
+          taxes:
+            toNumberOrNull(item?.tax_rate) === null
+              ? undefined
+              : saidTax(Number(item.tax_rate)),
           product_id: toPositiveInt(item?.product_id) ?? 0,
           product_variant_id: toPositiveInt(item?.product_variant_id),
           supplier_id: toPositiveInt(item?.supplier_id) ?? onlySupplier,
@@ -361,7 +456,7 @@ export function createBulkPurchaseOrderTools(
     const plan: PurchasePlan = {
       location,
       groups: [],
-      aside: [...(approved?.aside ?? [])],
+      aside: [],
       left: 0,
     };
     const times = new Map<string, number>();
@@ -373,7 +468,7 @@ export function createBulkPurchaseOrderTools(
     const groups = new Map<number, PurchaseGroup>();
     let count = 0;
     for (const row of wanted) {
-      const outcome = planLine(context, row);
+      const outcome = planLine(context, row, defaultTax);
       if ('reason' in outcome) {
         plan.aside.push(outcome);
         continue;
@@ -435,6 +530,11 @@ export function createBulkPurchaseOrderTools(
         ...(line.variantId && { product_variant_id: line.variantId }),
         quantity: line.quantity,
         unit_price: line.price,
+        prices_include_tax: false,
+        // Sin confirmar va sin tarifa: la orden queda con el dato pendiente.
+        ...(line.taxes?.length
+          ? { taxes: line.taxes }
+          : line.taxes && { tax_rate: 0 }),
       })),
       ...(cleanString(args.expected_date) && {
         expected_date: cleanString(args.expected_date),
@@ -450,7 +550,12 @@ export function createBulkPurchaseOrderTools(
     const lines = allLines(plan);
     const repeated = lines.filter((line) => line.onOrder.length);
     const free = lines.filter((line) => line.price === 0);
+    const untaxed = lines.filter((line) => line.taxes === null);
+    const { net, tax, total } = totalsOf(lines);
     const warnings = [
+      untaxed.length
+        ? `⚠ Sin impuesto confirmado (${untaxed.length}): ${listLabels(untaxed.map((line) => line.label))}. Van sin IVA; si el proveedor lo cobra, dilo antes de aprobar o corrige el borrador antes de recibir: al recibir ya no se cambia y la deuda quedaría corta.`
+        : null,
       repeated.length
         ? `⚠ Ya vienen en otra orden sin terminar: ${repeated
             .map(
@@ -481,7 +586,7 @@ export function createBulkPurchaseOrderTools(
           field: `supplier:${group.supplier.id}`,
           label: `Orden para ${group.supplier.name}`,
           from: null,
-          to: `${plural(group.lines.length, 'producto', 'productos')}, ${pesos(totalOf(group.lines))}`,
+          to: `${plural(group.lines.length, 'producto', 'productos')}, ${totalsText(group.lines)}`,
         },
         ...group.lines.map((line) => ({
           field: `line:${group.supplier.id}:${line.key}`,
@@ -490,14 +595,21 @@ export function createBulkPurchaseOrderTools(
             line.available === null
               ? null
               : `Quedan ${quantityText(line.available)}`,
-          to: `Pedir ${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${pesos(line.price)} = ${pesos(totalOf([line]))}`,
+          to: `Pedir ${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${pesos(line.price)} = ${pesos(line.net)}${
+            line.taxes === null
+              ? ' (impuesto sin confirmar)'
+              : line.taxes.length
+                ? ` + ${line.taxes.map(taxText).join(' + ')} = ${pesos(totalsOf([line]).total)}`
+                : ' (sin impuesto)'
+          }`,
         })),
       ]),
       message: [
-        `Se reciben en ${plan.location.name}. Total ${pesos(totalOf(lines))}, sin impuestos.${cleanString(args.expected_date) ? ` Entrega esperada: ${cleanString(args.expected_date)}.` : ''} Quedan en borrador: aprobarlas y recibirlas es otro paso.`,
+        `Se reciben en ${plan.location.name}. Subtotal ${pesos(net)}, impuestos ${pesos(tax)}, total ${pesos(total)}.${cleanString(args.expected_date) ? ` Entrega esperada: ${cleanString(args.expected_date)}.` : ''} Quedan en borrador: aprobarlas y recibirlas es otro paso.`,
         ...warnings,
       ].join(' '),
       domain: DOMAIN,
+      affectedRecords: lines.length,
       approvedState: {
         location_id: plan.location.id,
         lines: plan.groups.flatMap((group) =>
@@ -507,22 +619,47 @@ export function createBulkPurchaseOrderTools(
             group.supplier.id,
             line.quantity,
             line.price,
+            line.taxes,
           ]),
         ),
         on_order: Object.fromEntries(
           repeated.map((line) => [line.key, line.onOrder.map(({ id }) => id)]),
         ),
-        aside: plan.aside,
+        aside: plan.aside.length
+          ? { count: plan.aside.length, text: describeAside(plan.aside) }
+          : null,
       } satisfies ApprovedPurchase as Record<string, unknown>,
     };
+  }
+
+  /**
+   * El número de la orden lleva tres cifras al azar por día: con varias
+   * seguidas puede salir uno usado. Ese choque revierte la orden completa, así
+   * que repetirla es seguro.
+   */
+  async function createWithFreeNumber(dto: CreatePurchaseOrderDto) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await purchaseOrdersService.create(dto);
+      } catch (error) {
+        if (attempt >= 5 || !isOrderNumberTaken(error)) throw error;
+      }
+    }
   }
 
   /** NO es atómico: cada orden se guarda aparte y se dice cuál no quedó. */
   async function applyPlan(
     plan: PurchasePlan,
     args: Record<string, any>,
+    /** Lo que ya se había apartado en la tarjeta. */
+    before: ApprovedPurchase['aside'],
     signal: AbortSignal | undefined,
   ): Promise<string> {
+    const asideCount = plan.aside.length + (before?.count ?? 0);
+    const asideText = [before?.text, describeAside(plan.aside)]
+      .filter(Boolean)
+      .join('. ');
+    const untaxed = allLines(plan).filter((line) => line.taxes === null);
     const created: Array<{ id: number; group: PurchaseGroup }> = [];
     const failed: SetAside[] = [];
     // Una falla que no sea un rechazo pudo alcanzar a guardar.
@@ -536,7 +673,7 @@ export function createBulkPurchaseOrderTools(
       try {
         const checked = buildDto(plan, group, args);
         if (!checked.ok) throw new BadRequestException(checked.message);
-        const order = await purchaseOrdersService.create(checked.dto);
+        const order = await createWithFreeNumber(checked.dto);
         created.push({ id: order.id, group });
       } catch (error) {
         certain &&= isRefusal(error);
@@ -572,16 +709,19 @@ export function createBulkPurchaseOrderTools(
       summary: [
         `${created.length} de ${plural(plan.groups.length, 'orden quedó creada', 'órdenes quedaron creadas')} en borrador`,
         failed.length ? `${failed.length} fallaron y NO se crearon` : '',
-        plan.aside.length ? `${plan.aside.length} se apartaron` : '',
+        asideCount ? `${asideCount} se apartaron` : '',
       ]
         .filter(Boolean)
         .join('; ')
         .concat('.'),
       ordenes: orders,
       ...(failed.length && { fallaron: describeAside(failed) }),
-      ...(plan.aside.length && { apartados: describeAside(plan.aside) }),
+      ...(asideCount && { apartados: asideText }),
+      ...(untaxed.length && {
+        sin_impuesto_confirmado: listLabels(untaxed.map((line) => line.label)),
+      }),
       next_step:
-        'Cuenta las órdenes creadas y lo que quedó por fuera. Se aprueban o reciben con approve_receive_purchase_order, solo si la persona lo pide.',
+        `Cuenta las órdenes creadas y lo que quedó por fuera.${untaxed.length ? ' Di cuáles van sin impuesto confirmado y pregunta si el proveedor cobra IVA ANTES de aprobar o recibir; se corrige en el borrador con manage_purchase_orders.' : ''} Se aprueban o reciben con approve_receive_purchase_order, solo si la persona lo pide.`,
     });
   }
 
@@ -592,7 +732,7 @@ export function createBulkPurchaseOrderTools(
       domain: DOMAIN,
       requiresConfirmation: true,
       description:
-        'Arma de una vez las órdenes de compra de hasta 100 productos, una por proveedor, todas en borrador. Úsala para «pide lo que se está agotando», «hazme los pedidos de la semana» o una lista de productos de varios proveedores. No la uses para editar o cancelar una orden (manage_purchase_orders) ni para recibir mercancía (approve_receive_purchase_order). Requiere from_low_stock: true, o items con product_id y cantidad; proveedor, costo y bodega se completan con lo que la tienda ya tiene. Devuelve cada orden con su número y total; aparta lo que no tiene proveedor o costo, y lo que ya viene en camino. Propónla como ÚNICO paso de propose_write_batch: así la tarjeta ofrece Deshacer.',
+        'Arma de una vez las órdenes de compra de hasta 100 productos, una por proveedor, todas en borrador. Úsala para «pide lo que se está agotando», «hazme los pedidos de la semana» o una lista de productos de varios proveedores. No la uses para editar o cancelar una orden (manage_purchase_orders) ni para recibir mercancía (approve_receive_purchase_order). Requiere from_low_stock: true, o items con product_id y cantidad; proveedor, costo, impuestos y bodega se completan con lo que la tienda ya tiene (si no hay proveedor vinculado, el de la última compra). Devuelve cada orden con su número y total con impuestos; avisa cuáles van sin impuesto confirmado; aparta lo que no tiene proveedor o costo, y lo que ya viene en camino. Propónla como ÚNICO paso de propose_write_batch: así la tarjeta ofrece Deshacer.',
       parameters: {
         type: 'object',
         properties: {
@@ -627,7 +767,13 @@ export function createBulkPurchaseOrderTools(
                 },
                 supplier_id: {
                   type: 'number',
-                  description: 'Si falta, su proveedor preferido.',
+                  description:
+                    'Si falta, su proveedor preferido o el de su última compra.',
+                },
+                tax_rate: {
+                  type: 'number',
+                  description:
+                    'Porcentaje de IVA (19 = 19 %; 0 = sin impuesto). Reemplaza los impuestos de la última compra a ese proveedor, que son los que se usan si falta.',
                 },
               },
               required: ['product_id', 'quantity'],
@@ -637,6 +783,11 @@ export function createBulkPurchaseOrderTools(
             type: 'number',
             description:
               'Con from_low_stock, solo lo de ese proveedor; con items, el proveedor de todos.',
+          },
+          tax_rate: {
+            type: 'number',
+            description:
+              'Porcentaje de IVA solo para los que no tienen impuesto propio ni de una compra anterior. Pásalo cuando la persona lo diga; no lo supongas.',
           },
           category_id: {
             type: 'number',
@@ -685,15 +836,17 @@ export function createBulkPurchaseOrderTools(
       },
       handler: async (args, context) => {
         try {
-          const resolved = await resolvePlan(
-            args,
-            context.store_id,
-            approvedState<ApprovedPurchase>(args),
-          );
+          const approved = approvedState<ApprovedPurchase>(args);
+          const resolved = await resolvePlan(args, context.store_id, approved);
           if (!resolved.ok) {
             return notApplied(resolved.message, resolved.nextStep);
           }
-          return await applyPlan(resolved.plan, args, context.signal);
+          return await applyPlan(
+            resolved.plan,
+            args,
+            approved?.aside ?? null,
+            context.signal,
+          );
         } catch (error) {
           return toolError(
             `No se pudieron crear las órdenes: ${describeError(error).message}`,

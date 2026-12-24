@@ -61,18 +61,35 @@ const pesosFormat = new Intl.NumberFormat('es-CO', {
 });
 export const pesos = (value: number): string => `$${pesosFormat.format(value)}`;
 
+/** Cuántos nombres se escriben por razón, y cuántas razones distintas. */
+const MAX_LABELS = 20;
+const MAX_REASONS = 20;
+
+/** Los primeros nombres y cuántos faltan. */
+export const listLabels = (labels: readonly string[]): string =>
+  labels.length > MAX_LABELS
+    ? `${labels.slice(0, MAX_LABELS).join(', ')} y ${labels.length - MAX_LABELS} más`
+    : labels.join(', ');
+
 /**
- * Todos los apartados, juntando los que comparten razón: con 100 elementos,
- * repetir la misma frase los volvería ilegibles.
+ * Los apartados, juntando los que comparten razón y con tope de texto: lo que
+ * está por agotarse puede traer miles sin proveedor.
  */
 export function describeAside(aside: readonly SetAside[]): string {
   const byReason = new Map<string, string[]>();
   for (const row of aside) {
     byReason.set(row.reason, [...(byReason.get(row.reason) ?? []), row.label]);
   }
-  return [...byReason]
-    .map(([reason, labels]) => `${labels.join(', ')}: ${reason}`)
-    .join('. ');
+  const reasons = [...byReason];
+  const left = reasons
+    .slice(MAX_REASONS)
+    .reduce((sum, [, labels]) => sum + labels.length, 0);
+  return [
+    ...reasons
+      .slice(0, MAX_REASONS)
+      .map(([reason, labels]) => `${listLabels(labels)}: ${reason}`),
+    ...(left ? [`Y ${left} más por otras razones`] : []),
+  ].join('. ');
 }
 
 export const asideNote = (aside: readonly SetAside[]): string | null =>

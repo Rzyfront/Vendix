@@ -38,6 +38,16 @@ describe('create_purchase_orders', () => {
     available,
     needed,
   });
+  /** Última compra a ese proveedor; por defecto, sin impuesto y sin costo. */
+  const bought = (product_id: number, supplier_id: number, over = {}) => ({
+    product_id,
+    supplier_id,
+    product_variant_id: null,
+    unit_price: null,
+    taxes: [],
+    ...over,
+  });
+  const iva19 = [{ tax_type: 'iva', calc_mode: 'percent', tax_rate: 19 }];
   const asRole = (permissions: string[]) =>
     jest
       .spyOn(RequestContextService, 'getContext')
@@ -58,7 +68,7 @@ describe('create_purchase_orders', () => {
         { id: 11, name: 'Bebidas SAS', state: 'active' },
       ],
       supplier_links: [link(1, 10), link(2, 11), link(3, 10)],
-      last_costs: [],
+      last_costs: [bought(1, 10), bought(2, 11), bought(3, 10)],
       on_order: [],
     };
     service = {
@@ -119,9 +129,9 @@ describe('create_purchase_orders', () => {
     ]);
     expect(preview.changes[1]).toMatchObject({
       from: 'Quedan 0',
-      to: 'Pedir 20 × $1.000 = $20.000',
+      to: 'Pedir 20 × $1.000 = $20.000 (sin impuesto)',
     });
-    expect(preview.message).toContain('Se reciben en Principal. Total $32.000');
+    expect(preview.message).toContain('Se reciben en Principal. Subtotal $32.000, impuestos $0, total $32.000.');
 
     const answer = await run(signed);
     expect(answer.purchase_order_ids).toEqual([100, 101]);
@@ -154,20 +164,127 @@ describe('create_purchase_orders', () => {
     const to = Object.fromEntries(
       preview.changes.map((c: any) => [c.label, c.to]),
     );
-    expect(to['Producto 1']).toBe('Pedir 2 caja × $6.000 = $12.000');
+    expect(to['Producto 1']).toContain('Pedir 2 caja × $6.000 = $12.000');
     expect(to['Producto 2']).toContain('Pedir 24 ×');
   });
 
   it('usa el último costo que cobró ese proveedor', async () => {
     context.last_costs = [
-      { supplier_id: 11, product_id: 1, product_variant_id: null, unit_price: 9 },
-      { supplier_id: 10, product_id: 1, product_variant_id: null, unit_price: 1300 },
-      { supplier_id: 10, product_id: 1, product_variant_id: null, unit_price: 900 },
+      bought(1, 11, { unit_price: 9 }),
+      bought(1, 10, { unit_price: 1300 }),
+      bought(1, 10, { unit_price: 900 }),
     ];
     const { preview } = await propose({
       items: [{ product_id: 1, quantity: 2 }],
     });
-    expect(preview.changes[1].to).toBe('Pedir 2 × $1.300 = $2.600');
+    expect(preview.changes[1].to).toContain('Pedir 2 × $1.300 = $2.600');
+  });
+
+  it('hereda el IVA de la última compra y muestra neto, impuesto y total', async () => {
+    context.last_costs = [
+      bought(1, 10, { taxes: iva19 }),
+      bought(2, 11),
+      bought(3, 10, {
+        taxes: [
+          { tax_type: 'ibua', calc_mode: 'fixed_per_unit', fixed_amount_per_unit: 50 },
+          ...iva19,
+        ],
+      }),
+    ];
+    const { preview, signed } = await propose({ from_low_stock: true });
+    expect(preview.status).toBe('ok');
+    const to = Object.fromEntries(
+      preview.changes.map((c: any) => [c.label, c.to]),
+    );
+    expect(to['Producto 1']).toBe(
+      'Pedir 20 × $1.000 = $20.000 + IVA 19 % = $23.800',
+    );
+    expect(to['Producto 3']).toBe(
+      'Pedir 5 × $1.000 = $5.000 + IBUA $50 por unidad + IVA 19 % = $6.200',
+    );
+    expect(to['Orden para Aseo SAS']).toBe(
+      '2 productos, $25.000 + $5.000 de impuestos = $30.000',
+    );
+    expect(preview.message).toContain(
+      'Subtotal $32.000, impuestos $5.000, total $37.000.',
+    );
+
+    // Se aplica el impuesto que se aprobó, aunque el histórico cambie.
+    context.last_costs = [];
+    const answer = await run(signed);
+    expect(orders[0].dto.items[0]).toMatchObject({
+      unit_price: 1000,
+      prices_include_tax: false,
+      taxes: iva19,
+    });
+    expect(orders[0].dto.items[1].taxes).toHaveLength(2);
+    // Comprado sin impuesto: queda confirmado en cero.
+    expect(orders[1].dto.items[0].tax_rate).toBe(0);
+    expect(answer.sin_impuesto_confirmado).toBeUndefined();
+  });
+
+  it('sin compra anterior avisa cuáles van sin impuesto, en la tarjeta y al crear', async () => {
+    context.last_costs = [bought(1, 10, { taxes: null }), bought(2, 11)];
+    const { preview, signed } = await propose({ from_low_stock: true });
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain(
+      'Sin impuesto confirmado (2): Producto 1, Producto 3',
+    );
+    const answer = await run(signed);
+    expect(answer.sin_impuesto_confirmado).toBe('Producto 1, Producto 3');
+    expect(answer.next_step).toContain('ANTES de aprobar');
+    expect(orders[0].dto.items[0]).not.toHaveProperty('tax_rate');
+  });
+
+  it('el IVA que dice la persona manda; el general solo llena los vacíos', async () => {
+    context.last_costs = [
+      bought(1, 10, { taxes: iva19 }),
+      bought(2, 11, { taxes: iva19 }),
+    ];
+    const { signed } = await propose({
+      tax_rate: 5,
+      items: [
+        { product_id: 1, quantity: 1, tax_rate: 0 },
+        { product_id: 2, quantity: 1 },
+        { product_id: 3, quantity: 1 },
+      ],
+    });
+    await run(signed);
+    const [aseo, bebidas] = orders.map((o) => o.dto.items);
+    expect(aseo[0]).toMatchObject({ product_id: 1, tax_rate: 0 });
+    expect(aseo[1].taxes[0]).toMatchObject({ tax_type: 'iva', tax_rate: 5 });
+    expect(bebidas[0].taxes).toEqual(iva19);
+
+    const odd = await propose({ from_low_stock: true, tax_rate: 0.19 });
+    expect(odd.preview.message).toContain('19 es 19 %');
+  });
+
+  it('si el número de la orden ya existe, la crea con otro', async () => {
+    const { signed } = await propose({ from_low_stock: true });
+    service.create.mockRejectedValueOnce(
+      Object.assign(new Error('Unique constraint failed'), {
+        code: 'P2002',
+        meta: {
+          driverAdapterError: {
+            cause: { constraint: { fields: ['organization_id', 'order_number'] } },
+          },
+        },
+      }),
+    );
+    expect((await run(signed)).summary).toContain('2 de 2');
+    expect(service.create).toHaveBeenCalledTimes(3);
+  });
+
+  it('miles sin proveedor caben en un mensaje corto con el total', async () => {
+    const ids = Array.from({ length: 3000 }, (_, i) => i + 1);
+    context.products = ids.map((id) => product(id));
+    context.low_stock = ids.map((id) => low(id, 0, 1));
+    context.supplier_links = [link(1, 10)];
+    const { preview, signed } = await propose({ from_low_stock: true });
+    expect(preview.message).toContain('No se incluyen (2999)');
+    expect(preview.message).toContain('y 2979 más: no tiene proveedor');
+    expect(preview.message.length).toBeLessThan(2000);
+    expect((await run(signed)).summary).toContain('2999 se apartaron');
   });
 
   it('aparta lo que no se puede pedir y deja aprobar el resto', async () => {
