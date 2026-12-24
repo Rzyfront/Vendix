@@ -39,6 +39,7 @@ import {
   ConsolidationStatus,
   OrgConsolidationService,
 } from '../../services/org-consolidation.service';
+import { ListUrlConfig, ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 interface PageMeta {
   total: number;
@@ -46,6 +47,8 @@ interface PageMeta {
   limit: number;
   totalPages: number;
 }
+
+const LIST_URL: ListUrlConfig = { path: '/admin/accounting/consolidation', rules: {} };
 
 @Component({
   selector: 'vendix-org-consolidation-list',
@@ -244,6 +247,7 @@ export class OrgConsolidationListComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly fb = inject(FormBuilder);
+  private readonly listUrl = inject(ListUrlStateService);
 
   readonly loading = signal(true);
   readonly rows = signal<ConsolidationSession[]>([]);
@@ -330,6 +334,8 @@ export class OrgConsolidationListComponent {
   };
 
   constructor() {
+    const { page } = this.listUrl.read(LIST_URL);
+    this.meta.update((m) => ({ ...m, page }));
     this.load();
   }
 
@@ -357,6 +363,7 @@ export class OrgConsolidationListComponent {
 
   changePage(page: number): void {
     this.meta.update((m) => ({ ...m, page }));
+    this.listUrl.write(LIST_URL, { search: '', page, values: {} });
     this.load();
   }
 
