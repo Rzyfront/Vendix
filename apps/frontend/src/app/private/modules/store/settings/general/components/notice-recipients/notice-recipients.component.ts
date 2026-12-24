@@ -191,6 +191,7 @@ const KINDS: { value: NewKind; label: string }[] = [
                 <div class="min-w-0 flex-1">
                   @if (newKind() === 'person') {
                     <app-store-user-select
+                      lookupMode="staff"
                       [ngModel]="newUser()"
                       [disabled]="blocked()"
                       (ngModelChange)="newUser.set($event)"
@@ -400,12 +401,13 @@ export class NoticeRecipientsComponent {
   protected status(recipient: NoticeRecipient) {
     if (recipient.status === 'pending') return { label: 'Por confirmar', variant: 'warning' as const };
     if (recipient.status === 'opted_out') return { label: 'Se dio de baja', variant: 'neutral' as const };
+    if (recipient.blocked) return { label: 'No le llega', variant: 'warning' as const };
     return recipient.last_delivery ? NOTICE_DELIVERY_LABEL[recipient.last_delivery.state] : null;
   }
 
   protected problem(recipient: NoticeRecipient): string | null {
     if (recipient.status === 'pending') return recipient.confirmation_error;
-    return recipient.status === 'active' ? (recipient.last_delivery?.error ?? null) : null;
+    return recipient.status === 'active' ? (recipient.blocked ?? recipient.last_delivery?.error ?? null) : null;
   }
 
   private setDraft(recipient: NoticeRecipient, change: NoticeFilters): void {

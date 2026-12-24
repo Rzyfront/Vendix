@@ -17,13 +17,14 @@ import { NoticeRecipientsComponent } from './notice-recipients.component';
 
 const recipient = (over: Partial<NoticeRecipient> = {}): NoticeRecipient => ({
   id: 1, channel: 'email', user_id: null, name: null, address: 'contador@fuera.co', status: 'active',
-  confirmation_sent_at: null, confirmation_error: null, filters: {}, last_delivery: null, ...over,
+  confirmation_sent_at: null, confirmation_error: null, filters: {}, last_delivery: null, blocked: null, ...over,
 });
 
 describe('NoticeRecipientsComponent (QUI-1379)', () => {
   let api: jasmine.SpyObj<NoticeRecipientsService>;
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
+  let lookup: jasmine.SpyObj<StoreUserLookupService>;
   let fixture: ComponentFixture<NoticeRecipientsComponent>;
 
   const el = (): HTMLElement => fixture.nativeElement;
@@ -53,6 +54,8 @@ describe('NoticeRecipientsComponent (QUI-1379)', () => {
     ]);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
+    lookup = jasmine.createSpyObj<StoreUserLookupService>('StoreUserLookupService', ['search']);
+    lookup.search.and.returnValue(of([]));
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -61,7 +64,7 @@ describe('NoticeRecipientsComponent (QUI-1379)', () => {
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
         { provide: AuthFacade, useValue: { isOwner: () => true, hasAnyPermission: () => true } },
-        { provide: StoreUserLookupService, useValue: { search: () => of([]) } },
+        { provide: StoreUserLookupService, useValue: lookup },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined } },
       ],
     });
@@ -110,6 +113,25 @@ describe('NoticeRecipientsComponent (QUI-1379)', () => {
     });
     expect(el().textContent).toContain('Falló');
     expect(el().textContent).toContain('El correo no se pudo enviar.');
+  });
+
+  it('si a alguien no le va a llegar, lo dice antes que su último envío', async () => {
+    const blocked = 'A ciegas, los cierres solo les llegan a los administradores.';
+    await render({
+      recipients: [recipient({ blocked, last_delivery: { state: 'sent', error: null, at: '2026-12-24' } })],
+    });
+    expect(el().textContent).toContain('No le llega');
+    expect(el().textContent).toContain(blocked);
+    expect(el().textContent).not.toContain('Enviado');
+  });
+
+  it('en «Persona de la tienda» solo busca personal, no clientes', async () => {
+    await render();
+    const search = el().querySelector<HTMLInputElement>('app-store-user-select input')!;
+    search.dispatchEvent(new Event('focus'));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(lookup.search).toHaveBeenCalled();
+    expect(lookup.search.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ mode: 'staff' }));
   });
 
   it('guarda qué cajas y qué cierres recibe cada uno', async () => {

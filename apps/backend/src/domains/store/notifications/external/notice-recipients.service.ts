@@ -9,13 +9,13 @@ import { AuditAction, AuditService } from '../../../../common/audit/audit.servic
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { normalizeE164 } from '../../../../messaging/utils/sms.util';
 import { TEMPLATES_PERMISSIONS } from '../../templates/templates-permissions.constant';
-import { maskEmail } from '../my-notifications.service';
 import {
   acquireDailyTest,
   acquireNotificationTestSlot,
   releaseDailyTest,
   releaseNotificationTestSlot,
 } from '../notification-test-cooldown';
+import { maskNoticeAddress, visibleNoticeAddress } from './notice-address';
 import {
   NoticeDeliveriesService,
   deliveryState,
@@ -54,6 +54,8 @@ export interface NoticeRecipientView {
   confirmation_error: string | null;
   filters: Record<string, unknown>;
   last_delivery: { state: NoticeDeliveryState; error: string | null; at: Date } | null;
+  /** Por qué hoy no le llegaría aunque esté activo; `null` = le llega. */
+  blocked: string | null;
 }
 
 export interface NoticeRecipientsView {
@@ -96,10 +98,13 @@ export class NoticeRecipientsService {
       provider.filterOptions(store_id),
       this.whatsapp.status(store_id, this.templates(provider)),
     ]);
-    const last = await this.lastDeliveries(store_id, rows.map((row) => row.id));
+    const [last, blocked] = await Promise.all([
+      this.lastDeliveries(store_id, rows.map((row) => row.id)),
+      this.blockedToday(store_id, provider, rows),
+    ]);
     return {
       flow_key,
-      recipients: rows.map((row) => this.toView(row, last.get(row.id) ?? null)),
+      recipients: rows.map((row) => this.toView(row, last.get(row.id) ?? null, blocked.get(row.id) ?? null)),
       max_recipients: NOTICE_MAX_RECIPIENTS,
       filter_options,
       whatsapp,
@@ -417,21 +422,46 @@ export class NoticeRecipientsService {
       include: withUser,
     });
     if (!row) throw new VendixHttpException(ErrorCodes.NOTICE_RECIPIENT_NOT_FOUND);
-    return this.toView(row, (await this.lastDeliveries(store_id, [id])).get(id) ?? null);
+    const [last, blocked] = await Promise.all([
+      this.lastDeliveries(store_id, [id]),
+      this.blockedToday(store_id, this.deliveries.provider(row.flow_key), [row]),
+    ]);
+    return this.toView(row, last.get(id) ?? null, blocked.get(id) ?? null);
   }
 
-  private toView(row: RecipientRow, last_delivery: NoticeRecipientView['last_delivery']): NoticeRecipientView {
+  /** Lo mismo que frena un envío real, con los ajustes que la tienda tiene hoy. */
+  private async blockedToday(
+    store_id: number,
+    provider: ExternalNoticeProvider,
+    rows: RecipientRow[],
+  ): Promise<Map<number, string | null>> {
+    const active = rows.filter((row) => row.status === 'active');
+    if (active.length === 0) return new Map();
+    const payload = await provider.resendPayload(store_id, null);
+    const targets = await this.targets.resolve(store_id, active, provider.adminsOnly(payload));
+    return new Map([...targets].map(([id, target]) => [id, target.blocked]));
+  }
+
+  private toView(
+    row: RecipientRow,
+    last_delivery: NoticeRecipientView['last_delivery'],
+    blocked: string | null,
+  ): NoticeRecipientView {
     return {
       id: row.id,
       channel: row.channel,
       user_id: row.user_id,
       name: recipientName(row),
-      address: isUserAddress(row.address) ? (row.user?.email ?? '') : row.address,
+      address: visibleNoticeAddress(
+        row.channel,
+        isUserAddress(row.address) ? (row.user?.email ?? '') : row.address,
+      ),
       status: row.status as NoticeRecipientView['status'],
       confirmation_sent_at: row.confirmation_sent_at,
       confirmation_error: row.confirmation_error,
       filters: (row.filters ?? {}) as Record<string, unknown>,
       last_delivery,
+      blocked,
     };
   }
 
@@ -450,9 +480,7 @@ export class NoticeRecipientsService {
       channel: row.channel,
       to: isUserAddress(row.address)
         ? row.address
-        : row.channel === 'email'
-          ? maskEmail(row.address)
-          : `***${row.address.slice(-4)}`,
+        : maskNoticeAddress(row.channel, row.address),
     };
     await this.audit.log({
       userId: this.context().user_id,

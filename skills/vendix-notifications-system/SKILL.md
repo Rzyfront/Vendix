@@ -61,7 +61,8 @@ Cross-process SSE (QUI-949): `NotificationsSseService.push/pushToUser` deliver t
 - Add another one: a catalog flow with `external_recipients: true` + `new_notice: true`, an `ExternalNoticeProvider` registered in `NoticeProviderRegistry` (content, filters, who must not receive it) and one `NoticeDeliveriesService.enqueue(...)` from its event. The screen (`app-notice-recipients`), confirmation, unsubscribe, retries and links come for free.
 - An address that is not active staff starts `pending` and only gets the confirmation until it accepts. Opted-out people must accept again. `GET` of a public link never changes anything; the button (`POST`) does.
 - Outbox `notice_recipient_deliveries`: `dedupe_key` = source + channel + address; `NoticeDeliveriesJob` (worker) retries like `NotificationDeliveriesJob`. Everything is checked again when sending.
-- WhatsApp goes through `NoticeWhatsappChannel` (today the number of the store, with approved templates) and never through `crm_messages`: the figures of the store must not show in the customer inbox. Its Meta status arrives by `applyNoticeWhatsappStatus`.
+- WhatsApp goes through `NoticeWhatsappChannel` (today the number of the store, with approved templates) and never through `crm_messages`: the figures of the store must not show in the customer inbox. Its Meta status arrives by `applyNoticeWhatsappStatus`; a transient failure goes back to the outbox within the same attempts.
+- Show an address only through `visibleNoticeAddress`: without `store:settings:update` (the cashier reads settings and closes) it goes masked.
 
 ## Delivery Channels
 

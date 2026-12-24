@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { NoticeDeliveriesService, deliveryState } from './notice-deliveries.service';
 import { NoticeTargetsService, NOTICE_BLOCKED } from './notice-targets.service';
 
@@ -133,6 +134,39 @@ describe('NoticeDeliveriesService (QUI-1379)', () => {
     await one.service.resend('demo', STORE, 9, 3, 2);
     expect(one.prisma.notice_recipients.findMany.mock.calls[0][0].where).toMatchObject({ id: 2, store_id: STORE });
     expect(one.created().map((row) => row.recipient_id)).toEqual([2]);
+  });
+
+  it('a quien lo acaba de recibir no se le repite; si falló, sí', async () => {
+    const both = [recipient(1), recipient(2)];
+    const rows = [
+      { status: 'sent', payload: {}, recipient_id: 1, sent_at: new Date() },
+      { status: 'failed', payload: {}, recipient_id: 2, sent_at: null },
+    ];
+    const all = setup({ recipients: both, rows });
+    await all.service.resend('demo', STORE, 9, 3);
+    expect(all.created().map((row) => row.recipient_id)).toEqual([2]);
+    await expect(all.service.resend('demo', STORE, 9, 3, 1)).rejects.toMatchObject({ errorCode: 'NOTICE_DELIVERY_WAIT' });
+    await expect(setup({ rows: [rows[0]] }).service.resend('demo', STORE, 9, 3)).rejects.toMatchObject({ errorCode: 'NOTICE_DELIVERY_WAIT' });
+    const before = setup({ rows: [{ ...rows[0], sent_at: new Date(Date.now() - 6 * 60_000) }] });
+    expect(await before.service.resend('demo', STORE, 9, 3, 1)).toBe(1);
+  });
+
+  it('el cajero no ve el correo ni el número completos; quien administra la lista, sí', async () => {
+    const row = { status: 'sent', recipient: null, requested_by_user_id: null };
+    const { service } = setup({
+      rows: [
+        { ...row, id: 1, channel: 'email', address: 'dueno@demo.co' },
+        { ...row, id: 2, channel: 'whatsapp', address: '+573001234567' },
+      ],
+    });
+    const seen = async (permissions: string[]) => {
+      const context = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ permissions } as never);
+      const list = await service.list(STORE, 'demo', 9);
+      context.mockRestore();
+      return list.map((send) => send.address);
+    };
+    expect(await seen(['store:cash_registers:reports', 'store:settings:read'])).toEqual(['d***@demo.co', '***4567']);
+    expect(await seen(['store:settings:update'])).toEqual(['dueno@demo.co', '+573001234567']);
   });
 
   it('el reenvío conserva que el cierre fue a ciegas', async () => {

@@ -16,7 +16,7 @@ export interface NoticeTarget {
 export const NOTICE_BLOCKED = {
   staff: 'Ya no es parte del personal activo de la tienda.',
   no_email: 'No tiene correo.',
-  admins_only: 'Este solo lo reciben administradores.',
+  admins_only: 'A ciegas, los cierres solo les llegan a los administradores.',
 } as const;
 
 /** A qué dirección sale cada destinatario y si puede recibir. */

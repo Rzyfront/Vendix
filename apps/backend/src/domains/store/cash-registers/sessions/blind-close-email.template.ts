@@ -33,6 +33,46 @@ const detail = (...parts: (string | null | undefined)[]) =>
     .map((part) => ` · ${part}`)
     .join('');
 
+/** Un nombre con «: » partiría mal el renglón «dato: valor». */
+const inLabel = (value: string) => singleLine(value).replace(/: /g, ':');
+
+/** Productos vendidos: solo llega si la tienda activó esa opción del cierre. */
+function productLines(r: CashSessionCloseReport, money: (n: number) => string): string[] {
+  const sold = r.products_sold;
+  if (!sold) return [];
+  return [
+    'PRODUCTOS VENDIDOS',
+    ...(sold.rows.length > 0
+      ? [
+          ...sold.rows.map((p) => {
+            const quantity = p.net_quantity.toLocaleString('es-CO', { maximumFractionDigits: 3 });
+            return `${quantity}${p.unit ? ` ${p.unit}` : ''} ${inLabel(p.name)}: ${money(p.net_amount)}`;
+          }),
+          `Total productos: ${money(sold.totals.net_amount)}`,
+        ]
+      : ['Sin productos vendidos']),
+    '',
+  ];
+}
+
+/** En qué se fueron los descuentos, con los mismos renglones del ticket. */
+function discountLines(r: CashSessionCloseReport, money: (n: number) => string): string[] {
+  const { promotions = [], coupons = [], other } = r.discounts ?? {};
+  const lines = [
+    ...promotions.map((p) => `Promoción ${inLabel(p.name)} (${p.count}): ${money(p.total)}`),
+    ...coupons.map((c) => `Cupón ${inLabel(c.code)} (${c.count}): ${money(c.total)}`),
+    ...(other?.count ? [`Otros descuentos (${other.count}): ${money(other.total)}`] : []),
+  ];
+  return lines.length > 0 ? ['PROMOCIONES Y CUPONES', ...lines, ''] : [];
+}
+
+/** La misma nota del ticket cuando las ventas no cuadran con los pagos. */
+function integrityLines(r: CashSessionCloseReport): string[] {
+  if (r.integrity?.sales_match !== false) return [];
+  const { notes } = r.integrity;
+  return notes?.length ? notes.map(singleLine) : ['Las ventas no cuadran con los pagos de la sesión.'];
+}
+
 /**
  * Ventas del cierre: el bloque que muestran la pantalla y el ticket (lo cobrado
  * en ESTA caja, sin órdenes canceladas). `sales` es el respaldo heredado.
@@ -109,7 +149,10 @@ export function buildBlindCloseEmail(
     `Envíos: ${money(sales.shipping)}`,
     `Propinas: ${money(sales.tips)}`,
     `Total cobrado: ${money(sales.grand_total)}`,
+    ...integrityLines(r),
     '',
+    ...productLines(r, money),
+    ...discountLines(r, money),
     'DEVOLUCIONES Y CANCELACIONES',
     `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
     `Impuesto reembolsado: ${money(r.returns.refunds_tax)}`,

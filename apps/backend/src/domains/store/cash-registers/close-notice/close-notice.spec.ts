@@ -61,6 +61,26 @@ describe('contenido del cierre (QUI-1379)', () => {
     expect(detail_html).toContain('LO QUE DEBE HABER');
   });
 
+  it('trae promociones, cupones, productos y la nota de descuadre, como el ticket', async () => {
+    const data = await input();
+    const plain = await buildCloseNotice(data);
+    expect(plain.text).toContain('PROMOCIONES Y CUPONES\nPromoción Promo 2x1 (2): $15.000\nCupón BIENVENIDA (1): $5.000\n');
+    expect(plain.text).not.toContain('PRODUCTOS VENDIDOS');
+    expect(plain.text).not.toContain('no cuadran');
+    data.report.integrity = { sales_match: false, notes: [] };
+    data.report.products_sold = {
+      rows: [
+        { name: 'Combo: café', unit: null, net_quantity: 3, net_amount: 30000 },
+        { name: 'Queso', unit: 'kg', net_quantity: 1.25, net_amount: 25000 },
+      ],
+      totals: { net_quantity: null, net_amount: 55000 },
+    };
+    const { text, detail_html } = await buildCloseNotice(data);
+    expect(text).toContain('PRODUCTOS VENDIDOS\n3 Combo:café: $30.000\n1,25 kg Queso: $25.000\nTotal productos: $55.000\n');
+    expect(text).toContain('Las ventas no cuadran con los pagos de la sesión.');
+    expect(detail_html).toMatch(/3 Combo:café<\/td><td[^>]*>\$30\.000</);
+  });
+
   it('adjunta un PDF', async () => {
     const { attachments } = await buildCloseNotice(await input());
     expect(attachments).toHaveLength(1);

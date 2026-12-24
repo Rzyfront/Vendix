@@ -608,6 +608,7 @@ jobs:
           src/domains/store/notifications/external/notice-recipients.service.spec.ts
           src/domains/store/notifications/external/notice-deliveries.service.spec.ts
           src/domains/store/notifications/external/notice-deliveries.job.spec.ts
+          src/domains/store/notifications/external/notice-delivery-status.spec.ts
           src/domains/store/notifications/external/notice-whatsapp-templates.spec.ts
           src/domains/store/cash-registers/close-notice/close-notice.spec.ts
           src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts

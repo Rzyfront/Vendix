@@ -24,6 +24,8 @@ export interface NoticeRecipient {
   confirmation_error: string | null;
   filters: NoticeFilters;
   last_delivery: { state: NoticeDeliveryState; error: string | null; at: string } | null;
+  /** Why it would not arrive today even though it is active. */
+  blocked: string | null;
 }
 
 export interface NoticeWhatsappStatus {

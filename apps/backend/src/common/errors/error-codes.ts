@@ -9674,6 +9674,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Este cierre ya se está enviando.',
   },
+  NOTICE_DELIVERY_WAIT: {
+    code: 'NOTICE_DELIVERY_WAIT',
+    httpStatus: 429,
+    devMessage: 'Este cierre se acaba de enviar. Espera 5 minutos para reenviarlo.',
+  },
 
   // Help Center
   HELP_ARTICLE_NOT_FOUND: {

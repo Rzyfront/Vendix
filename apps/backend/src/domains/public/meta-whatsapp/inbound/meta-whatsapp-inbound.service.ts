@@ -1219,6 +1219,7 @@ export class MetaWhatsappInboundService {
         wamid,
         target,
         this.toDate(status.timestamp),
+        mapMetaErrorCode(status.errors?.[0]?.code).retryable,
       );
       return notice ? 'applied' : 'missing';
     }

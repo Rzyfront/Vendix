@@ -5,6 +5,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StoreContextRunner } from '../../../../common/context/store-context-runner.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { NotificationFlowPolicyService } from '../flows/notification-flow-policy.service';
+import { visibleNoticeAddress } from './notice-address';
 import type { NoticeLinkPayload } from './notice-links.service';
 import {
   NoticeProviderRegistry,
@@ -40,6 +41,9 @@ export interface NoticeDeliveryView {
   manual: boolean;
   at: Date;
 }
+
+/** Entre dos envíos del mismo registro a la misma persona, si el anterior salió. */
+export const NOTICE_RESEND_WAIT_MS = 5 * 60_000;
 
 const asObject = (value: Prisma.JsonValue): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -105,7 +109,8 @@ export class NoticeDeliveriesService {
 
   /**
    * Reenvío pedido por una persona, a todos o a uno. Quien todavía tiene un
-   * envío en camino (o reintentando) se omite; no bloquea a los demás.
+   * envío en camino (o reintentando), o lo recibió hace un momento, se omite;
+   * no bloquea a los demás.
    */
   async resend(
     flow_key: string,
@@ -121,7 +126,7 @@ export class NoticeDeliveriesService {
     const last = await this.prisma.notice_recipient_deliveries.findMany({
       where: { store_id, flow_key, source_id },
       orderBy: { id: 'desc' },
-      select: { status: true, payload: true, recipient_id: true },
+      select: { status: true, payload: true, recipient_id: true, sent_at: true },
     });
     const in_progress = new Set(
       last.flatMap((row) => (row.status === 'pending' && row.recipient_id ? [row.recipient_id] : [])),
@@ -129,17 +134,30 @@ export class NoticeDeliveriesService {
     if (recipient_id && in_progress.has(recipient_id)) {
       throw new VendixHttpException(ErrorCodes.NOTICE_DELIVERY_IN_PROGRESS);
     }
+    const since = Date.now() - NOTICE_RESEND_WAIT_MS;
+    const just_sent = new Set(
+      last.flatMap((row) =>
+        row.status === 'sent' && row.recipient_id && row.sent_at && row.sent_at.getTime() > since
+          ? [row.recipient_id]
+          : [],
+      ),
+    );
+    if (recipient_id && just_sent.has(recipient_id)) {
+      throw new VendixHttpException(ErrorCodes.NOTICE_DELIVERY_WAIT);
+    }
     const payload = await provider.resendPayload(store_id, last[0] ? asObject(last[0].payload) : null);
     const queued = await this.queue(flow_key, store_id, source_id, payload, {
       user_id,
       recipient_id,
-      in_progress,
+      skip: new Set([...in_progress, ...just_sent]),
     });
     if (queued === 0) {
       throw new VendixHttpException(
         !recipient_id && in_progress.size > 0
           ? ErrorCodes.NOTICE_DELIVERY_IN_PROGRESS
-          : ErrorCodes.NOTICE_DELIVERY_NO_RECIPIENTS,
+          : !recipient_id && just_sent.size > 0
+            ? ErrorCodes.NOTICE_DELIVERY_WAIT
+            : ErrorCodes.NOTICE_DELIVERY_NO_RECIPIENTS,
       );
     }
     return queued;
@@ -150,7 +168,7 @@ export class NoticeDeliveriesService {
     store_id: number,
     source_id: number,
     payload: NoticePayload,
-    manual: { user_id: number | null; recipient_id?: number; in_progress: Set<number> } | null,
+    manual: { user_id: number | null; recipient_id?: number; skip: Set<number> } | null,
   ): Promise<number> {
     const provider = this.provider(flow_key);
     const source = await provider.loadSource(store_id, source_id);
@@ -170,7 +188,7 @@ export class NoticeDeliveriesService {
       })
     ).filter(
       (recipient) =>
-        !manual?.in_progress.has(recipient.id) &&
+        !manual?.skip.has(recipient.id) &&
         source.matches(asObject(recipient.filters) as NoticeFilters),
     );
     if (recipients.length === 0) return 0;
@@ -299,7 +317,7 @@ export class NoticeDeliveriesService {
       recipient_id: row.recipient_id,
       name: recipientName(row.recipient),
       channel: row.channel,
-      address: row.address,
+      address: visibleNoticeAddress(row.channel, row.address),
       state: deliveryState(row),
       error: row.error,
       manual: row.requested_by_user_id !== null,

@@ -3,7 +3,7 @@ import { NoticeRecipientsService } from './notice-recipients.service';
 
 const STORE = 5;
 
-function setup(options: { previous?: any; whatsapp?: string; staff_id?: number | null; sentToday?: number; permissions?: string[] } = {}) {
+function setup(options: { previous?: any; whatsapp?: string; staff_id?: number | null; sentToday?: number; permissions?: string[]; blind?: boolean } = {}) {
   let row: any = options.previous ?? null;
   const prisma = {
     notice_recipients: {
@@ -26,7 +26,13 @@ function setup(options: { previous?: any; whatsapp?: string; staff_id?: number |
       findMany: jest.fn().mockResolvedValue([]),
     },
   };
-  const provider = { what: 'algo', whatsapp_template: {}, normalizeFilters: jest.fn(async (_s: number, raw: unknown) => raw) };
+  const provider = {
+    what: 'algo',
+    whatsapp_template: {},
+    normalizeFilters: jest.fn(async (_s: number, raw: unknown) => raw),
+    resendPayload: jest.fn(async () => ({ blind: options.blind === true })),
+    adminsOnly: (payload: any) => payload.blind === true,
+  };
   const sender = {
     sendConfirmation: jest.fn().mockResolvedValue({ sent: true, retryable: false, provider_message_id: 'c1' }),
     sendNotice: jest.fn().mockResolvedValue({ sent: true, retryable: false }),
@@ -34,7 +40,8 @@ function setup(options: { previous?: any; whatsapp?: string; staff_id?: number |
   const targets = {
     staffMember: jest.fn().mockResolvedValue({ user_id: 20, email: 'ana@demo.co' }),
     staffByEmail: jest.fn().mockResolvedValue(options.staff_id ?? null),
-    resolve: jest.fn().mockImplementation(async (_s, rows) => new Map(rows.map((r: any) => [r.id, { address: r.address, blocked: null }]))),
+    resolve: jest.fn().mockImplementation(async (_s, rows, admins_only) =>
+      new Map(rows.map((r: any) => [r.id, { address: r.address, blocked: admins_only ? 'solo administradores' : null }]))),
   };
   const whatsapp = {
     status: jest.fn().mockResolvedValue({ state: options.whatsapp ?? 'ready', templates: [] }),
@@ -51,7 +58,7 @@ function setup(options: { previous?: any; whatsapp?: string; staff_id?: number |
     { log: jest.fn() } as never,
   );
   jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
-    store_id: STORE, user_id: 3, permissions: options.permissions ?? [],
+    store_id: STORE, user_id: 3, permissions: options.permissions ?? ['store:settings:update'],
   } as never);
   return { service, prisma, sender, whatsapp, current: () => row };
 }
@@ -75,6 +82,12 @@ describe('NoticeRecipientsService (QUI-1379)', () => {
     await typed.service.create({ flow_key: 'demo', channel: 'email', address: 'ana@demo.co' });
     expect(typed.current()).toMatchObject({ status: 'active', address: 'user:20', user_id: 20 });
     expect(typed.sender.sendConfirmation).not.toHaveBeenCalled();
+  });
+
+  it('a ciegas dice en la lista que a esa persona no le llega', async () => {
+    const { service } = setup({ blind: true });
+    expect(await service.create({ flow_key: 'demo', user_id: 20 })).toMatchObject({ status: 'active', blocked: 'solo administradores' });
+    expect(await setup().service.create({ flow_key: 'demo', user_id: 20 })).toMatchObject({ blocked: null });
   });
 
   it('quien se dio de baja tiene que volver a aceptar, aunque sea de la tienda', async () => {
