@@ -83,6 +83,7 @@ import {
   ChatOrderPaymentRow,
   manualLine,
   mergeLines,
+  partialAmount,
   paymentAmounts,
   paymentsIssue,
   returnedLines,
@@ -95,6 +96,7 @@ import { MAX_ORDER_MESSAGES, isOrderSource, mediaLabel, mediaOf } from './chat-o
 
 const ALREADY_EXISTS = 'CRM_INBOX_007';
 const DUPLICATE_ORDER = 'CRM_CHAT_ORDER_002';
+const OUT_OF_HOURS = 'CRM_CHAT_ORDER_005';
 
 type DeliveryMode = 'pickup' | 'delivery';
 
@@ -302,16 +304,16 @@ export class ChatOrderModalComponent implements OnInit {
   /** Cart for the delivery form: a note does not ask for the shipping again. */
   protected readonly shippingCart = computed(() => this.cart.state(), { equal: sameShipment });
   /** Address of the message already placed in the form, and for whom. */
-  private readonly placed = signal<{ text: string; customer: number | null } | null>(null);
+  private readonly placed = signal<{ text: string; city: string | null; customer: number | null } | null>(null);
   /** Address the person typed, moved on the map or chose: nothing replaces it. */
   private readonly handAddress = signal<HandAddress | null>(null);
   /** Another address of the messages, offered instead of the one of the person. */
   protected readonly offeredAddress = computed(() => {
-    const text = this.draft()?.delivery.address ?? null;
-    const hand = this.handAddress();
-    return text && hand && this.placed()?.text !== text && !sameText(hand.address.address_line1, text)
-      ? text
-      : null;
+    const { address: text = null, city = null } = this.draft()?.delivery ?? {};
+    const hand = this.handAddress()?.address;
+    if (!text || !hand || samePlace(this.placed(), text, city)) return null;
+    if (sameText(hand.address_line1, text) && (!city || sameCity(hand.city ?? '', city))) return null;
+    return city && !clean(text).includes(clean(city)) ? `${text}, ${city}` : text;
   });
 
   /** The form only takes the municipality of the store: say it is another one. */
@@ -325,6 +327,9 @@ export class ChatOrderModalComponent implements OnInit {
   private readonly methods = signal<PaymentMethod[]>([]);
   protected readonly paymentRows = signal<ChatOrderPaymentRow[]>([{ method_id: null, amount: null }]);
   private paymentsTouched = false;
+  /** They could not be read: without this the agreed payment would be lost. */
+  protected readonly methodsFailed = signal(false);
+  protected readonly loadingMethods = signal(false);
   protected readonly paymentOptions = computed<SelectorOption[]>(() =>
     this.methods().map((method) => ({
       value: Number(method.id),
@@ -340,7 +345,19 @@ export class ChatOrderModalComponent implements OnInit {
 
   // ── Order ─────────────────────────────────────────────────────────────────
   protected readonly orderNote = signal('');
-  private noteTouched = false;
+  private readonly noteTouched = signal(false);
+  /** Note of the messages the one on screen already answers to. */
+  private readonly settledNote = signal<string | null>(null);
+  /** Another note of the messages that did not replace the one of the person. */
+  protected readonly unusedNote = computed(() => {
+    const read = this.draft()?.order_note ?? null;
+    return this.noteTouched() &&
+      read &&
+      !sameText(this.settledNote(), read) &&
+      !clean(this.orderNote()).includes(clean(read))
+      ? read
+      : null;
+  });
   protected readonly summary = computed(() => this.cart.state().summary);
   protected readonly shippingCost = computed(() =>
     this.delivery() === 'delivery' ? (this.step()?.shippingCost() ?? 0) : 0,
@@ -353,6 +370,8 @@ export class ChatOrderModalComponent implements OnInit {
   /** Closing in the middle would hide whether the order was created. */
   protected readonly canClose = () => !this.creating();
   protected readonly duplicates = signal<ChatOrderRef[] | null>(null);
+  /** Why the store is not selling now; the same rule as the register. */
+  protected readonly outOfHours = signal<string | null>(null);
   protected readonly existingOrders = computed(
     () => this.duplicates() ?? this.draft()?.existing_orders ?? [],
   );
@@ -493,7 +512,10 @@ export class ChatOrderModalComponent implements OnInit {
     this.readIds.set(ids);
     this.usedIds.set(ids);
     this.duplicates.set(null);
-    if (!this.noteTouched) this.orderNote.set(draft.order_note ?? '');
+    if (!this.noteTouched()) {
+      this.orderNote.set(draft.order_note ?? '');
+      this.settledNote.set(draft.order_note);
+    }
     if (!this.deliveryTouched) this.applyDelivery(draft.delivery.type === 'delivery' ? 'delivery' : 'pickup');
     this.applyPayments();
     this.loading.set(false);
@@ -814,7 +836,7 @@ export class ChatOrderModalComponent implements OnInit {
   /** The person prefers the address of the messages over their own. */
   protected useMessageAddress(): void {
     const step = this.step();
-    const text = this.offeredAddress();
+    const text = this.offeredAddress() && this.draft()?.delivery.address;
     if (!step || !text) return;
     this.handAddress.set(null);
     this.placed.set(null);
@@ -846,16 +868,20 @@ export class ChatOrderModalComponent implements OnInit {
       this.handAddress.set(null);
     }
     if (!text) return;
+    const read = this.draft();
+    const said = read?.delivery.city ?? null;
     const before = this.placed();
-    if (before?.text === text && before.customer === customer) return;
-    this.placed.set({ text, customer });
-    const saved = this.customer()?.addresses?.find((address) => sameText(address.address_line1, text));
+    if (samePlace(before, text, said) && before?.customer === customer) return;
+    this.placed.set({ text, city: said, customer });
+    // The same street in another city is another address.
+    const saved = this.customer()?.addresses?.find(
+      (address) =>
+        sameText(address.address_line1, text) && (!said || sameCity(address.city ?? '', said)),
+    );
     if (saved) {
       step.selectSavedAddress(saved.id);
       return;
     }
-    const read = this.draft();
-    const said = read?.delivery.city ?? null;
     const area = read?.delivery.area ?? null;
     // The city the customer named is never replaced by the one of the store.
     const only = step.addressScope()?.single_municipality ?? null;
@@ -887,10 +913,16 @@ export class ChatOrderModalComponent implements OnInit {
     this.paymentRows.set(rows);
   }
 
-  private async loadMethods(): Promise<void> {
+  protected async loadMethods(): Promise<void> {
+    if (this.loadingMethods()) return;
+    this.loadingMethods.set(true);
     const methods = await firstValueFrom(this.paymentCatalog.getEnabledMethods());
-    // The local fallback has no ids of the store: nothing to agree with it.
-    this.methods.set(methods.filter((method) => method.enabled && Number(method.id) > 0));
+    if (this.destroyed) return;
+    this.loadingMethods.set(false);
+    // The catalog answers a failure with local methods, without ids of the store.
+    const own = methods.filter((method) => Number(method.id) > 0);
+    this.methodsFailed.set(methods.length > 0 && !own.length);
+    this.methods.set(own.filter((method) => method.enabled));
     this.applyPayments();
   }
 
@@ -920,7 +952,7 @@ export class ChatOrderModalComponent implements OnInit {
   // ── Create ────────────────────────────────────────────────────────────────
   protected setOrderNote(note: string | null): void {
     if ((note ?? '') === this.orderNote()) return;
-    this.noteTouched = true;
+    this.noteTouched.set(true);
     this.orderNote.set(note ?? '');
   }
 
@@ -986,13 +1018,14 @@ export class ChatOrderModalComponent implements OnInit {
     const context = isDelivery ? (this.step()?.buildShippingContext() ?? null) : null;
     const rows = this.paymentRows();
     const amounts = paymentAmounts(rows, this.total());
+    const partial = partialAmount(rows, this.total());
     const agreed = rows.flatMap((row, index) =>
       row.method_id === null
         ? []
         : [
             {
               store_payment_method_id: row.method_id,
-              ...(rows.length > 1 ? { amount: amounts[index] } : {}),
+              ...(rows.length > 1 ? { amount: amounts[index] } : partial !== null ? { amount: partial } : {}),
             },
           ],
     );
@@ -1002,6 +1035,7 @@ export class ChatOrderModalComponent implements OnInit {
     };
     const content = JSON.stringify([sale, agreed]);
     this.creating.set(true);
+    this.outOfHours.set(null);
     try {
       const order = await firstValueFrom(
         this.inbox.createOrder(this.conversation().id, {
@@ -1036,15 +1070,10 @@ export class ChatOrderModalComponent implements OnInit {
       if (errorCode === DUPLICATE_ORDER) {
         this.duplicates.set(Array.isArray(previous) ? previous : []);
         this.toast.warning('Estos mensajes ya generaron una orden. Confirma si quieres crear otra.');
-        // The notice is at the end of a long window: without this the button
-        // looks like it did nothing.
-        afterNextRender(
-          () =>
-            document
-              .getElementById('chat-order-duplicate')
-              ?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
-          { injector: this.injector },
-        );
+        this.showNotice('chat-order-duplicate');
+      } else if (errorCode === OUT_OF_HOURS) {
+        this.outOfHours.set(userMessage);
+        this.showNotice('chat-order-out-of-hours');
       } else {
         const status = Number((error as { status?: unknown } | null)?.status) || 0;
         if (status < 400 || status >= 500) this.unanswered.add(content);
@@ -1053,6 +1082,14 @@ export class ChatOrderModalComponent implements OnInit {
     } finally {
       this.creating.set(false);
     }
+  }
+
+  /** The notices are at the end of a long window: without this the button looks like it did nothing. */
+  private showNotice(id: string): void {
+    afterNextRender(
+      () => document.getElementById(id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
+      { injector: this.injector },
+    );
   }
 
   /**
@@ -1140,6 +1177,15 @@ function sameText(saved: string | null | undefined, text: string): boolean {
 function sameCity(a: string, b: string): boolean {
   const [one, other] = [` ${clean(a)} `, ` ${clean(b)} `];
   return one.includes(other) || other.includes(one);
+}
+
+/** The address was already placed; a reading without city does not change it. */
+function samePlace(
+  placed: { text: string; city: string | null } | null,
+  text: string,
+  city: string | null,
+): boolean {
+  return placed?.text === text && (!city || sameCity(placed.city ?? '', city));
 }
 
 interface HandAddress {

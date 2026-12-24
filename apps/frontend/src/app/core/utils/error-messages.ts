@@ -767,6 +767,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_CHAT_ORDER_002: 'Estos mensajes ya generaron una orden.',
   CRM_CHAT_ORDER_003: 'La forma de pago elegida ya no está disponible en la tienda. Elige otra.',
   CRM_CHAT_ORDER_004: 'No se pudo crear la orden. Intenta de nuevo.',
+  CRM_CHAT_ORDER_005: 'El punto de venta está fuera del horario de atención.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.

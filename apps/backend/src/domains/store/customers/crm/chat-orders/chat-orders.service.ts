@@ -18,6 +18,7 @@ import { PaymentsService } from '../../../payments/payments.service';
 import { ProductOptionsService } from '../../../product-options/product-options.service';
 import { PRODUCT_NOT_PLAN_WHERE } from '../../../products/services/product-plan.util';
 import { NEVER_SELLABLE_WHERE } from '../../../products/services/product-usage-nature.util';
+import { ScheduleValidationService } from '../../../settings/schedule-validation.service';
 import { CrmConversationsService } from '../conversations/crm-conversations.service';
 import { resolveInboxViewer } from '../conversations/crm-inbox-viewer';
 import {
@@ -143,6 +144,7 @@ export class ChatOrdersService {
     private readonly payments: PaymentsService,
     private readonly productOptions: ProductOptionsService,
     private readonly ai: AIEngineService,
+    private readonly schedule: ScheduleValidationService,
   ) {}
 
   async draft(conversationId: number, dto: DraftChatOrderDto, user: ChatOrderUser) {
@@ -214,6 +216,7 @@ export class ChatOrdersService {
     if (previous) {
       return { order_id: previous.order_id, order_number: previous.order_number, replayed: true };
     }
+    await this.assertOpen(store_id);
 
     const origin: ChatOrderOrigin = {
       conversation_id: conversationId,
@@ -286,6 +289,15 @@ export class ChatOrdersService {
       !!context?.is_owner ||
       CHAT_ORDER_PERMISSIONS.every((name) => context?.permissions?.includes(name));
     if (!allowed) throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+  }
+
+  /** The register's own rule: out of hours only owner, admin and manager sell. */
+  private async assertOpen(storeId: number): Promise<void> {
+    if (await this.schedule.canBypassScheduleCheck()) return;
+    const status = await this.schedule.validateBusinessHours(storeId);
+    if (!status.isWithinBusinessHours) {
+      throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_005, status.message);
+    }
   }
 
   /** The inbox's own visibility rule: a hidden conversation answers 404. */

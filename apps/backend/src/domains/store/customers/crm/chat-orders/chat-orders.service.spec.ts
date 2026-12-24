@@ -78,14 +78,19 @@ function setup(options: { messages?: any[]; events?: any[]; channel?: string } =
       content: JSON.stringify(ANSWER),
     })),
   };
+  const schedule = {
+    canBypassScheduleCheck: jest.fn(async () => false),
+    validateBusinessHours: jest.fn(async (): Promise<any> => ({ isWithinBusinessHours: true })),
+  };
   const service = new ChatOrdersService(
     prisma as any,
     conversations as any,
     payments as any,
     productOptions as any,
     ai as any,
+    schedule as any,
   );
-  return { service, prisma, conversations, payments, productOptions, ai };
+  return { service, prisma, conversations, payments, productOptions, ai, schedule };
 }
 
 const asUser = <T>(run: () => Promise<T>, permissions = PERMISSIONS) =>
@@ -304,6 +309,42 @@ describe('QUI-1312 · ChatOrdersService', () => {
       expect(conversations.addSystemNote).not.toHaveBeenCalled();
     });
 
+    describe('fuera del horario del POS', () => {
+      const closed = { isWithinBusinessHours: false, message: 'Fuera de horario. Próxima apertura: Lunes' };
+
+      it('un cajero no crea la orden y recibe el motivo', async () => {
+        const { service, payments, schedule } = setup();
+        schedule.validateBusinessHours.mockResolvedValue(closed);
+        await expect(asUser(() => service.create(5, body(), user))).rejects.toMatchObject({
+          errorCode: 'CRM_CHAT_ORDER_005',
+          message: closed.message,
+        });
+        expect(schedule.validateBusinessHours).toHaveBeenCalledWith(3);
+        expect(payments.processPosPayment).not.toHaveBeenCalled();
+      });
+
+      it('un administrador sí la crea, como en el POS', async () => {
+        const { service, schedule } = setup();
+        schedule.validateBusinessHours.mockResolvedValue(closed);
+        schedule.canBypassScheduleCheck.mockResolvedValue(true);
+        expect(await asUser(() => service.create(5, body(), user))).toMatchObject({ order_id: 77 });
+      });
+
+      it('el reintento de una orden ya creada la devuelve aunque haya cerrado', async () => {
+        const { service, schedule } = setup({
+          events: [
+            {
+              order_id: 60,
+              payload: { message_ids: [1], client_request_id: 'request-0001' },
+              orders: { order_number: 'ORD-60', state: 'draft' },
+            },
+          ],
+        });
+        schedule.validateBusinessHours.mockResolvedValue(closed);
+        expect(await asUser(() => service.create(5, body(), user))).toMatchObject({ order_id: 60, replayed: true });
+      });
+    });
+
     it('dos clics a la vez: el segundo recibe la orden del primero', async () => {
       const { service, payments } = setup();
       payments.processPosPayment.mockRejectedValueOnce(
@@ -419,6 +460,21 @@ describe('QUI-1312 · forma de pago del mensaje', () => {
   it('no adivina si hay dos posibles o ninguna', () => {
     expect(matchPaymentMethod('Daviplata', [transfer, nequi])).toBeNull();
     expect(matchPaymentMethod('tarjeta', [cash, transfer])).toBeNull();
+  });
+
+  it('«a crédito» o «fiado» no es tarjeta, salvo que la nombre', () => {
+    const card = { id: 4, name: 'Tarjeta de Crédito/Débito', type: 'card' };
+    const plain = { id: 4, name: 'Tarjeta', type: 'card' };
+    for (const method of [card, plain]) {
+      for (const said of ['a crédito', 'crédito', 'fiado', 'me lo fía']) {
+        expect(matchPaymentMethod(said, [cash, method])).toBeNull();
+      }
+      for (const said of ['tarjeta de crédito', 'tarjeta crédito', 'débito', 'datáfono']) {
+        expect(matchPaymentMethod(said, [cash, method])).toBe(method);
+      }
+    }
+    const store = { id: 5, name: 'Crédito', type: 'wallet' };
+    expect(matchPaymentMethod('a crédito', [cash, plain, store])).toBe(store);
   });
 
   it('una marca distinta no es la que pidió', () => {

@@ -9,7 +9,15 @@ import {
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import type { Product } from '../../../../pos/services/pos-product.service';
 import { ChatOrderCartService, ChatOrderPricedLine } from './chat-order-cart.service';
-import { ChatOrderLine, lineNote, reviewRequests, touch, unmatchedRequests } from './chat-order-lines.utils';
+import {
+  ChatOrderLine,
+  lineNote,
+  noteSays,
+  reviewRequests,
+  touch,
+  unappliedRequests,
+  unmatchedRequests,
+} from './chat-order-lines.utils';
 
 /** One product of the order of the chat: what was read, its options and price. */
 @Component({
@@ -130,6 +138,24 @@ import { ChatOrderLine, lineNote, reviewRequests, touch, unmatchedRequests } fro
         <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="line-unmatched">
           Sin opción en el catálogo, va en la nota: {{ missing().join(', ') }}
         </p>
+      }
+      @if (product() && !loading() && notNoted().length) {
+        <p class="mt-1 break-words text-xs text-warning" data-testid="line-not-noted">
+          Sin opción en el catálogo y no está en tu nota: {{ notNoted().join(', ') }}
+        </p>
+      }
+      @if (product() && !loading() && unapplied(); as text) {
+        <div class="mt-1 flex flex-wrap items-center gap-x-3 text-xs" role="status" data-testid="line-unapplied">
+          <span class="min-w-0 break-words text-warning">{{ text }}</span>
+          <button
+            type="button"
+            class="inline-flex min-h-10 items-center px-1 font-semibold text-primary hover:underline sm:min-h-8"
+            data-testid="line-unapplied-done"
+            (click)="settle()"
+          >
+            Listo
+          </button>
+        </div>
       }
 
       @if (product()) {
@@ -273,9 +299,28 @@ export class ChatOrderLineComponent {
   protected readonly loading = computed(() => this.issue()?.kind === 'loading');
   private readonly taken = computed(() => this.cart.taken(this.line()));
   protected readonly toReview = computed(() => reviewRequests(this.line(), this.taken()));
-  protected readonly missing = computed(() =>
+  private readonly unmatched = computed(() =>
     unmatchedRequests(this.line(), this.taken()).filter((text) => !this.toReview().includes(text)),
   );
+  /** A note typed by hand may not say it: only then it is not «va en la nota». */
+  protected readonly notNoted = computed(() => {
+    const line = this.line();
+    return line.touched.includes('note')
+      ? this.unmatched().filter((text) => !noteSays(line.note, text))
+      : [];
+  });
+  protected readonly missing = computed(() =>
+    this.unmatched().filter((text) => !this.notNoted().includes(text)),
+  );
+  /** New in the messages and left out because the person had changed the line. */
+  protected readonly unapplied = computed(() => {
+    const { asks, gone } = unappliedRequests(this.line(), this.taken());
+    const said = [
+      ...(asks.length ? [`ahora pide ${asks.join(', ')}`] : []),
+      ...(gone.length ? [`ya no pide ${gone.join(', ')}`] : []),
+    ];
+    return said.length ? `Revisa: el cliente ${said.join(' y ')}. Quedó lo que pusiste a mano.` : '';
+  });
   protected readonly note = computed(() => {
     const line = this.line();
     // As it is being typed: trimming here would eat the space between words.
@@ -321,6 +366,11 @@ export class ChatOrderLineComponent {
 
   protected keep(): void {
     this.changed.emit({ ...this.line(), dropped: 'keep' });
+  }
+
+  protected settle(): void {
+    const line = this.line();
+    this.changed.emit({ ...line, settled: line.read });
   }
 
   protected setQuantity(quantity: number): void {

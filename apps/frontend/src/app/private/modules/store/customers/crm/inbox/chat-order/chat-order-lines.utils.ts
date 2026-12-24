@@ -9,6 +9,12 @@ export interface ChatOrderMeasure {
   request: Record<string, unknown> & { quantity: number };
 }
 
+/** What the messages asked for in a line, as it was read. */
+export type ChatOrderReading = Pick<
+  ChatOrderDraftLine,
+  'product_text' | 'variant_text' | 'additions' | 'quantity' | 'note'
+>;
+
 export type ChatOrderField = 'product' | 'quantity' | 'note' | 'options';
 
 /** One line of the order on screen: what was read plus what the person changed. */
@@ -34,6 +40,13 @@ export interface ChatOrderLine {
   /** Price tier of the customer the person applied; it survives a new reading. */
   price_tier: PriceTier | null;
   touched: ChatOrderField[];
+  /** The last reading; `null` in a line added by hand. */
+  read: ChatOrderReading | null;
+  /**
+   * The reading the line already answers to. What `read` says different is new
+   * and was not applied, because the person had changed it: see `unappliedRequests`.
+   */
+  settled: ChatOrderReading | null;
   /**
    * The last reading no longer asks for it, but the person had changed it:
    * `ask` until they say if it stays, `keep` once they do.
@@ -56,6 +69,13 @@ const MIN_CHOSEN_SCORE = 65;
 export function lineFromDraft(draft: ChatOrderDraftLine): ChatOrderLine {
   const [first] = draft.candidates;
   const best = first && first.score >= MIN_CHOSEN_SCORE ? first : undefined;
+  const read: ChatOrderReading = {
+    product_text: draft.product_text,
+    variant_text: draft.variant_text,
+    additions: draft.additions,
+    quantity: Math.max(1, draft.quantity || 1),
+    note: draft.note,
+  };
   return {
     key: draft.key,
     manual: false,
@@ -70,11 +90,13 @@ export function lineFromDraft(draft: ChatOrderDraftLine): ChatOrderLine {
     variant_id: best?.variant_id ?? null,
     option_ids: best?.option_ids ?? [],
     option_notes: [],
-    quantity: Math.max(1, draft.quantity || 1),
+    quantity: read.quantity,
     note: draft.note ?? '',
     measure: null,
     price_tier: null,
     touched: [],
+    read,
+    settled: read,
     dropped: null,
   };
 }
@@ -100,6 +122,8 @@ export function manualLine(key: string): ChatOrderLine {
     measure: null,
     price_tier: null,
     touched: [],
+    read: null,
+    settled: null,
     dropped: null,
   };
 }
@@ -119,6 +143,9 @@ export function withProduct(line: ChatOrderLine, productId: number): ChatOrderLi
     option_notes: [],
     measure: null,
     touched: touch(line, 'product').filter((field) => field !== 'options'),
+    // The new product starts from the last reading: only the rest can be pending.
+    settled: line.read &&
+      line.settled && { ...line.read, quantity: line.settled.quantity, note: line.settled.note },
   };
 }
 
@@ -126,6 +153,7 @@ export function withProduct(line: ChatOrderLine, productId: number): ChatOrderLi
 export interface ChatOrderTaken {
   product_name: string | null;
   option_ids: number[];
+  option_names: string[];
 }
 
 /** «1.5L», «1,5 l» and «1.5» as comparable words. */
@@ -165,14 +193,19 @@ function droppedAdditions(line: ChatOrderLine, taken: ChatOrderTaken): string[] 
 
 /** What the customer asked for and the line does not represent. */
 export function unmatchedRequests(line: ChatOrderLine, taken: ChatOrderTaken): string[] {
-  if (line.touched.includes('options')) return [];
+  // Choosing the add-ons answers for the ones the product has, not for the rest.
+  const chosen = line.touched.includes('options');
   const candidate = line.candidates.find((c) => c.product_id === line.product_id);
   const variant = line.variant_id === null ? line.variant_text : null;
   return [
     ...new Set([
       ...(variant && !nameSays(taken.product_name, variant) ? [variant] : []),
-      ...(candidate ? candidate.unmatched_additions : line.additions),
-      ...droppedAdditions(line, taken),
+      ...(candidate ? candidate.unmatched_additions : line.additions).filter(
+        (text) =>
+          !chosen ||
+          !(candidate?.review_additions.includes(text) || taken.option_names.some((name) => nameSays(name, text))),
+      ),
+      ...(chosen ? [] : droppedAdditions(line, taken)),
     ]),
   ];
 }
@@ -193,6 +226,76 @@ export function lineNote(line: ChatOrderLine, taken: ChatOrderTaken): string {
   const note = line.note.trim();
   const missing = unmatchedRequests(line, taken).filter((text) => !norm(note).includes(norm(text)));
   return [note, ...missing].filter(Boolean).join(', ');
+}
+
+/** The note of the line already says it («cebolla» is not in «sin cebolla»). */
+export const noteSays = (note: string, text: string): boolean => nameSays(note, text);
+
+const noteParts = (note: string | null): string[] =>
+  (note ?? '')
+    .split(/[,;·]\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+/** Texts of `a` that are not in `b`; «cocas» and «coca» are the same. */
+function without(a: Array<string | null>, b: Array<string | null>): string[] {
+  const key = (text: string | null) => norm(text).replace(/s\b/g, '');
+  const known = new Set(b.map(key));
+  return a.filter((text): text is string => !!text && !known.has(key(text)));
+}
+
+export interface ChatOrderUnapplied {
+  /** «3 unidades», «tocineta», «sin cebolla». */
+  asks: string[];
+  /** Asked before and not any more, and the line still has it. */
+  gone: string[];
+}
+
+/**
+ * What a new reading says different about a field the person had changed: their
+ * change stays, so the line has to tell it instead of losing it.
+ */
+export function unappliedRequests(line: ChatOrderLine, taken: ChatOrderTaken): ChatOrderUnapplied {
+  const { read, settled } = line;
+  if (!read || !settled || read === settled) return { asks: [], gone: [] };
+  const has = (field: ChatOrderField) => line.touched.includes(field);
+  const keepsProduct = has('product') || has('options');
+  const note = lineNote(line, taken);
+  const candidate = line.candidates.find((c) => c.product_id === line.product_id);
+  const added = (text: string) =>
+    taken.option_names.some((name) => nameSays(name, text)) ||
+    (candidate?.matched_additions ?? []).some(
+      (match) => match.text === text && taken.option_ids.includes(match.option_id),
+    );
+  const asks: string[] = [];
+  const gone: string[] = [];
+  if (has('quantity') && read.quantity !== settled.quantity && (line.measure || line.quantity !== read.quantity)) {
+    asks.push(read.quantity === 1 ? '1 unidad' : `${read.quantity} unidades`);
+  }
+  if (keepsProduct) {
+    asks.push(...without([read.product_text], [settled.product_text]));
+    if (line.variant_id === null || line.variant_id !== candidate?.variant_id) {
+      asks.push(...without([read.variant_text], [settled.variant_text]));
+    }
+    gone.push(...(read.variant_text ? [] : without([settled.variant_text], [])));
+    gone.push(
+      ...without(settled.additions, read.additions).filter(
+        (text) => taken.option_ids.length > 0 || noteSays(note, text),
+      ),
+    );
+  }
+  if (has('options')) {
+    asks.push(...without(read.additions, settled.additions).filter((text) => !added(text)));
+  }
+  if (has('note')) {
+    const [now, before] = [noteParts(read.note), noteParts(settled.note)];
+    asks.push(...without(now, before));
+    gone.push(...without(before, now).filter((text) => noteSays(note, text)));
+  }
+  return {
+    asks: [...new Set(asks)].filter((text) => !noteSays(note, text)),
+    gone: [...new Set(gone)],
+  };
 }
 
 function sameRequest(line: ChatOrderLine, draft: ChatOrderDraftLine): number {
@@ -301,6 +404,12 @@ function keepTouched(line: ChatOrderLine, before: ChatOrderLine): ChatOrderLine 
     measure: productId === before.product_id ? before.measure : null,
     price_tier: before.price_tier,
     touched: before.touched,
+    settled: line.read &&
+      before.settled && {
+        ...(keepsProduct ? before.settled : line.read),
+        quantity: has('quantity') ? before.settled.quantity : line.read.quantity,
+        note: has('note') ? before.settled.note : line.read.note,
+      },
   };
 }
 
@@ -330,6 +439,12 @@ export function paymentAmounts(rows: ChatOrderPaymentRow[], total: number): numb
     left -= value;
     return value / 100;
   });
+}
+
+/** Part of the total a single payment covers, or `null` when it is all of it. */
+export function partialAmount(rows: ChatOrderPaymentRow[], total: number): number | null {
+  const amount = rows.length === 1 ? rows[0].amount : null;
+  return amount !== null && amount > 0 && amount < total ? amount : null;
 }
 
 /** Why the split cannot be saved, or `null`. */

@@ -12,7 +12,7 @@ export interface StorePaymentOption {
 const TYPE_WORDS: ReadonlyArray<[type: string, words: RegExp]> = [
   ['cash_on_delivery', /\b(contraentrega|contra entrega)\b/],
   ['cash', /\b(efectivo|cash|plata|contraentrega|contra entrega)\b/],
-  ['card', /\b(tarjeta|datafono|debito|credito|visa|mastercard)\b/],
+  ['card', /\b(tarjeta|datafono|debito|visa|mastercard)\b/],
   [
     'bank_transfer',
     /\b(transferencia|transfiero|transferir|consignacion|nequi|daviplata|bancolombia|davivienda|llave|bre b|breb)\b/,
@@ -21,6 +21,14 @@ const TYPE_WORDS: ReadonlyArray<[type: string, words: RegExp]> = [
 
 /** «Nequi» is not «Daviplata», although both are transfers. */
 const BRANDS = /\b(nequi|daviplata|bancolombia|davivienda|visa|mastercard)\b/g;
+
+/** «A crédito» or «fiado» is to pay later, not a card, unless they name one. */
+function paysLater(said: string): boolean {
+  return (
+    /\b(credito|fiado|fiar|fia|fie)\b/.test(said) &&
+    !/\b(tarjeta|datafono|debito|visa|mastercard)\b/.test(said)
+  );
+}
 
 function anotherBrand(said: string, method: string): boolean {
   const asked: string[] = said.match(BRANDS) ?? [];
@@ -36,13 +44,14 @@ function anotherBrand(said: string, method: string): boolean {
  */
 export function matchPaymentMethod(
   said: string,
-  methods: readonly StorePaymentOption[],
+  enabled: readonly StorePaymentOption[],
 ): StorePaymentOption | null {
+  const text = normalizeSearchText(said);
+  const methods = paysLater(text) ? enabled.filter(({ type }) => type !== 'card') : enabled;
   const byName = clearWinner(
     rankCandidates([...methods], (method) => matchScore(said, method.name)),
   );
   if (byName) return byName;
-  const text = normalizeSearchText(said);
   for (const [type, words] of TYPE_WORDS) {
     if (!words.test(text)) continue;
     const ofType = methods.filter((method) => method.type === type);

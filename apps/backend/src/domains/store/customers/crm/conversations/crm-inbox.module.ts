@@ -22,6 +22,7 @@ import { ChatOrdersController } from '../chat-orders/chat-orders.controller';
 import { ChatOrdersService } from '../chat-orders/chat-orders.service';
 import { PaymentsModule } from '../../../payments/payments.module';
 import { ProductOptionsModule } from '../../../product-options/product-options.module';
+import { SettingsModule } from '../../../settings/settings.module';
 import { CrmChatPaymentListener } from './crm-chat-payment.listener';
 
 /**
@@ -34,7 +35,8 @@ import { CrmChatPaymentListener } from './crm-chat-payment.listener';
 @Module({
   // QUI-1218: payment links and quotations from the composer.
   // QUI-1215: CrmAgentModule brings the conversations service and the AI state.
-  // QUI-1312: PaymentsModule and ProductOptionsModule, orders from the chat.
+  // QUI-1312: PaymentsModule, ProductOptionsModule and SettingsModule (opening
+  // hours of the POS), orders from the chat.
   imports: [
     ResponseModule,
     EmailModule,
@@ -43,6 +45,7 @@ import { CrmChatPaymentListener } from './crm-chat-payment.listener';
     CrmAgentModule,
     PaymentsModule,
     ProductOptionsModule,
+    SettingsModule,
   ],
   controllers: [
     CrmConversationsController,

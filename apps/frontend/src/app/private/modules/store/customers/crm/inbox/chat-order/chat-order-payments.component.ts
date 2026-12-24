@@ -7,7 +7,7 @@ import {
   SelectorOption,
 } from '../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
-import { ChatOrderPaymentRow, paymentAmounts, paymentsIssue } from './chat-order-lines.utils';
+import { ChatOrderPaymentRow, partialAmount, paymentAmounts, paymentsIssue } from './chat-order-lines.utils';
 
 /** How the customer will pay: one method, or several that add up to the total. */
 @Component({
@@ -54,6 +54,19 @@ import { ChatOrderPaymentRow, paymentAmounts, paymentsIssue } from './chat-order
           }
         </div>
       }
+      @if (partial(); as amount) {
+        <div class="flex flex-wrap items-center gap-x-3 text-xs text-[var(--color-text-primary)]" role="status" data-testid="payment-partial">
+          <span class="min-w-0 break-words">Abono de {{ amount | currency }}. El resto queda por acordar.</span>
+          <button
+            type="button"
+            class="inline-flex min-h-10 items-center px-1 font-semibold text-primary hover:underline sm:min-h-8"
+            data-testid="payment-whole"
+            (click)="payWhole()"
+          >
+            Pagará el total
+          </button>
+        </div>
+      }
       @if (issue(); as text) {
         <p class="text-xs font-semibold text-warning" role="alert" data-testid="payments-issue">{{ text }}</p>
       }
@@ -79,6 +92,7 @@ export class ChatOrderPaymentsComponent {
   readonly rowsChange = output<ChatOrderPaymentRow[]>();
 
   protected readonly amounts = computed(() => paymentAmounts(this.rows(), this.total()));
+  protected readonly partial = computed(() => partialAmount(this.rows(), this.total()));
   protected readonly issue = computed(() => paymentsIssue(this.rows(), this.total()));
 
   protected setMethod(index: number, value: string | number | null): void {
@@ -96,7 +110,13 @@ export class ChatOrderPaymentsComponent {
   }
 
   protected remove(index: number): void {
-    this.rowsChange.emit(this.rows().filter((_, i) => i !== index));
+    const rows = this.rows().filter((_, i) => i !== index);
+    // The only one left is for the whole total again.
+    this.rowsChange.emit(rows.length === 1 ? [{ ...rows[0], amount: null }] : rows);
+  }
+
+  protected payWhole(): void {
+    this.patch(0, { amount: null });
   }
 
   private patch(index: number, change: Partial<ChatOrderPaymentRow>): void {

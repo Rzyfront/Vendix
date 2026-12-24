@@ -3,11 +3,14 @@ import {
   lineNote,
   manualLine,
   mergeLines,
+  noteSays,
+  partialAmount,
   paymentAmounts,
   paymentsIssue,
   returnedLines,
   reviewRequests,
   touch,
+  unappliedRequests,
   unmatchedRequests,
   withProduct,
 } from './chat-order-lines.utils';
@@ -32,7 +35,7 @@ const draftLine = (extra: Partial<ChatOrderDraftLine> = {}): ChatOrderDraftLine 
 });
 
 /** The line takes everything that was read for it. */
-const all = (line: ChatOrderLine) => ({ product_name: null, option_ids: line.option_ids });
+const all = (line: ChatOrderLine) => ({ product_name: null, option_ids: line.option_ids, option_names: [] as string[] });
 
 describe('chat order lines (QUI-1312)', () => {
   it('the best option comes chosen and another one changes with a tap', () => {
@@ -71,7 +74,7 @@ describe('chat order lines (QUI-1312)', () => {
         }],
       }),
     );
-    const taken = { product_name: 'Alitas', option_ids: [5] };
+    const taken = { product_name: 'Alitas', option_ids: [5], option_names: ['BBQ'] };
     expect(reviewRequests(line, taken)).toEqual(['rosada']);
     expect(lineNote(line, taken)).toBe('rosada');
     expect(lineNote(line, { ...taken, option_ids: [] })).toBe('bbq, rosada');
@@ -80,7 +83,7 @@ describe('chat order lines (QUI-1312)', () => {
 
   it('the variant the name of the product already says is not missing', () => {
     const missing = (name: string, variant: string) =>
-      unmatchedRequests(lineFromDraft(draftLine({ variant_text: variant })), { product_name: name, option_ids: [] });
+      unmatchedRequests(lineFromDraft(draftLine({ variant_text: variant })), { product_name: name, option_ids: [], option_names: [] });
     expect(missing('Coca Cola 1.5L', '1.5')).toEqual([]);
     expect(missing('Coca Cola 1,5 L', '1.5l')).toEqual([]);
     expect(missing('Pizza Grande', 'grande')).toEqual([]);
@@ -107,6 +110,72 @@ describe('chat order lines (QUI-1312)', () => {
     const line = lineFromDraft(draftLine());
     const edited = { ...line, quantity: 5, touched: touch(line, 'quantity') };
     expect(mergeLines([edited], [], [draftLine({ quantity: 3 })])[0].quantity).toBe(5);
+  });
+
+  describe('what is new about a field changed by hand is told, not lost', () => {
+    const [first] = draftLine().candidates;
+    const QUESO = { option_id: 5, text: 'queso' };
+    const base = draftLine({ additions: ['queso'], candidates: [{ ...first, option_ids: [5], matched_additions: [QUESO] }] });
+    const taking = (...names: string[]) => ({ product_name: 'Hamburguesa', option_ids: names.map((_, i) => 5 + i), option_names: names });
+    const again = (change: Partial<ChatOrderLine>, next: Partial<ChatOrderDraftLine>) => {
+      const line = { ...lineFromDraft(base), ...change };
+      return mergeLines([line], [], [{ ...base, ...next }])[0];
+    };
+
+    it('the quantity, until it is the one asked for or it is settled', () => {
+      const line = again({ quantity: 4, touched: ['quantity'] }, { quantity: 3 });
+      expect(line.quantity).toBe(4);
+      expect(unappliedRequests(line, taking('Queso')).asks).toEqual(['3 unidades']);
+      expect(unappliedRequests({ ...line, quantity: 3 }, taking('Queso')).asks).toEqual([]);
+      expect(unappliedRequests({ ...line, settled: line.read }, taking('Queso')).asks).toEqual([]);
+      // Another reading that says the same does not hide it.
+      const [later] = mergeLines([line], [], [{ ...base, quantity: 3 }]);
+      expect(unappliedRequests(later, taking('Queso')).asks).toEqual(['3 unidades']);
+    });
+
+    it('the same reading as before says nothing', () => {
+      const line = again({ quantity: 4, note: 'bien asada', option_ids: [], touched: ['quantity', 'note', 'options'] }, {});
+      expect(unappliedRequests(line, taking())).toEqual({ asks: [], gone: [] });
+    });
+
+    it('an add-on and a size, and the add-on they no longer want', () => {
+      const more = again({ touched: ['options'] }, {
+        additions: ['queso', 'tocineta'],
+        variant_text: 'grande',
+        candidates: [{ ...first, variant_id: 21, option_ids: [5, 6], matched_additions: [QUESO, { option_id: 6, text: 'tocineta' }] }],
+      });
+      expect(unappliedRequests(more, taking('Queso')).asks).toEqual(['tocineta']);
+      expect(lineNote(more, taking('Queso'))).toBe('sin cebolla, grande');
+      const sized = { ...more, variant_id: 20 };
+      expect(unappliedRequests(sized, taking('Queso')).asks).toEqual(['grande', 'tocineta']);
+      expect(unappliedRequests({ ...sized, variant_id: 21 }, taking('Queso', 'Tocineta')).asks).toEqual([]);
+      const less = again({ touched: ['options'] }, { additions: [], candidates: [first] });
+      expect(unappliedRequests(less, taking('Queso')).gone).toEqual(['queso']);
+      expect(unappliedRequests(less, taking()).gone).toEqual([]);
+    });
+
+    it('the note, and never says an add-on is in a note that does not have it', () => {
+      const line = again({ note: 'bien asada', touched: ['note'] }, {
+        note: 'sin cebolla, sin tomate',
+        additions: ['queso', 'jalapeño'],
+        candidates: [{ ...first, option_ids: [5], matched_additions: [QUESO], unmatched_additions: ['jalapeño'] }],
+      });
+      expect(lineNote(line, taking('Queso'))).toBe('bien asada');
+      expect(unappliedRequests(line, taking('Queso')).asks).toEqual(['sin tomate']);
+      expect(unmatchedRequests(line, taking('Queso'))).toEqual(['jalapeño']);
+      expect(noteSays(line.note, 'jalapeño')).toBeFalse();
+      expect(noteSays('sin cebolla', 'cebolla')).toBeFalse();
+      const typed = again({ note: 'sin cebolla y bien asada', touched: ['note'] }, { note: 'con todo' });
+      expect(unappliedRequests(typed, taking('Queso'))).toEqual({ asks: ['con todo'], gone: ['sin cebolla'] });
+    });
+
+    it('choosing the add-ons keeps in the note what the store does not have', () => {
+      const line = lineFromDraft({
+        ...base,
+        candidates: [{ ...first, unmatched_additions: ['jalapeño', 'doble queso'], review_additions: ['doble queso'] }],
+      });
+      expect(lineNote({ ...line, touched: ['options'] }, taking('Queso'))).toBe('sin cebolla, jalapeño');
+    });
   });
 
   it('a removed line does not come back, but a new request of the same product does', () => {
@@ -184,5 +253,12 @@ describe('chat order lines (QUI-1312)', () => {
     expect(paymentsIssue(rows, 20000)).toContain('sumar el total');
     expect(paymentsIssue([rows[0], { method_id: null, amount: null }], 45000)).toContain('método');
     expect(paymentsIssue([{ method_id: null, amount: null }], 45000)).toBeNull();
+  });
+
+  it('a single payment for less than the total keeps its amount', () => {
+    expect(partialAmount([{ method_id: 7, amount: 50000 }], 80000)).toBe(50000);
+    expect(partialAmount([{ method_id: 7, amount: 80000 }], 80000)).toBeNull();
+    expect(partialAmount([{ method_id: 7, amount: null }], 80000)).toBeNull();
+    expect(partialAmount([{ method_id: 7, amount: 5 }, { method_id: 1, amount: null }], 80000)).toBeNull();
   });
 });

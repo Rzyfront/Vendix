@@ -10899,6 +10899,11 @@ export const ErrorCodes = {
     httpStatus: 503,
     devMessage: 'No se pudo crear la orden. Intenta de nuevo.',
   },
+  CRM_CHAT_ORDER_005: {
+    code: 'CRM_CHAT_ORDER_005',
+    httpStatus: 422,
+    devMessage: 'El punto de venta está fuera del horario de atención.',
+  },
   CRM_CHAT_QUOTE_001: {
     code: 'CRM_CHAT_QUOTE_001',
     httpStatus: 422,

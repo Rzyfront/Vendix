@@ -429,9 +429,11 @@ export class ChatOrderCartService {
 
   /** What the order takes for the line; the rest of what was read goes to its note. */
   taken(line: ChatOrderLine): ChatOrderTaken {
+    const chosen = this.chosenOptions(line);
     return {
       product_name: this.product(line.product_id)?.name ?? null,
-      option_ids: this.chosenOptions(line).map(({ option }) => Number(option.id)),
+      option_ids: chosen.map(({ option }) => Number(option.id)),
+      option_names: chosen.map(({ option }) => option.name),
     };
   }
 

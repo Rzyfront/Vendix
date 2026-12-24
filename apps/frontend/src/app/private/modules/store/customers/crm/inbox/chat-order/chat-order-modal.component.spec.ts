@@ -221,6 +221,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let addresses: Array<Record<string, unknown>>;
   let phone: string;
   let promotions: jasmine.Spy;
+  let methods: jasmine.Spy;
   let optionGroups: jasmine.Spy;
   let searchProducts: jasmine.Spy;
   let saleUnits: { configFor: jasmine.Spy; resolveFor: jasmine.Spy; saleUnitsFor: () => unknown[] };
@@ -230,6 +231,10 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     product(103, 'Coca-Cola 1.5 L', 9000),
   ];
   const STORAGE = 'vendix_pos_cart_1';
+  const METHODS = [
+    { id: '1', type: 'cash', name: 'Efectivo', enabled: true },
+    { id: '7', type: 'bank_transfer', name: 'Nequi', enabled: true },
+  ];
 
   beforeEach(() => {
     ShippingStepStub.only = CALI;
@@ -254,6 +259,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       resolveFor: jasmine.createSpy('resolveFor').and.resolveTo(byPiece),
       saleUnitsFor: () => [],
     };
+    methods = jasmine.createSpy('getEnabledMethods').and.returnValue(of(METHODS));
     promotions = jasmine.createSpy('getActivePromotions').and.returnValue(of({ data: [] }));
     inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
     inbox.orderDraft.and.returnValue(of(draftOf()));
@@ -323,11 +329,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         {
           provide: PaymentMethodsCatalogService,
           useValue: {
-            getEnabledMethods: () =>
-              of([
-                { id: '1', type: 'cash', name: 'Efectivo', enabled: true },
-                { id: '7', type: 'bank_transfer', name: 'Nequi', enabled: true },
-              ]),
+            getEnabledMethods: methods,
           },
         },
         {
@@ -1062,6 +1064,109 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('antes de enviarla a cocina'));
     expect(restaurant.fireOrderItems).not.toHaveBeenCalled();
     expect(created.length).toBe(1);
+  });
+
+  it('out of hours the order is not made and the window says why', async () => {
+    await open();
+    const reason = 'El horario de atención es de 08:00 a 18:00. Fuera de horario. Próxima apertura: Hoy 08:00 - 18:00';
+    inbox.createOrder.and.returnValue(
+      throwError(() => ({ status: 422, error: { error_code: 'CRM_CHAT_ORDER_005', message: reason } })),
+    );
+    await press('create-order');
+    expect(text('out-of-hours')).toContain('la orden no se creó');
+    expect(text('out-of-hours')).toContain('Próxima apertura');
+    expect(created).toEqual([]);
+    inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: false }));
+    await press('create-order');
+    expect(all('out-of-hours').length).toBe(0);
+    expect(created.length).toBe(1);
+  });
+
+  it('what is new about a line changed by hand is said in it until «Listo»', async () => {
+    await open();
+    const note = document.querySelector<HTMLInputElement>('app-crm-chat-order-line app-input input')!;
+    note.value = 'bien asada';
+    note.dispatchEvent(new Event('input'));
+    await settle();
+    const [burger, coke] = draftOf().lines;
+    inbox.orderDraft.and.returnValue(
+      of(draftOf({
+        lines: [{
+          ...burger,
+          note: 'sin cebolla, sin tomate',
+          additions: ['jalapeño'],
+          candidates: [{ ...burger.candidates[0], unmatched_additions: ['jalapeño'] }],
+        }, coke],
+      })),
+    );
+    await press('edit-messages');
+    document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+    await settle();
+    await press('read-again');
+    expect(text('line-unapplied')).toContain('ahora pide sin tomate');
+    expect(text('line-not-noted')).toContain('no está en tu nota: jalapeño');
+    expect(all('line-unmatched').length).toBe(0);
+    await press('line-unapplied-done');
+    expect(all('line-unapplied').length).toBe(0);
+    await press('create-order');
+    expect((sent().sale['items'] as Array<{ notes?: string }>)[0].notes).toBe('bien asada');
+  });
+
+  it('a note of the order that did not replace the one typed is said', async () => {
+    await open();
+    const note = document.querySelector<HTMLInputElement>('#chat-order-products > app-input input')!;
+    note.value = 'tocar el timbre';
+    note.dispatchEvent(new Event('input'));
+    await settle();
+    expect(all('unused-note').length).toBe(0);
+    inbox.orderDraft.and.returnValue(of(draftOf({ order_note: 'es un regalo' })));
+    await press('edit-messages');
+    document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+    await settle();
+    await press('read-again');
+    expect(text('unused-note')).toContain('es un regalo');
+  });
+
+  it('a part payment is said and saved with its amount, or for the total', async () => {
+    inbox.orderDraft.and.returnValue(of(draftOf({ payments: [{ ...draftOf().payments[0], amount: 20000 }] })));
+    await open();
+    expect(text('payment-partial')).toContain('20000');
+    await press('create-order');
+    expect(sent().agreed_payments).toEqual([{ store_payment_method_id: 7, amount: 20000 }]);
+    await press('payment-whole');
+    expect(all('payment-partial').length).toBe(0);
+    await press('create-order');
+    expect(sent().agreed_payments).toEqual([{ store_payment_method_id: 7 }]);
+  });
+
+  it('payment methods that do not load are said and can be tried again', async () => {
+    methods.and.returnValue(of([{ id: 'cash', type: 'cash', name: 'Efectivo', enabled: true }]));
+    await open();
+    expect(text('methods-failed')).toContain('sin pago acordado');
+    methods.and.returnValue(of(METHODS));
+    await press('methods-failed');
+    expect(all('methods-failed').length).toBe(0);
+    await press('create-order');
+    expect(sent().agreed_payments).toEqual([{ store_payment_method_id: 7 }]);
+  });
+
+  it('the same street saved in another city is not the address of the message', async () => {
+    addresses = [{ id: 9, address_line1: 'Calle 10 # 5-20', city: 'Cali' }];
+    const address = () =>
+      (fixture.debugElement.query(By.directive(ShippingStepStub)).componentInstance as ShippingStepStub).address();
+    const inCity = (city: string | null) =>
+      inbox.orderDraft.and.returnValue(of(draftOf({ delivery: { ...draftOf().delivery, city } })));
+    ShippingStepStub.only = null;
+    inCity('Santiago de Cali');
+    await open();
+    expect(address()?.['id']).toBe(9);
+    // The city said later also counts.
+    inCity('Palmira');
+    await press('edit-messages');
+    document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+    await settle();
+    await press('read-again');
+    expect(address()).toEqual(jasmine.objectContaining({ address_line1: 'calle 10 #5-20', city: 'Palmira' }));
   });
 
   it('the products that did not fit are named', async () => {

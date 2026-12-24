@@ -150,6 +150,11 @@
           [ngModel]="orderNote()"
           (ngModelChange)="setOrderNote($event)"
         ></app-input>
+        @if (unusedNote(); as note) {
+          <p class="mt-1 break-words text-xs text-warning" role="status" data-testid="unused-note">
+            Revisa la nota: el mensaje dice «{{ note }}».
+          </p>
+        }
       </section>
 
       <!-- Cliente -->
@@ -300,6 +305,19 @@
           [options]="paymentOptions()"
           (rowsChange)="setPayments($event)"
         ></app-crm-chat-order-payments>
+        @if (methodsFailed()) {
+          <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-warning" role="status" data-testid="methods-failed">
+            <span class="min-w-0 flex-1">No se cargaron los métodos de pago: la orden quedaría sin pago acordado.</span>
+            <button
+              type="button"
+              class="min-h-10 font-semibold text-primary hover:underline sm:min-h-8"
+              [disabled]="loadingMethods()"
+              (click)="loadMethods()"
+            >
+              Reintentar
+            </button>
+          </div>
+        }
         @for (payment of unknownPayments(); track $index) {
           <p class="mt-1 text-xs text-warning" data-testid="unknown-payment">
             La tienda no tiene «{{ payment.method }}» entre sus métodos activos: elige otro.
@@ -358,6 +376,12 @@
         }
       </section>
 
+      @if (outOfHours(); as reason) {
+        <div id="chat-order-out-of-hours" class="rounded-xl border border-warning/50 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="alert" data-testid="out-of-hours">
+          <p class="font-semibold">POS fuera de horario: la orden no se creó.</p>
+          <p class="break-words">{{ reason }}</p>
+        </div>
+      }
       @if (existingOrders().length || duplicates()) {
         <div id="chat-order-duplicate" class="rounded-xl border border-warning/50 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="alert" data-testid="duplicate-order">
           <p>
