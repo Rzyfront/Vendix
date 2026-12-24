@@ -140,6 +140,8 @@ export class PosCartService {
   /** Listas de precios que esperan los precios del servidor (`applyTierToCartItems`). */
   private readonly pendingTiers = signal(0);
   readonly applyingTier = computed(() => this.pendingTiers() > 0);
+  /** Líneas recién leídas que esperan el precio de su presentación (línea → presentación). */
+  private readonly pendingPresentations = new Map<string, number>();
 
   /** Cambios de una orden guardada que esperan su turno (ver `inSaveOrder`). */
   private readonly saveQueue: Array<() => void> = [];
@@ -274,7 +276,13 @@ export class PosCartService {
         if (this.cartState().items.length > 0) return; // No pisar carrito activo
         const saved = this.loadFromStorage();
         if (saved?.items && saved.items.length > 0) {
-          this.cartState.set(saved);
+          // QUI-1341: la venta por reemplazar pudo pedirse antes de recuperar el carrito.
+          const { replacesOrderId } = this.cartState();
+          this.cartState.set(
+            replacesOrderId != null && saved.linkedOrderId == null
+              ? { ...saved, replacesOrderId }
+              : saved,
+          );
         }
       });
     });
@@ -552,17 +560,13 @@ export class PosCartService {
       map((req) => {
         const before = this.cartState().items;
         const state = this.processAddToCart(req);
-        // QUI-1224 (T37.2): sumó a una línea con precio escrito; la lista no lo pisa.
-        const typed = state.items.some(
-          (item) => item.isPriceOverridden === true && !before.includes(item),
-        );
-        return { state, typed };
+        return { state, line: state.items.find((item) => !before.includes(item)) };
       }),
       tap(({ state }) => this.cartState.set(state)),
-      switchMap(({ state: newState, typed }) =>
-        request.scannedPriceTierId != null && !typed
-          ? this.applyScannedPresentation(newState, request)
-          : of(newState),
+      switchMap(({ state, line }) =>
+        request.scannedPriceTierId != null && line
+          ? this.applyScannedPresentation(state, request, line)
+          : of(state),
       ),
     );
   }
@@ -579,18 +583,17 @@ export class PosCartService {
   private applyScannedPresentation(
     state: CartState,
     request: AddToCartRequest,
+    target: CartItem,
   ): Observable<CartState> {
     const tierId = Number(request.scannedPriceTierId);
     const productId = Number(request.product.id);
-    // QUI-1277 — con adiciones, la línea es la de esa misma combinación.
-    const target = state.items.find(
-      (item) =>
-        String(item.product.id) === String(request.product.id) &&
-        item.applied_price_tier_id == null &&
-        item.isPriceOverridden !== true &&
-        this.optionKey(item.option_ids) === this.optionKey(request.option_ids),
-    );
-    if (!Number.isFinite(tierId) || !Number.isFinite(productId) || !target) {
+    // Sumó a una línea que ya tiene su precio (el de la presentación o uno
+    // escrito a mano) o que lo está esperando: no se vuelve a pedir.
+    const settled =
+      target.applied_price_tier_id != null ||
+      target.isPriceOverridden === true ||
+      this.pendingPresentations.has(target.id);
+    if (!Number.isFinite(tierId) || !Number.isFinite(productId) || settled) {
       return of(state);
     }
 
@@ -602,7 +605,7 @@ export class PosCartService {
     //   → 'store:price-tiers:read'
     // (Mismos 2 endpoints consumen pos-cart.component.ts y
     // pos-cart-modal.component.ts vía el mismo caché.)
-    return forkJoin({
+    const applied$ = forkJoin({
       tiers: this.priceTierCache.getActiveTiers(),
       overrides: this.priceTierCache.getProductOverrides(productId),
     }).pipe(
@@ -622,6 +625,16 @@ export class PosCartService {
       }),
       catchError(() => of(this.cartState())),
     );
+    return defer(() => {
+      this.pendingPresentations.set(target.id, tierId);
+      this.pendingTiers.update((count) => count + 1);
+      return applied$.pipe(
+        finalize(() => {
+          this.pendingPresentations.delete(target.id);
+          this.pendingTiers.update((count) => count - 1);
+        }),
+      );
+    });
   }
 
   /**
@@ -733,7 +746,8 @@ export class PosCartService {
       map((overrides) => {
         for (const item of items) {
           const line = this.cartState().items.find(({ id }) => id === item.id);
-          if (!line || this.repricedSince(item, line)) continue;
+          // La presentación leída con el código manda sobre la lista, aunque siga cargando.
+          if (!line || this.pendingPresentations.has(item.id) || this.repricedSince(item, line)) continue;
           const productId = Number(item.product.id);
           this.cartState.set(
             this.withUnsavedChanges(
@@ -3513,9 +3527,29 @@ export class PosCartService {
   }
 
   /**
-   * Process add to cart
+   * Repetir un producto que ya tiene la presentación o la lista de precios de su
+   * línea suma cantidad a ese precio, no al de catálogo. Las adiciones por línea
+   * se reparten otra vez, igual que con los botones + y −.
    */
-  private processAddToCart(request: AddToCartRequest): CartState {
+  private keepTierPrice(
+    item: CartItem,
+    lineUnits: number,
+    optionDelta: number,
+  ): Partial<CartItem> {
+    const change = optionDelta - (item.option_delta ?? 0);
+    const unitPrice = this.roundMoney(item.unitPrice + change);
+    const finalPrice = this.roundMoney(item.finalPrice + change);
+    return {
+      unitPrice,
+      finalPrice,
+      originalFinalPrice: finalPrice,
+      totalPrice: this.roundMoney(finalPrice * lineUnits),
+      taxAmount: this.roundMoney((finalPrice - unitPrice) * lineUnits),
+    };
+  }
+
+  /** Línea del carrito a la que suma lo que se agrega; sin ella, abre una nueva. */
+  private findMergeTarget(request: AddToCartRequest): CartItem | undefined {
     const currentState = this.cartState();
 
     // Check if this is a weight product
@@ -3556,12 +3590,6 @@ export class PosCartService {
     const keepsOwnServiceLine = (item: CartItem): boolean =>
       request.product.product_type === 'service' &&
       (item.isPriceOverridden === true || !!item.notes);
-    // QUI-1224 (T37.2): un precio escrito a mano vale para su presentación. Leer
-    // otra presentación del producto abre su propia línea; leer la misma suma ahí.
-    const scannedTierId =
-      request.scannedPriceTierId != null ? Number(request.scannedPriceTierId) : null;
-    const typedForScannedTier = (item: CartItem): boolean =>
-      item.isPriceOverridden === true && item.applied_price_tier_id === scannedTierId;
     const mergeableItems =
       isWeightProduct || hasSerials || isServiceOrBooking || request.capturedByScale === true
         ? [] // Don't combine weight items / serialized lines / booked services
@@ -3582,11 +3610,35 @@ export class PosCartService {
               !item.booking &&
               !keepsOwnServiceLine(item),
           );
-    const mergeTarget =
-      scannedTierId == null
-        ? mergeableItems[0]
-        : (mergeableItems.find(typedForScannedTier) ??
-          mergeableItems.find((item) => item.isPriceOverridden !== true));
+    // QUI-1224: cada presentación (caja, six-pack) es su propia línea. Leerla
+    // otra vez suma ahí; la unidad suelta nunca suma a un paquete.
+    const loose = (item: CartItem): boolean =>
+      !this.pendingPresentations.has(item.id) &&
+      this.getRequiredStockPerUnit(item.product, !!item.is_package_unit, item.units_per_package) === 1;
+    if (request.scannedPriceTierId == null) return mergeableItems.find(loose);
+    const scannedTierId = Number(request.scannedPriceTierId);
+    return (
+      mergeableItems.find(
+        (item) =>
+          (item.applied_price_tier_id ?? this.pendingPresentations.get(item.id)) === scannedTierId,
+      ) ??
+      // Una orden guardada no aplica la presentación leída: sigue sumando a la suelta.
+      (currentState.linkedOrderId != null
+        ? mergeableItems.find((item) => loose(item) && item.isPriceOverridden !== true)
+        : undefined)
+    );
+  }
+
+  /**
+   * Process add to cart
+   */
+  private processAddToCart(request: AddToCartRequest): CartState {
+    const currentState = this.cartState();
+
+    const isWeightProduct = !!request.weight && request.weight > 0;
+    const effectiveSkipKds =
+      request.skipKds === true || isProducibleProduct(request.product);
+    const mergeTarget = this.findMergeTarget(request);
     const existingItemIndex = mergeTarget ? currentState.items.indexOf(mergeTarget) : -1;
 
     // Variant-aware pricing (+ adiciones: vista previa del delta por unidad;
@@ -3628,6 +3680,8 @@ export class PosCartService {
         quantity: newQuantity,
         ...(existingItem.isPriceOverridden === true
           ? this.keepTypedPrice(existingItem, mergedUnits, optionDelta)
+          : existingItem.applied_price_tier_id != null
+          ? this.keepTierPrice(existingItem, mergedUnits, optionDelta)
           : {
               taxAmount: this.calculateItemTaxWithBase(request.product, basePrice, mergedUnits),
               finalPrice: finalUnitPrice,
@@ -4244,23 +4298,24 @@ export class PosCartService {
         request.variant,
       );
 
-      // Check current cart quantity for this product+variant combo
-      const currentState = this.cartState();
-      const existingItem = currentState.items.find(
+      // Cajas y unidades sueltas van en líneas distintas: el inventario se suma.
+      const unitsOf = (item: CartItem): number =>
+        this.getRequiredStockPerUnit(
+          item.product,
+          !!item.is_package_unit,
+          item.units_per_package ?? null,
+        );
+      const inCart = this.cartState().items.filter(
         (item) =>
           item.product.id === request.product.id &&
           (item.variant_id || null) === (request.variant?.id || null),
       );
-      const currentCartQuantity = existingItem ? existingItem.quantity : 0;
-      const totalRequestedQuantity = currentCartQuantity + request.quantity;
-      const requiredPerUnit = existingItem
-        ? this.getRequiredStockPerUnit(
-            existingItem.product,
-            !!existingItem.is_package_unit,
-            existingItem.units_per_package ?? null,
-          )
-        : 1;
-      const totalRequiredStock = totalRequestedQuantity * requiredPerUnit;
+      const currentCartQuantity = inCart.reduce((sum, item) => sum + item.quantity, 0);
+      const mergeTarget = this.findMergeTarget(request);
+      const requiredPerUnit = Math.max(1, ...inCart.map(unitsOf));
+      const totalRequiredStock =
+        inCart.reduce((sum, item) => sum + item.quantity * unitsOf(item), 0) +
+        request.quantity * (mergeTarget ? unitsOf(mergeTarget) : 1);
 
       if (totalRequiredStock > availableStock) {
         const packageHint =
