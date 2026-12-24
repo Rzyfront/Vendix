@@ -30,33 +30,6 @@ export const IMPORT_CLEANUP_EXPIRABLE_STATUSES: readonly ImportRunStatus[] = [
 export const IMPORT_CLEANUP_RECONCILED_NEEDS_INPUT_REASONS: readonly NeedsInputReason[] = ['approval'];
 
 /**
- * Runs the user cancelled before loading: their staging goes once the
- * unconfirmed life (counted from `created_at`) is over. An `expired` run
- * loses its staging on the next sweep (it can no longer be confirmed).
- */
-export const IMPORT_CLEANUP_CANCELLED_STATUSES: readonly ImportRunStatus[] = [
-  'cancelled',
-];
-
-/**
- * Runs that went through a load: their staging is kept for the undo window
- * after `UNDO_WINDOW_ANCHOR` of the run and then goes. `applying` and
- * `reverting` are never touched.
- */
-export const IMPORT_CLEANUP_FINISHED_STATUSES: readonly ImportRunStatus[] = [
-  'completed',
-  'partial',
-  'failed',
-  'reverted',
-];
-
-/** Runs whose undo data (`before`, `receipt`) is never cleared while in them. */
-export const IMPORT_CLEANUP_BUSY_STATUSES: readonly ImportRunStatus[] = [
-  'applying',
-  'reverting',
-];
-
-/**
  * Legacy temp prefixes written by the pre-gateway importers and scanners
  * with no deletion of their own (§1 «Lo que ya existe»). Every object under
  * them is transient: the job that reads it runs within the hour.

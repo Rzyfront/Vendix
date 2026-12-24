@@ -41,7 +41,9 @@ export function buildWorld(now: Date) {
   (disposal as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const archives = new ImportSourceArchiveReleaseService(mem.prisma(), s3 as any, alerts as any);
   (archives as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
-  const cleanup = new ImportCleanupService(mem.prisma(), s3 as any, disposal, archives);
+  // Its SQL has its own spec on Postgres (`import-retention.service.spec.ts`).
+  const retention = { sweep: jest.fn(async () => ({ errors: [] })) };
+  const cleanup = new ImportCleanupService(mem.prisma(), s3 as any, disposal, archives, retention as any);
   (cleanup as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
   function run(tenant: Tenant, status: string, extra: Record<string, unknown> = {}) {
