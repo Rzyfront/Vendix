@@ -65,6 +65,7 @@ import { OrderHistoryModule } from '../orders/order-history/order-history.module
 import { ScheduledOrdersModule } from '../scheduled-orders/scheduled-orders.module';
 import { ProductOptionsModule } from '../product-options/product-options.module';
 import { ServiceAllocationModule } from '../reservations/service-allocation.module';
+import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
 @Module({
   imports: [
     ResponseModule,
@@ -205,6 +206,11 @@ export class PaymentsModule implements OnModuleInit {
         paymentsService: this.paymentsService,
         storePaymentMethodsService: this.storePaymentMethodsService,
         sessionsService: this.sessionsService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createPaymentMethodListTools({
+        storePaymentMethodsService: this.storePaymentMethodsService,
       }),
     );
   }

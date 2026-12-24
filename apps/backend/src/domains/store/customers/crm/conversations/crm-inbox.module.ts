@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, OnModuleInit } from '@nestjs/common';
 import { ResponseModule } from '../../../../../common/responses/response.module';
 import { EmailModule } from '../../../../../email/email.module';
 import { CrmConversationsController } from './crm-conversations.controller';
@@ -24,6 +24,8 @@ import { PaymentsModule } from '../../../payments/payments.module';
 import { ProductOptionsModule } from '../../../product-options/product-options.module';
 import { SettingsModule } from '../../../settings/settings.module';
 import { CrmChatPaymentListener } from './crm-chat-payment.listener';
+import { AIToolRegistry } from '../../../../../ai-engine/tools/ai-tool-registry';
+import { createQuickReplyTools } from '../../../../../ai-engine/tools/domains/store-lists.tools';
 
 /**
  * Inbox of the store CRM (PLAN-CRM §4.3), its sent emails and the
@@ -69,4 +71,17 @@ import { CrmChatPaymentListener } from './crm-chat-payment.listener';
     { provide: DocumentEmailMimeService, useFactory: () => new DocumentEmailMimeService() },
   ],
 })
-export class CrmInboxModule {}
+export class CrmInboxModule implements OnModuleInit {
+  constructor(
+    private readonly toolRegistry: AIToolRegistry,
+    private readonly quickRepliesService: CrmQuickRepliesService,
+  ) {}
+
+  onModuleInit(): void {
+    this.toolRegistry.registerMany(
+      createQuickReplyTools({
+        quickRepliesService: this.quickRepliesService,
+      }),
+    );
+  }
+}

@@ -42,9 +42,9 @@ export class CashRegistersService {
     }
   }
 
-  async findAll() {
+  async findAll(options: { include_inactive?: boolean } = {}) {
     return this.prisma.cash_registers.findMany({
-      where: { is_active: true },
+      where: options.include_inactive ? {} : { is_active: true },
       include: {
         location: { select: { id: true, name: true, is_default: true } },
         sessions: {
