@@ -253,7 +253,7 @@ export class OrgPurchaseOrdersService {
   /** Guarda el IVA que la persona confirmó en las líneas de un borrador (0 = no lleva). */
   confirmLineTaxes(
     id: number,
-    lines: { line_id: number; tax_rate: number }[],
+    lines: { line_id: number; tax_rate: number; prices_include_tax?: boolean }[],
   ): Observable<ApiResponse<{ total_amount: number; warning: string | null }>> {
     return this.http.patch<
       ApiResponse<{ total_amount: number; warning: string | null }>

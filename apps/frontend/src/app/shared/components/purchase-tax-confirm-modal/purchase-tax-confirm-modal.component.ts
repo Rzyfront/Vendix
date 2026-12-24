@@ -7,6 +7,7 @@ import {
   InputButtonsComponent,
 } from '../input-buttons/input-buttons.component';
 import { ModalComponent } from '../modal/modal.component';
+import { ToggleComponent } from '../toggle/toggle.component';
 
 export interface PendingTaxLine {
   line_id: number;
@@ -27,6 +28,8 @@ export interface LineTaxAnswer {
   line_id: number;
   /** Porcentaje; `0` = la persona dijo que no lleva IVA. */
   tax_rate: number;
+  /** El costo guardado ya traía el IVA: se extrae y el total no cambia. */
+  prices_include_tax?: true;
 }
 
 /** Pregunta el IVA de las líneas que nadie ha confirmado en una orden. */
@@ -39,6 +42,7 @@ export interface LineTaxAnswer {
     CurrencyPipe,
     InputButtonsComponent,
     ModalComponent,
+    ToggleComponent,
   ],
   template: `
     <app-modal
@@ -68,7 +72,7 @@ export interface LineTaxAnswer {
                   {{ line.name }}
                 </p>
                 <p class="text-xs text-[var(--color-text-secondary)]">
-                  Costo sin IVA: {{ line.net_total | currency }}
+                  {{ includesTax(line.line_id) ? 'Costo con IVA' : 'Costo sin IVA' }}: {{ line.net_total | currency }}
                 </p>
               </div>
               <app-input-buttons
@@ -81,6 +85,18 @@ export interface LineTaxAnswer {
             </li>
           }
         </ul>
+        @if (anyTaxed()) {
+          <div class="flex min-h-11 items-center justify-between gap-4">
+            <span class="text-sm text-[var(--color-text-primary)]">
+              El costo ya incluye IVA
+            </span>
+            <app-toggle
+              ariaLabel="El costo ya incluye IVA"
+              [checked]="taxIncluded()"
+              (toggled)="taxIncluded.set($event)"
+            />
+          </div>
+        }
         <div
           class="flex items-center justify-between text-sm font-semibold text-[var(--color-text-primary)]"
         >
@@ -114,6 +130,13 @@ export class PurchaseTaxConfirmModalComponent {
 
   readonly rates = signal<Record<number, string>>({});
 
+  /** El costo guardado ya traía el IVA (p. ej. copiado de la factura). */
+  readonly taxIncluded = signal(false);
+
+  readonly anyTaxed = computed(() =>
+    this.pending().lines.some((l) => Number(this.rates()[l.line_id] ?? 0) > 0),
+  );
+
   readonly complete = computed(() =>
     this.pending().lines.every((l) => !!this.rates()[l.line_id]),
   );
@@ -126,13 +149,18 @@ export class PurchaseTaxConfirmModalComponent {
     return first && rest.every((r) => r === first) ? first : '';
   });
 
-  /** El IVA se suma encima del costo guardado, igual que en el servidor. */
+  /** El IVA se suma al costo guardado, salvo que ya lo incluya; igual que en el servidor. */
   readonly total = computed(() =>
     this.pending().lines.reduce((sum, l) => {
+      if (this.includesTax(l.line_id)) return sum;
       const rate = Number(this.rates()[l.line_id] ?? 0);
       return sum + Math.round(Number(l.net_total) * rate) / 100;
     }, Number(this.pending().total_amount)),
   );
+
+  includesTax(lineId: number): boolean {
+    return this.taxIncluded() && Number(this.rates()[lineId] ?? 0) > 0;
+  }
 
   choose(lineId: number, rate: string): void {
     this.rates.update((r) => ({ ...r, [lineId]: rate }));
@@ -150,6 +178,7 @@ export class PurchaseTaxConfirmModalComponent {
       this.pending().lines.map((l) => ({
         line_id: l.line_id,
         tax_rate: Number(this.rates()[l.line_id]),
+        ...(this.includesTax(l.line_id) && { prices_include_tax: true as const }),
       })),
     );
   }

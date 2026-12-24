@@ -3829,6 +3829,8 @@ export class PurchaseOrdersService {
 
   async update(id: number, updatePurchaseOrderDto: UpdatePurchaseOrderDto) {
     return this.prisma.$transaction(async (tx) => {
+      // El mismo candado que toma `approve()`: no se edita lo que se está aprobando.
+      await lockPurchaseOrderRow(tx as unknown as Prisma.TransactionClient, id);
       const order = await this.loadOrderOrFail(tx, id);
       // Solo un borrador es editable: una orden aprobada ya comprometió al
       // proveedor y una recibida respalda inventario y asientos contables.
@@ -4910,6 +4912,7 @@ export class PurchaseOrdersService {
   private static readonly TAX_CONFIRMATION_SELECT = {
     status: true,
     order_number: true,
+    subtotal_amount: true,
     tax_amount: true,
     total_amount: true,
     purchase_order_items: {
@@ -5008,13 +5011,21 @@ export class PurchaseOrdersService {
   /**
    * Guarda lo que la persona dijo del IVA de las líneas sin confirmar de un
    * borrador: `0` es «no lleva». El IVA se suma encima del costo guardado, que
-   * no cambia. Una línea que ya tenía respuesta tampoco cambia.
+   * no cambia; con `prices_include_tax` el costo ya lo traía, así que se extrae
+   * y lo que no cambia es el total. Una línea ya respondida se deja igual.
    */
   async confirmLineTaxes(
     id: number,
-    answers: Array<{ line_id: number; tax_rate: number }>,
+    answers: Array<{
+      line_id: number;
+      tax_rate: number;
+      prices_include_tax?: boolean;
+    }>,
   ) {
     const rates = new Map(answers.map((a) => [a.line_id, a.tax_rate]));
+    const withTaxInside = new Set(
+      answers.filter((a) => a.prices_include_tax && a.tax_rate > 0).map((a) => a.line_id),
+    );
     const round2 = (n: number) => Math.round(n * 100) / 100;
     const store_id = RequestContextService.getStoreId();
     const organization_id = RequestContextService.getOrganizationId();
@@ -5054,9 +5065,11 @@ export class PurchaseOrdersService {
         });
       }
       let addedTax = 0;
+      let extractedTax = 0;
       for (const line of answered) {
         const rate = rates.get(line.id)!;
         if (rate === 0) continue;
+        const included = withTaxInside.has(line.id);
         const derived = this.resolveLineTaxes(
           {
             unit_price: Number(line.unit_price_net ?? line.unit_cost ?? 0),
@@ -5064,33 +5077,60 @@ export class PurchaseOrdersService {
             tax_rate: rate,
             tax_type: 'iva',
           },
-          { prices_include_tax: false },
+          { prices_include_tax: included },
         );
-        addedTax += derived.tax_amount;
+        if (included) extractedTax += derived.tax_amount;
+        else addedTax += derived.tax_amount;
         await tx.purchase_order_items.update({
           where: { id: line.id },
           data: {
             tax_rate: derived.legacy_tax_rate,
             tax_type: derived.legacy_tax_type,
             tax_amount: derived.tax_amount,
-            prices_include_tax: false,
+            prices_include_tax: included,
+            ...(included && {
+              unit_cost: derived.unit_price_net,
+              unit_price_net: derived.unit_price_net,
+            }),
             purchase_order_item_taxes: this.buildItemTaxRows(derived),
           },
         });
       }
       addedTax = round2(addedTax);
+      extractedTax = round2(extractedTax);
       const total = round2(Number(order.total_amount ?? 0) + addedTax);
-      let schedulesRaised = false;
+      const warnings: string[] = [];
+      if (answered.length < rates.size) {
+        warnings.push(
+          'Parte del IVA ya estaba confirmado y se dejó como estaba: revisa el total de la orden.',
+        );
+      }
       if (addedTax > 0) {
-        schedulesRaised = await this.addTaxToSchedules(
+        const raised = await this.addTaxToSchedules(
           tx,
           order.payment_schedules,
           addedTax,
         );
+        if (raised) {
+          warnings.push('Las cuotas pendientes subieron para incluir el IVA.');
+        } else if (
+          (await tx.purchase_order_payment_schedules.count({
+            where: { purchase_order_id: id },
+          })) > 0
+        ) {
+          warnings.push(
+            'Las cuotas ya estaban pagadas: el IVA quedó como saldo pendiente, sin cuota.',
+          );
+        }
+      }
+      if (addedTax + extractedTax > 0) {
         await tx.purchase_orders.update({
           where: { id },
           data: {
-            tax_amount: round2(Number(order.tax_amount ?? 0) + addedTax),
+            subtotal_amount: round2(Number(order.subtotal_amount ?? 0) - extractedTax),
+            tax_amount: round2(
+              Number(order.tax_amount ?? 0) + addedTax + extractedTax,
+            ),
             total_amount: total,
           },
         });
@@ -5101,11 +5141,13 @@ export class PurchaseOrdersService {
         });
       }
       return {
-        lines: answered.map((l) => ({ line_id: l.id, tax_rate: rates.get(l.id)! })),
+        lines: answered.map((l) => ({
+          line_id: l.id,
+          tax_rate: rates.get(l.id)!,
+          prices_include_tax: withTaxInside.has(l.id),
+        })),
         total_amount: total,
-        warning: schedulesRaised
-          ? 'Las cuotas pendientes subieron para incluir el IVA.'
-          : null,
+        warning: warnings.join(' ') || null,
       };
     }, PO_TX_OPTIONS);
 
@@ -5147,6 +5189,8 @@ export class PurchaseOrdersService {
     // La lectura y la validación van en la misma transacción que la escritura:
     // fuera de ella dos aprobaciones concurrentes podrían pasar ambas el guard.
     const result = await this.prisma.$transaction(async (tx) => {
+      // Una edición simultánea no puede meter una línea sin IVA tras el control.
+      await lockPurchaseOrderRow(tx as unknown as Prisma.TransactionClient, id);
       const order = await this.loadOrderOrFail(tx, id);
       this.assertTransition(order, purchase_order_status_enum.approved);
       await this.assertTaxConfirmed(tx, id);

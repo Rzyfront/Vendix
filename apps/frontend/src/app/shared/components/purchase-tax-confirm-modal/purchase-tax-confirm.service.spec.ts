@@ -105,6 +105,30 @@ describe('PurchaseTaxConfirmService', () => {
     ]);
   });
 
+  it('«El costo ya incluye IVA» no sube el total y viaja solo en las líneas con IVA', async () => {
+    const save = jasmine.createSpy('save').and.returnValue(of({}));
+    let calls = 0;
+    service
+      .approve(() => (++calls === 1 ? throwError(() => taxError) : of('ok')), save)
+      .subscribe();
+    await settle();
+    const toggle = () => modal()?.querySelector<HTMLButtonElement>('app-toggle button');
+    expect(toggle()).toBeNull();
+    buttons('No lleva')[1].click(); // Arroz
+    buttons('19 %')[2].click(); // Aceite
+    await settle();
+    toggle()!.click();
+    await settle();
+    expect(modal()?.textContent).toContain('Costo sin IVA: $1000');
+    expect(modal()?.textContent).toContain('Costo con IVA: $500');
+    expect(document.body.querySelector('[data-testid="tax-confirm-total"]')?.textContent?.trim()).toBe('$1500');
+    buttons('Guardar y aprobar')[0].click();
+    expect(save).toHaveBeenCalledOnceWith([
+      { line_id: 1, tax_rate: 0 },
+      { line_id: 2, tax_rate: 19, prices_include_tax: true },
+    ]);
+  });
+
   it('cerrar sin responder no guarda ni aprueba', async () => {
     const save = jasmine.createSpy('save');
     const approve = jasmine.createSpy('approve').and.returnValue(throwError(() => taxError));

@@ -1,11 +1,13 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsInt,
   IsNumber,
+  IsOptional,
   Max,
   Min,
   ValidateNested,
@@ -22,6 +24,13 @@ export class LineTaxAnswerDto {
   @Min(0)
   @Max(100)
   tax_rate: number;
+
+  @ApiPropertyOptional({
+    description: 'El costo guardado ya traía el IVA adentro: se extrae y el total no cambia',
+  })
+  @IsOptional()
+  @IsBoolean()
+  prices_include_tax?: boolean;
 }
 
 /** Respuesta a «¿Esta compra lleva IVA?» de las líneas sin confirmar. */
