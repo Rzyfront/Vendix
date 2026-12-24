@@ -346,6 +346,7 @@ describe('POS con el selector de adiciones abierto (QUI-1325)', () => {
     Object.assign(pos, {
       ...Object.fromEntries(SHELL_FLAGS.map((flag) => [flag, () => false])),
       cartState: () => ({ items: [{}] }),
+      tableLayout: () => false,
       productSelectionList: () => [
         catalog(() => null, false),
         catalog(optionSelector, true),

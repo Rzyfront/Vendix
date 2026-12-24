@@ -221,7 +221,12 @@ describe('Venta en tabla (QUI-1224)', () => {
   function comparable(state: CartState): unknown {
     return JSON.parse(
       JSON.stringify({
-        items: state.items.map(({ id: _id, addedAt: _added, ...line }) => line),
+        // Sumar unidades a una línea deja la marca «precio editado» en `false`;
+        // agregarlas juntas la deja ausente. El cobro solo mira si es `true`.
+        items: state.items.map(({ id: _id, addedAt: _added, ...line }) => ({
+          ...line,
+          isPriceOverridden: line.isPriceOverridden === true,
+        })),
         summary: state.summary,
       }),
     );
@@ -313,6 +318,28 @@ describe('Venta en tabla (QUI-1224)', () => {
     press('ArrowDown');
     expect(press('Delete')).toBeTrue();
     expect(TestBed.inject(PosCartService).getCurrentState().items.length).toBe(0);
+  });
+
+  it('el precio se escribe en la línea solo si el producto y el cajero lo permiten', async () => {
+    const fixture = await mount(SaleHost);
+    const doc = fixture.componentInstance.document();
+    const cart = TestBed.inject(PosCartService);
+    await fixture.componentInstance.search().onAddToCart(RICE);
+    await fixture.componentInstance.search().onAddToCart({ ...OIL, allow_pos_price_override: true });
+    const [oil, rice] = cart.getCurrentState().items;
+    // Sin el permiso `store:pos:price_override`, ninguno se edita.
+    expect(doc.canTypePrice(oil)).toBeFalse();
+    spyOn(doc, 'canOverridePrices').and.returnValue(true);
+    expect(doc.canTypePrice(oil)).toBeTrue();
+    expect(doc.canTypePrice(rice)).toBeFalse();
+    doc.commitTypedPrice(oil);
+    expect(cart.getCurrentState().items[0].isPriceOverridden).not.toBeTrue();
+    doc.onPriceTyped(oil, 10000);
+    doc.commitTypedPrice(oil);
+    await settle(fixture);
+    const edited = cart.getCurrentState().items[0];
+    expect(edited.finalPrice).toBe(10000);
+    expect(edited.isPriceOverridden).toBeTrue();
   });
 
   it('el encabezado plegado resume cliente, tipo de venta y forma de pago', async () => {
