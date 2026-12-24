@@ -4139,6 +4139,17 @@ describe('PosCartService — orden guardada con cajas y unidades sueltas (QUI-12
     expect(again.summary.total).toBe(40000);
   });
 
+  it('caja sin precio escrito + unidad suelta: $36.000, y la segunda suelta suma a la suelta', async () => {
+    await saveAndOpen();
+    const state = await add();
+    expect(lines(state)).toEqual([[1, 6000], [1, 30000]]);
+    expect(state.summary.total).toBe(36000);
+
+    const again = await add();
+    expect(lines(again)).toEqual([[2, 6000], [1, 30000]]);
+    expect(again.summary.total).toBe(42000);
+  });
+
   it('la orden abierta recuerda la caja y la devuelve al servidor', async () => {
     const opened = await saveAndOpen(28000);
     expect(opened.items[0]).toEqual(
