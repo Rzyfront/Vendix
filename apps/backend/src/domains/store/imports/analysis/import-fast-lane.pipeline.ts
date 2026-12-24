@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
 import { VendixHttpException } from '@common/errors';
-import { S3Service } from '@common/services/s3.service';
+import { S3Service, isS3NotFoundError } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { detectedFormatRefusal } from '../common/import-scope';
 import { importFormatOffMessage } from '../contracts/import-decisions';
@@ -12,6 +12,7 @@ import { writeNativePageTexts } from '../extract/document/page-range.preparer';
 import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor';
 import {
   IMPORT_ROW_LIMIT_OPTIONS,
+  ImportExtractError,
   importRunRowLimit,
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
@@ -39,6 +40,8 @@ import {
   ImportAnalysisCancelledError,
   ImportAnalysisPipeline,
   ImportAnalysisUnreadableError,
+  UPLOAD_GONE_MESSAGE,
+  downloadSource,
   readingStorage,
   type ImportAnalysisContext,
   type ImportAnalysisResult,
@@ -60,7 +63,6 @@ const ALL_UNREADABLE_MESSAGE =
   'No pudimos leer ninguno de los archivos. Revisa que no estén dañados y súbelos en Excel, CSV o texto con columnas.';
 const PDF_UNREADABLE_MESSAGE =
   'No pudimos abrir este PDF. Revisa que no esté dañado ni protegido con contraseña.';
-const UPLOAD_GONE_MESSAGE = 'Este archivo ya no está guardado. Súbelo de nuevo.';
 const NO_SOURCES_MESSAGE =
   'No encontramos archivos guardados para analizar. Vuelve a subirlos.';
 
@@ -474,6 +476,8 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       version = verified.s3_version_id;
     } catch (error) {
       if (error instanceof VendixHttpException) return error.message;
+      // It was there a moment ago.
+      if (isS3NotFoundError(error)) return UPLOAD_GONE_MESSAGE;
       throw error;
     }
     const stored = await this.prisma.import_sources.updateMany({
@@ -502,12 +506,17 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     if (!source.s3_key) {
       return this.unreadable(source, 'file_unreadable', ALL_UNREADABLE_MESSAGE);
     }
-    const key = source.s3_key;
     if (source.storage_status === 'pending_upload') {
-      const refusal = await this.confirmUpload(run, source, key);
+      const refusal = await this.confirmUpload(run, source, source.s3_key);
       if (refusal) return this.unreadable(source, 'file_unreadable', refusal);
     }
-    const buffer = await readingStorage(() => this.s3.downloadFile(key));
+    let buffer: Buffer;
+    try {
+      buffer = await downloadSource(this.s3, source);
+    } catch (error) {
+      if (error instanceof ImportExtractError) return this.unreadable(source, error.code, error.message);
+      throw error;
+    }
     const verification = await verifyImportSource(
       { buffer, file_name: source.file_name, mime: source.mime },
       { signal },

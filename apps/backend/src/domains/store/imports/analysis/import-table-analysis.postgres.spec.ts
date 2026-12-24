@@ -1508,6 +1508,67 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await review(a, only)).toMatchObject({ confirm_mode: 'save_only' });
   });
 
+  it('u6-21a · una hoja oculta de más de 100.000 filas se cuenta entera y no frena lo visible', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': withHidden({ Costos: COSTS(120_000), Productos: [PRODUCT_HEADERS, ...products(3, 9_100)] }, 'Costos'),
+    });
+    expect(await runOf(run)).toMatchObject({ status: 'ready' });
+    expect((await tablesOf(run)).map((t) => [t.locator, t.unsupported_kind, t.row_ledger])).toEqual([
+      ['Productos', null, { received: 3, first_row: 2, last_row: 4, discarded: [] }],
+      ['Costos', 'hidden_sheet', { received: 120_000, first_row: 2, last_row: 120_001, discarded: [] }],
+    ]);
+    expect(await rowsOf(run)).toHaveLength(3);
+  });
+
+  it('u6-21a · un archivo que queda con problema conserva su cuenta y su marca de nómina, y no reemplaza a nadie', async () => {
+    const run = await analyzed(a, { 'lista.csv': csv([PRODUCT_HEADERS, ...products(3, 9_200)]) });
+    const [original] = await sourcesOf(run);
+    const nomina = withHidden({ Portada: [], Nómina: [['Nombre', 'Cédula', 'Cargo', 'Salario'], ['Ana', '1020304050', 'Cajera', 1_800_000]] }, 'Nómina');
+    const corrected = await addFile(a, run, 'corregido.xlsx', nomina, original.id);
+    const totals = await addFile(a, run, 'totales.csv', csv([PRODUCT_HEADERS, ['Total', '', 26_466]]));
+    expect((await runOf(run)).error_detail.sources.map((p: Row) => [p.source_id, p.code])).toEqual([
+      [Number(corrected), 'file_unreadable'],
+      [Number(totals), 'file_unreadable'],
+    ]);
+    expect((await tablesOf(run)).map((t) => [t.source_id, t.status, t.is_payroll, t.row_ledger.received])).toEqual([
+      [original.id, expect.stringMatching(/^(pending|ready|mapped)$/), false, 3],
+      [Number(corrected), 'unsupported', true, 1],
+      [Number(totals), 'skipped', false, 1],
+    ]);
+    expect(await liveTables(run)).toHaveLength(3);
+    expect(await rowsOf(run)).toHaveLength(3);
+    // A later correction that can be read takes the place of both.
+    await addFile(a, run, 'bueno.csv', csv([PRODUCT_HEADERS, ...products(4, 9_200)]), Number(corrected));
+    expect(await rowsOf(run)).toHaveLength(4);
+  });
+
+  it('u6-21a · si la segunda lectura no trae las filas contadas, el análisis falla y se avisa', async () => {
+    const service = app.get(ImportTableAnalysisService) as any;
+    const { alerts, writeSource } = service;
+    const capture = jest.fn();
+    service.alerts = { capture };
+    const session = TableNormalizerSession.prototype as any;
+    const { emit } = session;
+    let spy: jest.SpyInstance | undefined;
+    service.writeSource = function (...args: unknown[]) {
+      spy = jest.spyOn(session, 'emit').mockImplementation(function (this: unknown, ...row: any[]) {
+        return row[1].row_number === 7 ? undefined : emit.apply(this, row);
+      });
+      return writeSource.apply(this, args);
+    };
+    try {
+      const run = await upload(a, { 'lista.csv': csv([PRODUCT_HEADERS, ...products(6, 9_300)]) });
+      await expect(work(jobOf(a, run, 0))).rejects.toThrow();
+      expect(await runOf(run)).toMatchObject({ status: 'failed' });
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(capture.mock.calls[0][0].details).toMatchObject({ read: 6, accounted: 5 });
+    } finally {
+      spy?.mockRestore();
+      service.alerts = alerts;
+      delete service.writeSource;
+    }
+  });
+
   it('u6-21a · R6 · un Excel de 6 MB subido por enlace directo se verifica, queda guardado y se analiza; el que no llegó lo dice', async () => {
     const long = 'x'.repeat(1_100);
     const big = csv([[...PRODUCT_HEADERS, 'Descripción'], ...products(6_000, 20_000).map((p) => [...p, long])]);

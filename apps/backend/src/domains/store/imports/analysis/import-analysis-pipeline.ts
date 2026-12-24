@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { VendixHttpException } from '@common/errors';
 import { isS3NotFoundError } from '@common/services/s3.service';
 import type { StageProgress } from '../contracts/imports-contract';
+import { ImportExtractError } from '../extract/tabular/tabular-limits';
 import type { ImportRunRow } from '../runs/import-run.view';
 import type { ImportAiWork } from './ai-estimate.port';
 import {
@@ -87,6 +89,32 @@ export async function readingStorage<T>(read: () => Promise<T>): Promise<T> {
     if (error instanceof VendixHttpException || isS3NotFoundError(error)) throw error;
     throw new ImportAnalysisStorageError(error);
   }
+}
+
+export const UPLOAD_GONE_MESSAGE = 'Este archivo ya no está guardado. Súbelo de nuevo.';
+const UPLOAD_CHANGED_MESSAGE = 'Este archivo cambió después de subirlo. Súbelo de nuevo.';
+
+/**
+ * The bytes of a file of the run: exactly the ones that were announced and
+ * checked, whatever was uploaded to its key since then. A file that is gone or
+ * is another one is a problem of that file (`ImportExtractError`), never of
+ * the run.
+ */
+export async function downloadSource(
+  s3: { downloadFile(key: string): Promise<Buffer> },
+  source: { s3_key: string | null; sha256?: string },
+): Promise<Buffer> {
+  let buffer: Buffer;
+  try {
+    buffer = await readingStorage(() => s3.downloadFile(source.s3_key as string));
+  } catch (error) {
+    if (isS3NotFoundError(error)) throw new ImportExtractError('unreadable', UPLOAD_GONE_MESSAGE);
+    throw error;
+  }
+  if (source.sha256 && createHash('sha256').update(buffer).digest('hex') !== source.sha256.toLowerCase()) {
+    throw new ImportExtractError('unreadable', UPLOAD_CHANGED_MESSAGE);
+  }
+  return buffer;
 }
 
 /**

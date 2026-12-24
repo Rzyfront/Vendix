@@ -41,7 +41,7 @@ import {
   type StagingRunRecord,
 } from '../staging/staging.types';
 import type { FastLaneSourceRow } from './analysis-sources';
-import { ImportAnalysisCancelledError, readingStorage } from './import-analysis-pipeline';
+import { ImportAnalysisCancelledError, downloadSource } from './import-analysis-pipeline';
 import {
   ImportAnalysisAlertPort,
   ImportCascadePort,
@@ -197,14 +197,15 @@ export class ImportTableAnalysisService {
         const { tables, head } = await this.readLayouts(run, source, stages, signal);
         // Only hidden sheets: the file is kept with them, but it corrects no other.
         const hidden = tables.some((t) => t.set_aside === 'hidden_sheet') && !source.replaces.length;
+        // What was counted is kept even when the file is a problem: it is still
+        // stored, and downloading it may need the payroll permission.
+        layouts.push(...tables);
         if (hidden || tables.some((t) => !t.set_aside)) {
-          layouts.push(...tables);
           if (head) heads.set(source.row.id, head);
         } else {
           problems.push({ source_id: source.row.id, code: 'file_unreadable', message: EMPTY_FILE_MESSAGE });
         }
       } catch (error) {
-        if (error instanceof ImportRowCountError) this.alertRowCount(run, error);
         if (error instanceof ImportRowLimitError) {
           return { problems, fits: true, row_limit: error.row_limit };
         }
@@ -258,7 +259,7 @@ export class ImportTableAnalysisService {
     stages: AnalysisStages,
     signal: AbortSignal,
   ): Promise<{ tables: TableLayout[]; head: string | null }> {
-    const buffer = await this.download(source);
+    const buffer = await downloadSource(this.s3, source.row);
     let read = await this.collectLayouts(run, source, buffer, stages, signal);
     // The declared types of a profile come from the headers of the first
     // chunk; a table that starts later is read once more with its own.
@@ -319,7 +320,7 @@ export class ImportTableAnalysisService {
       });
       const accounted = read.reduce((sum, r) => sum + rowsWithValueOf(r.table, r.entry), 0);
       if (accounted !== part.value_rows || !read.every((r) => isWholeLedger(r.row_ledger))) {
-        throw new ImportRowCountError({
+        throw this.rowCountError(run, {
           source_id: source.row.id,
           table_key: part.raw_key,
           read: part.value_rows ?? null,
@@ -349,14 +350,16 @@ export class ImportTableAnalysisService {
   }
 
   /**
-   * The file chunk by chunk, normalized. Both readings go through here with
-   * the same options, so they give the same rows with the same numbers.
+   * The file chunk by chunk, normalized. Both readings go through here, so
+   * they give the same rows with the same numbers; the second one leaves out
+   * the hidden sheets, which have no rows to write.
    */
   private async *normalized(
     run: StagingRunRecord,
     source: TabularSource,
     buffer: Buffer,
     signal: AbortSignal,
+    skipHidden = false,
   ): AsyncGenerator<NormalizedPart> {
     const detected = source.verification.detected;
     if (!detected) return;
@@ -376,7 +379,7 @@ export class ImportTableAnalysisService {
     const sessions = new Map<string, { session: TableNormalizerSession; locator: string; native?: number[]; hidden?: true }>();
     for await (const chunk of extractor.extract(
       { ...meta, buffer },
-      { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal },
+      { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal, skipHidden },
     )) {
       // Free text inside a Word or a ZIP: only the AI lane reads it.
       if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) continue;
@@ -463,17 +466,15 @@ export class ImportTableAnalysisService {
     return fresh;
   }
 
-  private async download(source: TabularSource): Promise<Buffer> {
-    return readingStorage(() => this.s3.downloadFile(source.row.s3_key as string));
-  }
-
-  private alertRowCount(run: StagingRunRecord, error: ImportRowCountError): void {
+  /** Tells the platform and hands back the error the analysis ends with. */
+  private rowCountError(run: StagingRunRecord, table: ImportRowCountError['table']): ImportRowCountError {
+    const error = new ImportRowCountError(table);
     this.alerts.capture({
       source: 'job',
       process: 'import-analyze · recuento de filas',
       errorType: 'IMPORT_ANALYSIS_ROW_COUNT',
       severity: 'critical',
-      title: 'El importador perdió filas al leer un archivo',
+      title: 'El importador perdió o repitió filas al leer un archivo',
       message: error.message,
       details: { run_id: run.id, ...error.table },
       storeId: run.store_id,
@@ -481,6 +482,7 @@ export class ImportTableAnalysisService {
       groupKey: 'import-analysis-row-count',
       context: { module: 'Importador', action: 'recuento de filas del análisis (D21)', origin: 'job:importador/analisis' },
     });
+    return error;
   }
 
   // ─── Classification ───────────────────────────────────────────────────────
@@ -592,7 +594,7 @@ export class ImportTableAnalysisService {
     stages: AnalysisStages,
     signal: AbortSignal,
   ): Promise<void> {
-    const open = new Map<string, { table: StagedTable; from: number; before: number; buffer: StagingExtractedRow[] }>();
+    const open = new Map<string, { table: StagedTable; from: number; before: number; read: number; buffer: StagingExtractedRow[] }>();
     for (const table of tables) {
       const id = await this.staging.ensureTable(run, {
         source_id: source.row.id,
@@ -602,7 +604,7 @@ export class ImportTableAnalysisService {
       });
       if (id === null) throw new ImportAnalysisCancelledError();
       const from = await this.staging.resumeFrom(run, id);
-      if (from < table.last_row_number) open.set(table.normalized_key, { table, from, before: 0, buffer: [] });
+      if (from < table.last_row_number) open.set(table.normalized_key, { table, from, before: 0, read: 0, buffer: [] });
       else await stages.advance(table.rows);
     }
     if (!open.size) return;
@@ -617,11 +619,12 @@ export class ImportTableAnalysisService {
       entry.before = 0;
       entry.buffer = [];
     };
-    const buffer = await this.download(source);
-    for await (const part of this.normalized(run, source, buffer, signal)) {
+    const buffer = await downloadSource(this.s3, source.row);
+    for await (const part of this.normalized(run, source, buffer, signal, true)) {
       for (const batch of part.batches) {
         const entry = open.get(batch.table_key);
         if (!entry) continue;
+        entry.read += batch.rows.length;
         for (const row of batch.rows) {
           if (row.row_number <= entry.from) {
             entry.before++;
@@ -632,7 +635,14 @@ export class ImportTableAnalysisService {
         }
       }
     }
-    for (const entry of open.values()) await flush(entry);
+    for (const entry of open.values()) {
+      await flush(entry);
+      // What is written is what was counted, not one row more or less.
+      const { table_key, rows } = entry.table;
+      if (entry.read !== rows) {
+        throw this.rowCountError(run, { source_id: source.row.id, table_key, read: rows, accounted: entry.read });
+      }
+    }
   }
 
   // ─── Validation and corrected files ───────────────────────────────────────
@@ -676,7 +686,7 @@ export class ImportTableAnalysisService {
       if (!source.replaces.length || !fresh.length) continue;
       const rows = (await this.prisma.import_tables.findMany({
         where: { run_id: run.id, source_id: { in: [source.row.id, ...source.replaces] }, is_manual: false },
-        select: { id: true, source_id: true, table_key: true, locator: true, column_map: true, decided_by: true },
+        select: { id: true, source_id: true, table_key: true, locator: true, column_map: true, decided_by: true, unsupported_kind: true },
         orderBy: { id: 'asc' },
       })) as ReplacedTable[];
       const keyOf = new Map(
@@ -691,7 +701,8 @@ export class ImportTableAnalysisService {
         const taken = new Set(before.map((t) => keyOf.get(replacedBy(t) ?? '')));
         const pairs = pairTables(
           fresh.filter((t) => !taken.has(t.table_key)),
-          before.filter((t) => !isStagingTableReplaced(t)),
+          // A hidden sheet has no rows nor choices to hand over.
+          before.filter((t) => !isStagingTableReplaced(t) && t.unsupported_kind !== 'hidden_sheet'),
         );
         for (const [table, twin] of pairs) out.twins.set(refOf(table), [...(out.twins.get(refOf(table)) ?? []), twin]);
       }
@@ -734,6 +745,7 @@ interface ReplacedTable {
   locator: string | null;
   column_map: unknown;
   decided_by: unknown;
+  unsupported_kind: string | null;
 }
 
 interface ReplacedTables {

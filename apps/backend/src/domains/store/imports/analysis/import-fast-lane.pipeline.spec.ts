@@ -642,7 +642,7 @@ describe('ImportFastLanePipeline · archivos de más de 5 MB (u6-21a)', () => {
   it.each([
     ['no terminó de subir', null, 'El archivo no terminó de subir. Intenta de nuevo.'],
     ['llegó con otro tamaño', Buffer.from('sku,nombre\n'), 'El archivo subido no tiene el tamaño anunciado. Súbelo de nuevo.'],
-    ['llegó otro del mismo tamaño', Buffer.from(CSV.toString().replace('Camisa', 'Gorras')), expect.stringMatching(/\S/)],
+    ['llegó otro del mismo tamaño', Buffer.from(CSV.toString().replace('Camisa', 'Gorras')), 'El archivo subido no coincide con el anunciado (su huella sha256 es distinta). Súbelo de nuevo.'],
   ])('si %s, se dice en ese archivo y los demás se analizan; si era el único, el análisis dice por qué', async (_name, arrived, message) => {
     const h = harness([upload(1, CSV, arrived), csv(2)]);
     expect(await h.analyze()).toMatchObject({
@@ -655,6 +655,21 @@ describe('ImportFastLanePipeline · archivos de más de 5 MB (u6-21a)', () => {
     const alone = harness([upload(1, CSV, arrived)]);
     await expect(alone.analyze()).rejects.toMatchObject({ name: 'ImportAnalysisUnreadableError', userMessage: message });
     expect(alone.s3.downloadFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['se borra al calcular su sha256', 'hashObject', 'Este archivo ya no está guardado. Súbelo de nuevo.'],
+    ['se borra antes de leerlo', 'downloadFile', 'Este archivo ya no está guardado. Súbelo de nuevo.'],
+    ['se cambia antes de leerlo', 'downloadFile', 'Este archivo cambió después de subirlo. Súbelo de nuevo.'],
+  ] as const)('si después de comprobarlo %s, es problema de ese archivo y los demás se analizan', async (what, call, message) => {
+    const h = harness([upload(1, CSV), csv(2)]);
+    if (what.startsWith('se cambia')) h.s3.downloadFile.mockResolvedValueOnce(Buffer.from('sku,nombre\nZZ,Otro\n') as never);
+    else h.s3[call].mockRejectedValueOnce(Object.assign(new Error('gone'), { name: 'NoSuchKey' }) as never);
+    expect(await h.analyze()).toMatchObject({
+      status: 'ready',
+      error_detail: { sources: [{ source_id: 1, code: 'file_unreadable', message }] },
+    });
+    expect(h.analysed()).toEqual([[2, []]]);
   });
 
   it('el reintento del job lo encuentra guardado y no lo verifica otra vez', async () => {
