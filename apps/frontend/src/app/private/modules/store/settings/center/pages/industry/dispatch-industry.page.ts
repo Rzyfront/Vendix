@@ -1,12 +1,18 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 
+import type { CarrierTariffMode } from '../../../../../../../core/models/store-settings.interface';
+import { InputComponent } from '../../../../../../../shared/components/input/input.component';
 import { DispatchSettingsForm } from '../../../general/components/dispatch-settings-form/dispatch-settings-form.component';
-import { SettingLinkComponent } from '../../components/setting-link.component';
+import { SettingChoiceComponent, type SettingChoiceOption } from '../../components/setting-choice.component';
 import { SettingRowComponent } from '../../components/setting-row.component';
 import { SettingsGroupComponent } from '../../components/settings-group.component';
 import { SettingsPageStateComponent } from '../../components/settings-page-state.component';
 import { openGroupIds } from '../../settings-open-groups';
 import { StoreSettingsDraft } from '../../store-settings-draft';
+
+/** The server takes up to 10 digits. */
+const MAX_AMOUNT = 9_999_999_999;
 
 /** Industria › Despachos: cómo se entrega un pedido y la tarifa del repartidor. */
 @Component({
@@ -14,8 +20,10 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    FormsModule,
     DispatchSettingsForm,
-    SettingLinkComponent,
+    InputComponent,
+    SettingChoiceComponent,
     SettingRowComponent,
     SettingsGroupComponent,
     SettingsPageStateComponent,
@@ -36,17 +44,30 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
           </app-settings-group>
         }
         @if (open().has('reparto')) {
-          <app-settings-group label="Reparto" [titled]="false">
+          <app-settings-group label="Reparto">
             <app-setting-row
               settingId="tarifa-repartidor"
               name="Tarifa del repartidor"
-              hint="Cuánto gana por entrega"
+              hint="Para quien no tiene una propia"
+              layout="field"
             >
-              <app-setting-link
-                route="/admin/settings/general/logistica"
-                fragment="section-reparto"
-                name="Tarifa del repartidor"
+              <app-setting-choice
+                ariaLabel="Tarifa del repartidor"
+                [options]="modes"
+                [value]="tariff().mode"
+                (changed)="setMode($event)"
               />
+            </app-setting-row>
+            <app-setting-row
+              settingId="tarifa-repartidor-monto"
+              entry="tarifa-repartidor"
+              name="Monto"
+              [hint]="tariff().mode === 'per_route' ? 'Por ruta cerrada' : 'Por parada entregada'"
+              [warning]="amountError()"
+            >
+              <div class="w-32" role="group" aria-labelledby="tarifa-repartidor-monto-nombre">
+                <app-input [currency]="true" [ngModel]="typed()" (ngModelChange)="setAmount($event)" />
+              </div>
             </app-setting-row>
           </app-settings-group>
         }
@@ -57,4 +78,32 @@ import { StoreSettingsDraft } from '../../store-settings-draft';
 export class DispatchIndustryPage {
   protected readonly draft = inject(StoreSettingsDraft);
   protected readonly open = openGroupIds();
+
+  protected readonly modes: readonly SettingChoiceOption<CarrierTariffMode>[] = [
+    { value: 'per_stop', label: 'Por parada' },
+    { value: 'per_route', label: 'Por ruta' },
+  ];
+  protected readonly tariff = computed(() => this.draft.carrier().default_tariff);
+  /** What is on the field; the saved amount again after discarding. */
+  protected readonly typed = linkedSignal<number, number>({
+    source: () => this.draft.revision(),
+    computation: () => Number(this.tariff().amount) || 0,
+  });
+  protected readonly amountError = computed(() =>
+    this.typed() >= 0 && this.typed() <= MAX_AMOUNT ? '' : 'Escribe un monto válido',
+  );
+
+  protected setMode(mode: CarrierTariffMode): void {
+    this.draft.update('carrier', { default_tariff: { ...this.tariff(), mode } });
+  }
+
+  /** Money travels as text with two decimals, never as a float. */
+  protected setAmount(value: unknown): void {
+    this.typed.set(Number(value) || 0);
+    this.draft.setValid('tarifa-repartidor', !this.amountError());
+    if (this.amountError()) return;
+    this.draft.update('carrier', {
+      default_tariff: { ...this.tariff(), amount: this.typed().toFixed(2) },
+    });
+  }
 }

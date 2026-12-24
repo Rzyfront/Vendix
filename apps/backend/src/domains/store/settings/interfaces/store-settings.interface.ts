@@ -604,6 +604,9 @@ export interface StoreSettings {
   // Dispatch - DSD route / dispatch behavior toggles
   dispatch?: DispatchSettings;
 
+  // Carrier - Default tariff of the carriers without one of their own
+  carrier?: CarrierSettings;
+
   // Restaurant - restaurant suite behavior toggles
   restaurant?: RestaurantSettings;
 
@@ -1670,6 +1673,16 @@ export interface MembershipSettings {
    * Default `2`.
    */
   re_entry_window_hours?: number;
+}
+
+/** Read by `CarrierDeliveryService`; absent = the carrier earns 0. */
+export interface CarrierSettings {
+  default_tariff?: {
+    mode: 'per_stop' | 'per_route';
+    /** Decimal string, never a float. */
+    amount: string;
+    currency?: string;
+  };
 }
 
 // ============================================================================

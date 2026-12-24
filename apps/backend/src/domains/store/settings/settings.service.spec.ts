@@ -951,6 +951,32 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
     });
   });
 
+  describe('sección carrier: tarifa por defecto del repartidor (QUI-1228)', () => {
+    const tariff = { mode: 'per_route', amount: '12500.50', currency: 'COP' };
+
+    it('se guarda y deja lo demás como estaba', async () => {
+      sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+      let stored: any = { ...STORED_WITH_CASH_REGISTER_ON, dispatch: { order_state_update_mode: 'live' } };
+      prisma.store_settings.findUnique.mockImplementation(async () => ({ store_id: STORE_ID, settings: stored }));
+      prisma.store_settings.upsert.mockImplementation(async ({ update }: any) => {
+        stored = update.settings;
+        return { store_id: STORE_ID, settings: stored };
+      });
+      await service.updateSettings({ carrier: { default_tariff: tariff } } as any);
+      expect(stored.carrier).toEqual({ default_tariff: tariff });
+      expect(stored.dispatch.order_state_update_mode).toBe('live');
+      expect(stored.pos.cash_register.enabled).toBe(true);
+    });
+
+    it('rechaza un modo desconocido y un valor negativo', async () => {
+      const check = (default_tariff: unknown) =>
+        validate(plainToInstance(UpdateSettingsDto, { carrier: { default_tariff } }));
+      expect(await check(tariff)).toEqual([]);
+      expect(await check({ ...tariff, mode: 'por-kilo' })).toHaveLength(1);
+      expect(await check({ ...tariff, amount: '-1' })).toHaveLength(1);
+    });
+  });
+
   // ------------------------------------------------ sección hotelería (H0.5)
 
   /**
