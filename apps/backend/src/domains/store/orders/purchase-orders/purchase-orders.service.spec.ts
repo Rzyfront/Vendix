@@ -981,6 +981,54 @@ describe('PurchaseOrdersService.receive()', () => {
         });
       });
 
+      describe('centavos de una línea quitada o recalculada se van con ella', () => {
+        const SALT = line(2, 10, 'Sal', 1, 50);
+        // $50 × 1.000 con $100,01 de descuento: neto exacto $49.899,99.
+        const discounted = {
+          ...line(1, 9, 'Arroz', 1000, 49.9),
+          discount_amount: 100.01,
+        };
+        // $33,333333 × 9.000 = $300.000; el unitario guardado da $299.999,70.
+        const thirds = line(1, 9, 'Arroz', 9000, 33.3333);
+        const planWith = async (rows: any[], total_amount: number, item: any) => {
+          setup({ total_amount, purchase_order_items: rows });
+          return service.planDraftEdit(PO_ID, { items: [item] });
+        };
+
+        it.each([
+          ['quitar la del descuento', discounted, 49949.99, { product_id: 9, quantity: 0 }, 50],
+          [
+            'dejarla en $50 sin descuento',
+            discounted,
+            49949.99,
+            { product_id: 9, unit_price: 50, discount_percentage: 0 },
+            50050,
+          ],
+          ['quitar la de $33,333333', thirds, 300050, { product_id: 9, quantity: 0 }, 50],
+        ])('%s', async (_name, row, total, item, expected) => {
+          expect((await planWith([row, SALT], total, item)).total_after).toBe(expected);
+        });
+
+        it.each([
+          ['con descuento', discounted, 49949.99],
+          ['de $33,333333', thirds, 300050],
+        ])('editar la otra conserva los de la línea %s', async (_name, row, total) => {
+          const plan = await planWith([row, SALT], total, { product_id: 10, quantity: 2 });
+          expect(plan.total_after).toBe(Math.round((total + 50) * 100) / 100);
+        });
+
+        it('con las dos: cada una se lleva solo lo suyo', async () => {
+          const rows = [discounted, { ...thirds, id: 2, product_id: 10 }];
+          const total = 349899.99;
+          expect(
+            (await planWith(rows, total, { product_id: 9, quantity: 0 })).total_after,
+          ).toBe(300000);
+          expect(
+            (await planWith(rows, total, { product_id: 10, quantity: 0 })).total_after,
+          ).toBe(49899.99);
+        });
+      });
+
       it('cambiar solo la nota se ve en el antes y después', async () => {
         setup();
         const plan = await service.planDraftEdit(PO_ID, {

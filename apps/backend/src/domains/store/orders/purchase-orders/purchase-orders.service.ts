@@ -34,10 +34,10 @@ import {
   DraftHeaderChange,
   DraftLineChange,
   describeTax,
+  keptRounding,
   matchDraftLines,
   repriceLine,
   retaxLine,
-  roundingSlack,
   savedLineNetTotal,
   savedLinePricing,
   savedLineSnapshot,
@@ -4539,19 +4539,20 @@ export class PurchaseOrdersService {
         }
       });
       // Centavos que el total ya traía por líneas que solo guardan el unitario
-      // redondeado: se conservan, o editar otra línea movería el total.
+      // redondeado: los de las líneas que no cambian se conservan, o editar otra
+      // movería el total; los de una quitada o recalculada se van con ella.
       const rounding =
         plan.total_before -
         existing.reduce(
           (s, l) => s + savedLineNetTotal(l) + Number(l.tax_amount ?? 0),
           shippingCost,
         );
-      const slack = existing.reduce(
-        (s, l) => s + roundingSlack(Number(l.quantity_ordered ?? 0)),
-        0,
+      const changedIds = new Set(
+        writes.flatMap((w) => (w.kind === 'remove' || w.kind === 'update' ? [w.line_id] : [])),
       );
       const subtotal = round2(
-        netPerLine.reduce((s, v) => s + v, 0) + (Math.abs(rounding) <= slack ? rounding : 0),
+        netPerLine.reduce((s, v) => s + v, 0) +
+          keptRounding(existing, (l) => !changedIds.has(l.id), rounding),
       );
       const tax = round2(lines.reduce((s, l) => s + l.tax, 0));
       data.subtotal_amount = subtotal;

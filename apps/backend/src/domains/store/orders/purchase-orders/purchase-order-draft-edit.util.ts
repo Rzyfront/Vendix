@@ -119,6 +119,7 @@ export interface DraftTaxRow {
 
 const isFixed = (tax: DraftTaxRow) => tax.calc_mode === 'fixed_per_unit';
 const round4 = (n: number) => Math.round(n * 10000) / 10000;
+const round2 = (n: number) => Math.round(n * 100) / 100;
 const numberFormat = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 });
 
 export function describeTax(tax: DraftTaxRow, quantity: number): string {
@@ -211,8 +212,64 @@ export function savedLineNetTotal(line: any): number {
 }
 
 /** Lo máximo que se corre una línea por guardar su unitario a 4 decimales. */
-export function roundingSlack(quantity: number): number {
+function roundingSlack(quantity: number): number {
   return quantity * 0.00005 + 0.01;
+}
+
+/** Centavos que la línea puede haber perdido al guardar su unitario redondeado. */
+function maxLineResidue(line: any): number {
+  return Math.floor(Number(line.quantity_ordered ?? 0) * 0.005 + 0.5 + 1e-9) / 100;
+}
+
+/**
+ * Diferencia entre el neto con que se sumó la línea al total y el que se lee de
+ * lo guardado; `null` si lo guardado no alcanza para saberla.
+ */
+function knownLineResidue(line: any): number | null {
+  const saved = savedLineNetTotal(line);
+  const quantity = Number(line.quantity_ordered ?? 0);
+  const base = ((line.purchase_order_item_taxes ?? []) as DraftTaxRow[]).some(
+    (t) => t.taxable_amount != null && Number(t.taxable_amount) === saved,
+  );
+  if (base || !(quantity > 0)) return 0;
+  if (savedLineTaxes(line).some((t) => t.is_inclusive === true)) return null;
+  // El costo se digitó en centavos: se rehace la línea y se comprueba que da el
+  // mismo unitario guardado.
+  const { net, list, discount_per_unit } = savedLinePricing(line);
+  const exact = round2(round2(list) * quantity - discount_per_unit * quantity);
+  return round4(exact / quantity) === round4(net) ? round2(exact - saved) : null;
+}
+
+/**
+ * Centavos que el total de la orden trae y que sus líneas guardadas no muestran,
+ * contando SOLO los de las líneas que no cambian: los de una línea quitada o
+ * recalculada se van con ella.
+ */
+export function keptRounding(
+  lines: any[],
+  unchanged: (line: any) => boolean,
+  rounding: number,
+): number {
+  const rows = lines.map((line) => ({
+    kept: unchanged(line),
+    known: knownLineResidue(line),
+    max: maxLineResidue(line),
+  }));
+  const sum = (list: typeof rows, of: (r: (typeof rows)[number]) => number) =>
+    list.reduce((s, r) => s + of(r), 0);
+  // Más de lo que el redondeo explica: el total guardado no salió de estas líneas.
+  if (Math.abs(rounding) > sum(rows, (r) => r.max) + 0.005) return 0;
+
+  const known = rows.filter((r) => r.known !== null);
+  const unknown = rows.filter((r) => r.known === null);
+  const keptKnown = sum(known.filter((r) => r.kept), (r) => r.known as number);
+  const rest = rounding - sum(known, (r) => r.known as number);
+  // Lo que falta por explicar sale de las líneas dudosas, según su tamaño.
+  const pool = sum(unknown, (r) => r.max) > 0 ? unknown : rows;
+  const poolMax = sum(pool, (r) => r.max);
+  const keptMax = sum(pool.filter((r) => r.kept), (r) => r.max);
+  const share = poolMax > 0 ? (rest * keptMax) / poolMax : 0;
+  return round2(keptKnown + Math.max(-keptMax, Math.min(keptMax, share)));
 }
 
 export interface SavedLinePricing {
