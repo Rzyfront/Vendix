@@ -208,6 +208,17 @@ Verificación (solo lectura): la misma simulación del punto 1 con
 `--resource-arns "arn:aws:s3:::<bucket>/imports-archive/x"`. Rollback: quitar las
 tres declaraciones (deja de poderse confirmar importaciones).
 
+Además, **antes de publicar**, con las credenciales del backend y una clave que no exista:
+
+```bash
+aws s3api head-object --bucket <bucket> --key imports-archive/no-existe   # esperado: 404
+```
+
+Un `HeadObject` no lleva `s3:prefix`, así que la condición de `ImportsArchiveList`
+podría no cumplirse y responder 403 (sin comprobar en AWS). Con 403 ninguna
+importación se puede confirmar: conceder `s3:ListBucket` sobre el bucket sin esa
+condición, solo con aprobación, y repetir el comando.
+
 ## 2. Cifrado por defecto del bucket (solo lectura)
 
 La app fija `ServerSideEncryption: AES256` en `PutObject`, `CopyObject` y en el
