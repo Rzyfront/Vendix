@@ -1330,7 +1330,7 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       // Contabilidad: la deuda se reversa una vez y el abono sale una vez.
       expect(emitted('credit_sale.voided')).toHaveLength(1);
       expect(emitted('refund.completed')).toHaveLength(1);
-      await expect(asStaff(() => orderFlow.reactivateOrder(id))).rejects.toMatchObject({
+      await expect(asStaff(() => orderFlow.reactivateOrder(id, { reason: 'Se retoma' }))).rejects.toMatchObject({
         errorCode: 'ORD_EMPTIED_CONTINUED_001',
       });
     });
