@@ -1913,6 +1913,21 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No se puede completar la conciliación: todavía hay una diferencia. Concilia los movimientos pendientes hasta que la diferencia sea cero.',
   BANK_RECONCILIATION_CASH_METHOD_REJECTED:
     'Este medio de pago no se liquida por una cuenta bancaria (por ejemplo, efectivo), por eso no se le puede asignar una.',
+  BANK_RECONCILIATION_INVALID_PERIOD:
+    'La fecha final debe ser igual o posterior a la inicial.',
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED:
+    'Esta cuenta bancaria no tiene cuenta contable. Asígnala en Contabilidad → Bancos para poder conciliar.',
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED:
+    'Otra cuenta bancaria usa la misma cuenta contable. Asigna una distinta a cada banco para poder comparar los saldos.',
+  BANK_RECONCILIATION_SUPPORT_REQUIRED:
+    'Elige con qué registro de Vendix se cruza este movimiento.',
+  BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE:
+    'Ese registro no se puede cruzar: ya se usó, se anuló o no es de esta cuenta y periodo.',
+  BANK_RECONCILIATION_AMOUNT_MISMATCH:
+    'El valor del banco y el de Vendix no coinciden.',
+  BANK_RECONCILIATION_PENDING_ITEMS: 'Todavía hay movimientos sin cruzar.',
+  ACC_ENTRY_RECONCILED:
+    'Este asiento hace parte de una conciliación bancaria completada y no se puede anular.',
   BANK_TRANSACTION_NOT_FOUND:
     'No encontramos el movimiento bancario. Puede que se haya eliminado.',
   BANK_TRANSACTION_ALREADY_RECONCILED:

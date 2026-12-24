@@ -9,6 +9,9 @@ import {
   BankTransaction,
   BankReconciliation,
   ReconciliationMatch,
+  BankReconciliationCapabilities,
+  ColumnMappingConfig,
+  ReconciliationReview,
   ImportStatementResult,
   AutoMatchResult,
   ApiResponse,
@@ -91,20 +94,26 @@ export class BankReconciliationService {
     );
   }
 
-  importStatement(bank_account_id: number, file: File): Observable<ApiResponse<ImportStatementResult>> {
+  importStatement(bank_account_id: number, file: File, column_mapping?: ColumnMappingConfig): Observable<ApiResponse<ImportStatementResult>> {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('bank_account_id', bank_account_id.toString());
+    if (column_mapping) {
+      formData.append('column_mapping', JSON.stringify(column_mapping));
+    }
     return this.http.post<ApiResponse<ImportStatementResult>>(
       this.getApiUrl('transactions/import'),
       formData,
     );
   }
 
-  previewImport(bank_account_id: number, file: File): Observable<ApiResponse<any>> {
+  previewImport(bank_account_id: number, file: File, column_mapping?: ColumnMappingConfig): Observable<ApiResponse<any>> {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('bank_account_id', bank_account_id.toString());
+    if (column_mapping) {
+      formData.append('column_mapping', JSON.stringify(column_mapping));
+    }
     return this.http.post<ApiResponse<any>>(
       this.getApiUrl('transactions/import/preview'),
       formData,
@@ -114,6 +123,19 @@ export class BankReconciliationService {
   deleteTransaction(id: number): Observable<ApiResponse<null>> {
     return this.http.delete<ApiResponse<null>>(
       this.getApiUrl(`transactions/${id}`),
+    );
+  }
+
+  // ── QUI-1330 · conciliación nueva ──────────────────────────────
+  getCapabilities(): Observable<ApiResponse<BankReconciliationCapabilities>> {
+    return this.http.get<ApiResponse<BankReconciliationCapabilities>>(
+      this.getApiUrl('reconciliations/capabilities'),
+    );
+  }
+
+  getReconciliationReview(id: number): Observable<ApiResponse<ReconciliationReview>> {
+    return this.http.get<ApiResponse<ReconciliationReview>>(
+      this.getApiUrl(`reconciliations/${id}`),
     );
   }
 
@@ -139,7 +161,7 @@ export class BankReconciliationService {
     );
   }
 
-  createReconciliation(dto: { bank_account_id: number; period_start: string; period_end: string }): Observable<ApiResponse<BankReconciliation>> {
+  createReconciliation(dto: { bank_account_id: number; period_start: string; period_end: string; statement_balance?: number; opening_balance?: number }): Observable<ApiResponse<BankReconciliation>> {
     return this.http.post<ApiResponse<BankReconciliation>>(
       this.getApiUrl('reconciliations'),
       dto,
@@ -153,7 +175,7 @@ export class BankReconciliationService {
     );
   }
 
-  createManualMatch(reconciliation_id: number, dto: { bank_transaction_id: number; accounting_entry_id: number }): Observable<ApiResponse<ReconciliationMatch>> {
+  createManualMatch(reconciliation_id: number, dto: { bank_transaction_id: number; accounting_entry_id?: number; payment_id?: number; expense_id?: number }): Observable<ApiResponse<ReconciliationMatch>> {
     return this.http.post<ApiResponse<ReconciliationMatch>>(
       this.getApiUrl(`reconciliations/${reconciliation_id}/manual-match`),
       dto,

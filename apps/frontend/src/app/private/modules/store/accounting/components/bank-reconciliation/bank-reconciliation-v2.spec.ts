@@ -1,0 +1,430 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { firstValueFrom, Observable, of, throwError } from 'rxjs';
+import { DialogService, ToastService } from '../../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
+import { ReconciliationReview } from '../../interfaces/accounting.interface';
+import { BankReconciliationService } from '../../services/bank-reconciliation.service';
+import { newBankReconciliationMatch } from './bank-reconciliation-v2.guard';
+import { ReconciliationListComponent } from './reconciliation-list.component';
+import { ReconciliationReviewComponent } from './reconciliation-review.component';
+import { StatementImportModalComponent } from './statement-import-modal.component';
+import { suggestColumnMapping } from './statement-columns.util';
+
+const ok = <T>(data: T) => of({ success: true, data }) as Observable<any>;
+
+/** QUI-1330 — pantallas de la conciliación nueva y su interruptor. */
+describe('Conciliación bancaria nueva (QUI-1330)', () => {
+  let service: jasmine.SpyObj<BankReconciliationService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+
+  const setup = (enabled = true) => {
+    service = jasmine.createSpyObj<BankReconciliationService>(
+      'BankReconciliationService',
+      [
+        'getCapabilities',
+        'getReconciliationReview',
+        'getReconciliations',
+        'getBankAccounts',
+        'getBankAccountScopeContext',
+        'createReconciliation',
+        'createManualMatch',
+        'runAutoMatch',
+        'unmatch',
+        'completeReconciliation',
+        'previewImport',
+        'importStatement',
+      ],
+    );
+    service.getCapabilities.and.returnValue(
+      ok({ enabled, basis: enabled ? 'ledger' : null }),
+    );
+    service.getReconciliations.and.returnValue(ok([]));
+    service.getBankAccounts.and.returnValue(ok([]));
+    service.getBankAccountScopeContext.and.returnValue(ok(null));
+    service.createReconciliation.and.returnValue(ok({ id: 9 }));
+    toast = jasmine.createSpyObj<ToastService>('ToastService', [
+      'success',
+      'error',
+      'info',
+      'warning',
+    ]);
+    dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: BankReconciliationService, useValue: service },
+        { provide: ToastService, useValue: toast },
+        { provide: DialogService, useValue: dialog },
+        {
+          provide: BulkUploadLogService,
+          useValue: { confirmDuplicate: () => Promise.resolve(true) },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => Promise.resolve(),
+            format: (value: number) => `$${value}`,
+          },
+        },
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { paramMap: convertToParamMap({ id: '1' }) } },
+        },
+      ],
+    });
+  };
+
+  describe('interruptor', () => {
+    const matches = () =>
+      firstValueFrom(
+        TestBed.runInInjectionContext(
+          () =>
+            newBankReconciliationMatch({} as never, []) as Observable<boolean>,
+        ),
+      );
+
+    it('apagado o con error usa la pantalla de siempre', async () => {
+      setup(false);
+      expect(await matches()).toBeFalse();
+      service.getCapabilities.and.returnValue(throwError(() => new Error('x')));
+      expect(await matches()).toBeFalse();
+    });
+
+    it('encendido usa la nueva', async () => {
+      setup();
+      expect(await matches()).toBeTrue();
+    });
+  });
+
+  describe('H1 · crear', () => {
+    const create = (balance: string | null) => {
+      const component = TestBed.createComponent(
+        ReconciliationListComponent,
+      ).componentInstance;
+      const navigate = spyOn(
+        TestBed.inject(Router),
+        'navigate',
+      ).and.resolveTo(true);
+      component.newRecForm = {
+        bank_account_id: 100,
+        period_start: '2026-11-01',
+        period_end: '2026-11-30',
+        opening_balance: null,
+        statement_balance: balance,
+      };
+      component.createReconciliation();
+      return navigate;
+    };
+
+    it('pide el saldo del extracto y lo envía', () => {
+      setup();
+      create(null);
+      expect(service.createReconciliation).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith(
+        'Escribe el saldo final del extracto',
+      );
+    });
+
+    it('un saldo en cero es válido y abre la conciliación creada', () => {
+      setup();
+      const navigate = create('0');
+      expect(service.createReconciliation).toHaveBeenCalledOnceWith({
+        bank_account_id: 100,
+        period_start: '2026-11-01',
+        period_end: '2026-11-30',
+        statement_balance: 0,
+      });
+      expect(navigate).toHaveBeenCalledWith([
+        '/admin/accounting/bank-reconciliation/reconciliations',
+        9,
+      ]);
+    });
+
+    it('apagado envía lo mismo que hoy', () => {
+      setup(false);
+      create('500');
+      expect(service.createReconciliation).toHaveBeenCalledOnceWith({
+        bank_account_id: 100,
+        period_start: '2026-11-01',
+        period_end: '2026-11-30',
+      });
+    });
+  });
+
+  describe('H2 · columnas del extracto', () => {
+    it('reconoce tildes, débito y crédito separados, fecha y miles', () => {
+      expect(
+        suggestColumnMapping(
+          ['Fecha', 'Descripción', 'Valor débito', 'Valor crédito'],
+          [
+            {
+              Fecha: '10/11/2026',
+              Descripción: 'Pago QR',
+              'Valor débito': '',
+              'Valor crédito': '20.000',
+            },
+          ],
+        ),
+      ).toEqual(
+        jasmine.objectContaining({
+          date_column: 'Fecha',
+          description_column: 'Descripción',
+          amount_column: '',
+          debit_column: 'Valor débito',
+          credit_column: 'Valor crédito',
+          date_format: 'DD/MM/YYYY',
+          decimal_separator: ',',
+        }),
+      );
+    });
+
+    it('usa lo guardado en la cuenta solo si el archivo trae esas columnas', () => {
+      const saved = {
+        date_column: 'Dia',
+        description_column: 'Texto',
+        amount_column: 'Total',
+      };
+      expect(
+        suggestColumnMapping(['Dia', 'Texto', 'Total'], [], saved),
+      ).toEqual(jasmine.objectContaining(saved));
+      expect(
+        suggestColumnMapping(['Fecha', 'Concepto', 'Valor'], [], saved),
+      ).toEqual(
+        jasmine.objectContaining({
+          date_column: 'Fecha',
+          amount_column: 'Valor',
+        }),
+      );
+    });
+
+    it('«Siguiente» se enciende y la elección viaja con el archivo', async () => {
+      setup();
+      service.previewImport.and.returnValue(ok({}));
+      service.importStatement.and.returnValue(
+        ok({ imported: 1, duplicates_skipped: 0, errors: [] }),
+      );
+      const fixture = TestBed.createComponent(StatementImportModalComponent);
+      fixture.componentRef.setInput('newFlow', true);
+      const modal = fixture.componentInstance;
+      expect(modal.canAdvanceStep0()).toBeFalse();
+
+      const file = new File(['x'], 'extracto.csv');
+      modal.selectedFile.set(file);
+      modal.previewHeaders.set(['Fecha', 'Concepto', 'Valor']);
+      modal.selectedAccountId = 100;
+      modal.accountChosen.set(100);
+      expect(modal.canAdvanceStep0()).toBeTrue();
+
+      modal.goToStep1();
+      expect(modal.canAdvanceStep1()).toBeTrue();
+      modal.goToStep2();
+      await modal.executeImport();
+
+      expect(service.importStatement).toHaveBeenCalledOnceWith(
+        100,
+        file,
+        jasmine.objectContaining({
+          date_column: 'Fecha',
+          description_column: 'Concepto',
+          amount_column: 'Valor',
+        }),
+      );
+    });
+  });
+
+  describe('revisión', () => {
+    let fixture: ComponentFixture<ReconciliationReviewComponent>;
+
+    const review = (
+      over: Partial<ReconciliationReview> = {},
+    ): ReconciliationReview =>
+      ({
+        id: 1,
+        bank_account_id: 100,
+        period_start: '2026-11-01T00:00:00.000Z',
+        period_end: '2026-11-30T00:00:00.000Z',
+        status: 'draft',
+        basis: 'ledger',
+        statement_balance: 100,
+        reconciled_balance: 0,
+        difference: 100,
+        previous_method: false,
+        can_operate: true,
+        can_complete: false,
+        books: { status: 'ok', balance: 70, difference: 30 },
+        matches: [],
+        bank_transactions: [
+          {
+            id: 1,
+            description: 'Pago QR',
+            amount: 100,
+            type: 'credit',
+            transaction_date: '2026-11-10T00:00:00.000Z',
+            match_id: null,
+            is_matched: false,
+          },
+        ],
+        supports: [
+          {
+            kind: 'entry',
+            id: 7,
+            date: '2026-11-10',
+            label: 'AE-7',
+            description: '',
+            amount: 100,
+            type: 'credit',
+            required: true,
+            selectable: true,
+          },
+          {
+            kind: 'entry',
+            id: 8,
+            date: '2026-11-20',
+            label: 'AE-8',
+            description: '',
+            amount: 30,
+            type: 'debit',
+            required: true,
+            selectable: true,
+          },
+        ],
+        summary: {
+          matched: 0,
+          unmatched_bank: 1,
+          unmatched_accounting: 2,
+          difference: 100,
+        },
+        ...over,
+      }) as ReconciliationReview;
+
+    const render = (over: Partial<ReconciliationReview> = {}) => {
+      setup();
+      service.getReconciliationReview.and.returnValue(ok(review(over)));
+      fixture = TestBed.createComponent(ReconciliationReviewComponent);
+      fixture.detectChanges();
+      return fixture.componentInstance;
+    };
+    const text = () =>
+      (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+    const all = (id: string) =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(
+          `[data-testid="${id}"]`,
+        ),
+      );
+    const button = (label: string) =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+      ).find((item) => item.textContent?.trim() === label);
+
+    it('H3 y H5 · muestra los movimientos del banco y el saldo en libros', () => {
+      render();
+      expect(all('bank-line').length).toBe(1);
+      expect(text()).toContain('Saldo en libros$70');
+      expect(text()).toContain('Diferencia$30');
+      expect(button('Completar')?.disabled).toBeTrue();
+    });
+
+    it('H4 · «Completar» se enciende cuando todo cuadra', () => {
+      render({ can_complete: true });
+      expect(button('Completar')?.disabled).toBeFalse();
+    });
+
+    it('H7 · solo deja cruzar valores iguales', () => {
+      const component = render();
+      service.createManualMatch.and.returnValue(ok({}));
+      all('bank-line')[0].click();
+      all('support')[1].click();
+      fixture.detectChanges();
+      expect(text()).toContain('Los valores no coinciden');
+      expect(button('Cruzar')?.disabled).toBeTrue();
+      component.match();
+      expect(service.createManualMatch).not.toHaveBeenCalled();
+
+      all('support')[0].click();
+      fixture.detectChanges();
+      button('Cruzar')!.click();
+      expect(service.createManualMatch).toHaveBeenCalledOnceWith(1, {
+        bank_transaction_id: 1,
+        accounting_entry_id: 7,
+      });
+    });
+
+    it('H12 · avisa si la cuenta no tiene cuenta contable', () => {
+      render({
+        books: {
+          status: 'missing_ledger_account',
+          balance: null,
+          difference: null,
+        },
+      });
+      expect(text()).toContain('no tiene cuenta contable asignada');
+      expect(button('Cruce automático')?.disabled).toBeTrue();
+    });
+
+    it('H16 · distingue automático y manual, y muestra 75 %', () => {
+      const match = (id: number, match_type: string, score: number) => ({
+        id,
+        match_type,
+        confidence_score: score,
+        supported: true,
+        support: { kind: 'entry', id, label: `AE-${id}`, description: '' },
+      });
+      render({
+        matches: [match(1, 'auto', 0.75), match(2, 'manual', 1)] as never,
+      });
+      const [auto, manual] = all('match').map((item) => item.textContent);
+      expect(auto).toContain('Automático · 75 % de confianza');
+      expect(manual).toContain('Manual');
+      expect(manual).not.toContain('Automático');
+    });
+
+    it('sin contabilidad nunca habla de libros', () => {
+      render({ basis: 'sales', books: null });
+      expect(text()).toContain('Ventas y gastos');
+      expect(text()).not.toMatch(/libros|asiento/i);
+    });
+
+    it('cerrada con el método anterior: lo dice y no ofrece acciones', () => {
+      render({
+        status: 'completed',
+        previous_method: true,
+        basis: null,
+        books: null,
+      });
+      expect(text()).toContain('Método anterior');
+      expect(button('Completar')).toBeUndefined();
+      expect(button('Cruce automático')).toBeUndefined();
+    });
+
+    it('quien no concilia la cuenta compartida no ve saldos ni acciones', () => {
+      render({
+        can_operate: false,
+        statement_balance: null,
+        reconciled_balance: null,
+        difference: null,
+        books: null,
+      });
+      expect(all('balances').length).toBe(0);
+      expect(button('Completar')).toBeUndefined();
+    });
+
+    it('completar pide confirmación', async () => {
+      const component = render({ can_complete: true });
+      service.completeReconciliation.and.returnValue(ok({}));
+      dialog.confirm.and.resolveTo(false);
+      await component.complete();
+      expect(service.completeReconciliation).not.toHaveBeenCalled();
+      dialog.confirm.and.resolveTo(true);
+      await component.complete();
+      expect(service.completeReconciliation).toHaveBeenCalledOnceWith(1);
+    });
+  });
+});

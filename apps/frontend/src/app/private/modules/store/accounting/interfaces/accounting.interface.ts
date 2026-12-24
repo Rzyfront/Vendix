@@ -537,6 +537,10 @@ export interface BankReconciliation {
   total_matches?: number;
   unmatched_bank?: number;
   unmatched_accounting?: number;
+  /** Conciliación nueva (QUI-1330): lo que falta por explicar. */
+  difference_to_explain?: number | null;
+  previous_method?: boolean;
+  can_operate?: boolean;
   created_at: string;
 }
 
@@ -548,6 +552,76 @@ export interface ReconciliationMatch {
   confidence_score?: number;
   bank_transaction?: BankTransaction;
   accounting_entry?: JournalEntry;
+}
+
+// QUI-1330 — conciliación nueva, detrás del interruptor por tienda.
+/** Con qué se compara el banco: los libros, o ventas y gastos. */
+export type ReconciliationBasis = 'ledger' | 'sales';
+
+export interface BankReconciliationCapabilities {
+  enabled: boolean;
+  basis: ReconciliationBasis | null;
+}
+
+export type ReconciliationSupportKind = 'entry' | 'payment' | 'expense';
+
+export interface ReconciliationSupport {
+  kind: ReconciliationSupportKind;
+  id: number;
+  date: string;
+  label: string;
+  description: string;
+  amount: number;
+  type: 'debit' | 'credit';
+  required: boolean;
+  selectable: boolean;
+  blocked_by?: 'other_reconciliation';
+}
+
+export interface ReconciliationReviewLine extends BankTransaction {
+  match_id: number | null;
+  is_matched: boolean;
+}
+
+export interface ReconciliationReviewMatch extends ReconciliationMatch {
+  supported: boolean;
+  support: Pick<
+    ReconciliationSupport,
+    'kind' | 'id' | 'label' | 'description'
+  > | null;
+}
+
+export interface ReconciliationBooks {
+  status: 'ok' | 'missing_ledger_account' | 'shared_ledger_account';
+  balance: number | null;
+  difference: number | null;
+}
+
+export interface ReconciliationReview {
+  id: number;
+  bank_account_id: number;
+  bank_account?: BankAccount;
+  period_start: string;
+  period_end: string;
+  status: BankReconciliation['status'];
+  basis: ReconciliationBasis | null;
+  /** `null` = cuenta compartida que concilia otra persona. */
+  statement_balance: number | null;
+  reconciled_balance: number | null;
+  difference: number | null;
+  previous_method: boolean;
+  can_operate: boolean;
+  can_complete: boolean;
+  books: ReconciliationBooks | null;
+  matches: ReconciliationReviewMatch[];
+  bank_transactions: ReconciliationReviewLine[];
+  supports: ReconciliationSupport[];
+  summary: {
+    matched: number;
+    unmatched_bank: number;
+    unmatched_accounting: number;
+    difference: number | null;
+  };
 }
 
 export interface ImportStatementResult {

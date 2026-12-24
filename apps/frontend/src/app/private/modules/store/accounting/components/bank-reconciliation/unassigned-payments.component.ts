@@ -6,6 +6,7 @@ import {
   DestroyRef,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { catchError, map, of } from 'rxjs';
 import { DatePipe } from '@angular/common';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { Router } from '@angular/router';
@@ -22,6 +23,7 @@ import {
 } from '../../../../../../shared/components';
 import type { SelectorOption } from '../../../../../../shared/components';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
+import { bankReconciliationPath } from './bank-reconciliation-path.util';
 import {
   UnassignedPayment,
   AssignableBankAccount,
@@ -409,7 +411,16 @@ export class UnassignedPaymentsComponent {
   }
 
   navigateToAccounts(): void {
-    this.router.navigate(['/store/accounting/bank-reconciliation']);
+    this.reconciliationService
+      .getCapabilities()
+      .pipe(
+        map((res) => res.data?.enabled === true),
+        catchError(() => of(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((enabled) =>
+        this.router.navigate([bankReconciliationPath(enabled)]),
+      );
   }
 
   openAssignModal(payment: UnassignedPayment): void {
