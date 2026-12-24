@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, map, switchMap, throwError } from 'rxjs';
+import { Observable, map, of, switchMap, throwError } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 
 export interface ApiResponse<T> {
@@ -250,6 +250,16 @@ export class OrgPurchaseOrdersService {
       .pipe(map((res) => this.normalizeResponse(res)));
   }
 
+  /** Guarda el IVA que la persona confirmó en las líneas de un borrador (0 = no lleva). */
+  confirmLineTaxes(
+    id: number,
+    lines: { line_id: number; tax_rate: number }[],
+  ): Observable<ApiResponse<{ total_amount: number; warning: string | null }>> {
+    return this.http.patch<
+      ApiResponse<{ total_amount: number; warning: string | null }>
+    >(`${this.apiUrl}/organization/purchase-orders/${id}/confirm-tax`, { lines });
+  }
+
   cancel(id: number): Observable<ApiResponse<OrgPurchaseOrderRow>> {
     return this.http
       .patch<ApiResponse<any>>(
@@ -268,9 +278,14 @@ export class OrgPurchaseOrdersService {
       .pipe(map((res) => this.normalizeResponse(res)));
   }
 
+  /**
+   * `approve` permite a la pantalla preguntar el IVA que falte antes de
+   * aprobar; si emite `null` la orden queda en borrador y no se recibe.
+   */
   createApproveAndReceive(
     dto: CreateOrgPurchaseOrderDto,
     receiveNotes?: string,
+    approve: (id: number) => Observable<unknown> = (id) => this.approve(id),
   ): Observable<ApiResponse<OrgPurchaseOrderRow>> {
     return this.create(dto).pipe(
       switchMap((createdResponse) => {
@@ -288,12 +303,14 @@ export class OrgPurchaseOrdersService {
           );
         }
 
-        return this.approve(created.id).pipe(
-          switchMap(() =>
-            this.receive(created.id, {
-              items,
-              ...(receiveNotes ? { notes: receiveNotes } : {}),
-            }),
+        return approve(created.id).pipe(
+          switchMap((approved) =>
+            approved === null
+              ? of(createdResponse)
+              : this.receive(created.id, {
+                  items,
+                  ...(receiveNotes ? { notes: receiveNotes } : {}),
+                }),
           ),
         );
       }),

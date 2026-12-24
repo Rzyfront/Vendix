@@ -103,6 +103,19 @@ export class PurchaseOrdersService {
             .pipe(catchError(this.handleError));
     }
 
+    /** Guarda el IVA que la persona confirmó en las líneas de un borrador (0 = no lleva). */
+    confirmLineTaxes(
+        id: number,
+        lines: { line_id: number; tax_rate: number }[],
+    ): Observable<ApiResponse<{ total_amount: number; warning: string | null }>> {
+        return this.http
+            .patch<ApiResponse<{ total_amount: number; warning: string | null }>>(
+                `${this.api_url}/${id}/confirm-tax`,
+                { lines },
+            )
+            .pipe(catchError(this.handleError));
+    }
+
     cancelPurchaseOrder(id: number): Observable<ApiResponse<PurchaseOrder>> {
         return this.http
             .patch<ApiResponse<PurchaseOrder>>(`${this.api_url}/${id}/cancel`, {})
