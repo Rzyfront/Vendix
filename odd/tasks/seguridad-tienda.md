@@ -37,3 +37,4 @@ Como dueño o administrador en el panel de la tienda, quiero ver quién tiene se
 - Verificación independiente: un defecto, corregido. El aviso `AUTH_SESSION_CLOSED_002` se perdía en `auth.service.refreshToken` y en `REFRESH_END_REASON_CODES`; ahora llega y tiene pruebas en ambos puntos.
 - Decisión: el filtro de auditoría solo ofrece acciones que se guardan con la tienda; salir, cambiar contraseña y cambiar permisos hoy se guardan sin ella.
 - Decisión: cerrar sesiones funciona con la suscripción bloqueada (`@SkipSubscriptionGate`).
+- Decisión: «Seguridad» solo sale en el menú con `store:security:read`; el gerente veía la entrada y habría recibido un rechazo.
