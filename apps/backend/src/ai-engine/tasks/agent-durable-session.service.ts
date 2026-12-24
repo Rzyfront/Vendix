@@ -3,6 +3,7 @@ import type { AgentRecoveryState } from './agent-recovery.service';
 import {
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
@@ -17,6 +18,12 @@ import { objectiveOperationId } from './agent-objective.repository';
 import { canonicalJson } from '../../domains/store/vexi/vexi-confirmation.service';
 import { AgentTaskContextService } from './agent-task-context.service';
 import { objectiveProviderMeter } from './agent-budget-context';
+import {
+  AgentTaskMemory,
+  TASK_MEMORY_TOOL,
+  parseTaskMemory,
+  type TaskMemoryRecord,
+} from './agent-task-memory';
 import {
   AgentObjective,
   clientObjectiveBudget,
@@ -38,6 +45,24 @@ export function objectiveProgress(row: AgentObjective): ObjectiveProgress {
     expires_at: new Date(row.expires_at).toISOString(),
     requires_revalidation: row.requires_revalidation,
   };
+}
+/** Finite across automatic plan_continue; does not widen ANY turn budget. */
+const MAX_PROVIDER_ATTEMPTS = 240;
+const MAX_TOOLS = 1000;
+const MAX_ACTIVE_RUNTIME_MS = 1_800_000;
+/** With less than this left, another turn would end before doing anything. */
+const MIN_NEXT_TURN_MS = 60_000;
+/** Whether one more turn of the same objective still fits in its own limits. */
+export function hasRoomForAnotherTurn(
+  row: AgentObjective,
+  active_runtime_ms = row.budget.active_runtime_ms,
+): boolean {
+  return (
+    row.budget.provider_attempts < MAX_PROVIDER_ATTEMPTS &&
+    row.budget.tools < MAX_TOOLS &&
+    active_runtime_ms <= MAX_ACTIVE_RUNTIME_MS - MIN_NEXT_TURN_MS &&
+    new Date(row.expires_at).getTime() - Date.now() >= MIN_NEXT_TURN_MS
+  );
 }
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -194,6 +219,8 @@ export class AgentDurableSession {
     private readonly repo: AgentObjectiveRepository,
     readonly automaticContinuation = false,
     readonly playbook_pins: ActivePlaybookPin[] = [],
+    /** What this task already read and asked, also in its earlier turns. */
+    readonly taskMemory: AgentTaskMemory = new AgentTaskMemory(),
   ) {
     this.lease = {
       version: objective.version,
@@ -324,11 +351,10 @@ export class AgentDurableSession {
     await this.assertCurrent(options);
     await this.accountRuntime();
     const b = this.objective.budget;
-    // Finite across automatic plan_continue; does not widen ANY turn budget.
     if (
-      b.provider_attempts >= 240 ||
-      b.tools >= 1000 ||
-      b.active_runtime_ms >= 1_800_000
+      b.provider_attempts >= MAX_PROVIDER_ATTEMPTS ||
+      b.tools >= MAX_TOOLS ||
+      b.active_runtime_ms >= MAX_ACTIVE_RUNTIME_MS
     )
       throw new ConflictException('AI_OBJECTIVE_BUDGET_EXHAUSTED');
   }
@@ -513,6 +539,33 @@ export class AgentDurableSession {
     this.accept(objective);
     return stored.id;
   }
+  /**
+   * Kept for the next turn of the same task; the answer never depends on it.
+   * `inherited`: saved when the turn opens, in case it never gets to its end.
+   */
+  async saveTaskMemory(inherited = false): Promise<void> {
+    const record = this.taskMemory.record();
+    if (!record) return;
+    await this.repo.appendToolResult(this.objective_id, this.lease, {
+      tool_call_id: `${this.turn_id}:task-memory${inherited ? ':inherited' : ''}`,
+      tool_name: TASK_MEMORY_TOOL,
+      args_hash: objectiveArgsHash({}),
+      receipt: toolReceipt({
+        schema_version: '1',
+        status: 'ok',
+        error_code: null,
+        retryable: false,
+        next_action: null,
+        evidence_refs: [],
+        resource_ids: {},
+        pagination: null,
+        freshness: 'unknown',
+        effect_status: 'not_applicable',
+        data: null,
+      }),
+      data: { ...record, checkpoint_version: this.lease.version },
+    });
+  }
   async finish(result: AgentResult): Promise<ObjectiveProgress> {
     // Old executors never overwrite a replacement's goal, plan or state.
     if (result.aborted) return objectiveProgress(this.objective);
@@ -568,6 +621,7 @@ export class AgentDurableSession {
 }
 @Injectable()
 export class AgentDurableSessionService {
+  private readonly logger = new Logger(AgentDurableSessionService.name);
   constructor(
     private readonly repo: AgentObjectiveRepository,
     private readonly contexts: AgentTaskContextService,
@@ -578,13 +632,17 @@ export class AgentDurableSessionService {
    * question the person is answering, or a plan still executing steps. Expired,
    * blocked, paused or failed work without pending effects never traps the chat.
    */
-  private async startsNewGoal(row: AgentObjective): Promise<boolean> {
+  private async startsNewGoal(
+    row: AgentObjective,
+    askedWithoutPlan = false,
+  ): Promise<boolean> {
     // A pending card is answered on the card. An `unknown_effect` status only
     // holds the chat while the effect ledger still has the uncertain write: a
     // browser command that never answered (ui_*) is not a business effect.
     if (row.semantic_status === 'awaiting_approval') return false;
+    // Out of its own limits it cannot run again: «sigue» needs a new one.
     const stuck =
-      new Date(row.expires_at).getTime() <= Date.now() ||
+      !hasRoomForAnotherTurn(row) ||
       [
         'expired',
         'blocked',
@@ -596,7 +654,8 @@ export class AgentDurableSessionService {
       ].includes(row.semantic_status);
     if (
       !stuck &&
-      (row.semantic_status === 'awaiting_input' || hasLivePlan(row))
+      ((row.semantic_status === 'awaiting_input' && !askedWithoutPlan) ||
+        hasLivePlan(row))
     )
       return false;
     return !(await this.repo.hasPendingEffects(row.id));
@@ -655,6 +714,37 @@ export class AgentDurableSessionService {
     const effects = await this.repo.listEffects(row.id, 100);
     return effects.some((effect) => effect.status === 'proposed');
   }
+  /**
+   * What the earlier turns of this task left. A failure here only costs reading
+   * again. A write that may have landed after it was saved voids the readings,
+   * never the questions.
+   */
+  private async loadTaskMemory(
+    row: AgentObjective,
+  ): Promise<TaskMemoryRecord | null> {
+    try {
+      const stored = await this.repo.latestInternalResult(
+        row.id,
+        TASK_MEMORY_TOOL,
+      );
+      const memory = parseTaskMemory(stored?.data);
+      if (!memory?.readings.length) return memory;
+      const savedAt = Date.parse(memory.saved_at);
+      const effects = await this.repo.listEffects(row.id, 100);
+      const wroteSince = effects.some(
+        (effect) =>
+          ['applying', 'applied', 'verified', 'unknown'].includes(
+            effect.status,
+          ) && !(new Date(effect.updated_at).getTime() < savedAt),
+      );
+      return wroteSince ? { ...memory, readings: [] } : memory;
+    } catch (error) {
+      this.logger.warn(
+        `Task memory unavailable: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+      return null;
+    }
+  }
   /** The process that ran this executor is gone: free the conversation now. */
   async releaseDeadExecutor(executor: {
     objective_id: string;
@@ -688,6 +778,8 @@ export class AgentDurableSessionService {
       continuation?: boolean;
       objectiveId?: string;
       freshGoal?: boolean;
+      /** What the person typed; only read to tell «sigue» from a new request. */
+      humanMessage?: string;
     } = {},
   ): Promise<AgentDurableSession | null> {
     // Do not borrow another request's historical static tenant context.
@@ -718,6 +810,16 @@ export class AgentDurableSessionService {
       });
       createdNow = true;
     }
+    // The answer to a question, «sigue» or an automatic continuation go on with
+    // the same task: they keep what it read. Anything else starts clean.
+    const previous =
+      agentKey === 'vex' && !createdNow ? await this.loadTaskMemory(row) : null;
+    const sameTask =
+      !freshGoal ||
+      previous?.awaiting_answer === true ||
+      isAffirmativeReply(options.humanMessage ?? '');
+    const memory = new AgentTaskMemory(sameTask ? previous : null);
+    const previousId = row.id;
     if (freshGoal && !createdNow && row.semantic_status === 'awaiting_approval')
       row = await this.withdrawProposal(row);
     if (row.semantic_status === 'completed_verified') {
@@ -730,7 +832,11 @@ export class AgentDurableSessionService {
         authority_snapshot: ctx.permissions ?? [],
         completed_objective_id: row.id,
       });
-    } else if (freshGoal && !createdNow && (await this.startsNewGoal(row))) {
+    } else if (
+      freshGoal &&
+      !createdNow &&
+      (await this.startsNewGoal(row, previous?.awaiting_answer === true))
+    ) {
       // One objective per human question: goal, facts, recovery, budget,
       // catalog expansions and playbook pins all live under objective_id, so
       // they restart here. The previous objective stays as `superseded`.
@@ -751,13 +857,23 @@ export class AgentDurableSessionService {
         max_chars: 10_000,
         max_results: 8,
       });
-      return new AgentDurableSession(
+      const session = new AgentDurableSession(
         row,
         facts.context,
         this.repo,
         options.continuation === true,
         facts.playbook_pins ?? [],
+        memory,
       );
+      // «Detener» or a failure skips the save at the end, and nobody reads the
+      // previous objective again: without this, «sigue» would start from zero.
+      if (sameTask && previous && row.id !== previousId)
+        await session.saveTaskMemory(true).catch((error: unknown) => {
+          this.logger.warn(
+            `Inherited task memory not saved: ${error instanceof Error ? error.message : 'unknown error'}`,
+          );
+        });
+      return session;
     } catch (error) {
       await this.repo.releaseLease(row.id, row);
       throw error;
