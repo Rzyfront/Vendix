@@ -3317,10 +3317,13 @@ export class PurchaseOrdersService {
     // Flujos P1.3: a purchase order a flow governs is born held ("Pendiente de
     // aprobación"). The gate commits on its own; `approve` enforces it.
     // Sin IVA confirmado el total aún puede subir: la solicitud sale al aprobar,
-    // con el valor final, y no se aprueba dos veces.
+    // con el valor final, y no se aprueba dos veces. El aviso de creación lo dice.
     const gateInput = await this.approvalGateInput(result.id);
+    const taxUnconfirmed =
+      gateInput !== null &&
+      (await this.findUnconfirmedTax(this.prisma, result.id)) !== null;
     const decision =
-      gateInput && !(await this.findUnconfirmedTax(this.prisma, result.id))
+      gateInput && !taxUnconfirmed
         ? await requestApproval(this.prisma, gateInput)
         : null;
 
@@ -3334,6 +3337,7 @@ export class PurchaseOrdersService {
         supplier_name: result.suppliers?.name ?? null,
         total_amount: Number(result.total_amount),
         pending_approval: decision?.status === 'pending',
+        tax_unconfirmed: taxUnconfirmed,
       });
     } catch (error) {
       this.logger.warn(

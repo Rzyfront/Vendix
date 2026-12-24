@@ -3963,6 +3963,14 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
 
     expect(requestApproval).toHaveBeenCalledTimes(times);
     if (times) expect(requestApproval).toHaveBeenCalledWith(prismaService, input);
+    // El aviso de creación dice qué espera la orden.
+    expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(
+      'purchase_order.created',
+      expect.objectContaining({
+        pending_approval: times === 1,
+        tax_unconfirmed: times === 0,
+      }),
+    );
   });
 
   it('A.10: ignora el `status` del cliente; la orden nace en draft', async () => {
