@@ -4,6 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { localCivil, resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { NIGHT_NOT_SOLD_REASON } from '../../../hospitality/reservations/folio/night-release-reasons';
 import { resolveOrderLineTaxTotal } from '../../../taxes/utils/final-price.util';
 import {
   CASH_INCOME_PAYMENT_STATES,
@@ -445,7 +446,7 @@ export class SaleReversalsAnalyticsService {
       lost: { count: lost.length, cost: cost(lost) },
       returned: { count: returned.length, cost: cost(returned) },
       /** Items whose cost is unknown: the real costs are at least the shown ones. */
-      units_without_cost: [...lost, ...returned].filter((r) => r.cost === null).length,
+      items_without_cost: [...lost, ...returned].filter((r) => r.cost === null).length,
     };
   }
 
@@ -516,7 +517,9 @@ export class SaleReversalsAnalyticsService {
   ): Promise<Dataset> {
     const cap = REVERSALS_ROW_CAP;
     const [lines, orders, partials, refunds] = await Promise.all([
-      // Products cancelled one by one, or by cancelling their order.
+      // Products cancelled one by one, or by cancelling their order. Changing a
+      // hotel booking voids its old nights and charges the new ones: the stay is
+      // still sold, so those nights are not a cancellation.
       this.read<LineRow>(Prisma.sql`
         SELECT ${LINE_COLUMNS}
         FROM order_items oi
@@ -524,6 +527,7 @@ export class SaleReversalsAnalyticsService {
         ${LINE_JOINS}
         WHERE o.store_id = ${storeId}
           AND oi.cancelled_at >= ${start} AND oi.cancelled_at <= ${end}
+          AND oi.cancellation_reason IS DISTINCT FROM ${NIGHT_NOT_SOLD_REASON}
           AND NOT ${LIVE_REFUND_OF_LINE}
         ORDER BY oi.cancelled_at DESC LIMIT ${cap}`),
       // Orders cancelled as a whole. The moment comes from the history; older
@@ -650,6 +654,7 @@ export class SaleReversalsAnalyticsService {
           person: personOf(event ?? (cascade && order ? order : null), reason),
           wholeOrder: cascade,
           delivered: event?.event_type === 'item_delivery_reverted',
+          ready: event?.payload?.['kitchen_ready'] === true,
           kitchen: kitchen.get(line.id),
           recipe: recipeCosts.get(line.id),
         }),
@@ -673,6 +678,7 @@ export class SaleReversalsAnalyticsService {
             person,
             wholeOrder: true,
             delivered: false,
+            ready: false,
             kitchen: kitchen.get(line.id),
             recipe: recipeCosts.get(line.id),
           }),
@@ -766,6 +772,8 @@ export class SaleReversalsAnalyticsService {
       person: ReversalPerson;
       wholeOrder: boolean;
       delivered: boolean;
+      /** The history says this dish was ready, even if its ticket was not. */
+      ready: boolean;
       kitchen: KitchenRow | undefined;
       recipe: RecipeCost | undefined;
     },
@@ -777,6 +785,7 @@ export class SaleReversalsAnalyticsService {
       how.kitchen,
       how.at,
       how.delivered || line.delivered_at !== null,
+      how.ready,
       line.prepared,
     );
     return {
@@ -828,6 +837,7 @@ export class SaleReversalsAnalyticsService {
       kitchen,
       event.created_at,
       false,
+      payload['kitchen_ready'] === true,
       line?.prepared ?? false,
     );
     return {
@@ -1167,10 +1177,11 @@ function stageOf(
   kitchen: KitchenRow | undefined,
   at: Date,
   delivered: boolean,
+  ready: boolean,
   prepared: boolean,
 ): KitchenStage | null {
   if (delivered || type?.startsWith('delivered_')) return 'delivered';
-  if (kitchen?.ready_at && kitchen.ready_at <= at) return 'ready';
+  if (ready || (kitchen?.ready_at && kitchen.ready_at <= at)) return 'ready';
   const sent =
     fired || type?.startsWith('after_fire') || (!!kitchen?.fired_at && kitchen.fired_at <= at);
   if (sent) return 'sent';

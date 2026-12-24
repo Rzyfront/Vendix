@@ -31,7 +31,7 @@ describe('SaleReversalsComponent', () => {
       by_reason: [], by_person: [], by_collector: [], by_method: [], by_product: [],
     },
     kitchen: is_restaurant
-      ? { by_stage: [], lost: { count: 1, cost: 4000 }, returned: { count: 0, cost: 0 }, units_without_cost: 0 }
+      ? { by_stage: [], lost: { count: 1, cost: 4000 }, returned: { count: 0, cost: 0 }, items_without_cost: 0 }
       : null,
     review: {
       total: 1,

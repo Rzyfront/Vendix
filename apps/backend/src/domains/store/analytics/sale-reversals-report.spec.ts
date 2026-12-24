@@ -3,6 +3,10 @@ import type { Response } from 'express';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
+import {
+  NIGHT_NOT_SLEPT_REASON,
+  NIGHT_NOT_SOLD_REASON,
+} from '../hospitality/reservations/folio/night-release-reasons';
 import { SaleReversalsController } from './sale-reversals.controller';
 import { ReportFilterLabelsService } from './services/report-filter-labels.service';
 import { SaleReversalsAnalyticsService } from './services/sale-reversals/sale-reversals-analytics.service';
@@ -275,6 +279,55 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         'NOT EXISTS ( SELECT 1 FROM lodging_room_charges rc WHERE rc.source_order_id = o.id )',
       );
     }
+  });
+
+  it('cambiar una reserva de hotel no cuenta sus noches viejas como canceladas', async () => {
+    await service.getSummary(period as never);
+    const reads = queries.filter((q) => /oi\.cancelled_at >=/.test(q.text));
+    expect(reads).toHaveLength(2); // the period and the previous one
+    for (const { text, values } of reads) {
+      expect(text).toContain('oi.cancellation_reason IS DISTINCT FROM');
+      expect(values).toContain(NIGHT_NOT_SOLD_REASON);
+    }
+  });
+
+  it('las noches no dormidas por salida anticipada son automáticas y se pueden excluir', async () => {
+    const night = line({
+      cancelled_at: at('17:40'), cancellation_reason: NIGHT_NOT_SLEPT_REASON,
+      cancellation_type: 'before_fire', prepared: false,
+    });
+    await answering('oi\\.cancelled_at >=', [night], () =>
+      answering('DISTINCT ON \\(e\\.order_item_id\\)', [], async () => {
+        const list = async (extra: object) =>
+          (await service.getList({ ...period, view: 'cancellations', ...extra } as never)).data as any[];
+        expect((await list({})).find((r) => r.order_id === 1)).toMatchObject({
+          reason_category: 'automatic', person_name: 'Automático', tags: ['automatic'],
+        });
+        expect((await list({ exclude: ['automatic'] })).some((r) => r.order_id === 1)).toBe(false);
+      }),
+    );
+  });
+
+  it.each([
+    [{ kitchen_ready: true }, 'ready'],
+    [{}, 'sent'],
+  ])('un plato de un ticket a medias toma su etapa del historial: %j → %s', async (payload, stage) => {
+    const dish = line({
+      cancelled_at: at('17:40'), cancellation_reason: 'Agotado',
+      cancellation_type: 'after_fire_waste', fired: true,
+    });
+    const event = {
+      id: 11, order_id: 1, order_item_id: 1, event_type: 'item_cancelled', created_at: at('17:40'),
+      actor_user_id: 7, actor_label: 'Ana Ruiz', actor_type: 'user', payload,
+    };
+    await answering('oi\\.cancelled_at >=', [dish], () =>
+      answering('DISTINCT ON \\(e\\.order_item_id\\)', [event], () =>
+        answering('kitchen_ticket_items', [{ order_item_id: 1, fired_at: at('16:50'), ready_at: null }], async () => {
+          const { data } = await service.getList({ ...period, view: 'kitchen' } as never);
+          expect((data as any[]).find((r) => r.order_id === 1)).toMatchObject({ stage });
+        }),
+      ),
+    );
   });
 
   it.each([

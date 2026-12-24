@@ -449,7 +449,7 @@ export interface SaleReversalsSummary {
     by_stage: ReversalGroup[];
     lost: { count: number; cost: number };
     returned: { count: number; cost: number };
-    units_without_cost: number;
+    items_without_cost: number;
   } | null;
   review: { total: number; signals: ReversalSignal[] };
   people: Array<{ id: number; name: string }>;

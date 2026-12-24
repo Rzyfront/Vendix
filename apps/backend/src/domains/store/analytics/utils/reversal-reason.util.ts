@@ -1,3 +1,5 @@
+import { NIGHT_NOT_SLEPT_REASON } from '../../hospitality/reservations/folio/night-release-reasons';
+
 /**
  * QUI-1349 — groups the free text saved when something is cancelled or
  * refunded. The saved text is never changed: it is only read into one of these
@@ -67,6 +69,9 @@ const NO_REASON = new Set([
 /** Emptying the POS cart cancels its order with this text plus the order number. */
 const POS_CART_EMPTIED = 'liberada desde el pos al vaciar el carrito';
 
+/** Early departure: the system voids the nights the guest will not sleep. */
+const NIGHT_NOT_SLEPT = normalizeReason(NIGHT_NOT_SLEPT_REASON);
+
 /**
  * Reasons picked from a list, already normalized. The picked reason decides the
  * group: the comment after it («Demora: ya no hay tiempo») never changes it.
@@ -115,6 +120,7 @@ export function classifyReversalReason(
   const reason = normalizeReason(text);
   if (!reason || !/[a-z]/.test(reason) || NO_REASON.has(reason)) return 'none';
   if (reason.startsWith(POS_CART_EMPTIED)) return 'none';
+  if (reason === NIGHT_NOT_SLEPT) return 'automatic';
   const picked = PICKED_REASONS.get(reason.split(':', 1)[0].trim());
   if (picked) return picked;
   for (const [category, pattern] of RULES) {
@@ -140,7 +146,8 @@ export function isSupportReason(text: string | null | undefined): boolean {
   return /\bsoporte\b|masiv|\blimpieza (de )?(soporte|datos|ordenes|pedidos|cuentas|ventas|pruebas?)\b|depuraci|cleanup/.test(normalizeReason(text));
 }
 
-/** Written by the system itself (`…: cancelación automática`), never by a person. */
+/** Written by the system itself (`…: cancelación automática`, nights not slept), never by a person. */
 export function isSystemReason(text: string | null | undefined): boolean {
-  return /: cancelacion automatica$/.test(normalizeReason(text));
+  const reason = normalizeReason(text);
+  return reason === NIGHT_NOT_SLEPT || /: cancelacion automatica$/.test(reason);
 }

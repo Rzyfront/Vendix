@@ -59,6 +59,7 @@ describe('QUI-1349 · motivos agrupados por parecido', () => {
     ['...', 'none'],
     [null, 'none'],
     ['Pago en línea no completado en 2 horas: cancelación automática', 'automatic'],
+    ['Salida anticipada: noche no dormida', 'automatic'],
     ['cumpleaños aplazado', 'other'],
   ])('«%s» → %s', (text, expected) => {
     expect(classifyReversalReason(text)).toBe(expected);
@@ -100,6 +101,7 @@ describe('QUI-1349 · motivos agrupados por parecido', () => {
 
   it('distingue lo que canceló el sistema de lo que escribió una persona', () => {
     expect(isSystemReason('Pago en línea no completado en 2 horas: cancelación automática')).toBe(true);
+    expect(isSystemReason('Salida anticipada: noche no dormida')).toBe(true);
     expect(isSystemReason('pago rechazado')).toBe(false);
   });
 

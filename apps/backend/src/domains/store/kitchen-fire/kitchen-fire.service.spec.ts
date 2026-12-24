@@ -162,6 +162,17 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
     );
   });
 
+  it('QUI-1349 — avisa a la orden qué platos ya estaban listos en un ticket a medias', async () => {
+    const { service, tx, orderSync } = harness('in_preparation');
+    tx.kitchen_ticket_items.findMany.mockImplementation(async ({ where }: any) =>
+      where.status === 'ready' ? [{ order_item_id: 77 }] : [],
+    );
+    await service.cancelTicket(55, 'waste');
+    expect(orderSync.cancelItemsFromKitchenInTx).toHaveBeenCalledWith(
+      tx, expect.objectContaining({ readyOrderItemIds: [77] }),
+    );
+  });
+
   it('R1 — si todas las líneas ya estaban canceladas en la orden no se vuelve a cancelar nada', async () => {
     const { service, tx, orderSync } = harness('pending');
     tx.order_items.findMany.mockResolvedValue([]);
