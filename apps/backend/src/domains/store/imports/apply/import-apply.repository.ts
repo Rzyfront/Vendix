@@ -12,7 +12,7 @@ import {
   type NeedsInputReason,
   type StageProgress,
 } from '../contracts/imports-contract';
-import { importUndoUntil } from '../contracts/import-decisions';
+import { IMPORT_LIMITS, importUndoUntil } from '../contracts/import-decisions';
 import {
   importScopedExecuteRaw,
   importScopedQueryRaw,
@@ -347,31 +347,45 @@ export class ImportApplyRepository {
     limit: number,
   ): Promise<ImportApplyGroupPage | null> {
     const scope = store(storeId);
-    const heads = await importScopedQueryRaw<{ id: string; group_key: string | null; n: number }[]>(
-      db,
-      importScopedSql`SELECT h."id"::text AS id, h."group_key", g.n
-        FROM "import_staging_rows" h
-        CROSS JOIN LATERAL (
-          SELECT COUNT(*)::int AS n FROM "import_staging_rows" m
-          WHERE m."run_id" = h."run_id" AND m."table_id" = h."table_id" AND ${tenantSql(scope, 'm')}
-            AND (m."id" = h."id" OR m."group_key" = h."group_key")
-            AND m."excluded" = false AND m."status" = ANY(${LOADABLE_ROW_STATUSES}::text[])
-        ) g
-        WHERE h."run_id" = ${runId} AND h."table_id" = ${tableId} AND ${tenantSql(scope, 'h')}
-          AND h."id" > ${BigInt(afterRowId ?? 0)} AND g.n > 0
-          AND NOT EXISTS (
-            SELECT 1 FROM "import_staging_rows" p
-            WHERE p."run_id" = h."run_id" AND p."group_key" = h."group_key"
-              AND p."table_id" = h."table_id" AND ${tenantSql(scope, 'p')} AND p."id" < h."id")
-        ORDER BY h."id"
-        LIMIT ${limit}`,
-    );
-    if (heads.length === 0) return null;
+    const taken: { id: bigint; group_key: string | null }[] = [];
     let size = 0;
-    const taken = heads.filter((head, i) => {
-      size += head.n;
-      return i === 0 || size <= limit;
-    });
+    let last = false;
+    let after = BigInt(afterRowId ?? 0);
+    let take = limit + 1;
+    // Reads ahead by id and looks up only the groups of those rows. One query
+    // that finds every head of the table turns quadratic while Postgres has no
+    // statistics of the run, and a recent run has none.
+    walk: for (;;) {
+      const ahead = await db.import_staging_rows.findMany({
+        where: tenantWhere(scope, { run_id: runId, table_id: tableId, id: { gt: after } }),
+        select: { id: true, group_key: true, excluded: true, status: true },
+        orderBy: { id: 'asc' },
+        take,
+      });
+      const groups = await this.groupSizes(
+        db,
+        storeId,
+        runId,
+        tableId,
+        ahead.flatMap((row) => (row.group_key === null ? [] : [row.group_key])),
+      );
+      for (const row of ahead) {
+        const group = row.group_key === null ? undefined : groups.get(row.group_key);
+        if (group && group.first_id !== row.id) continue;
+        const n = group ? group.loadable : Number(!row.excluded && LOADABLE_ROW_STATUSES.includes(row.status));
+        if (n === 0) continue;
+        if (taken.length > 0 && size + n > limit) break walk;
+        taken.push(row);
+        size += n;
+      }
+      if (ahead.length < take) {
+        last = true;
+        break;
+      }
+      after = ahead[ahead.length - 1].id;
+      take = Math.min(take * 2, IMPORT_LIMITS.validatePageSize);
+    }
+    if (taken.length === 0) return null;
     const keys = taken.flatMap((h) => (h.group_key === null ? [] : [h.group_key]));
     const rows = await db.import_staging_rows.findMany({
       where: tenantWhere(scope, {
@@ -379,15 +393,36 @@ export class ImportApplyRepository {
         table_id: tableId,
         excluded: false,
         status: { in: LOADABLE_ROW_STATUSES },
-        OR: [{ id: { in: taken.map((h) => BigInt(h.id)) } }, { group_key: { in: keys } }],
+        OR: [{ id: { in: taken.map((h) => h.id) } }, { group_key: { in: keys } }],
       }),
       orderBy: { id: 'asc' },
     });
     return {
       rows: rows.map(toStagingRow),
-      last_row_id: taken[taken.length - 1].id,
-      last: taken.length === heads.length && heads.length < limit,
+      last_row_id: taken[taken.length - 1].id.toString(),
+      last,
     };
+  }
+
+  /** First row (any status) and loadable rows of each group of a table. */
+  private async groupSizes(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    keys: readonly string[],
+  ): Promise<Map<string, { first_id: bigint; loadable: number }>> {
+    if (keys.length === 0) return new Map();
+    const found = await importScopedQueryRaw<{ group_key: string; first_id: string; loadable: number }[]>(
+      db,
+      importScopedSql`SELECT r."group_key", MIN(r."id")::text AS first_id,
+          (COUNT(*) FILTER (WHERE r."excluded" = false AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[])))::int AS loadable
+        FROM "import_staging_rows" r
+        WHERE r."run_id" = ${runId} AND r."table_id" = ${tableId} AND ${tenantSql(store(storeId), 'r')}
+          AND r."group_key" = ANY(${[...new Set(keys)]}::text[])
+        GROUP BY r."group_key"`,
+    );
+    return new Map(found.map((g) => [g.group_key, { first_id: BigInt(g.first_id), loadable: g.loadable }]));
   }
 
   /** Every row of a table that is not excluded, errors too, by ascending id. */
@@ -473,10 +508,10 @@ export class ImportApplyRepository {
         importScopedSql`SELECT COUNT(*)::int AS n FROM "import_staging_rows" r
           WHERE r."run_id" = ${runId} AND r."table_id" = ${t.id} AND ${tenantSql(store(storeId), 'r')}
             AND r."excluded" = false AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[])
-            AND (r."id" <= ${last} OR EXISTS (
-              SELECT 1 FROM "import_staging_rows" p
-              WHERE p."run_id" = r."run_id" AND p."group_key" = r."group_key"
-                AND p."table_id" = r."table_id" AND ${tenantSql(store(storeId), 'p')} AND p."id" <= ${last}))`,
+            AND (r."id" <= ${last} OR r."group_key" IN (
+              SELECT p."group_key" FROM "import_staging_rows" p
+              WHERE p."run_id" = ${runId} AND p."table_id" = ${t.id} AND ${tenantSql(store(storeId), 'p')}
+                AND p."id" <= ${last} AND p."group_key" IS NOT NULL))`,
       );
       passed += found?.n ?? 0;
     }

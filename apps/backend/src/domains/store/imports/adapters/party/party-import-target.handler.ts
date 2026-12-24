@@ -94,7 +94,8 @@ const WRITER_BUDGET_MS = 8_000;
 
 /**
  * Customers and members create a user with a password hash per row: 100 do
- * not fit in the writer budget of one page, 25 do with room to spare.
+ * not fit in the writer budget of one page. 25 take about 5.6 s of the 8 s
+ * (measured on a laptop); a slower server leaves the rest retryable.
  */
 const PERSON_ROWS_PER_PAGE = 25;
 
