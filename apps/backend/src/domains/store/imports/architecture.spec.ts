@@ -353,9 +353,9 @@ const TRANSACTIONAL: Record<string, string> = {
   'domains/store/dispatch-routes/dispatch-routes.controller.ts#DispatchRoutesController.update':
     ROUTE_DOC,
   'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.previewQuickClose':
-    'Vista previa (no escribe) del cierre de una ruta: decisiones sobre sus paradas.',
+    ROUTE_DOC,
   'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.quickClose':
-    'Cierre de una ruta: decisiones sobre las paradas de ese documento.',
+    ROUTE_DOC,
   'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.reorderStops':
     ROUTE_DOC,
   'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.settleStop':
