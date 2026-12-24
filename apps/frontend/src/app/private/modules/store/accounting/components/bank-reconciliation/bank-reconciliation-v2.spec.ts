@@ -35,6 +35,9 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         'createManualMatch',
         'runAutoMatch',
         'unmatch',
+        'updateStatementBalances',
+        'deleteTransaction',
+        'deleteReconciliation',
         'completeReconciliation',
         'previewImport',
         'importStatement',
@@ -179,6 +182,41 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
     ).toBe(1);
   });
 
+  it('al eliminar dice por qué no se pudo y vuelve a cargar', async () => {
+    setup();
+    service.getBankAccountScopeContext.and.returnValue(
+      ok({ can_manage_accounts: true }),
+    );
+    service.deleteReconciliation.and.returnValue(
+      throwError(() => ({
+        error: { error_code: 'BANK_RECONCILIATION_ALREADY_COMPLETED' },
+      })),
+    );
+    dialog.confirm.and.resolveTo(true);
+    const list = TestBed.createComponent(
+      ReconciliationListComponent,
+    ).componentInstance;
+    list.onDelete({ id: 1 } as never, new MouseEvent('click'));
+    await new Promise((done) => setTimeout(done));
+    expect(toast.error).toHaveBeenCalledOnceWith(
+      'Esta conciliación bancaria ya se completó y no se puede modificar.',
+    );
+    expect(service.getReconciliations).toHaveBeenCalledTimes(2);
+  });
+
+  it('unos centavos de diferencia se muestran, solo en la conciliación nueva', () => {
+    const decimals = (difference: number) =>
+      TestBed.createComponent(
+        ReconciliationListComponent,
+      ).componentInstance.differenceDecimals({ difference } as never);
+    setup();
+    expect(decimals(0.4)).toBe(2);
+    expect(decimals(40)).toBe(0);
+    TestBed.resetTestingModule();
+    setup(false);
+    expect(decimals(0.4)).toBe(0);
+  });
+
   it('una diferencia desconocida no sale como descuadre', () => {
     setup();
     const list = TestBed.createComponent(
@@ -216,6 +254,38 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
           decimal_separator: ',',
         }),
       );
+    });
+
+    it('el separador decimal sale de todas las filas, no de la primera', () => {
+      const separator = (...values: string[]) =>
+        suggestColumnMapping(
+          ['Fecha', 'Concepto', 'Valor'],
+          values.map((Valor) => ({ Fecha: '', Concepto: '', Valor })),
+        ).decimal_separator;
+      expect(separator('20000', '1234,5')).toBe(',');
+      expect(separator('20,000', '1234.5')).toBe('.');
+      expect(separator('20.000', '1234.5')).toBe('.');
+      expect(separator('1.234.567')).toBe(',');
+      expect(separator('-20.000')).toBe(',');
+      expect(separator('20000')).toBe('.');
+    });
+
+    it('lee todas las filas del archivo para proponer las columnas', async () => {
+      setup();
+      const fixture = TestBed.createComponent(StatementImportModalComponent);
+      fixture.componentRef.setInput('newFlow', true);
+      const modal = fixture.componentInstance;
+      const rows = Array.from({ length: 8 }, () => '10/11/2026;Pago;20000');
+      modal.onFileSelected(
+        new File(
+          [['Fecha;Concepto;Valor', ...rows, '10/11/2026;Pago;1234,5'].join('\n')],
+          'extracto.csv',
+        ),
+      );
+      for (let i = 0; i < 50 && !modal.previewRows().length; i++) {
+        await new Promise((done) => setTimeout(done, 10));
+      }
+      expect(modal.columnMapping.decimal_separator).toBe(',');
     });
 
     it('usa lo guardado en la cuenta solo si el archivo trae esas columnas', () => {
@@ -285,6 +355,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         period_end: '2026-11-30T00:00:00.000Z',
         status: 'draft',
         basis: 'ledger',
+        opening_balance: 0,
         statement_balance: 100,
         reconciled_balance: 0,
         difference: 100,
@@ -411,6 +482,60 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(dialog.confirm.calls.mostRecent().args[0].message).toContain(
         'hay $50 de diferencia',
       );
+    });
+
+    it('deja corregir los saldos desde el aviso, sin rehacer la conciliación', () => {
+      const component = render({ statement_gap: 500 });
+      service.updateStatementBalances.and.returnValue(ok({ id: 1 }));
+      button('Corregir saldos')!.click();
+      expect(component.balancesOpen()).toBeTrue();
+      expect(component.openingBalance()).toBe(0);
+      component.openingBalance.set('');
+      expect(component.balancesReady()).toBeFalse();
+      component.openingBalance.set('-500.5');
+      component.saveBalances();
+      expect(service.updateStatementBalances).toHaveBeenCalledOnceWith(1, {
+        opening_balance: -500.5,
+        statement_balance: 100,
+      });
+      expect(component.balancesOpen()).toBeFalse();
+    });
+
+    it('en lo cerrado no se corrigen saldos ni se eliminan movimientos', () => {
+      const component = render({ status: 'completed', statement_gap: 500 });
+      component.filter.set('all');
+      fixture.detectChanges();
+      expect(button('Corregir saldos')).toBeUndefined();
+      expect(
+        fixture.nativeElement.querySelector('[aria-label="Eliminar movimiento"]'),
+      ).toBeNull();
+    });
+
+    it('un movimiento sin cruzar se elimina con confirmación', async () => {
+      const component = render();
+      service.deleteTransaction.and.returnValue(ok(null));
+      const [line] = review().bank_transactions;
+      expect(
+        fixture.nativeElement.querySelector('[aria-label="Eliminar movimiento"]'),
+      ).not.toBeNull();
+      dialog.confirm.and.resolveTo(false);
+      await component.removeLine(line);
+      expect(service.deleteTransaction).not.toHaveBeenCalled();
+      dialog.confirm.and.resolveTo(true);
+      await component.removeLine(line);
+      expect(service.deleteTransaction).toHaveBeenCalledOnceWith(1);
+    });
+
+    it('un movimiento de $0 no sale como pendiente', () => {
+      const [line] = review().bank_transactions;
+      render({ bank_transactions: [{ ...line, amount: 0 }] });
+      expect(all('bank-line').length).toBe(0);
+    });
+
+    it('dice cuando un registro es de un periodo ya conciliado', () => {
+      const [entry] = review().supports;
+      render({ supports: [{ ...entry, closed_period: true }] });
+      expect(text()).toContain('De un periodo ya conciliado');
     });
 
     it('sin nada que advertir no muestra avisos', () => {

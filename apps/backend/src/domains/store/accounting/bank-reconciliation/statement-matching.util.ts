@@ -25,6 +25,8 @@ export interface ReconciliationSupport {
    * de otro periodo.
    */
   blocked_by?: 'other_reconciliation' | 'other_period_reversal';
+  /** Entró a los libros después de cerrar el periodo de su fecha. */
+  closed_period?: boolean;
 }
 
 export interface StatementLine {
@@ -62,7 +64,10 @@ export function proposeMatches(
   const used = new Set<string>();
   const matched = new Set<number>();
   const proposals: ProposedMatch[] = [];
-  const available = supports.filter((support) => support.selectable);
+  const available = supports.filter(
+    // Lo de un periodo ya cerrado lo decide una persona.
+    (support) => support.selectable && !support.closed_period,
+  );
 
   const candidatesOf = (line: StatementLine) =>
     available.filter(

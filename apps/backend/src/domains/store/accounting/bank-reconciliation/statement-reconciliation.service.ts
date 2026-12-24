@@ -28,6 +28,7 @@ import {
 import { METHODS_WITHOUT_BANK_ACCOUNT } from './unassigned-payments.service';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
 import { ManualMatchDto } from './dto/manual-match.dto';
+import { UpdateStatementBalancesDto } from './dto/update-statement-balances.dto';
 import {
   ProposedMatch,
   ReconciliationSupport,
@@ -54,6 +55,7 @@ const PAID_EXPENSE_STATES = ['paid', 'refunded'] as const;
 
 /** Cerrada contra los libros sin sumar registros que la tienda no ve. */
 const PARTIAL_LEDGER_BASIS = 'ledger_own';
+const LEDGER_BASES = ['ledger', PARTIAL_LEDGER_BASIS];
 
 const ACCOUNT_SELECT = {
   id: true,
@@ -384,6 +386,22 @@ export class StatementReconciliationService {
     });
   }
 
+  /** Corrige los saldos escritos del extracto sin perder los cruces. */
+  async updateBalances(id: number, dto: UpdateStatementBalancesDto) {
+    return this.withLockedReconciliation(id, async (_, policy, tx) => {
+      const updated = await tx.bank_reconciliations.update({
+        where: { id },
+        data: {
+          opening_balance: dto.opening_balance,
+          statement_balance: dto.statement_balance,
+        },
+        include: RECONCILIATION_INCLUDE,
+      });
+      await this.persistBalances(updated, policy, tx);
+      return { id };
+    });
+  }
+
   /** Con el bloqueo de las demás acciones: no borra una que se acaba de cerrar. */
   async remove(id: number): Promise<void> {
     await this.withLockedReconciliation(id, async (_, __, tx) => {
@@ -593,7 +611,7 @@ export class StatementReconciliationService {
         }
         if (!state.can_complete) {
           throw new VendixHttpException(
-            ErrorCodes.BANK_RECONCILIATION_DIFFERENCE_NOT_ZERO,
+            ErrorCodes.BANK_RECONCILIATION_BALANCE_MISMATCH,
           );
         }
 
@@ -758,6 +776,8 @@ export class StatementReconciliationService {
       : reconciliation.closing_basis === 'sales'
         ? 'sales'
         : 'ledger';
+    // Lo que entró después del cierre no hace parte de lo cerrado.
+    const closed = completed && !this.isPreviousMethod(reconciliation);
     const own_lines =
       own_store_id === null ? {} : this.access.ownLinesWhere(own_store_id);
     const [lines, matches] = await Promise.all([
@@ -772,7 +792,7 @@ export class StatementReconciliationService {
             {
               // Lo ya conciliado en otro periodo no vuelve a aparecer.
               OR: [
-                { is_reconciled: false },
+                ...(closed ? [] : [{ is_reconciled: false }]),
                 {
                   bank_reconciliation_matches: {
                     some: { reconciliation_id: reconciliation.id },
@@ -806,7 +826,7 @@ export class StatementReconciliationService {
           reconciliation: { select: { status: true } },
         },
       }),
-      this.loadSupports(reconciliation, policy, basis, db),
+      closed ? [] : this.loadSupports(reconciliation, policy, basis, db),
       basis === 'ledger' && own_store_id === null && !completed
         ? this.loadBooks(reconciliation, policy, db)
         : Promise.resolve(null),
@@ -852,8 +872,9 @@ export class StatementReconciliationService {
       toCents(reconciliation.statement_balance) -
         toCents(reconciliation.opening_balance),
     );
+    // Una línea de $0 no movió plata: no hay nada que cruzar.
     const unmatched_bank = lines.filter(
-      (line) => !supported_line_ids.has(line.id),
+      (line) => toCents(line.amount) !== 0 && !supported_line_ids.has(line.id),
     ).length;
     const unmatched_support = supports.filter((item) => item.required).length;
     const balanced =
@@ -891,13 +912,14 @@ export class StatementReconciliationService {
     basis: ReconciliationBasis,
     db: Db,
   ): Promise<ReconciliationSupport[]> {
-    const supports =
+    const supports = (
       basis === 'ledger'
         ? await this.loadEntries(reconciliation, policy, db)
         : [
             ...(await this.loadPayments(reconciliation, policy, db)),
             ...(await this.loadExpenses(reconciliation, policy, db)),
-          ];
+          ]
+    ).filter((item) => toCents(item.amount) !== 0);
     if (supports.length === 0) return [];
 
     const ids = (kind: SupportKind) =>
@@ -976,10 +998,14 @@ export class StatementReconciliationService {
       account_id,
       ...storeLineWhere(this.ledgerStoreId(reconciliation, policy)),
     };
+    const late = await this.lateEntriesWhere(reconciliation, db);
     const entries = await db.accounting_entries.findMany({
       where: {
         status: { in: REPORT_ENTRY_STATUSES },
-        entry_date: { gte: reconciliation.period_start, lt: end },
+        OR: [
+          { entry_date: { gte: reconciliation.period_start, lt: end } },
+          ...(late ? [late] : []),
+        ],
         accounting_entry_lines: { some: account_lines },
       },
       select: {
@@ -1037,6 +1063,7 @@ export class StatementReconciliationService {
         0,
       );
       if (cents === 0) return [];
+      const closed_period = entry.entry_date < reconciliation.period_start;
       return [
         {
           kind: 'entry',
@@ -1046,12 +1073,41 @@ export class StatementReconciliationService {
           description: entry.description ?? '',
           amount: Math.abs(cents) / 100,
           type: cents > 0 ? 'credit' : 'debit',
-          required: !is_reversal,
+          // Si no pasó por el banco lo dice la diferencia, no el pendiente.
+          required: !is_reversal && !closed_period,
           selectable: entry.status === 'posted' && !is_reversal,
+          ...(closed_period && { closed_period }),
           ...(is_reversal && { blocked_by: 'other_period_reversal' as const }),
         },
       ];
     });
+  }
+
+  /**
+   * Asientos contabilizados después de cerrar contra libros el último periodo
+   * anterior, con fecha de ese periodo o antes: mueven el saldo de este mes y
+   * sin mostrarlos la diferencia no tendría causa visible.
+   */
+  private async lateEntriesWhere(
+    reconciliation: ReconciliationRow,
+    db: Db,
+  ): Promise<Prisma.accounting_entriesWhereInput | null> {
+    const previous = await db.bank_reconciliations.findFirst({
+      where: {
+        bank_account_id: reconciliation.bank_account_id,
+        status: 'completed',
+        closing_basis: { in: LEDGER_BASES },
+        period_end: { lt: reconciliation.period_start },
+      },
+      orderBy: [{ period_end: 'desc' }, { completed_at: 'desc' }],
+      select: { period_end: true, completed_at: true },
+    });
+    if (!previous?.completed_at) return null;
+    const after = { gt: previous.completed_at };
+    return {
+      entry_date: { lt: this.dayAfter(previous.period_end) },
+      OR: [{ posted_at: after }, { posted_at: null, created_at: after }],
+    };
   }
 
   private async loadPayments(

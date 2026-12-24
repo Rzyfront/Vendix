@@ -423,7 +423,9 @@ export class StatementImportModalComponent {
         this.previewHeaders.set(headers);
 
         const rows: Record<string, string>[] = [];
-        for (let i = 1; i < Math.min(lines.length, 6); i++) {
+        // Las columnas se proponen con todas las filas; se muestran cinco.
+        const limit = this.newFlow() ? lines.length : Math.min(lines.length, 6);
+        for (let i = 1; i < limit; i++) {
           const values = lines[i].split(separator).map((v) => v.trim().replace(/^"|"$/g, ''));
           const row: Record<string, string> = {};
           headers.forEach((h, idx) => {

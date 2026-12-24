@@ -508,6 +508,29 @@ export class BankTransactionsService {
     return mapping as unknown as ColumnMappingConfig;
   }
 
+  /** Con el bloqueo de la conciliación: no borra lo que otra persona cruza. */
+  private async removeUnmatched(
+    id: number,
+    bank_account_id: number,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.$queryRaw`SELECT id FROM bank_accounts WHERE id = ${bank_account_id} FOR NO KEY UPDATE`;
+      const { count } = await tx.bank_transactions.deleteMany({
+        where: {
+          id,
+          bank_account_id,
+          is_reconciled: false,
+          bank_reconciliation_matches: { none: {} },
+        },
+      });
+      if (count === 0) {
+        throw new VendixHttpException(
+          ErrorCodes.BANK_TRANSACTION_ALREADY_RECONCILED,
+        );
+      }
+    });
+  }
+
   async remove(id: number) {
     const transaction = await this.prisma.bank_transactions.findFirst({
       where: { id },
@@ -520,9 +543,10 @@ export class BankTransactionsService {
     const account = await this.bank_accounts_service.findOne(
       transaction.bank_account_id,
     );
+    const enabled = await this.access.isEnabled();
     if (
       account.can_edit === false ||
-      ((await this.access.isEnabled()) &&
+      (enabled &&
         !(await this.access.isResponsible(account, await this.access.policy())))
     ) {
       throw new VendixHttpException(ErrorCodes.BANK_ACCOUNT_ORG_MANAGED);
@@ -536,9 +560,13 @@ export class BankTransactionsService {
 
     const bank_account_id = transaction.bank_account_id;
 
-    await this.prisma.bank_transactions.delete({
-      where: { id },
-    });
+    if (enabled) {
+      await this.removeUnmatched(id, bank_account_id);
+    } else {
+      await this.prisma.bank_transactions.delete({
+        where: { id },
+      });
+    }
 
     // Recalculate balance
     await this.bank_accounts_service.updateBalance(bank_account_id);

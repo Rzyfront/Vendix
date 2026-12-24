@@ -168,6 +168,16 @@ export class BankReconciliationService {
     );
   }
 
+  updateStatementBalances(
+    id: number,
+    dto: { opening_balance: number; statement_balance: number },
+  ): Observable<ApiResponse<{ id: number }>> {
+    return this.http.patch<ApiResponse<{ id: number }>>(
+      this.getApiUrl(`reconciliations/${id}`),
+      dto,
+    );
+  }
+
   runAutoMatch(reconciliation_id: number): Observable<ApiResponse<AutoMatchResult>> {
     return this.http.post<ApiResponse<AutoMatchResult>>(
       this.getApiUrl(`reconciliations/${reconciliation_id}/auto-match`),

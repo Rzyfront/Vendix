@@ -17,6 +17,7 @@ import {
 } from '../../../../common/helpers/store-visibility.helper';
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
+import { UpdateStatementBalancesDto } from './dto/update-statement-balances.dto';
 import { BankAccountsService } from './bank-accounts.service';
 import { StatementReconciliationService } from './statement-reconciliation.service';
 
@@ -303,6 +304,14 @@ export class ReconciliationService {
     });
 
     return reconciliation;
+  }
+
+  /** Solo existe en el flujo nuevo. */
+  async updateBalances(id: number, dto: UpdateStatementBalancesDto) {
+    if (!(await this.statementReconciliation.isEnabled())) {
+      throw new VendixHttpException(ErrorCodes.BANK_RECONCILIATION_NOT_FOUND);
+    }
+    return this.statementReconciliation.updateBalances(id, dto);
   }
 
   async complete(id: number) {

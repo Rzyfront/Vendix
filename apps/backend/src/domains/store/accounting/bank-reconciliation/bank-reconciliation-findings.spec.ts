@@ -184,6 +184,20 @@ describe('Hallazgos H1–H17 de la conciliación bancaria', () => {
       },
     );
 
+    it('borrar un movimiento cruzado en una conciliación abierta se rechaza; uno libre, no', async () => {
+      world.account();
+      world.reconciliation();
+      world.line(1, '2026-11-10', 100);
+      world.line(2, '2026-11-10', 50);
+      world.entry(7, '2026-11-10', 100);
+      await world.matching.autoMatch(1);
+      await expect(imports().remove(1)).rejects.toMatchObject(
+        code(ErrorCodes.BANK_TRANSACTION_ALREADY_RECONCILED),
+      );
+      await imports().remove(2);
+      expect(world.tables.bank_transactions.map((row) => row.id)).toEqual([1]);
+    });
+
     it.each(['extracto.pdf', 'extracto.xlsx'])(
       'H14 · %s no se puede leer (entrega siguiente)',
       async (filename) => {

@@ -19,6 +19,7 @@ import { ReconciliationMatchingService } from './reconciliation-matching.service
 import { ResponseService } from '../../../../common/responses/response.service';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
 import { ManualMatchDto } from './dto/manual-match.dto';
+import { UpdateStatementBalancesDto } from './dto/update-statement-balances.dto';
 
 @Controller('store/accounting/bank-reconciliation/reconciliations')
 @UseGuards(PermissionsGuard)
@@ -68,6 +69,16 @@ export class ReconciliationController {
       result,
       'Reconciliation session created successfully',
     );
+  }
+
+  @Patch(':id')
+  @Permissions('store:accounting:bank_reconciliation:update')
+  async updateBalances(
+    @Param('id') id: string,
+    @Body() dto: UpdateStatementBalancesDto,
+  ) {
+    const result = await this.reconciliation_service.updateBalances(+id, dto);
+    return this.response_service.success(result, 'Balances updated');
   }
 
   @Post(':id/auto-match')

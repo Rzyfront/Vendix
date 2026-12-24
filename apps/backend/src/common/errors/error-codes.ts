@@ -6118,6 +6118,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El valor del banco y el de Vendix no coinciden.',
   },
+  BANK_RECONCILIATION_BALANCE_MISMATCH: {
+    code: 'BANK_RECONCILIATION_BALANCE_MISMATCH',
+    httpStatus: 409,
+    devMessage:
+      'Todo está cruzado, pero los saldos no coinciden. Revisa los saldos del extracto.',
+  },
   BANK_RECONCILIATION_PENDING_ITEMS: {
     code: 'BANK_RECONCILIATION_PENDING_ITEMS',
     httpStatus: 409,

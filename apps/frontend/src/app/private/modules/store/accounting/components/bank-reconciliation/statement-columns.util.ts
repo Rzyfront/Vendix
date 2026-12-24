@@ -77,14 +77,23 @@ function guessDateFormat(values: string[]): string {
   return 'YYYY-MM-DD';
 }
 
-/** `1.234,56` → coma; `1,234.56` → punto; `20.000` → miles con punto → coma. */
+/**
+ * `1.234,56` → coma; `1,234.56` → punto; `20.000` → miles con punto → coma.
+ * Un solo separador con tres cifras detrás es una pista débil: manda cualquier
+ * otra fila que lo aclare.
+ */
 function guessDecimalSeparator(values: string[]): '.' | ',' {
+  let weak: '.' | ',' | null = null;
   for (const value of values) {
     const comma = value.lastIndexOf(',');
     const dot = value.lastIndexOf('.');
     if (comma >= 0 && dot >= 0) return comma > dot ? ',' : '.';
-    if (comma >= 0) return /,\d{3}(?!\d)/.test(value) ? '.' : ',';
-    if (dot >= 0 && /\.\d{3}(?!\d)/.test(value)) return ',';
+    if (comma < 0 && dot < 0) continue;
+    const used = comma >= 0 ? ',' : '.';
+    const other = used === ',' ? '.' : ',';
+    if (value.split(used).length > 2) return other;
+    if (!/[.,]\d{3}(?!\d)/.test(value)) return used;
+    weak ??= other;
   }
-  return '.';
+  return weak ?? '.';
 }

@@ -1,12 +1,15 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Observable } from 'rxjs';
 import {
   ButtonComponent,
   DialogService,
   IconComponent,
+  InputComponent,
+  ModalComponent,
   ScrollableTabsComponent,
   ToastService,
 } from '../../../../../../shared/components';
@@ -21,6 +24,7 @@ import {
   ReconciliationSupport,
 } from '../../interfaces/accounting.interface';
 import { bankReconciliationPath } from './bank-reconciliation-path.util';
+import { parseMoneyField } from './money-field.util';
 
 type LineFilter = 'pending' | 'matched' | 'all';
 
@@ -33,7 +37,10 @@ type LineFilter = 'pending' | 'matched' | 'all';
   standalone: true,
   imports: [
     ButtonComponent,
+    FormsModule,
     IconComponent,
+    InputComponent,
+    ModalComponent,
     ScrollableTabsComponent,
     DatePipe,
     RouterLink,
@@ -119,7 +126,12 @@ type LineFilter = 'pending' | 'matched' | 'all';
           @for (notice of notices(); track notice) {
             <div class="mt-3 flex items-start gap-2 bg-warning-light text-warning rounded-lg px-3 py-2 text-sm" role="status" data-testid="notice">
               <app-icon name="alert-triangle" [size]="16" class="shrink-0 mt-0.5"></app-icon>
-              <span class="min-w-0">{{ notice }}</span>
+              <span class="min-w-0 flex-1">{{ notice }}</span>
+              @if (notice === gapNotice() && canEdit()) {
+                <button type="button" class="font-semibold underline whitespace-nowrap" [disabled]="busy()" (click)="openBalances()">
+                  Corregir saldos
+                </button>
+              }
             </div>
           }
         </div>
@@ -159,12 +171,12 @@ type LineFilter = 'pending' | 'matched' | 'all';
             </header>
             <div class="max-h-[55vh] overflow-y-auto divide-y divide-border">
               @for (line of visibleLines(); track line.id) {
+                <div class="flex items-center" [class.bg-[var(--color-info-light)]]="selectedLine()?.id === line.id">
                 <button
                   type="button"
                   data-testid="bank-line"
-                  class="w-full text-left px-3 py-2.5 flex items-center justify-between gap-2"
-                  [class.bg-[var(--color-info-light)]]="selectedLine()?.id === line.id"
-                  [disabled]="line.match_id !== null || !!line.blocked_by || !canMatch()"
+                  class="flex-1 min-w-0 text-left px-3 py-2.5 flex items-center justify-between gap-2"
+                  [disabled]="!isPending(line) || !!line.blocked_by || !canMatch()"
                   (click)="selectLine(line)"
                 >
                   <span class="min-w-0">
@@ -182,6 +194,18 @@ type LineFilter = 'pending' | 'matched' | 'all';
                     >{{ line.type === 'credit' ? '+' : '-' }}{{ money(line.amount) }}</span
                   >
                 </button>
+                @if (canEdit() && line.match_id === null && !line.blocked_by) {
+                  <button
+                    type="button"
+                    aria-label="Eliminar movimiento"
+                    class="p-2 mr-1 rounded text-text-secondary hover:text-error hover:bg-error-light"
+                    [disabled]="busy()"
+                    (click)="removeLine(line)"
+                  >
+                    <app-icon name="trash-2" [size]="16"></app-icon>
+                  </button>
+                }
+                </div>
               } @empty {
                 <p class="py-12 text-center text-sm text-text-secondary">Sin movimientos</p>
               }
@@ -215,6 +239,7 @@ type LineFilter = 'pending' | 'matched' | 'all';
                       @if (item.blocked_by === 'other_period_reversal') { · Anula un registro de otro periodo }
                       @else if (item.blocked_by) { · En otra conciliación abierta }
                       @else if (!item.selectable) { · Anulado }
+                      @if (item.closed_period) { · De un periodo ya conciliado }
                     </span>
                   </span>
                   <span
@@ -274,6 +299,37 @@ type LineFilter = 'pending' | 'matched' | 'all';
               }
             </div>
           </section>
+        }
+
+        @if (balancesOpen()) {
+          <app-modal
+            [isOpen]="true"
+            (isOpenChange)="balancesOpen.set($event)"
+            (cancel)="balancesOpen.set(false)"
+            size="sm"
+            title="Corregir saldos"
+          >
+            <div class="space-y-4">
+              <app-input
+                label="Saldo inicial del extracto"
+                [currency]="true"
+                [allowNegative]="true"
+                [ngModel]="openingBalance()"
+                (ngModelChange)="openingBalance.set($event)"
+              ></app-input>
+              <app-input
+                label="Saldo final del extracto"
+                [currency]="true"
+                [allowNegative]="true"
+                [ngModel]="statementBalance()"
+                (ngModelChange)="statementBalance.set($event)"
+              ></app-input>
+            </div>
+            <div slot="footer" class="flex justify-end gap-3 pt-4 border-t border-border mt-4">
+              <app-button variant="outline" (clicked)="balancesOpen.set(false)">Cancelar</app-button>
+              <app-button variant="primary" (clicked)="saveBalances()" [disabled]="busy() || !balancesReady()">Guardar</app-button>
+            </div>
+          </app-modal>
         }
       } @else if (loading()) {
         <div class="flex items-center justify-center py-24">
@@ -357,7 +413,7 @@ export class ReconciliationReviewComponent {
     }
   });
   /** Las cifras escritas del extracto no coinciden con lo importado. */
-  private readonly gapNotice = computed(() => {
+  readonly gapNotice = computed(() => {
     const gap = this.review()?.statement_gap;
     return gap
       ? `Los saldos y los movimientos del extracto no cuadran: hay ${this.money(Math.abs(gap))} de diferencia.`
@@ -376,15 +432,24 @@ export class ReconciliationReviewComponent {
   );
   readonly booksReady = computed(() => this.booksProblem() === null);
 
-  readonly canMatch = computed(
+  readonly canEdit = computed(
+    () => !!this.review()?.can_operate && !this.completed(),
+  );
+  readonly canMatch = computed(() => this.canEdit() && this.booksReady());
+
+  readonly balancesOpen = signal(false);
+  readonly openingBalance = signal<number | string | null>(null);
+  readonly statementBalance = signal<number | string | null>(null);
+  readonly balancesReady = computed(
     () =>
-      !!this.review()?.can_operate && !this.completed() && this.booksReady(),
+      parseMoneyField(this.openingBalance()) !== null &&
+      parseMoneyField(this.statementBalance()) !== null,
   );
   readonly visibleLines = computed(() => {
     const lines = this.review()?.bank_transactions ?? [];
     switch (this.filter()) {
       case 'pending':
-        return lines.filter((line) => !line.is_matched);
+        return lines.filter((line) => this.isPending(line));
       case 'matched':
         return lines.filter((line) => line.is_matched);
       default:
@@ -433,6 +498,51 @@ export class ReconciliationReviewComponent {
           this.showError(err, 'No pudimos cargar la conciliación');
         },
       });
+  }
+
+  /** Una línea de $0 no movió plata: no hay nada que cruzar. */
+  isPending(line: ReconciliationReviewLine): boolean {
+    return !line.is_matched && Math.round(Number(line.amount) * 100) !== 0;
+  }
+
+  openBalances(): void {
+    const rec = this.review();
+    if (!rec || !this.canEdit()) return;
+    this.openingBalance.set(rec.opening_balance);
+    this.statementBalance.set(rec.statement_balance);
+    this.balancesOpen.set(true);
+  }
+
+  saveBalances(): void {
+    const opening_balance = parseMoneyField(this.openingBalance());
+    const statement_balance = parseMoneyField(this.statementBalance());
+    if (opening_balance === null || statement_balance === null) return;
+    this.run(
+      this.service.updateStatementBalances(this.id, {
+        opening_balance,
+        statement_balance,
+      }),
+      'No pudimos guardar los saldos',
+      () => {
+        this.balancesOpen.set(false);
+        this.toast.success('Saldos corregidos');
+      },
+    );
+  }
+
+  async removeLine(line: ReconciliationReviewLine): Promise<void> {
+    const confirmed = await this.dialog.confirm({
+      title: 'Eliminar movimiento',
+      message: `Se quitará «${line.description}» por ${this.money(line.amount)} del extracto.`,
+      confirmText: 'Eliminar',
+      cancelText: 'Cancelar',
+    });
+    if (!confirmed) return;
+    this.run(
+      this.service.deleteTransaction(line.id),
+      'No pudimos eliminar el movimiento',
+      () => this.toast.success('Movimiento eliminado'),
+    );
   }
 
   selectLine(line: ReconciliationReviewLine): void {

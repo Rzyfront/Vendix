@@ -19,6 +19,7 @@ import type { SelectorOption } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { bankReconciliationPath } from './bank-reconciliation-path.util';
+import { parseMoneyField } from './money-field.util';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import {
   BankAccount,
@@ -188,7 +189,7 @@ import {
                           [class]="differenceClass(rec)"
                         >
                           Dif:
-                          {{ differenceOf(rec) === null ? '—' : (differenceOf(rec)! | currency: 0) }}
+                          {{ differenceOf(rec) === null ? '—' : (differenceOf(rec)! | currency: differenceDecimals(rec)) }}
                         </span>
                       </div>
                     </div>
@@ -240,7 +241,7 @@ import {
                     class="col-span-1 text-sm text-right font-semibold"
                     [class]="differenceClass(rec)"
                   >
-                    {{ differenceOf(rec) === null ? '—' : (differenceOf(rec)! | currency: 0) }}
+                    {{ differenceOf(rec) === null ? '—' : (differenceOf(rec)! | currency: differenceDecimals(rec)) }}
                   </div>
                   <div class="col-span-1 text-center">
                     <span
@@ -459,13 +460,6 @@ export class ReconciliationListComponent {
     };
   }
 
-  /** Valor de un campo de dinero; `null` si quedó vacío. */
-  private money(value: number | string | null): number | null {
-    if (value === null || value === '') return null;
-    const amount = Number(value);
-    return Number.isFinite(amount) ? amount : null;
-  }
-
   openCreateModal(): void {
     if (!this.canCreateReconciliation()) return;
     this.newRecForm = this.emptyForm();
@@ -481,8 +475,8 @@ export class ReconciliationListComponent {
       this.toastService.error('Completa todos los campos');
       return;
     }
-    const statement_balance = this.money(this.newRecForm.statement_balance);
-    const opening_balance = this.money(this.newRecForm.opening_balance);
+    const statement_balance = parseMoneyField(this.newRecForm.statement_balance);
+    const opening_balance = parseMoneyField(this.newRecForm.opening_balance);
     if (this.newFlow() && statement_balance === null) {
       this.toastService.error('Escribe el saldo final del extracto');
       return;
@@ -541,7 +535,14 @@ export class ReconciliationListComponent {
             this.toastService.success('Conciliación eliminada');
             this.loadData();
           },
-          error: () => this.toastService.error('Error al eliminar'),
+          error: (err) => {
+            this.toastService.error(
+              (this.newFlow() && parseApiError(err).userMessage) ||
+                'Error al eliminar',
+            );
+            // Otra persona pudo completarla: se muestra lo que hay ahora.
+            if (this.newFlow()) this.loadData();
+          },
         });
       });
   }
@@ -555,6 +556,11 @@ export class ReconciliationListComponent {
     return rec.difference_to_explain === undefined
       ? rec.difference
       : rec.difference_to_explain;
+  }
+
+  /** Unos centavos sin explicar no pueden leerse como «$0». */
+  differenceDecimals(rec: BankReconciliation): number {
+    return this.newFlow() && !Number.isInteger(this.differenceOf(rec)) ? 2 : 0;
   }
 
   /** Una diferencia desconocida («—») no es un descuadre. */

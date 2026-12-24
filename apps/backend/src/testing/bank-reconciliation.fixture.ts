@@ -328,9 +328,10 @@ export class BankReconciliationWorld {
       findFirst: async ({ where, orderBy, ...args }: Row = {}) => {
         this.assertFields(table, args);
         const rows = read(where);
-        const key = orderBy && Object.keys(orderBy)[0];
-        if (key) {
-          const sign = orderBy[key] === 'desc' ? -1 : 1;
+        // El último criterio primero: el orden estable respeta los demás.
+        for (const order of [orderBy ?? []].flat().reverse()) {
+          const [key, direction] = Object.entries(order)[0];
+          const sign = direction === 'desc' ? -1 : 1;
           rows.sort((a, b) => sign * (Number(a[key]) - Number(b[key])));
         }
         return rows[0] ?? null;
@@ -344,8 +345,10 @@ export class BankReconciliationWorld {
         data.forEach(create);
         return { count: data.length };
       },
-      update: async ({ where, data }: Row) =>
-        this.view(table, Object.assign(raw(where.id), data)),
+      update: async ({ where, data, ...args }: Row) => {
+        this.assertFields(table, args);
+        return this.view(table, Object.assign(raw(where.id), data));
+      },
       updateMany: async ({ where, data }: Row) => {
         const rows = read(where);
         rows.forEach((row) => Object.assign(raw(row.id), data));

@@ -1927,6 +1927,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ese registro no se puede cruzar: ya se usó, se anuló o no es de esta cuenta y periodo.',
   BANK_RECONCILIATION_AMOUNT_MISMATCH:
     'El valor del banco y el de Vendix no coinciden.',
+  BANK_RECONCILIATION_BALANCE_MISMATCH:
+    'Todo está cruzado, pero los saldos no coinciden. Revisa los saldos del extracto.',
   BANK_RECONCILIATION_PENDING_ITEMS: 'Todavía hay movimientos sin cruzar.',
   ACC_ENTRY_RECONCILED:
     'Este asiento hace parte de una conciliación bancaria completada y no se puede anular.',

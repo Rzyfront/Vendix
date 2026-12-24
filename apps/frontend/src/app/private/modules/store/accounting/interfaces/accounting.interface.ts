@@ -576,6 +576,8 @@ export interface ReconciliationSupport {
   required: boolean;
   selectable: boolean;
   blocked_by?: 'other_reconciliation' | 'other_period_reversal';
+  /** Se registró después de cerrar el periodo de su fecha. */
+  closed_period?: boolean;
 }
 
 export interface ReconciliationReviewLine extends BankTransaction {
@@ -610,6 +612,7 @@ export interface ReconciliationReview {
   status: BankReconciliation['status'];
   basis: ReconciliationBasis | null;
   /** `null` = cuenta compartida que concilia otra persona. */
+  opening_balance: number | null;
   statement_balance: number | null;
   reconciled_balance: number | null;
   difference: number | null;
