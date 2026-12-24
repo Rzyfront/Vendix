@@ -3009,15 +3009,15 @@ El contador de la barra y «Necesitamos N decisiones» cuentan solo las `open`. 
 
 ### 14.7 Historial (u5-05)
 
-**Una sola ubicación:** pestaña «Historial» (`/admin/settings/imports/history`). La ruta vieja `/admin/settings/bulk-uploads` (`FA/routes/private/store_admin.routes.ts:914`) redirige ahí. Vías: «Importador» (`upload-cloud`), «Carga con plantilla» (`file-spreadsheet`), «Vex» (`bot`). No hay vía «API» (SP27).
+**Una sola ubicación:** pestaña «Historial» (`/admin/settings/imports/history`). La ruta vieja `/admin/settings/bulk-uploads` (`FA/routes/private/store_admin.routes.ts:914`) redirige ahí. Vías: «Importación inteligente» (`upload-cloud`), «Carga con plantilla» (`file-spreadsheet`), «Vex» (`bot`). No hay vía «API» (SP27).
 
 ```
 +- Importación inteligente  [Nueva importación] [Historial] ----------------------------+
 | [history Este mes 12] [upload Registros este mes 4.310] [sparkles IA este mes 18 %] [rotate-ccw Se pueden deshacer 3] |
 | [search Buscar por archivo…]                      [filter Estado v] [Módulo v] [Vía v] |
 | #    Fecha   Quién  Archivos              Módulos        Estado               Vía      |
-| 124  4 dic.  Ana    factura-0012.pdf      Compras 14     [Requiere tu decisión] Importador [trash-2] |
-| 123  4 dic.  Ana    productos_siigo.xlsx  Productos 412  [Completada]         Importador |
+| 124  4 dic.  Ana    factura-0012.pdf      Compras 14     [Requiere tu decisión] Importación inteligente [trash-2] |
+| 123  4 dic.  Ana    productos_siigo.xlsx  Productos 412  [Completada]         Importación inteligente |
 | —    3 dic.  Luis   clientes.xlsx         Clientes 230   [Completada]         Carga con plantilla |
 +---------------------------------------------------------------------------------------+
 ```
