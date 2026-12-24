@@ -235,6 +235,41 @@ describe('ProductVariantService', () => {
     });
   });
 
+  describe('valores esperados', () => {
+    it.each([
+      [1, true],
+      [0, false],
+    ])('con %i filas iguales a lo leído, escribe: %s', async (count, writes) => {
+      const row = {
+        id: 1,
+        product_id: 10,
+        price_override: 50,
+        is_on_sale: false,
+        sale_price: null,
+        products: { id: 10, store_id: 1, product_type: 'physical', base_price: 100 },
+      };
+      mockPrismaService.product_variants.findUnique.mockResolvedValue(row);
+      mockPrismaService.product_variants.findFirst.mockResolvedValue(row);
+      mockPrismaService.product_variants.update.mockClear();
+      mockPrismaService.product_variants.update.mockResolvedValue(row);
+      const updateMany = jest.fn().mockResolvedValue({ count });
+      (mockPrismaService.product_variants as any).updateMany = updateMany;
+
+      const saved = service.updateVariant(
+        1,
+        { price_override: 60 } as any,
+        undefined,
+        { price_override: 50 },
+      );
+      if (writes) await saved;
+      else await expect(saved).rejects.toMatchObject({ status: 409 });
+      expect(updateMany.mock.calls[0][0].where).toEqual({ price_override: 50, id: 1 });
+      expect(mockPrismaService.product_variants.update).toHaveBeenCalledTimes(
+        writes ? 1 : 0,
+      );
+    });
+  });
+
   // QUI-1118 — los endpoints sueltos de variante validaban el SKU pero no el
   // código de barras: el POS terminaba agregando otro producto al escanear.
   describe('código de barras único (QUI-1118)', () => {

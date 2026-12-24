@@ -21,6 +21,10 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { operationIsGoverned } from '../../workflows/gates/approval-gate';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import { assertBarcodeUnique } from './barcode-uniqueness.util';
+import {
+  assertOptimisticVariantPriceGuard,
+  type OptimisticExpectedValues,
+} from './optimistic-price-guard';
 
 @Injectable()
 export class ProductVariantService {
@@ -368,6 +372,8 @@ export class ProductVariantService {
     variantId: number,
     updateVariantDto: UpdateProductVariantDto,
     tx?: Prisma.TransactionClient,
+    /** Values the caller based its write on; any change ⇒ 409, no write. */
+    expectedValues?: OptimisticExpectedValues,
   ) {
     const context = RequestContextService.getContext();
     const user_id = context?.user_id;
@@ -445,6 +451,9 @@ export class ProductVariantService {
       );
 
       if (tx) {
+        if (expectedValues) {
+          await assertOptimisticVariantPriceGuard(tx, variantId, expectedValues);
+        }
         return this.executeUpdateVariant(
           tx,
           variantId,
@@ -455,6 +464,9 @@ export class ProductVariantService {
       }
 
       return await this.prisma.$transaction(async (p) => {
+        if (expectedValues) {
+          await assertOptimisticVariantPriceGuard(p, variantId, expectedValues);
+        }
         return this.executeUpdateVariant(
           p,
           variantId,

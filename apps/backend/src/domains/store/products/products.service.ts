@@ -105,7 +105,10 @@ import {
 } from '@common/helpers/s3-path.helper';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { assertOptimisticPriceGuard } from './services/optimistic-price-guard';
+import {
+  assertOptimisticPriceGuard,
+  type OptimisticExpectedValues,
+} from './services/optimistic-price-guard';
 import { operationIsGoverned } from '../workflows/gates/approval-gate';
 import { ImageContext } from '@common/config/image-presets';
 import { AIEngineService } from '../../../ai-engine/ai-engine.service';
@@ -4589,7 +4592,7 @@ export class ProductsService {
        * write transaction; if any changed, nothing is written and a conflict
        * is thrown, so a relative adjustment never overwrites a concurrent edit.
        */
-      expected_values?: Record<string, Prisma.Decimal | number | string | null>;
+      expected_values?: OptimisticExpectedValues;
       /**
        * Incremental category change (bulk ADD/REMOVE, QUI-753): inserts the
        * missing links (`skipDuplicates`) and deletes only the given ones,
@@ -7132,7 +7135,16 @@ export class ProductsService {
   async updateVariant(
     variantId: number,
     updateVariantDto: UpdateProductVariantDto,
+    options?: { expected_values?: OptimisticExpectedValues },
   ) {
+    if (options?.expected_values) {
+      return this.productVariantService.updateVariant(
+        variantId,
+        updateVariantDto,
+        undefined,
+        options.expected_values,
+      );
+    }
     return this.productVariantService.updateVariant(
       variantId,
       updateVariantDto,
@@ -8209,11 +8221,27 @@ export class ProductsService {
         is_on_sale: true,
         cost_price: true,
         price_unit_quantity: true,
+        // `is_inclusive`: ver findProductPricingForAgent.
         product_tax_assignments: {
           select: {
+            is_inclusive: true,
             tax_categories: {
-              select: { tax_rates: { select: { rate: true } } },
+              select: {
+                is_inclusive: true,
+                tax_rates: { select: { rate: true, is_inclusive: true } },
+              },
             },
+          },
+        },
+        // Presentaciones y tarifas con precio fijo: no siguen al precio normal.
+        price_tier_overrides: {
+          where: {
+            override_price: { not: null },
+            price_tier: { is_active: true },
+          },
+          select: {
+            variant_id: true,
+            price_tier: { select: { name: true } },
           },
         },
         product_variants: {

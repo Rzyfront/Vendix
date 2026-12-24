@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { resolveLineTotals } from '../../../common/money-kernel/tax-inclusive-math';
+import { extractTypedRates } from '../../../domains/store/taxes/utils/final-price.util';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   UpdateProductDto,
@@ -18,6 +20,7 @@ import {
   describeAside,
   INTERRUPTED,
   isRefusal,
+  listLabels,
   MAX_BULK_ITEMS,
   notApplied,
   pesos,
@@ -52,6 +55,7 @@ const DOMAIN = 'products';
 const PRICE_MAX = Number(BULK_ADJUSTABLE_FIELD_MAX.base_price);
 
 type ApplyTo = 'base' | 'sale';
+type ExpectedPrice = Record<string, number | boolean | null>;
 
 interface PriceLine {
   key: string;
@@ -64,7 +68,12 @@ interface PriceLine {
   /** La variante usaba el precio del producto: deshacer es volver a heredar. */
   inherited: boolean;
   belowCost: number | null;
-  taxRate: number;
+  /** Tarifas del producto; cada una dice si ya va dentro del precio. */
+  rates: ReturnType<typeof extractTypedRates>;
+  /** Lo que debe seguir igual en la fila para poder escribir. */
+  expected: ExpectedPrice;
+  /** Presentaciones con precio fijo, que no se mueven con este cambio. */
+  ownPriced: string[];
   /** Sigue cobrando su precio de oferta aunque cambie el normal. */
   onSale: boolean;
 }
@@ -95,14 +104,18 @@ const keyOf = (productId: number, variantId: number | null) =>
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
-function taxRateOf(product: any): number {
-  let rate = 0;
-  for (const row of product.product_tax_assignments ?? []) {
-    for (const tax of row?.tax_categories?.tax_rates ?? []) {
-      rate += Number(tax.rate ?? 0);
-    }
+const includesTax = (line: PriceLine) =>
+  line.rates.some((row) => row.is_inclusive && Number(row.rate) > 0);
+
+/** Lo que paga el cliente, con el mismo cálculo de la venta. */
+function taxNote(line: PriceLine): string {
+  const { total } = resolveLineTotals(line.to, line.rates);
+  if (total > line.to) {
+    return includesTax(line)
+      ? `(${pesos(total)} con impuestos; una parte ya va incluida)`
+      : `(${pesos(total)} con impuestos)`;
   }
-  return rate;
+  return includesTax(line) ? '(impuestos incluidos)' : '';
 }
 
 function labelOf(product: any, variant: any): string {
@@ -228,6 +241,9 @@ function planItem(
     toNumberOrNull(variant?.cost_price) || toNumberOrNull(product.cost_price);
   // Precio de N unidades («$5.000 el metro» con existencias en milímetros).
   const scale = Math.max(Number(product.price_unit_quantity ?? 1), 1);
+  const rates = extractTypedRates(product);
+  // Con impuesto incluido, a la tienda solo le queda la base.
+  const { base: earned } = resolveLineTotals(to, rates);
   return {
     key,
     productId: product.id,
@@ -236,8 +252,19 @@ function planItem(
     from,
     to,
     inherited: !!variant && override === null,
-    belowCost: cost && to < cost * scale ? round2(cost * scale) : null,
-    taxRate: taxRateOf(product),
+    belowCost: cost && earned < cost * scale ? round2(cost * scale) : null,
+    rates,
+    // La oferta se calcula sobre el precio normal: también debe seguir igual.
+    expected: {
+      ...(variant ? { price_override: override } : { base_price: base }),
+      ...(applyTo === 'sale' && { is_on_sale: onSale, sale_price: sale }),
+    },
+    ownPriced: (product.price_tier_overrides ?? [])
+      .filter(
+        (row: any) =>
+          !row.variant_id || !variant || row.variant_id === variant.id,
+      )
+      .map((row: any) => String(row.price_tier?.name ?? 'presentación')),
     onSale: applyTo === 'base' && onSale,
   };
 }
@@ -405,6 +432,7 @@ export function createSetPricesTools(
     const below = plan.lines.filter((line) => line.belowCost !== null);
     const onSale = plan.lines.filter((line) => line.onSale);
     const free = plan.lines.filter((line) => line.to === 0);
+    const ownPriced = plan.lines.filter((line) => line.ownPriced.length);
     return [
       below.length
         ? `⚠ ${plural(below.length, 'producto quedaría', 'productos quedarían')} por debajo de su costo: van de primeros en la lista.`
@@ -415,19 +443,21 @@ export function createSetPricesTools(
       onSale.length
         ? `${plural(onSale.length, 'está en oferta y sigue', 'están en oferta y siguen')} cobrando su precio de oferta.`
         : null,
+      ownPriced.length
+        ? `⚠ Tienen presentaciones o tarifas con precio propio, que no cambian: ${listLabels(ownPriced.map((line) => `${line.label} (${[...new Set(line.ownPriced)].join(', ')})`))}.`
+        : null,
       asideNote(plan.aside),
     ].filter((note): note is string => note !== null);
   }
 
   function changeOf(line: PriceLine): ToolPreview['changes'][number] {
-    const publicPrice = round2(line.to * (1 + line.taxRate));
     return {
       field: `price:${line.key}`,
       label: line.label,
       from: line.from === null ? 'Sin oferta' : pesos(line.from),
       to: [
         pesos(line.to),
-        line.taxRate > 0 ? `(${pesos(publicPrice)} con impuestos)` : '',
+        taxNote(line),
         line.belowCost !== null
           ? `⚠ por debajo del costo (${pesos(line.belowCost)})`
           : '',
@@ -440,16 +470,23 @@ export function createSetPricesTools(
   async function writePrice(
     line: Pick<PriceLine, 'productId' | 'variantId'>,
     data: Record<string, unknown>,
+    /** Si otra persona lo cambió mientras tanto, no se escribe. */
+    expected: ExpectedPrice,
   ): Promise<void> {
     if (line.variantId) {
       const checked = toValidatedDto(UpdateProductVariantDto, data);
       if (!checked.ok) throw new BadRequestException(checked.message);
-      await productsService.updateVariant(line.variantId, checked.dto);
+      await productsService.updateVariant(line.variantId, checked.dto, {
+        expected_values: expected,
+      });
       return;
     }
     const checked = toValidatedDto(UpdateProductDto, data);
     if (!checked.ok) throw new BadRequestException(checked.message);
-    await productsService.update(line.productId, checked.dto, { lean: true });
+    await productsService.update(line.productId, checked.dto, {
+      lean: true,
+      expected_values: expected,
+    });
   }
 
   /** Precio guardado hoy en el mismo campo que se cambió. */
@@ -503,6 +540,7 @@ export function createSetPricesTools(
             : line.variantId
               ? { price_override: line.to }
               : { base_price: line.to },
+          line.expected,
         );
         applied.push(line);
       } catch (error) {
@@ -578,7 +616,7 @@ export function createSetPricesTools(
       domain: DOMAIN,
       requiresConfirmation: true,
       description:
-        'Cambia de una vez el precio de hasta 100 productos o variantes, o de una categoría entera. Úsala para «sube 8 % todo lo de aseo y redondea a cientos», «bájale $500 a estos» o una lista de precios nuevos. No la uses para un solo producto (update_product_price) ni para tarifas por volumen o cliente (manage_product_price_tiers). Requiere los product_id (find_products) o el category_id (list_categories), y precios sin impuestos. Devuelve el precio de antes y el de ahora de cada uno; aparta con su razón los dudosos y avisa los que quedan bajo el costo. Propónla como ÚNICO paso de propose_write_batch, con la lista completa: así la tarjeta ofrece Deshacer. Ejemplo: {"category_id": 7, "percent_change": 8, "round_to": 100}.',
+        'Cambia de una vez el precio de hasta 100 productos o variantes, o de una categoría entera. Úsala para «sube 8 % todo lo de aseo y redondea a cientos», «bájale $500 a estos» o una lista de precios nuevos. No la uses para un solo producto (update_product_price) ni para tarifas por volumen o cliente (manage_product_price_tiers). Requiere los product_id (find_products) o el category_id (list_categories). El precio va como se guarda: si el producto tiene el impuesto incluido, es el precio al público y NO se le quita el impuesto; si el impuesto se suma, va sin impuestos. Devuelve el precio de antes y el de ahora de cada uno; aparta con su razón los dudosos y avisa los que quedan bajo el costo. Propónla como ÚNICO paso de propose_write_batch, con la lista completa: así la tarjeta ofrece Deshacer. Ejemplo: {"category_id": 7, "percent_change": 8, "round_to": 100}.',
       parameters: {
         type: 'object',
         properties: {
@@ -598,7 +636,7 @@ export function createSetPricesTools(
                 new_price: {
                   type: 'number',
                   description:
-                    'Precio exacto; se guarda tal cual, sin redondear. Si falta, se calcula con la regla común.',
+                    'Precio exacto; se guarda tal cual, sin redondear ni quitarle impuestos. Con impuesto incluido es lo que paga el cliente. Si falta, se calcula con la regla común.',
                 },
               },
               required: ['product_id'],
@@ -649,6 +687,13 @@ export function createSetPricesTools(
         }
         const { plan } = resolved;
         const warnings = warningsOf(plan);
+        const inclusive = plan.lines.filter(includesTax).length;
+        const taxes =
+          inclusive === 0
+            ? ', sin impuestos'
+            : inclusive === plan.lines.length
+              ? ', con el impuesto incluido'
+              : `; ${inclusive} ya ${inclusive === 1 ? 'trae' : 'traen'} el impuesto incluido y los demás van sin impuestos`;
         const field =
           plan.applyTo === 'sale' ? 'precio de oferta' : 'precio normal';
         return {
@@ -661,10 +706,11 @@ export function createSetPricesTools(
             ...plan.lines.filter((line) => line.belowCost === null),
           ].map(changeOf),
           message: [
-            `${plan.rule ? `${plan.rule} el` : 'Cambia el'} ${field} de ${plural(plan.lines.length, 'producto', 'productos')}, sin impuestos.`,
+            `${plan.rule ? `${plan.rule} el` : 'Cambia el'} ${field} de ${plural(plan.lines.length, 'producto', 'productos')}${taxes}.`,
             ...warnings,
           ].join(' '),
           domain: DOMAIN,
+          affectedRecords: plan.lines.length,
           approvedState: Object.fromEntries(
             plan.lines.map((line) => [
               line.key,
@@ -735,6 +781,9 @@ export function createSetPricesTools(
                 row.variantId
                   ? { price_override: row.previous }
                   : { base_price: row.previous },
+                row.variantId
+                  ? { price_override: row.applied }
+                  : { base_price: row.applied },
               );
               restored += 1;
             } catch {

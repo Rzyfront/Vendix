@@ -1,5 +1,5 @@
 import { APPROVED_STATE_ARG } from '../interfaces/tool.interface';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { normalizeToolResult } from '../tool-result.normalizer';
 import { createSetPricesTools } from './set-prices.tools';
 
@@ -30,6 +30,19 @@ describe('set_prices', () => {
     ...over,
   });
 
+  /** Igual que el servicio: si ya no tiene lo que se leyó, no escribe. */
+  const guard = (row: any, options: any) => {
+    for (const [field, value] of Object.entries(options.expected_values)) {
+      if (row[field] !== value) {
+        throw new ConflictException('El precio de este producto cambió');
+      }
+    }
+  };
+  const taxed = (rate: number, is_inclusive: boolean) => ({
+    is_inclusive,
+    tax_categories: { tax_rates: [{ rate }] },
+  });
+
   beforeEach(() => {
     catalog = [];
     categories = {};
@@ -44,16 +57,16 @@ describe('set_prices', () => {
           reserved_variant_ids: reserved,
         };
       }),
-      update: jest.fn(async (id: number, dto: any) => {
-        Object.assign(
-          catalog.find((row) => row.id === id),
-          JSON.parse(JSON.stringify(dto)),
-        );
+      update: jest.fn(async (id: number, dto: any, options: any) => {
+        const row = catalog.find((entry) => entry.id === id);
+        guard(row, options);
+        Object.assign(row, JSON.parse(JSON.stringify(dto)));
       }),
-      updateVariant: jest.fn(async (id: number, dto: any) => {
+      updateVariant: jest.fn(async (id: number, dto: any, options: any) => {
         const variant = catalog
           .flatMap((row) => row.product_variants)
           .find((row: any) => row.id === id);
+        guard(variant, options);
         Object.assign(variant, JSON.parse(JSON.stringify(dto)));
       }),
     };
@@ -179,6 +192,67 @@ describe('set_prices', () => {
     expect(catalog[0].base_price).toBe(2000);
   });
 
+  it.each([
+    ['incluido', [taxed(0.08, true)], '$22.000 (impuestos incluidos)', 'con el impuesto incluido'],
+    ['agregado', [taxed(0.08, false)], '$22.000 ($23.760 con impuestos)', 'sin impuestos'],
+    [
+      'mezcla',
+      [taxed(0.08, true), taxed(0.1, false)],
+      '$22.000 ($24.037,02 con impuestos; una parte ya va incluida)',
+      'con el impuesto incluido',
+    ],
+  ])('impuesto %s: la tarjeta dice lo que se cobrará', async (_n, taxes, shown, said) => {
+    catalog = [
+      product(1, { base_price: 20000, product_tax_assignments: taxes }),
+    ];
+    const { preview } = await propose({
+      percent_change: 10,
+      items: [{ product_id: 1 }],
+    });
+    expect(preview.changes[0].to).toBe(shown);
+    expect(preview.message).toContain(said);
+  });
+
+  it('con impuesto incluido compara el costo contra lo que le queda a la tienda', async () => {
+    catalog = [
+      product(1, { cost_price: 20000, product_tax_assignments: [taxed(0.08, true)] }),
+    ];
+    const { preview } = await propose({
+      items: [{ product_id: 1, new_price: 21000 }],
+    });
+    expect(preview.changes[0].to).toContain('por debajo del costo ($20.000)');
+  });
+
+  it('no pisa el precio que otra persona cambió mientras se guardaban los demás', async () => {
+    catalog = [product(1), product(2)];
+    const { signed } = await propose({
+      percent_change: 10,
+      items: [{ product_id: 1 }, { product_id: 2 }],
+    });
+    const save = service.update.getMockImplementation();
+    service.update.mockImplementationOnce(async (...args: any[]) => {
+      await save(...args);
+      catalog[1].base_price = 5000;
+    });
+    const answer = await run(signed);
+    expect(answer.summary).toContain('1 de 2');
+    expect(catalog[1].base_price).toBe(5000);
+  });
+
+  it('avisa de las presentaciones con precio propio, que no cambian', async () => {
+    catalog = [
+      product(1, {
+        price_tier_overrides: [{ variant_id: null, price_tier: { name: 'Caja x12' } }],
+      }),
+    ];
+    const { preview } = await propose({
+      percent_change: 10,
+      items: [{ product_id: 1 }],
+    });
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain('que no cambian: Producto 1 (Caja x12)');
+  });
+
   it('repetir la misma aprobación no sube dos veces', async () => {
     catalog = [product(1)];
     const { signed } = await propose({
@@ -226,9 +300,9 @@ describe('set_prices', () => {
       items: [{ product_id: 1 }, { product_id: 2 }],
     });
     const save = service.update.getMockImplementation();
-    service.update.mockImplementation(async (id: number, dto: any) => {
+    service.update.mockImplementation(async (id: number, dto: any, options: any) => {
       if (id === 1) throw new Error('bloqueado');
-      return save(id, dto);
+      return save(id, dto, options);
     });
     const answer = await run(signed);
     expect(answer.summary).toContain('1 de 2');
