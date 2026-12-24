@@ -107,6 +107,34 @@ describe('memberships.tools · membresías', () => {
     );
   });
 
+  it('list_memberships dice el total real y no entrega el contacto', async () => {
+    const { byName } = buildTools({
+      membershipsService: {
+        findAll: jest.fn().mockResolvedValue({
+          data: [
+            {
+              ...MEMBERSHIP,
+              customer: {
+                id: 4,
+                first_name: 'Ana',
+                last_name: 'Ríos',
+                email: 'ana@example.com',
+                phone: '300',
+              },
+            },
+          ],
+          meta: { total: 25, page: 1, limit: 1, totalPages: 25 },
+        }),
+      },
+    });
+    const out = await run(byName.list_memberships, { limit: 1 });
+    expect(out.total).toBe(25);
+    expect(out.has_more).toBe(true);
+    expect(out.data[0].customer).toEqual({ id: 4, name: 'Ana Ríos' });
+    const full = await run(byName.list_memberships, { detail: true });
+    expect(full.data[0].customer.email).toBe('ana@example.com');
+  });
+
   it('sell_membership nombra el plan y vende en pending_payment', async () => {
     const { deps, byName } = buildTools();
     const args = { customer_id: 4, plan_id: 2 };

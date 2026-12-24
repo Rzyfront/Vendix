@@ -450,7 +450,8 @@ describe('crm-tasks-campaigns.tools', () => {
       confirm_estimated_cost: 1.25,
     });
     expect(out.error).toContain('No se pudo enviar la campaña');
-    expect(out.error).toContain('CRM_CAMPAIGN_003');
+    expect(out.error).toContain('El costo estimado cambió');
+    expect(out.error).not.toContain('CRM_CAMPAIGN_003');
     expect(out.next_step).toBe(
       'Si el costo cambió, vuelve a leerlo con list_crm_campaigns y pide la aprobación otra vez.',
     );

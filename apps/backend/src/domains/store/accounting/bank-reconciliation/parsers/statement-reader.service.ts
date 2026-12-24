@@ -43,6 +43,11 @@ export interface StatementReading {
   format: StatementFormat;
   result: StatementParseResult;
   bank: StatementBank | null;
+  /**
+   * El banco está en el encabezado. Si solo se nombra en otra parte puede ser
+   * publicidad o el destino de un envío: sirve para avisar, no para bloquear.
+   */
+  bank_in_header: boolean;
   period: { start: Date; end: Date };
   /** `movements`: el extracto no imprime el periodo; sale de las fechas. */
   period_source: 'header' | 'movements';
@@ -261,6 +266,10 @@ export class StatementReaderService {
       items.flatMap((line) => line.cells.map((cell) => cell.text)).join(' ');
     const { transactions, errors, account_number, account_candidates } =
       reading;
+    const header_bank =
+      findBank(text(table.loose.slice(0, table.heading))) ??
+      // Con lectura de IA la tabla no trae encabezado: se mira el original.
+      findBank(context.length > 0 ? pageHeader(pages[0]) : '');
     return {
       format,
       result: {
@@ -272,9 +281,10 @@ export class StatementReaderService {
         closing_balance: reading.closing_balance,
       },
       bank:
-        findBank(text(table.loose.slice(0, table.heading))) ??
+        header_bank ??
         findBank(text(table.loose)) ??
         findBank(context.join(' ')),
+      bank_in_header: !!header_bank,
       ...periodOf(transactions, reading.period),
       break_at: reading.break_at,
     };
@@ -308,6 +318,7 @@ export class StatementReaderService {
       format: file.format,
       result,
       bank: null,
+      bank_in_header: false,
       ...periodOf(result.transactions),
     };
     return file.format === 'csv' ? this.withCsvBalances(file, reading) : reading;
@@ -340,6 +351,13 @@ export class StatementReaderService {
       return reading;
     }
   }
+}
+
+/** Lo impreso arriba del primer valor de la página. */
+function pageHeader(page = ''): string {
+  const lines = page.split('\n').map((line) => line.split(' | '));
+  const first = lines.findIndex((cells) => cells.some(isMoney));
+  return (first === -1 ? lines : lines.slice(0, first)).flat().join(' ');
 }
 
 /** Renglones sin valores: el de un movimiento puede nombrar otra cuenta. */

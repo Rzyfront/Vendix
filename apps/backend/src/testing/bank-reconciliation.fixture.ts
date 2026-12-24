@@ -52,6 +52,7 @@ export class BankReconciliationWorld {
     bank_transactions: [],
     bank_reconciliations: [],
     bank_reconciliation_matches: [],
+    bank_reconciliation_match_items: [],
     bank_statements: [],
     accounting_entries: [],
     payments: [],
@@ -348,6 +349,14 @@ export class BankReconciliationWorld {
           this.byId('accounting_entries', row.accounting_entry_id),
         payment: (row) => this.byId('payments', row.payment_id),
         expense: (row) => this.byId('expenses', row.expense_id),
+        items: (row) =>
+          this.where('bank_reconciliation_match_items', { match_id: row.id }),
+      },
+      bank_reconciliation_match_items: {
+        accounting_entry: (row) =>
+          this.byId('accounting_entries', row.accounting_entry_id),
+        payment: (row) => this.byId('payments', row.payment_id),
+        expense: (row) => this.byId('expenses', row.expense_id),
       },
     };
 
@@ -425,12 +434,36 @@ export class BankReconciliationWorld {
       this.where(table, { AND: [where ?? {}, scope()] });
     const raw = (id: number) =>
       this.tables[table].find((item) => item.id === id) as Row;
-    const create = (data: Row) => {
+    // El detalle se borra con su cruce (ON DELETE CASCADE).
+    const cascade = (ids: number[]) => {
+      if (table !== 'bank_reconciliation_matches') return;
+      this.tables.bank_reconciliation_match_items =
+        this.tables.bank_reconciliation_match_items.filter(
+          (item) => !ids.includes(item.match_id),
+        );
+    };
+    const create = ({ items, ...data }: Row): Row => {
+      // La unicidad (conciliación, movimiento) de la base.
+      if (
+        table === 'bank_reconciliation_matches' &&
+        this.tables[table].some(
+          (row) =>
+            row.reconciliation_id === data.reconciliation_id &&
+            row.bank_transaction_id === data.bank_transaction_id,
+        )
+      ) {
+        throw new Error('P2002');
+      }
       const id = Math.max(0, ...this.tables[table].map((row) => row.id)) + 1;
       // Valor por defecto de la columna en la base.
       const defaults =
         table === 'bank_reconciliations' ? { status: 'draft' } : {};
-      return this.view(table, this.add(table, { id, ...defaults, ...data }));
+      const row = this.add(table, { id, ...defaults, ...data });
+      for (const item of items?.create ?? []) {
+        const details = this.tables.bank_reconciliation_match_items;
+        details.push({ id: details.length + 1, match_id: id, ...item });
+      }
+      return this.view(table, row);
     };
     return {
       findMany: async (args: Row = {}) => {
@@ -485,10 +518,12 @@ export class BankReconciliationWorld {
       },
       delete: async ({ where }: Row) => {
         const index = this.tables[table].indexOf(raw(where.id));
+        cascade([where.id]);
         return this.tables[table].splice(index, 1)[0];
       },
       deleteMany: async ({ where }: Row) => {
         const ids = read(where).map((row) => row.id);
+        cascade(ids);
         this.tables[table] = this.tables[table].filter(
           (row) => !ids.includes(row.id),
         );

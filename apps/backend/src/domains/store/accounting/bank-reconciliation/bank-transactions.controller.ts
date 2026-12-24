@@ -40,11 +40,16 @@ function readStatementOptions(
     }
     return amount;
   };
+  const count = (key: string) => {
+    const value = Number(text(key) ?? NaN);
+    return Number.isInteger(value) && value >= 0 ? value : undefined;
+  };
   return {
     password: text('password')?.slice(0, 128),
     opening_balance: money('opening_balance'),
     closing_balance: money('closing_balance'),
     include_similar: text('include_similar') === 'true',
+    similar_seen: count('similar_seen'),
   };
 }
 

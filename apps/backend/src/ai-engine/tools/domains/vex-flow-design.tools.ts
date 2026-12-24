@@ -131,7 +131,7 @@ export function createVexFlowDesignTools({
       readOnly: true,
       requiredPermissions: [PERMISSION],
       description:
-        'Devuelve el borrador del flujo abierto en el editor (definición vendix.workflow/v1 completa), el veredicto del validador (errores y avisos) y la referencia del esquema con los role_keys, group_keys y plantillas REALES de la tienda, incluidos los pasos de IA. Léela siempre antes de vex_flow_apply.',
+        'Muestra completo el borrador del flujo abierto en el editor. Úsala para «¿qué hace este flujo?» y siempre antes de vex_flow_apply. No la uses para flujos ya guardados fuera del editor (workflows_list) ni para cambiarlo (vex_flow_apply). Requiere estar en «Diseñar con Vex» del editor de flujos y un plan que incluya ese diseño con IA. Devuelve la definición vendix.workflow/v1, si es válida, sus errores y avisos, y la referencia del esquema con los roles, grupos y plantillas REALES de la tienda, incluidos los pasos de IA.',
       parameters: {
         type: 'object',
         properties: { conversation_id: CONVERSATION_ARG },
@@ -170,7 +170,7 @@ export function createVexFlowDesignTools({
       version: '1',
       requiredPermissions: [PERMISSION],
       description:
-        'Reemplaza el borrador del flujo abierto por la definición vendix.workflow/v1 COMPLETA que envías (parte de la que leíste con vex_flow_read). Sirve para crear, conectar, configurar, renombrar o quitar etapas (incluidos los pasos de IA), campos, responsables, condiciones, requisitos, vencimientos y disparadores. El validador del editor decide: si hay errores NO aplica nada y devuelve la lista para corregir. Nunca guarda el flujo ni lo publica: la persona ve el cambio al instante en el lienzo.',
+        'Reemplaza el borrador del flujo abierto por la definición vendix.workflow/v1 COMPLETA que envías (parte de la de vex_flow_read). Úsala para «agrega una aprobación» o «quita ese paso»: crea, conecta, configura, renombra o quita etapas (también pasos de IA), campos, responsables, condiciones, requisitos, vencimientos y disparadores. No la uses fuera del editor (workflows_update_draft) ni para guardar o publicar, que lo hace la persona. Requiere el editor de flujos y un plan que lo incluya. Devuelve el resumen y los avisos; si el validador halla errores NO aplica nada y devuelve la lista para corregir. La persona ve el cambio al instante en el lienzo.',
       parameters: {
         type: 'object',
         properties: {
@@ -225,7 +225,7 @@ export function createVexFlowDesignTools({
       version: '1',
       requiredPermissions: [PERMISSION],
       description:
-        'Deshace el último cambio que aplicaste al borrador del flujo en esta conversación.',
+        'Deshace el último cambio que aplicaste al borrador del flujo en esta conversación. Úsala para «deshaz eso» o «déjalo como estaba antes». No la uses para revertir cambios hechos a mano por la persona ni flujos ya publicados. Requiere estar en «Diseñar con Vex» del editor de flujos, un plan que lo incluya y un cambio tuyo por deshacer. Devuelve el resumen de lo deshecho y cuántos cambios quedan.',
       parameters: {
         type: 'object',
         properties: { conversation_id: CONVERSATION_ARG },

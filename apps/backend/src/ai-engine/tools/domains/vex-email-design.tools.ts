@@ -119,7 +119,7 @@ export function createVexEmailDesignTools({
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
       description:
-        'Devuelve el borrador de la plantilla de correo abierta en el diseñador (asunto y documento MJML completo) y las variables permitidas. Léelo siempre antes de vex_email_apply.',
+        'Muestra el borrador del correo abierto en el diseñador. Úsala para «revisa este correo» o antes de cambiar algo. No la uses para plantillas de impresión (vex_print_template_read) ni para cambiar el borrador (vex_email_apply). Requiere estar en «Diseñar con Vex» del diseñador de correos y que el plan de la tienda lo incluya. Léelo siempre antes de vex_email_apply. Devuelve asunto, documento MJML completo y variables permitidas.',
       parameters: {
         type: 'object',
         properties: { conversation_id: CONVERSATION_ARG },
@@ -156,7 +156,7 @@ export function createVexEmailDesignTools({
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
       description:
-        'Reemplaza el borrador de la plantilla de correo por el documento MJML COMPLETO que envías (parte del que leíste con vex_email_read) y, opcionalmente, el asunto. Solo componentes MJML permitidos y variables del catálogo; el validador rechaza mj-raw, script, iframe, atributos on*, URL javascript: y variables desconocidas, y entonces NO aplica nada. Nunca guarda ni envía la plantilla: la persona aprueba el cambio en el diseñador.',
+        'Cambia el borrador del correo por el documento MJML COMPLETO que envías, partiendo del que leíste, y opcionalmente el asunto. Úsala para «ponle un banner de Navidad». No la uses para impresos (vex_print_template_apply) ni para deshacer (vex_email_discard). Requiere estar en «Diseñar con Vex» del diseñador de correos y que el plan de la tienda lo incluya. Solo admite componentes y variables permitidos; rechaza mj-raw, script, iframe, atributos on*, URL javascript: y variables desconocidas, y entonces no aplica nada. Nunca guarda ni envía: la persona aprueba en el diseñador. Devuelve el resumen de la propuesta.',
       parameters: {
         type: 'object',
         properties: {
@@ -210,7 +210,8 @@ export function createVexEmailDesignTools({
       version: '1',
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
-      description: 'Deshace el último cambio que aplicaste al borrador de la plantilla en esta conversación.',
+      description:
+        'Deshace el último cambio que aplicaste al borrador del correo en esta conversación. Úsala para «quita ese último cambio». No la uses para impresos (vex_print_template_discard) ni para proponer otro diseño (vex_email_apply). Requiere estar en «Diseñar con Vex» del diseñador de correos y que el plan de la tienda lo incluya. Devuelve el resumen y cuántos cambios quedan por deshacer.',
       parameters: {
         type: 'object',
         properties: { conversation_id: CONVERSATION_ARG },

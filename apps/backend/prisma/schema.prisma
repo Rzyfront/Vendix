@@ -2460,6 +2460,7 @@ model payments {
   lodging_deposit         lodging_deposits?
   service_deposit         service_deposits?
   bank_reconciliation_matches bank_reconciliation_matches[]
+  bank_reconciliation_match_items bank_reconciliation_match_items[]
 
   /// QUI-1284: persona de la tienda que recibió este pago. NULL en los pagos sin
   /// persona (en línea, webhooks, automáticos) y en los anteriores a la columna.
@@ -4857,6 +4858,7 @@ model expenses {
   received_document_links received_document_links[] @relation("received_document_link_expense")
   received_document_match_allocations received_document_match_allocations[]
   bank_reconciliation_matches bank_reconciliation_matches[]
+  bank_reconciliation_match_items bank_reconciliation_match_items[]
 
   @@index([store_id, expense_date])
   @@index([organization_id, expense_date])
@@ -9950,6 +9952,7 @@ model accounting_entries {
   purchase_vat_contributions purchase_vat_contributions[]
   payroll_runs                payroll_runs[]
   bank_reconciliation_matches bank_reconciliation_matches[]
+  bank_reconciliation_match_items bank_reconciliation_match_items[]
   depreciation_entries        depreciation_entries[]        @relation("depreciation_accounting_entry")
   intercompany_entries        intercompany_transactions[]   @relation("ic_entry")
   intercompany_counterparts   intercompany_transactions[]   @relation("ic_counterpart")
@@ -12132,6 +12135,8 @@ model bank_reconciliations {
   closing_basis String?  @db.VarChar(10)
   /// Saldo en libros al cerrar (solo 'ledger').
   book_balance  Decimal? @db.Decimal(14, 2)
+  /// Cruces que una persona deshizo: el automático no los repite.
+  undone_matches Json?
 
   @@index([bank_account_id, period_start])
 }
@@ -12149,7 +12154,15 @@ model bank_reconciliation_matches {
   // QUI-1330: soporte cuando la tienda no lleva contabilidad.
   payment_id          Int?
   expense_id          Int?
+  /// QUI-1330: por qué se cruzó, en palabras. Sin datos del extracto.
+  match_reason        String?                             @db.VarChar(255)
+  /// Valor del registro al cruzar (positivo entra al banco). Varios
+  /// movimientos pueden compartir un registro: deben sumar exactamente esto.
+  support_amount      Decimal?                            @db.Decimal(14, 2)
 
+  /// Un movimiento con varios registros: van aquí y las tres columnas de
+  /// arriba quedan vacías.
+  items            bank_reconciliation_match_items[]
   reconciliation   bank_reconciliations @relation(fields: [reconciliation_id], references: [id], onDelete: Cascade)
   bank_transaction bank_transactions    @relation(fields: [bank_transaction_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   accounting_entry accounting_entries?  @relation(fields: [accounting_entry_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -12160,6 +12173,27 @@ model bank_reconciliation_matches {
 
   @@unique([reconciliation_id, bank_transaction_id])
   @@index([reconciliation_id])
+  @@index([accounting_entry_id])
+  @@index([payment_id])
+  @@index([expense_id])
+}
+
+/// QUI-1330 — registros que juntos explican un solo movimiento del banco.
+model bank_reconciliation_match_items {
+  id                  Int     @id @default(autoincrement())
+  match_id            Int
+  accounting_entry_id Int?
+  payment_id          Int?
+  expense_id          Int?
+  /// Positivo entra al banco. La suma es exactamente la del movimiento.
+  amount              Decimal @db.Decimal(14, 2)
+
+  match            bank_reconciliation_matches @relation(fields: [match_id], references: [id], onDelete: Cascade)
+  accounting_entry accounting_entries?         @relation(fields: [accounting_entry_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  payment          payments?                   @relation(fields: [payment_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  expense          expenses?                   @relation(fields: [expense_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([match_id])
   @@index([accounting_entry_id])
   @@index([payment_id])
   @@index([expense_id])

@@ -25,8 +25,16 @@ export interface ReconciliationSupport {
    * de otro periodo.
    */
   blocked_by?: 'other_reconciliation' | 'other_period_reversal';
-  /** Entró a los libros después de cerrar el periodo de su fecha. */
+  /** De un periodo ya cerrado: solo lo cruza una persona. */
   closed_period?: boolean;
+  /** Fecha en los días vecinos al periodo: se ofrece, no es obligatorio. */
+  neighbor?: boolean;
+  /** No dice de qué banco es: como mucho, el cruce es probable. */
+  unassigned?: boolean;
+  /** Referencia de la pasarela o del banco. */
+  reference?: string | null;
+  /** Medio de pago: un abono suele juntar las ventas de uno solo. */
+  channel?: string | null;
 }
 
 export interface StatementLine {
@@ -35,14 +43,46 @@ export interface StatementLine {
   description: string;
   amount: number;
   type: 'credit' | 'debit';
+  reference?: string | null;
+  /**
+   * Movimiento de los días vecinos al periodo: compite por los registros, pero
+   * se cruza en su propia conciliación.
+   */
+  outside?: boolean;
 }
 
+export type MatchRule =
+  | 'exact'
+  | 'reference'
+  | 'amount_date'
+  | 'approximate'
+  | 'group';
+
+/** Un movimiento con varios registros, o varios movimientos con uno solo. */
 export interface ProposedMatch {
-  line_id: number;
-  support: ReconciliationSupport;
-  rule: 'exact' | 'amount_date' | 'approximate';
+  line_ids: number[];
+  supports: ReconciliationSupport[];
+  rule: MatchRule;
+  /** Entre 0 y 1. */
   confidence: number;
+  /** En palabras y sin datos del extracto. */
+  reason: string;
 }
+
+/** Por debajo de esto el cruce se marca «Probable» (P4). */
+export const PROBABLE_BELOW = 0.8;
+/** Días de diferencia que el automático acepta entre banco y registro. */
+export const MATCH_DAYS = 3;
+/** Días vecinos que se ofrecen: un viernes con lunes festivo llega el martes. */
+export const NEIGHBOR_DAYS = 5;
+
+const GROUP_CONFIDENCE = 0.65;
+const MAX_SUGGESTIONS = 5;
+const MAX_GROUP_SUGGESTIONS = 3;
+/** Registros que se combinan para sugerir sumas de dos o tres. */
+const COMBINATION_POOL = 40;
+/** Tope de combinaciones por lectura: la pantalla no espera por sugerencias. */
+const COMBINATION_BUDGET = 300_000;
 
 export const toCents = (value: unknown): number =>
   Math.round(Number(value ?? 0) * 100);
@@ -50,77 +90,615 @@ export const toCents = (value: unknown): number =>
 export const supportKey = (kind: SupportKind, id: number): string =>
   `${kind}:${id}`;
 
-const DAY_MS = 86_400_000;
+const keyOf = (support: ReconciliationSupport): string =>
+  supportKey(support.kind, support.id);
 
-function daysApart(a: string, b: string): number {
-  return Math.abs(Date.parse(a) - Date.parse(b)) / DAY_MS;
+/** Identifica un cruce para no repetir el que una persona deshizo. */
+export function matchSignature(line_ids: number[], keys: string[]): string {
+  return `${[...line_ids].sort((a, b) => a - b).join(',')}|${[...keys].sort().join(',')}`;
 }
 
-/** Mismas tres pasadas del cruce automático de siempre, sobre cualquier soporte. */
-export function proposeMatches(
+const DAY_MS = 86_400_000;
+
+const daysApart = (a: string, b: string): number =>
+  Math.abs(Math.round((Date.parse(a) - Date.parse(b)) / DAY_MS));
+
+/** Orden de dos días `YYYY-MM-DD`; `localeCompare` cuesta mucho más. */
+const compareDays = (a: { date: string }, b: { date: string }): number =>
+  a.date === b.date ? 0 : a.date < b.date ? -1 : 1;
+
+/** Agrupa por valor y sentido: solo esos pueden cruzarse uno a uno. */
+const valueKey = (item: { type: string; amount: number }) =>
+  `${item.type}|${toCents(item.amount)}`;
+function groupBy<T>(
+  items: T[],
+  key: (item: NoInfer<T>) => string,
+): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const value = key(item);
+    const group = groups.get(value);
+    if (group) group.push(item);
+    else groups.set(value, [item]);
+  }
+  return groups;
+}
+
+/**
+ * Lo de un sentido entre dos días alrededor de una fecha, en su orden
+ * original, sin recorrer el mes completo por cada movimiento.
+ */
+function byDay<T extends { type: string; date: string }>(items: T[]) {
+  const days = groupBy(
+    items.map((item, index) => ({ item, index })),
+    ({ item }) => `${item.type}|${item.date}`,
+  );
+  return (type: string, date: string, from: number, to: number): T[] => {
+    const start = Date.parse(date);
+    const found: Array<{ item: T; index: number }> = [];
+    for (let day = from; day <= to; day++) {
+      const key = new Date(start + day * DAY_MS).toISOString().slice(0, 10);
+      found.push(...(days.get(`${type}|${key}`) ?? []));
+    }
+    return found.sort((a, b) => a.index - b.index).map(({ item }) => item);
+  };
+}
+type DayIndex<T> = (
+  type: string,
+  date: string,
+  from: number,
+  to: number,
+) => T[];
+
+const plural = (count: number, one: string, many: string) =>
+  `${count} ${count === 1 ? one : many}`;
+
+// ─── Referencias ─────────────────────────────────────────────────────
+
+/** Números largos que identifican una operación; una fecha no lo hace. */
+function referenceTokens(...texts: Array<string | null | undefined>): string[] {
+  return texts
+    .flatMap((text) => (text ?? '').toLowerCase().split(/[\s·|,;:]+/))
+    .map((token) => token.replace(/[^a-z0-9]/g, ''))
+    .filter(
+      (token) =>
+        token.length >= 6 &&
+        (token.match(/\d/g)?.length ?? 0) >= 4 &&
+        !/^(19|20)\d{6}$/.test(token) &&
+        !/^\d{4}(19|20)\d{2}$/.test(token),
+    );
+}
+
+/**
+ * Pares que comparten una referencia que no aparece en ningún otro movimiento
+ * ni registro. El número de la cuenta, que sale en todos, no cuenta.
+ */
+function referencePairs(
+  lines: StatementLine[],
+  supports: ReconciliationSupport[],
+): Set<string> {
+  const owners = <T>(items: T[], tokens: (item: T) => string[]) => {
+    const index = new Map<string, T | null>();
+    for (const item of items) {
+      for (const token of new Set(tokens(item))) {
+        index.set(token, index.has(token) ? null : item);
+      }
+    }
+    return index;
+  };
+  const by_line = owners(lines, (line) =>
+    referenceTokens(line.reference, line.description),
+  );
+  const by_support = owners(supports, (support) =>
+    referenceTokens(support.reference, support.label, support.description),
+  );
+  const pairs = new Set<string>();
+  for (const [token, line] of by_line) {
+    const support = by_support.get(token);
+    if (line && support) pairs.add(`${line.id}|${keyOf(support)}`);
+  }
+  return pairs;
+}
+
+// ─── Uno a uno ───────────────────────────────────────────────────────
+
+function pairReason(
+  line: StatementLine,
+  support: ReconciliationSupport,
+  evidence: { reference?: boolean; text?: boolean; contested?: boolean } = {},
+): string {
+  const days = daysApart(line.date, support.date);
+  return [
+    'Mismo valor',
+    days === 0 ? 'mismo día' : `${plural(days, 'día', 'días')} de diferencia`,
+    ...(evidence.reference ? ['misma referencia'] : []),
+    ...(evidence.text ? ['misma descripción'] : []),
+    ...(evidence.contested ? ['hay otros iguales en días cercanos'] : []),
+    ...(support.unassigned
+      ? [
+          support.kind === 'expense'
+            ? 'el gasto no dice de qué banco salió'
+            : 'la venta no tiene banco asignado',
+        ]
+      : []),
+  ].join(', ');
+}
+
+const similarText = (line: StatementLine, support: ReconciliationSupport) =>
+  textSimilarity(
+    line.description.slice(0, 80),
+    support.description.slice(0, 80),
+  ) > 0.8;
+
+function pairConfidence(days: number, sole: boolean, unassigned = false) {
+  const base = days === 0 ? 0.9 : 0.75 - 0.05 * days;
+  return sole && !unassigned ? base : Math.min(base, 0.75);
+}
+
+/**
+ * Cruza movimientos y registros del mismo valor y sentido. Primero lo que se
+ * reconoce por referencia o descripción; después por fecha, siempre que no
+ * sobre ningún otro candidato: si sobra, no escoge (P4).
+ */
+function matchSameValue(
+  lines: StatementLine[],
+  supports: ReconciliationSupport[],
+  references: Set<string>,
+): ProposedMatch[] {
+  const proposals: ProposedMatch[] = [];
+  let left_lines = lines;
+  let left_supports = supports;
+
+  const propose = (
+    line: StatementLine,
+    support: ReconciliationSupport,
+    rule: MatchRule,
+    confidence: number,
+    reason: string,
+  ) => {
+    proposals.push({
+      line_ids: [line.id],
+      supports: [support],
+      rule,
+      confidence,
+      reason,
+    });
+  };
+
+  const takeUnique = (
+    accept: (line: StatementLine, support: ReconciliationSupport) => boolean,
+    done: (line: StatementLine, support: ReconciliationSupport) => void,
+  ) => {
+    const edges = left_lines.flatMap((line) =>
+      left_supports
+        .filter((support) => accept(line, support))
+        .map((support) => ({ line, support })),
+    );
+    const count = <T>(items: T[]) =>
+      items.reduce(
+        (map, item) => map.set(item, (map.get(item) ?? 0) + 1),
+        new Map<T, number>(),
+      );
+    const of_line = count(edges.map((edge) => edge.line));
+    const of_support = count(edges.map((edge) => edge.support));
+    const unique = edges.filter(
+      ({ line, support }) =>
+        of_line.get(line) === 1 && of_support.get(support) === 1,
+    );
+    unique.forEach(({ line, support }) => done(line, support));
+    const used_lines = new Set(unique.map((edge) => edge.line));
+    const used_supports = new Set(unique.map((edge) => edge.support));
+    left_lines = left_lines.filter((line) => !used_lines.has(line));
+    left_supports = left_supports.filter((item) => !used_supports.has(item));
+  };
+  takeUnique(
+    (line, support) => references.has(`${line.id}|${keyOf(support)}`),
+    (line, support) =>
+      propose(
+        line,
+        support,
+        'reference',
+        0.98,
+        pairReason(line, support, { reference: true }),
+      ),
+  );
+  takeUnique(
+    (line, support) => line.date === support.date && similarText(line, support),
+    (line, support) =>
+      propose(
+        line,
+        support,
+        'exact',
+        1,
+        pairReason(line, support, { text: true }),
+      ),
+  );
+
+  // Por fecha: el mismo día primero y, a igual distancia, el registro anterior
+  // al movimiento.
+  const order = <T extends { date: string; id: number }>(items: T[]) =>
+    [...items].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  const free_lines = new Set(order(left_lines));
+  const free_supports = new Set(order(left_supports));
+  const pairs: Array<{ line: StatementLine; support: ReconciliationSupport }> =
+    [];
+  for (let distance = 0; distance <= MATCH_DAYS; distance++) {
+    for (const line of [...free_lines]) {
+      const near = [...free_supports].filter(
+        (support) => daysApart(line.date, support.date) === distance,
+      );
+      const support = near.find((item) => item.date <= line.date) ?? near[0];
+      if (!support) continue;
+      pairs.push({ line, support });
+      free_lines.delete(line);
+      free_supports.delete(support);
+    }
+  }
+
+  const near = (a: { date: string }, b: { date: string }) =>
+    daysApart(a.date, b.date) <= MATCH_DAYS;
+  for (const { line, support } of pairs) {
+    const distance = daysApart(line.date, support.date);
+    const other_support = [...free_supports].some((item) => near(item, line));
+    const other_line = [...free_lines].some(
+      (item) =>
+        daysApart(item.date, support.date) <= distance &&
+        // Dos movimientos idénticos: da igual cuál de los dos.
+        (item.date !== line.date || item.description !== line.description),
+    );
+    if (other_support || other_line) continue;
+    const contested =
+      left_supports.filter((item) => near(item, line)).length > 1 ||
+      left_lines.filter((item) => near(item, support)).length > 1;
+    propose(
+      line,
+      support,
+      distance === 0 ? 'amount_date' : 'approximate',
+      pairConfidence(distance, !contested, support.unassigned),
+      pairReason(line, support, { contested }),
+    );
+  }
+  return proposals;
+}
+
+// ─── Grupos ──────────────────────────────────────────────────────────
+
+interface GroupItem {
+  date: string;
+  cents: number;
+  channel: string | null;
+}
+
+/**
+ * Grupos que se explican solos: todo lo de uno o varios días seguidos, o todo
+ * lo de un mismo medio en esos días, con suma exacta. Una suma casual de
+ * cualquier subconjunto no basta para cruzar.
+ */
+function wholeGroups<T extends GroupItem>(target: number, pool: T[]): T[][] {
+  const found = new Map<string, T[]>();
+  const sizes = new Map<string, number>();
+  for (const { channel } of pool) {
+    if (channel) sizes.set(channel, (sizes.get(channel) ?? 0) + 1);
+  }
+  const channels = [...sizes.keys()].filter((key) => sizes.get(key) !== 1);
+  for (const channel of [null, ...channels]) {
+    const items = pool
+      .filter((item) => channel === null || item.channel === channel)
+      .sort(compareDays);
+    const days = [...groupBy(items, (item) => item.date).values()].map(
+      (group) => ({
+        group,
+        total: group.reduce((sum, item) => sum + item.cents, 0),
+      }),
+    );
+    for (let from = 0; from < days.length; from++) {
+      let total = 0;
+      for (let to = from; to < days.length; to++) {
+        total += days[to].total;
+        if (total > target) break;
+        if (total !== target) continue;
+        const group = days.slice(from, to + 1).flatMap((day) => day.group);
+        if (group.length > 1) {
+          found.set(group.map((item) => pool.indexOf(item)).join(','), group);
+        }
+      }
+    }
+  }
+  return [...found.values()];
+}
+
+type GroupLine = GroupItem & { line: StatementLine };
+type GroupSupport = GroupItem & { support: ReconciliationSupport };
+
+const asGroupLine = (line: StatementLine): GroupLine => ({
+  line,
+  date: line.date,
+  cents: toCents(line.amount),
+  channel: line.description
+    .toLowerCase()
+    .replace(/[\d\s]+/g, ' ')
+    .trim(),
+});
+const asGroupSupport = (support: ReconciliationSupport): GroupSupport => ({
+  support,
+  date: support.date,
+  cents: toCents(support.amount),
+  channel: support.channel ?? null,
+});
+
+/** Ventas y gastos que caben en un movimiento: del mismo día o antes. */
+const supportsBefore = (
+  line: StatementLine,
+  supports: DayIndex<ReconciliationSupport>,
+): GroupSupport[] =>
+  supports(line.type, line.date, -NEIGHBOR_DAYS, 0).map(asGroupSupport);
+
+const linesNear = (
+  support: ReconciliationSupport,
+  lines: DayIndex<StatementLine>,
+): GroupLine[] =>
+  lines(support.type, support.date, -MATCH_DAYS, MATCH_DAYS).map(asGroupLine);
+
+const shortDay = (date: string) => date.slice(5).split('-').reverse().join('/');
+function daySpan(items: Array<{ date: string }>): string {
+  const days = items.map((item) => item.date).sort();
+  const [first, last] = [days[0], days[days.length - 1]];
+  return first === last
+    ? `del ${shortDay(first)}`
+    : `del ${shortDay(first)} al ${shortDay(last)}`;
+}
+
+function severalSupports(
+  line: StatementLine,
+  supports: ReconciliationSupport[],
+): ProposedMatch {
+  return {
+    line_ids: [line.id],
+    supports,
+    rule: 'group',
+    confidence: GROUP_CONFIDENCE,
+    reason: `Suma exacta de ${supports.length} registros ${daySpan(supports)}`,
+  };
+}
+function severalLines(
+  lines: StatementLine[],
+  support: ReconciliationSupport,
+): ProposedMatch {
+  return {
+    line_ids: lines.map((line) => line.id),
+    supports: [support],
+    rule: 'group',
+    confidence: GROUP_CONFIDENCE,
+    reason: `${lines.length} movimientos ${daySpan(lines)} suman exacto este registro`,
+  };
+}
+
+function matchGroups(
   lines: StatementLine[],
   supports: ReconciliationSupport[],
 ): ProposedMatch[] {
-  const used = new Set<string>();
-  const matched = new Set<number>();
-  const proposals: ProposedMatch[] = [];
+  // Lo que ya tiene un candidato de su mismo valor no se mete en un grupo.
+  const near = (a: { date: string }, b: { date: string }) =>
+    daysApart(a.date, b.date) <= MATCH_DAYS;
+  const supports_by_value = groupBy(supports, valueKey);
+  const lines_by_value = groupBy(lines, valueKey);
+  const alone_line = new Set(
+    lines.filter(
+      (line) =>
+        !supports_by_value
+          .get(valueKey(line))
+          ?.some((item) => near(line, item)),
+    ),
+  );
+  const alone_support = new Set(
+    supports.filter(
+      (item) =>
+        !lines_by_value.get(valueKey(item))?.some((line) => near(line, item)),
+    ),
+  );
+  const supports_by_day = byDay(supports);
+  const lines_by_day = byDay(lines);
+  const candidates: ProposedMatch[] = [];
+  for (const line of alone_line) {
+    const groups = wholeGroups(
+      toCents(line.amount),
+      supportsBefore(line, supports_by_day),
+    );
+    if (
+      groups.length === 1 &&
+      groups[0].every(({ support }) => alone_support.has(support))
+    ) {
+      candidates.push(
+        severalSupports(
+          line,
+          groups[0].map((item) => item.support),
+        ),
+      );
+    }
+  }
+  for (const support of alone_support) {
+    const groups = wholeGroups(
+      toCents(support.amount),
+      linesNear(support, lines_by_day),
+    );
+    if (
+      groups.length === 1 &&
+      groups[0].every(({ line }) => alone_line.has(line))
+    ) {
+      candidates.push(
+        severalLines(
+          groups[0].map((item) => item.line),
+          support,
+        ),
+      );
+    }
+  }
+  // Dos grupos que se disputan algo: decide una persona.
+  const uses = new Map<string, number>();
+  const membersOf = (match: ProposedMatch) => [
+    ...match.line_ids.map((id) => `line:${id}`),
+    ...match.supports.map(keyOf),
+  ];
+  for (const member of candidates.flatMap(membersOf)) {
+    uses.set(member, (uses.get(member) ?? 0) + 1);
+  }
+  return candidates.filter((match) =>
+    membersOf(match).every((member) => uses.get(member) === 1),
+  );
+}
+
+/** Lo que se cruza sin preguntar: lo claro y lo probable (P4). */
+export function proposeMatches(
+  lines: StatementLine[],
+  supports: ReconciliationSupport[],
+  undone: ReadonlySet<string> = new Set(),
+): ProposedMatch[] {
   const available = supports.filter(
     // Lo de un periodo ya cerrado lo decide una persona.
     (support) => support.selectable && !support.closed_period,
   );
+  const references = referencePairs(lines, available);
+  const by_value = groupBy(available, valueKey);
+  const lines_by_value = groupBy(
+    lines.filter((line) => by_value.has(valueKey(line))),
+    valueKey,
+  );
 
-  const candidatesOf = (line: StatementLine) =>
-    available.filter(
-      (support) =>
-        !used.has(supportKey(support.kind, support.id)) &&
-        support.type === line.type &&
-        toCents(support.amount) === toCents(line.amount),
-    );
-  const take = (
-    line: StatementLine,
-    support: ReconciliationSupport | undefined,
-    rule: ProposedMatch['rule'],
-    confidence: number,
-  ) => {
-    if (!support) return;
-    used.add(supportKey(support.kind, support.id));
-    matched.add(line.id);
-    proposals.push({ line_id: line.id, support, rule, confidence });
+  const pairs = [...lines_by_value].flatMap(([key, same]) =>
+    matchSameValue(same, by_value.get(key) ?? [], references),
+  );
+  const used_lines = new Set(pairs.flatMap((match) => match.line_ids));
+  const used_supports = new Set(
+    pairs.flatMap((match) => match.supports.map(keyOf)),
+  );
+  const groups = matchGroups(
+    lines.filter((line) => !used_lines.has(line.id)),
+    available.filter((support) => !used_supports.has(keyOf(support))),
+  );
+
+  const outside = new Set(
+    lines.filter((line) => line.outside).map((line) => line.id),
+  );
+  return [...pairs, ...groups].filter(
+    (match) =>
+      !match.line_ids.some((id) => outside.has(id)) &&
+      !undone.has(matchSignature(match.line_ids, match.supports.map(keyOf))),
+  );
+}
+
+// ─── Sugerencias ─────────────────────────────────────────────────────
+
+/** Combinaciones de dos o tres con suma exacta; ninguna si hay demasiadas. */
+function exactCombinations<T extends GroupItem>(
+  target: number,
+  pool: T[],
+  budget: { left: number },
+): T[][] {
+  const found: T[][] = [];
+  for (let i = 0; i < pool.length; i++) {
+    for (let j = i + 1; j < pool.length; j++) {
+      const two = pool[i].cents + pool[j].cents;
+      if (two === target) found.push([pool[i], pool[j]]);
+      if (two < target) {
+        for (let k = j + 1; k < pool.length; k++) {
+          if (budget.left-- <= 0) return [];
+          if (two + pool[k].cents === target) {
+            found.push([pool[i], pool[j], pool[k]]);
+          }
+        }
+      }
+      // Muchas sumas casuales no explican nada.
+      if (found.length > MAX_GROUP_SUGGESTIONS) return [];
+    }
+  }
+  return found;
+}
+
+/** Candidatos por movimiento pendiente, para que una persona escoja. */
+export function suggestMatches(
+  lines: StatementLine[],
+  supports: ReconciliationSupport[],
+): Map<number, ProposedMatch[]> {
+  const available = supports.filter((support) => support.selectable);
+  const references = referencePairs(lines, available);
+  const budget = { left: COMBINATION_BUDGET };
+  const result = new Map<number, ProposedMatch[]>();
+  const add = (match: ProposedMatch) => {
+    for (const id of match.line_ids) {
+      result.set(id, [...(result.get(id) ?? []), match]);
+    }
   };
-  const pending = () => lines.filter((line) => !matched.has(line.id));
 
-  for (const line of pending()) {
-    take(
-      line,
-      candidatesOf(line).find(
-        (support) =>
-          support.date === line.date &&
-          textSimilarity(line.description, support.description) > 0.8,
-      ),
-      'exact',
-      1,
-    );
-  }
-  for (const line of pending()) {
-    take(
-      line,
-      candidatesOf(line).find((support) => support.date === line.date),
-      'amount_date',
-      0.75,
-    );
-  }
-  for (const line of pending()) {
-    const [best] = candidatesOf(line)
-      .filter((support) => daysApart(support.date, line.date) <= 3)
+  const by_value = groupBy(available, valueKey);
+  const supports_by_day = byDay(available);
+  for (const line of lines) {
+    (by_value.get(valueKey(line)) ?? [])
       .map((support) => ({
         support,
-        similarity: textSimilarity(line.description, support.description),
+        days: daysApart(line.date, support.date),
+        reference: references.has(`${line.id}|${keyOf(support)}`),
       }))
-      .filter(({ similarity }) => similarity > 0.3)
-      .sort((a, b) => b.similarity - a.similarity);
-    take(line, best?.support, 'approximate', 0.5);
+      .filter(
+        ({ support, days, reference }) =>
+          reference || support.closed_period || days <= NEIGHBOR_DAYS,
+      )
+      .sort(
+        (a, b) => Number(b.reference) - Number(a.reference) || a.days - b.days,
+      )
+      .slice(0, MAX_SUGGESTIONS)
+      .forEach(({ support, days, reference }, _, all) =>
+        add({
+          line_ids: [line.id],
+          supports: [support],
+          rule: reference ? 'reference' : 'approximate',
+          confidence: reference
+            ? 0.98
+            : Math.max(
+                0.3,
+                pairConfidence(days, all.length === 1, support.unassigned),
+              ),
+          reason: pairReason(line, support, { reference }),
+        }),
+      );
   }
-  return proposals;
+
+  const groupsOf = <T extends GroupItem>(target: number, pool: T[]): T[][] => {
+    const whole = wholeGroups(target, pool);
+    if (whole.length > 0) return whole.slice(0, MAX_GROUP_SUGGESTIONS);
+    return exactCombinations(target, pool.slice(0, COMBINATION_POOL), budget);
+  };
+  const single = new Set(result.keys());
+  const paired = new Set(
+    [...result.values()].flat().flatMap((match) => match.supports.map(keyOf)),
+  );
+  for (const line of lines) {
+    if (single.has(line.id)) continue;
+    const near = supportsBefore(line, supports_by_day).sort((a, b) =>
+      compareDays(b, a),
+    );
+    groupsOf(toCents(line.amount), near).forEach((group) =>
+      add(
+        severalSupports(
+          line,
+          group.map((item) => item.support),
+        ),
+      ),
+    );
+  }
+  const loose = byDay(lines.filter((line) => !single.has(line.id)));
+  for (const support of available) {
+    if (paired.has(keyOf(support))) continue;
+    groupsOf(toCents(support.amount), linesNear(support, loose)).forEach(
+      (group) =>
+        add(
+          severalLines(
+            group.map((item) => item.line),
+            support,
+          ),
+        ),
+    );
+  }
+  return result;
 }
 
 export interface RepeatableRow {

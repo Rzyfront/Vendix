@@ -1,3 +1,6 @@
+import { toolNextStep } from '../tool-error-guide';
+import { normalizeToolResult } from '../tool-result.normalizer';
+import { BadRequestException } from '@nestjs/common';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
 import { SORTABLE_COLUMNS } from '../../../domains/store/orders/orders.service';
 import {
@@ -48,6 +51,7 @@ describe('orders.tools · contrato T4', () => {
         findOne: jest.fn(),
         findAll: jest.fn(),
         getActiveSession: jest.fn(),
+        assertSessionForSales: jest.fn().mockResolvedValue(undefined),
         countOpenSessions: jest.fn(),
         isBlindClose: jest.fn().mockResolvedValue(false),
       } as any,
@@ -414,8 +418,9 @@ describe('orders.tools · contrato T4', () => {
       const answer = await run(tools, 'find_order', { query: '   ' });
 
       expect(answer).toEqual({
-        error:
-          'query vacío. Pásale el número de orden o el nombre del cliente.',
+        error: 'Falta qué buscar.',
+        next_step:
+          'Pregunta el número de orden o el nombre del cliente; para listar por filtros usa list_orders.',
       });
       expect(deps.ordersService.findAll).not.toHaveBeenCalled();
     });
@@ -443,6 +448,7 @@ describe('orders.tools · contrato T4', () => {
 
       expect(answer).toEqual({
         error: 'No se pudo buscar la orden: caído',
+        next_step: 'Intenta con el número de orden o usa list_orders.',
       });
     });
   });
@@ -638,7 +644,6 @@ describe('orders.tools · contrato T4', () => {
         cliente: {
           customer_id: 501,
           nombre: 'Marcela Ríos',
-          email: 'marcela@example.com',
           telefono: '3001234567',
         },
         totales: {
@@ -686,6 +691,15 @@ describe('orders.tools · contrato T4', () => {
       });
     });
 
+    it('el correo del cliente solo sale con detail=true', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(ORDER_ROW);
+      const brief = await run(tools, 'get_order', { order_id: 301 });
+      expect(brief.cliente).not.toHaveProperty('email');
+      const full = await run(tools, 'get_order', { order_id: 301, detail: true });
+      expect(full.cliente.email).toBe('marcela@example.com');
+    });
+
     it('(a) sad: order_id inválido → error sin llamar al service', async () => {
       const { deps, tools } = buildTools();
 
@@ -706,7 +720,9 @@ describe('orders.tools · contrato T4', () => {
 
       expect(answer).toEqual({
         error:
-          'No se encontró la orden 301 en esta tienda, o no se pudo leer: boom',
+          'No se encontró la orden 301 en esta tienda, o no se pudo leer: No se pudo completar por un fallo interno.',
+        next_step:
+          'Busca la orden con find_order y usa el order_id que devuelve.',
       });
     });
   });
@@ -1349,25 +1365,36 @@ describe('orders.tools · contrato T4', () => {
       );
     });
 
-    it('(e) preview warning sin turno de caja, ok con turno', async () => {
+    it('(e) preview: con la caja cerrada no sale tarjeta y ofrece abrirla', async () => {
       const { deps, tools } = buildTools();
       deps.ordersService.findOne.mockResolvedValue(PENDING);
-      deps.sessionsService.getActiveSession.mockResolvedValue(null);
+      deps.sessionsService.assertSessionForSales.mockRejectedValueOnce(
+        new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001),
+      );
+      const args = { order_id: 301, store_payment_method_id: 4 };
 
-      const without = await preview(tools, 'pay_order', {
-        order_id: 301,
-        store_payment_method_id: 4,
-      });
-      expect(without.status).toBe('warning');
-      expect(without.target).toContain('Cobrar orden ORD260800301');
-      expect(without.target).toContain('Marcela Ríos');
+      const closed = await preview(tools, 'pay_order', args);
+      expect(closed.status).toBe('error');
+      expect(closed.target).toContain('Marcela Ríos');
+      expect(closed.message).toMatch(/abre tu caja/i);
+      expect(closed.errorCode).toBe('CASH_SESSION_REQUIRED_001');
+      expect(toolNextStep(closed.errorCode)).toContain(
+        '¿La abro con qué base?',
+      );
+      expect(deps.sessionsService.assertSessionForSales).toHaveBeenCalledWith(
+        9,
+      );
 
-      deps.sessionsService.getActiveSession.mockResolvedValue({ id: 1 });
-      const withSession = await preview(tools, 'pay_order', {
-        order_id: 301,
-        store_payment_method_id: 4,
-      });
-      expect(withSession.status).toBe('ok');
+      // Con turno, o en una tienda que no exige caja, la regla no rechaza.
+      const allowed = await preview(tools, 'pay_order', args);
+      expect(allowed.status).toBe('ok');
+      expect(allowed.message).toBeUndefined();
+
+      // No poder leer la caja no bloquea: el cobro la vuelve a revisar.
+      deps.sessionsService.assertSessionForSales.mockRejectedValueOnce(
+        new Error('db'),
+      );
+      expect((await preview(tools, 'pay_order', args)).status).toBe('ok');
     });
 
     it('(a) sad: orden terminada → error sin cobrar', async () => {
@@ -1751,7 +1778,7 @@ describe('orders.tools · contrato T4', () => {
     it('(c) estado no reembolsable → {error, next_step}', async () => {
       const { deps, tools } = buildTools();
       deps.refundFlowService.previewRefund.mockRejectedValue(
-        new Error("Cannot refund order in state 'processing'"),
+        new BadRequestException("Cannot refund order in state 'processing'"),
       );
       deps.ordersService.findOne.mockResolvedValue(FINISHED);
 
@@ -2012,6 +2039,90 @@ describe('orders.tools · contrato T4', () => {
 
       expect(answer.error).toContain('processor caído');
       expect(answer.next_step).toContain('preview_refund');
+    });
+  });
+
+  // ─── Rechazo después de aprobar ───────────────────────────────────────
+  describe('un rechazo tras aprobar dice si algo quedó aplicado', () => {
+    const REFUND_ARGS = {
+      order_id: 301,
+      items: [{ order_item_id: 11, quantity: 1, inventory_action: 'restock' }],
+      refund_method: 'cash',
+      reason: 'Producto defectuoso',
+      techo_preview: 100,
+    };
+    const CASES = [
+      [
+        'pay_order',
+        'payOrder',
+        'created',
+        { order_id: 301, store_payment_method_id: 4 },
+      ],
+      ['ship_order', 'shipOrder', 'processing', { order_id: 301 }],
+      [
+        'cancel_order',
+        'cancelOrder',
+        'created',
+        { order_id: 301, reason: 'Cliente desistió' },
+      ],
+      ['refund_order', 'createRefund', 'finished', REFUND_ARGS],
+    ] as const;
+
+    async function refuse(
+      [name, method, state, args]: (typeof CASES)[number],
+      error: Error,
+      after: Record<string, unknown> = {},
+    ) {
+      const { deps, tools } = buildTools();
+      const row = { ...ORDER_ROW, state, payments: [], refunds: [] };
+      deps.ordersService.findOne.mockResolvedValue(row);
+      deps.refundFlowService.previewRefund.mockResolvedValue({
+        max_refundable: 100,
+        total_refund: 100,
+        items: [],
+      });
+      const service: any =
+        method === 'createRefund'
+          ? deps.refundFlowService
+          : deps.orderFlowService;
+      service[method].mockImplementation(async () => {
+        deps.ordersService.findOne.mockResolvedValue({ ...row, ...after });
+        throw error;
+      });
+      const answer = await run(tools, name, args as any);
+      expect(service[method]).toHaveBeenCalled();
+      return { answer, result: normalizeToolResult(answer, { write: true }) };
+    }
+
+    const cashClosed = () =>
+      new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001);
+
+    it.each(CASES)(
+      '%s: caja cerrada → no aplicado y ofrece abrirla',
+      async (...row) => {
+        const { answer, result } = await refuse(row as any, cashClosed());
+        expect(answer.error_code).toBe('CASH_SESSION_REQUIRED_001');
+        expect(answer.next_step).toContain('¿La abro con qué base?');
+        expect(result.status).toBe('recoverable_error');
+        expect(result.effect_status).toBe('not_applied');
+      },
+    );
+
+    it.each(CASES)(
+      '%s: rechazo con la orden ya cambiada → desconocido',
+      async (...row) => {
+        const { answer, result } = await refuse(row as any, cashClosed(), {
+          payments: [{ id: 1, state: 'cancelled', amount: 100 }],
+        });
+        expect(answer.error_code).toBeUndefined();
+        expect(result.status).toBe('unknown_effect');
+      },
+    );
+
+    it.each(CASES)('%s: falla del sistema → desconocido', async (...row) => {
+      const { answer, result } = await refuse(row as any, new Error('timeout'));
+      expect(answer.error_code).toBeUndefined();
+      expect(result.status).toBe('unknown_effect');
     });
   });
 

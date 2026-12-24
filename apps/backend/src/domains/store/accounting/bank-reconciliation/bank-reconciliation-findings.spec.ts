@@ -332,6 +332,19 @@ describe('Hallazgos H1–H17 de la conciliación bancaria', () => {
       );
     });
 
+    it('tampoco si es parte de un cruce con varios registros', async () => {
+      matched('ledger');
+      world.tables.bank_reconciliation_matches[0].accounting_entry_id = null;
+      world.tables.bank_reconciliation_match_items.push({
+        id: 1,
+        match_id: 1,
+        accounting_entry_id: 7,
+      });
+      await expect(flow().void(7)).rejects.toMatchObject(
+        code(ErrorCodes.ACC_ENTRY_RECONCILED),
+      );
+    });
+
     it.each([
       ['completada con el método anterior', null, 'completed'],
       ['todavía abierta', null, 'draft'],
@@ -341,29 +354,49 @@ describe('Hallazgos H1–H17 de la conciliación bancaria', () => {
     });
   });
 
-  it('H9 · una línea admite un solo asiento (entrega siguiente)', async () => {
-    world.account();
-    world.reconciliation();
-    world.line(1, '2026-11-10', 100);
-    world.entry(7, '2026-11-10', 100);
-    world.entry(8, '2026-11-10', 100);
-    await world.matching.manualMatch(1, {
-      bank_transaction_id: 1,
-      accounting_entry_id: 7,
+  describe('H9 · un movimiento y varios asientos', () => {
+    const support = (id: number) => ({ kind: 'entry' as const, id });
+    beforeEach(() => {
+      world.account();
+      world.reconciliation();
+      world.line(1, '2026-11-10', 100);
+      world.entry(7, '2026-11-10', 60);
+      world.entry(8, '2026-11-10', 40);
     });
-    await expect(
-      world.matching.manualMatch(1, {
-        bank_transaction_id: 1,
-        accounting_entry_id: 8,
-      }),
-    ).rejects.toMatchObject(
-      code(ErrorCodes.BANK_TRANSACTION_ALREADY_RECONCILED),
-    );
+
+    it('apagado: no existe', async () => {
+      world.enabled = false;
+      await expect(
+        world.matching.groupMatch(1, {
+          bank_transaction_ids: [1],
+          supports: [support(7), support(8)],
+        }),
+      ).rejects.toMatchObject(code(ErrorCodes.BANK_RECONCILIATION_NOT_FOUND));
+    });
+
+    it('encendido: juntos sí, y después no admite otro', async () => {
+      await world.matching.groupMatch(1, {
+        bank_transaction_ids: [1],
+        supports: [support(7), support(8)],
+      });
+      expect(world.tables.bank_reconciliation_match_items).toMatchObject([
+        { accounting_entry_id: 7, amount: 60 },
+        { accounting_entry_id: 8, amount: 40 },
+      ]);
+      world.entry(9, '2026-11-10', 100);
+      await expect(
+        world.matching.manualMatch(1, {
+          bank_transaction_id: 1,
+          accounting_entry_id: 9,
+        }),
+      ).rejects.toMatchObject(
+        code(ErrorCodes.BANK_TRANSACTION_ALREADY_RECONCILED),
+      );
+    });
   });
 
-  it.each([false, true])(
-    'H10 y H11 · toma el primero de dos iguales y no mira fuera del periodo (encendido: %s; entrega siguiente)',
-    async (enabled) => {
+  describe('H10 y H11 · dos asientos iguales y uno del mes anterior', () => {
+    const cross = (enabled: boolean) => {
       world.enabled = enabled;
       world.account();
       world.reconciliation();
@@ -372,12 +405,27 @@ describe('Hallazgos H1–H17 de la conciliación bancaria', () => {
       world.entry(7, '2026-11-10', 100);
       world.entry(8, '2026-11-10', 100);
       world.entry(9, '2026-10-31', 55, { description: 'Movimiento 2' });
-      const result = await world.matching.autoMatch(1);
-      expect(result.details).toMatchObject([
+      return world.matching.autoMatch(1);
+    };
+
+    it('apagado: toma el primero y no mira fuera del periodo', async () => {
+      expect((await cross(false)).details).toMatchObject([
         { bank_transaction_id: 1, accounting_entry_id: 7 },
       ]);
-    },
-  );
+    });
+
+    it('encendido: el empate no lo escoge y el del 31 se cruza como probable', async () => {
+      const { details } = await cross(true);
+      expect(details).toHaveLength(1);
+      expect(details).toMatchObject([
+        {
+          bank_transaction_id: 2,
+          accounting_entry_id: 9,
+          confidence_score: 0.7,
+        },
+      ]);
+    });
+  });
 
   it('H12 · banco sin cuenta contable: apagado «0 cruces», encendido dice qué falta', async () => {
     world.account({ chart_account_id: null });
@@ -423,7 +471,7 @@ describe('Hallazgos H1–H17 de la conciliación bancaria', () => {
     await world.matching.autoMatch(1);
     expect(world.tables.bank_reconciliation_matches[0]).toMatchObject({
       match_type: 'auto',
-      confidence_score: 0.75,
+      confidence_score: 0.9,
       accounting_entry_id: 7,
     });
   });

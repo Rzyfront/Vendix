@@ -7,6 +7,8 @@ import {
 } from '../interfaces/tool.interface';
 import { ExpensesService } from '../../../domains/store/expenses/expenses.service';
 import { ExpenseFlowService } from '../../../domains/store/expenses/expense-flow/expense-flow.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { pageInfo } from '../tool-page';
 
 /**
  * Familia expenses de Vex (paso 8 del plan vex-agent).
@@ -41,11 +43,6 @@ const EXPENSE_STATES = [
   'refunded',
 ] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -60,7 +57,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'expenses'));
     }
   };
 
@@ -103,6 +100,48 @@ function isDateOnly(value: unknown): value is string {
   );
 }
 
+/** Fila corta de un gasto: lo que la persona necesita, sin correos ni notas. */
+function expenseRow(e: Record<string, any>): Record<string, any> {
+  const row: Record<string, any> = {};
+  for (const key of [
+    'id',
+    'description',
+    'amount',
+    'currency',
+    'state',
+    'expense_date',
+    'category_id',
+  ]) {
+    if (e?.[key] !== undefined) row[key] = e[key];
+  }
+  if (e?.expense_categories) {
+    const { id, name } = e.expense_categories;
+    row.expense_categories = { id, name };
+  }
+  for (const key of ['created_by_user', 'approved_by_user']) {
+    if (e?.[key]) row[key] = personName(e[key]);
+  }
+  return row;
+}
+
+function personName(user: Record<string, any>): Record<string, any> {
+  const { id, first_name, last_name } = user;
+  return { id, first_name, last_name };
+}
+
+/** El gasto completo sin correos ni datos contables de la categoría. */
+function expenseDetail(e: Record<string, any>): Record<string, any> {
+  const detail = { ...e };
+  if (e?.expense_categories) {
+    const { id, name } = e.expense_categories;
+    detail.expense_categories = { id, name };
+  }
+  for (const key of ['created_by_user', 'approved_by_user']) {
+    if (e?.[key]) detail[key] = personName(e[key]);
+  }
+  return detail;
+}
+
 export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
   async function loadExpense(id: number): Promise<Record<string, any> | null> {
     try {
@@ -121,7 +160,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
       domain: 'expenses',
       readOnly: true,
       description:
-        'Lista gastos con filtros opcionales (search, state, category_id, date_from/date_to) y paginación (page, limit máx 100). Úsala para "qué gastos hay pendientes" o como lectura habilitante antes de proponer approve_expense.',
+        'Lista los gastos de la tienda y deja buscar por texto, estado, categoría y fechas. Úsala para «qué gastos hay pendientes» o «muéstrame los gastos de arriendo», y antes de proponer approve_expense. No la uses para sumar cuánto se gastó en un periodo (get_income_statement), para deudas con proveedores (list_payables) ni para cobros a clientes (list_receivables). No tiene requisitos. El ID de categoría para filtrar sale de las filas que devuelve; las categorías se administran en Gastos, botón Categorías. Devuelve por gasto su número, descripción, monto, estado, fecha y categoría, con el total que hay. Ejemplo: {"state":"pending","limit":20}.',
       parameters: {
         type: 'object',
         properties: {
@@ -133,7 +172,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           },
           category_id: {
             type: 'number',
-            description: 'ID de la categoría de gasto.',
+            description: 'ID de la categoría de gasto (sale de las filas de esta lista).',
           },
           date_from: { type: 'string', description: 'Desde (YYYY-MM-DD).' },
           date_to: { type: 'string', description: 'Hasta (YYYY-MM-DD).' },
@@ -187,8 +226,20 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           }
           query.date_to = args.date_to;
         }
-        const result = await deps.expensesService.findAll(query as any);
-        return result as unknown as Record<string, any>;
+        const result: any = await deps.expensesService.findAll(query as any);
+        const items: Record<string, any>[] = result?.data ?? [];
+        const limit = Number(result?.meta?.limit) || query.limit;
+        const total = Number(result?.meta?.total ?? items.length);
+        return {
+          data: items.map(expenseRow),
+          meta: result?.meta,
+          ...pageInfo({
+            shown: items.length,
+            total,
+            offset: (query.page - 1) * limit,
+            next: `page=${query.page + 1}`,
+          }),
+        };
       }),
     },
 
@@ -199,11 +250,16 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
       domain: 'expenses',
       readOnly: true,
       description:
-        'Lee el detalle de un gasto: estado, monto, categoría, fecha y comprobante. Cadena obligatoria antes de approve_expense.',
+        'Muestra un gasto completo: estado, monto, categoría, fecha, notas y comprobante. Úsala para «cómo va ese gasto» y siempre antes de approve_expense. No la uses para buscar gastos (list_expenses) ni para deudas con proveedores (get_payable). Requiere el número del gasto, que sale de list_expenses. Devuelve el gasto con quién lo registró y quién lo aprobó, sin correos salvo que pidas el detalle.',
       parameters: {
         type: 'object',
         properties: {
           expense_id: { type: 'number', description: 'ID del gasto.' },
+          detail: {
+            type: 'boolean',
+            description:
+              'Incluye los correos de quien lo registró y aprobó y los datos completos de la categoría (por defecto no).',
+          },
         },
         required: ['expense_id'],
       },
@@ -216,8 +272,10 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
             next_step: 'Pasa el ID numérico del gasto.',
           };
         }
-        const found = await deps.expensesService.findOne(id);
-        return found as unknown as Record<string, any>;
+        const found = (await deps.expensesService.findOne(
+          id,
+        )) as unknown as Record<string, any>;
+        return args.detail === true ? found : expenseDetail(found);
       }),
     },
 
@@ -227,7 +285,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'expenses',
       description:
-        'Registra un gasto en estado pending (monto mayor que cero, expense_date YYYY-MM-DD, description y category_id opcionales). Nace pendiente; se aprueba con approve_expense.',
+        'Registra un gasto que queda pendiente de aprobación. Úsala para «anota este gasto» o «pagué el arriendo». No la uses para aprobarlo (approve_expense) ni para deudas con proveedores, que nacen de las compras (list_payables). Requiere monto mayor que cero y fecha; la categoría es opcional pero debe existir, y si la tienda tiene un flujo de aprobación el gasto queda retenido hasta que lo aprueben. Devuelve el número del gasto y cómo quedó. Ejemplo: {"amount":250000,"expense_date":"2026-09-30","description":"Compra de insumos"}.',
       parameters: {
         type: 'object',
         properties: {
@@ -245,11 +303,12 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           },
           category_id: {
             type: 'number',
-            description: 'ID de la categoría (opcional).',
+            description:
+              'ID de la categoría (opcional; sale de las filas de list_expenses).',
           },
           currency: {
             type: 'string',
-            description: 'Moneda ISO (opcional).',
+            description: 'Código de la moneda, como COP (opcional).',
           },
           notes: { type: 'string', description: 'Notas (opcional).' },
         },
@@ -262,13 +321,13 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
         if (!Number.isFinite(amount) || amount <= 0) {
           return previewError(
             'Nuevo gasto',
-            'amount debe ser un número mayor que cero.',
+            'El monto debe ser un número mayor que cero. Pide el valor del gasto.',
           );
         }
         if (!isDateOnly(args?.expense_date)) {
           return previewError(
             'Nuevo gasto',
-            'expense_date debe tener formato YYYY-MM-DD.',
+            'La fecha del gasto debe tener el formato YYYY-MM-DD.',
           );
         }
         let category: { name: string } | undefined;
@@ -281,7 +340,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           if (!category) {
             return previewError(
               'Nuevo gasto',
-              'La categoría elegida no existe. Elige otra o deja el gasto sin categoría.',
+              'La categoría elegida no existe. Elige otra (sale de list_expenses o de Gastos, botón Categorías) o deja el gasto sin categoría.',
             );
           }
         }
@@ -317,7 +376,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
                 ]
               : []),
           ],
-          message: 'El gasto nace en pending; otro paso lo aprueba.',
+          message: 'El gasto queda pendiente; otro paso lo aprueba.',
           domain: 'expenses',
         };
       },
@@ -325,7 +384,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
         const amount = Number(args?.amount);
         if (!Number.isFinite(amount) || amount <= 0) {
           return {
-            error: 'amount debe ser un número mayor que cero.',
+            error: 'El monto debe ser un número mayor que cero.',
             next_step: 'Pasa el monto del gasto.',
           };
         }
@@ -359,7 +418,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
         return {
           resumen: `${expenseLabel(row)} registrado por $${amount}.`,
           expense_id: row.id,
-          resultado: row,
+          resultado: expenseRow(row),
           ...(await readBack(
             () => deps.expensesService.findOne(row.id),
             (fresh: any) => ({
@@ -382,7 +441,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
       domain: 'expenses',
       irreversible: true,
       description:
-        'Aprueba un gasto en pending (pending→approved). Dispara el asiento contable expense.approved. Cadena: get_expense para confirmar que está en pending.',
+        'Aprueba un gasto pendiente y crea su asiento contable; no se puede deshacer. Úsala para «aprueba ese gasto». No la uses para registrar un gasto (create_expense) ni para pagar a un proveedor (pay_payable). Requiere que el gasto esté pendiente, confirmado antes con get_expense; si la tienda tiene un flujo de aprobación, solo envía la solicitud y el gasto sigue pendiente. Devuelve si quedó aprobado o pendiente y el monto.',
       parameters: {
         type: 'object',
         properties: {
@@ -400,20 +459,20 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
         if (id === null) {
           return previewError(
             'Aprobar gasto',
-            'expense_id inválido: consíguelo con list_expenses.',
+            'El número del gasto no es válido: consíguelo con list_expenses.',
           );
         }
         const expense = await loadExpense(id);
         if (!expense) {
           return previewError(
             `Gasto #${id}`,
-            'El gasto no existe o no es visible en esta tienda.',
+            'El gasto no existe o no es visible en esta tienda. Búscalo con list_expenses.',
           );
         }
         if (expense.state !== 'pending') {
           return previewError(
             expenseLabel(expense),
-            `Solo se puede aprobar desde pending; está en "${expense.state}".`,
+            `Solo se puede aprobar un gasto pendiente (pending); está en "${expense.state}". Revísalo con get_expense.`,
           );
         }
         const approval = await deps.expenseFlowService.previewApproval(id);
@@ -455,7 +514,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
         const id = toPositiveInt(args?.expense_id);
         if (id === null) {
           return {
-            error: 'expense_id inválido.',
+            error: 'El número del gasto no es válido.',
             next_step: 'Consíguelo con list_expenses.',
           };
         }
@@ -468,7 +527,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
         }
         if (expense.state !== 'pending') {
           return {
-            error: `${expenseLabel(expense)} ya no está en pending (está en "${expense.state}").`,
+            error: `${expenseLabel(expense)} ya no está pendiente (está en "${expense.state}").`,
             next_step: 'Lee el estado actual con get_expense.',
           };
         }
@@ -482,7 +541,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           return {
             resumen: `Solicitud de aprobación enviada: ${expenseLabel(expense)} sigue pendiente hasta que la aprueben.`,
             expense_id: id,
-            detalle: describeError(error),
+            detalle: toolErrorMessage(error),
             nota: 'No la pidas otra vez.',
             ...(await readBack(
               () => deps.expensesService.findOne(id),

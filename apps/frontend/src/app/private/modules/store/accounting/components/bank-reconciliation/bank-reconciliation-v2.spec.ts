@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
+import { By } from '@angular/platform-browser';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { firstValueFrom, Observable, of, Subject, throwError } from 'rxjs';
@@ -14,6 +15,7 @@ import {
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import { newBankReconciliationMatch } from './bank-reconciliation-v2.guard';
 import { ReconciliationListComponent } from './reconciliation-list.component';
+import { ReconciliationMatchModalComponent } from './reconciliation-match-modal.component';
 import { ReconciliationReviewComponent } from './reconciliation-review.component';
 import { StatementImportModalComponent } from './statement-import-modal.component';
 import { StatementFilesComponent } from './statement-files.component';
@@ -76,6 +78,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         'getBankAccountScopeContext',
         'createReconciliation',
         'createManualMatch',
+        'createGroupMatch',
         'runAutoMatch',
         'unmatch',
         'updateStatementBalances',
@@ -97,6 +100,8 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
     service.getBankAccounts.and.returnValue(ok([]));
     service.getBankAccountScopeContext.and.returnValue(ok(null));
     service.createReconciliation.and.returnValue(ok({ id: 9 }));
+    service.runAutoMatch.and.returnValue(ok({ total_matched: 0 }));
+    service.createGroupMatch.and.returnValue(ok({ matched: 1 }));
     toast = jasmine.createSpyObj<ToastService>('ToastService', [
       'success',
       'error',
@@ -198,6 +203,14 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         '/admin/accounting/bank-reconciliation/reconciliations',
         9,
       ]);
+      expect(service.runAutoMatch).toHaveBeenCalledOnceWith(9);
+    });
+
+    it('si no se pudo cruzar sola, la abre igual', () => {
+      setup();
+      service.runAutoMatch.and.returnValue(throwError(() => new Error('x')));
+      expect(create('0')).toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
     });
 
     it('apagado envía lo mismo que hoy', () => {
@@ -208,6 +221,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         period_start: '2026-11-01',
         period_end: '2026-11-30',
       });
+      expect(service.runAutoMatch).not.toHaveBeenCalled();
     });
   });
 
@@ -515,8 +529,36 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(modal.importLabel()).toBe('Cargar 2 movimientos');
       await modal.executeImport();
       expect(service.importStatement.calls.mostRecent().args[3]).toEqual(
-        jasmine.objectContaining({ include_similar: true }),
+        jasmine.objectContaining({ include_similar: true, similar_seen: 2 }),
       );
+    });
+
+    it('con líneas sin leer no deja cambiar el saldo impreso', async () => {
+      const modal = open({
+        ...statementPreview({
+          problem: 'balances_mismatch',
+          gap: 20,
+          balances_locked: { opening: false, closing: true },
+        }),
+        closing_balance: 170,
+      });
+      await modal.readStatement();
+      screen();
+      await fixture.whenStable();
+      expect(screen()).toContain('Hay líneas sin leer');
+      const locked = Array.from(
+        document.querySelectorAll<HTMLInputElement>(
+          'vendix-statement-review-step input',
+        ),
+      ).filter((input) => input.disabled);
+      expect(locked.length).toBe(1);
+    });
+
+    it('si el archivo nombra otro banco avisa, pero deja cargar', async () => {
+      const modal = open(statementPreview({ other_bank: 'Davivienda' }));
+      await modal.readStatement();
+      expect(screen()).toContain('El archivo nombra a Davivienda');
+      expect(modal.canImport()).toBeTrue();
     });
 
     it('ofrece la IA solo con formato desconocido y saldo disponible', async () => {
@@ -711,23 +753,185 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(button('Completar')?.disabled).toBeFalse();
     });
 
-    it('H7 · solo deja cruzar valores iguales', () => {
-      const component = render();
-      service.createManualMatch.and.returnValue(ok({}));
-      all('bank-line')[0].click();
-      all('support')[1].click();
+    const suggestion = {
+      line_ids: [1],
+      supports: [{ kind: 'entry' as const, id: 7 }],
+      confidence: 0.75,
+      reason: 'Mismo valor y mismo día; hay otro igual',
+    };
+    const match = (id: number, over: object = {}) => ({
+      id,
+      match_type: 'auto',
+      confidence_score: 0.75,
+      supported: true,
+      probable: false,
+      group_key: `match:${id}`,
+      match_reason: null,
+      bank_transaction: { ...review().bank_transactions[0], id },
+      supports: [
+        {
+          kind: 'entry',
+          id,
+          label: `AE-${id}`,
+          description: '',
+          amount: 100,
+          type: 'credit',
+        },
+      ],
+      ...over,
+    });
+    const tab = (name: string) => {
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(
+          '[role="tab"]',
+        ),
+      )
+        .find((item) => item.textContent!.includes(name))!
+        .click();
       fixture.detectChanges();
-      expect(text()).toContain('Los valores no coinciden');
-      expect(button('Cruzar')?.disabled).toBeTrue();
-      component.match();
-      expect(service.createManualMatch).not.toHaveBeenCalled();
+    };
 
-      all('support')[0].click();
-      fixture.detectChanges();
+    it('E2 · reparte en Cruzados, Por revisar y Sin explicación', () => {
+      const [line] = review().bank_transactions;
+      render({
+        matches: [match(5)] as never,
+        bank_transactions: [
+          { ...line, id: 5, match_id: 5, is_matched: true },
+          { ...line, suggestions: [suggestion] },
+          { ...line, id: 2, description: 'Cuota de manejo' },
+        ],
+      });
+      expect(text()).toContain('Cruzados (1)');
+      expect(text()).toContain('Por revisar (1)');
+      // La cuota de manejo y AE-8; AE-7 ya se ve como candidato.
+      expect(text()).toContain('Sin explicación (2)');
+      expect(all('review-line').length).toBe(1);
+      expect(all('suggestion')[0].textContent).toContain(suggestion.reason);
+      tab('Sin explicación');
+      expect(all('bank-line')[0].textContent).toContain('Cuota de manejo');
+      expect(all('support').length).toBe(1);
+    });
+
+    it('E2 · un candidato se cruza con un toque', () => {
+      const [line] = review().bank_transactions;
+      render({ bank_transactions: [{ ...line, suggestions: [suggestion] }] });
+      expect(service.createGroupMatch).not.toHaveBeenCalled();
       button('Cruzar')!.click();
-      expect(service.createManualMatch).toHaveBeenCalledOnceWith(1, {
-        bank_transaction_id: 1,
-        accounting_entry_id: 7,
+      expect(service.createGroupMatch).toHaveBeenCalledOnceWith(1, {
+        bank_transaction_ids: [1],
+        supports: [{ kind: 'entry', id: 7 }],
+      });
+    });
+
+    it('E2 · lo probable se distingue, se filtra y se deshace con un toque', () => {
+      const component = render({
+        bank_transactions: [],
+        supports: [],
+        matches: [
+          match(1),
+          match(2, { probable: true, match_reason: 'Mismo valor, 2 días' }),
+        ] as never,
+      });
+      service.unmatch.and.returnValue(ok(null));
+      expect(all('match').length).toBe(2);
+      button('Probables (1)')!.click();
+      fixture.detectChanges();
+      expect(all('match').length).toBe(1);
+      expect(all('match')[0].textContent).toContain('Probable');
+      expect(all('match')[0].textContent).toContain('Mismo valor, 2 días');
+      all('match')[0]
+        .querySelector<HTMLElement>('[aria-label="Deshacer cruce"]')!
+        .click();
+      expect(service.unmatch).toHaveBeenCalledOnceWith(1, 2);
+      expect(component.activeTab()).toBe('matched');
+    });
+
+    it('E2 · varios movimientos con un registro son un solo cruce', () => {
+      const shared = { group_key: 'entry:9', supports: match(9).supports };
+      render({
+        bank_transactions: [],
+        supports: [],
+        matches: [match(1, shared), match(2, shared)] as never,
+      });
+      expect(all('match').length).toBe(1);
+      expect(text()).toContain('Cruzados (1)');
+      expect(text().match(/AE-9/g)?.length).toBe(1);
+    });
+
+    it('E2 · un cruce que dejó de valer pasa a Por revisar', () => {
+      const [line] = review().bank_transactions;
+      render({
+        bank_transactions: [{ ...line, match_id: 1 }],
+        matches: [match(1, { supported: false })] as never,
+      });
+      expect(text()).toContain('Por revisar (1)');
+      expect(all('match')[0].textContent).toContain('ya no es válido');
+    });
+
+    it('H7 · a mano: uno a varios, solo con la suma exacta', () => {
+      const [entry] = review().supports;
+      const component = render({
+        supports: [
+          { ...entry, amount: 60.1 },
+          { ...entry, id: 8, label: 'AE-8', amount: 39.9 },
+          { ...entry, id: 9, label: 'AE-9', selectable: false },
+        ],
+      });
+      button('Buscar registros')!.click();
+      fixture.detectChanges();
+      const options = () =>
+        Array.from(
+          document.querySelectorAll<HTMLInputElement>(
+            '[data-testid="match-option"] input',
+          ),
+        );
+      const left = () =>
+        document
+          .querySelector('[data-testid="remaining"]')!
+          .textContent!.replace(/\s+/g, ' ');
+      const modal = fixture.debugElement.query(
+        By.directive(ReconciliationMatchModalComponent),
+      ).componentInstance as ReconciliationMatchModalComponent;
+      expect(options().length).toBe(2);
+      expect(left()).toContain('Falta por explicar $100');
+      options()[0].click();
+      fixture.detectChanges();
+      expect(left()).toContain('Falta por explicar $39.9');
+      modal.confirm();
+      expect(service.createGroupMatch).not.toHaveBeenCalled();
+      options()[1].click();
+      fixture.detectChanges();
+      expect(left()).toContain('Suma exacta');
+      modal.confirm();
+      expect(service.createGroupMatch).toHaveBeenCalledOnceWith(1, {
+        bank_transaction_ids: [1],
+        supports: [
+          { kind: 'entry', id: 7 },
+          { kind: 'entry', id: 8 },
+        ],
+      });
+      expect(component.picker()).toBeNull();
+    });
+
+    it('E2 · a mano: un registro con varios movimientos', () => {
+      const [line] = review().bank_transactions;
+      const [entry] = review().supports;
+      const component = render({
+        bank_transactions: [
+          { ...line, amount: 40 },
+          { ...line, id: 2, amount: 60 },
+          { ...line, id: 3, blocked_by: 'other_reconciliation' },
+        ],
+      });
+      component.openPicker({ support: entry });
+      expect(component.pickerOptions().map((item) => item.key)).toEqual([
+        '1',
+        '2',
+      ]);
+      component.matchPicked(['1', '2']);
+      expect(service.createGroupMatch).toHaveBeenCalledOnceWith(1, {
+        bank_transaction_ids: [1, 2],
+        supports: [{ kind: 'entry', id: 7 }],
       });
     });
 
@@ -772,9 +976,8 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
     });
 
     it('en lo cerrado no se corrigen saldos ni se eliminan movimientos', () => {
-      const component = render({ status: 'completed', statement_gap: 500 });
-      component.filter.set('all');
-      fixture.detectChanges();
+      render({ status: 'completed', statement_gap: 500 });
+      expect(all('bank-line').length).toBe(1);
       expect(button('Corregir saldos')).toBeUndefined();
       expect(
         fixture.nativeElement.querySelector('[aria-label="Eliminar movimiento"]'),
@@ -800,6 +1003,8 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       const [line] = review().bank_transactions;
       render({ bank_transactions: [{ ...line, amount: 0 }] });
       expect(all('bank-line').length).toBe(0);
+      tab('Cruzados');
+      expect(all('zero-line')[0].textContent).toContain('No requiere cruce');
     });
 
     it('dice cuando un registro es de un periodo ya conciliado', () => {
@@ -840,7 +1045,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         bank_transactions: [{ ...line, blocked_by: 'other_reconciliation' }],
       });
       expect(text()).toContain('En otra conciliación');
-      expect((all('bank-line')[0] as HTMLButtonElement).disabled).toBeTrue();
+      expect(all('review-line')[0].querySelector('button')).toBeNull();
     });
 
     it('la reversión de otro periodo se ve, pero no se elige', () => {
@@ -851,19 +1056,17 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
         ],
       });
       expect(text()).toContain('Anula un registro de otro periodo');
-      expect((all('support')[0] as HTMLButtonElement).disabled).toBeTrue();
+      expect(all('support')[0].querySelector('button')).toBeNull();
     });
 
     it('H16 · distingue automático y manual, y muestra 75 %', () => {
-      const match = (id: number, match_type: string, score: number) => ({
-        id,
-        match_type,
-        confidence_score: score,
-        supported: true,
-        support: { kind: 'entry', id, label: `AE-${id}`, description: '' },
-      });
       render({
-        matches: [match(1, 'auto', 0.75), match(2, 'manual', 1)] as never,
+        bank_transactions: [],
+        supports: [],
+        matches: [
+          match(1),
+          match(2, { match_type: 'manual', confidence_score: 1 }),
+        ] as never,
       });
       const [auto, manual] = all('match').map((item) => item.textContent);
       expect(auto).toContain('Automático · 75 % de confianza');

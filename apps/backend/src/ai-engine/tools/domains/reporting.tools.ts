@@ -5,6 +5,7 @@ import { S3Service } from '../../../common/services/s3.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { DEFAULT_STORE_TIMEZONE } from '@common/utils/store-timezone.util';
 import { internalApiBase, internalAuthHeaders } from '../bridge/internal-http';
+import { httpErrorMessage, toolErrorMessage } from '../tool-error-guide';
 import { withReadMany } from '../read-many';
 
 export interface ReportingToolDeps {
@@ -582,7 +583,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
       domain: 'reporting',
       readOnly: true,
       description:
-        'Lee los datos agregados de un reporte para conversar sobre ellos, validar antes de actuar o responder preguntas de negocio. Es la ÚNICA vía para hablar de cifras: presenta los números tal cual vienen (ya los calcula el endpoint con el contrato de métricas) y NUNCA los recalcules a mano. Pasa el rango de fechas cuando la pregunta lo pide ("agosto", "esta semana") y pagina con limit/offset si hay muchas filas. Si lo que piden es descargar el archivo, eso es export_report, no esta tool.',
+        'Lee las cifras de un reporte para conversar sobre ellas. Úsala para «cuánto vendimos en agosto» o «qué está bajo de stock». No la uses para descargar el archivo (export_report o get_report) ni para los contables por periodo fiscal (get_trial_balance, get_balance_sheet, get_income_statement, get_account_ledger). No tiene requisitos. Es la ÚNICA vía de esta familia para hablar de cifras: preséntalas tal cual y NUNCA las recalcules. Pagina con limit y offset. Devuelve resumen o filas, con el total si se conoce y si hay más. Ejemplo: {"report_id":"sales-summary","date_from":"2026-08-01","date_to":"2026-08-31"}',
       parameters: {
         type: 'object',
         properties: {
@@ -679,10 +680,10 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
           if (!response.ok) {
             detail ??= await response.text();
             return guidedError(
-              `El reporte de ${entry.label} devolvió ${response.status}.`,
+              `No se pudo generar el reporte de ${entry.label}: ${httpErrorMessage(response.status, detail)}`,
               response.status === 403
                 ? 'La persona no tiene permiso para ver ese reporte. Explícaselo en vez de reintentar.'
-                : `Revisa el rango de fechas y vuelve a intentarlo una sola vez. Detalle: ${detail.slice(0, 200)}`,
+                : 'Revisa el rango de fechas y vuelve a intentarlo una sola vez.',
             );
           }
 
@@ -777,7 +778,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
             `analyze_report(${args.report_id}) failed: ${error?.message}`,
           );
           return guidedError(
-            `No pude leer el reporte de ${entry.label}: ${error?.message ?? 'error interno'}.`,
+            `No pude leer el reporte de ${entry.label}. ${toolErrorMessage(error)}`,
             'Revisa el report_id y el rango de fechas e inténtalo de nuevo.',
           );
         }
@@ -791,7 +792,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
       domain: 'reporting',
       readOnly: true,
       description:
-        'Genera el XLSX de un reporte y devuelve un enlace de descarga. Úsala SOLO cuando la persona pide explícitamente descargar o exportar el archivo ("descarga el XLSX", "expórtame las ventas"); para conversar sobre cifras o validar antes de actuar usa analyze_report. El archivo lo construye el propio endpoint de export, con las mismas columnas, totales y fechas en la zona horaria de la tienda que el módulo de Reportes. El enlace vence en 15 minutos: dilo al entregarlo. En turnos Vex, encadena con vex_render_file pasando s3_key (nunca download_url) para mostrar el archivo como bloque descargable: una URL firmada vence y jamás se persiste en un bloque. Descarga los reportes que tienen exportación en el módulo de Reportes, incluidos los fiscales (resumen de impuestos) y los de nómina (resumen, por empleado y provisiones); también el balance de prueba, el balance general, el estado de resultados y el libro mayor, un periodo fiscal por archivo (el libro mayor pide además account_code). Los asientos y el libro auxiliar se exportan con export_journal_entries y export_subsidiary_ledger.',
+        'Genera el Excel de un reporte y da un enlace de descarga. Úsala SOLO si piden descargar, como «descarga las ventas de agosto». No la uses para conversar sobre cifras (analyze_report) ni para asientos o libro auxiliar (export_journal_entries, export_subsidiary_ledger) ni si ya generaste el archivo con get_report. Requiere un reporte que tenga exportación y que pese máximo 25 MB; los contables (balance de prueba, general, estado de resultados, libro mayor) salen un periodo fiscal por archivo y el libro mayor pide account_code. El enlace vence en 15 minutos: dilo. En Vex muéstralo con vex_render_file pasando s3_key, nunca download_url: una URL firmada jamás se persiste en un bloque. Devuelve archivo, enlace y lo que cubre. Ejemplo: {"report_id":"sales-summary","date_from":"2026-08-01","date_to":"2026-08-31"}',
       parameters: {
         type: 'object',
         properties: {
@@ -856,10 +857,10 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
           if (!response.ok) {
             const detail = await response.text();
             return guidedError(
-              `El reporte de ${entry.label} devolvió ${response.status}.`,
+              `No se pudo generar el reporte de ${entry.label}: ${httpErrorMessage(response.status, detail)}`,
               response.status === 403
                 ? 'La persona no tiene permiso para ver ese reporte. Explícaselo en vez de reintentar.'
-                : `Revisa el rango de fechas y vuelve a intentarlo una sola vez. Detalle: ${detail.slice(0, 200)}`,
+                : 'Revisa el rango de fechas y vuelve a intentarlo una sola vez.',
             );
           }
 
@@ -910,7 +911,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
             `export_report(${args.report_id}) failed: ${error?.message}`,
           );
           return guidedError(
-            `No pude generar el reporte de ${entry.label}: ${error?.message ?? 'error interno'}.`,
+            `No pude generar el reporte de ${entry.label}. ${toolErrorMessage(error)}`,
             'Revisa el report_id y el rango de fechas e inténtalo de nuevo.',
           );
         }

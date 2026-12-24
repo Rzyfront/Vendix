@@ -244,6 +244,15 @@ describe('list_cost_centers', () => {
       expect(JSON.stringify(answer)).not.toMatch(/"id"|\b1[123]\b/);
     }));
 
+  it('corta la lista y dice el total real', () =>
+    scope(async () => {
+      const { registry } = build();
+      const answer = await read(registry, 'list_cost_centers', { limit: 2 });
+      expect(answer.cost_centers).toHaveLength(2);
+      expect(answer.total).toBe(3);
+      expect(answer.has_more).toBe(true);
+    }));
+
   it('una tienda nueva sin centros ve los tres de siempre sin que la consulta los guarde', () =>
     scope(async () => {
       const { registry, db } = build({ centers: [] });
@@ -495,10 +504,14 @@ describe('get_cost_center_report', () => {
       const { registry, db } = build();
       expect(await read(registry, 'get_cost_center_report', { date_from: '01/11/2026' })).toEqual({
         error: 'Las fechas van como AAAA-MM-DD.',
+        next_step: 'Corrige las fechas y vuelve a consultar.',
       });
       expect(
         await read(registry, 'get_cost_center_report', { date_from: '2026-12-01', date_to: '2026-11-01' }),
-      ).toEqual({ error: 'La fecha «desde» es posterior a la fecha «hasta».' });
+      ).toEqual({
+        error: 'La fecha «desde» es posterior a la fecha «hasta».',
+        next_step: 'Corrige las fechas y vuelve a consultar.',
+      });
       expect(db.payroll_items.findMany).not.toHaveBeenCalled();
     }));
 

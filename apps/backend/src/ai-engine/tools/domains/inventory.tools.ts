@@ -1,8 +1,6 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { StockLevelsService } from '../../../domains/store/inventory/stock-levels/stock-levels.service';
 import { InventoryIntegrationService } from '../../../domains/store/inventory/shared/services/inventory-integration.service';
 import { InventoryAdjustmentsService } from '../../../domains/store/inventory/adjustments/inventory-adjustments.service';
@@ -24,6 +22,14 @@ import {
   stockControlResult,
 } from './stock-control.helper';
 import { createInventoryTransferTools } from './inventory-transfers.tools';
+import { describeToolError } from '../tool-error-guide';
+import {
+  inStableOrder,
+  pageArgs,
+  pageInfo,
+  pageParameters,
+  pageRows,
+} from '../tool-page';
 
 export interface InventoryToolServices {
   stockLevelsService: StockLevelsService;
@@ -73,35 +79,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -180,7 +157,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Existencias actuales por producto, variante y bodega: físicas, apartadas y disponibles, y si el producto maneja inventario (manages_inventory). Con manages_inventory en false esas cantidades están guardadas pero no se descuentan al vender. Sirve también para «qué productos tienen cantidad pero no se controlan» (untracked_with_stock). Para una lista de nombres usa find_products.',
+        'Existencias actuales por producto, variante y bodega. Úsala para «cuánto hay de X» o «qué tiene cantidad pero no se controla» (untracked_with_stock). No la uses para buscar una lista de nombres (find_products) ni para saber si alcanza una cantidad sumando bodegas (check_stock_availability). Requiere el product_id si es un producto; sin location_id puede mostrar solo la bodega principal, y lo dice. Devuelve lo físico, lo apartado, lo disponible y si maneja inventario: si no lo maneja, vender no descuenta esas cantidades. Ejemplo: product_id 12, location_id 3.',
       parameters: {
         type: 'object',
         properties: {
@@ -202,6 +179,7 @@ export function createInventoryTools(
             description:
               'Solo productos con existencias guardadas y el control de inventario apagado (por defecto false).',
           },
+          ...pageParameters(50),
         },
       },
       requiredPermissions: ['store:inventory:stock_levels:read'],
@@ -233,7 +211,17 @@ export function createInventoryTools(
               args.low_stock_only ? 'low_stock_alerts' : 'pos',
             );
 
-        const formatted = results.map((r: any) => ({
+        const { rows, page } = pageRows<any>(
+          inStableOrder(results, (r) => [
+            r.product_id,
+            r.product_variant_id,
+            r.location_id,
+            r.id,
+          ]),
+          args,
+          50,
+        );
+        const formatted = rows.map((r: any) => ({
           product_id: r.product_id,
           product: r.products?.name,
           sku: r.products?.sku,
@@ -251,14 +239,15 @@ export function createInventoryTools(
         }));
 
         return JSON.stringify({
-          summary: `${formatted.length} registro(s) de existencias${onlyLocation ? `, solo de la bodega ${onlyLocation.name}` : ''}`,
+          summary: `${page.total} registro(s) de existencias${onlyLocation ? `, solo de la bodega ${onlyLocation.name}` : ''}`,
           ...(onlyLocation && {
             alcance: `Solo la bodega principal (${onlyLocation.name}). Para otra bodega, envía location_id.`,
           }),
           ...(formatted.some((row: any) => !row.manages_inventory) && {
-            aviso:
+            sin_control:
               'Hay productos que no manejan inventario: sus cantidades no se descuentan al vender. adjust_stock les enciende el control en la misma aprobación en que se carga la cantidad real.',
           }),
+          ...page,
           data: formatted,
         });
       },
@@ -271,7 +260,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Productos en su mínimo de existencias o por debajo, que hay que reponer: existencia actual contra punto de reorden, por bodega.',
+        'Productos que ya están en su mínimo o por debajo y hay que reponer. Úsala para «qué se está acabando» o «qué debo pedir». No la uses para ver cuánto hay de un producto (get_stock_levels) ni para decidir de dónde surtirlo (get_sourcing_suggestion). No tiene requisitos: si el producto no tiene mínimo propio, usa el de la tienda. Devuelve existencia actual, mínimo y cuánto falta, por bodega.',
       parameters: {
         type: 'object',
         properties: {
@@ -279,10 +268,7 @@ export function createInventoryTools(
             type: 'number',
             description: 'ID de la bodega.',
           },
-          limit: {
-            type: 'number',
-            description: 'Máximo de alertas (por defecto 20, máximo 100).',
-          },
+          ...pageParameters(20),
         },
       },
       requiredPermissions: ['store:inventory:stock_levels:read'],
@@ -294,7 +280,6 @@ export function createInventoryTools(
           });
         }
 
-        const limit = Math.min(Number(args.limit) || 20, 100);
         const locationId = args.location_id
           ? Number(args.location_id)
           : undefined;
@@ -305,7 +290,17 @@ export function createInventoryTools(
             locationId,
           );
 
-        const formatted = alerts.slice(0, limit).map((a: any) => ({
+        const { rows, page } = pageRows<any>(
+          inStableOrder(alerts, (a) => [
+            a.productId,
+            a.locationId,
+            a.reorderPoint,
+            a.currentStock,
+          ]),
+          args,
+          20,
+        );
+        const formatted = rows.map((a: any) => ({
           product_id: a.productId,
           product: a.productName,
           location_id: a.locationId,
@@ -316,7 +311,8 @@ export function createInventoryTools(
         }));
 
         return JSON.stringify({
-          summary: `${formatted.length} producto(s) en su mínimo o por debajo`,
+          summary: `${page.total} producto(s) en su mínimo o por debajo`,
+          ...page,
           data: formatted,
         });
       },
@@ -329,7 +325,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Dice si alcanza una cantidad de un producto sumando todas las bodegas: disponible total, detalle por bodega y de dónde tomarla. Si el producto no maneja inventario lo dice (manages_inventory): en ese caso la venta no depende de existencias.',
+        'Dice si alcanza una cantidad de UN producto sumando todas las bodegas. Úsala para «¿me alcanzan 40 de X?». No la uses para listar existencias (get_stock_levels) ni para planear traslado o compra (get_sourcing_suggestion). Requiere product_id y quantity. Devuelve el disponible total, el detalle por bodega y de dónde tomarlo; si el producto no maneja inventario, lo dice: su venta no depende de existencias.',
       parameters: {
         type: 'object',
         properties: {
@@ -401,7 +397,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Historial de movimientos de inventario (entradas, salidas, ventas, traslados, ajustes), por producto, bodega, tipo y fechas.',
+        'Historial de lo que entró y salió del inventario: ventas, compras, traslados y ajustes. Úsala para «por qué cambió la cantidad de X». No la uses para ver solo correcciones manuales y su aprobación (get_stock_adjustments) ni la cantidad actual (get_stock_levels). No tiene requisitos: todos los filtros son opcionales. Devuelve producto, bodegas, cantidad, tipo, motivo y fecha, de lo más reciente a lo más antiguo.',
       parameters: {
         type: 'object',
         properties: {
@@ -432,7 +428,11 @@ export function createInventoryTools(
           },
           limit: {
             type: 'number',
-            description: 'Máximo de resultados (por defecto 20, máximo 50).',
+            description: 'Cuántos traer (por defecto 20, máximo 50).',
+          },
+          page: {
+            type: 'number',
+            description: 'Página (por defecto 1).',
           },
         },
       },
@@ -448,10 +448,11 @@ export function createInventoryTools(
         if (args.start_date) query.start_date = args.start_date;
         if (args.end_date) query.end_date = args.end_date;
 
-        const limit = Math.min(Number(args.limit) || 20, 50);
+        const { limit } = pageArgs(args, 20, 50);
+        const page = toPositiveInt(args.page) ?? 1;
         const paginated = await services.movementsService.findAll({
           ...query,
-          page: 1,
+          page,
           limit,
         });
         const results = paginated.data;
@@ -466,9 +467,16 @@ export function createInventoryTools(
           reason: m.reason,
           date: m.created_at,
         }));
+        const info = pageInfo({
+          shown: formatted.length,
+          total: paginated.meta?.total ?? formatted.length,
+          offset: (page - 1) * limit,
+          next: `page=${page + 1}`,
+        });
 
         return JSON.stringify({
-          summary: `${formatted.length} movimiento(s)`,
+          summary: `${info.total} movimiento(s)`,
+          ...info,
           data: formatted,
         });
       },
@@ -481,7 +489,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Bodegas y ubicaciones activas, con su tipo y código. Da los location_id que piden las demás herramientas.',
+        'Bodegas y ubicaciones activas de la tienda. Úsala para «qué bodegas tengo» y para obtener el location_id que piden las demás herramientas de inventario. No la uses para ver qué hay dentro de una bodega (get_stock_levels) ni para crearla o cambiarla (manage_locations). No tiene requisitos. Devuelve id, nombre, código, tipo y el total de bodegas.',
       parameters: {
         type: 'object',
         properties: {
@@ -494,11 +502,21 @@ export function createInventoryTools(
             type: 'string',
             description: 'Nombre o código de la bodega.',
           },
+          limit: {
+            type: 'number',
+            description: 'Cuántas traer (por defecto 50, máximo 100).',
+          },
+          page: {
+            type: 'number',
+            description: 'Página (por defecto 1).',
+          },
         },
       },
       requiredPermissions: ['store:inventory:locations:read'],
       handler: async (args, context) => {
-        const query: any = { is_active: true };
+        const { limit } = pageArgs(args, 50);
+        const page = toPositiveInt(args.page) ?? 1;
+        const query: any = { is_active: true, limit, page };
         if (args.type) query.type = args.type;
         if (args.search) query.search = args.search;
 
@@ -511,9 +529,16 @@ export function createInventoryTools(
           type: loc.type,
           is_active: loc.is_active,
         }));
+        const info = pageInfo({
+          shown: formatted.length,
+          total: result.meta?.total ?? formatted.length,
+          offset: (page - 1) * limit,
+          next: `page=${page + 1}`,
+        });
 
         return JSON.stringify({
-          summary: `${formatted.length} bodega(s)`,
+          summary: `${info.total} bodega(s)`,
+          ...info,
           data: formatted,
         });
       },
@@ -526,7 +551,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Historial de ajustes de existencias ya registrados (carga inicial, conteo, avería, pérdida, robo, vencimiento), por producto, bodega, tipo y fechas. Solo consulta: para cambiar cantidades usa adjust_stock.',
+        'Ajustes de existencias ya registrados: carga inicial, conteo, avería, pérdida, robo o vencimiento. Úsala para «qué ajustes hay por aprobar» o «quién corrigió X». No la uses para cambiar cantidades (adjust_stock) ni para ver ventas y compras (get_stock_movements). No tiene requisitos: todos los filtros son opcionales. Devuelve antes, después, diferencia, motivo y si está aprobado o pendiente.',
       parameters: {
         type: 'object',
         properties: {
@@ -618,7 +643,7 @@ export function createInventoryTools(
       version: '1',
       domain: 'inventory',
       description:
-        'Edita, aprueba, completa o cancela transferencias de stock existentes entre bodegas. Flujo: approve (reserva en origen, pasa a tránsito) → complete (mueve el stock a destino) o cancel (libera reservas). Para crear una transferencia nueva (uno o varios productos, mover ya o dejarla pendiente) usa create_stock_transfer; create aquí queda solo por compatibilidad. Lee primero get_stock_levels y resuelve bodegas con get_inventory_locations.',
+        'Edita, aprueba, completa o cancela UN traslado que ya existe entre bodegas. Úsala para «aprueba el traslado», «ya llegó» o «cancélalo». No la uses para crear uno nuevo (create_stock_transfer). Requiere transfer_id y el estado correcto: approve aparta en el origen y lo deja en camino; complete exige que esté en camino y que el destino sea una bodega propia, no un destino externo; cancel libera lo apartado. Devuelve el estado final y las cantidades.',
       parameters: {
         type: 'object',
         properties: {
@@ -940,7 +965,7 @@ export function createInventoryTools(
             domain: 'inventory',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Transferencia de stock', info.message);
         }
       },
@@ -1125,7 +1150,7 @@ export function createInventoryTools(
             `action "${action}" inválida. Usa create, update, approve, complete o cancel.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Verifica la transferencia y el stock en origen (get_stock_levels) antes de reintentar.',
@@ -1146,7 +1171,7 @@ export function createInventoryTools(
       domain: 'inventory',
       irreversible: true,
       description:
-        'Aprueba uno o varios ajustes de inventario pendientes (daño, pérdida, merma, conteo). El ajuste ya movió el stock al crearse; aprobar lo sella con aprobador y fecha. Lee primero con get_stock_adjustments para ver los pendientes con producto, bodega y cantidades.',
+        'Aprueba uno o varios ajustes de inventario pendientes. Úsala para «aprueba los ajustes». No la uses para corregir cantidades (adjust_stock): la existencia ya cambió al crear el ajuste, y aprobar solo deja quién lo revisó y cuándo. Requiere los ids de ajustes pendientes, que da get_stock_adjustments. Devuelve cuáles quedaron aprobados.',
       parameters: {
         type: 'object',
         properties: {
@@ -1221,7 +1246,7 @@ export function createInventoryTools(
             domain: 'inventory',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Aprobación de ajustes', info.message);
         }
       },
@@ -1263,7 +1288,7 @@ export function createInventoryTools(
             adjustment_ids: approved,
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Lee los pendientes con get_stock_adjustments para ver su estado actual.',
@@ -1283,7 +1308,7 @@ export function createInventoryTools(
       version: '1',
       domain: 'inventory',
       description:
-        'Crea, edita, desactiva o marca como por defecto las bodegas/ubicaciones de inventario. Eliminar NO borra stock: solo desactiva la bodega. Resuelve IDs con get_inventory_locations antes de proponer. Acciones: create (name + code), update, delete (soft), set_default.',
+        'Crea, edita, desactiva o marca como principal UNA bodega. Úsala para «crea la bodega norte» o «que la principal sea X». No la uses para mover mercancía (create_stock_transfer) ni para consultar bodegas (get_inventory_locations). Requiere name y code para crear, y location_id para lo demás; la principal debe estar activa. delete solo la desactiva: no borra existencias. Devuelve la bodega como quedó.',
       parameters: {
         type: 'object',
         properties: {
@@ -1508,7 +1533,7 @@ export function createInventoryTools(
             domain: 'inventory',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Ubicación de inventario', info.message);
         }
       },
@@ -1605,7 +1630,7 @@ export function createInventoryTools(
             `action "${action}" inválida. Usa create, update, delete o set_default.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Lee las ubicaciones con get_inventory_locations para ver el estado actual.',
@@ -1629,7 +1654,7 @@ export function createInventoryTools(
       version: '1',
       domain: 'inventory',
       description:
-        'CUARENTENA: libera reservas activas de stock (apartados de órdenes, transferencias o layaway) marcándolas canceladas: el disponible se restaura. scope by_product exige product_id y libera SOLO las reservas de ventas (órdenes) del producto: separados, traslados y remisiones conservan su reserva; scope all libera TODAS las reservas (emergencia administrativa). EXIGE frase de consecuencia: llama una vez sin consequence_ack para recibir la frase exacta, pídele al usuario que la confirme, y repite incluyéndola.',
+        'Libera unidades apartadas para que vuelvan a estar disponibles. Úsala solo cuando la persona pida soltar apartados que quedaron pegados. No la uses para corregir cantidades (adjust_stock) ni para cancelar un traslado (manage_stock_transfers). Requiere una frase de confirmación: llama primero sin consequence_ack para recibirla, pide a la persona que la confirme y repite incluyéndola. by_product exige product_id y suelta solo lo apartado por ventas; separados, traslados y remisiones lo conservan. all suelta TODO y es solo para emergencias. Devuelve cuántos apartados se liberaron.',
       parameters: {
         type: 'object',
         properties: {
@@ -1764,7 +1789,7 @@ export function createInventoryTools(
             domain: 'inventory',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Liberación de reservas', info.message);
         }
       },
@@ -1828,7 +1853,7 @@ export function createInventoryTools(
               'Verifica el disponible resultante con get_stock_levels.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             info.message,
             'Verifica las reservas y el stock con get_stock_levels antes de reintentar.',
@@ -1849,7 +1874,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Sugiere de dónde surtir un producto: available (la bodega principal cubre), transfer (otra bodega cubre el faltante) o purchase (hay que comprar). Con include_mirror_drift=true añade la deriva del espejo denormalizado (descuadres entre stock_quantity y existencias reales).',
+        'Sugiere de dónde surtir UN producto: ya alcanza en la bodega principal, trasladar desde otra o comprar. Úsala para «¿lo traslado o lo compro?». No la uses para la lista de lo que se está acabando (get_low_stock_alerts). Requiere product_id. Devuelve la sugerencia, las bodegas que cubren y el paso siguiente; include_mirror_drift agrega los descuadres entre lo que muestra el catálogo y lo que hay.',
       parameters: {
         type: 'object',
         properties: {
@@ -1868,7 +1893,7 @@ export function createInventoryTools(
           include_mirror_drift: {
             type: 'boolean',
             description:
-              'Incluye la deriva del espejo denormalizado (por defecto false).',
+              'Agrega los descuadres entre catálogo y existencias (por defecto false).',
           },
         },
         required: ['product_id'],
@@ -1938,7 +1963,7 @@ export function createInventoryTools(
               : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo calcular el sourcing: ${info.message}`,
             next_step:

@@ -14,11 +14,7 @@ import {
   ColumnMappingConfig,
   ParsedTransaction,
 } from './parsers/interfaces/parsed-transaction.interface';
-import {
-  compareAccountNumbers,
-  findBank,
-  StatementBank,
-} from './parsers/statement-bank.util';
+import { compareAccountNumbers, findBank } from './parsers/statement-bank.util';
 import {
   StatementNotRecognizedError,
   StatementReaderService,
@@ -30,6 +26,7 @@ import {
   StatementAiReaderService,
 } from './statement-ai-reader.service';
 import {
+  RepeatableRow,
   rowFingerprint,
   splitRepeatedRows,
   toCents,
@@ -63,6 +60,8 @@ export interface StatementOptions {
   closing_balance?: number;
   /** Carga también los que parecen repetidos con otra descripción. */
   include_similar?: boolean;
+  /** Cuántos parecidos vio al marcarlo: si ahora son otros, revisa de nuevo. */
+  similar_seen?: number;
 }
 
 export type StatementProblem =
@@ -78,11 +77,15 @@ interface EvaluatedStatement {
   column_mapping?: ColumnMappingConfig;
   opening_balance: number | null;
   closing_balance: number | null;
+  /** Hay líneas sin leer: valen los saldos impresos, no los escritos. */
+  balances_locked: { opening: boolean; closing: boolean };
   credits: number;
   debits: number;
   /** Lo que falta o sobra para que los saldos cuadren. */
   gap: number | null;
   account_check: ReturnType<typeof compareAccountNumbers>;
+  /** El archivo nombra otro banco y no se ve el número de la cuenta. */
+  other_bank: boolean;
   problem: StatementProblem | null;
   fresh: ParsedTransaction[];
   similar: ParsedTransaction[];
@@ -152,6 +155,12 @@ export class BankStatementsService {
         break_at: reading.break_at ? toDayString(reading.break_at) : null,
         similar: similar.length,
         problem: statement.problem,
+        balances_locked: statement.balances_locked,
+        // Solo avisa: el banco se nombra, pero no en el encabezado.
+        other_bank:
+          statement.problem !== 'bank_mismatch' && statement.other_bank
+            ? (reading.bank?.name ?? null)
+            : null,
       },
     };
   }
@@ -199,7 +208,7 @@ export class BankStatementsService {
         );
         if (
           options.include_similar &&
-          similar.length > statement.similar.length
+          similar.length !== (options.similar_seen ?? 0)
         ) {
           throw new VendixHttpException(
             ErrorCodes.BANK_STATEMENT_NOT_CONFIRMED,
@@ -208,9 +217,7 @@ export class BankStatementsService {
         }
         return this.insertMovements(tx, {
           account,
-          movements: options.include_similar
-            ? [...fresh, ...similar]
-            : fresh,
+          movements: options.include_similar ? [...fresh, ...similar] : fresh,
           statement_id,
           store_id: shared ? null : (store_id ?? account.store_id),
           column_mapping: raw_column_mapping ? column_mapping : undefined,
@@ -352,7 +359,12 @@ export class BankStatementsService {
   private async findWithFile(id: number) {
     const statement = await this.prisma.bank_statements.findFirst({
       where: { id },
-      select: { id: true, bank_account_id: true, file_name: true, s3_key: true },
+      select: {
+        id: true,
+        bank_account_id: true,
+        file_name: true,
+        s3_key: true,
+      },
     });
     if (!statement?.s3_key) {
       throw new VendixHttpException(ErrorCodes.BANK_STATEMENT_NOT_FOUND);
@@ -381,7 +393,10 @@ export class BankStatementsService {
     const saved =
       account.column_mapping as unknown as ColumnMappingConfig | null;
     const column_mapping = raw_column_mapping
-      ? this.withSavedOptions(this.parseColumnMapping(raw_column_mapping), saved)
+      ? this.withSavedOptions(
+          this.parseColumnMapping(raw_column_mapping),
+          saved,
+        )
       : (saved ?? undefined);
     const sha256 = sha256Of(file);
     const { reading, read_method } = await this.read(
@@ -400,8 +415,20 @@ export class BankStatementsService {
         .reduce((total, tx) => total + toCents(tx.amount), 0);
     const credits = sum('credit');
     const debits = sum('debit');
-    const opening = options.opening_balance ?? result.opening_balance ?? null;
-    const closing = options.closing_balance ?? result.closing_balance ?? null;
+    // Con líneas sin leer, cambiar un saldo impreso escondería lo que falta.
+    const incomplete = result.errors.length > 0;
+    const balances_locked = {
+      opening: incomplete && result.opening_balance !== undefined,
+      closing: incomplete && result.closing_balance !== undefined,
+    };
+    const opening =
+      (balances_locked.opening ? undefined : options.opening_balance) ??
+      result.opening_balance ??
+      null;
+    const closing =
+      (balances_locked.closing ? undefined : options.closing_balance) ??
+      result.closing_balance ??
+      null;
     const gap =
       opening === null || closing === null
         ? null
@@ -419,7 +446,16 @@ export class BankStatementsService {
     const own_bank = findBank(
       `${account.bank_name ?? ''} ${account.bank_code ?? ''}`,
     );
-    const problem = this.problemOf(account_check, bank, own_bank, gap);
+    const other_bank =
+      account_check === 'unknown' &&
+      !!bank &&
+      !!own_bank &&
+      bank.code !== own_bank.code;
+    const problem = this.problemOf(
+      account_check,
+      other_bank && reading.bank_in_header,
+      gap,
+    );
     // Solo OFX (o una columna de id) trae un identificador puesto por el
     // banco; en CSV y MT940 lo calcula el lector y se repite.
     const bank_ids =
@@ -441,7 +477,9 @@ export class BankStatementsService {
       credits: credits / 100,
       debits: debits / 100,
       gap: gap === null ? null : gap / 100,
+      balances_locked,
       account_check,
+      other_bank,
       problem,
       bank_ids,
       ...split,
@@ -450,19 +488,11 @@ export class BankStatementsService {
 
   private problemOf(
     account_check: EvaluatedStatement['account_check'],
-    bank: StatementBank | null,
-    own_bank: StatementBank | null,
+    is_other_bank: boolean,
     gap: number | null,
   ): StatementProblem | null {
     if (account_check === 'mismatch') return 'account_mismatch';
-    if (
-      account_check === 'unknown' &&
-      bank &&
-      own_bank &&
-      bank.code !== own_bank.code
-    ) {
-      return 'bank_mismatch';
-    }
+    if (is_other_bank) return 'bank_mismatch';
     if (gap === null) return 'balances_missing';
     return gap === 0 ? null : 'balances_mismatch';
   }
@@ -531,22 +561,36 @@ export class BankStatementsService {
     bank_account_id: number,
     transactions: ParsedTransaction[],
     bank_ids: boolean,
-  ): Promise<
-    Pick<EvaluatedStatement, 'fresh' | 'similar' | 'repeated'>
-  > {
+  ): Promise<Pick<EvaluatedStatement, 'fresh' | 'similar' | 'repeated'>> {
     const times = transactions.map((tx) => tx.date.getTime());
     const first = times.reduce((a, b) => Math.min(a, b));
     const last = times.reduce((a, b) => Math.max(a, b));
     const has_id = (tx: ParsedTransaction) => bank_ids && !!tx.external_id;
+    // Hay bancos que reutilizan el identificador: solo es el mismo movimiento
+    // si además coinciden fecha, valor y sentido.
+    const content = (row: Pick<RepeatableRow, 'date' | 'amount' | 'type'>) =>
+      rowFingerprint({ ...row, description: '' });
+    const reusedId = (tx: ParsedTransaction) =>
+      `${(tx.external_id as string).slice(0, 238)}#${shortHash(content(tx))}`;
     const with_id = transactions.filter(has_id);
     const without_id = transactions.filter((tx) => !has_id(tx));
     const stored = await client.bank_transactions.findMany({
       where: {
         bank_account_id,
         OR: [
-          { transaction_date: { gte: new Date(first), lte: new Date(last) } },
           {
-            external_id: { in: with_id.map((tx) => tx.external_id as string) },
+            transaction_date: {
+              gte: utcDay(new Date(first)),
+              lte: new Date(last),
+            },
+          },
+          {
+            external_id: {
+              in: with_id.flatMap((tx) => [
+                tx.external_id as string,
+                reusedId(tx),
+              ]),
+            },
           },
         ],
       },
@@ -570,56 +614,52 @@ export class BankStatementsService {
       type: row.type,
       description: row.description,
     }));
-    const file_ids = new Set(with_id.map((tx) => tx.external_id as string));
+    const stored_by_id = new Map(
+      unexplained.flatMap((row) =>
+        row.external_id ? [[row.external_id, row] as const] : [],
+      ),
+    );
+    const explained = new Set<(typeof unexplained)[number]>();
     const candidates: ParsedTransaction[] = [];
     let repeated = 0;
-    const seen = new Set(taken);
+    const seen = new Set<string>();
     for (const tx of with_id) {
-      const external_id = tx.external_id as string;
-      if (seen.has(external_id)) {
+      const key = `${tx.external_id}|${content(tx)}`;
+      const same = [tx.external_id as string, reusedId(tx)]
+        .map((id) => stored_by_id.get(id))
+        .find((row) => row && content(row) === content(tx));
+      if (same) explained.add(same);
+      if (same || seen.has(key)) {
         repeated++;
       } else {
-        seen.add(external_id);
+        seen.add(key);
         candidates.push(tx);
       }
     }
+    unexplained = unexplained.filter((row) => !explained.has(row));
     const split = splitRepeatedRows<ParsedTransaction>(without_id, unexplained);
     repeated += split.repeated;
     unexplained = splitRepeatedRows<(typeof unexplained)[number]>(
       unexplained,
       without_id,
-    ).fresh.filter(
-      (row) => !row.external_id || !file_ids.has(row.external_id),
-    );
+    ).fresh;
 
     // Mismo día, valor y sentido con otra descripción: el mismo mes subido
     // antes en otro formato se cargaría dos veces.
-    const keyWithoutText = (row: Pick<ParsedTransaction, 'date' | 'amount' | 'type'>) =>
-      rowFingerprint({
-        date: row.date,
-        amount: row.amount,
-        type: row.type,
-        description: '',
-      });
     const all_candidates = [...candidates, ...split.fresh];
     const left = new Map<string, number>();
     for (const row of unexplained) {
-      const key = keyWithoutText(row);
+      const key = content(row);
       left.set(key, (left.get(key) ?? 0) + 1);
     }
     const fresh: ParsedTransaction[] = [];
     const similar: ParsedTransaction[] = [];
     for (const tx of all_candidates) {
-      const key = keyWithoutText(tx);
+      const key = content(tx);
       const count = left.get(key) ?? 0;
       left.set(key, count - 1);
-      const base =
-        tx.external_id ||
-        createHash('sha256')
-          .update(rowFingerprint(tx))
-          .digest('hex')
-          .substring(0, 16);
-      let external_id = base;
+      const base = tx.external_id || shortHash(rowFingerprint(tx));
+      let external_id = has_id(tx) && taken.has(base) ? reusedId(tx) : base;
       for (let n = 2; taken.has(external_id); n++) external_id = `${base}-${n}`;
       taken.add(external_id);
       (count > 0 ? similar : fresh).push({ ...tx, external_id });
@@ -755,7 +795,8 @@ export class BankStatementsService {
       },
     });
     if (!store) throw new VendixHttpException(ErrorCodes.STORE_FIND_001);
-    const extension = /\.[a-z0-9]{2,5}$/i.exec(filename)?.[0].toLowerCase() ?? '';
+    const extension =
+      /\.[a-z0-9]{2,5}$/i.exec(filename)?.[0].toLowerCase() ?? '';
     // El nombre original puede traer datos de la persona: no va en la ruta.
     const key = `${this.paths.buildBankStatementPath(store.organizations, store)}/${randomUUID()}${extension}`;
     await this.s3.putObjectEncrypted(key, file, 'application/octet-stream');
@@ -824,6 +865,9 @@ export class BankStatementsService {
     return mapping as unknown as ColumnMappingConfig;
   }
 }
+
+const shortHash = (text: string): string =>
+  createHash('sha256').update(text).digest('hex').substring(0, 16);
 
 const sha256Of = (file: Buffer): string =>
   createHash('sha256').update(file).digest('hex');

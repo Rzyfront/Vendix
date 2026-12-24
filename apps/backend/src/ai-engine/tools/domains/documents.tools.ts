@@ -17,6 +17,7 @@ import type {
   AgentAttachmentRow,
   VexiAttachmentsService,
 } from '../../../domains/store/vexi/vexi-attachments.service';
+import { toolErrorMessage } from '../tool-error-guide';
 
 /**
  * Document family of Vex (T44, odd/tasks/vex-agente-avanzado.md §3.5):
@@ -89,6 +90,41 @@ const ENTITY_NAME_ES: Readonly<Record<AttachableEntityType, string>> = {
 
 const DEFAULT_DOC_TYPE = 'vex_attachment';
 
+/** How a merchant would ask for each target, and the read that gives its number. */
+const ENTITY_ASK: Readonly<
+  Record<AttachableEntityType, { ask: string; read: string }>
+> = {
+  customer: {
+    ask: 'guarda este RUT en el cliente 12',
+    read: 'find_customer',
+  },
+  order: { ask: 'adjunta este soporte a la orden 340', read: 'find_order' },
+  purchase_order: {
+    ask: 'guarda esta factura en la orden de compra 123',
+    read: 'list_purchase_orders',
+  },
+  supplier: {
+    ask: 'guarda el contrato en el proveedor 8',
+    read: 'find_supplier',
+  },
+  expense: {
+    ask: 'pon este comprobante en el gasto 57',
+    read: 'list_expenses',
+  },
+  product: {
+    ask: 'guarda la ficha técnica en el producto 90',
+    read: 'find_product',
+  },
+};
+
+function attachDescription(type: AttachableEntityType): string {
+  const noun = ENTITY_NOUN[type];
+  const others = ATTACHABLE_ENTITY_TYPES.filter((other) => other !== type)
+    .map((other) => `${ENTITY_NOUN[other]} (attach_document_to_${other})`)
+    .join(', ');
+  return `Guarda en la ficha de ${noun} un archivo adjunto en la conversación; sigue ahí aunque la conversación se borre. Úsala para «${ENTITY_ASK[type].ask}». No la uses para adjuntar en otra ficha, como ${others}. Requiere un adjunto de la conversación (list_attachments), el número interno de ${noun} (${ENTITY_ASK[type].read}) y un PDF, JPG, PNG, WEBP, DOCX, XLSX o TXT cuya extensión coincida con su tipo. Devuelve un resumen y los datos del documento guardado. Ejemplo: {"attachment_id":"att_41","entity_id":12,"doc_type":"factura"}`;
+}
+
 /** Owner services of every read and write this family needs (no direct database access here). */
 export interface DocumentToolDeps {
   attachments: Pick<VexiAttachmentsService, 'findAttachmentForAgent'>;
@@ -96,11 +132,6 @@ export interface DocumentToolDeps {
     RecordAttachmentsService,
     'findRecordForAgent' | 'saveAttachmentToRecordForAgent'
   >;
-}
-
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -149,7 +180,7 @@ export function unsupportedDocumentReason(
     return `No se puede guardar: el módulo de documentos no acepta archivos "${normalized || 'desconocido'}" (solo PDF, JPG, PNG, WEBP, DOCX, XLSX y TXT). El adjunto sigue disponible en la conversación; conviértelo y vuelve a adjuntarlo.`;
   }
   if (!extensions.includes(extensionOf(fileName))) {
-    return `No se puede guardar: la extensión de "${fileName}" no corresponde al tipo "${normalized}".`;
+    return `No se puede guardar: la extensión de "${fileName}" no corresponde al tipo "${normalized}". Pide a la persona que lo adjunte con la extensión correcta.`;
   }
   return null;
 }
@@ -191,7 +222,7 @@ export function createDocumentTools(deps: DocumentToolDeps): RegisteredTool[] {
         return {
           ok: false,
           error: `entity_id inválido: ${String(args?.entity_id)}.`,
-          next_step: `Pasa el ID numérico de ${noun}.`,
+          next_step: `Busca su número con ${ENTITY_ASK[type].read}.`,
         };
       }
       if (parseHandle(args?.attachment_id) === null) {
@@ -219,7 +250,7 @@ export function createDocumentTools(deps: DocumentToolDeps): RegisteredTool[] {
         return {
           ok: false,
           error: `${ENTITY_NAME_ES[type]} #${entityId} no existe o no es visible en esta tienda.`,
-          next_step: `Confirma el ID de ${noun} con su lectura correspondiente.`,
+          next_step: `Confirma el número de ${noun} con ${ENTITY_ASK[type].read}.`,
         };
       }
       return {
@@ -234,7 +265,7 @@ export function createDocumentTools(deps: DocumentToolDeps): RegisteredTool[] {
       name: `attach_document_to_${type}`,
       version: '1',
       domain: 'documents',
-      description: `Guarda un archivo adjunto de la conversación (att_N) en la ficha de ${noun}: queda en su carpeta de documentos y sigue ahí aunque se borre la conversación. Solo PDF, JPG, PNG, WEBP, DOCX, XLSX y TXT. Úsala cuando la persona pida "guarda esta factura en ${noun} #N".`,
+      description: attachDescription(type),
       parameters: {
         type: 'object',
         properties: {
@@ -245,12 +276,12 @@ export function createDocumentTools(deps: DocumentToolDeps): RegisteredTool[] {
           },
           entity_id: {
             type: 'number',
-            description: `ID de ${noun}.`,
+            description: `Número interno de ${noun}.`,
           },
           doc_type: {
             type: 'string',
             description:
-              'Tipo de documento en texto corto (factura, contrato, comprobante). Opcional.',
+              'Tipo de documento en texto corto (factura, contrato, comprobante), máximo 80 caracteres. Opcional.',
           },
         },
         required: ['attachment_id', 'entity_id'],
@@ -264,7 +295,10 @@ export function createDocumentTools(deps: DocumentToolDeps): RegisteredTool[] {
       preview: async (args): Promise<ToolPreview> => {
         const found = await resolve(args ?? {});
         if (!found.ok) {
-          return previewError(`Guardar documento en ${noun}`, found.error);
+          return previewError(
+            `Guardar documento en ${noun}`,
+            `${found.error} ${found.next_step}`,
+          );
         }
         const { attachment, record, docType } = found;
         const name = attachment.original_name;
@@ -351,8 +385,8 @@ export function createDocumentTools(deps: DocumentToolDeps): RegisteredTool[] {
         } catch (error: any) {
           // The service already discarded the S3 objects whose rows did not commit.
           return JSON.stringify({
-            error: describeError(error),
-            next_step: 'No se guardó nada. Vuelve a intentarlo o avisa a soporte.',
+            error: toolErrorMessage(error),
+            next_step: `No se guardó nada. Revisa la ficha de ${noun} antes de repetirlo, o avisa a soporte.`,
           });
         }
       },

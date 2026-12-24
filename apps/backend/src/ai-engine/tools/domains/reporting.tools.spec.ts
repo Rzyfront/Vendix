@@ -413,7 +413,8 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
         report_id: 'profit-loss',
       });
 
-      expect(answer.error).toContain('devolvió 403');
+      expect(answer.error).toContain('No se pudo generar el reporte');
+      expect(JSON.stringify(answer)).not.toMatch(/403|Forbidden/);
       expect(answer.next_step).toContain('no tiene permiso');
     });
   });

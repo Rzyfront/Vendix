@@ -35,6 +35,7 @@ import { PriceResolverService } from '../products/services/price-resolver.servic
 import { PromotionsModule } from '../promotions/promotions.module';
 import { CouponsModule } from '../coupons/coupons.module';
 import { CashRegistersModule } from '../cash-registers/cash-registers.module';
+import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import {
   CashPaymentModule,
   CashOnDeliveryPaymentModule,
@@ -177,6 +178,7 @@ export class PaymentsModule implements OnModuleInit {
     private bankTransferProcessor: BankTransferProcessor,
     private wompiProcessor: WompiProcessor,
     private walletProcessor: WalletPaymentProcessor,
+    private sessionsService: SessionsService,
   ) {}
 
   onModuleInit() {
@@ -202,6 +204,7 @@ export class PaymentsModule implements OnModuleInit {
       createPaymentTools({
         paymentsService: this.paymentsService,
         storePaymentMethodsService: this.storePaymentMethodsService,
+        sessionsService: this.sessionsService,
       }),
     );
   }

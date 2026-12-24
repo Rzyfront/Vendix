@@ -133,6 +133,21 @@ function parameterText(parameters: Record<string, any> | undefined): string[] {
   );
 }
 
+/**
+ * What a tool sheet says the tool is FOR: the sentences a person's words may
+ * match. «No la uses para X (otra)» and «Requiere…» help the model choose, but
+ * in a word search they would make this tool answer for what it does not do or
+ * for the records it depends on. The limits stay in the sheet, not here.
+ */
+export function searchableDescription(description: string): string {
+  return description
+    .split(/(?<=[.!?»])\s+(?=[A-ZÁÉÍÓÚÑ¿¡])/)
+    .filter(
+      (sentence) => !/^(No l[ao] uses|Requiere|No tiene requisitos)\b/.test(sentence),
+    )
+    .join(' ');
+}
+
 export function buildToolDocument(
   tool: RegisteredTool,
   aliases: string[] = [],
@@ -191,7 +206,7 @@ export function buildToolDocument(
     tool.name.replace(/_/g, ' '),
     ...aliases,
     tool.domain,
-    tool.description,
+    searchableDescription(tool.description),
     ...parameterText(tool.parameters),
     ...(tool.discovery?.synonyms ?? []),
     ...validated.map((e) => e.intent),

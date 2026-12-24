@@ -642,7 +642,7 @@ describe('variants.tools · contrato canónico T4', () => {
         stock_quantity: 5,
       });
 
-      expect(answer.error).toContain('INV_STOCK_001');
+      expect(answer.code).toBe('INV_STOCK_001');
       expect(answer.error).toContain('varias ubicaciones');
     });
   });
@@ -823,7 +823,7 @@ describe('variants.tools · contrato canónico T4', () => {
         product_variant_id: 2,
       });
 
-      expect(answer.error).toContain('PROD_VARIANT_HAS_STOCK_001');
+      expect(answer.code).toBe('PROD_VARIANT_HAS_STOCK_001');
       expect(answer.error).toContain('3 unidad(es) en existencia');
       expect(answer.next_step).toContain('adjust_stock');
     });
