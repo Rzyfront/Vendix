@@ -10,7 +10,10 @@ import {
 import { civilDateForYear } from '@common/services/official-fiscal-resolver';
 import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
-import { deriveCounterpartyType } from './withholding-classification.util';
+import {
+  deriveCounterpartyType,
+  isSimpleRegime,
+} from './withholding-classification.util';
 import type {
   OperationFallback,
   TenantFiscalProfile,
@@ -325,6 +328,18 @@ export class WithholdingFlowService {
       );
       return empty;
     }
+  }
+
+  /**
+   * QUI-1208 — la tienda se autorretiene renta en sus ventas. Mismas puertas
+   * del caso `self` de `evaluate`: autorretenedora y fuera del régimen simple.
+   */
+  async selfWithholdsIncomeTax(
+    organization_id: number,
+    store_id?: number | null,
+  ): Promise<boolean> {
+    const tenant = await this.getTenantFiscalProfile(organization_id, store_id);
+    return tenant.is_self_withholder === true && !isSimpleRegime(tenant.tax_regime);
   }
 
   /** True when the fiscal_data carries at least one withholding role flag. */

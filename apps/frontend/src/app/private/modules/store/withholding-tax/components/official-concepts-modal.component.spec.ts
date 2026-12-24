@@ -104,6 +104,42 @@ describe('OfficialConceptsModalComponent (QUI-1208)', () => {
     }
   });
 
+  it('autorretenedora: avisa antes de aceptar que puede cambiar la autorretención de sus ventas', async () => {
+    const purchase = { ...official, may_change_self_withholding: true };
+    const rent = { ...purchase, code: 'ARRIENDO', name: 'Arrendamiento de inmuebles', rate: 0.035, applies_to: 'rent' };
+    const compras = { ...own, name: 'Compras', official_code: 'COMPRAS', official: { ...official } };
+
+    // Ya sigue «Compras» (2,5 % desde 10 UVT) y va a crear «Arrendamiento» con la misma base.
+    const { cmp, api, host } = await setup([compras], [purchase, rent]);
+    expect(api.follow).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Eres autorretenedor');
+    expect(host.textContent).toContain('«Compras» (2,5 % desde 10 UVT)');
+    const [purchase_row, rent_row] = Array.from(host.querySelectorAll('section'));
+    expect(rent_row.textContent).toContain(cmp.selfWithholdingNotice);
+    // En «Compras» no hay nada por aceptar.
+    expect(purchase_row.textContent).not.toContain(cmp.selfWithholdingNotice);
+
+    // «Compras» propio desde 27 UVT que va a seguir la tabla, con arriendo desde 10.
+    TestBed.resetTestingModule();
+    const other = await setup(
+      [
+        { ...own, name: 'Compras', rate: 0.025 },
+        { ...own, id: 6, name: 'Arriendo', rate: 0.035, min_uvt_threshold: 10, applies_to: 'rent' },
+      ],
+      [purchase],
+    );
+    expect(other.host.textContent).toContain(
+      '«Compras» (2,5 % desde 27 UVT), «Arriendo» (3,5 % desde 10 UVT)',
+    );
+    expect(other.host.querySelector('section')?.textContent).toContain(cmp.selfWithholdingNotice);
+  });
+
+  it('si no es autorretenedora no habla de autorretención', async () => {
+    const { cmp, host } = await setup([own], [{ ...official, may_change_self_withholding: false }]);
+    expect(host.textContent).not.toContain('autorretenedor');
+    expect(host.textContent).not.toContain(cmp.selfWithholdingNotice);
+  });
+
   it('con dos conceptos posibles la persona debe elegir', async () => {
     const { cmp, api } = await setup([own, { ...own, id: 6 }]);
     cmp.follow(cmp.rows()[0]);

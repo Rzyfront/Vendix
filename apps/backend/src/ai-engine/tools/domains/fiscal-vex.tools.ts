@@ -457,6 +457,8 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
         concept: any;
         dto: UpdateWithholdingConceptDto;
         changes: ToolPreview['changes'];
+        /** El cambio saca al concepto de la tabla oficial (QUI-1208). */
+        unfollows_official: boolean;
       }
     | {
         ok: true;
@@ -475,6 +477,22 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
     account_code: 'Cuenta contable',
     is_active: 'Activo',
   };
+
+  /** Lo que fija la tabla oficial: cambiarlo a mano deja de seguirla. */
+  const OFFICIAL_FIELDS = [
+    'rate',
+    'min_uvt_threshold',
+    'applies_to',
+    'supplier_type_filter',
+    'withholding_type',
+  ];
+
+  /** Valor que se aplica hoy: el oficial si el concepto lo sigue (QUI-1208). */
+  function currentConceptValue(concept: any, field: string): unknown {
+    return field === 'rate' || field === 'min_uvt_threshold'
+      ? (concept.official?.[field] ?? concept[field])
+      : concept[field];
+  }
 
   function formatConceptValue(field: string, value: unknown): unknown {
     if (value === null || value === undefined || value === '') return '(vacío)';
@@ -529,29 +547,52 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
     if (concept) {
       const validated = toValidatedDto(UpdateWithholdingConceptDto, patch);
       if (!validated.ok) return { ok: false, message: validated.message };
-      // `PartialType` hereda los valores por defecto del DTO de creación
-      // (retefuente, base 0, «any»): solo viajan las llaves pedidas, o una
-      // edición de reteICA la volvería retefuente.
-      const dto = Object.fromEntries(
-        Object.keys(patch).map((k) => [k, (validated.dto as Record<string, unknown>)[k]]),
-      ) as UpdateWithholdingConceptDto;
-      const changes = Object.entries(patch)
-        .filter(([field, to]) => {
-          const from = concept[field];
-          return field === 'rate' || field === 'min_uvt_threshold'
-            ? Number(from) !== Number(to)
-            : from !== to;
-        })
-        .map(([field, to]) => ({
-          field,
-          label: CONCEPT_FIELD_LABELS[field] ?? field,
-          from: formatConceptValue(field, concept[field]),
-          to: formatConceptValue(field, to),
-        }));
-      if (changes.length === 0) {
+      const differs = (field: string, to: unknown) => {
+        const from = currentConceptValue(concept, field);
+        return field === 'rate' || field === 'min_uvt_threshold'
+          ? Number(from) !== Number(to)
+          : from !== to;
+      };
+      const change = (field: string, to: unknown) => ({
+        field,
+        label: CONCEPT_FIELD_LABELS[field] ?? field,
+        from: formatConceptValue(field, currentConceptValue(concept, field)),
+        to: formatConceptValue(field, to),
+      });
+      const changed = Object.keys(patch).filter((field) => differs(field, patch[field]));
+      if (changed.length === 0) {
         return { ok: false, message: `El concepto «${concept.name}» ya tiene esos valores: no hay nada que cambiar.` };
       }
-      return { ok: true, mode: 'update', concept, dto, changes };
+      const unfollows_official =
+        !!concept.official_code && changed.some((field) => OFFICIAL_FIELDS.includes(field));
+      // Al soltar la tabla, la tarifa o la base que no se pidió cambiar vuelve
+      // a la propia: también se muestra.
+      const reverted = unfollows_official
+        ? ['rate', 'min_uvt_threshold'].filter(
+            (field) => patch[field] === undefined && differs(field, concept[field]),
+          )
+        : [];
+      // `PartialType` hereda los valores por defecto del DTO de creación
+      // (retefuente, base 0, «any»): solo viaja lo que cambia, o una edición de
+      // reteICA la volvería retefuente. Al soltar la tabla viaja todo lo pedido:
+      // lo que coincide con el oficial puede no coincidir con lo propio.
+      const dto = Object.fromEntries(
+        (unfollows_official ? Object.keys(patch) : changed).map((k) => [
+          k,
+          (validated.dto as Record<string, unknown>)[k],
+        ]),
+      ) as UpdateWithholdingConceptDto;
+      return {
+        ok: true,
+        mode: 'update',
+        concept,
+        dto,
+        changes: [
+          ...changed.map((field) => change(field, patch[field])),
+          ...reverted.map((field) => change(field, concept[field])),
+        ],
+        unfollows_official,
+      };
     }
 
     const missingForCreate = ['name', 'rate', 'applies_to', 'withholding_type'].filter(
@@ -791,8 +832,14 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
               ? `Concepto de retención «${name}»`
               : `Nuevo concepto de retención «${name}»`,
           changes: plan.changes,
-          message:
+          message: [
+            plan.mode === 'update' && plan.unfollows_official
+              ? `«${name}» sigue la tabla oficial. Si confirmas, deja de seguirla: usará tus propios valores y no se actualizará sola cuando cambie la ley.`
+              : '',
             'Afecta las retenciones que se calculen desde ahora; las ya practicadas no cambian.',
+          ]
+            .filter(Boolean)
+            .join(' '),
           domain: 'withholding',
         };
       },
@@ -803,16 +850,26 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
         if (!plan.ok) return { error: plan.message };
         const saved: any =
           plan.mode === 'update'
-            ? await deps.withholdingTaxService.updateConcept(plan.concept.id, plan.dto)
+            ? plan.unfollows_official
+              ? await deps.withholdingTaxService.updateConcept(plan.concept.id, plan.dto, {
+                  unfollow_official: true,
+                })
+              : await deps.withholdingTaxService.updateConcept(plan.concept.id, plan.dto)
             : await deps.withholdingTaxService.createConcept(plan.dto);
+        // Si sigue la tabla, la respuesta dice el valor oficial, que es el que rige.
+        const effective = {
+          ...saved,
+          official:
+            plan.mode === 'update' && !plan.unfollows_official ? plan.concept.official : null,
+        };
         return {
           applied: true,
           action: plan.mode === 'update' ? 'Concepto actualizado' : 'Concepto creado',
           concept: {
             code: saved?.code,
             name: saved?.name,
-            rate: percent(saved?.rate),
-            min_uvt_threshold: Number(saved?.min_uvt_threshold ?? 0),
+            rate: percent(currentConceptValue(effective, 'rate')),
+            min_uvt_threshold: Number(currentConceptValue(effective, 'min_uvt_threshold') ?? 0),
             withholding_type:
               WITHHOLDING_TYPE_LABELS[String(saved?.withholding_type)] ?? null,
             is_active: saved?.is_active !== false,

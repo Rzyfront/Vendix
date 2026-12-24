@@ -42,6 +42,8 @@ export interface OfficialWithholdingConcept {
   effective_from: string;
   source_ref: string | null;
   source_url: string | null;
+  /** La tienda es autorretenedora: seguirlo puede cambiar la de sus ventas. */
+  may_change_self_withholding?: boolean;
 }
 
 /** UVT que usa la organización en un año: propia u oficial heredada. */

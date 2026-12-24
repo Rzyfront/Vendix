@@ -1,4 +1,6 @@
 import { RequestContextService } from '@common/context/request-context.service';
+import { WithholdingFlowService } from './withholding-flow.service';
+import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingTaxService } from './withholding-tax.service';
 
 const official = {
@@ -171,6 +173,15 @@ describe('seguir la tabla oficial de retenciones (QUI-1208)', () => {
     });
   });
 
+  it('Vex pide justo la tarifa propia: también deja de seguir la tabla', async () => {
+    concepts.findFirst.mockResolvedValue({ ...own, official_code: 'RF_COMPRAS' });
+    await service.updateConcept(5, { rate: 0.035 }, { unfollow_official: true });
+    expect(concepts.update.mock.calls[0][0].data).toMatchObject({
+      official_code: null,
+      official_since: null,
+    });
+  });
+
   it('dejar de seguir vuelve a los valores propios', async () => {
     concepts.findFirst.mockResolvedValue({ ...own, official_code: 'RF_COMPRAS' });
     await service.unfollowOfficialConcept(5);
@@ -178,5 +189,121 @@ describe('seguir la tabla oficial de retenciones (QUI-1208)', () => {
       where: { id: 5 },
       data: { official_code: null, official_since: null },
     });
+  });
+});
+
+describe('autorretención de las ventas y tabla oficial (QUI-1208)', () => {
+  const BASE = 10_000_000;
+  const COMPRAS = { ...official, code: 'COMPRAS', name: 'Compras' };
+  const ARRIENDO = {
+    ...official,
+    id: 10,
+    code: 'ARRIENDO_INMUEBLES',
+    name: 'Arrendamiento de inmuebles',
+    data: { ...official.data, rate: 0.035, applies_to: 'rent' },
+  };
+  const RETEIVA = {
+    ...official,
+    id: 11,
+    code: 'RETEIVA',
+    name: 'ReteIVA',
+    data: { ...official.data, rate: 0.15, withholding_type: 'reteiva' },
+  };
+  const follows = (id: number, { code, data }: typeof official, over = {}) => ({
+    ...own,
+    id,
+    code,
+    ...data,
+    is_active: true,
+    official_code: code,
+    official_since: new Date('2026-08-01T00:00:00Z'),
+    ...over,
+  });
+
+  const build = (fiscal_data: Record<string, unknown>, rows: unknown[] = []) => {
+    const prisma = {
+      withholding_concepts: { findMany: jest.fn().mockResolvedValue(rows) },
+      official_fiscal_versions: {
+        findMany: jest.fn().mockResolvedValue([COMPRAS, ARRIENDO, RETEIVA]),
+      },
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({ settings: { fiscal_data } }),
+      },
+      organization_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+    } as any;
+    const calculator = { getUvtValue: jest.fn().mockResolvedValue(52_374) } as any;
+    const flow = new WithholdingFlowService(
+      prisma,
+      { requireFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+      new WithholdingResolverService(prisma, calculator),
+      calculator,
+    );
+    const service = new WithholdingTaxService(
+      prisma,
+      calculator,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      flow,
+      undefined as any,
+    );
+    return { flow, service };
+  };
+  const marked = async (fiscal_data: Record<string, unknown>) =>
+    (await build(fiscal_data).service.findOfficialConcepts())
+      .filter((concept) => concept.may_change_self_withholding)
+      .map((concept) => concept.code)
+      .sort();
+
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ organization_id: 1, store_id: 2 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  // El motor no cambia: estos valores son la razón del aviso.
+  it.each([
+    ['solo Compras oficial', [follows(1, COMPRAS)], 250_000],
+    ['Compras y Arrendamiento oficiales', [follows(1, COMPRAS), follows(2, ARRIENDO)], 350_000],
+    [
+      'propios: Compras desde 27 UVT y Arriendo desde 10',
+      [
+        follows(1, COMPRAS, { official_code: null, min_uvt_threshold: 27 }),
+        follows(2, ARRIENDO, { official_code: null }),
+      ],
+      250_000,
+    ],
+    [
+      'ese Compras pasa a seguir la tabla',
+      [
+        follows(1, COMPRAS, { min_uvt_threshold: 27 }),
+        follows(2, ARRIENDO, { official_code: null }),
+      ],
+      350_000,
+    ],
+  ])('%s: la venta autorretiene lo del informe', async (_case, rows, amount) => {
+    const { flow } = build({ is_self_withholder: true }, rows);
+    const { lines } = await flow.resolveSelf({
+      organization_id: 1,
+      store_id: 2,
+      base: BASE,
+      on_date: '2026-12-23',
+    });
+    expect(lines.map((line) => line.amount)).toEqual([amount]);
+  });
+
+  it('marca los conceptos de retefuente que pueden cambiarla, no el reteIVA', async () => {
+    await expect(marked({ is_self_withholder: true })).resolves.toEqual([
+      'ARRIENDO_INMUEBLES',
+      'COMPRAS',
+    ]);
+  });
+
+  it('no marca nada si no es autorretenedora o está en el régimen simple', async () => {
+    await expect(marked({ is_self_withholder: false })).resolves.toEqual([]);
+    await expect(
+      marked({ is_self_withholder: true, tax_regime: 'SIMPLE' }),
+    ).resolves.toEqual([]);
   });
 });

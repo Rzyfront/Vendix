@@ -137,12 +137,24 @@ export class WithholdingTaxService {
 
   // ===== Tabla oficial (QUI-1208) =====
 
-  /** Conceptos oficiales vigentes hoy que la organización puede seguir. */
+  /**
+   * Conceptos oficiales vigentes hoy que la organización puede seguir.
+   * `may_change_self_withholding`: la autorretención de las ventas usa uno solo
+   * de los conceptos activos de retefuente, sin mirar su operación
+   * (`resolveSelf`), así que seguirlo puede cambiarla.
+   */
   async findOfficialConcepts() {
     const table = await resolveOfficialFiscalTable(this.prisma, {
       kind: 'withholding',
       on_date: await this.today(),
     });
+    const context = RequestContextService.getContext();
+    const self_withholds =
+      !!context?.organization_id &&
+      (await this.withholdingFlow.selfWithholdsIncomeTax(
+        context.organization_id,
+        context.store_id,
+      ));
     return [...table.values()].map(({ data, ...version }) => ({
       code: version.code,
       name: version.name,
@@ -150,6 +162,8 @@ export class WithholdingTaxService {
       source_ref: version.source_ref,
       source_url: version.source_url,
       ...data,
+      may_change_self_withholding:
+        self_withholds && data.withholding_type === 'retefuente',
     }));
   }
 
@@ -418,7 +432,15 @@ export class WithholdingTaxService {
       : `La cuenta del sistema ${code} no corresponde en tu plan (${why})`;
   }
 
-  async updateConcept(id: number, dto: UpdateWithholdingConceptDto) {
+  /**
+   * `unfollow_official`: suelta la tabla oficial aunque los valores pedidos
+   * sean iguales a los propios guardados (Vex los compara con el oficial).
+   */
+  async updateConcept(
+    id: number,
+    dto: UpdateWithholdingConceptDto,
+    options: { unfollow_official?: boolean } = {},
+  ) {
     const current = await this.findOneConcept(id);
 
     const data: Prisma.withholding_conceptsUncheckedUpdateInput = {};
@@ -435,7 +457,8 @@ export class WithholdingTaxService {
       next !== undefined && Math.abs(next - Number(own ?? 0)) > 1e-7;
     if (
       current.official_code &&
-      (changed(dto.rate, current.rate) ||
+      (options.unfollow_official ||
+        changed(dto.rate, current.rate) ||
         changed(dto.min_uvt_threshold, current.min_uvt_threshold) ||
         (dto.applies_to !== undefined && dto.applies_to !== current.applies_to) ||
         (dto.supplier_type_filter !== undefined &&

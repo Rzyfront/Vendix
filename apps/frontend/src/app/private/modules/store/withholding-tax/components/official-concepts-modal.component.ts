@@ -81,6 +81,18 @@ interface OfficialRow {
           ley. La última palabra la tiene tu contador.
         </app-alert-banner>
 
+        @if (warnsSelfWithholding()) {
+          <app-alert-banner variant="warning" icon="alert-triangle" heading="Eres autorretenedor: revisa tus ventas">
+            Tus facturas de venta se autorretienen con uno solo de tus conceptos activos de
+            retención en la fuente, aunque sea de compras o de arriendo.
+            @if (selfWithholdingConcepts(); as current) {
+              Hoy tienes: {{ current }}.
+            }
+            Usar un valor oficial, o volver al tuyo, puede cambiar esa tarifa. Revísalo antes con tu
+            contador.
+          </app-alert-banner>
+        }
+
         @for (concept of lapsed(); track concept.id) {
           <app-alert-banner variant="warning" icon="alert-triangle" heading="Revisa esta tarifa con tu contador">
             «{{ concept.name }}» sigue un valor oficial que ya no está vigente. Mientras tanto se
@@ -123,6 +135,10 @@ interface OfficialRow {
               }
               @if (row.duplicateNotice) {
                 <p class="text-xs text-text-secondary">{{ row.duplicateNotice }}</p>
+              }
+
+              @if (row.official.may_change_self_withholding && (row.candidates.length > 0 || row.followers.length === 0)) {
+                <p class="text-xs text-warning">{{ selfWithholdingNotice }}</p>
               }
 
               @for (concept of row.followers; track concept.id) {
@@ -196,6 +212,9 @@ export class OfficialConceptsModalComponent implements OnInit {
   readonly pendingNotice =
     'Si lo cambias, las retenciones pendientes de compras anteriores usarán tu propio valor.';
 
+  readonly selfWithholdingNotice =
+    'Si lo aceptas, la autorretención de tus facturas de venta puede cambiar.';
+
   readonly official = signal<OfficialWithholdingConcept[]>([]);
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
@@ -205,6 +224,21 @@ export class OfficialConceptsModalComponent implements OnInit {
 
   /** Siguen un valor oficial retirado: no aparecen en la tabla y no se podían soltar. */
   readonly lapsed = computed(() => this.concepts().filter(followsLapsedOfficial));
+
+  readonly warnsSelfWithholding = computed(() =>
+    this.official().some((official) => official.may_change_self_withholding),
+  );
+
+  /** Los que hoy compiten por la autorretención de las ventas, con su valor vigente. */
+  readonly selfWithholdingConcepts = computed(() =>
+    this.concepts()
+      .filter(
+        (concept) =>
+          concept.is_active && (concept.withholding_type ?? 'retefuente') === 'retefuente',
+      )
+      .map((concept) => `«${concept.name}» (${this.describeCurrent(concept)})`)
+      .join(', '),
+  );
 
   readonly rows = computed<OfficialRow[]>(() =>
     this.official().map((official) => {
@@ -230,10 +264,7 @@ export class OfficialConceptsModalComponent implements OnInit {
           .filter((concept) => concept.official_code !== official.code)
           .map((concept) => ({
             value: concept.id,
-            label: `${concept.name} (hoy ${this.describe(
-              concept.official?.rate ?? concept.rate,
-              concept.official?.min_uvt_threshold ?? concept.min_uvt_threshold,
-            )})`,
+            label: `${concept.name} (hoy ${this.describeCurrent(concept)})`,
           })),
         purchaseNotice: this.purchaseNotice(official),
         duplicateNotice: this.duplicateNotice(official, same_operation),
@@ -356,6 +387,13 @@ export class OfficialConceptsModalComponent implements OnInit {
   describe(rate: number, min_uvt: number): string {
     const base = Number(min_uvt) > 0 ? ` desde ${formatUvt(Number(min_uvt))}` : '';
     return `${formatFraction(Number(rate))}${base}`;
+  }
+
+  private describeCurrent(concept: WithholdingConcept): string {
+    return this.describe(
+      concept.official?.rate ?? concept.rate,
+      concept.official?.min_uvt_threshold ?? concept.min_uvt_threshold,
+    );
   }
 
   private label(options: Array<{ value: string; label: string }>, value: string): string {
