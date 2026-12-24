@@ -437,6 +437,7 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
       agent,
       user,
       start,
+      thread,
       releaseDeadExecutor,
       approveCard,
     };
@@ -975,6 +976,20 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
         });
       },
     );
+
+    it('Vexi keeps leaving the next turn to its own browser', async () => {
+      const { world, start } = longTask(99);
+      world.thread.metadata = { agent_key: 'vexi' };
+      const service = start().service;
+      await inContext(async () => {
+        const frames = await collect(
+          service.sendMessageStream(7, await ask(service)),
+        );
+        expect(frames.map((frame) => frame.type)).toContain('plan_continue');
+        await jest.advanceTimersByTimeAsync(40_000);
+        expect(world.agent).toHaveBeenCalledTimes(1);
+      });
+    });
 
     it('«Detener», a lost access or a task that cannot go on call it off', async () => {
       for (const reason of ['stop', 'access', 'closed']) {

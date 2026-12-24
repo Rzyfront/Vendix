@@ -2369,8 +2369,11 @@ export class AIChatService {
         ...durableArgs,
       });
 
+      // Only Vex goes on without a browser. Vexi keeps its own chaining and its
+      // own closing text (`plan_continue` reaches its panel untouched).
+      const serverResumes = !!turnHandle && agentKey === VEX_AGENT_KEY;
       const resumesCapped =
-        !!turnHandle && resumesInARow(conversation, intent) >= MAX_PLAN_RESUMES;
+        serverResumes && resumesInARow(conversation, intent) >= MAX_PLAN_RESUMES;
       let step = await agentStream.next();
       // `done` is held back instead of forwarded in place. The agent's last
       // act is the loop's `done`, but the pending-confirmation frame is only
@@ -2449,7 +2452,7 @@ export class AIChatService {
       vexPlan = result.pending_plan ?? null;
       pendingContinuation = result.pending_continuation === true;
       planResume =
-        !!turnHandle && result.plan_continue === true && !resumesCapped;
+        serverResumes && result.plan_continue === true && !resumesCapped;
       if (result.plan_continue && resumesCapped && !fullContent) {
         fullContent = PLAN_RESUME_CAPPED;
         yield { type: 'text', content: fullContent };
