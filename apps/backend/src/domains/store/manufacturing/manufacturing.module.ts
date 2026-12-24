@@ -15,6 +15,7 @@ import { ManufacturingPlantsController } from './plants/manufacturing-plants.con
 import { ManufacturingPlantsService } from './plants/manufacturing-plants.service';
 import { ManufacturingReportsController } from './reports/manufacturing-reports.controller';
 import { ManufacturingReportsService } from './reports/manufacturing-reports.service';
+import { ReportFilterLabelsService } from '../analytics/services/report-filter-labels.service';
 import { ManufacturingSettingsController } from './settings/manufacturing-settings.controller';
 import { ManufacturingSettingsService } from './settings/manufacturing-settings.service';
 
@@ -47,6 +48,7 @@ import { ManufacturingSettingsService } from './settings/manufacturing-settings.
     OrderSequenceService,
     ManufacturingPlantsService,
     ManufacturingReportsService,
+    ReportFilterLabelsService,
   ],
   exports: [FormulasService, ManufacturingOrdersService],
 })

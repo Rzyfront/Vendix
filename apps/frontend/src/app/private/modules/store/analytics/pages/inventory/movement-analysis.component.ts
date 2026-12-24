@@ -30,14 +30,17 @@ import { compactCountAxis, truncateLabel } from '../../../../../../shared/utils/
 
 import {
   OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 @Component({
   selector: 'vendix-movement-analysis',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     RouterModule,
     FormsModule,
     CardComponent,
@@ -103,18 +106,16 @@ import {
           <span class="results-header__title text-base md:text-lg font-bold text-[var(--color-text-primary)] leading-tight whitespace-nowrap">Análisis de Movimientos</span>
         </div>
         <div class="flex items-end gap-2 flex-wrap shrink-0">
+        <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
         <app-options-dropdown
+                    [adaptive]="true"
                     [filters]="filterConfigs()"
                     [filterValues]="dropdownFilterValues()"
-                    [actions]="dropdownActions()"
-                    [showActions]="true"
-                    triggerLabel="Acciones"
-                    triggerIcon="plus"
+                    triggerLabel="Filtros"
+                    triggerIcon="filter"
                     [debounceMs]="350"
-                    [isLoading]="exporting()"
                     (filterChange)="onFiltersDropdownChange($event)"
                     (clearAllFilters)="onClearAllFilters()"
-                    (actionClick)="onActionsDropdownClick($event)"
                   ></app-options-dropdown>
         </div>
       </div>
@@ -167,6 +168,7 @@ import {
 
 `})
 export class MovementAnalysisComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
@@ -202,10 +204,8 @@ export class MovementAnalysisComponent implements OnInit {
 
   // Filters
   granularity = signal<string>('day');
-  dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth'});
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   granularityOptions: SelectorOption[] = [
     { value: 'day', label: 'Diario' },
@@ -479,33 +479,12 @@ onDateRangeChange(range: DateRangeFilter): void {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportMovementsXlsx(this.buildQuery())
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          const dr = this.dateRange();
-          a.download = `analisis_movimientos_${dr.start_date}_${dr.end_date}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.toastService.error('Error al exportar');
-          this.exporting.set(false);
-        }});
+    this.downloads.download(
+      this.analyticsService.exportReport('inventory/movement-summary', this.buildQuery()),
+      { base: 'analisis_movimientos', range: this.dateRange() },
+      this.exporting,
+    );
   }
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
   /**
    * Filter configs unificado para `<app-options-dropdown>`. El primer item
@@ -515,7 +494,7 @@ onDateRangeChange(range: DateRangeFilter): void {
   readonly filterConfigs = computed<FilterConfig[]>(() => [
     {
       key: 'date_range',
-      type: 'date-range',
+      type: 'date-range', calendar: true, withTime: true,
       label: 'Período',
     },
     {
@@ -569,10 +548,5 @@ onDateRangeChange(range: DateRangeFilter): void {
     this.loadChartData();
   }
 
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 
 }

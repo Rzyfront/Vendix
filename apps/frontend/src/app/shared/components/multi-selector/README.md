@@ -49,3 +49,4 @@ interface MultiSelectorOption {
 - El dropdown se cierra automáticamente al hacer clic fuera
 - Incluye input de busqueda con filtro en tiempo real
 - Las chips muestran las opciones seleccionadas y permiten eliminarlas individualmente
+- La búsqueda ignora tildes y mayúsculas. Las listas largas se pintan de a 100 opciones y crecen al desplazarse.

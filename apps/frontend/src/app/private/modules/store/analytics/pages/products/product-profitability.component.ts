@@ -1,6 +1,6 @@
 import { Component, OnInit, OnDestroy, inject, signal, computed, DestroyRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { Observable, combineLatest } from 'rxjs';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -14,7 +14,7 @@ import {
 import {
   FilterConfig,
   FilterValues,
-  DropdownAction } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { DateRangeFilter } from '../../interfaces/analytics.interface';
 import {
@@ -29,11 +29,14 @@ import { EChartsOption } from 'echarts';
 import { getDefaultStartDate, getDefaultEndDate } from '../../../../../../shared/utils/date.util';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-product-profitability',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     RouterLink,
     CardComponent,
@@ -47,8 +50,10 @@ import { getViewsByCategory, AnalyticsView } from '../../config/analytics-regist
   styleUrls: ['./product-profitability.component.scss'],
 })
 export class ProductProfitabilityComponent implements OnInit, OnDestroy {
+  private readonly dateRangeSync = inject(DateRangeSyncService);
   private destroyRef = inject(DestroyRef);
   private store = inject(Store);
+  private readonly route = inject(ActivatedRoute);
   private currencyService = inject(CurrencyFormatService);
 
   summary$: Observable<ProfitabilitySummary | null> = this.store.select(
@@ -117,7 +122,7 @@ export class ProductProfitabilityComponent implements OnInit, OnDestroy {
     {
       key: 'date_range',
       label: 'Período',
-      type: 'date-range' },
+      type: 'date-range', calendar: true, withTime: true },
   ];
 
   filterValues: FilterValues = {
@@ -129,7 +134,15 @@ export class ProductProfitabilityComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.currencyService.loadCurrency();
 
-    this.store.dispatch(ProfitabilityActions.loadProfitability());
+    const initialRange = this.dateRangeSync.initialRange(this.route.snapshot.queryParamMap);
+    if (initialRange) {
+      // Cambiar el rango ya recarga el reporte.
+      this.store.dispatch(
+        ProfitabilityActions.setProfitabilityDateRange({ dateRange: initialRange }),
+      );
+    } else {
+      this.store.dispatch(ProfitabilityActions.loadProfitability());
+    }
 
     combineLatest([this.products$, this.summary$])
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -161,20 +174,6 @@ export class ProductProfitabilityComponent implements OnInit, OnDestroy {
 
   exportReport(): void {
     this.store.dispatch(ProfitabilityActions.exportProfitabilityReport());
-  }
-
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
   }
 
   onFiltersDropdownChange(values: FilterValues): void {
