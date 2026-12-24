@@ -58,6 +58,13 @@ Vex is configuration: superadmin edits prompt, model, voice, `max_iterations` an
 - **Product taxes** (`product-taxes.tools.ts`, engine `domains/store/products/tax-review/`): `review_product_taxes` returns `batch_steps`, one `assign_product_taxes` step per official category, ready for `propose_write_batch`; all share the `batch_id` that `list_product_tax_changes` / `revert_product_tax_changes` use (whole-batch undo with no time limit, unlike the 30-minute card undo). Doubtful products never enter a step: the server re-evaluates and drops them even when the model sends them. Every path that changes a product tax goes through `ProductsService.update` with `tax_change: {via, batch_id}`, the single writer of the `PRODUCT_TAX_CHANGED` audit row.
 - Irreversible flag and coverage spec: `vendix-ai-agent-tools`.
 
+## Long tasks: one round of questions
+
+- `ask_user` takes `questions[{question, options}]` and works with or without a plan. All doubts go together; a question already asked in the task is refused once per turn (`AgentTaskMemory.repeatedQuestions`), then allowed.
+- There is no cap on reads per turn. `AgentProgressGuard` closes the turn after 3 rounds repeating the same call with the same answer, or 6 rounds with nothing new; it warns first and never emits `plan_continue`. Do not bring back a fixed count.
+- `plan_continue` closes a turn that ran out of rounds OR of clock (`AGENT_DEADLINE_EXCEEDED` inside a model call or a read), never with a change pending or uncertain, nor when `hasRoomForAnotherTurn` says the objective spent its own limits (30 min active). A read cut by the clock is not recorded as a failure.
+- `plan_continue`: the browser chains the next turn (`VexChatStore.resumeTask`); without one the server does (`expectPlanResume`), at most 3 in a row. Between both turns the thread carries `turn.resuming`, so whoever opens it sees Vex at work.
+
 ## UI blocks stay queryable server-side
 
 - `vex_render_table|chart|kpi|image|file` validate and persist to `ai_ui_blocks` (store-scoped, registered on `StorePrismaService`; `create()` verifies conversation ownership) and emit `ui_block {block_id, kind, spec, data}`. `vex_block_read` pages tables (default 50, max 500) and markdown (`text_offset`/`text_limit` ≤ 3000; follow `next_offset`; `total_chars` is not a record count). `vex_block_transform` filters/sorts/groups/aggregates and versions the block. Blocks are scratch state, not business writes.
