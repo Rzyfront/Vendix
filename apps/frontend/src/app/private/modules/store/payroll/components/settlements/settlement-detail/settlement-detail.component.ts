@@ -20,7 +20,10 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { StepsLineComponent } from '../../../../../../../shared/components/steps-line/steps-line.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
-import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import {
+  isPresentableApiMessage,
+  parseApiError,
+} from '../../../../../../../core/utils/parse-api-error';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import {
   AlertBannerComponent,
@@ -160,7 +163,10 @@ interface BreakdownRow {
                   Si corriges la ficha del empleado o sus nóminas, pulsa «Recalcular». Para cambiar los días de vacaciones, cancela esta liquidación y créala de nuevo.
                 </p>
               }
+              <p class="mt-2">{{ reviewNote }}</p>
             </app-alert-banner>
+          } @else {
+            <p class="text-xs text-text-secondary">{{ reviewNote }}</p>
           }
           <details class="p-3 bg-[var(--color-info-light)] rounded-lg">
             <summary class="cursor-pointer text-xs font-bold text-[var(--color-info)] uppercase tracking-wider">
@@ -191,9 +197,6 @@ interface BreakdownRow {
               </div>
             }
           </details>
-          <p class="text-xs text-text-secondary">
-            Este resultado es una ayuda: debe revisarlo tu contador antes de pagar.
-          </p>
           <!-- 6. DEDUCTIONS -->
           <div>
             <h3 class="text-xs font-bold text-text-primary uppercase tracking-wider mb-3">Deducciones</h3>
@@ -331,6 +334,9 @@ export class SettlementDetailComponent {
   downloadLoading = signal(false);
   cancelConfirmStep: 0 | 1 | 2 = 0;
 
+  readonly reviewNote =
+    'Este resultado es una ayuda: debe revisarlo tu contador antes de pagar.';
+
   // ── StepsLine ─────────────────────────────────────────
   statusSteps: StepsLineItem[] = [
     { label: 'Borrador' },
@@ -431,9 +437,15 @@ export class SettlementDetailComponent {
           this.toastService.show({ variant: 'success', description: 'Liquidación recalculada' });
           this.updated.emit();
         },
-        error: () => {
+        error: (error: unknown) => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'error', description: 'Error al recalcular' });
+          const { devMessage, userMessage } = parseApiError(error);
+          this.toastService.show({
+            variant: 'error',
+            description: isPresentableApiMessage(devMessage)
+              ? userMessage
+              : 'Error al recalcular',
+          });
         } });
   }
 

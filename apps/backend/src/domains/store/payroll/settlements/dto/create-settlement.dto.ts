@@ -33,6 +33,9 @@ export class CreateSettlementDto {
 
   @IsOptional()
   @IsNumber()
+  @Min(0, {
+    message: 'Los días de salario pendiente no pueden ser negativos.',
+  })
   @Type(() => Number)
   pending_salary_days?: number = 0;
 

@@ -73,7 +73,13 @@ interface IndemnificationResult {
 }
 
 const MONEY = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 });
-const money = (value: number): string => `$${MONEY.format(value)}`;
+const MONEY_WITH_CENTS = new Intl.NumberFormat('es-CO', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+/** Whole pesos, or two decimals when there are cents (never a single one). */
+const money = (value: number): string =>
+  `$${(Math.round(value * 100) % 100 === 0 ? MONEY : MONEY_WITH_CENTS).format(value)}`;
 const num = (value: number): string => MONEY.format(value);
 const variablePay = (average: SalaryAverage | null): number =>
   (average?.commissions ?? 0) + (average?.overtime ?? 0);
@@ -93,6 +99,11 @@ export class SettlementCalculationService {
   private static readonly HIGH_SALARY_SMMLV = 10;
   /** Minimum integral salary: 10 SMMLV + 30% (Art. 132 CST). */
   private static readonly INTEGRAL_MIN_SMMLV = 13;
+  /**
+   * Share of the cesantías salary from which the variable average of the last
+   * twelve months is considered to differ from the one used.
+   */
+  private static readonly VARIABLE_GAP_NOTICE = 0.05;
 
   /**
    * Calculate full settlement for an employee based on Colombian labor law.
@@ -313,6 +324,21 @@ export class SettlementCalculationService {
       ) {
         warnings.push(
           `El salario cambió a finales de ${year - 1} y ese cambio no se promedió en las cesantías. Con el promedio del último año (CST art. 253) serían menores si subió, o mayores si bajó: revísalo con tu contador.`,
+        );
+      }
+      // Which average rules for variable pay is the accountant's call, so the
+      // amount stays and both figures are shown.
+      const year_variable = this.round(variablePay(last_year));
+      const used_variable = this.round(
+        variablePay(severance_salary.average ?? severance_salary.variable_year),
+      );
+      if (
+        Math.abs(year_variable - used_variable) >=
+        severance_salary.amount *
+          SettlementCalculationService.VARIABLE_GAP_NOTICE
+      ) {
+        warnings.push(
+          `Las comisiones y horas extra promedian ${money(year_variable)} al mes en los últimos 12 meses, pero en las cesantías se usó ${money(used_variable)}, el promedio de este año. Confirma con tu contador cuál corresponde (CST art. 253): el valor puede cambiar.`,
         );
       }
       // Apprentices and contractors are not paid a legal minimum wage.

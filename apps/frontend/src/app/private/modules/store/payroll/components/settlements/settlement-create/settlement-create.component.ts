@@ -22,6 +22,10 @@ import {
   Employee,
   CreateSettlementDto,
 } from '../../../interfaces/payroll.interface';
+import {
+  isPresentableApiMessage,
+  parseApiError,
+} from '../../../../../../../core/utils/parse-api-error';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
@@ -86,6 +90,7 @@ interface SettlementFormControls {
           <app-input
             label="Días de Salario Pendiente"
             type="number"
+            [min]="0"
             formControlName="pending_salary_days"
             [control]="form.get('pending_salary_days')"
             placeholder="Opcional"
@@ -169,7 +174,9 @@ export class SettlementCreateComponent {
       nonNullable: true,
       validators: [Validators.required],
     }),
-    pending_salary_days: new FormControl<number | null>(null),
+    pending_salary_days: new FormControl<number | null>(null, [
+      Validators.min(0),
+    ]),
     vacation_days_taken: new FormControl<number | null>(null, [
       Validators.min(0),
     ]),
@@ -237,10 +244,13 @@ export class SettlementCreateComponent {
           this.created.emit();
           this.onClose();
         },
-        error: () => {
+        error: (error: unknown) => {
+          const { devMessage, userMessage } = parseApiError(error);
           this.toastService.show({
             variant: 'error',
-            description: 'Error al crear la liquidación',
+            description: isPresentableApiMessage(devMessage)
+              ? userMessage
+              : 'Error al crear la liquidación',
           });
           this.submitting.set(false);
         },

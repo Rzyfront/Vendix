@@ -344,7 +344,6 @@ export class PaystubService {
       total_deductions: Number(settlement.total_deductions),
       net_settlement: Number(settlement.net_settlement),
       calculation_steps: calculation_detail?.steps ?? [],
-      calculation_warnings: calculation_detail?.warnings ?? [],
     };
 
     const pdf_buffer = await PaystubPdfBuilder.generateSettlementPaystub(data);

@@ -148,7 +148,6 @@ describe('PaystubService PDF download (FQ3 · TQ3.3)', () => {
 
     const before = await service.getSettlementPdf(9);
     expect(spy.mock.calls[0][0].calculation_steps).toEqual([]);
-    expect(spy.mock.calls[0][0].calculation_warnings).toEqual([]);
 
     const step = {
       concept: 'severance',
@@ -168,15 +167,13 @@ describe('PaystubService PDF download (FQ3 · TQ3.3)', () => {
     const text = jest.spyOn(PDFDocument.prototype as any, 'text');
     const after = await service.getSettlementPdf(9);
     expect(spy.mock.calls[1][0].calculation_steps).toEqual([step]);
-    expect(spy.mock.calls[1][0].calculation_warnings).toEqual([
-      'No se descuenta retención en la fuente.',
-    ]);
-    expect(text).toHaveBeenCalledWith(
-      '• No se descuenta retención en la fuente.',
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
+    const printed = text.mock.calls.map(([value]) => String(value)).join('\n');
+    expect(printed).toContain(
+      `${step.explanation} Norma: ${step.legal_basis}.`,
     );
+    // Los avisos son para quien paga: el empleado no los lee en su PDF.
+    expect(printed).not.toContain('No se descuenta retención en la fuente');
+    expect(printed).not.toMatch(/avisos|contador/i);
     text.mockRestore();
     expect(pageCount(after.buffer)).toBe(pageCount(before.buffer) + 1);
     spy.mockRestore();

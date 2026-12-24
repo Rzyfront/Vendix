@@ -1,7 +1,10 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { COLOMBIAN_PAYROLL_DEFAULTS_2026 } from '../calculation/colombian-rules';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import { SettlementCalculationService } from './settlement-calculation.service';
+import { CreateSettlementDto } from './dto/create-settlement.dto';
 import { SettlementFlowService } from './settlement-flow.service';
 
 /** QUI-1126 — qué datos llegan al cálculo y qué liquidaciones no se tocan. */
@@ -233,7 +236,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     ).not.toContain('otra tienda');
   });
 
-  it('ningún aviso guardado manda cancelar: también se lee ya aprobada y en el PDF', async () => {
+  it('ningún aviso guardado manda cancelar: también se lee ya aprobada', async () => {
     const { service, write } = build({
       other_store: { id: 3 },
       novelties: [
@@ -389,6 +392,74 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     });
     expect(rules.getRulesForYear).toHaveBeenCalledWith(2026, 70);
   });
+
+  it('rechaza un retiro anterior al ingreso sin guardar nada', async () => {
+    const hired = { employee: { hire_date: day('2026-06-30') } };
+    const before = build(hired);
+    await expect(
+      before.service.createAndCalculate({
+        ...dto,
+        termination_date: '2026-06-29',
+      }),
+    ).rejects.toMatchObject({
+      errorCode: 'SETTLEMENT_VALIDATE_002',
+      message:
+        'La fecha de terminación no puede ser anterior a la fecha de ingreso del empleado.',
+    });
+    expect(before.write).not.toHaveBeenCalled();
+
+    // El mismo día sí es un día trabajado, aunque la ficha traiga hora.
+    const same_day = build({
+      employee: { hire_date: new Date('2026-06-30T12:00:00.000Z') },
+    });
+    await same_day.service.createAndCalculate(dto);
+    expect(saved(same_day.write).days_worked).toBe(1);
+  });
+
+  it.each([
+    ['ingreso corregido', { hire_date: day('2026-07-01') }, 0, '002'],
+    ['días negativos guardados', {}, -5, '003'],
+  ])(
+    'recalcular también rechaza: %s',
+    async (_name, fixed, pending_salary_days, code) => {
+      const { service, write } = build({
+        employee: fixed,
+        settlement: {
+          id: 80,
+          status: 'calculated',
+          employee_id: 7,
+          store_id: 70,
+          termination_date: day('2026-06-30'),
+          termination_reason: 'voluntary_resignation',
+          calculation_detail: { pending_salary_days },
+        },
+      });
+      await expect(service.recalculate(80)).rejects.toMatchObject({
+        errorCode: `SETTLEMENT_VALIDATE_${code}`,
+      });
+      expect(write).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [-1, 1],
+    [0, 0],
+    [2.5, 0],
+    [undefined, 0],
+  ])(
+    'días de salario pendiente = %s: %i errores del servidor',
+    async (pending_salary_days, count) => {
+      const errors = await validate(
+        plainToInstance(CreateSettlementDto, { ...dto, pending_salary_days }),
+      );
+      expect(errors).toHaveLength(count);
+      if (count) {
+        expect(errors[0].constraints?.min).toBe(
+          'Los días de salario pendiente no pueden ser negativos.',
+        );
+      }
+    },
+  );
 
   it('recalcular conserva los días escritos al crear', async () => {
     const { service, write } = build({

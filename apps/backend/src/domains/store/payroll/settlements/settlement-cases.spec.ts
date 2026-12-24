@@ -402,14 +402,18 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     );
   });
 
-  it('22b. el mismo bono con las doce nóminas: promedio anual, sin aviso', () => {
+  it('22b. el mismo bono con las doce nóminas: promedio anual, y avisa que las cesantías usan el de este año', () => {
     const calc = fired_after_two_years([
       ...Array.from({ length: 6 }, (_, i) => month(2025, i + 6, 2_000_000)),
       ...months(1, 5, 2_000_000),
       bonus_in_june,
     ]);
     expect(calc.net_settlement).toBe(7_706_567.85);
-    expect(dataWarnings(calc)).toEqual([]);
+    expect(dataWarnings(calc)).toEqual([
+      expect.stringContaining(
+        'promedian $250.000 al mes en los últimos 12 meses, pero en las cesantías se usó $500.000',
+      ),
+    ]);
     expect(explanations(calc)).toContain(
       'promedio variable del último año $250.000',
     );
@@ -719,6 +723,74 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
         .includes(year_end_notice);
     expect(notice('ordinary')).toBe(true);
     expect(notice('integral')).toBe(false);
+  });
+
+  // Revisión r8: qué promedio aplica lo decide el contador; el valor no cambia.
+  const variable_notice = 'en las cesantías se usó';
+  const two_halves = (
+    before: Partial<SalaryPeriod>,
+    after: Partial<SalaryPeriod>,
+    extra = {},
+  ) =>
+    settle('2024-07-01', '2026-06-30', 2_000_000, {
+      salary_history: [
+        ...Array.from({ length: 6 }, (_, i) =>
+          month(2025, i + 6, 2_000_000, before),
+        ),
+        ...months(1, 6, 2_000_000, after),
+      ],
+      ...extra,
+    });
+
+  it('32. comisiones solo en el año anterior: avisa con los dos promedios', () => {
+    const calc = two_halves(
+      { commissions: 6_000_000 },
+      {},
+      { termination_reason: 'without_just_cause' },
+    );
+    expect(calc.severance).toBe(1_124_547.5); // 2.249.095 × 180 ÷ 360
+    expect(calc.detail.indemnification_base).toBe(5_000_000);
+    expect(calc.detail.warnings).toContain(
+      'Las comisiones y horas extra promedian $3.000.000 al mes en los últimos 12 meses, pero en las cesantías se usó $0, el promedio de este año. Confirma con tu contador cuál corresponde (CST art. 253): el valor puede cambiar.',
+    );
+  });
+
+  it.each([
+    ['más este año', {}, { commissions: 1_000_000 }, true],
+    ['horas extra del año anterior', { overtime: 900_000 }, {}, true],
+    ['iguales', { commissions: 900_000 }, { commissions: 900_000 }, false],
+    ['salario fijo', {}, {}, false],
+    // Base 2.000.000 × 5 % = 100.000 de diferencia entre promedios
+    ['justo en el 5 %', { commissions: 200_000 }, {}, true],
+    ['por debajo del 5 %', { commissions: 199_990 }, {}, false],
+  ])(
+    '32b. variable %s: aviso según la diferencia',
+    (_name, before, after, expected) => {
+      const { warnings } = two_halves(before, after).detail;
+      expect(warnings.join(' ').includes(variable_notice)).toBe(expected);
+    },
+  );
+
+  it('32c. integral, o cesantías que ya usan el promedio del último año: sin aviso', () => {
+    const integral = two_halves(
+      { commissions: 6_000_000 },
+      {},
+      { salary_type: 'integral' },
+    );
+    const same_average = settle('2024-07-01', '2026-01-31', 2_000_000, {
+      salary_history: year_before(2026, 1, commission),
+    });
+    for (const calc of [integral, same_average]) {
+      expect(calc.detail.warnings.join(' ')).not.toContain(variable_notice);
+    }
+  });
+
+  it('33. los pesos con centavos llevan dos decimales; los enteros, ninguno', () => {
+    const calc = settle('2026-01-01', '2026-06-30', 2_000_000);
+    const text = explanations(calc);
+    expect(text).toContain('Cesantías $1.124.547,50 ×');
+    expect(text).toContain('Salario $2.000.000 +');
+    expect(text).not.toMatch(/\$[\d.]+,\d(?!\d)/);
   });
 
   it.each([

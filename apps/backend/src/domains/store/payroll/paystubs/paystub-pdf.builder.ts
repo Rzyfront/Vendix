@@ -60,8 +60,6 @@ export interface SettlementPaystubData {
     explanation: string;
     legal_basis: string;
   }[];
-  /** What the calculation does not cover and the accountant must check. */
-  calculation_warnings?: string[];
 }
 
 const SETTLEMENT_CONCEPT_LABELS: Record<string, string> = {
@@ -363,11 +361,7 @@ export class PaystubPdfBuilder {
         // --- How each amount was obtained (own page, signatures stay put) ---
         if (data.calculation_steps?.length) {
           doc.addPage();
-          this.drawCalculationSteps(
-            doc,
-            data.calculation_steps,
-            data.calculation_warnings ?? [],
-          );
+          this.drawCalculationSteps(doc, data.calculation_steps);
         }
 
         doc.end();
@@ -446,10 +440,10 @@ export class PaystubPdfBuilder {
     }
   }
 
+  /** The employee reads this: notices for the employer stay on screen. */
   private static drawCalculationSteps(
     doc: PDFKit.PDFDocument,
     steps: NonNullable<SettlementPaystubData['calculation_steps']>,
-    warnings: string[],
   ): void {
     this.drawSectionTitle(doc, 'CÓMO SE CALCULÓ');
 
@@ -464,31 +458,16 @@ export class PaystubPdfBuilder {
       doc
         .font('Helvetica')
         .fontSize(8)
-        .text(`${step.explanation} Norma: ${step.legal_basis}.`, MARGIN, doc.y, {
-          width: CONTENT_WIDTH,
-        });
+        .text(
+          `${step.explanation} Norma: ${step.legal_basis}.`,
+          MARGIN,
+          doc.y,
+          {
+            width: CONTENT_WIDTH,
+          },
+        );
       doc.moveDown(0.6);
     }
-
-    if (warnings.length > 0) {
-      this.drawSectionTitle(doc, 'AVISOS PARA REVISAR');
-      doc.font('Helvetica').fontSize(8);
-      for (const warning of warnings) {
-        doc.text(`• ${warning}`, MARGIN, doc.y, { width: CONTENT_WIDTH });
-        doc.moveDown(0.4);
-      }
-      doc.moveDown(0.4);
-    }
-
-    doc
-      .font('Helvetica-Oblique')
-      .fontSize(8)
-      .text(
-        'Este resultado es una ayuda: debe revisarlo el contador antes de pagar.',
-        MARGIN,
-        doc.y,
-        { width: CONTENT_WIDTH },
-      );
   }
 
   private static drawTotals(

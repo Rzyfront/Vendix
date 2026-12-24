@@ -162,6 +162,14 @@ export class SettlementFlowService {
     },
   ): Promise<SettlementCalculation> {
     const { termination_date } = input;
+    // Checked here so recalculating with a corrected hire date is covered too.
+    const day = (value: Date): string => value.toISOString().slice(0, 10);
+    if (day(termination_date) < day(employee.hire_date)) {
+      throw new VendixHttpException(ErrorCodes.SETTLEMENT_VALIDATE_002);
+    }
+    if (input.pending_salary_days < 0) {
+      throw new VendixHttpException(ErrorCodes.SETTLEMENT_VALIDATE_003);
+    }
     const rules = await this.payroll_rules_service.getRulesForYear(
       termination_date.getUTCFullYear(),
       input.store_id,

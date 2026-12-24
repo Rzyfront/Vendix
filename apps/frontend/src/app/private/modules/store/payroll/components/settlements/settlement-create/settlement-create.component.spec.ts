@@ -3,7 +3,7 @@ import {
   provideZonelessChangeDetection,
 } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { PayrollService } from '../../../services/payroll.service';
@@ -65,5 +65,69 @@ describe('SettlementCreateComponent · días de vacaciones ya disfrutados', () =
 
   it('un número negativo no se envía', () => {
     expect(submitWith('-1')).not.toHaveBeenCalled();
+  });
+});
+
+/** QUI-1126 (r8): días negativos y el motivo que devuelve el servidor. */
+describe('SettlementCreateComponent · datos inválidos', () => {
+  const setup = (response = of({})) => {
+    const createSettlement = jasmine
+      .createSpy('createSettlement')
+      .and.returnValue(response);
+    const show = jasmine.createSpy('show');
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: PayrollService,
+          useValue: { getEmployees: () => of({ data: [] }), createSettlement },
+        },
+        { provide: ToastService, useValue: { show } },
+      ],
+    });
+    TestBed.overrideComponent(SettlementCreateComponent, {
+      set: { imports: [], template: '', schemas: [NO_ERRORS_SCHEMA] },
+    });
+    const component = TestBed.createComponent(
+      SettlementCreateComponent,
+    ).componentInstance;
+    component.form.patchValue({
+      employee_id: 7,
+      termination_date: '2026-06-01',
+      termination_reason: 'voluntary_resignation',
+    });
+    return { component, createSettlement, show };
+  };
+
+  it('días de salario pendiente: rechaza negativos y acepta cero', () => {
+    const { component, createSettlement } = setup();
+    const days = component.form.controls.pending_salary_days;
+    days.setValue(-1);
+    component.onSubmit();
+    expect(component.formValid()).toBeFalse();
+    expect(createSettlement).not.toHaveBeenCalled();
+    days.setValue(0);
+    component.onSubmit();
+    expect(createSettlement).toHaveBeenCalledTimes(1);
+  });
+
+  const shown = (message: string) => {
+    const { component, show } = setup(
+      throwError(() => ({ error: { error_code: 'X', message } })),
+    );
+    component.onSubmit();
+    return show.calls.mostRecent().args[0].description;
+  };
+
+  it('muestra el motivo en español del servidor', () => {
+    const reason =
+      'La fecha de terminación no puede ser anterior a la fecha de ingreso del empleado.';
+    expect(shown(reason)).toBe(reason);
+  });
+
+  it('un mensaje técnico en inglés conserva el texto anterior', () => {
+    expect(shown('Active settlement already exists for this employee')).toBe(
+      'Error al crear la liquidación',
+    );
   });
 });

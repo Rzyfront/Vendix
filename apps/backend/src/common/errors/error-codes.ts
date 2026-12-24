@@ -6218,6 +6218,17 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Employee is already terminated',
   },
+  SETTLEMENT_VALIDATE_002: {
+    code: 'SETTLEMENT_VALIDATE_002',
+    httpStatus: 400,
+    devMessage:
+      'La fecha de terminación no puede ser anterior a la fecha de ingreso del empleado.',
+  },
+  SETTLEMENT_VALIDATE_003: {
+    code: 'SETTLEMENT_VALIDATE_003',
+    httpStatus: 400,
+    devMessage: 'Los días de salario pendiente no pueden ser negativos.',
+  },
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: {
     code: 'ICA_RATE_NOT_FOUND',
