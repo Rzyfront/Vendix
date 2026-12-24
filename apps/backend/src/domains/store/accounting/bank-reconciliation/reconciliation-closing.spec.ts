@@ -13,7 +13,10 @@ import {
   STORE,
 } from '../../../../testing/bank-reconciliation.fixture';
 import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
-import { voidEntryWithReversal } from '../journal-entries/journal-entry-flow.service';
+import {
+  JournalEntryFlowService,
+  voidEntryWithReversal,
+} from '../journal-entries/journal-entry-flow.service';
 import { suggestAccount } from './adjustment-accounts.util';
 import { ApproveAdjustmentDto } from './dto/adjustments.dto';
 import { closingWorkbook } from './reconciliation-report.util';
@@ -51,6 +54,15 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       account_id: found.account!.id,
       amount: found.amount,
     };
+  };
+  /** «Anular» de Contabilidad, con el mes del asiento abierto. */
+  const voidEntry = (id: number) => {
+    const entry = entries().find((row) => row.id === id)!;
+    entry.fiscal_period = { id: 1, name: 'Noviembre', status: 'open' };
+    return new JournalEntryFlowService(
+      world.prisma as any,
+      { getFiscalScope: async () => 'STORE' } as any,
+    ).void(id);
   };
   const december = {
     id: 2,
@@ -279,6 +291,71 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       await expect(world.reconciliations.remove(1)).rejects.toMatchObject(
         code(ErrorCodes.BANK_RECONCILIATION_HAS_HISTORY),
       );
+    });
+
+    it.each([true, false])(
+      'con sus ajustes anulados sí se elimina y queda en la auditoría (interruptor: %s)',
+      async (enabled) => {
+        await world.adjustments.approve(1, [await choose('gmf:debit')]);
+        await voidEntry(entries()[1].id);
+        world.enabled = enabled;
+        await world.reconciliations.remove(1);
+        expect(world.tables.bank_reconciliations).toEqual([]);
+        expect(world.tables.audit_logs).toMatchObject([
+          {
+            user_id: 5,
+            organization_id: ORGANIZATION,
+            store_id: STORE,
+            action: 'DELETE',
+            resource: 'bank_reconciliations',
+            resource_id: 1,
+            old_values: {
+              voided_adjustments: [
+                {
+                  concept: 'gmf',
+                  amount: -400,
+                  bank_transaction_ids: [2, 3],
+                  entry_number: entries()[1].entry_number,
+                  approved_by_user_id: 5,
+                },
+              ],
+            },
+          },
+        ]);
+      },
+    );
+
+    it('si ya se cerró una vez no se elimina, aunque el ajuste esté anulado', async () => {
+      await world.matching.autoMatch(1);
+      await world.adjustments.approve(1, [await choose('gmf:debit')]);
+      await world.reconciliations.complete(1);
+      await world.statement.reopen(1, 'Corregir');
+      await voidEntry(entries()[1].id);
+      await expect(world.reconciliations.remove(1)).rejects.toMatchObject(
+        code(ErrorCodes.BANK_RECONCILIATION_HAS_HISTORY),
+      );
+      expect(world.tables.audit_logs).toEqual([]);
+    });
+
+    it('corregir una cuenta mal elegida deja el mes con el gasto una sola vez', async () => {
+      await world.matching.autoMatch(1);
+      const item = await choose('gmf:debit');
+      await world.adjustments.approve(1, [{ ...item, account_id: FEES }]);
+      await voidEntry(entries()[1].id);
+      expect(entries()[2]).toMatchObject({
+        source_type: 'reversal',
+        entry_date: day('2026-11-20'),
+      });
+      const wrong = (await findOne()).matches.find(
+        (match: any) => match.bank_transaction_id === 2,
+      );
+      await world.matching.unmatch(1, wrong.id);
+      await world.adjustments.approve(1, [item]);
+      expect(await findOne()).toMatchObject({
+        books: { balance: 99_600, difference: 0 },
+        supports: [],
+        can_complete: true,
+      });
     });
 
     it('tampoco con el interruptor apagado: lo dice claro', async () => {
@@ -683,7 +760,7 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect(entries()[1].status).toBe('voided');
     });
 
-    it('un traslado usa la cuenta del otro banco y allá solo falta cruzarlo', async () => {
+    const twoBanks = () => {
       world.account({ id: 101, name: 'Davivienda', chart_account_id: 1120 });
       world.chartAccount(1120, '111006', 'Davivienda');
       world.reconciliation({ statement_balance: -50_000 });
@@ -692,11 +769,104 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
         bank_account_id: 101,
         statement_balance: 50_000,
       });
+    };
+    /** Un cobro ya contabilizado en Davivienda. */
+    const daviviendaEntry = (id: number, date: string, amount: number) =>
+      world.entry(id, date, amount, {
+        accounting_entry_lines: [
+          { account_id: 1120, debit_amount: amount, credit_amount: 0 },
+        ],
+      });
+
+    it('un pago a un tercero no es traslado si lo del otro banco ya está registrado', async () => {
+      twoBanks();
+      world.line(1, '2026-11-10', 50_000, 'debit', {
+        description: 'TRANSFERENCIA A PROVEEDOR',
+      });
+      world.line(2, '2026-11-11', 50_000, 'credit', {
+        bank_account_id: 101,
+        description: 'TRANSFERENCIA DE CLIENTE',
+      });
+      const sale = daviviendaEntry(1, '2026-11-11', 50_000);
+      const result = await overview();
+      expect(result.proposals).toEqual([]);
+      expect(result.causes).toMatchObject([{ kind: 'unknown' }]);
+
+      // Lo mismo si el abono junta varias ventas.
+      sale.accounting_entry_lines[0].debit_amount = 20_000;
+      daviviendaEntry(2, '2026-11-11', 30_000);
+      expect((await overview()).proposals).toEqual([]);
+
+      // Lejos en el tiempo ya no lo explica: se propone, con los dos a la vista.
+      entries().forEach((entry) => (entry.entry_date = day('2026-11-01')));
+      expect((await overview()).proposals).toMatchObject([
+        {
+          key: 'transfer:1:2',
+          counterpart: {
+            bank_account_name: 'Davivienda',
+            date: '2026-11-11',
+            description: 'TRANSFERENCIA DE CLIENTE',
+          },
+        },
+      ]);
+    });
+
+    it('un registro que ya explica otro movimiento de ese banco no quita el traslado', async () => {
+      twoBanks();
       world.line(1, '2026-11-10', 50_000, 'debit', {
         description: 'TRANSFERENCIA',
       });
       world.line(2, '2026-11-10', 50_000, 'credit', { bank_account_id: 101 });
-      const item = await choose('transfer:1');
+      world.line(3, '2026-11-10', 50_000, 'credit', { bank_account_id: 101 });
+      daviviendaEntry(1, '2026-11-10', 50_000);
+      expect((await overview()).proposals).toEqual([]);
+      await world.matching.manualMatch(2, {
+        bank_transaction_id: 3,
+        accounting_entry_id: 1,
+      } as any);
+      expect((await overview()).proposals).toMatchObject([
+        { key: 'transfer:1:2' },
+      ]);
+    });
+
+    it('si el otro lado cambió, no se aprueba contra otro banco', async () => {
+      twoBanks();
+      world.line(1, '2026-11-10', 50_000, 'debit', {
+        description: 'TRANSFERENCIA',
+      });
+      world.line(2, '2026-11-10', 50_000, 'credit', { bank_account_id: 101 });
+      const item = await choose('transfer:1:2');
+      world.tables.bank_transactions[1].id = 9;
+      await expect(world.adjustments.approve(1, [item])).rejects.toMatchObject(
+        code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_CHANGED),
+      );
+      expect(entries()).toEqual([]);
+    });
+
+    it('en el otro banco un traslado mal cruzado se deshace; en el suyo no', async () => {
+      twoBanks();
+      world.line(1, '2026-11-10', 50_000, 'debit', {
+        description: 'TRANSFERENCIA',
+      });
+      world.line(2, '2026-11-10', 50_000, 'credit', { bank_account_id: 101 });
+      await world.adjustments.approve(1, [await choose('transfer:1:2')]);
+      await world.matching.autoMatch(2);
+      const [there] = (await findOne(2)).matches;
+      await world.matching.unmatch(2, there.id);
+      expect((await findOne(2)).matches).toEqual([]);
+      const [here] = (await findOne()).matches;
+      await expect(world.matching.unmatch(1, here.id)).rejects.toMatchObject(
+        code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_POSTED),
+      );
+    });
+
+    it('un traslado usa la cuenta del otro banco y allá solo falta cruzarlo', async () => {
+      twoBanks();
+      world.line(1, '2026-11-10', 50_000, 'debit', {
+        description: 'TRANSFERENCIA',
+      });
+      world.line(2, '2026-11-10', 50_000, 'credit', { bank_account_id: 101 });
+      const item = await choose('transfer:1:2');
       await world.adjustments.approve(1, [{ ...item, account_id: FEES }]);
       expect(entries()).toHaveLength(1);
       expect(entries()[0].accounting_entry_lines).toMatchObject([

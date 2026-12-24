@@ -198,6 +198,20 @@ describe('explainLines', () => {
       }
     });
 
+    it('en una venta pequeña lo que falta es comisión, no redondeo', () => {
+      const small = (amount: number, sale: number) =>
+        one(
+          explain({
+            lines: [{ ...deposit, amount }],
+            supports: [support({ amount: sale })],
+          }).drafts,
+        ).concept;
+      expect(small(1_960, 2_000)).toBe('card_fee');
+      expect(small(99_970, 100_000)).toBe('rounding');
+      // Entró más de lo vendido: eso no lo descuenta nadie.
+      expect(small(2_010, 2_000)).toBe('rounding');
+    });
+
     it('más de 10 % no es una comisión', () => {
       const { drafts } = explain({
         lines: [{ ...deposit, amount: 80_000 }],
@@ -220,8 +234,10 @@ describe('explainLines', () => {
       expect(
         one(explain({ lines: [out], other_accounts: [other] }).drafts),
       ).toMatchObject({
+        key: 'transfer:1:50',
         concept: 'transfer',
         fixed_account_id: 1120,
+        counterpart: { id: 50 },
         cents: -10_000_000,
       });
     });

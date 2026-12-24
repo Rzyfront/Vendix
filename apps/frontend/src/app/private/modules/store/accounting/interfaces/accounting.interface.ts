@@ -685,6 +685,8 @@ export interface AdjustmentProposal {
   })[];
   account: AdjustmentAccount | null;
   account_fixed: boolean;
+  /** Traslado: el movimiento del otro banco. */
+  counterpart?: { bank_account_name: string; date: string; description: string };
   /** Descuento de tarjetas: se reparte según el soporte antes de aprobar. */
   parts?: AdjustmentPart[];
 }

@@ -12,6 +12,11 @@ import {
   toCents,
 } from './statement-matching.util';
 
+/** Origen de los asientos que registra la conciliación al aprobar un ajuste. */
+export const ADJUSTMENT_SOURCE = 'bank_reconciliation';
+/** Redondeo del periodo completo: no corresponde a ningún movimiento. */
+export const ROUNDING_SOURCE = 'bank_reconciliation.rounding';
+
 /** Costos e ingresos del banco: se reconocen por la descripción. */
 export const BANK_CONCEPTS = [
   'bank_fee',
@@ -67,6 +72,8 @@ export const ROUNDING_LIMIT_CENTS = 4_900;
 const ROUNDING_MIN_VALUE_CENTS = 100_000;
 /** Comisión máxima que se reconoce sola en un abono de tarjetas. */
 const MAX_CARD_FEE = 0.1;
+/** Desde aquí lo que falta en un abono de tarjetas es comisión, no redondeo. */
+const MIN_CARD_FEE = 0.005;
 const TRANSFER_DAYS = 2;
 
 const signed = (item: { type: string; amount: unknown }): number =>
@@ -219,6 +226,8 @@ export interface AdjustmentDraft {
   reason: string;
   /** Contrapartida que no se elige: la cuenta contable del otro banco. */
   fixed_account_id?: number;
+  /** El movimiento del otro banco, para que la persona compare los dos. */
+  counterpart?: OtherAccountLine;
 }
 
 export type CauseKind =
@@ -343,12 +352,14 @@ export function explainLines(input: CauseInput): {
     if (transfer) {
       propose(line, {
         ...alone,
-        key: `transfer:${line.id}`,
+        // Con su otro lado: si cambia, lo que vio la persona ya no se aprueba.
+        key: `transfer:${line.id}:${transfer.id}`,
         concept: 'transfer',
         source: 'rules',
         confidence: 0.85,
         reason: `Mismo valor en sentido contrario en ${transfer.bank_account_name}`,
         fixed_account_id: transfer.account_id,
+        counterpart: transfer,
       });
       continue;
     }
@@ -442,6 +453,7 @@ function claimsOf(lines: StatementLine[], supports: ReconciliationSupport[]) {
   const card = new Map<number, ReconciliationSupport[]>();
   for (const line of lines) {
     if (conceptOf(line)) continue;
+    const acquirer = isAcquirer(line);
     const near = supports.filter((item) => {
       const difference = Math.abs(signed(item) - signed(line));
       return (
@@ -449,11 +461,16 @@ function claimsOf(lines: StatementLine[], supports: ReconciliationSupport[]) {
         toCents(line.amount) >= ROUNDING_MIN_VALUE_CENTS &&
         difference > 0 &&
         difference <= ROUNDING_LIMIT_CENTS &&
+        !(
+          acquirer &&
+          signed(item) > signed(line) &&
+          difference >= signed(item) * MIN_CARD_FEE
+        ) &&
         Math.abs(daysBetween(item.date, line.date)) <= MATCH_DAYS
       );
     });
     if (near.length === 1) rounding.set(line.id, near[0]);
-    else if (near.length === 0 && isAcquirer(line)) {
+    else if (near.length === 0 && acquirer) {
       const groups = salesWithFee(line, supports);
       if (groups.length === 1) card.set(line.id, groups[0]);
     }

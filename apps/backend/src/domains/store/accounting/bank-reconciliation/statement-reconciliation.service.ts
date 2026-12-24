@@ -35,6 +35,7 @@ import {
   AdjustmentConcept,
   CONCEPT_LABELS,
   CardFeePart,
+  ROUNDING_SOURCE,
   cardFeePartLabel,
 } from './statement-causes.util';
 import {
@@ -73,11 +74,6 @@ const signedCents = (item: { type: string; amount: unknown }): number =>
 /** Cerrada contra los libros sin sumar registros que la tienda no ve. */
 const PARTIAL_LEDGER_BASIS = 'ledger_own';
 const LEDGER_BASES = ['ledger', PARTIAL_LEDGER_BASIS];
-
-/** Origen de los asientos que registra la conciliación al aprobar un ajuste. */
-export const ADJUSTMENT_SOURCE = 'bank_reconciliation';
-/** Redondeo del periodo completo: no corresponde a ningún movimiento. */
-export const ROUNDING_SOURCE = 'bank_reconciliation.rounding';
 
 /** Un asiento de ajuste con lo necesario para decir a qué cuentas fue. */
 export const ENTRY_WITH_LINES = {
@@ -595,34 +591,70 @@ export class StatementReconciliationService {
     });
   }
 
-  /** Lo ya cerrado o ajustado deja rastro: no se elimina. */
-  async assertNoHistory(
+  /**
+   * Elimina una que nunca se cerró ni tiene ajustes vigentes. Los anulados
+   * quedan en la auditoría: quién los aprobó, cuándo y con qué asiento.
+   */
+  async removeWithoutHistory(
     id: number,
-    db: Db = this.prisma as unknown as Db,
+    tx: Prisma.TransactionClient,
   ): Promise<void> {
-    const [closed, adjusted] = await Promise.all([
-      db.bank_reconciliation_closings.count({
+    const [closed, adjustments] = await Promise.all([
+      tx.bank_reconciliation_closings.count({
         where: { reconciliation_id: id },
       }),
-      db.bank_reconciliation_adjustments.count({
+      tx.bank_reconciliation_adjustments.findMany({
         where: { reconciliation_id: id, status: 'approved' },
+        include: {
+          accounting_entry: { select: { entry_number: true, status: true } },
+        },
+        orderBy: { id: 'asc' },
       }),
     ]);
-    if (closed + adjusted > 0) {
+    if (
+      closed > 0 ||
+      adjustments.some((row) => row.accounting_entry?.status !== 'voided')
+    ) {
       throw new VendixHttpException(ErrorCodes.BANK_RECONCILIATION_HAS_HISTORY);
     }
+    if (adjustments.length > 0) {
+      const context = RequestContextService.getContext();
+      await tx.audit_logs.create({
+        data: {
+          user_id: context?.user_id ?? null,
+          organization_id: context?.organization_id ?? null,
+          store_id: context?.store_id || null,
+          action: 'DELETE',
+          resource: 'bank_reconciliations',
+          resource_id: id,
+          old_values: {
+            voided_adjustments: adjustments.map((row) => ({
+              id: row.id,
+              concept: row.concept,
+              amount: Number(row.amount),
+              bank_transaction_ids: row.bank_transaction_ids,
+              accounting_entry_id: row.accounting_entry_id,
+              entry_number: row.accounting_entry?.entry_number ?? null,
+              suggestion: row.suggestion as Prisma.InputJsonValue,
+              approved_by_user_id: row.decided_by_user_id,
+              approved_at: row.created_at.toISOString(),
+            })),
+          },
+        },
+      });
+    }
+    await tx.bank_reconciliation_adjustments.deleteMany({
+      where: { reconciliation_id: id },
+    });
+    // Los cruces se borran con ella por la relación en la base.
+    await tx.bank_reconciliations.delete({ where: { id } });
   }
 
   /** Con el bloqueo de las demás acciones: no borra una que se acaba de cerrar. */
   async remove(id: number): Promise<void> {
-    await this.withLockedReconciliation(id, async (_, __, tx) => {
-      await this.assertNoHistory(id, tx);
-      await tx.bank_reconciliation_adjustments.deleteMany({
-        where: { reconciliation_id: id },
-      });
-      // Los cruces se borran con ella por la relación en la base.
-      await tx.bank_reconciliations.delete({ where: { id } });
-    });
+    await this.withLockedReconciliation(id, (_, __, tx) =>
+      this.removeWithoutHistory(id, tx),
+    );
   }
 
   async autoMatch(id: number) {
@@ -2569,7 +2601,10 @@ export class StatementReconciliationService {
     );
   }
 
-  /** El ajuste contabilizado no se suelta del movimiento que lo originó. */
+  /**
+   * El ajuste contabilizado no se suelta del movimiento que lo originó. Un
+   * traslado cruzado en el otro banco sí: allá es un registro más.
+   */
   private async assertNoPostedAdjustment(
     match: MatchRow,
     tx: Prisma.TransactionClient,
@@ -2579,7 +2614,11 @@ export class StatementReconciliationService {
     );
     if (entry_ids.length === 0) return;
     const adjustment = await tx.bank_reconciliation_adjustments.findFirst({
-      where: { accounting_entry_id: { in: entry_ids }, status: 'approved' },
+      where: {
+        reconciliation_id: match.reconciliation_id,
+        accounting_entry_id: { in: entry_ids },
+        status: 'approved',
+      },
       select: { id: true },
     });
     if (adjustment) {

@@ -66,6 +66,7 @@ export class BankReconciliationWorld {
     accounts_receivable: [],
     orders: [],
     workflow_definitions: [],
+    audit_logs: [],
     users: [{ id: 5, first_name: 'Ana', last_name: 'Pérez', username: 'ana' }],
     accounting_entries: [],
     payments: [],

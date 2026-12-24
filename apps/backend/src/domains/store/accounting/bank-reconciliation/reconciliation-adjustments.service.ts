@@ -23,6 +23,7 @@ import {
 } from './dto/adjustments.dto';
 import { ReconciliationCauseAiService } from './reconciliation-cause-ai.service';
 import {
+  ADJUSTMENT_SOURCE,
   AdjustmentConcept,
   AdjustmentDraft,
   CARD_FEE_PARTS,
@@ -30,21 +31,22 @@ import {
   LineCause,
   OtherAccountLine,
   ROUNDING_LIMIT_CENTS,
+  ROUNDING_SOURCE,
   cardFeePartLabel,
   explainLines,
   money,
 } from './statement-causes.util';
 import {
+  NEIGHBOR_DAYS,
+  ReconciliationSupport,
   StatementLine,
   suggestMatches,
   toCents,
   toDayString,
 } from './statement-matching.util';
 import {
-  ADJUSTMENT_SOURCE,
   Db,
   ENTRY_WITH_LINES,
-  ROUNDING_SOURCE,
   ReconciliationRow,
   ReconciliationState,
   StatementReconciliationService,
@@ -163,6 +165,13 @@ export class ReconciliationAdjustmentsService {
         account: accounts.get(draft.key) ?? null,
         /** La otra cuenta del traslado no se elige. */
         account_fixed: draft.fixed_account_id !== undefined,
+        ...(draft.counterpart && {
+          counterpart: {
+            bank_account_name: draft.counterpart.bank_account_name,
+            date: draft.counterpart.date,
+            description: draft.counterpart.description,
+          },
+        }),
         /** Se aprueba repartido, con los valores del soporte. */
         ...(draft.concept === 'card_fee' && {
           parts: CARD_FEE_PARTS.map((concept) => ({
@@ -498,7 +507,110 @@ export class ReconciliationAdjustmentsService {
         account_id: chart_account_id,
       });
     }
-    return result;
+    return this.withoutOwnEntry(result, policy.organization_id);
+  }
+
+  /**
+   * Quita lo que en su banco ya tiene con qué cruzarse en los libros: es un
+   * cobro o un pago registrado, y tomarlo como traslado lo contaría dos veces.
+   * Mira los asientos de toda la organización, aunque aquí no se muestren.
+   */
+  private async withoutOwnEntry(
+    lines: OtherAccountLine[],
+    organization_id: number,
+  ): Promise<OtherAccountLine[]> {
+    if (lines.length === 0) return lines;
+    const days = lines.map((line) => Date.parse(line.date));
+    const account_ids = [...new Set(lines.map((line) => line.account_id))];
+    const all = this.prisma.withoutScope();
+    const entries = await all.accounting_entries.findMany({
+      where: {
+        organization_id,
+        status: 'posted',
+        entry_date: {
+          gte: new Date(Math.min(...days) - NEIGHBOR_DAYS * DAY_MS),
+          lt: new Date(Math.max(...days) + (NEIGHBOR_DAYS + 1) * DAY_MS),
+        },
+        accounting_entry_lines: { some: { account_id: { in: account_ids } } },
+      },
+      select: {
+        id: true,
+        entry_number: true,
+        entry_date: true,
+        description: true,
+        source_type: true,
+        accounting_entry_lines: {
+          where: { account_id: { in: account_ids } },
+          select: { account_id: true, debit_amount: true, credit_amount: true },
+        },
+      },
+    });
+    if (entries.length === 0) return lines;
+    const by_entry = {
+      accounting_entry_id: { in: entries.map((entry) => entry.id) },
+    };
+    const matches = await all.bank_reconciliation_matches.findMany({
+      where: {
+        OR: [by_entry, { items: { some: by_entry } }],
+        reconciliation: {
+          bank_account: { chart_account_id: { in: account_ids } },
+        },
+      },
+      select: {
+        accounting_entry_id: true,
+        items: { select: { accounting_entry_id: true } },
+        reconciliation: {
+          select: { bank_account: { select: { chart_account_id: true } } },
+        },
+      },
+    });
+    // Un traslado soporta una línea en cada banco: cuenta lo usado en ese.
+    const used = new Set(
+      matches.flatMap((match) =>
+        [match, ...match.items].map(
+          (row) =>
+            `${match.reconciliation.bank_account.chart_account_id}|${row.accounting_entry_id}`,
+        ),
+      ),
+    );
+    const free = new Map(
+      account_ids.map((account_id) => [
+        account_id,
+        entries.flatMap((entry): ReconciliationSupport[] => {
+          const cents = entry.accounting_entry_lines
+            .filter((line) => line.account_id === account_id)
+            .reduce(
+              (total, line) =>
+                total + toCents(line.debit_amount) - toCents(line.credit_amount),
+              0,
+            );
+          if (
+            cents === 0 ||
+            entry.source_type === 'reversal' ||
+            used.has(`${account_id}|${entry.id}`)
+          ) {
+            return [];
+          }
+          return [
+            {
+              kind: 'entry',
+              id: entry.id,
+              date: toDayString(entry.entry_date),
+              label: entry.entry_number,
+              description: entry.description ?? '',
+              amount: Math.abs(cents) / 100,
+              type: cents > 0 ? 'credit' : 'debit',
+              required: true,
+              selectable: true,
+            },
+          ];
+        }),
+      ]),
+    );
+    return lines.filter(
+      (line) =>
+        !suggestMatches([line], free.get(line.account_id) ?? []).has(line.id),
+    );
   }
 
   /** P8: ventas y cartera pendientes por el valor de un abono sin registrar. */

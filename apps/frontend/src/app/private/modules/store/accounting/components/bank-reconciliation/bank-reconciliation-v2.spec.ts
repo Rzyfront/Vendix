@@ -1364,6 +1364,56 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       ]);
     });
 
+    it('E3 · lo que se dejó por fuera sigue por fuera aunque quede solo', async () => {
+      renderAdjustments({ proposals: [fee()] });
+      tab('Ajustes');
+      const list = child(ReconciliationAdjustmentsComponent);
+      list.toggle('bank_fee');
+      list.toggleLine(1);
+      service.getAdjustments.and.returnValue(
+        ok(
+          adjustments({ proposals: [fee({ bank_transaction_ids: [1], amount: -10 })] }),
+        ),
+      );
+      (fixture.componentInstance as any).load();
+      fixture.detectChanges();
+      const [card] = list.cards();
+      expect(card.ready).toBeFalse();
+      expect(list.chosen()).toEqual([]);
+      dialog.confirm.and.resolveTo(true);
+      await list.approve([card]);
+      expect(service.approveAdjustments).not.toHaveBeenCalled();
+      list.toggleLine(1);
+      expect(list.cards()[0].ready).toBeTrue();
+    });
+
+    it('E3 · un traslado muestra los dos movimientos sin abrir nada', () => {
+      renderAdjustments({
+        proposals: [
+          fee({
+            key: 'transfer:1:9',
+            concept: 'transfer',
+            bank_transaction_ids: [1],
+            amount: -10,
+            account_fixed: true,
+            counterpart: {
+              bank_account_name: 'Davivienda',
+              date: '2026-11-11',
+              description: 'TRANSFERENCIA DE CLIENTE',
+            },
+          }),
+        ],
+      });
+      tab('Ajustes');
+      const text = all('proposal')[0].textContent;
+      expect(text).toContain('Cuota 1');
+      expect(text).not.toContain('1 movimiento');
+      const other = all('counterpart')[0].textContent;
+      expect(other).toContain('TRANSFERENCIA DE CLIENTE');
+      expect(other).toContain('Davivienda · 11/11/2026');
+      expect(other).toContain('+$10');
+    });
+
     it('E3 · doble toque en aprobar envía una sola vez', async () => {
       renderAdjustments({ proposals: [fee()] });
       tab('Ajustes');

@@ -6302,7 +6302,7 @@ export const ErrorCodes = {
     code: 'BANK_RECONCILIATION_HAS_HISTORY',
     httpStatus: 409,
     devMessage:
-      'Esta conciliación ya tuvo un cierre o un ajuste aprobado y no se puede eliminar.',
+      'No se puede eliminar: ya se cerró alguna vez o tiene un ajuste sin anular.',
   },
   BANK_RECONCILIATION_REPORT_NOT_FOUND: {
     code: 'BANK_RECONCILIATION_REPORT_NOT_FOUND',

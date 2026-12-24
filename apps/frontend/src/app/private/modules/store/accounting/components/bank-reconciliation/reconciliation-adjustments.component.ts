@@ -125,19 +125,21 @@ const cents = (value: number): number => Math.round(value * 100);
           </div>
 
           @if (card.lines.length + item.supports.length > 0) {
-            <button
-              type="button"
-              class="flex min-h-11 w-full items-center gap-2 border-t border-border px-3 text-left text-xs font-semibold text-text-secondary"
-              [attr.aria-expanded]="isOpen(item.key)"
-              (click)="toggleOpen(item.key)"
-            >
-              <app-icon
-                [name]="isOpen(item.key) ? 'chevron-up' : 'chevron-down'"
-                [size]="14"
-              ></app-icon>
-              {{ detailLabel(card) }}
-            </button>
-            @if (isOpen(item.key)) {
+            @if (!item.counterpart) {
+              <button
+                type="button"
+                class="flex min-h-11 w-full items-center gap-2 border-t border-border px-3 text-left text-xs font-semibold text-text-secondary"
+                [attr.aria-expanded]="isOpen(item.key)"
+                (click)="toggleOpen(item.key)"
+              >
+                <app-icon
+                  [name]="isOpen(item.key) ? 'chevron-up' : 'chevron-down'"
+                  [size]="14"
+                ></app-icon>
+                {{ detailLabel(card) }}
+              </button>
+            }
+            @if (item.counterpart || isOpen(item.key)) {
               <ul class="max-h-72 overflow-y-auto border-t border-border bg-surface-secondary/50">
                 @for (row of card.lines; track row.line.id) {
                   <li>
@@ -151,9 +153,11 @@ const cents = (value: number): number => Math.round(value * 100);
                         />
                       }
                       <span class="min-w-0 flex-1">
-                        <span class="block truncate text-sm text-text-primary">{{
-                          row.line.description
-                        }}</span>
+                        <span
+                          class="block text-sm text-text-primary"
+                          [class]="item.counterpart ? 'break-words' : 'truncate'"
+                          >{{ row.line.description }}</span
+                        >
                         <span class="block text-xs text-text-secondary">{{
                           row.line.transaction_date | date: 'dd/MM/yyyy' : 'UTC'
                         }}</span>
@@ -162,6 +166,21 @@ const cents = (value: number): number => Math.round(value * 100);
                         signed(row.amount)
                       }}</span>
                     </label>
+                  </li>
+                }
+                @if (item.counterpart; as other) {
+                  <li class="flex min-h-11 items-center gap-3 px-3 py-1.5" data-testid="counterpart">
+                    <span class="min-w-0 flex-1">
+                      <span class="block break-words text-sm text-text-primary">{{
+                        other.description
+                      }}</span>
+                      <span class="block text-xs text-text-secondary">
+                        {{ other.bank_account_name }} · {{ other.date | date: 'dd/MM/yyyy' : 'UTC' }}
+                      </span>
+                    </span>
+                    <span class="whitespace-nowrap text-sm text-text-primary">{{
+                      signed(-item.amount)
+                    }}</span>
                   </li>
                 }
                 @for (support of item.supports; track support.kind + support.id) {
@@ -324,7 +343,9 @@ export class ReconciliationAdjustmentsComponent {
     return this.overview().proposals.map((proposal) => {
       const editable =
         proposal.supports.length === 0 &&
-        proposal.bank_transaction_ids.length > 1;
+        // El único que queda sigue por fuera si la persona ya lo había quitado.
+        (proposal.bank_transaction_ids.length > 1 ||
+          proposal.bank_transaction_ids.some((id) => excluded.has(id)));
       const lines = proposal.bank_transaction_ids.flatMap((id) => {
         const line = by_id.get(id);
         if (!line) return [];
@@ -468,7 +489,14 @@ export class ReconciliationAdjustmentsComponent {
       `No se volverá a sugerir ${card.proposal.label} para estos movimientos.`,
       'Descartar',
     );
-    if (confirmed) this.discarded.emit(this.choice(card));
+    if (!confirmed) return;
+    const choice = this.choice(card);
+    // Con todo por fuera, se descarta la propuesta completa.
+    this.discarded.emit(
+      choice.bank_transaction_ids.length > 0
+        ? choice
+        : { ...choice, bank_transaction_ids: card.proposal.bank_transaction_ids },
+    );
   }
 
   signed(value: number): string {

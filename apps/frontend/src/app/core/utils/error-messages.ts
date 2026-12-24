@@ -2009,7 +2009,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   BANK_RECONCILIATION_REOPEN_NOT_ALLOWED:
     'Esta conciliación no se puede reabrir: hay un periodo posterior cerrado o la tienda no lo permite.',
   BANK_RECONCILIATION_HAS_HISTORY:
-    'Esta conciliación ya tuvo un cierre o un ajuste aprobado y no se puede eliminar.',
+    'No se puede eliminar: ya se cerró alguna vez o tiene un ajuste sin anular.',
   BANK_RECONCILIATION_REPORT_NOT_FOUND:
     'Esta conciliación no tiene informe de cierre.',
   BANK_RECONCILIATION_ADJUSTMENT_CHANGED:
