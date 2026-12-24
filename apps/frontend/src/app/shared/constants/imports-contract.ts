@@ -1014,7 +1014,7 @@ export const isImportDeferredKind = (value: unknown): value is ImportDeferredKin
   Object.prototype.hasOwnProperty.call(IMPORT_DEFERRED_KINDS, value);
 
 /** `true` when the current delivery loads this target (not in the deferred list). */
-export const importTargetEnabled = (target: ImportTargetKey): boolean =>
+export const importTargetEnabled = (target: string): boolean =>
   !isImportDeferredKind(target);
 
 /**

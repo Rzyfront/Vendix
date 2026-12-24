@@ -920,6 +920,7 @@ describe('imports contracts v2 · formas (§3.5, §14.12)', () => {
       available_actions: ['resume_at_reset', 'buy_topup', 'continue_partial'],
       revision: 3,
       can_confirm: false,
+      confirm_mode: 'load',
       close_reason: null,
       expires_at: '2026-12-11T00:00:00.000Z',
       can_extend: true,
