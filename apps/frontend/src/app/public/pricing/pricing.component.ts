@@ -102,6 +102,8 @@ export function buildPricingJsonLd(
     url: `${origin}/pricing`,
     name: 'Vendix',
     description: 'Software de punto de venta, inventario, tienda en línea y facturación electrónica para negocios en Colombia.',
+    // Google exige `image` en las fichas de comerciantes; es la misma imagen del og:image.
+    image: `${origin}/og-image.png`,
     brand: { '@type': 'Brand', name: 'Vendix' },
     offers,
   };
