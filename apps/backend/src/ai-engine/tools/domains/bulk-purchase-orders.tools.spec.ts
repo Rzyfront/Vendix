@@ -180,11 +180,33 @@ describe('create_purchase_orders', () => {
     expect(preview.changes[1].to).toContain('Pedir 2 × $1.300 = $2.600');
   });
 
+  it('sin compra a ese proveedor usa el neto de otro, no el costo con IVA', async () => {
+    context.products[0] = product(1, { cost_price: 1190 });
+    context.last_costs = [bought(1, 11, { unit_price: 1000, taxes: iva19 })];
+    const args = { items: [{ product_id: 1, quantity: 1, tax_rate: 19 }] };
+    const { preview } = await propose(args);
+    expect(preview.changes[1].to).toBe(
+      'Pedir 1 × $1.000 = $1.000 + IVA 19 % = $1.190',
+    );
+    expect(preview.status).toBe('ok');
+
+    // Sin ninguna compra solo queda el costo del inventario: se advierte.
+    context.last_costs = [];
+    const blind = await propose(args);
+    expect(blind.preview.status).toBe('warning');
+    expect(blind.preview.message).toContain(
+      'Costo de referencia (1): Producto 1',
+    );
+    const told = await propose({ items: [{ ...args.items[0], unit_price: 1000 }] });
+    expect(told.preview.status).toBe('ok');
+  });
+
   it('hereda el IVA de la última compra y muestra neto, impuesto y total', async () => {
     context.last_costs = [
-      bought(1, 10, { taxes: iva19 }),
+      bought(1, 10, { unit_price: 1000, taxes: iva19 }),
       bought(2, 11),
       bought(3, 10, {
+        unit_price: 1000,
         taxes: [
           { tax_type: 'ibua', calc_mode: 'fixed_per_unit', fixed_amount_per_unit: 50 },
           ...iva19,
@@ -376,6 +398,39 @@ describe('create_purchase_orders', () => {
     expect(await undo()).toContain('1 orden cancelada. Siguen igual: PO-101');
     expect(service.cancel).toHaveBeenCalledTimes(1);
     await expect(undo()).rejects.toThrow();
+  });
+
+  it.each([
+    ['agregó un producto', (o: any) => o.purchase_order_items.push({ product_id: 9 })],
+    ['cambió una cantidad', (o: any) => (o.purchase_order_items[0].quantity_ordered = 99)],
+    ['escribió una nota', (o: any) => (o.notes = 'Llamar antes')],
+  ])('deshacer conserva el borrador si alguien %s', async (_name, edit) => {
+    const { signed } = await propose({ from_low_stock: true });
+    const handlerOutput = await tool.handler(signed, ctx);
+    edit(orders[0]);
+    const said = await tool.compensate.undo({
+      args: signed,
+      snapshot: {},
+      handlerOutput,
+      context: ctx,
+    });
+    expect(said).toBe(
+      '1 orden cancelada. Siguen igual: PO-100 (la editaron después).',
+    );
+    expect(orders.map((o) => o.status)).toEqual(['draft', 'cancelled']);
+  });
+
+  it('si no se pudo releer la orden al crearla, deshacer no la cancela a ciegas', async () => {
+    const { signed } = await propose({ from_low_stock: true });
+    service.findOne.mockRejectedValueOnce(new Error('sin conexión'));
+    const handlerOutput = await tool.handler(signed, ctx);
+    const said = await tool.compensate.undo({
+      args: signed,
+      snapshot: {},
+      handlerOutput,
+      context: ctx,
+    });
+    expect(said).toContain('PO-100 (no pude comprobar si la editaron)');
   });
 
   it('pregunta la bodega cuando no hay una principal', async () => {

@@ -87,7 +87,7 @@ export interface BulkPurchaseContext {
     /** Los de esa compra; `[]` = se compró sin impuesto, `null` = no se supo. */
     taxes: BulkPurchaseTax[] | null;
   }>;
-  /** Órdenes sin terminar que ya traen el producto. */
+  /** Órdenes sin terminar a las que todavía les falta llegar el producto. */
   on_order: Array<{
     purchase_order_id: number;
     order_number: string;
@@ -408,7 +408,12 @@ export async function loadBulkPurchaseContext(
         order_number: true,
         purchase_order_items: {
           where: { product_id: { in: ids } },
-          select: { product_id: true, product_variant_id: true },
+          select: {
+            product_id: true,
+            product_variant_id: true,
+            quantity_ordered: true,
+            quantity_received: true,
+          },
         },
       },
       orderBy: { id: 'asc' },
@@ -440,12 +445,15 @@ export async function loadBulkPurchaseContext(
       taxes: inheritedTaxes(line),
     })),
     on_order: open.flatMap((order) =>
-      order.purchase_order_items.map((line) => ({
-        purchase_order_id: order.id,
-        order_number: order.order_number,
-        product_id: line.product_id,
-        product_variant_id: line.product_variant_id,
-      })),
+      order.purchase_order_items
+        // En una orden a medias, lo que ya llegó completo no viene en camino.
+        .filter((line) => line.quantity_ordered > line.quantity_received)
+        .map((line) => ({
+          purchase_order_id: order.id,
+          order_number: order.order_number,
+          product_id: line.product_id,
+          product_variant_id: line.product_variant_id,
+        })),
     ),
   };
 }

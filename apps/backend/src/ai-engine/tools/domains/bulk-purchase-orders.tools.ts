@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -64,6 +65,8 @@ interface PurchaseLine {
   price: number;
   /** Los que se suman al costo; `null` = nadie los ha confirmado. */
   taxes: LineTax[] | null;
+  /** El costo sale del inventario y puede traer impuestos adentro. */
+  referenceCost: boolean;
   net: number;
   tax: number;
   /** Disponible hoy; solo cuando sale de lo que está por agotarse. */
@@ -147,6 +150,58 @@ const isPercent = (rate: number) => rate === 0 || (rate >= 1 && rate <= 100);
 
 const allLines = (plan: PurchasePlan) =>
   plan.groups.flatMap((group) => group.lines);
+
+/** Lo que la persona puede cambiar en un borrador, además de sus líneas. */
+const DRAFT_FIELDS = [
+  'supplier_id',
+  'location_id',
+  'expected_date',
+  'order_type',
+  'notes',
+  'internal_notes',
+  'payment_terms',
+  'payment_plan',
+  'payment_due_date',
+  'shipping_method',
+  'shipping_cost',
+  'shipping_cost_allocation',
+  'discount_amount',
+  'supplier_invoice_number',
+  'supplier_invoice_date',
+  'total_amount',
+];
+const LINE_FIELDS = [
+  'product_id',
+  'product_variant_id',
+  'quantity_ordered',
+  'unit_price_net',
+  'discount_amount',
+  'tax_amount',
+  'notes',
+  'batch_number',
+  'manufacturing_date',
+  'expiration_date',
+];
+
+/**
+ * Huella de la orden recién creada: si al deshacer es otra, alguien trabajó en
+ * ese borrador. `updated_at` no sirve: editar la orden no lo mueve.
+ */
+function fingerprint(order: Record<string, any>): string {
+  const pick = (row: Record<string, any>, fields: string[]) =>
+    fields.map((field) => String(row[field] ?? ''));
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        pick(order, DRAFT_FIELDS),
+        (order.purchase_order_items as any[])
+          .map((row) => JSON.stringify(pick(row, LINE_FIELDS)))
+          .sort(),
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 12);
+}
 
 function canReadStock(): boolean {
   const context = RequestContextService.getContext();
@@ -245,20 +300,23 @@ function planLine(
   }
 
   const variantId = variant ? variant.id : null;
-  const last = context.last_costs.find(
+  const bought = context.last_costs.filter(
     (row) =>
-      row.supplier_id === supplierId &&
       row.product_id === product.id &&
       (row.product_variant_id ?? null) === variantId,
   );
-  const stored =
-    link?.cost_per_unit ||
-    toNumberOrNull(variant?.cost_price) ||
-    toNumberOrNull(product.cost_price);
-  const price =
+  const last = bought.find((row) => row.supplier_id === supplierId);
+  // Sin costo de este proveedor, el neto de la última compra a cualquier otro:
+  // el costo del inventario puede traer el IVA adentro y se sumaría dos veces.
+  const net =
     wanted.unit_price ??
     last?.unit_price ??
-    (stored ? stored * factor : null);
+    (link?.cost_per_unit ? link.cost_per_unit * factor : null) ??
+    bought.find((row) => row.unit_price !== null)?.unit_price ??
+    null;
+  const stored =
+    toNumberOrNull(variant?.cost_price) || toNumberOrNull(product.cost_price);
+  const price = net ?? (stored ? stored * factor : null);
   if (price === null) return aside('no tiene costo registrado: falta decirlo');
   if (price < 0) return aside('el costo no puede ser negativo');
 
@@ -297,6 +355,7 @@ function planLine(
       unit: product.purchase_uom?.code ?? null,
       price: round2(price),
       taxes,
+      referenceCost: net === null && taxes?.length !== 0,
       net: amounts.net_total,
       tax: amounts.tax_total,
       available: wanted.available,
@@ -551,8 +610,12 @@ export function createBulkPurchaseOrderTools(
     const repeated = lines.filter((line) => line.onOrder.length);
     const free = lines.filter((line) => line.price === 0);
     const untaxed = lines.filter((line) => line.taxes === null);
+    const reference = lines.filter((line) => line.referenceCost);
     const { net, tax, total } = totalsOf(lines);
     const warnings = [
+      reference.length
+        ? `⚠ Costo de referencia (${reference.length}): ${listLabels(reference.map((line) => line.label))}. No hay una compra anterior con su costo; sale del inventario y puede traer impuestos incluidos. Confirma el costo sin impuestos antes de aprobar.`
+        : null,
       untaxed.length
         ? `⚠ Sin impuesto confirmado (${untaxed.length}): ${listLabels(untaxed.map((line) => line.label))}. Van sin IVA; si el proveedor lo cobra, dilo antes de aprobar o corrige el borrador antes de recibir: al recibir ya no se cambia y la deuda quedaría corta.`
         : null,
@@ -687,18 +750,22 @@ export function createBulkPurchaseOrderTools(
       );
     }
     const orders: Array<Record<string, unknown>> = [];
+    const prints: Record<string, string> = {};
     for (const { id, group } of created) {
       orders.push({
         purchase_order_id: id,
         proveedor: group.supplier.name,
         ...(await readBack(
           () => purchaseOrdersService.findOne(id),
-          (saved) => ({
-            numero: saved.order_number,
-            estado: saved.status,
-            productos: saved.purchase_order_items.length,
-            total: Number(saved.total_amount ?? 0),
-          }),
+          (saved) => {
+            prints[id] = fingerprint(saved);
+            return {
+              numero: saved.order_number,
+              estado: saved.status,
+              productos: saved.purchase_order_items.length,
+              total: Number(saved.total_amount ?? 0),
+            };
+          },
           'get_purchase_order',
         )),
       });
@@ -706,6 +773,7 @@ export function createBulkPurchaseOrderTools(
     return JSON.stringify({
       // De primeros a propósito: `undo` los lee aunque la respuesta se recorte.
       purchase_order_ids: created.map(({ id }) => id),
+      huellas: prints,
       summary: [
         `${created.length} de ${plural(plan.groups.length, 'orden quedó creada', 'órdenes quedaron creadas')} en borrador`,
         failed.length ? `${failed.length} fallaron y NO se crearon` : '',
@@ -864,6 +932,9 @@ export function createBulkPurchaseOrderTools(
             .split(',')
             .filter(Boolean)
             .map(Number);
+          const prints: Record<string, string> = JSON.parse(
+            /"huellas":(\{[^}]*\})/.exec(handlerOutput)?.[1] ?? '{}',
+          );
           const cancelled: string[] = [];
           const kept: string[] = [];
           for (const id of ids) {
@@ -873,22 +944,30 @@ export function createBulkPurchaseOrderTools(
               number = order.order_number;
               // Aprobada, recibida o abonada: ya no es el borrador del lote.
               if (order.status !== 'draft' || order.payment_status !== 'unpaid') {
-                kept.push(number);
+                kept.push(`${number} (ya no era un borrador sin pagos)`);
+                continue;
+              }
+              if (prints[id] !== fingerprint(order)) {
+                kept.push(
+                  prints[id]
+                    ? `${number} (la editaron después)`
+                    : `${number} (no pude comprobar si la editaron)`,
+                );
                 continue;
               }
               await purchaseOrdersService.cancel(id, 'Deshecho desde Vex');
               cancelled.push(number);
-            } catch {
-              kept.push(number);
+            } catch (error) {
+              kept.push(`${number} (${describeError(error).message})`);
             }
           }
           if (!cancelled.length) {
             throw new VendixHttpException(
               ErrorCodes.SYS_CONFLICT_001,
-              'Las órdenes ya no están en borrador; no cancelé ninguna.',
+              `No cancelé ninguna orden: ${kept.join('; ') || 'ya no existen'}.`,
             );
           }
-          return `${plural(cancelled.length, 'orden cancelada', 'órdenes canceladas')}.${kept.length ? ` Siguen igual: ${kept.join(', ')}, porque ya no eran un borrador sin pagos.` : ''}`;
+          return `${plural(cancelled.length, 'orden cancelada', 'órdenes canceladas')}.${kept.length ? ` Siguen igual: ${kept.join('; ')}.` : ''}`;
         },
       },
     },

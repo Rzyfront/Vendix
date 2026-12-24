@@ -172,6 +172,28 @@ describe('loadBulkPurchaseContext', () => {
     });
   });
 
+  it('en una orden a medias solo viene en camino lo que falta por llegar', async () => {
+    const prisma = prismaWith([], []);
+    const line = (product_id: number, received: number) => ({
+      product_id,
+      product_variant_id: null,
+      quantity_ordered: 20,
+      quantity_received: received,
+    });
+    prisma.purchase_orders.findMany.mockResolvedValueOnce([
+      {
+        id: 7,
+        order_number: 'PO-7',
+        purchase_order_items: [line(1, 20), line(2, 5), line(3, 0)],
+      },
+    ]);
+    const context = await loadBulkPurchaseContext(prisma, {
+      store_id: 1,
+      product_ids: [1, 2, 3],
+    });
+    expect(context.on_order.map((row) => row.product_id)).toEqual([2, 3]);
+  });
+
   it('acota proveedores y bodegas a la tienda', async () => {
     const prisma = prismaWith([], []);
     await loadBulkPurchaseContext(prisma, {
