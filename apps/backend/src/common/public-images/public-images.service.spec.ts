@@ -134,6 +134,16 @@ describe('PublicImagesListener', () => {
     expect(queue.add).toHaveBeenCalledWith('build', { key: KEY }, expect.objectContaining({ attempts: 3 }));
   });
 
+  it('si la tienda está apagada, reemplazar el archivo quita la copia vieja', async () => {
+    const { service, rows } = setup({});
+    await service.generate(KEY);
+    expect(rows.size).toBe(1);
+    const queue = { add: jest.fn() };
+    await new PublicImagesListener(queue as any, service).onUploaded({ key: KEY });
+    expect(rows.size).toBe(0);
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
   it('apagado no encola, y un fallo de la cola no llega a quien sube', async () => {
     const off = listener({});
     await off.listener.onUploaded({ key: KEY });

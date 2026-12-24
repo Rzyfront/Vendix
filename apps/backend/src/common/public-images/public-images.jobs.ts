@@ -30,7 +30,13 @@ export class PublicImagesListener {
   @OnEvent(S3_IMAGE_UPLOADED)
   async onUploaded({ key }: { key: string }): Promise<void> {
     const image = classifyPublicImage(key);
-    if (!image || !this.images.config.allows(image.store_id)) return;
+    if (!image) return;
+    if (!this.images.config.allows(image.store_id)) {
+      // Tienda convertida pero apagada: si el archivo se reemplazó en la misma
+      // ruta, su copia ya no sirve. Sin ella, el próximo lote la crea de nuevo.
+      await this.onDeleted({ key });
+      return;
+    }
     try {
       await this.queue.add(
         'build',
