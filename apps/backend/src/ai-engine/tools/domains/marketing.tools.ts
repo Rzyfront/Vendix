@@ -7,6 +7,8 @@ import { PromotionsService } from '../../../domains/store/promotions/promotions.
 import { CreatePromotionDto } from '../../../domains/store/promotions/dto/create-promotion.dto';
 import { CouponsService } from '../../../domains/store/coupons/coupons.service';
 import { readBack } from './read-back';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { pageInfo } from '../tool-page';
 
 /**
  * Familia marketing de Vex (paso 8 del plan vex-agent).
@@ -46,11 +48,6 @@ const PROMO_TYPES = ['percentage', 'fixed_amount'] as const;
 const PROMO_SCOPES = ['order', 'product', 'category'] as const;
 const COUPON_DISCOUNT_TYPES = ['PERCENTAGE', 'FIXED_AMOUNT'] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -65,7 +62,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'marketing'));
     }
   };
 
@@ -101,6 +98,81 @@ function isDateOnly(value: unknown): value is string {
   );
 }
 
+/** Un valor numérico guardado, o `null`. */
+function amount(value: unknown): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+/** Lo que se muestra de cada promoción de la lista. */
+function compactPromotion(row: Record<string, any>) {
+  return {
+    id: row.id,
+    name: row.name,
+    code: row.code ?? null,
+    type: row.type,
+    value: amount(row.value),
+    scope: row.scope,
+    state: row.state,
+    effective_state: row.effective_state,
+    start_date: row.start_date ?? null,
+    end_date: row.end_date ?? null,
+    is_auto_apply: row.is_auto_apply,
+    rule_type: row.rule_type,
+    min_purchase_amount: amount(row.min_purchase_amount),
+    max_discount_amount: amount(row.max_discount_amount),
+    usage_count: row.usage_count,
+    usage_limit: row.usage_limit ?? null,
+    per_customer_limit: row.per_customer_limit ?? null,
+    products_count: row._count?.promotion_products,
+    categories_count: row._count?.promotion_categories,
+    ...(row.promotion_quantity_tiers?.length
+      ? { quantity_tiers: row.promotion_quantity_tiers }
+      : {}),
+  };
+}
+
+/** Lo que se muestra de un cupón (lista y recién creado). */
+function compactCoupon(row: Record<string, any>) {
+  return {
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    discount_type: row.discount_type,
+    discount_value: amount(row.discount_value),
+    valid_from: row.valid_from,
+    valid_until: row.valid_until,
+    is_active: row.is_active,
+    applies_to: row.applies_to,
+    min_purchase_amount: amount(row.min_purchase_amount),
+    max_discount_amount: amount(row.max_discount_amount),
+    max_uses: row.max_uses ?? null,
+    current_uses: row.current_uses,
+    max_uses_per_customer: row.max_uses_per_customer ?? null,
+  };
+}
+
+/** Respuesta de una lista paginada por el servicio: total real y si hay más. */
+function pagedResult(
+  result: any,
+  query: Record<string, any>,
+  compact: (row: Record<string, any>) => Record<string, unknown>,
+  noun: string,
+) {
+  const data = (result?.data ?? []).map(compact);
+  const total = Number(result?.meta?.total ?? data.length);
+  return {
+    summary: `${total} ${noun} en total.`,
+    data,
+    meta: result?.meta,
+    ...pageInfo({
+      shown: data.length,
+      total,
+      offset: (query.page - 1) * query.limit,
+      next: `page=${query.page + 1}`,
+    }),
+  };
+}
+
 /** Tope de productos o categorías por aprobación (decisión del 23-dic-2026). */
 const MAX_PROMO_TARGETS = 100;
 
@@ -127,24 +199,24 @@ function buildPromotionDraft(
   args: Record<string, any>,
 ): { dto: CreatePromotionDto } | { problem: string } {
   if (typeof args?.name !== 'string' || !args.name.trim()) {
-    return { problem: 'name es obligatorio.' };
+    return { problem: 'Falta el nombre de la promoción: pídeselo a la persona.' };
   }
   if (!(PROMO_TYPES as readonly unknown[]).includes(args.type)) {
-    return { problem: 'type debe ser percentage o fixed_amount.' };
+    return { problem: 'Falta el tipo de descuento: percentage (porcentaje) o fixed_amount (valor fijo).' };
   }
   const value = Number(args.value);
   if (args.value == null || !Number.isFinite(value) || value < 0) {
-    return { problem: 'value debe ser un número mayor o igual que cero.' };
+    return { problem: 'El valor del descuento debe ser un número mayor o igual que cero.' };
   }
   if (args.type === 'percentage' && value > 100) {
-    return { problem: 'value no puede pasar de 100 cuando type=percentage.' };
+    return { problem: 'Un descuento en porcentaje no puede pasar de 100.' };
   }
   if (!isDateOnly(args.start_date)) {
-    return { problem: 'start_date debe tener formato YYYY-MM-DD.' };
+    return { problem: 'La fecha de inicio debe ir como YYYY-MM-DD.' };
   }
   if (args.end_date != null) {
     if (!isDateOnly(args.end_date)) {
-      return { problem: 'end_date debe tener formato YYYY-MM-DD.' };
+      return { problem: 'La fecha final debe ir como YYYY-MM-DD.' };
     }
     if (args.end_date.trim() < args.start_date.trim()) {
       return { problem: 'La promoción terminaría antes de empezar: revisa las fechas.' };
@@ -163,7 +235,7 @@ function buildPromotionDraft(
   const implied = productIds.length ? 'product' : categoryIds.length ? 'category' : 'order';
   const scope = args.scope ?? implied;
   if (!(PROMO_SCOPES as readonly unknown[]).includes(scope)) {
-    return { problem: 'scope debe ser order, product o category.' };
+    return { problem: 'El alcance debe ser order (toda la compra), product (productos) o category (categorías).' };
   }
   if (scope !== implied) {
     return {
@@ -182,7 +254,7 @@ function buildPromotionDraft(
     };
   }
   if (ids.some((id) => toPositiveInt(id) === null)) {
-    return { problem: 'Los IDs de productos o categorías deben ser enteros positivos.' };
+    return { problem: 'Hay productos o categorías con un número inválido: consíguelos con find_product o list_categories.' };
   }
   const dto: Record<string, unknown> = {
     name: args.name.trim(),
@@ -249,11 +321,11 @@ export function createMarketingTools(
       domain: 'marketing',
       readOnly: true,
       description:
-        'Lista promociones con filtros opcionales (search, state, type, scope) y paginación (page, limit máx 100). Úsala para "qué promociones están activas" o como lectura habilitante antes de proponer activate_promotion.',
+        'Lista las promociones de la tienda con su estado y descuento. Úsala para «qué promociones tengo activas» o «qué descuentos hay programados». No la uses para cupones con código (list_coupons) ni para las promociones de un producto (get_product_promotions). No tiene requisitos. Devuelve una página (10 por defecto) con nombre, código, tipo, valor, alcance, estado guardado y efectivo, fechas y usos, con el total y si hay más. El filtro state mira el estado guardado. Ejemplo: state "active".',
       parameters: {
         type: 'object',
         properties: {
-          search: { type: 'string', description: 'Texto a buscar.' },
+          search: { type: 'string', description: 'Nombre o código a buscar.' },
           state: {
             type: 'string',
             enum: [...PROMO_STATES],
@@ -272,7 +344,7 @@ export function createMarketingTools(
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
-            description: 'Filas por página (por defecto 10, máx 100).',
+            description: 'Cuántos por página (por defecto 10, máximo 100).',
           },
         },
       },
@@ -304,7 +376,7 @@ export function createMarketingTools(
           query.scope = args.scope;
         }
         const result = await deps.promotionsService.findAll(query as any);
-        return result as unknown as Record<string, any>;
+        return pagedResult(result, query, compactPromotion, 'promociones');
       }),
     },
 
@@ -314,7 +386,7 @@ export function createMarketingTools(
       version: '1',
       domain: 'marketing',
       description:
-        'Crea una promoción plana (name, type percentage|fixed_amount, value, start_date YYYY-MM-DD; opcionales description, code, scope, product_ids, category_ids, end_date, min_purchase_amount, max_discount_amount, usage_limit, per_customer_limit, is_auto_apply). Para que valga solo en ciertos productos pasa product_ids (máx 100, de find_product o list_products); en ciertas categorías, category_ids (de list_categories); sin ninguno vale para toda la compra. Los que no sirvan se apartan con su razón y la promoción se crea con el resto. Nace sin activar; se activa con activate_promotion.',
+        'Crea una promoción de descuento, sin activar. Úsala para «pon 20 % en bebidas este fin de semana» o «haz una promo de apertura». No la uses para un cupón que el cliente canjea (create_coupon) ni para activar una ya creada (activate_promotion) ni para cambiar el precio de un producto (update_product_price). Requiere nombre, tipo, valor (porcentaje máximo 100), fecha de inicio y, si lleva código, que no lo use otra promoción ni un cupón. Para que valga solo en ciertos productos pasa product_ids (máximo 100, de find_product o list_products); en ciertas categorías, category_ids (de list_categories); sin ninguno vale para toda la compra, y no se mezclan. Los que no sirvan se apartan con su razón y se crea con el resto. Se activa con activate_promotion. Devuelve el id y lo que quedó guardado.',
       parameters: {
         type: 'object',
         properties: {
@@ -322,7 +394,7 @@ export function createMarketingTools(
           type: {
             type: 'string',
             enum: [...PROMO_TYPES],
-            description: 'percentage o fixed_amount.',
+            description: 'percentage (porcentaje) o fixed_amount (valor fijo).',
           },
           value: {
             type: 'number',
@@ -339,7 +411,7 @@ export function createMarketingTools(
             type: 'string',
             enum: [...PROMO_SCOPES],
             description:
-              'Alcance (opcional): order = toda la compra, product = product_ids, category = category_ids.',
+              'Alcance (opcional): order = toda la compra, product = productos, category = categorías. Sin él se deduce de los ids.',
           },
           product_ids: {
             type: 'array',
@@ -389,7 +461,7 @@ export function createMarketingTools(
         } catch (error: any) {
           return previewError(
             `Nueva promoción — ${dto.name}`,
-            `No se pudo revisar la promoción: ${describeError(error)}.`,
+            `No se pudo revisar la promoción: ${toolErrorMessage(error)}.`,
           );
         }
         const problem = promotionTargetsProblem(dto, resolved);
@@ -481,7 +553,7 @@ export function createMarketingTools(
       version: '1',
       domain: 'marketing',
       description:
-        'Activa una promoción (empieza a aplicar en ventas). Cadena: list_promotions para elegir una en draft/scheduled/paused.',
+        'Activa una promoción para que descuente en las ventas. Úsala para «activa la promo del viernes» o «reanuda la promoción pausada». No la uses para crearla (create_promotion) ni para ver cuáles hay (list_promotions). Requiere el id (de list_promotions, en borrador, programada o pausada), que no esté ya activa y que no esté cancelada: una cancelada no se reactiva, se crea otra. Devuelve el estado con que quedó; si su inicio es futuro queda programada y aún no descuenta.',
       parameters: {
         type: 'object',
         properties: {
@@ -499,7 +571,7 @@ export function createMarketingTools(
         if (id === null) {
           return previewError(
             'Activar promoción',
-            'promotion_id inválido: consíguelo con list_promotions.',
+            'Falta saber qué promoción activar: consigue su id con list_promotions.',
           );
         }
         let promotion: Record<string, any> | null;
@@ -510,13 +582,13 @@ export function createMarketingTools(
         } catch (error: any) {
           return previewError(
             `Promoción #${id}`,
-            `No se pudo leer la promoción: ${describeError(error)}.`,
+            `No se pudo leer la promoción: ${toolErrorMessage(error)}.`,
           );
         }
         if (!promotion) {
           return previewError(
             `Promoción #${id}`,
-            'La promoción no existe o no es visible en esta tienda.',
+            'La promoción no existe en esta tienda: busca el id con list_promotions.',
           );
         }
         if (promotion.state === 'active') {
@@ -550,7 +622,7 @@ export function createMarketingTools(
         const id = toPositiveInt(args?.promotion_id);
         if (id === null) {
           return {
-            error: 'promotion_id inválido.',
+            error: 'Falta saber qué promoción activar.',
             next_step: 'Consíguelo con list_promotions.',
           };
         }
@@ -578,7 +650,7 @@ export function createMarketingTools(
       domain: 'marketing',
       readOnly: true,
       description:
-        'Lista cupones con búsqueda opcional (search) y paginación (page, limit máx 100). Úsala para "qué cupones hay vigentes".',
+        'Lista los cupones de la tienda. Úsala para «qué cupones tengo» o «busca el cupón BIENVENIDA». No la uses para promociones (list_promotions) ni para saber cuánto descuenta uno en una compra (validate_coupon). No tiene requisitos. Devuelve una página (10 por defecto) con código, nombre, descuento, vigencia, si está activo, usos y límites, con el total y si hay más. Que esté activo no significa que siga vigente: mira las fechas.',
       parameters: {
         type: 'object',
         properties: {
@@ -586,7 +658,7 @@ export function createMarketingTools(
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
-            description: 'Filas por página (por defecto 10, máx 100).',
+            description: 'Cuántos por página (por defecto 10, máximo 100).',
           },
         },
       },
@@ -600,7 +672,7 @@ export function createMarketingTools(
           query.search = args.search.trim();
         }
         const result = await deps.couponsService.findAll(query as any);
-        return result as unknown as Record<string, any>;
+        return pagedResult(result, query, compactCoupon, 'cupones');
       }),
     },
 
@@ -610,7 +682,7 @@ export function createMarketingTools(
       version: '1',
       domain: 'marketing',
       description:
-        'Crea un cupón (code único de 3+ letras, name, discount_type PERCENTAGE|FIXED_AMOUNT, discount_value, valid_from y valid_until YYYY-MM-DD; opcionales description, min_purchase_amount, max_discount_amount, max_uses, max_uses_per_customer, is_active).',
+        'Crea un cupón con código que el cliente puede canjear. Úsala para «crea el cupón NAVIDAD10» o «un código de 5.000 de descuento para este mes». No la uses para descuentos que se aplican solos (create_promotion) ni para probar uno que ya existe (validate_coupon). Requiere un código de 3 caracteres o más que no use otro cupón ni una promoción, nombre, tipo, valor mayor que cero (porcentaje máximo 100) y que la fecha inicial sea anterior a la final. Vale para todos los productos. Devuelve el id y lo que quedó guardado.',
       parameters: {
         type: 'object',
         properties: {
@@ -673,13 +745,13 @@ export function createMarketingTools(
         if (typeof args?.code !== 'string' || args.code.trim().length < 3) {
           return previewError(
             'Nuevo cupón',
-            'code debe tener al menos 3 caracteres.',
+            'El código del cupón debe tener al menos 3 caracteres.',
           );
         }
         if (typeof args?.name !== 'string' || args.name.trim().length < 2) {
           return previewError(
             'Nuevo cupón',
-            'name debe tener al menos 2 caracteres.',
+            'El nombre del cupón debe tener al menos 2 caracteres.',
           );
         }
         if (
@@ -690,20 +762,20 @@ export function createMarketingTools(
         ) {
           return previewError(
             'Nuevo cupón',
-            'discount_type debe ser PERCENTAGE o FIXED_AMOUNT.',
+            'El tipo de descuento debe ser PERCENTAGE (porcentaje) o FIXED_AMOUNT (valor fijo).',
           );
         }
         const value = Number(args?.discount_value);
         if (!Number.isFinite(value) || value <= 0) {
           return previewError(
             'Nuevo cupón',
-            'discount_value debe ser mayor que cero.',
+            'El valor del descuento debe ser mayor que cero.',
           );
         }
         if (!isDateOnly(args?.valid_from) || !isDateOnly(args?.valid_until)) {
           return previewError(
             'Nuevo cupón',
-            'valid_from y valid_until deben tener formato YYYY-MM-DD.',
+            'Las fechas de vigencia (desde y hasta) deben ir como YYYY-MM-DD.',
           );
         }
         const deal =
@@ -737,20 +809,20 @@ export function createMarketingTools(
       handler: guard(async (args) => {
         if (typeof args?.code !== 'string' || args.code.trim().length < 3) {
           return {
-            error: 'code debe tener al menos 3 caracteres.',
+            error: 'El código del cupón debe tener al menos 3 caracteres.',
             next_step: 'Pasa el código único del cupón.',
           };
         }
         const value = Number(args?.discount_value);
         if (!Number.isFinite(value) || value <= 0) {
           return {
-            error: 'discount_value debe ser mayor que cero.',
+            error: 'El valor del descuento debe ser mayor que cero.',
             next_step: 'Pasa el valor del descuento.',
           };
         }
         if (!isDateOnly(args?.valid_from) || !isDateOnly(args?.valid_until)) {
           return {
-            error: 'valid_from y valid_until deben tener formato YYYY-MM-DD.',
+            error: 'Las fechas de vigencia (desde y hasta) deben ir como YYYY-MM-DD.',
             next_step: 'Pasa la vigencia del cupón.',
           };
         }
@@ -779,7 +851,7 @@ export function createMarketingTools(
         return {
           resumen: `Cupón ${row.code ?? dto.code} creado.`,
           coupon_id: row.id,
-          resultado: row,
+          resultado: compactCoupon(row),
           ...(await readBack(
             () => deps.couponsService.findOne(row.id),
             (saved: any) => ({
@@ -801,7 +873,7 @@ export function createMarketingTools(
       domain: 'marketing',
       readOnly: true,
       description:
-        'Simula un cupón contra un subtotal (code + cart_subtotal; opcionales customer_id, product_ids, category_ids): responde si aplica y cuánto descuenta, sin consumir usos.',
+        'Calcula cuánto descontaría un cupón en una compra, sin gastar usos. Úsala para «¿sirve el cupón VERANO para una compra de 80.000?». No la uses para ver la lista de cupones (list_coupons) ni para aplicarlo al cobrar (se hace en el POS). Requiere el código y el subtotal; el cupón debe estar activo, vigente, con usos y cumplir su compra mínima. Devuelve el descuento y los límites, o por qué no aplica.',
       parameters: {
         type: 'object',
         properties: {
@@ -831,14 +903,14 @@ export function createMarketingTools(
       handler: guard(async (args) => {
         if (typeof args?.code !== 'string' || !args.code.trim()) {
           return {
-            error: 'code es obligatorio.',
+            error: 'Falta el código del cupón.',
             next_step: 'Pasa el código del cupón.',
           };
         }
         const subtotal = Number(args?.cart_subtotal);
         if (!Number.isFinite(subtotal) || subtotal < 0) {
           return {
-            error: `cart_subtotal inválido: ${String(args?.cart_subtotal)}.`,
+            error: `El subtotal de la compra no es válido: ${String(args?.cart_subtotal)}.`,
             next_step: 'Pasa el subtotal del carrito (>= 0).',
           };
         }
@@ -850,8 +922,8 @@ export function createMarketingTools(
           const customer_id = toPositiveInt(args.customer_id);
           if (customer_id === null) {
             return {
-              error: `customer_id inválido: ${String(args.customer_id)}.`,
-              next_step: 'Pasa el ID numérico del cliente u omítelo.',
+              error: `El id del cliente no es válido: ${String(args.customer_id)}.`,
+              next_step: 'Busca el cliente con find_customer u omítelo.',
             };
           }
           dto.customer_id = customer_id;
@@ -863,7 +935,7 @@ export function createMarketingTools(
               !args[key].every((v: unknown) => toPositiveInt(v) !== null)
             ) {
               return {
-                error: `${key} debe ser un arreglo de IDs positivos.`,
+                error: `La lista ${key === 'product_ids' ? 'de productos' : 'de categorías'} trae un id inválido.`,
                 next_step: 'Pasa IDs numéricos u omite el campo.',
               };
             }

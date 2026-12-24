@@ -27,14 +27,20 @@ import {
 } from './bank-reconciliation-access.service';
 import { METHODS_WITHOUT_BANK_ACCOUNT } from './unassigned-payments.service';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
+import { GroupMatchDto } from './dto/group-match.dto';
 import { ManualMatchDto } from './dto/manual-match.dto';
 import { UpdateStatementBalancesDto } from './dto/update-statement-balances.dto';
 import {
+  MatchRule,
+  NEIGHBOR_DAYS,
+  PROBABLE_BELOW,
   ProposedMatch,
   ReconciliationSupport,
   StatementLine,
   SupportKind,
+  matchSignature,
   proposeMatches,
+  suggestMatches,
   supportKey,
   toCents,
   toDayString,
@@ -52,6 +58,10 @@ const RECEIVED_PAYMENT_STATES = [
 
 /** El dinero salió, aunque después lo hayan devuelto. */
 const PAID_EXPENSE_STATES = ['paid', 'refunded'] as const;
+
+/** Con signo visto desde el banco: lo que entra suma, lo que sale resta. */
+const signedCents = (item: { type: string; amount: unknown }): number =>
+  (item.type === 'credit' ? 1 : -1) * toCents(item.amount);
 
 /** Cerrada contra los libros sin sumar registros que la tienda no ve. */
 const PARTIAL_LEDGER_BASIS = 'ledger_own';
@@ -73,8 +83,8 @@ const RECONCILIATION_INCLUDE = {
   created_by: { select: { id: true, username: true } },
 } as const;
 
-const MATCH_INCLUDE = {
-  bank_transaction: true,
+/** Los tres registros posibles de un cruce, o de una parte de él. */
+const SUPPORT_INCLUDE = {
   accounting_entry: {
     select: {
       id: true,
@@ -108,6 +118,12 @@ const MATCH_INCLUDE = {
       expense_date: true,
     },
   },
+} as const;
+
+const MATCH_INCLUDE = {
+  bank_transaction: true,
+  ...SUPPORT_INCLUDE,
+  items: { include: SUPPORT_INCLUDE },
   matched_by: { select: { id: true, username: true } },
 } as const;
 
@@ -117,6 +133,20 @@ type ReconciliationRow = Prisma.bank_reconciliationsGetPayload<{
 type MatchRow = Prisma.bank_reconciliation_matchesGetPayload<{
   include: typeof MATCH_INCLUDE;
 }>;
+/** Un cruce, o una de las partes de un cruce con varios registros. */
+type SupportRow = Pick<
+  MatchRow['items'][number],
+  'accounting_entry' | 'payment' | 'expense'
+>;
+/** Un registro cruzado, como se muestra. */
+interface DescribedSupport {
+  kind: 'entry' | 'payment' | 'expense';
+  id: number;
+  label: string;
+  description: string;
+  amount: number;
+  type: 'credit' | 'debit';
+}
 /** Cliente con alcance de tienda: el servicio o la transacción en curso. */
 type Db = Pick<
   Prisma.TransactionClient,
@@ -192,7 +222,10 @@ export class StatementReconciliationService {
     basis: ReconciliationBasis | null;
   }> {
     const enabled = await this.access.isEnabled();
-    return { enabled, basis: enabled ? await this.access.resolveBasis() : null };
+    return {
+      enabled,
+      basis: enabled ? await this.access.resolveBasis() : null,
+    };
   }
 
   // ─── Lecturas ──────────────────────────────────────────────────────
@@ -256,17 +289,20 @@ export class StatementReconciliationService {
       own_store_id,
     );
     const completed = reconciliation.status === 'completed';
+    const suggestions =
+      completed || (state.books && state.books.status !== 'ok')
+        ? new Map<number, ProposedMatch[]>()
+        : suggestMatches(this.pendingLines(state), state.supports);
     const matched_by_line = new Map(
       state.matches.map((match) => [match.bank_transaction_id, match.id]),
     );
 
     // Lo cerrado muestra el saldo con el que se cerró, no el de hoy.
-    const books =
-      !responsible
-        ? null
-        : completed
-          ? this.closedBooks(reconciliation)
-          : state.books;
+    const books = !responsible
+      ? null
+      : completed
+        ? this.closedBooks(reconciliation)
+        : state.books;
 
     return {
       ...reconciliation,
@@ -290,6 +326,12 @@ export class StatementReconciliationService {
             : Number(match.confidence_score),
         supported: state.supported_match_ids.has(match.id),
         support: this.describeSupport(match),
+        supports: this.describeSupports(match, own_store_id),
+        group_key: this.groupKey(match),
+        probable:
+          match.match_type === 'auto' &&
+          match.confidence_score !== null &&
+          Number(match.confidence_score) < PROBABLE_BELOW,
       })),
       bank_transactions: state.lines.map((line) => ({
         ...line,
@@ -299,6 +341,12 @@ export class StatementReconciliationService {
         ...(state.taken_line_ids.has(line.id) && {
           blocked_by: 'other_reconciliation' as const,
         }),
+        suggestions: (suggestions.get(line.id) ?? []).map((match) => ({
+          line_ids: match.line_ids,
+          supports: match.supports.map(({ kind, id }) => ({ kind, id })),
+          confidence: match.confidence,
+          reason: match.reason,
+        })),
       })),
       supports: state.supports,
       summary: {
@@ -439,65 +487,69 @@ export class StatementReconciliationService {
         const state = await this.buildState(reconciliation, policy, tx, null);
         this.assertBooksReady(state.books);
 
-        const matched = new Set(
-          state.matches.map((match) => match.bank_transaction_id),
+        const proposed = proposeMatches(
+          [
+            ...this.pendingLines(state),
+            ...(await this.loadOutsideLines(reconciliation, tx)),
+          ],
+          state.supports,
+          this.undoneMatches(reconciliation),
         );
-        const lines: StatementLine[] = state.lines
-          .filter(
-            (line) =>
-              !matched.has(line.id) && !state.taken_line_ids.has(line.id),
-          )
-          .map((line) => this.toStatementLine(line));
-        const proposed = proposeMatches(lines, state.supports);
         const free = await this.claimSupports(
-          proposed.map((proposal) => proposal.support),
+          proposed.flatMap((proposal) => proposal.supports),
           reconciliation,
           policy,
           state.basis,
           tx,
         );
-        const found = proposed.filter(({ support }) =>
-          free.has(supportKey(support.kind, support.id)),
+        const found = proposed.filter(({ supports }) =>
+          supports.every(({ kind, id: support_id }) =>
+            free.has(supportKey(kind, support_id)),
+          ),
         );
-        if (found.length > 0) {
-          await tx.bank_reconciliation_matches.createMany({
-            data: found.map((proposal) => ({
-              reconciliation_id: id,
-              bank_transaction_id: proposal.line_id,
-              match_type: 'auto' as const,
-              confidence_score: proposal.confidence,
-              matched_by_user_id:
-                RequestContextService.getContext()?.user_id ?? null,
-              ...this.supportColumns(proposal.support.kind, proposal.support.id),
-            })),
-          });
-        }
+        await this.saveMatches(
+          id,
+          found.map((proposal) => ({
+            ...proposal,
+            match_type: 'auto' as const,
+          })),
+          tx,
+        );
         await this.persistBalances(reconciliation, policy, tx);
         return found;
       },
     );
 
-    const count = (rule: ProposedMatch['rule']) =>
-      proposals.filter((proposal) => proposal.rule === rule).length;
+    // Se cuentan movimientos del banco: un grupo puede traer varios.
+    const count = (...rules: MatchRule[]) =>
+      proposals
+        .filter((proposal) => rules.includes(proposal.rule))
+        .reduce((total, proposal) => total + proposal.line_ids.length, 0);
+    const total_matched = proposals.reduce(
+      (total, proposal) => total + proposal.line_ids.length,
+      0,
+    );
     this.logger.log(
-      `Auto-match for reconciliation ${id}: ${proposals.length} matches found`,
+      `Auto-match for reconciliation ${id}: ${total_matched} lines matched`,
     );
     return {
-      total_matched: proposals.length,
-      exact_matches: count('exact'),
+      total_matched,
+      probable_matches: proposals
+        .filter((proposal) => proposal.confidence < PROBABLE_BELOW)
+        .reduce((total, proposal) => total + proposal.line_ids.length, 0),
+      exact_matches: count('exact', 'reference'),
       amount_date_matches: count('amount_date'),
-      approximate_matches: count('approximate'),
-      details: proposals.map((proposal) => ({
-        bank_transaction_id: proposal.line_id,
-        accounting_entry_id:
-          proposal.support.kind === 'entry' ? proposal.support.id : null,
-        payment_id:
-          proposal.support.kind === 'payment' ? proposal.support.id : null,
-        expense_id:
-          proposal.support.kind === 'expense' ? proposal.support.id : null,
-        match_type: proposal.rule,
-        confidence_score: proposal.confidence,
-      })),
+      approximate_matches: count('approximate', 'group'),
+      details: proposals.flatMap((proposal) =>
+        proposal.line_ids.flatMap((bank_transaction_id) =>
+          proposal.supports.map((support) => ({
+            bank_transaction_id,
+            ...this.supportColumns(support.kind, support.id),
+            match_type: proposal.rule,
+            confidence_score: proposal.confidence,
+          })),
+        ),
+      ),
     };
   }
 
@@ -515,6 +567,32 @@ export class StatementReconciliationService {
       );
     }
     const [kind, support_id] = chosen[0] as [SupportKind, number];
+    const [match] = await this.matchGroup(id, {
+      bank_transaction_ids: [dto.bank_transaction_id],
+      supports: [{ kind, id: support_id }],
+      notes: dto.notes,
+    });
+    return match;
+  }
+
+  /**
+   * Cruza a mano un movimiento con uno o varios registros, o varios
+   * movimientos con un solo registro. La suma debe ser exacta.
+   */
+  async matchGroup(id: number, dto: GroupMatchDto): Promise<MatchRow[]> {
+    const line_ids = [...new Set(dto.bank_transaction_ids)];
+    const keys = new Set(
+      dto.supports.map((item) => supportKey(item.kind, item.id)),
+    );
+    if (
+      line_ids.length === 0 ||
+      keys.size === 0 ||
+      (line_ids.length > 1 && keys.size > 1)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_GROUP_INVALID,
+      );
+    }
 
     return this.withLockedReconciliation(
       id,
@@ -522,81 +600,113 @@ export class StatementReconciliationService {
         const state = await this.buildState(reconciliation, policy, tx, null);
         this.assertBooksReady(state.books);
 
-        const line = state.lines.find(
-          (item) => item.id === dto.bank_transaction_id,
-        );
-        if (!line) {
+        const lines = state.lines.filter((item) => line_ids.includes(item.id));
+        if (lines.length !== line_ids.length) {
           throw new VendixHttpException(ErrorCodes.BANK_TRANSACTION_NOT_FOUND);
         }
+        const matched = new Set(
+          state.matches.map((match) => match.bank_transaction_id),
+        );
         if (
-          state.taken_line_ids.has(line.id) ||
-          state.matches.some((match) => match.bank_transaction_id === line.id)
+          lines.some(
+            (line) => matched.has(line.id) || state.taken_line_ids.has(line.id),
+          )
         ) {
           throw new VendixHttpException(
             ErrorCodes.BANK_TRANSACTION_ALREADY_RECONCILED,
           );
         }
-        // Solo lo que la pantalla ofrece: vigente, de esta cuenta y periodo,
+        // Solo lo que la pantalla ofrece: vigente, de esta cuenta y fechas,
         // visible para la tienda y sin usar.
-        const support = state.supports.find(
-          (item) =>
-            item.kind === kind && item.id === support_id && item.selectable,
+        const supports = state.supports.filter(
+          (item) => keys.has(supportKey(item.kind, item.id)) && item.selectable,
         );
-        if (!support) {
+        if (supports.length !== keys.size) {
           throw new VendixHttpException(
             ErrorCodes.BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE,
           );
         }
+        const total = (items: Array<{ type: string; amount: unknown }>) =>
+          items.reduce((sum, item) => sum + signedCents(item), 0);
         if (
-          support.type !== line.type ||
-          toCents(support.amount) !== toCents(line.amount)
+          lines.some((line) => toCents(line.amount) === 0) ||
+          total(lines) !== total(supports)
         ) {
           throw new VendixHttpException(
             ErrorCodes.BANK_RECONCILIATION_AMOUNT_MISMATCH,
           );
         }
         const free = await this.claimSupports(
-          [support],
+          supports,
           reconciliation,
           policy,
           state.basis,
           tx,
         );
-        if (!free.has(supportKey(kind, support_id))) {
+        if ([...keys].some((key) => !free.has(key))) {
           throw new VendixHttpException(
             ErrorCodes.BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE,
           );
         }
 
-        const match = await tx.bank_reconciliation_matches.create({
-          data: {
+        await this.saveMatches(
+          id,
+          [
+            {
+              line_ids,
+              supports,
+              confidence: 1,
+              match_type: 'manual',
+              notes: dto.notes,
+            },
+          ],
+          tx,
+        );
+        await this.persistBalances(reconciliation, policy, tx);
+        return tx.bank_reconciliation_matches.findMany({
+          where: {
             reconciliation_id: id,
-            bank_transaction_id: line.id,
-            match_type: 'manual',
-            confidence_score: 1,
-            notes: dto.notes || null,
-            matched_by_user_id:
-              RequestContextService.getContext()?.user_id ?? null,
-            ...this.supportColumns(kind, support_id),
+            bank_transaction_id: { in: line_ids },
           },
           include: MATCH_INCLUDE,
         });
-        await this.persistBalances(reconciliation, policy, tx);
-        return match;
       },
     );
   }
 
+  /** Deshace el cruce completo: un grupo no queda a medias. */
   async unmatch(id: number, match_id: number): Promise<void> {
     await this.withLockedReconciliation(
       id,
       async (reconciliation, policy, tx) => {
-        const { count } = await tx.bank_reconciliation_matches.deleteMany({
-          where: { id: match_id, reconciliation_id: id },
+        const matches = await tx.bank_reconciliation_matches.findMany({
+          where: { reconciliation_id: id },
+          include: MATCH_INCLUDE,
         });
-        if (count === 0) {
+        const chosen = matches.find((match) => match.id === match_id);
+        if (!chosen) {
           throw new VendixHttpException(ErrorCodes.BANK_TRANSACTION_NOT_FOUND);
         }
+        const group = matches.filter(
+          (match) => this.groupKey(match) === this.groupKey(chosen),
+        );
+        const undone = this.undoneMatches(reconciliation);
+        undone.add(
+          matchSignature(
+            group.map((match) => match.bank_transaction_id),
+            this.supportRows(chosen).flatMap((row) => this.keyOfRow(row)),
+          ),
+        );
+        await tx.bank_reconciliation_matches.deleteMany({
+          where: {
+            reconciliation_id: id,
+            id: { in: group.map((match) => match.id) },
+          },
+        });
+        await tx.bank_reconciliations.update({
+          where: { id },
+          data: { undone_matches: [...undone] },
+        });
         await this.persistBalances(reconciliation, policy, tx);
       },
     );
@@ -610,11 +720,15 @@ export class StatementReconciliationService {
         // y entonces ve la conciliación completada (H8).
         const entry_ids = (
           await tx.bank_reconciliation_matches.findMany({
-            where: { reconciliation_id: id, accounting_entry_id: { not: null } },
-            select: { accounting_entry_id: true },
-            orderBy: { accounting_entry_id: 'asc' },
+            where: { reconciliation_id: id },
+            select: {
+              accounting_entry_id: true,
+              items: { select: { accounting_entry_id: true } },
+            },
           })
-        ).map((match) => match.accounting_entry_id as number);
+        )
+          .flatMap((match) => [match, ...match.items])
+          .flatMap(({ accounting_entry_id }) => accounting_entry_id ?? []);
         if (entry_ids.length > 0) {
           await tx.$queryRaw`SELECT id FROM accounting_entries WHERE id IN (${Prisma.join(entry_ids)}) ORDER BY id FOR NO KEY UPDATE`;
         }
@@ -871,19 +985,20 @@ export class StatementReconciliationService {
             .filter((match) => match.reconciliation.status === 'completed')
             .map((match) => match.bank_transaction_id),
     );
-    const supported = matches.filter(
+    const live = matches.filter(
       (match) =>
-        this.isSupported(match, basis) &&
+        this.supportRows(match).every((row) => this.isSupported(row, basis)) &&
         !closed_elsewhere.has(match.bank_transaction_id),
     );
+    // Lo cerrado ya no cambia, y quien ve solo su tienda puede no ver el grupo
+    // completo: la suma se comprueba en lo abierto y con todo a la vista.
+    const supported =
+      completed || own_store_id !== null ? live : this.withExactSum(live);
     const supported_line_ids = new Set(
       supported.map((match) => match.bank_transaction_id),
     );
     const reconciled_cents = supported.reduce(
-      (total, match) =>
-        total +
-        (match.bank_transaction.type === 'credit' ? 1 : -1) *
-          toCents(match.bank_transaction.amount),
+      (total, match) => total + signedCents(match.bank_transaction),
       toCents(reconciliation.opening_balance),
     );
     const difference_cents =
@@ -936,7 +1051,10 @@ export class StatementReconciliationService {
   ): Promise<ReconciliationSupport[]> {
     const supports = (
       basis === 'ledger'
-        ? await this.loadEntries(reconciliation, policy, db)
+        ? [
+            ...(await this.loadEntries(reconciliation, policy, db)),
+            ...(await this.loadNeighborEntries(reconciliation, policy, db)),
+          ]
         : [
             ...(await this.loadPayments(reconciliation, policy, db)),
             ...(await this.loadExpenses(reconciliation, policy, db)),
@@ -947,13 +1065,23 @@ export class StatementReconciliationService {
     const ids = (kind: SupportKind) =>
       supports.filter((item) => item.kind === kind).map((item) => item.id);
     const { bank_account_id, bank_account } = reconciliation;
+    const by_entry = { accounting_entry_id: { in: ids('entry') } };
+    const by_record = [
+      { payment_id: { in: ids('payment') } },
+      { expense_id: { in: ids('expense') } },
+    ];
+    const columns = {
+      accounting_entry_id: true,
+      payment_id: true,
+      expense_id: true,
+    } as const;
     const used = await db.bank_reconciliation_matches.findMany({
       where: {
         OR: [
           {
             // Un traslado entre dos bancos propios es un solo asiento y
             // soporta una línea en cada uno: solo cuenta lo usado en este.
-            accounting_entry_id: { in: ids('entry') },
+            OR: [by_entry, { items: { some: by_entry } }],
             reconciliation: {
               OR: [
                 { bank_account_id },
@@ -965,25 +1093,25 @@ export class StatementReconciliationService {
               ],
             },
           },
-          { payment_id: { in: ids('payment') } },
-          { expense_id: { in: ids('expense') } },
+          ...by_record,
+          { items: { some: { OR: by_record } } },
         ],
       },
       select: {
-        accounting_entry_id: true,
-        payment_id: true,
-        expense_id: true,
+        ...columns,
+        items: { select: columns },
         reconciliation_id: true,
         reconciliation: { select: { status: true } },
       },
     });
-    const keysOf = (match: (typeof used)[number]) => [
-      ...(match.accounting_entry_id
-        ? [supportKey('entry', match.accounting_entry_id)]
-        : []),
-      ...(match.payment_id ? [supportKey('payment', match.payment_id)] : []),
-      ...(match.expense_id ? [supportKey('expense', match.expense_id)] : []),
-    ];
+    const keysOf = (match: (typeof used)[number]) =>
+      [match, ...match.items].flatMap((row) => [
+        ...(row.accounting_entry_id
+          ? [supportKey('entry', row.accounting_entry_id)]
+          : []),
+        ...(row.payment_id ? [supportKey('payment', row.payment_id)] : []),
+        ...(row.expense_id ? [supportKey('expense', row.expense_id)] : []),
+      ]);
     // Cruzado aquí o en una ya cerrada: explicado. Cruzado en otra que sigue
     // abierta: no se puede usar, pero aquí sigue sin explicar.
     const settled = new Set<string>();
@@ -994,18 +1122,25 @@ export class StatementReconciliationService {
         match.reconciliation.status === 'completed';
       for (const key of keysOf(match)) (done ? settled : elsewhere).add(key);
     }
-    return supports
-      .filter((item) => !settled.has(supportKey(item.kind, item.id)))
-      .map((item) =>
-        elsewhere.has(supportKey(item.kind, item.id))
-          ? {
-              ...item,
-              selectable: false,
-              blocked_by: 'other_reconciliation' as const,
-            }
-          : item,
-      )
-      .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+    return (
+      supports
+        .filter((item) => !settled.has(supportKey(item.kind, item.id)))
+        // Un registro de los días vecinos que ya usa otra no aporta aquí.
+        .filter(
+          (item) =>
+            !item.neighbor || !elsewhere.has(supportKey(item.kind, item.id)),
+        )
+        .map((item) =>
+          elsewhere.has(supportKey(item.kind, item.id))
+            ? {
+                ...item,
+                selectable: false,
+                blocked_by: 'other_reconciliation' as const,
+              }
+            : item,
+        )
+        .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id)
+    );
   }
 
   private async loadEntries(
@@ -1140,6 +1275,157 @@ export class StatementReconciliationService {
     };
   }
 
+  /**
+   * Asientos de los días vecinos al periodo: una venta del 31 que el banco
+   * abona el 1 (H11). Solo los vigentes; lo de un periodo ya cerrado sale, si
+   * hace falta, por `lateEntriesWhere`.
+   */
+  private async loadNeighborEntries(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    db: Db,
+  ): Promise<ReconciliationSupport[]> {
+    const account_id = reconciliation.bank_account.chart_account_id;
+    if (!account_id) return [];
+    const { period_start, period_end } = reconciliation;
+    const { from, to } = this.neighborRange(reconciliation);
+    const account_lines: Prisma.accounting_entry_linesWhereInput = {
+      account_id,
+      ...storeLineWhere(this.ledgerStoreId(reconciliation, policy)),
+    };
+    const [entries, isClosed] = await Promise.all([
+      db.accounting_entries.findMany({
+        where: {
+          status: 'posted',
+          OR: [
+            { entry_date: { gte: from, lt: period_start } },
+            {
+              entry_date: {
+                gte: this.addDays(period_end, 1),
+                lt: this.addDays(to, 1),
+              },
+            },
+          ],
+          accounting_entry_lines: { some: account_lines },
+        },
+        select: {
+          id: true,
+          entry_number: true,
+          entry_date: true,
+          description: true,
+          source_type: true,
+          accounting_entry_lines: {
+            where: account_lines,
+            select: { debit_amount: true, credit_amount: true },
+          },
+        },
+      }),
+      this.closedDays(reconciliation, db),
+    ]);
+    return entries.flatMap((entry): ReconciliationSupport[] => {
+      const date = toDayString(entry.entry_date);
+      if (entry.source_type === 'reversal' || isClosed(date)) return [];
+      const cents = entry.accounting_entry_lines.reduce(
+        (total, line) =>
+          total + toCents(line.debit_amount) - toCents(line.credit_amount),
+        0,
+      );
+      return [
+        {
+          kind: 'entry',
+          id: entry.id,
+          date,
+          label: entry.entry_number,
+          description: entry.description ?? '',
+          amount: Math.abs(cents) / 100,
+          type: cents > 0 ? 'credit' : 'debit',
+          required: false,
+          selectable: true,
+          neighbor: true,
+        },
+      ];
+    });
+  }
+
+  /** ¿Un día vecino pertenece a otro periodo ya cerrado con el método nuevo? */
+  private async closedDays(
+    reconciliation: ReconciliationRow,
+    db: Db,
+  ): Promise<(date: string) => boolean> {
+    const { from, to } = this.neighborRange(reconciliation);
+    const closed = await db.bank_reconciliations.findMany({
+      where: {
+        id: { not: reconciliation.id },
+        bank_account_id: reconciliation.bank_account_id,
+        status: 'completed',
+        closing_basis: { not: null },
+        period_start: { lte: to },
+        period_end: { gte: from },
+      },
+      select: { period_start: true, period_end: true },
+    });
+    const ranges = closed.map((row) => [
+      toDayString(row.period_start),
+      toDayString(row.period_end),
+    ]);
+    return (date) =>
+      ranges.some(([start, end]) => date >= start && date <= end);
+  }
+
+  /** Marca lo de los días vecinos: se ofrece, pero no es obligatorio. */
+  private asNeighbor(
+    support: ReconciliationSupport,
+    reconciliation: ReconciliationRow,
+    isClosed: (date: string) => boolean,
+  ): ReconciliationSupport {
+    const { date } = support;
+    if (
+      date >= toDayString(reconciliation.period_start) &&
+      date <= toDayString(reconciliation.period_end)
+    ) {
+      return support;
+    }
+    return {
+      ...support,
+      required: false,
+      neighbor: true,
+      ...(isClosed(date) && { closed_period: true }),
+    };
+  }
+
+  /**
+   * Movimientos sin cruzar de los días vecinos: si ya explican un registro, el
+   * automático no se lo quita a su mes.
+   */
+  private async loadOutsideLines(
+    reconciliation: ReconciliationRow,
+    db: Db,
+  ): Promise<StatementLine[]> {
+    const { from, to } = this.neighborRange(reconciliation);
+    const lines = await db.bank_transactions.findMany({
+      where: {
+        bank_account_id: reconciliation.bank_account_id,
+        is_reconciled: false,
+        bank_reconciliation_matches: { none: {} },
+        OR: [
+          { transaction_date: { gte: from, lt: reconciliation.period_start } },
+          { transaction_date: { gt: reconciliation.period_end, lte: to } },
+        ],
+      },
+    });
+    return lines.map((line) => ({
+      ...this.toStatementLine(line),
+      outside: true,
+    }));
+  }
+
+  private neighborRange(reconciliation: ReconciliationRow) {
+    return {
+      from: this.addDays(reconciliation.period_start, -NEIGHBOR_DAYS),
+      to: this.addDays(reconciliation.period_end, NEIGHBOR_DAYS),
+    };
+  }
+
   private async loadPayments(
     reconciliation: ReconciliationRow,
     policy: BankAccountPolicy,
@@ -1181,38 +1467,51 @@ export class StatementReconciliationService {
       orders: { select: { order_number: true } },
       store_payment_method: { select: { display_name: true } },
     } as const;
-    const payments = store_id !== policy.store_id
-      ? await this.prisma.withoutScope().payments.findMany({
-          where: {
-            ...where,
-            orders: {
-              ...(store_id !== null && { store_id }),
-              stores: { organization_id: policy.organization_id },
+    const payments =
+      store_id !== policy.store_id
+        ? await this.prisma.withoutScope().payments.findMany({
+            where: {
+              ...where,
+              orders: {
+                ...(store_id !== null && { store_id }),
+                stores: { organization_id: policy.organization_id },
+              },
             },
-          },
-          select,
-        })
-      : await db.payments.findMany({ where, select });
+            select,
+          })
+        : await db.payments.findMany({ where, select });
 
-    return payments.map((payment) => ({
-      kind: 'payment' as const,
-      id: payment.id,
-      date: localDateString(
-        payment.paid_at ?? payment.created_at ?? reconciliation.period_start,
-        timezone,
+    const isClosed = await this.closedDays(reconciliation, db);
+    return payments.map((payment) =>
+      this.asNeighbor(
+        {
+          kind: 'payment' as const,
+          id: payment.id,
+          date: localDateString(
+            payment.paid_at ??
+              payment.created_at ??
+              reconciliation.period_start,
+            timezone,
+          ),
+          label: `Venta ${payment.orders.order_number}`,
+          description: [
+            payment.store_payment_method?.display_name,
+            payment.gateway_reference,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          amount: Number(payment.amount),
+          type: 'credit' as const,
+          required: payment.bank_account_id !== null,
+          selectable: true,
+          unassigned: payment.bank_account_id === null,
+          reference: payment.gateway_reference,
+          channel: payment.store_payment_method?.display_name ?? null,
+        },
+        reconciliation,
+        isClosed,
       ),
-      label: `Venta ${payment.orders.order_number}`,
-      description: [
-        payment.store_payment_method?.display_name,
-        payment.gateway_reference,
-      ]
-        .filter(Boolean)
-        .join(' · '),
-      amount: Number(payment.amount),
-      type: 'credit' as const,
-      required: payment.bank_account_id !== null,
-      selectable: true,
-    }));
+    );
   }
 
   private async loadExpenses(
@@ -1230,8 +1529,8 @@ export class StatementReconciliationService {
         {
           paid_at: null,
           expense_date: {
-            gte: reconciliation.period_start,
-            lt: this.dayAfter(reconciliation.period_end),
+            gte: this.neighborRange(reconciliation).from,
+            lt: this.dayAfter(this.neighborRange(reconciliation).to),
           },
         },
       ],
@@ -1243,31 +1542,40 @@ export class StatementReconciliationService {
       paid_at: true,
       expense_date: true,
     } as const;
-    const expenses = store_id !== policy.store_id
-      ? await this.prisma.withoutScope().expenses.findMany({
-          where: {
-            ...where,
-            ...(store_id !== null && { store_id }),
-            organization_id: policy.organization_id,
-          },
-          select,
-        })
-      : await db.expenses.findMany({ where, select });
+    const expenses =
+      store_id !== policy.store_id
+        ? await this.prisma.withoutScope().expenses.findMany({
+            where: {
+              ...where,
+              ...(store_id !== null && { store_id }),
+              organization_id: policy.organization_id,
+            },
+            select,
+          })
+        : await db.expenses.findMany({ where, select });
 
-    return expenses.map((expense) => ({
-      kind: 'expense' as const,
-      id: expense.id,
-      date: expense.paid_at
-        ? localDateString(expense.paid_at, timezone)
-        : toDayString(expense.expense_date),
-      label: `Gasto #${expense.id}`,
-      description: expense.description ?? '',
-      amount: Number(expense.amount),
-      type: 'debit' as const,
-      // Un gasto no dice de qué cuenta salió: pudo pagarse en efectivo.
-      required: false,
-      selectable: true,
-    }));
+    const isClosed = await this.closedDays(reconciliation, db);
+    return expenses.map((expense) =>
+      this.asNeighbor(
+        {
+          kind: 'expense' as const,
+          id: expense.id,
+          date: expense.paid_at
+            ? localDateString(expense.paid_at, timezone)
+            : toDayString(expense.expense_date),
+          label: `Gasto #${expense.id}`,
+          description: expense.description ?? '',
+          amount: Number(expense.amount),
+          type: 'debit' as const,
+          // Un gasto no dice de qué cuenta salió: pudo pagarse en efectivo.
+          required: false,
+          selectable: true,
+          unassigned: true,
+        },
+        reconciliation,
+        isClosed,
+      ),
+    );
   }
 
   /**
@@ -1412,48 +1720,226 @@ export class StatementReconciliationService {
   }
 
   /** H7: sin registro vigente no hay soporte. */
-  private isSupported(match: MatchRow, basis: ReconciliationBasis): boolean {
-    if (match.accounting_entry) {
-      return match.accounting_entry.status === 'posted';
+  private isSupported(row: SupportRow, basis: ReconciliationBasis): boolean {
+    if (row.accounting_entry) {
+      return row.accounting_entry.status === 'posted';
     }
     if (basis === 'ledger') return false;
-    if (match.payment) {
+    if (row.payment) {
       return (RECEIVED_PAYMENT_STATES as readonly string[]).includes(
-        match.payment.state,
+        row.payment.state,
       );
     }
     return (
-      !!match.expense &&
-      (PAID_EXPENSE_STATES as readonly string[]).includes(match.expense.state)
+      !!row.expense &&
+      (PAID_EXPENSE_STATES as readonly string[]).includes(row.expense.state)
+    );
+  }
+
+  /** Los registros de un cruce: el suyo, o los de su detalle. */
+  private supportRows(match: MatchRow): SupportRow[] {
+    return match.items?.length ? match.items : [match];
+  }
+
+  private keyOfRow(row: SupportRow): string[] {
+    if (row.accounting_entry) {
+      return [supportKey('entry', row.accounting_entry.id)];
+    }
+    if (row.payment) return [supportKey('payment', row.payment.id)];
+    return row.expense ? [supportKey('expense', row.expense.id)] : [];
+  }
+
+  /**
+   * Movimientos cruzados juntos: comparten el registro. Un cruce de antes, sin
+   * valor guardado, siempre va solo.
+   */
+  private groupKey(match: MatchRow): string {
+    const [key] = this.keyOfRow(match);
+    return key && match.support_amount != null ? key : `match:${match.id}`;
+  }
+
+  /**
+   * Lo repartido suma exacto con lo que valen hoy los registros. Si el valor
+   * de una venta cambió, o quedó suelta una parte del grupo, el cruce ya no
+   * sirve. Un registro usado dos veces sin ser un grupo tampoco.
+   */
+  private withExactSum(matches: MatchRow[]): MatchRow[] {
+    const lines_of = new Map<string, number>();
+    const uses = new Map<string, number>();
+    for (const match of matches) {
+      const group = this.groupKey(match);
+      lines_of.set(
+        group,
+        (lines_of.get(group) ?? 0) + signedCents(match.bank_transaction),
+      );
+      for (const key of this.supportRows(match).flatMap((row) =>
+        this.keyOfRow(row),
+      )) {
+        uses.set(key, (uses.get(key) ?? 0) + 1);
+      }
+    }
+    const unchanged = (row: SupportRow, amount: unknown) => {
+      const record = row.payment ?? row.expense;
+      return !record || toCents(record.amount) === Math.abs(toCents(amount));
+    };
+    return matches.filter((match) => {
+      const total = lines_of.get(this.groupKey(match));
+      if (match.items?.length) {
+        return (
+          match.items.every((item) => unchanged(item, item.amount)) &&
+          match.items.reduce((sum, item) => sum + toCents(item.amount), 0) ===
+            total
+        );
+      }
+      if (match.support_amount == null) {
+        return this.keyOfRow(match).every((key) => uses.get(key) === 1);
+      }
+      return (
+        unchanged(match, match.support_amount) &&
+        toCents(match.support_amount) === total
+      );
+    });
+  }
+
+  /** Guarda los cruces: un registro en su columna; varios, en el detalle. */
+  private async saveMatches(
+    reconciliation_id: number,
+    matches: Array<
+      Pick<ProposedMatch, 'line_ids' | 'supports' | 'confidence'> & {
+        match_type: 'auto' | 'manual';
+        reason?: string;
+        notes?: string;
+      }
+    >,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const common = (match: (typeof matches)[number]) => ({
+      reconciliation_id,
+      match_type: match.match_type,
+      confidence_score: match.confidence,
+      match_reason: match.reason ?? null,
+      notes: match.notes || null,
+      matched_by_user_id: RequestContextService.getContext()?.user_id ?? null,
+    });
+    const single = matches.filter((match) => match.supports.length === 1);
+    if (single.length > 0) {
+      await tx.bank_reconciliation_matches.createMany({
+        data: single.flatMap((match) =>
+          match.line_ids.map((bank_transaction_id) => ({
+            ...common(match),
+            bank_transaction_id,
+            support_amount: signedCents(match.supports[0]) / 100,
+            ...this.supportColumns(
+              match.supports[0].kind,
+              match.supports[0].id,
+            ),
+          })),
+        ),
+      });
+    }
+    for (const match of matches.filter((item) => item.supports.length > 1)) {
+      await tx.bank_reconciliation_matches.create({
+        data: {
+          ...common(match),
+          bank_transaction_id: match.line_ids[0],
+          items: {
+            create: match.supports.map((support) => ({
+              ...this.supportColumns(support.kind, support.id),
+              amount: signedCents(support) / 100,
+            })),
+          },
+        },
+      });
+    }
+  }
+
+  /** Movimientos del periodo que se pueden cruzar aquí. */
+  private pendingLines(state: ReconciliationState): StatementLine[] {
+    const matched = new Set(
+      state.matches.map((match) => match.bank_transaction_id),
+    );
+    return state.lines
+      .filter(
+        (line) =>
+          toCents(line.amount) !== 0 &&
+          !matched.has(line.id) &&
+          !state.taken_line_ids.has(line.id),
+      )
+      .map((line) => this.toStatementLine(line));
+  }
+
+  private undoneMatches(reconciliation: ReconciliationRow): Set<string> {
+    const saved = reconciliation.undone_matches;
+    return new Set(
+      Array.isArray(saved)
+        ? saved.filter((item): item is string => typeof item === 'string')
+        : [],
     );
   }
 
   private describeSupport(match: MatchRow) {
-    if (match.accounting_entry) {
-      return {
-        kind: 'entry' as const,
-        id: match.accounting_entry.id,
-        label: match.accounting_entry.entry_number,
-        description: match.accounting_entry.description ?? '',
+    const [first] = this.describeSupports(match, null);
+    if (!first) return null;
+    const { kind, id, label, description } = first;
+    return { kind, id, label, description };
+  }
+
+  /** `own_store_id`: quien no concilia la cuenta ve solo lo de su tienda. */
+  private describeSupports(
+    match: MatchRow,
+    own_store_id: number | null,
+  ): DescribedSupport[] {
+    const grouped = !!match.items?.length;
+    return this.supportRows(match).flatMap((row): DescribedSupport[] => {
+      const amount = Number(
+        grouped
+          ? (row as MatchRow['items'][number]).amount
+          : (match.support_amount ?? signedCents(match.bank_transaction) / 100),
+      );
+      const value = {
+        amount: Math.abs(amount),
+        type: amount < 0 ? ('debit' as const) : ('credit' as const),
       };
-    }
-    if (match.payment) {
-      return {
-        kind: 'payment' as const,
-        id: match.payment.id,
-        label: `Venta ${match.payment.orders.order_number}`,
-        description: '',
-      };
-    }
-    if (match.expense) {
-      return {
-        kind: 'expense' as const,
-        id: match.expense.id,
-        label: `Gasto #${match.expense.id}`,
-        description: match.expense.description ?? '',
-      };
-    }
-    return null;
+      const { accounting_entry: entry, payment, expense } = row;
+      const store_id =
+        entry?.store_id ?? payment?.orders.store_id ?? expense?.store_id;
+      if (grouped && own_store_id !== null && store_id !== own_store_id) {
+        return [];
+      }
+      if (entry) {
+        return [
+          {
+            kind: 'entry' as const,
+            id: entry.id,
+            label: entry.entry_number,
+            description: entry.description ?? '',
+            ...value,
+          },
+        ];
+      }
+      if (payment) {
+        return [
+          {
+            kind: 'payment' as const,
+            id: payment.id,
+            label: `Venta ${payment.orders.order_number}`,
+            description: '',
+            ...value,
+          },
+        ];
+      }
+      return expense
+        ? [
+            {
+              kind: 'expense' as const,
+              id: expense.id,
+              label: `Gasto #${expense.id}`,
+              description: expense.description ?? '',
+              ...value,
+            },
+          ]
+        : [];
+    });
   }
 
   private supportColumns(kind: SupportKind, id: number) {
@@ -1524,11 +2010,16 @@ export class StatementReconciliationService {
       description: line.description,
       amount: Number(line.amount),
       type: line.type,
+      reference: line.reference,
     };
   }
 
   private dayAfter(date: Date): Date {
-    return new Date(date.getTime() + DAY_MS);
+    return this.addDays(date, 1);
+  }
+
+  private addDays(date: Date, days: number): Date {
+    return new Date(date.getTime() + days * DAY_MS);
   }
 
   private timezone(store_id: number): Promise<string> {
@@ -1537,12 +2028,11 @@ export class StatementReconciliationService {
       : Promise.resolve(DEFAULT_STORE_TIMEZONE);
   }
 
+  /** El periodo y sus días vecinos, en la hora de la tienda. */
   private localRange(reconciliation: ReconciliationRow, timezone: string) {
+    const { from, to } = this.neighborRange(reconciliation);
     return resolveLocalDateRange(
-      {
-        date_from: toDayString(reconciliation.period_start),
-        date_to: toDayString(reconciliation.period_end),
-      },
+      { date_from: toDayString(from), date_to: toDayString(to) },
       timezone,
     );
   }

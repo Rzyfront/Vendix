@@ -49,7 +49,7 @@ export function createVexBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Muestra una tabla a la persona y guarda sus datos para seguir trabajando con ellos. Úsala cuando la respuesta SON los datos (ventas por día, productos con stock bajo, top clientes): no listes las filas en prosa además de la tabla. Máximo 5000 filas; si hay más, resume el criterio y ofrece filtros. Devuelve el block_id: guárdalo para leer o transformar la tabla en turnos siguientes.',
+        'Muestra una tabla a la persona y guarda sus datos para seguir trabajando con ellos. Úsala para «muéstrame las ventas por día» o «cuáles productos tienen poco stock», cuando la respuesta SON los datos: no repitas las filas en prosa además de la tabla. No la uses para una sola cifra (vex_render_kpi) ni para una gráfica (vex_render_chart). Requiere una conversación de Vex abierta (el sistema pone su conversation_id). Máximo 5000 filas; si hay más, resume el criterio y ofrece filtros. Devuelve el block_id: guárdalo para leer o transformar la tabla en turnos siguientes. Ejemplo: {"title":"Ventas por día","columns":[{"key":"dia","label":"Día"},{"key":"total","label":"Total"}],"rows":[{"dia":"2026-03-01","total":120000}]}.',
       parameters: {
         type: 'object',
         properties: {
@@ -119,7 +119,7 @@ export function createVexBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Muestra un gráfico a la persona y guarda sus datos para seguir trabajando con ellos. chart_type: bar, line, pie, area, radar, scatter, gauge, rose, stacked_bar, combo, funnel o heatmap. series es la lista de series con sus datos; labels el eje de categorías cuando aplica. rose y funnel: como pie (una serie + labels). stacked_bar: como bar con varias series. combo: como bar, y cada serie puede traer type "bar" o "line" (si falta, la primera es barra y el resto línea). heatmap: labels es el eje X y cada serie es una fila del eje Y (name) con un valor por label. Devuelve el block_id para lecturas posteriores.',
+        'Muestra una gráfica a la persona y guarda sus datos para seguir trabajando con ellos. Úsala para «grafícame las ventas de la semana» o «compáralo en una torta». No la uses para listar registros (vex_render_table) ni para una sola cifra (vex_render_kpi). Requiere una conversación de Vex abierta (el sistema pone su conversation_id). chart_type: bar, line, pie, area, radar, scatter, gauge, rose, stacked_bar, combo, funnel o heatmap; series es la lista de series con sus datos y labels el eje de categorías cuando aplica. rose y funnel van como pie (una serie y labels); stacked_bar como bar con varias series; combo como bar y cada serie puede traer type "bar" o "line" (si falta, la primera es barra y el resto línea); en heatmap labels es el eje X y cada serie es una fila del eje Y (name) con un valor por label. Devuelve el block_id. Ejemplo: {"chart_type":"bar","labels":["Lun","Mar"],"series":[{"name":"Ventas","data":[120000,90000]}]}.',
       parameters: {
         type: 'object',
         properties: {
@@ -199,7 +199,7 @@ export function createVexBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Muestra un indicador (KPI) a la persona: un número grande con su etiqueta, opcionalmente con variación y comparativo. Úsalo para totales y métricas puntuales, no para listados.',
+        'Muestra un indicador (KPI): un número grande con su etiqueta y, si quieres, su variación y un texto de apoyo. Úsala para «¿cuánto vendí hoy?» o totales y métricas puntuales. No la uses para listados (vex_render_table) ni para series en el tiempo (vex_render_chart). Requiere una conversación de Vex abierta (el sistema pone su conversation_id). Devuelve el block_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -267,7 +267,7 @@ export function createVexBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Muestra una línea de tiempo a la persona: eventos en orden con título, fecha, estado y responsable. Úsala para historiales y secuencias (estados de una orden, auditoría, pagos). De 1 a 200 eventos. Devuelve el block_id.',
+        'Muestra una línea de tiempo: eventos en orden con título, fecha, estado y responsable. Úsala para «qué le ha pasado a esta orden» o historiales de estados, cambios y pagos. No la uses para registros sin orden temporal (vex_render_list) ni para cifras (vex_render_chart). Requiere una conversación de Vex abierta (el sistema pone su conversation_id). De 1 a 200 eventos. Devuelve el block_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -338,7 +338,7 @@ export function createVexBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Muestra una lista de tarjetas o filas a la persona: cada ítem con título, subtítulo, insignia y campos. Úsala para pocos registros con detalle (pedidos, clientes, alertas); si son muchas filas homogéneas usa vex_render_table. De 1 a 200 ítems. Devuelve el block_id.',
+        'Muestra una lista de tarjetas o filas, cada una con título, subtítulo, insignia y campos. Úsala para «muéstrame esos pedidos con su detalle» o pocos clientes o alertas. No la uses para muchas filas homogéneas (vex_render_table) ni para una secuencia con fechas (vex_render_timeline). Requiere una conversación de Vex abierta (el sistema pone su conversation_id). De 1 a 200 ítems. Devuelve el block_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -431,7 +431,7 @@ export function createVexBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Muestra una imagen a la persona a partir de una clave S3 (la s3_key que devuelve ai_generate_image). Pasa SIEMPRE la clave S3, nunca una URL firmada: las URL vencen y el bloque quedaría roto.',
+        'Muestra una imagen a la persona a partir de su s3_key, la que devuelve ai_generate_image. Úsala para «muéstrame la imagen que creaste». No la uses para entregar un archivo descargable (vex_render_file) ni para crear la imagen (ai_generate_image). Requiere una conversación de Vex abierta (el sistema pone su conversation_id). Requiere además la s3_key: pasa SIEMPRE la clave, nunca una URL firmada, porque las URL vencen y el bloque quedaría roto. Devuelve el block_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -486,7 +486,7 @@ export function createVexBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Entrega un archivo descargable a la persona a partir de una clave S3 (la s3_key que devuelve export_report). Pasa SIEMPRE la clave S3, nunca una URL firmada: las URL vencen y el bloque quedaría roto. Incluye filename para que la descarga tenga buen nombre.',
+        'Entrega un archivo descargable a la persona a partir de su s3_key, la que devuelve export_report. Úsala para «mándame el Excel de ese reporte». No la uses para mostrar una imagen (vex_render_image) ni para generar el reporte (export_report). Requiere una conversación de Vex abierta (el sistema pone su conversation_id). Requiere además la s3_key y el filename: pasa SIEMPRE la clave, nunca una URL firmada, porque las URL vencen y el bloque quedaría roto, e incluye filename para que la descarga tenga buen nombre. Devuelve el block_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -549,7 +549,7 @@ export function createVexBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Recupera un bloque guardado sin repetir la consulta. Para tablas devuelve rows con page/page_size. Para markdown (incluidos resultados compactados) devuelve text por fragmentos: empieza en text_offset=0 y continúa con next_offset hasta has_more=false. total_chars NO es un total de registros. Un fragmento puede contener solo parte de un JSON: reúne el texto completo antes de interpretarlo como dataset. No asumas totales desde páginas parciales.',
+        'Vuelve a leer un bloque ya guardado sin repetir la consulta. Úsala para «sigue mostrándome la tabla» o para revisar un resultado largo que se guardó resumido. No la uses para filtrar o agrupar una tabla (vex_block_transform) ni para mostrar datos nuevos (vex_render_table). Requiere el block_id de un bloque de esta tienda. Devuelve las tablas en rows por page y page_size. El texto (incluidos resultados compactados) llega por fragmentos en text: empieza en text_offset=0 y sigue con next_offset hasta has_more=false. total_chars NO es un total de registros; un fragmento puede traer solo parte de un JSON, así que reúne el texto completo antes de interpretarlo como datos y no asumas totales desde páginas parciales.',
       parameters: {
         type: 'object',
         properties: {
@@ -561,7 +561,7 @@ export function createVexBlockTools({
           page: { type: 'number', description: 'Página, desde 1.' },
           page_size: {
             type: 'number',
-            description: 'Filas por página (máximo 500).',
+            description: 'Filas por página (por defecto 50, máximo 500).',
           },
           text_offset: {
             type: 'integer',
@@ -660,7 +660,7 @@ export function createVexBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Deriva una NUEVA versión de un bloque de tabla aplicando filtro, orden, agrupación y agregación. El bloque original queda intacto. filter: [{field, op, value}] con op en eq, neq, gt, gte, lt, lte, contains, in. sort: [{field, direction}]. group_by + aggregate {field, function: sum|avg|count|min|max} resumen por grupo. derive: [{name, expression}] añade columnas calculadas por fila con aritmética decimal exacta (las columnas numéricas son las variables; funciones round, abs, min, max, pct, pct_change, margin), p. ej. {name: "margen", expression: "margin(ingreso, costo)"}. compare: {key, period_field, current, previous, value_field} compara dos periodos y deja una fila por key con current, previous, delta y pct_change (null si no hay base). join: {block_id, on, right_on?, type: inner|left} une otra tabla de esta conversación. Orden de aplicación: join, derive, compare, filter, sort, aggregate; las columnas calculadas se filtran, ordenan y agregan como números. gt, gte, lt y lte solo aplican a columnas numéricas: sobre texto devuelven error. Úsalo en vez de calcular de cabeza. Devuelve el block_id de la nueva versión: úsalo de ahí en adelante.',
+        'Crea una NUEVA versión de una tabla guardada filtrando, ordenando, agrupando o calculando; la original queda intacta. Úsala para «ordénalo por margen» o «súmalo por categoría», en vez de calcular de cabeza. No la uses para releer una tabla sin cambiarla (vex_block_read) ni para cuentas sueltas (compute). Requiere el block_id de una tabla y que el resultado no pase de 5000 filas. filter: [{field, op, value}] con op en eq, neq, gt, gte, lt, lte, contains, in; sort: [{field, direction}]; group_by con aggregate {field, function: sum|avg|count|min|max} resume por grupo; derive: [{name, expression}] añade columnas calculadas por fila con decimales exactos (las columnas numéricas son las variables; funciones round, abs, min, max, pct, pct_change, margin), p. ej. {name: "margen", expression: "margin(ingreso, costo)"}; compare: {key, period_field, current, previous, value_field} compara dos periodos y deja una fila por key con current, previous, delta y pct_change (null si no hay base); join: {block_id, on, right_on?, type: inner|left} une otra tabla de esta conversación. Orden: join, derive, compare, filter, sort, aggregate; las columnas calculadas se tratan como números y gt, gte, lt y lte solo aplican a columnas numéricas (sobre texto dan error). Devuelve el block_id de la versión nueva, que usas de ahí en adelante, con su número de filas y una muestra.',
       parameters: {
         type: 'object',
         properties: {

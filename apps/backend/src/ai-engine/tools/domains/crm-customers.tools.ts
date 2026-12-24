@@ -8,6 +8,7 @@ import {
 } from '../../../domains/store/customers/crm/profile/dto/customer-crm.dto';
 import { fullName } from '../_adapters/customer.adapter';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
+import { pageInfo } from '../tool-page';
 import {
   auditCrmAgentWrite,
   capPreviewRows,
@@ -43,6 +44,7 @@ const ARCHIVED_STATE = 'archived';
 const NOTE_EXCERPT_CHARS = 120;
 const NOTES_DEFAULT_LIMIT = 20;
 const NOTES_MAX_LIMIT = 50;
+const APPLIED_SHOWN = 50;
 const NO_OWNER_LABEL = 'Sin responsable';
 const NEXT_STEP_FIND_CUSTOMER =
   'Usa find_customer para obtener el customer_id correcto de esta tienda.';
@@ -79,7 +81,7 @@ function excerpt(text: string): string {
 
 /** Same refusal text for a seller without see-all on the assign path. */
 const PROFILE_REFUSAL =
-  'Tu rol no permite cambiar el responsable de un cliente (CRM_PROFILE_001): solo el dueño o quien puede asignar conversaciones lo hace.';
+  'Tu rol no permite cambiar el responsable de un cliente: solo el dueño o quien puede asignar conversaciones lo hace.';
 
 export function createCrmCustomerTools(
   deps: CrmCustomerToolDeps,
@@ -142,13 +144,17 @@ export function createCrmCustomerTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Ficha completa de UN cliente: datos (nombre, documento, teléfono, correo, estado, pedidos y gasto total) más su CRM (responsable, etapa, origen, consentimientos, etiquetas, tareas abiertas y vencidas, oportunidades abiertas, RFM y segmentos). Úsala cuando pidan "la ficha", "el perfil CRM" o "qué sabemos" de un cliente. Obtén antes el customer_id con find_customer. Para sus compras detalladas usa get_customer_history; para métricas agregadas usa get_customer_stats.',
+      'Muestra la ficha de seguimiento comercial de un cliente. Úsala para «¿qué sabemos de Ana?» o «la ficha de este cliente». No la uses para sus compras, saldo y productos (get_customer_history) ni para métricas de toda la base de clientes (get_customer_stats). Requiere el customer_id de un cliente de la tienda; si solo tienes el nombre, llama antes a find_customer. Devuelve nombre, documento, teléfono, estado, pedidos, gasto y última compra, más responsable, etapa, origen, consentimientos, etiquetas, tareas, oportunidades, valor del cliente y segmentos; el correo solo con detail. Ejemplo: {"customer_id":42}.',
     parameters: {
       type: 'object',
       properties: {
         customer_id: {
           type: 'number',
           description: 'Id del cliente. Resuélvelo con find_customer.',
+        },
+        detail: {
+          type: 'boolean',
+          description: 'Incluye el correo del cliente (por defecto no).',
         },
       },
       required: ['customer_id'],
@@ -187,7 +193,7 @@ export function createCrmCustomerTools(
             document_type: customer.document_type ?? null,
             document_number: customer.document_number ?? null,
             phone: customer.phone ?? null,
-            email: customer.email ?? null,
+            ...(args.detail === true && { email: customer.email ?? null }),
             state: customer.state ?? null,
             total_orders: customer.total_orders ?? 0,
             total_spend: customer.total_spend ?? 0,
@@ -224,7 +230,7 @@ export function createCrmCustomerTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Archiva (da de baja) a UN cliente de la tienda. Úsala cuando el dueño pida eliminar, borrar o archivar un cliente. El cliente deja de aparecer en las listas pero su historial de pedidos y contabilidad se conserva; NO hay forma de restaurarlo desde Vex ni desde la pantalla de edición. Obtén antes el customer_id con find_customer. Siempre pide confirmación.',
+      'Archiva (da de baja) a un cliente de la tienda, siempre con confirmación. Úsala para «borra al cliente Juan» o «da de baja este cliente». No la uses para sacarlo de un segmento (update_segment_members) ni para quitarle el responsable (assign_customer_owner). Requiere el customer_id de find_customer y que no esté ya archivado. Devuelve id, nombre y estado. Deja de aparecer en las listas pero su historial de pedidos y contabilidad se conserva; NO hay forma de restaurarlo desde Vex ni desde la pantalla de edición.',
     parameters: {
       type: 'object',
       properties: {
@@ -234,7 +240,7 @@ export function createCrmCustomerTools(
         },
         reason: {
           type: 'string',
-          description: 'Motivo del archivo. Opcional; queda en la auditoría.',
+          description: 'Motivo del archivo (opcional); queda registrado.',
         },
       },
       required: ['customer_id'],
@@ -271,7 +277,10 @@ export function createCrmCustomerTools(
       }
       const label = customerLabel(customer, customerId);
       if (customer.state === ARCHIVED_STATE) {
-        return crmPreviewError(label, `${label} ya está archivado.`);
+        return crmPreviewError(
+          label,
+          `${label} ya está archivado: no hay nada que hacer. Para buscar otro cliente usa find_customer.`,
+        );
       }
       return {
         status: 'warning',
@@ -350,7 +359,7 @@ export function createCrmCustomerTools(
     name: 'assign_customer_owner',
     version: '1',
     domain: CRM_TOOL_DOMAIN,
-    description: `Asigna o reasigna el responsable (vendedor) de uno o varios clientes (hasta ${CRM_BULK_CUSTOMER_CAP} por vez), o lo quita con owner_user_id null. Úsala para "pásale estos clientes a Laura" o "quítale el responsable". Obtén antes los customer_ids con find_customer o find_customers_by_criteria y el id del vendedor con list_store_users (el responsable debe ser personal activo de la tienda). Solo quien puede asignar (dueño/admin) la ejecuta; la vista previa lista cada cliente (responsable actual → nuevo).`,
+    description: `Asigna, cambia o quita (owner_user_id null) el vendedor responsable de uno o varios clientes, con vista previa por cliente. Úsala para «pásale estos clientes a Laura» o «quítale el responsable». No la uses para agregarlos a un segmento (update_segment_members) ni para crear una tarea de seguimiento (create_crm_task). Requiere los customer_ids de find_customer o find_customers_by_criteria (máximo ${CRM_BULK_CUSTOMER_CAP}), el id del vendedor de list_store_users, que sea personal activo de la tienda, y que tú puedas asignar (dueño o administrador). Devuelve asignados (detalla hasta ${APPLIED_SHOWN}), sin cambio y con error.`,
     parameters: {
       type: 'object',
       properties: {
@@ -474,10 +483,10 @@ export function createCrmCustomerTools(
           domain: CRM_TOOL_DOMAIN,
         };
       } catch (error) {
-        const { code, message } = describeError(error);
+        const { message } = describeError(error);
         return crmPreviewError(
           target,
-          `No se pudo preparar la asignación${code ? ` (${code})` : ''}: ${message}`,
+          `No se pudo preparar la asignación: ${message}`,
         );
       }
     },
@@ -583,7 +592,9 @@ export function createCrmCustomerTools(
           `Responsable ${owner.ownerId === null ? 'quitado' : `asignado a ${target}`} en ${applied.length} de ${ids.length} cliente(s).`,
           {
             owner_user_id: owner.ownerId,
-            applied,
+            applied: applied.slice(0, APPLIED_SHOWN),
+            applied_total: applied.length,
+            ...(applied.length > APPLIED_SHOWN && { has_more: true }),
             unchanged,
             failed,
           },
@@ -606,7 +617,7 @@ export function createCrmCustomerTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Lista las notas internas de UN cliente (fijadas primero, luego las más recientes), con autor y fecha. Úsala cuando pregunten qué se anotó o habló de un cliente. Obtén antes el customer_id con find_customer.',
+      'Lista las notas internas de un cliente, fijadas primero y luego las más recientes, por páginas. Úsala para «¿qué hemos anotado de Ana?» o «¿qué se habló con este cliente?». No la uses para su ficha completa (get_customer_crm_profile) ni para escribir una nota (add_customer_note). Requiere el customer_id de find_customer. Devuelve el total, la página, si hay más y por nota texto, si está fijada, autor y fecha.',
     parameters: {
       type: 'object',
       properties: {
@@ -650,7 +661,12 @@ export function createCrmCustomerTools(
           limit,
         });
         return JSON.stringify({
-          total: result.total ?? 0,
+          ...pageInfo({
+            shown: (result.data ?? []).length,
+            total: result.total ?? 0,
+            offset: (page - 1) * limit,
+            next: `page=${page + 1}`,
+          }),
           page: result.page ?? page,
           limit: result.limit ?? limit,
           notes: (result.data ?? []).map((note: any) => ({
@@ -676,7 +692,7 @@ export function createCrmCustomerTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Agrega una nota interna a la ficha de UN cliente (máximo 5000 caracteres), opcionalmente fijada. Úsala cuando pidan anotar, apuntar o dejar un comentario sobre un cliente. Obtén antes el customer_id con find_customer.',
+      'Agrega una nota interna a la ficha de un cliente, opcionalmente fijada arriba, con confirmación. Úsala para «anota que Ana prefiere domicilio» o «deja un comentario en este cliente». No la uses para agendar un pendiente (create_crm_task) ni para leer las notas (list_customer_notes). Requiere el customer_id de find_customer y un texto de 1 a 5000 caracteres. Devuelve el id de la nota y si quedó fijada.',
     parameters: {
       type: 'object',
       properties: {
@@ -720,7 +736,10 @@ export function createCrmCustomerTools(
       }
       const body = cleanString(args.body);
       if (!body)
-        return crmPreviewError(target, 'La nota no puede estar vacía.');
+        return crmPreviewError(
+          target,
+          'La nota no puede estar vacía. Pide el texto al usuario.',
+        );
       if (body.length > 5000) {
         return crmPreviewError(
           target,

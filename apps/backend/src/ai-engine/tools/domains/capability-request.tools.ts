@@ -282,14 +282,14 @@ export function createCapabilityRequestTools(
         ],
       },
       description:
-        'Pide al equipo de Vendix una capacidad que NO existe (crea un ticket de soporte o suma el voto de esta tienda si otra ya la pidió). Úsala SOLO si la persona acepta tu ofrecimiento. No la uses para errores de permisos, datos inválidos o fallas de conexión: esos no son capacidades faltantes. El servidor revisa todo el catálogo y la rechaza si algo parecido ya existe.',
+        'Pide al equipo de Vendix una función que no existe: crea un ticket de soporte o suma el voto de tu tienda si otra ya la pidió. Úsala para «sí, pídele al equipo que se pueda hacer eso», solo cuando la persona acepte tu ofrecimiento. No la uses para errores de permisos, datos inválidos o fallas de conexión, porque esos no son funciones faltantes. Requiere una tienda, lo que pidió la persona con sus palabras, que no exista ya algo parecido (se revisa todo lo que sabes hacer) y que la tienda no la haya pedido antes. Devuelve si se creó el ticket o se sumó el voto, el número de ticket y cuántas tiendas lo piden.',
       parameters: {
         type: 'object',
         properties: {
           capability_key: {
             type: 'string',
             description:
-              'Clave corta y estable de la capacidad, en inglés o español sin tildes: «storefront-cart-button-color». La misma capacidad debe llevar la misma clave en cualquier tienda.',
+              'Clave corta y estable de la función pedida, en inglés o español sin tildes, de 3 a 60 caracteres: «storefront-cart-button-color». La misma función debe llevar la misma clave en cualquier tienda.',
           },
           user_request: {
             type: 'string',
@@ -304,7 +304,7 @@ export function createCapabilityRequestTools(
             type: 'string',
             enum: [...FAILURE_KINDS],
             description:
-              'Por qué no pudiste: missing_capability (no hay herramienta). permission, invalid_data y connection NO crean ticket.',
+              'Por qué no pudiste: missing_capability (la función no existe). permission (sin permiso), invalid_data (datos inválidos) y connection (falla de conexión) NO crean ticket.',
           },
         },
         required: ['capability_key', 'user_request', 'failure_kind'],
@@ -346,7 +346,11 @@ export function createCapabilityRequestTools(
           // changed since the card was shown.
           const resolved = await resolve(args, context);
           if (!resolved.ok) {
-            return JSON.stringify({ error: resolved.message });
+            return JSON.stringify({
+              error: resolved.message,
+              next_step:
+                'Explícaselo a la persona; si algo parecido ya existe, úsalo en vez de pedirlo.',
+            });
           }
           const result = await deps.tickets.recordCapabilityRequest({
             organizationId: resolved.organizationId,
@@ -374,6 +378,8 @@ export function createCapabilityRequestTools(
         } catch (error) {
           return JSON.stringify({
             error: `No se pudo registrar la solicitud: ${error instanceof Error ? error.message : 'error desconocido'}`,
+            next_step:
+              'La persona puede revisar en Soporte si el ticket alcanzó a crearse, o crearlo ahí.',
           });
         }
       },

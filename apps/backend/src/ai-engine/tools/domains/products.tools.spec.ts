@@ -2633,7 +2633,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'No existen promociones con id 999 en esta tienda.',
         next_step:
-          'Pide al usuario los nombres de las promociones vigentes antes de reintentar.',
+          'Consulta las promociones que existen con list_promotions y usa sus ids.',
       });
       expect(
         deps.productsService.updateProductPromotions,
@@ -2781,7 +2781,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'Configura y activa la tienda online antes de generar el QR de compra.',
         next_step:
-          'Configura y activa la tienda en línea (dominio primario activo) y vuelve a intentarlo.',
+          'Se activa en la configuración de la tienda en línea (dominio primario activo).',
       });
       expect(
         deps.productsService.generateOnlinePurchaseLink,

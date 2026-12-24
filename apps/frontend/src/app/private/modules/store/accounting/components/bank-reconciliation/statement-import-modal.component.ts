@@ -802,7 +802,10 @@ export class StatementImportModalComponent {
             ...this.passwordOption(),
             opening_balance: parseMoneyField(this.openingBalance()) ?? undefined,
             closing_balance: parseMoneyField(this.closingBalance()) ?? undefined,
-            ...(this.includeSimilar() && { include_similar: true }),
+            ...(this.includeSimilar() && {
+              include_similar: true,
+              similar_seen: preview.statement.similar,
+            }),
           },
         ),
       );

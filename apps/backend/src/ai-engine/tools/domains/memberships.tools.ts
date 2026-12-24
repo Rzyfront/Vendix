@@ -6,6 +6,8 @@ import {
 import { MembershipsService } from '../../../domains/store/memberships/memberships.service';
 import { MembershipAccessService } from '../../../domains/store/membership-access/membership-access.service';
 import { MembershipPlansService } from '../../../domains/store/membership-plans/membership-plans.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { pageInfo } from '../tool-page';
 
 /**
  * Familia memberships de Vex (paso 8 del plan vex-agent).
@@ -47,11 +49,6 @@ const MEMBERSHIP_STATUSES = [
 ] as const;
 const CREDENTIAL_TYPES = ['qr', 'pin', 'external_ref'] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -66,7 +63,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'memberships'));
     }
   };
 
@@ -96,6 +93,60 @@ function toPositiveInt(value: unknown): number | null {
   return n;
 }
 
+/** Plan sin texto largo ni configuración; se piden con `detail`. */
+function projectPlan(plan: Record<string, any>, detail: boolean) {
+  return {
+    id: plan.id,
+    code: plan.code,
+    name: plan.name,
+    kind: plan.kind,
+    price: plan.price,
+    currency: plan.currency,
+    duration_days: plan.duration_days,
+    is_active: plan.is_active,
+    ...(detail && {
+      description: plan.description,
+      features: plan.features,
+      product_id: plan.product_id,
+    }),
+  };
+}
+
+/** Membresía sin datos de contacto del socio salvo que se pidan. */
+function projectMembership(row: Record<string, any>, detail: boolean) {
+  const customer = row.customer;
+  return {
+    id: row.id,
+    customer_id: row.customer_id,
+    plan_id: row.plan_id,
+    kind: row.kind,
+    status: row.status,
+    period_start: row.period_start,
+    period_end: row.period_end,
+    auto_renew: row.auto_renew,
+    plan: row.plan,
+    customer: customer && {
+      id: customer.id,
+      name: `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim(),
+      ...(detail && { email: customer.email, phone: customer.phone }),
+    },
+    ...(detail && { notes: row.notes }),
+  };
+}
+
+/** «Hay más» de una lista que ya viene paginada por el servicio. */
+function metaPage(
+  shown: number,
+  meta: { total: number; page: number; limit: number },
+) {
+  return pageInfo({
+    shown,
+    total: meta.total,
+    offset: (meta.page - 1) * meta.limit,
+    next: `page=${meta.page + 1}`,
+  });
+}
+
 export function createMembershipTools(
   deps: MembershipToolDeps,
 ): RegisteredTool[] {
@@ -107,14 +158,19 @@ export function createMembershipTools(
       domain: 'memberships',
       readOnly: true,
       description:
-        'Lista los planes de membresía de la tienda con paginación (page, limit máx 100). Úsala para "qué planes hay" o como lectura habilitante antes de proponer sell_membership.',
+        'Muestra los planes de membresía con precio, duración y si están activos. Úsala para «qué planes tengo» o para elegir el plan antes de vender una membresía. No la uses para ver quién está inscrito (list_memberships) ni para vender una (sell_membership). No tiene requisitos. Devuelve los planes por páginas (10 por defecto, máximo 100) con el total; la descripción y los beneficios salen con detail=true.',
       parameters: {
         type: 'object',
         properties: {
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
-            description: 'Filas por página (por defecto 10, máx 100).',
+            description: 'Filas por página (por defecto 10, máximo 100).',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'Incluye descripción y beneficios (por defecto false).',
           },
         },
       },
@@ -124,7 +180,13 @@ export function createMembershipTools(
           page: clampPage(args.page),
           limit: clampLimit(args.limit),
         } as any);
-        return result as unknown as Record<string, any>;
+        return {
+          data: (result.data as unknown as Record<string, any>[]).map((plan) =>
+            projectPlan(plan, args.detail === true),
+          ),
+          meta: result.meta,
+          ...metaPage(result.data.length, result.meta),
+        };
       }),
     },
 
@@ -135,7 +197,7 @@ export function createMembershipTools(
       domain: 'memberships',
       readOnly: true,
       description:
-        'Lista membresías con filtros opcionales (search, status, customer_id, plan_id) y paginación (page, limit máx 100). Úsala para "quién está activo" o como lectura habilitante antes de proponer sell_membership.',
+        'Muestra las membresías de los socios. Úsala para «quién está activo» o «qué membresía tiene Marta». No la uses para ver qué planes se ofrecen (list_membership_plans) ni para registrar un ingreso (checkin_member). No tiene requisitos. Devuelve por páginas (10 por defecto, máximo 100) socio, plan, estado y vigencia, con el total; correo, teléfono y notas solo con detail=true.',
       parameters: {
         type: 'object',
         properties: {
@@ -150,7 +212,12 @@ export function createMembershipTools(
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
-            description: 'Filas por página (por defecto 10, máx 100).',
+            description: 'Filas por página (por defecto 10, máximo 100).',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'Incluye correo, teléfono y notas (por defecto false).',
           },
         },
       },
@@ -175,14 +242,23 @@ export function createMembershipTools(
             if (id === null) {
               return {
                 error: `${key} inválido: ${String(args[key])}.`,
-                next_step: 'Pasa el ID numérico.',
+                next_step:
+                  key === 'plan_id'
+                    ? 'Toma el id de list_membership_plans.'
+                    : 'Toma el id del cliente con find_customer.',
               };
             }
             query[key] = id;
           }
         }
         const result = await deps.membershipsService.findAll(query as any);
-        return result as unknown as Record<string, any>;
+        return {
+          data: (result.data as unknown as Record<string, any>[]).map((row) =>
+            projectMembership(row, args.detail === true),
+          ),
+          meta: result.meta,
+          ...metaPage(result.data.length, result.meta),
+        };
       }),
     },
 
@@ -193,13 +269,18 @@ export function createMembershipTools(
       domain: 'memberships',
       readOnly: true,
       description:
-        'Lee el detalle de una membresía: estado, plan, vigencia y cliente.',
+        'Muestra una membresía en detalle. Úsala para «cuándo vence la membresía de Juan» o «en qué estado está». No la uses para buscarla por nombre (list_memberships) ni para registrar un ingreso (checkin_member). Requiere el id de la membresía. Devuelve estado, plan, vigencia y socio; correo, teléfono y notas solo con detail=true.',
       parameters: {
         type: 'object',
         properties: {
           membership_id: {
             type: 'number',
             description: 'ID de la membresía.',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'Incluye correo, teléfono y notas (por defecto false).',
           },
         },
         required: ['membership_id'],
@@ -210,11 +291,14 @@ export function createMembershipTools(
         if (id === null) {
           return {
             error: `membership_id inválido: ${String(args.membership_id)}.`,
-            next_step: 'Pasa el ID numérico de la membresía.',
+            next_step: 'Toma el id de la membresía con list_memberships.',
           };
         }
         const found = await deps.membershipsService.findOne(id);
-        return found as unknown as Record<string, any>;
+        return projectMembership(
+          found as unknown as Record<string, any>,
+          args.detail === true,
+        );
       }),
     },
 
@@ -224,7 +308,7 @@ export function createMembershipTools(
       version: '1',
       domain: 'memberships',
       description:
-        'Vende una membresía (customer_id + plan_id; opcionales period_start YYYY-MM-DD, auto_renew, notes). Nace en pending_payment: no hay membresía viva sin pago; el cobro la activa. Cadena: list_membership_plans para elegir el plan.',
+        'Vende una membresía a un cliente de la tienda. Úsala para «véndele el plan mensual a Marta». No la uses para ver los planes (list_membership_plans) ni para registrar un ingreso (checkin_member). Requiere que la persona ya sea cliente de la tienda (find_customer) y un plan de la tienda (list_membership_plans). Nace pendiente de pago y solo se activa al cobrarla: no hay membresía activa sin pago. Devuelve la membresía creada.',
       parameters: {
         type: 'object',
         properties: {
@@ -239,7 +323,7 @@ export function createMembershipTools(
           },
           auto_renew: {
             type: 'boolean',
-            description: 'Renovación automática (opcional).',
+            description: 'Renovación automática (por defecto false).',
           },
           notes: { type: 'string', description: 'Notas (opcional).' },
         },
@@ -252,7 +336,7 @@ export function createMembershipTools(
         if (customer_id === null) {
           return previewError(
             'Vender membresía',
-            'customer_id inválido: consigue el cliente en el módulo de clientes.',
+            'customer_id inválido: busca el cliente con find_customer.',
           );
         }
         const plan_id = toPositiveInt(args?.plan_id);
@@ -271,7 +355,7 @@ export function createMembershipTools(
         } catch (error: any) {
           return previewError(
             'Vender membresía',
-            `No se pudo leer el plan #${plan_id}: ${describeError(error)}.`,
+            `No se pudo leer el plan #${plan_id}: ${toolErrorMessage(error)}. Revisa los planes con list_membership_plans.`,
           );
         }
         return {
@@ -293,7 +377,7 @@ export function createMembershipTools(
             },
           ],
           message:
-            'La membresía nace en pending_payment; el cobro la activa.',
+            'La membresía queda pendiente de pago; el cobro la activa. La persona debe ser cliente de la tienda.',
           domain: 'memberships',
         };
       },
@@ -302,7 +386,7 @@ export function createMembershipTools(
         if (customer_id === null) {
           return {
             error: 'customer_id inválido.',
-            next_step: 'Pasa el ID numérico del cliente.',
+            next_step: 'Toma el id del cliente con find_customer.',
           };
         }
         const plan_id = toPositiveInt(args?.plan_id);
@@ -318,12 +402,23 @@ export function createMembershipTools(
             dto[key] = args[key];
           }
         }
-        const created = await deps.membershipsService.create(dto as any);
-        const row = created as unknown as Record<string, any>;
+        let created: unknown;
+        try {
+          created = await deps.membershipsService.create(dto as any);
+        } catch (error: any) {
+          // 404 = el cliente o el plan no son de esta tienda; nada se creó.
+          if (error?.getStatus?.() !== 404) throw error;
+          return {
+            ...toolFailure(error, 'memberships'),
+            next_step:
+              'Confirma el cliente con find_customer y el plan con list_membership_plans.',
+          };
+        }
+        const row = created as Record<string, any>;
         return {
           resumen: `Membresía #${row.id ?? '?'} vendida (pending_payment).`,
           membership_id: row.id,
-          resultado: row,
+          resultado: projectMembership(row, false),
         };
       }),
     },
@@ -334,7 +429,7 @@ export function createMembershipTools(
       version: '1',
       domain: 'memberships',
       description:
-        'Registra el ingreso de un socio validando su credencial (credential_type qr|pin|external_ref + credential_value exacto; device_id opcional). Responde granted o el motivo de rechazo y deja el ingreso en la bitácora. Escribe bitácora y ocupación: exige confirmación.',
+        'Registra el ingreso de un socio validando su credencial. Úsala para «marca la entrada con este PIN». No la uses para consultar la membresía (get_membership) ni para vender una (sell_membership). Requiere el valor exacto de una credencial activa y una membresía activa y vigente; el plan puede limitar horario, número de ingresos o reingreso. Cada intento queda en la bitácora y, si entra, cuenta en el aforo, por eso pide confirmación. Devuelve si entra o el motivo del rechazo.',
       parameters: {
         type: 'object',
         properties: {
@@ -349,7 +444,7 @@ export function createMembershipTools(
           },
           device_id: {
             type: 'string',
-            description: 'ID del dispositivo lector (opcional).',
+            description: 'ID del lector (opcional).',
           },
         },
         required: ['credential_type', 'credential_value'],
@@ -405,7 +500,7 @@ export function createMembershipTools(
         ) {
           return {
             error: 'credential_type debe ser qr, pin o external_ref.',
-            next_step: 'Pasa el tipo de credencial presentada.',
+            next_step: 'Pregunta qué credencial presentó la persona.',
           };
         }
         if (
@@ -414,7 +509,7 @@ export function createMembershipTools(
         ) {
           return {
             error: 'credential_value es obligatorio.',
-            next_step: 'Pasa el valor exacto de la credencial.',
+            next_step: 'Pide el valor exacto de la credencial.',
           };
         }
         const dto: Record<string, any> = {
@@ -431,9 +526,16 @@ export function createMembershipTools(
         return {
           resumen: granted
             ? `Ingreso concedido (${row.member_name ?? row.customer_name ?? 'socio'}).`
-            : `Ingreso denegado: ${row.result ?? row.reason ?? 'sin motivo'}.`,
+            : `Ingreso denegado: ${row.reason ?? row.result ?? 'sin motivo'}.`,
           granted,
-          resultado: row,
+          resultado: {
+            result: row.result,
+            reason: row.reason,
+            customer_id: row.customer_id,
+            membership_id: row.membership_id,
+            warning: row.warning,
+            re_entry_minutes: row.re_entry_minutes,
+          },
         };
       }),
     },

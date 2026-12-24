@@ -21,6 +21,12 @@ const VALID_TRANSITIONS: Record<EntryStatus, EntryStatus[]> = {
   voided: [],
 };
 
+const STATUS_LABEL: Record<string, string> = {
+  draft: 'en borrador',
+  posted: 'contabilizado',
+  voided: 'anulado',
+};
+
 const ENTRY_INCLUDE = {
   accounting_entry_lines: {
     include: {
@@ -147,7 +153,10 @@ export async function voidEntryWithReversal(
   // ve la conciliación que se haya completado al mismo tiempo.
   const reconciled = await tx.bank_reconciliation_matches.findFirst({
     where: {
-      accounting_entry_id: entry.id,
+      OR: [
+        { accounting_entry_id: entry.id },
+        { items: { some: { accounting_entry_id: entry.id } } },
+      ],
       reconciliation: { status: 'completed', closing_basis: { not: null } },
     },
     select: { id: true },
@@ -281,8 +290,9 @@ export class JournalEntryFlowService {
       VALID_TRANSITIONS[current_status as EntryStatus] || [];
     if (!valid_targets.includes(target_status)) {
       throw new ConflictException(
-        `Invalid status transition: cannot change from '${current_status}' to '${target_status}'. ` +
-          `Valid transitions from '${current_status}': [${valid_targets.join(', ') || 'none (terminal state)'}]`,
+        target_status === 'posted'
+          ? `Solo se contabilizan asientos en borrador y este está ${STATUS_LABEL[current_status] ?? current_status}.`
+          : `Solo se anulan asientos contabilizados y este está ${STATUS_LABEL[current_status] ?? current_status}.`,
       );
     }
   }
@@ -300,14 +310,15 @@ export class JournalEntryFlowService {
     if (Math.abs(total_debit - total_credit) > 0.001) {
       throw new VendixHttpException(
         ErrorCodes.ACC_VALIDATE_001,
-        `Cannot post: total debit (${total_debit}) does not equal total credit (${total_credit})`,
+        `El asiento no cuadra: débitos ${formatMoney(total_debit)} y créditos ${formatMoney(total_credit)}.`,
       );
     }
 
     // Validate fiscal period is open
     if (entry.fiscal_period.status !== 'open') {
-      throw new ConflictException(
-        `Cannot post entry: fiscal period '${entry.fiscal_period.name}' is '${entry.fiscal_period.status}'`,
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_NOT_OPEN,
+        `El asiento no se puede contabilizar: el periodo «${entry.fiscal_period.name}» no está abierto.`,
       );
     }
 

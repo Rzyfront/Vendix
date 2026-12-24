@@ -126,6 +126,12 @@ const STATUS_LABEL: Record<string, string> = {
 const OPPORTUNITY_NEXT_STEP =
   'Usa list_crm_opportunities para obtener el id de la oportunidad.';
 
+const READ_NEXT_STEP =
+  'Revisa con get_crm_pipeline que el embudo exista; si la tienda no tiene ninguno, se crea en el módulo CRM.';
+
+const CHECK_NEXT_STEP =
+  'Revisa con list_crm_opportunities cómo quedó la oportunidad y con get_crm_pipeline las etapas disponibles.';
+
 export function createCrmPipelineTools(
   deps: CrmPipelineToolDeps,
 ): RegisteredTool[] {
@@ -151,19 +157,19 @@ export function createCrmPipelineTools(
     domain: CRM_TOOL_DOMAIN,
     version: '1',
     description:
-      'Consulta el embudo de ventas (pipeline) del CRM: etapas con su tipo (abierta/ganada/perdida) y probabilidad, y por etapa cuántas oportunidades hay y su monto total. Úsalo para "cómo va el embudo" o "cuántas oportunidades hay en negociación". Para ver las oportunidades una por una (con sus ids) usa list_crm_opportunities.',
+        'Muestra el embudo de ventas del CRM: cada etapa con su tipo (abierta, ganada o perdida), su probabilidad, cuántas oportunidades tiene y cuánto suman. Úsala para «cómo va el embudo» o «cuántas oportunidades hay en negociación». No la uses para ver las oportunidades una por una con sus ids (list_crm_opportunities). Requiere que la tienda tenga al menos un embudo de ventas. Devuelve el embudo consultado, la lista de embudos de la tienda y las etapas con sus conteos y montos, y avisa si el tablero llegó a su tope y los totales pueden estar incompletos.',
     parameters: {
       type: 'object',
       properties: {
         pipeline_id: {
           type: 'integer',
           description:
-            'Pipeline a consultar. Si se omite, el predeterminado de la tienda.',
+            'Id del embudo a consultar. Si se omite, el predeterminado de la tienda.',
         },
         owner: {
           type: 'string',
           description:
-            '"me" para solo mis oportunidades, o el id de un vendedor.',
+            '"me" para solo mis oportunidades, o el id de un vendedor. Sin valor, todas las que puedes ver.',
         },
       },
     },
@@ -216,7 +222,7 @@ export function createCrmPipelineTools(
             : undefined,
         );
       } catch (error) {
-        return crmToolFailure('consultar el embudo', error);
+        return crmToolFailure('consultar el embudo', error, READ_NEXT_STEP);
       }
     },
   };
@@ -227,14 +233,18 @@ export function createCrmPipelineTools(
     domain: CRM_TOOL_DOMAIN,
     version: '1',
     description:
-      'Lista oportunidades del CRM con su id, título, cliente, monto, etapa, estado, responsable y fecha de cierre esperada. Úsalo para encontrar el id de una oportunidad antes de moverla, ganarla o perderla, o para ver las oportunidades de un cliente. Filtros opcionales: customer_id (obtenlo con find_customer), status, stage_id (obtenlo con get_crm_pipeline), pipeline_id, owner, q.',
+        'Lista las oportunidades de venta del CRM y permite filtrarlas por cliente, estado, etapa, embudo, responsable o texto. Úsala para «qué oportunidades tiene Ana» o «cuál es el id de la venta que voy a mover». No la uses para el resumen por etapas del embudo (get_crm_pipeline) ni para buscar un cliente (find_customer). Requiere que la tienda tenga al menos un embudo de ventas. Devuelve hasta 25 oportunidades (máximo 50) con id, título, cliente, monto, etapa, estado, responsable y fecha de cierre esperada, el total encontrado y un aviso si la lista está recortada; el tablero revisa como máximo 500 oportunidades antes de filtrar.',
     parameters: {
       type: 'object',
       properties: {
         customer_id: { type: 'integer', description: 'Id del cliente.' },
-        status: { type: 'string', enum: ['open', 'won', 'lost'] },
+        status: {
+          type: 'string',
+          enum: ['open', 'won', 'lost'],
+          description: 'open = abierta, won = ganada, lost = perdida.',
+        },
         stage_id: { type: 'integer', description: 'Id de la etapa.' },
-        pipeline_id: { type: 'integer', description: 'Id del pipeline.' },
+        pipeline_id: { type: 'integer', description: 'Id del embudo.' },
         owner: {
           type: 'string',
           description: '"me" o el id del vendedor responsable.',
@@ -297,7 +307,11 @@ export function createCrmPipelineTools(
             : undefined,
         );
       } catch (error) {
-        return crmToolFailure('listar las oportunidades', error);
+        return crmToolFailure(
+          'listar las oportunidades',
+          error,
+          READ_NEXT_STEP,
+        );
       }
     },
   };
@@ -328,18 +342,21 @@ export function createCrmPipelineTools(
     domain: CRM_TOOL_DOMAIN,
     version: '1',
     description:
-      'Crea una oportunidad de venta para un cliente en el embudo del CRM. Úsalo cuando pidan "abre una oportunidad para Ana por $2.000.000". Antes obtén customer_id con find_customer y, si piden una etapa concreta, stage_id con get_crm_pipeline; sin etapa entra en la primera etapa abierta del pipeline. Si no se indica responsable, queda a nombre de quien la crea.',
+        'Abre una oportunidad de venta para un cliente en el embudo del CRM. Úsala para «abre una oportunidad para Ana por $2.000.000». No la uses para mover una que ya existe (move_crm_opportunity) ni para cerrarla (set_crm_opportunity_result). Requiere un cliente de la tienda (find_customer) y un embudo con una etapa abierta activa; si piden una etapa concreta, tómala de get_crm_pipeline, y no puede empezar en una etapa de perdida. Sin etapa entra en la primera etapa abierta y sin responsable queda a nombre de quien la crea. Devuelve la oportunidad creada.',
     parameters: {
       type: 'object',
       properties: {
         customer_id: { type: 'integer', description: 'Id del cliente.' },
-        title: { type: 'string', description: 'Título (máx. 160).' },
+        title: { type: 'string', description: 'Título (máximo 160 caracteres).' },
         amount: { type: 'number', description: 'Monto estimado.' },
         currency: {
           type: 'string',
           description: 'Moneda ISO de 3 letras, p. ej. COP.',
         },
-        pipeline_id: { type: 'integer' },
+        pipeline_id: {
+          type: 'integer',
+          description: 'Id del embudo. Sin valor, el predeterminado.',
+        },
         stage_id: { type: 'integer', description: 'Etapa inicial.' },
         owner_user_id: {
           type: 'integer',
@@ -401,13 +418,13 @@ export function createCrmPipelineTools(
           if (dto.pipeline_id && stage.pipeline_id !== dto.pipeline_id) {
             return crmPreviewError(
               target,
-              'La etapa no pertenece al pipeline indicado.',
+              'La etapa no pertenece al pipeline indicado. Consulta las etapas de ese embudo con get_crm_pipeline.',
             );
           }
           if (stage.kind === 'lost') {
             return crmPreviewError(
               target,
-              'Una oportunidad nueva no puede empezar en una etapa de perdida.',
+              'Una oportunidad nueva no puede empezar en una etapa de perdida. Elige una etapa abierta con get_crm_pipeline.',
             );
           }
           stageName = stage.name;
@@ -468,7 +485,12 @@ export function createCrmPipelineTools(
       const store = requireStoreId(context);
       if (!store.ok) return crmToolError(store.message);
       const parsed = parseCreate(args);
-      if (!parsed.ok) return crmToolError(parsed.message);
+      if (!parsed.ok) {
+        return crmToolError(
+          parsed.message,
+          'El cliente se obtiene con find_customer y la etapa con get_crm_pipeline.',
+        );
+      }
       try {
         const created = (await crmPipelineService.create(
           parsed.dto,
@@ -478,7 +500,11 @@ export function createCrmPipelineTools(
           { opportunity: compactOpportunity(created) },
         );
       } catch (error) {
-        return crmToolFailure('crear la oportunidad', error);
+        return crmToolFailure(
+          'crear la oportunidad',
+          error,
+          CHECK_NEXT_STEP,
+        );
       }
     },
   };
@@ -496,7 +522,7 @@ export function createCrmPipelineTools(
     domain: CRM_TOOL_DOMAIN,
     version: '1',
     description:
-      'Mueve una oportunidad a otra etapa de su mismo pipeline. Úsalo para "pasa la oportunidad de Ana a negociación". Antes obtén opportunity_id con list_crm_opportunities y stage_id con get_crm_pipeline. Mover a una etapa de ganada o perdida la cierra (la perdida exige lost_reason); mover una cerrada a una etapa abierta la reabre. Para cerrar sin elegir etapa usa set_crm_opportunity_result.',
+        'Pasa una oportunidad a otra etapa de su mismo embudo. Úsala para «pasa la oportunidad de Ana a negociación». No la uses para cerrar como ganada o perdida sin elegir etapa (set_crm_opportunity_result) ni para crear una nueva (create_crm_opportunity). Requiere el id de la oportunidad (list_crm_opportunities) y una etapa activa del mismo embudo (get_crm_pipeline); pasar a una etapa de perdida exige el motivo. Mover a una etapa de ganada o perdida la cierra, y mover una cerrada a una etapa abierta la reabre. Devuelve la oportunidad en su nueva etapa.',
     parameters: {
       type: 'object',
       properties: {
@@ -550,13 +576,13 @@ export function createCrmPipelineTools(
         if (to.pipeline_id !== current.pipeline_id || to.is_active === false) {
           return crmPreviewError(
             label,
-            `La etapa "${to.name}" no pertenece al pipeline de la oportunidad o está desactivada.`,
+            `La etapa "${to.name}" no pertenece al pipeline de la oportunidad o está desactivada. Elige una etapa de su embudo con get_crm_pipeline.`,
           );
         }
         if (to.id === current.stage_id) {
           return crmPreviewError(
             label,
-            `La oportunidad ya está en la etapa "${to.name}".`,
+            `La oportunidad ya está en la etapa "${to.name}". No hay nada que mover; elige otra con get_crm_pipeline.`,
           );
         }
         if (
@@ -610,7 +636,12 @@ export function createCrmPipelineTools(
       const id = readOpportunityId(args);
       if (!id.ok) return crmToolError(id.message, OPPORTUNITY_NEXT_STEP);
       const parsed = parseMove(args);
-      if (!parsed.ok) return crmToolError(parsed.message);
+      if (!parsed.ok) {
+        return crmToolError(
+          parsed.message,
+          'La etapa destino se obtiene con get_crm_pipeline.',
+        );
+      }
       try {
         // The service re-reads visibility and stage rules; the preview is only a projection.
         const moved = (await crmPipelineService.move(
@@ -622,7 +653,11 @@ export function createCrmPipelineTools(
           { opportunity: compactOpportunity(moved) },
         );
       } catch (error) {
-        return crmToolFailure('mover la oportunidad', error);
+        return crmToolFailure(
+          'mover la oportunidad',
+          error,
+          CHECK_NEXT_STEP,
+        );
       }
     },
   };
@@ -659,7 +694,7 @@ export function createCrmPipelineTools(
     domain: CRM_TOOL_DOMAIN,
     version: '1',
     description:
-      'Cierra una oportunidad como ganada o perdida sin elegir etapa. Úsalo para "marca como ganada la venta de Ana" o "se perdió la oportunidad de Luis porque compró con otro". Antes obtén opportunity_id con list_crm_opportunities. Perdida exige lost_reason. Se puede reabrir moviéndola a una etapa abierta con move_crm_opportunity.',
+        'Cierra una oportunidad como ganada o perdida sin elegir etapa. Úsala para «marca como ganada la venta de Ana» o «perdimos la de Luis porque compró con otro». No la uses para pasarla a una etapa concreta ni para reabrirla (move_crm_opportunity). Requiere el id de la oportunidad (list_crm_opportunities), que el embudo tenga una etapa activa de ganada o de perdida según el caso y que no esté ya en ese resultado; perdida exige el motivo. Se puede reabrir moviéndola a una etapa abierta. Devuelve la oportunidad cerrada.',
     parameters: {
       type: 'object',
       properties: {
@@ -704,7 +739,7 @@ export function createCrmPipelineTools(
         if (current.status === parsed.result) {
           return crmPreviewError(
             label,
-            `La oportunidad ya está ${STATUS_LABEL[current.status]}.`,
+            `La oportunidad ya está ${STATUS_LABEL[current.status]}. No hay nada que cambiar; para reabrirla usa move_crm_opportunity.`,
           );
         }
         const pipelines =
@@ -717,7 +752,7 @@ export function createCrmPipelineTools(
         if (!closing) {
           return crmPreviewError(
             label,
-            'El pipeline no tiene una etapa activa de ganado o perdido.',
+            'El pipeline no tiene una etapa activa de ganado o perdido. La persona la activa en el módulo CRM, en las etapas del embudo.',
           );
         }
         const changes: ToolPreview['changes'] = [
@@ -765,7 +800,12 @@ export function createCrmPipelineTools(
       const id = readOpportunityId(args);
       if (!id.ok) return crmToolError(id.message, OPPORTUNITY_NEXT_STEP);
       const parsed = parseResult(args);
-      if (!parsed.ok) return crmToolError(parsed.message);
+      if (!parsed.ok) {
+        return crmToolError(
+          parsed.message,
+          'Pregunta a la persona si la venta se ganó o se perdió y, si se perdió, por qué.',
+        );
+      }
       try {
         // win/lose audit the status change in the service: no extra audit row.
         const closed = (
@@ -778,7 +818,11 @@ export function createCrmPipelineTools(
           { opportunity: compactOpportunity(closed) },
         );
       } catch (error) {
-        return crmToolFailure('cerrar la oportunidad', error);
+        return crmToolFailure(
+          'cerrar la oportunidad',
+          error,
+          CHECK_NEXT_STEP,
+        );
       }
     },
   };

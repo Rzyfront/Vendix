@@ -200,6 +200,8 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
 
       expect(answer).toEqual({
         resumen: '1 planilla(s) de 1 en total',
+        total: 1,
+        has_more: false,
         pagina: 1,
         paginas: 1,
         planillas: [
@@ -258,6 +260,27 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         por_cobrar: 430000,
         cobrado: 0,
       });
+    });
+
+    it('tope: dice el total real y cómo seguir', async () => {
+      const { tools } = buildTools({
+        dispatchRoutesService: {
+          findAll: jest.fn().mockResolvedValue({
+            data: [ROUTE_DRAFT],
+            pagination: { total: 30, page: 1, limit: 1, totalPages: 30 },
+          }),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'list_dispatch_routes').handler!(
+          { limit: 1 },
+          CONTEXT,
+        ),
+      );
+
+      expect(answer.total).toBe(30);
+      expect(answer.has_more).toBe(true);
+      expect(answer.aviso).toMatch(/page=2/);
     });
 
     it('happy: include_stats/include_monitor agregan secciones', async () => {
@@ -1254,6 +1277,10 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
           },
         ],
         entregadas: 1,
+        total: 1,
+        has_more: false,
+        total_sin_ubicar: 1,
+        hay_mas_sin_ubicar: false,
         sin_ubicar: [
           { dispatch_note_id: 104, customer_address: 'Vereda El Hato' },
         ],
@@ -1330,6 +1357,28 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         { product: 'Arroz 5kg', quantity: 10 },
       ]);
       expect(answer.next_step).toMatch(/manage_dispatch_route/);
+    });
+
+    it('tope: el detalle corta en 50 líneas y lo dice', async () => {
+      const findOne = jest.fn().mockResolvedValue({
+        ...NOTE_FULL,
+        dispatch_note_items: Array.from({ length: 60 }, (_, index) => ({
+          product_id: index + 1,
+          product_name: `Producto ${index + 1}`,
+          dispatched_quantity: '1',
+        })),
+      });
+      const { tools } = buildTools({ dispatchNotesService: { findOne } });
+      const answer = JSON.parse(
+        await getTool(tools, 'list_dispatch_notes').handler!(
+          { dispatch_note_id: 101 },
+          CONTEXT,
+        ),
+      );
+
+      expect(answer.remision.items).toHaveLength(50);
+      expect(answer.total).toBe(60);
+      expect(answer.has_more).toBe(true);
     });
 
     it('sad: status inválido no toca el servicio', async () => {

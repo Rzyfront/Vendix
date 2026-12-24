@@ -187,6 +187,41 @@ describe('cash-register.tools · caja', () => {
     expect(out.has_more).toBe(true);
   });
 
+  it('list_cash_sessions dice el total real y que hay más', async () => {
+    const { deps, byName } = buildTools();
+    deps.sessionsService.findAll.mockResolvedValue({
+      data: [{ ...OPEN, ai_summary: 'texto largo', summary: { a: 1 } }],
+      meta: { total: 30, page: 1, limit: 1 },
+    });
+    const out = await run(byName.list_cash_sessions, { limit: 1 });
+    expect(out.total).toBe(30);
+    expect(out.has_more).toBe(true);
+    expect(out.aviso).toContain('page=2');
+    expect(out.summary).toContain('30');
+    expect(out.data).toEqual([OPEN]);
+  });
+
+  it('get_cash_session_close_report acota entradas y deja el consolidado para detail', async () => {
+    const { deps, byName } = buildTools();
+    deps.sessionsService.getCloseReport = jest.fn().mockResolvedValue({
+      inflows: Array.from({ length: 60 }, (_, i) => ({ id: i + 1 })),
+      outflows: [],
+      consolidated: { rows: [] },
+    });
+    const out = await run(byName.get_cash_session_close_report, {
+      session_id: 5,
+    });
+    expect(out.inflows).toHaveLength(50);
+    expect(out.inflows_total).toBe(60);
+    expect(out.consolidated).toBeUndefined();
+    expect(out.secciones_con_detail).toEqual(['consolidated']);
+    const full = await run(byName.get_cash_session_close_report, {
+      session_id: 5,
+      detail: true,
+    });
+    expect(full.consolidated).toEqual({ rows: [] });
+  });
+
   describe('list_cash_session_movements con cierre ciego (QUI-1171)', () => {
     const ROWS = [
       { id: 1, type: 'sale', amount: 850000 },
@@ -483,7 +518,7 @@ describe('cash-register.tools · caja', () => {
   });
 
   it.each([
-    ['CASH_MOVEMENT_NOTES_REQUIRED_001', /exige el motivo/],
+    ['CASH_MOVEMENT_NOTES_REQUIRED_001', /necesita el motivo/],
     ['CASH_MOVEMENT_FOREIGN_SESSION_001', /la abrió otra persona/],
     ['CASH_MOVEMENT_AMOUNT_INVALID_001', /máximo 2 decimales/],
   ] as const)(

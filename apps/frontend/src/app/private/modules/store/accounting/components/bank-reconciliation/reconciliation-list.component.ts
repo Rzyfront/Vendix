@@ -1,5 +1,6 @@
 import {Component, inject, signal, computed, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { catchError, map, of, switchMap } from 'rxjs';
 import { DatePipe } from '@angular/common';
 import { Router } from '@angular/router';
 import { FormsModule } from '@angular/forms';
@@ -493,7 +494,20 @@ export class ReconciliationListComponent {
           statement_balance !== null && { statement_balance }),
         ...(this.newFlow() && opening_balance !== null && { opening_balance }),
       })
-      .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      .pipe(
+        // Abre ya cruzada. Si no se puede (falta la cuenta contable), la
+        // revisión dice por qué.
+        switchMap((created) =>
+          this.newFlow()
+            ? this.reconciliationService.runAutoMatch(created.data.id).pipe(
+                map(() => created),
+                catchError(() => of(created)),
+              )
+            : of(created),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
         next: (res) => {
           this.creating.set(false);
           this.isCreateModalOpen.set(false);

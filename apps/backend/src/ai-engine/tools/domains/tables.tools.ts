@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { TablesService } from '../../../domains/store/tables/tables.service';
 import { TableSessionsService } from '../../../domains/store/tables/table-sessions.service';
 import { SplitOrderService } from '../../../domains/store/tables/split-order.service';
@@ -23,6 +22,8 @@ import {
 import { EcommerceTablesService } from '../../../domains/ecommerce/tables/ecommerce-tables.service';
 import { RequestBillDto } from '../../../domains/ecommerce/tables/dto/request-bill.dto';
 import { RequestSplitDto } from '../../../domains/ecommerce/tables/dto/request-split.dto';
+import { describeToolError } from '../tool-error-guide';
+import { pageInfo, pageParameters, pageRows } from '../tool-page';
 
 export interface TablesToolDeps {
   tablesService: TablesService;
@@ -49,19 +50,6 @@ function noStore(what: string): string {
   return guidedError(
     `Sin tienda en contexto: ${what} siempre vive dentro de una tienda.`,
   );
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -122,7 +110,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
       domain: 'tables',
       readOnly: true,
       description:
-        'Lee las mesas de la tienda: sin filtros devuelve el plano completo (zona, estado, capacidad, posición) con conteo por estado; con zone/status/search pagina el listado; con table_id devuelve el detalle de UNA mesa con su sesión activa y su QR (URL pública + imagen). Es la lectura habilitante antes de manage_tables y manage_table_session.',
+        'Muestra las mesas del restaurante con su zona, estado y capacidad. Úsala para «¿qué mesas están libres?» o «dame el QR de la mesa 4»; léela antes de manage_tables y manage_table_session. No la uses para crear o editar mesas (manage_tables) ni para abrir o cerrar la cuenta (manage_table_session). No tiene requisitos, salvo que el QR de una mesa exige el dominio de la tienda en línea activo. Devuelve sin filtros el plano con conteo por estado; con zone, status o search el listado por páginas; con table_id una mesa con su sesión activa y su QR (el código de la mesa va en public_url después de ?mesa=). Trae total y has_more. Ejemplo: {"status":"available"}',
       parameters: {
         type: 'object',
         properties: {
@@ -147,7 +135,8 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
-            description: 'Filas por página (por defecto 50, máximo 100).',
+            description:
+              'Filas por página (por defecto 50 con filtros y 100 en el plano; máximo 100).',
           },
         },
       },
@@ -161,13 +150,17 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
         ) {
           return guidedError(
             `status "${status}" inválido. Usa uno de: ${TABLE_STATUS_VALUES.join(', ')}.`,
+            'Repite con uno de esos estados o sin filtro.',
           );
         }
 
         try {
           const tableId = toPositiveInt(args.table_id);
           if (args.table_id !== undefined && !tableId) {
-            return guidedError('table_id inválido.');
+            return guidedError(
+              'El id de la mesa no es válido.',
+              'Lee las mesas con list_tables sin filtros.',
+            );
           }
           if (tableId) {
             const [table, qr] = await Promise.all([
@@ -220,6 +213,12 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
               resumen: `${(result.data ?? []).length} mesa(s) de ${result.meta?.total ?? 0} en total`,
               pagina: result.meta?.page ?? page,
               paginas: result.meta?.totalPages ?? 1,
+              ...pageInfo({
+                shown: (result.data ?? []).length,
+                total: Number(result.meta?.total ?? (result.data ?? []).length),
+                offset: (page - 1) * limit,
+                next: `page=${page + 1}`,
+              }),
               mesas: (result.data ?? []).map((table: any) => ({
                 table_id: table.id,
                 name: table.name,
@@ -232,13 +231,22 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
 
           const floor = await tablesService.floorMap();
           const byStatus: Record<string, number> = {};
+          const pageSize = Math.min(Math.max(Number(args.limit) || 100, 1), 100);
+          const offset = (Math.max(Number(args.page) || 1, 1) - 1) * pageSize;
+          const shown = (floor as any[]).slice(offset, offset + pageSize);
           for (const table of floor as any[]) {
             byStatus[table.status] = (byStatus[table.status] ?? 0) + 1;
           }
           return JSON.stringify({
             resumen: `Plano: ${(floor as any[]).length} mesa(s)`,
             por_estado: byStatus,
-            mesas: (floor as any[]).map((table: any) => ({
+            ...pageInfo({
+              shown: shown.length,
+              total: (floor as any[]).length,
+              offset,
+              next: `page=${offset / pageSize + 2}`,
+            }),
+            mesas: shown.map((table: any) => ({
               table_id: table.id,
               name: table.name,
               zone: table.zone ?? null,
@@ -250,10 +258,12 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             })),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude leer las mesas: ${info.message}`,
-            'Verifica el table_id con list_tables sin filtros.',
+            info.code === 'ORG_DOMAIN_001'
+              ? 'El dominio de la tienda en línea se configura en el panel; el resto de las mesas se ve con list_tables sin table_id.'
+              : 'Verifica el table_id con list_tables sin filtros.',
           );
         }
       },
@@ -265,7 +275,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'tables',
       description:
-        'Crea, edita o elimina mesas físicas: create (nombre + zona/capacidad/posición opcionales), update (cambia nombre, zona, estado, capacidad o posición) y remove (elimina; la mesa no debe tener sesión abierta). Lee PRIMERO la mesa con list_tables + table_id: el preview muestra el cambio from→to y el handler re-verifica que la mesa siga igual antes de mutar.',
+        'Crea, edita o elimina mesas del restaurante. Úsala para «crea la mesa 12 en la terraza» o «cambia la capacidad de la mesa 3». No la uses para abrir o cerrar la cuenta de una mesa (manage_table_session) ni para consultarlas (list_tables). Requiere nombre único al crear o renombrar; para eliminar, una mesa que nunca haya tenido sesiones. Lee PRIMERO la mesa con list_tables y table_id: la vista previa muestra el cambio y se revisa que la mesa siga igual antes de aplicarlo. Eliminar es irreversible. Devuelve el id de la mesa y un resumen.',
       parameters: {
         type: 'object',
         properties: {
@@ -311,7 +321,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
         if (!['create', 'update', 'remove'].includes(action)) {
           return previewError(
             'Mesas',
-            `action "${action}" inválida. Usa create, update o remove.`,
+            `La acción "${action}" no existe. Usa create, update o remove.`,
           );
         }
 
@@ -321,7 +331,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             if (!name) {
               return previewError(
                 'Creación de mesa',
-                'create exige name.',
+                'Para crear la mesa falta el nombre (name).',
               );
             }
             return {
@@ -367,7 +377,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           if (!tableId) {
             return previewError(
               'Mesas',
-              `${action} exige table_id. Lee la mesa con list_tables primero.`,
+              'Falta el id de la mesa. Léela con list_tables primero.',
             );
           }
           const table = await tablesService.findOne(tableId);
@@ -406,7 +416,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           if (!fields.length) {
             return previewError(
               label,
-              'update exige al menos un campo: name, zone, capacity, status, pos_x o pos_y.',
+              'No hay nada que cambiar: indica name, zone, capacity, status, pos_x o pos_y.',
             );
           }
           return {
@@ -421,8 +431,11 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             domain: 'tables',
           };
         } catch (error) {
-          const info = describeError(error);
-          return previewError('Mesas', info.message);
+          const info = describeToolError(error);
+          return previewError(
+            'Mesas',
+            `${info.message} Revisa las mesas con list_tables.`,
+          );
         }
       },
       handler: async (args, context) => {
@@ -456,7 +469,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           const tableId = toPositiveInt(args.table_id);
           if (!tableId) {
             return guidedError(
-              `${action} exige table_id.`,
+              'Falta el id de la mesa.',
               'Lee la mesa con list_tables y pasa su table_id.',
             );
           }
@@ -466,7 +479,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             if ((current as any)?.active_session) {
               return guidedError(
                 'La mesa abrió una sesión después de la confirmación: no la eliminé.',
-                'Cierra la sesión con manage_table_session(close) e inténtalo de nuevo.',
+                'Cierra primero la sesión con manage_table_session (action=close).',
               );
             }
             await tablesService.remove(tableId);
@@ -512,10 +525,17 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa create, update o remove.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
+          const nextStep: Record<string, string> = {
+            TABLE_DUP_NAME:
+              'Usa otro nombre; las mesas actuales se ven con list_tables.',
+            TABLE_INVALID_STATUS:
+              'Una mesa con historial no se borra: se puede editar con action=update. Mírala con list_tables.',
+          };
           return guidedError(
             `No pude gestionar la mesa: ${info.message}`,
-            'Lee la mesa con list_tables para ver su estado actual y reintenta.',
+            nextStep[info.code ?? ''] ??
+              'Lee la mesa con list_tables para ver su estado actual.',
           );
         }
       },
@@ -527,7 +547,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'tables',
       description:
-        'Opera la cuenta abierta de una mesa: open abre sesión (crea el borrador de la orden), add-items agrega platos al borrador sin disparar a cocina, close cierra la sesión sin cobrar. El cliente es opcional (cuenta anónima válida). Cerrar no cobra ni dispara: solo marca la cuenta como cerrada para que el pago siga su flujo normal.',
+        'Maneja la cuenta abierta de una mesa: abrirla, agregarle platos o cerrarla. Úsala para «abre la mesa 5 para 3 personas» o «agrega dos limonadas a la mesa 2». No la uses para dividir la cuenta (split_bill) ni para cobrarla (se cobra desde la orden en el POS). Requiere para abrir una mesa sin sesión y, si la tienda no permite ventas sin cliente, customer_id (búscalo con find_customer); para agregar o cerrar, una sesión abierta. add-items deja los platos en borrador sin mandarlos a cocina; close NO cobra ni manda nada: el cobro sigue su flujo normal. Devuelve el id de la sesión y de la orden y los avisos de existencias.',
       parameters: {
         type: 'object',
         properties: {
@@ -553,7 +573,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           customer_id: {
             type: 'number',
             description:
-              'Cliente a atar al borrador (opcional, solo open; omitir para cuenta anónima).',
+              'Cliente de la cuenta (solo open). Omítelo para cuenta sin cliente, si la tienda lo permite.',
           },
           items: {
             type: 'array',
@@ -591,7 +611,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
         if (!['open', 'add-items', 'close'].includes(action)) {
           return previewError(
             'Sesión de mesa',
-            `action "${action}" inválida. Usa open, add-items o close.`,
+            `La acción "${action}" no existe. Usa open, add-items o close.`,
           );
         }
 
@@ -601,14 +621,14 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             if (!tableId) {
               return previewError(
                 'Apertura de mesa',
-                'open exige table_id.',
+                'Para abrir falta el id de la mesa; búscalo con list_tables.',
               );
             }
             const table = await tablesService.findOne(tableId);
             if ((table as any)?.active_session) {
               return previewError(
                 `Mesa ${(table as any)?.name ?? `#${tableId}`}`,
-                'Esa mesa ya tiene una sesión abierta. Ciérrala o elige otra mesa.',
+                'Esa mesa ya tiene una sesión abierta. Ciérrala con manage_table_session (action=close) o elige otra mesa con list_tables.',
               );
             }
             const guestCount = toPositiveInt(args.guest_count);
@@ -654,14 +674,14 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           if (!sessionId) {
             return previewError(
               'Sesión de mesa',
-              `${action} exige session_id.`,
+              'Falta el id de la sesión: aparece en list_tables con el table_id de la mesa.',
             );
           }
           const session = await tableSessionsService.findOne(sessionId);
           if ((session as any)?.closed_at) {
             return previewError(
               sessionLabel(session),
-              'Esa sesión ya está cerrada: no acepta más movimientos.',
+              'Esa sesión ya está cerrada: no acepta más movimientos. Abre una nueva con action=open.',
             );
           }
 
@@ -670,7 +690,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             if (!items.length) {
               return previewError(
                 sessionLabel(session),
-                'add-items exige al menos 1 plato en items.',
+                'Falta al menos un plato en items; búscalo con find_products.',
               );
             }
             const detail = items
@@ -712,8 +732,11 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             domain: 'tables',
           };
         } catch (error) {
-          const info = describeError(error);
-          return previewError('Sesión de mesa', info.message);
+          const info = describeToolError(error);
+          return previewError(
+            'Sesión de mesa',
+            `${info.message} Revisa la mesa con list_tables.`,
+          );
         }
       },
       handler: async (args, context) => {
@@ -724,7 +747,10 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           if (action === 'open') {
             const tableId = toPositiveInt(args.table_id);
             if (!tableId) {
-              return guidedError('open exige table_id.');
+              return guidedError(
+                'Para abrir falta el id de la mesa.',
+                'Búscalo con list_tables.',
+              );
             }
             // Re-verificación: la mesa pudo ocuparse tras el preview.
             const table = await tablesService.findOne(tableId);
@@ -757,11 +783,17 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           if (action === 'add-items') {
             const sessionId = toPositiveInt(args.session_id);
             if (!sessionId) {
-              return guidedError('add-items exige session_id.');
+              return guidedError(
+                'Falta el id de la sesión.',
+                'Aparece en list_tables con el table_id de la mesa.',
+              );
             }
             const items = Array.isArray(args.items) ? args.items : [];
             if (!items.length) {
-              return guidedError('add-items exige al menos 1 plato en items.');
+              return guidedError(
+                'Falta al menos un plato en items.',
+                'Busca los platos con find_products.',
+              );
             }
             // Re-verificación: la sesión pudo cerrarse tras el preview.
             const current =
@@ -806,7 +838,10 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           if (action === 'close') {
             const sessionId = toPositiveInt(args.session_id);
             if (!sessionId) {
-              return guidedError('close exige session_id.');
+              return guidedError(
+                'Falta el id de la sesión.',
+                'Aparece en list_tables con el table_id de la mesa.',
+              );
             }
             // Re-verificación: la sesión pudo cerrarse tras el preview.
             const current =
@@ -826,10 +861,10 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           }
 
           return guidedError(
-            `action "${action}" inválida. Usa open, add-items o close.`,
+            `La acción "${action}" no existe. Usa open, add-items o close.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'TABLE_SESSION_CLOSED') {
             return guidedError(
               'La sesión ya está cerrada: no acepta más movimientos.',
@@ -838,7 +873,9 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           }
           return guidedError(
             `No pude operar la sesión: ${info.message}`,
-            'Revisa la mesa y la sesión e inténtalo de nuevo.',
+            info.code === 'TABLE_SESSION_CUSTOMER_REQUIRED'
+              ? 'Busca el cliente con find_customer y abre la mesa con su customer_id.'
+              : 'Revisa la mesa y su sesión con list_tables.',
           );
         }
       },
@@ -850,7 +887,7 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'tables',
       description:
-        'Divide la cuenta de una orden en partes pagables: items (por platos, con item_groups) o equal/custom (por monto, con n_splits y amounts opcionales). Es puramente financiero: no crea movimientos de inventario ni toca la cocina (el consumo ya ocurrió al disparar). Opcionalmente nombra cada cuenta con accounts (label, customer_id o customer_alias).',
+        'Divide la cuenta de una orden en partes para pagar por separado: por platos o por montos. Úsala para «dividan la cuenta entre 3» o «yo pago lo mío». No la uses para cobrar (se cobra desde la orden en el POS) ni para abrir o cerrar la mesa (manage_table_session). Requiere una orden con renglones que no esté cancelada ni reembolsada, sin crédito o cuotas, factura vigente, devoluciones ni pagos pendientes. Es solo financiero: no mueve inventario ni cocina. Con accounts puedes nombrar cada cuenta. Devuelve las cuentas con su total y estado de pago y lo que queda por dividir.',
       parameters: {
         type: 'object',
         properties: {
@@ -923,12 +960,15 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
         const orderId = toPositiveInt(args.order_id);
         const mode = String(args.mode ?? '');
         if (!orderId) {
-          return previewError('División de cuenta', 'order_id inválido.');
+          return previewError(
+            'División de cuenta',
+            'El id de la orden no es válido; búscala con find_order.',
+          );
         }
         if (!['items', 'equal', 'custom'].includes(mode)) {
           return previewError(
             'División de cuenta',
-            `mode "${mode}" inválido. Usa items, equal o custom.`,
+            `El modo "${mode}" no existe. Usa items, equal o custom.`,
           );
         }
 
@@ -963,8 +1003,11 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
             domain: 'tables',
           };
         } catch (error) {
-          const info = describeError(error);
-          return previewError('División de cuenta', info.message);
+          const info = describeToolError(error);
+          return previewError(
+            'División de cuenta',
+            `${info.message} Revisa la orden con get_order.`,
+          );
         }
       },
       handler: async (args, context) => {
@@ -973,7 +1016,8 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
         const mode = String(args.mode ?? '');
         if (!orderId || !['items', 'equal', 'custom'].includes(mode)) {
           return guidedError(
-            'order_id y mode (items, equal o custom) son obligatorios.',
+            'Faltan el id de la orden y el modo (items, equal o custom).',
+            'Busca la orden con find_order.',
           );
         }
 
@@ -1027,10 +1071,10 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
           );
           return JSON.stringify(splitSummary(orderId, result));
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude dividir la cuenta: ${info.message}`,
-            'La cuenta pudo cambiar tras la confirmación: revisa la orden y pide la división de nuevo.',
+            'La cuenta pudo cambiar tras la confirmación: revisa la orden con get_order antes de proponer otra división.',
           );
         }
       },
@@ -1146,26 +1190,32 @@ export function createComensalTools(
       domain: 'tables',
       readOnly: true,
       description:
-        'Lee la cuenta abierta de una mesa desde el token del QR: mesa, sesión, renglones con subtotal/impuestos/total, lo ya pagado y el saldo pendiente, más los medios de pago habilitados. Es la lectura habilitante antes de manage_comensal_request. No abre sesiones ni cobra: solo lee (deliberadamente NO resuelve el token, porque resolverlo abre sesión según el modo QR).',
+        'Muestra la cuenta abierta de una mesa a partir del código de su QR. Úsala para «¿cuál es el saldo pendiente de la mesa?» o «¿cómo puedo pagar?». No la uses para pagar (el cobro lo hace el personal) ni para llamar al mesero o pedir la cuenta (manage_comensal_request). Requiere que la mesa tenga una cuenta abierta; solo lee, no la abre ni cobra. Devuelve los platos, subtotal, impuestos, total, lo ya pagado, el saldo y los medios de pago habilitados; la lista de platos va por páginas con total y has_more. Ejemplo: {"token":"3f2b9c1e-7a4d-4e8b-9c2a-1d5e6f7a8b90"}',
       parameters: {
         type: 'object',
         properties: {
           token: {
             type: 'string',
             description:
-              'El public_token del QR de la mesa (lo devuelve list_tables + table_id).',
+              'El código del QR de la mesa (lo que va después de ?mesa= en su enlace).',
           },
+          ...pageParameters(50),
         },
         required: ['token'],
       },
       requiredPermissions: ['store:tables:read'],
       handler: async (args, context) => {
-        if (!context.store_id) return noStore('la lectura de la cuenta');
+        if (!context.store_id) {
+          return guidedError(
+            'No encontré la tienda de esta mesa.',
+            'Vuelve a escanear el QR de la mesa.',
+          );
+        }
         const token = String(args.token ?? '').trim();
         if (!token) {
           return guidedError(
-            'token es obligatorio.',
-            'Lee la mesa con list_tables + table_id para obtener su token del QR.',
+            'Falta el código de la mesa.',
+            'Escanea el QR de la mesa.',
           );
         }
 
@@ -1177,7 +1227,14 @@ export function createComensalTools(
             ecommerceTablesService.getBill(token),
             ecommerceTablesService.getTablePaymentMethods(token),
           ]);
+          const { rows, page } = pageRows(
+            (bill as any)?.items as any[] | undefined,
+            args,
+            50,
+          );
           return JSON.stringify({
+            summary: `${page.total} renglón(es) en la cuenta`,
+            ...page,
             mesa: {
               table_id: (bill as any)?.table?.id,
               name: (bill as any)?.table?.name,
@@ -1185,7 +1242,7 @@ export function createComensalTools(
               order_id: (bill as any)?.order_id,
             },
             cuenta: {
-              items: ((bill as any)?.items ?? []).map((item: any) => ({
+              items: rows.map((item: any) => ({
                 product_name: item.product_name ?? item.name,
                 quantity: item.quantity,
                 unit_price: item.unit_price ?? null,
@@ -1205,19 +1262,19 @@ export function createComensalTools(
               requires_reference: method.requires_reference ?? false,
             })),
             next_step:
-              'Para registrar una solicitud del comensal (mesero, cuenta, división) usa manage_comensal_request con este mismo token. El cobro lo hace el personal, nunca el agente.',
+              'Para llamar al mesero, pedir la cuenta o dividirla usa manage_comensal_request con este mismo código. El cobro lo hace el personal.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'TABLE_NOT_FOUND') {
             return guidedError(
-              'Ese token no corresponde a ninguna mesa de esta tienda.',
-              'Lee la mesa con list_tables + table_id para obtener su token vigente.',
+              'Ese código no corresponde a ninguna mesa de esta tienda.',
+              'Vuelve a escanear el QR de la mesa o pide ayuda al personal.',
             );
           }
           return guidedError(
             `No pude leer la cuenta: ${info.message}`,
-            'Verifica que la mesa tenga una sesión abierta.',
+            'Pide al personal que confirme que la mesa tiene la cuenta abierta.',
           );
         }
       },
@@ -1229,13 +1286,14 @@ export function createComensalTools(
       version: '1',
       domain: 'tables',
       description:
-        'Registra una solicitud del comensal sobre su mesa: call-waiter (llamar al mesero), request-bill (pedir la cuenta, con preferencia de pago opcional) o request-split (pedir división en N partes). Lee PRIMERO la cuenta con get_table_bill + token. NUNCA cobra ni auto-paga: el pago lo confirma el personal por su flujo; esta tool solo avisa al personal.',
+        'Avisa al personal de una solicitud de la mesa: llamar al mesero, pedir la cuenta o pedir dividirla. Úsala para «llama al mesero» o «queremos pagar entre 3». No la uses para pagar ni para ver lo consumido (get_table_bill). Requiere una cuenta abierta en la mesa; lee primero con get_table_bill y el mismo código. NUNCA cobra, divide ni cierra: el personal confirma el pago. Devuelve la confirmación del aviso enviado.',
       parameters: {
         type: 'object',
         properties: {
           token: {
             type: 'string',
-            description: 'El public_token del QR de la mesa.',
+            description:
+              'El código del QR de la mesa (lo que va después de ?mesa= en su enlace).',
           },
           action: {
             type: 'string',
@@ -1271,7 +1329,7 @@ export function createComensalTools(
         if (!context.store_id) {
           return previewError(
             'Solicitud del comensal',
-            'Sin tienda en contexto: las mesas siempre viven dentro de una tienda.',
+            'No encontré la tienda de esta mesa. Vuelve a escanear el QR.',
           );
         }
         const token = String(args.token ?? '').trim();
@@ -1279,13 +1337,13 @@ export function createComensalTools(
         if (!token) {
           return previewError(
             'Solicitud del comensal',
-            'token es obligatorio. Lee la cuenta con get_table_bill primero.',
+            'Falta el código de la mesa. Escanea el QR de la mesa.',
           );
         }
         if (!['call-waiter', 'request-bill', 'request-split'].includes(action)) {
           return previewError(
             'Solicitud del comensal',
-            `action "${action}" inválida. Usa call-waiter, request-bill o request-split.`,
+            `La acción "${action}" no existe. Usa call-waiter, request-bill o request-split.`,
           );
         }
         if (action === 'request-split') {
@@ -1294,13 +1352,13 @@ export function createComensalTools(
           if (!Number.isInteger(nSplits) || nSplits < 2) {
             return previewError(
               'Solicitud del comensal',
-              'request-split exige n_splits (entero, mínimo 2).',
+              'Para dividir indica en cuántas partes (mínimo 2).',
             );
           }
           if (!['equal', 'custom', 'by_items'].includes(mode)) {
             return previewError(
               'Solicitud del comensal',
-              'request-split exige mode: equal, custom o by_items.',
+              'Para dividir indica cómo: equal (partes iguales), custom (montos) o by_items (por platos).',
             );
           }
         }
@@ -1329,18 +1387,26 @@ export function createComensalTools(
             domain: 'tables',
           };
         } catch (error) {
-          const info = describeError(error);
-          return previewError('Solicitud del comensal', info.message);
+          const info = describeToolError(error);
+          return previewError(
+            'Solicitud del comensal',
+            `${info.message} Si no se resuelve, pide ayuda al personal.`,
+          );
         }
       },
       handler: async (args, context) => {
-        if (!context.store_id) return noStore('la solicitud del comensal');
+        if (!context.store_id) {
+          return guidedError(
+            'No encontré la tienda de esta mesa.',
+            'Vuelve a escanear el QR de la mesa.',
+          );
+        }
         const token = String(args.token ?? '').trim();
         const action = String(args.action ?? '');
         if (!token || !action) {
           return guidedError(
-            'Toda solicitud exige get_table_bill primero.',
-            'Llama get_table_bill con el token del QR y pasa token + action.',
+            'Faltan el código de la mesa o el tipo de solicitud.',
+            'Escanea el QR de la mesa y dime qué necesitas.',
           );
         }
 
@@ -1366,7 +1432,9 @@ export function createComensalTools(
                 ? { payment_preference: String(args.payment_preference) }
                 : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) {
+              return guidedError(checked.message, 'Pide ayuda al personal.');
+            }
             await ecommerceTablesService.requestBill(token, checked.dto);
             return JSON.stringify({
               resumen: `${label}: cuenta solicitada${args.payment_preference ? ` (prefiere ${args.payment_preference})` : ''}. El cobro lo confirma el personal; nada se cobró.`,
@@ -1380,21 +1448,24 @@ export function createComensalTools(
                 : {}),
               ...(args.mode ? { mode: String(args.mode) } : {}),
             });
-            if (!checked.ok) return guidedError(checked.message);
+            if (!checked.ok) {
+              return guidedError(checked.message, 'Pide ayuda al personal.');
+            }
             await ecommerceTablesService.requestSplit(token, checked.dto);
             return JSON.stringify({
-              resumen: `${label}: división solicitada en ${args.n_splits} parte(s) (${args.mode}). El personal la ejecuta con split_bill; nada se cobró.`,
+              resumen: `${label}: división solicitada en ${args.n_splits} parte(s) (${args.mode}). El personal hace la división; nada se cobró.`,
             });
           }
 
           return guidedError(
-            `action "${action}" inválida. Usa call-waiter, request-bill o request-split.`,
+            `La acción "${action}" no existe. Usa call-waiter, request-bill o request-split.`,
+            'Elige una de esas tres solicitudes.',
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude registrar la solicitud: ${info.message}`,
-            'Repite get_table_bill para ver si la sesión sigue abierta y reintenta.',
+            'Revisa la cuenta con get_table_bill y, si sigue igual, pide ayuda al personal.',
           );
         }
       },

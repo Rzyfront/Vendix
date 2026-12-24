@@ -547,6 +547,8 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
       expect(answer).toEqual({
         resumen: 'Plano: 2 mesa(s)',
         por_estado: { available: 1, occupied: 1 },
+        total: 2,
+        has_more: false,
         mesas: [
           {
             table_id: 3,
@@ -612,6 +614,20 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
   });
 
   // ─── Paso 13: K-7 manage_tables ──────────────────────────────────
+  it('list_tables: un plano de más de 100 mesas dice el total y que hay más', async () => {
+    const floorMap = jest.fn().mockResolvedValue(
+      Array.from({ length: 120 }, (_, i) => ({ id: i + 1, status: 'available' })),
+    );
+    const { tools } = buildTools({ tablesService: { floorMap } });
+
+    const answer = await run(tools, 'list_tables', {});
+
+    expect(answer.mesas).toHaveLength(100);
+    expect(answer.total).toBe(120);
+    expect(answer.has_more).toBe(true);
+    expect(answer.aviso).toContain('page=2');
+  });
+
   describe('manage_tables', () => {
     it('contrato: permisos CRUD + cita su read habilitante', () => {
       const { tools } = buildTools();
@@ -767,6 +783,9 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
       // readOnly puro: jamás resuelve el token (resolver abre sesión).
       expect(resolveByToken).not.toHaveBeenCalled();
       expect(answer).toEqual({
+        summary: '1 renglón(es) en la cuenta',
+        total: 1,
+        has_more: false,
         mesa: { table_id: 3, name: 'Mesa 3', session_id: 55, order_id: 501 },
         cuenta: {
           items: [
@@ -808,7 +827,24 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
       const answer = await run(tools, 'get_table_bill', { token: 'otro' });
 
       expect(answer.error).toContain('ninguna mesa de esta tienda');
-      expect(answer.next_step).toContain('list_tables');
+      expect(answer.next_step).toContain('Vuelve a escanear');
+      expect(JSON.stringify(answer)).not.toContain('list_tables');
+    });
+
+    it('K-10 con una cuenta larga dice el total y que hay más', async () => {
+      const tools = comensalTools({
+        getBill: jest.fn().mockResolvedValue({
+          ...structuredClone(BILL),
+          items: Array.from({ length: 60 }, () => BILL.items[0]),
+        }),
+      });
+
+      const answer = await run(tools, 'get_table_bill', { token: 'qr-abc' });
+
+      expect(answer.cuenta.items).toHaveLength(50);
+      expect(answer.total).toBe(60);
+      expect(answer.has_more).toBe(true);
+      expect(answer.aviso).toContain('offset=50');
     });
 
     it('(b+e) happy K-11 call-waiter: preview nombra la mesa, nada se cobra', async () => {
@@ -837,7 +873,7 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
         CONTEXT as any,
       );
       expect(preview.status).toBe('error');
-      expect(preview.message).toContain('n_splits');
+      expect(preview.message).toContain('en cuántas partes');
       expect(requestSplit).not.toHaveBeenCalled();
     });
   });

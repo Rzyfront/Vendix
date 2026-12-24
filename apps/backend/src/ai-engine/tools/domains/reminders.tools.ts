@@ -5,7 +5,6 @@ import {
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import {
   ReminderActor,
   ReminderView,
@@ -17,6 +16,7 @@ import {
   RemindersQueryDto,
   UpdateReminderDto,
 } from '../../../domains/store/reminders/dto/reminders.dto';
+import { toolErrorMessage } from '../tool-error-guide';
 
 export interface ReminderToolDeps {
   remindersService: RemindersService;
@@ -66,17 +66,6 @@ function guidedError(error: string, nextStep?: string): string {
   return JSON.stringify({ error, ...(nextStep ? { next_step: nextStep } : {}) });
 }
 
-function describeError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  if (error instanceof Error) return error.message;
-  return 'Error desconocido';
-}
-
 /**
  * The actor is ALWAYS the user of the current conversation in its store
  * (`ToolExecutionContext`); no tool accepts a store or user argument.
@@ -88,6 +77,7 @@ function actorOf(context: ToolExecutionContext): ReminderActor | null {
 
 const NO_CONTEXT = guidedError(
   'Sin usuario y tienda en contexto: la bitácora es personal y vive dentro de una tienda.',
+  'Entra a la tienda con tu usuario en el panel para continuar.',
 );
 
 function toPositiveInt(value: unknown): number | null {
@@ -172,7 +162,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'reminders',
       description:
-        'Lista los recordatorios de la bitácora PERSONAL del usuario actual en esta tienda. Filtros: pending (todos los pendientes, por defecto), today, overdue, upcoming, no_date, done, all. Devuelve now_local (fecha/hora actual de la tienda) y una línea `display` por recordatorio: muéstralas como lista al usuario.',
+        'Lista tus recordatorios personales en esta tienda. Úsala para «¿qué tengo pendiente hoy?» o «muéstrame mis recordatorios vencidos». No la uses para tareas de seguimiento de clientes (list_crm_tasks) ni para avisos de la tienda (list_notifications). No tiene requisitos. Filtros: pending (todos los pendientes, por defecto), today, overdue, upcoming, no_date, done, all. Devuelve la fecha y hora actual de la tienda (now_local), hasta limit recordatorios y una línea display por cada uno: muéstralas como lista a la persona.',
       parameters: {
         type: 'object',
         properties: {
@@ -190,7 +180,10 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
         if (!actor) return NO_CONTEXT;
         const filter = (args.filter ?? 'pending') as ListFilter;
         if (!LIST_FILTERS.includes(filter)) {
-          return guidedError(`filter "${String(filter)}" inválido. Usa ${LIST_FILTERS.join(', ')}.`);
+          return guidedError(
+            `filter "${String(filter)}" inválido. Usa ${LIST_FILTERS.join(', ')}.`,
+            'Vuelve a llamar list_reminders con uno de esos filtros.',
+          );
         }
         const limit = toPositiveInt(args.limit);
         try {
@@ -205,9 +198,15 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
             count: result.items.length,
             reminders: result.items.map(compact),
             display: result.items.map(displayLine),
+            ...(result.items.length >= Math.min(limit ?? 50, 200)
+              ? { aviso: 'Puede haber más recordatorios: filtra o sube limit (máximo 200).' }
+              : {}),
           });
         } catch (error) {
-          return guidedError(`No pude leer la bitácora: ${describeError(error)}`);
+          return guidedError(
+            `No pude leer la bitácora: ${toolErrorMessage(error)}`,
+            'Revisa los recordatorios en el panel.',
+          );
         }
       },
     },
@@ -220,7 +219,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'reminders',
       description:
-        'Crea un recordatorio en la bitácora PERSONAL del usuario actual ("recuérdame…"). Puede vincularse a un producto, orden, cliente o proveedor (busca primero su ID con la herramienta del dominio) o a una métrica. Confirma al usuario con la línea `display`.',
+        'Crea un recordatorio personal tuyo en la tienda. Úsala para «recuérdame llamar al proveedor mañana» o «anota que debo revisar la caja el viernes». No la uses para tareas de seguimiento de un cliente (create_crm_task) ni para cambiar uno que ya existe (update_reminder). Requiere title; si lo vinculas a un producto, orden, cliente, proveedor, compra, cotización o factura, busca antes su id con la herramienta que corresponda (o usa metric con link_label). Devuelve el recordatorio y la línea display para confirmarlo a la persona. Ejemplo: {"title":"Llamar al proveedor de lácteos","remind_at":"2026-11-20T09:00"}.',
       parameters: {
         type: 'object',
         properties: {
@@ -235,7 +234,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
         const actor = actorOf(context);
         if (!actor) return NO_CONTEXT;
         const parsed = validated(CreateReminderDto, pick(args, CREATE_KEYS));
-        if (!parsed.ok) return guidedError(parsed.message);
+        if (!parsed.ok) return guidedError(parsed.message, 'Corrige esos campos; remind_at va como YYYY-MM-DDTHH:mm.');
         try {
           const created = await remindersService.create(actor, parsed.dto, 'vex');
           return JSON.stringify({
@@ -244,7 +243,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           });
         } catch (error) {
           return guidedError(
-            `No pude crear el recordatorio: ${describeError(error)}`,
+            `No pude crear el recordatorio: ${toolErrorMessage(error)}`,
             'Revisa remind_at (YYYY-MM-DDTHH:mm) y que el dato vinculado exista en la tienda.',
           );
         }
@@ -259,7 +258,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'reminders',
       description:
-        'Edita un recordatorio del usuario actual: título, nota, fecha (remind_at, null la quita), estado (pending/done) o vínculo (link_type null lo quita). Resuelve reminder_id con list_reminders.',
+        'Edita un recordatorio tuyo: título, nota, fecha (remind_at null la quita), estado o vínculo (link_type null lo quita). Úsala para «pásalo para el lunes» o «cambia la nota de ese recordatorio». No la uses solo para marcarlo como hecho (complete_reminder) ni para borrarlo (delete_reminder). Requiere el reminder_id, que sale de list_reminders. Devuelve el recordatorio actualizado y la línea display.',
       parameters: {
         type: 'object',
         properties: {
@@ -278,13 +277,13 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
         const id = toPositiveInt(args.reminder_id);
         if (!id) return guidedError('reminder_id es obligatorio.', 'Búscalo con list_reminders.');
         const parsed = validated(UpdateReminderDto, pick(args, UPDATE_KEYS));
-        if (!parsed.ok) return guidedError(parsed.message);
+        if (!parsed.ok) return guidedError(parsed.message, 'Corrige esos campos; remind_at va como YYYY-MM-DDTHH:mm.');
         try {
           const updated = await remindersService.update(actor, id, parsed.dto);
           return JSON.stringify({ updated: compact(updated), display: displayLine(updated) });
         } catch (error) {
           return guidedError(
-            `No pude editar el recordatorio: ${describeError(error)}`,
+            `No pude editar el recordatorio: ${toolErrorMessage(error)}`,
             'Confirma el reminder_id con list_reminders.',
           );
         }
@@ -299,7 +298,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'reminders',
       description:
-        'Marca como hecho un recordatorio del usuario actual (done=false lo vuelve a pendiente). Resuelve reminder_id con list_reminders.',
+        'Marca como hecho un recordatorio tuyo, o lo reabre con done=false. Úsala para «ya lo hice» o «márcalo como listo». No la uses para cambiar su fecha o texto (update_reminder) ni para borrarlo (delete_reminder). Requiere el reminder_id, que sale de list_reminders. Devuelve el recordatorio actualizado y la línea display.',
       parameters: {
         type: 'object',
         properties: {
@@ -320,7 +319,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           return JSON.stringify({ updated: compact(updated), display: displayLine(updated) });
         } catch (error) {
           return guidedError(
-            `No pude actualizar el recordatorio: ${describeError(error)}`,
+            `No pude actualizar el recordatorio: ${toolErrorMessage(error)}`,
             'Confirma el reminder_id con list_reminders.',
           );
         }
@@ -335,7 +334,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'reminders',
       description:
-        'Elimina un recordatorio del usuario actual. Pide confirmación al usuario antes de borrar. Resuelve reminder_id con list_reminders.',
+        'Borra para siempre un recordatorio tuyo. Úsala para «borra ese recordatorio» o «elimina la nota de ayer». No la uses para marcarlo como hecho (complete_reminder) ni para editarlo (update_reminder). Requiere el reminder_id, que sale de list_reminders, y la confirmación de la persona antes de borrar. Devuelve el título de lo eliminado.',
       parameters: {
         type: 'object',
         properties: {
@@ -355,7 +354,7 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
           message,
           domain: 'reminders',
         });
-        if (!actor) return fail('Sin usuario y tienda en contexto.');
+        if (!actor) return fail('Sin usuario y tienda en contexto. Entra a la tienda con tu usuario en el panel.');
         if (!id) return fail('reminder_id es obligatorio; búscalo con list_reminders.');
         try {
           const current = await remindersService.findOne(actor, id);
@@ -374,19 +373,22 @@ export function createReminderTools(deps: ReminderToolDeps): RegisteredTool[] {
             domain: 'reminders',
           };
         } catch (error) {
-          return fail(`No encontré ese recordatorio en tu bitácora: ${describeError(error)}`);
+          return fail(`No encontré ese recordatorio en tu bitácora: ${toolErrorMessage(error)}`);
         }
       },
       handler: async (args, context) => {
         const actor = actorOf(context);
         if (!actor) return NO_CONTEXT;
         const id = toPositiveInt(args.reminder_id);
-        if (!id) return guidedError('reminder_id es obligatorio.');
+        if (!id) return guidedError('reminder_id es obligatorio.', 'Búscalo con list_reminders.');
         try {
           const removed = await remindersService.remove(actor, id);
           return JSON.stringify({ deleted: removed, display: `🗑️ Eliminado: ${removed.title}` });
         } catch (error) {
-          return guidedError(`No pude eliminar el recordatorio: ${describeError(error)}`);
+          return guidedError(
+            `No pude eliminar el recordatorio: ${toolErrorMessage(error)}`,
+            'Revisa con list_reminders si todavía existe.',
+          );
         }
       },
     },

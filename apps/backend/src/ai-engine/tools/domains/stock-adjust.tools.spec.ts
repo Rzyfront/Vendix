@@ -534,6 +534,22 @@ describe('adjust_stock · listas con problemas', () => {
     expect(service.createAdjustment).toHaveBeenCalledTimes(1);
   });
 
+  it('dice cuántos apartados no alcanza a nombrar', async () => {
+    const { adjust } = setup([product(1, 'Pepsi')]);
+    const missing = Array.from({ length: 25 }, (_, i) => ({
+      product_id: 100 + i,
+      quantity_after: 5,
+    }));
+    const preview = await asOwner(() =>
+      adjust.preview!(
+        { items: [{ product_id: 1, quantity_after: 5 }, ...missing] },
+        ctx,
+      ),
+    );
+    expect(preview.message).toContain('No se incluyen (25)');
+    expect(preview.message).toContain('Y 5 más.');
+  });
+
   it('un solo motivo general para todas las diferencias del conteo', async () => {
     const { adjust, service } = setup([tracked(1, 'A'), tracked(2, 'B')], {
       levels: [level(1, 10), level(2, 8)],

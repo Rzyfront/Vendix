@@ -513,6 +513,22 @@ describe('menus.tools · K-12 recipe / K-13 menu / K-14 BCG / K-15 production', 
       expect(answer.next_step).toMatch(/manage_recipe/);
     });
 
+    it('dice cuándo un cuadrante quedó recortado', async () => {
+      const report = jest.fn().mockResolvedValue({
+        ...structuredClone(REPORT),
+        groups: { estrella: [{ product_id: 1 }, { product_id: 2 }] },
+      });
+      const tools = menuTools({ menuEngineeringService: { report } });
+
+      const answer = await run(tools, 'analyze_menu_engineering', {
+        limit: 1,
+      });
+
+      expect(answer.cuadrantes.estrella).toHaveLength(1);
+      expect(answer.has_more).toBe(true);
+      expect(answer.totales_por_cuadrante).toEqual({ estrella: 2 });
+    });
+
     it('(c) sad: fallo del servicio → {error, next_step}', async () => {
       const tools = menuTools({
         menuEngineeringService: {

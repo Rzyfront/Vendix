@@ -15,7 +15,7 @@ export function createDiscoveryTools(
       domain: 'discovery',
       readOnly: true,
       description:
-        'Busca herramientas del índice del taller por intención en español, nombre o dominio, y CARGA las encontradas para tu siguiente respuesta (5 por defecto, máximo 10). Úsala cuando necesites algo que no tienes cargado o cuando cambie el tema. También puedes llamar directamente una herramienta del índice por su nombre exacto. No concede permisos ni sustituye la aprobación de escrituras.',
+        'Busca herramientas por intención en español, nombre o área, y CARGA las encontradas para tu siguiente respuesta. Úsala para «ajustar inventario» cuando no tengas cargado lo necesario o cambie el tema. No la uses para saber qué puede hacer la persona (list_capabilities) ni para ver las rutas de la aplicación (list_endpoints). Requiere una conversación donde las herramientas se cargan bajo demanda. Devuelve nombre y resumen de cada una, 5 por defecto y máximo 10; también puedes llamar una por su nombre exacto. No da permisos ni reemplaza la aprobación de escrituras. Ejemplo: {"query":"ajustar inventario"}',
       parameters: {
         type: 'object',
         properties: {
@@ -26,7 +26,7 @@ export function createDiscoveryTools(
           },
           domain: {
             type: 'string',
-            description: 'Dominio opcional, tal como figura en el catálogo.',
+            description: 'Área opcional, tal como figura en el catálogo (por defecto todas).',
           },
           intent: {
             type: 'string',

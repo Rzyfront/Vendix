@@ -924,12 +924,24 @@ jobs:
           src/ai-engine/tools/read-many.spec.ts
           src/ai-engine/ai-agent.parallel-reads.spec.ts
           src/ai-engine/tasks/agent-recovery.service.spec.ts
-          src/ai-engine/tools/domains/orders.tools.spec.ts
           src/ai-engine/tools/domains/customers.tools.spec.ts
           src/ai-engine/tools/domains/products.tools.spec.ts
           src/domains/store/vex/services/write-batch.service.spec.ts
           src/domains/store/vex/services/write-batch-executor.service.spec.ts
           src/ai-engine/tools/domains/stock-control.helper.spec.ts
+          src/ai-engine/tools/domains/orders.tools.spec.ts
+          src/ai-engine/tools/domains/accounting.tools.spec.ts
+          src/ai-engine/tools/domains/fiscal.tools.spec.ts
+          src/ai-engine/tools/domains/reservations.tools.spec.ts
+          src/ai-engine/tools/domains/settings-admin.tools.spec.ts
+          src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
+          src/ai-engine/tools/domains/payments.tools.spec.ts
+          src/ai-engine/tools/domains/reporting.tools.spec.ts
+          src/ai-engine/tools/tool-sheets.spec.ts
+          src/ai-engine/tools/tool-error-guide.spec.ts
+          src/ai-engine/tools/tool-page.spec.ts
+          src/ai-engine/tools/ai-tool-registry.spec.ts
+          src/ai-engine/tools/domains/inventory.tools.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
           src/domains/store/payments/guards/payment-confirm.guard.spec.ts

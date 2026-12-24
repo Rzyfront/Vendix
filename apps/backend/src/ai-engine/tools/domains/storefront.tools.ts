@@ -129,7 +129,7 @@ export function createStorefrontTools(deps: StorefrontToolDeps): RegisteredTool[
       domain: STOREFRONT_TOOL_DOMAIN,
       readOnly: true,
       description:
-        'Busca productos y servicios publicados de esta tienda. Devuelve id, nombre, tipo, precio de catálogo, disponibilidad y variantes. Úsalo antes de proponer un pedido o una reserva.',
+        'Busca productos y servicios publicados en esta tienda, y va antes de proponer un pedido o una reserva. Úsala para «¿tienen café molido?» o «¿cuánto cuesta el masaje?». No la uses para armar el pedido (storefront_propose_order) ni para radicar una queja (storefront_propose_request). No tiene requisitos. Devuelve hasta 10 resultados (6 por defecto) con id, nombre, si es producto o servicio, precio de catálogo, disponibilidad y variantes.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -139,7 +139,7 @@ export function createStorefrontTools(deps: StorefrontToolDeps): RegisteredTool[
             maxLength: 120,
             description: 'Lo que busca el cliente (nombre, tipo de producto).',
           },
-          limit: { type: 'integer', minimum: 1, maximum: 10 },
+          limit: { type: 'integer', minimum: 1, maximum: 10, description: 'Cuántos resultados (por defecto 6, máximo 10).' },
         },
         required: ['query'],
       },
@@ -174,7 +174,7 @@ export function createStorefrontTools(deps: StorefrontToolDeps): RegisteredTool[
       domain: STOREFRONT_TOOL_DOMAIN,
       readOnly: true,
       description:
-        'Propone un pedido con productos del catálogo (ids de storefront_search_products). NO crea el pedido: muestra al cliente una tarjeta para agregarlos al carrito e ir al pago de la tienda, que calcula el total.',
+        'Propone un pedido con productos del catálogo en una tarjeta para agregarlos al carrito; NO crea el pedido y el total lo calcula la página de pago. Úsala para «quiero dos de esos» o «agrégalo a mi pedido». No la uses para un servicio con reserva (storefront_propose_booking) ni para buscar productos (storefront_search_products). Requiere los ids de storefront_search_products, productos disponibles, variant_id si el producto tiene variantes, de 1 a 20 líneas y cantidades de 1 a 99. Devuelve la tarjeta con productos, cantidades y precio de catálogo.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -187,9 +187,9 @@ export function createStorefrontTools(deps: StorefrontToolDeps): RegisteredTool[
               type: 'object',
               additionalProperties: false,
               properties: {
-                product_id: { type: 'integer', minimum: 1 },
-                variant_id: { type: 'integer', minimum: 1 },
-                quantity: { type: 'integer', minimum: 1, maximum: MAX_QUANTITY },
+                product_id: { type: 'integer', minimum: 1, description: 'Id del producto de storefront_search_products.' },
+                variant_id: { type: 'integer', minimum: 1, description: 'Id de la variante; obligatorio si el producto tiene variantes.' },
+                quantity: { type: 'integer', minimum: 1, maximum: MAX_QUANTITY, description: 'Cantidad, de 1 a 99.' },
               },
               required: ['product_id', 'quantity'],
             },
@@ -275,11 +275,11 @@ export function createStorefrontTools(deps: StorefrontToolDeps): RegisteredTool[
       domain: STOREFRONT_TOOL_DOMAIN,
       readOnly: true,
       description:
-        'Propone agendar un servicio publicado (id de storefront_search_products). NO crea la reserva: muestra una tarjeta que lleva al cliente a la página de reservas de la tienda para elegir fecha y hora.',
+        'Propone agendar un servicio con una tarjeta que lleva a la página de reservas para elegir fecha y hora; NO crea la reserva. Úsala para «quiero reservar un masaje». No la uses para productos que se compran (storefront_propose_order) ni para buscar el servicio (storefront_search_products). Requiere el id de un servicio con reserva que devolvió storefront_search_products. Devuelve la tarjeta del servicio.',
       parameters: {
         type: 'object',
         additionalProperties: false,
-        properties: { product_id: { type: 'integer', minimum: 1 } },
+        properties: { product_id: { type: 'integer', minimum: 1, description: 'Id del servicio de storefront_search_products.' } },
         required: ['product_id'],
       },
       handler: async (args: { product_id: number }) => {
@@ -319,14 +319,14 @@ export function createStorefrontTools(deps: StorefrontToolDeps): RegisteredTool[
       domain: STOREFRONT_TOOL_DOMAIN,
       readOnly: true,
       description:
-        'Prepara una petición, queja, reclamo o sugerencia (PQR) para la tienda. NO la radica: muestra una tarjeta donde el cliente confirma nombre y correo y recibe su número de radicado.',
+        'Prepara una petición, queja, reclamo o sugerencia para la tienda en una tarjeta donde el cliente pone nombre y correo; NO la radica hasta que la envíe. Úsala para «quiero poner un reclamo» o «tengo una sugerencia». No la uses para pedir productos (storefront_propose_order) ni para agendar (storefront_propose_booking). Requiere tipo, asunto de 3 a 120 caracteres y descripción de 10 a 2000. Devuelve la tarjeta preparada; el número de radicado lo recibe el cliente al enviarla.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          pqr_type: { type: 'string', enum: [...PQR_TYPES] },
-          subject: { type: 'string', minLength: 3, maxLength: 120 },
-          description: { type: 'string', minLength: 10, maxLength: 2000 },
+          pqr_type: { type: 'string', enum: [...PQR_TYPES], description: 'PETITION petición, COMPLAINT queja, CLAIM reclamo, SUGGESTION sugerencia.' },
+          subject: { type: 'string', minLength: 3, maxLength: 120, description: 'Asunto breve.' },
+          description: { type: 'string', minLength: 10, maxLength: 2000, description: 'Qué pasó, en palabras del cliente.' },
         },
         required: ['pqr_type', 'subject', 'description'],
       },
@@ -336,7 +336,7 @@ export function createStorefrontTools(deps: StorefrontToolDeps): RegisteredTool[
         description: string;
       }) => {
         if (!PQR_TYPES.includes(args.pqr_type))
-          return fail('Tipo de PQR inválido.', `Usa uno de: ${PQR_TYPES.join(', ')}.`);
+          return fail('Tipo de solicitud inválido.', `Usa uno de: ${PQR_TYPES.join(', ')}.`);
         const card: StorefrontCard = {
           kind: 'request',
           pqr_type: args.pqr_type,

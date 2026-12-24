@@ -4866,11 +4866,15 @@ export class AIAgentService {
                 // proposal: it is a refusal the model can still fix and retry.
                 if (!details?.confirmation_token) {
                   toolOutcome = 'failed';
+                  // What resolves it, when the registry knows (code or area).
+                  const wayOut =
+                    typeof details?.next_step === 'string'
+                      ? ` ${details.next_step}`
+                      : '';
                   const rejected = normalizeToolResult({
                     error: payload.message,
                     error_code: 'TOOL_PREVIEW_REJECTED',
-                    next_step:
-                      'Comprueba los datos o indica el requisito que falta. No hay un cambio pendiente de aprobación.',
+                    next_step: `Comprueba los datos o indica el requisito que falta. No hay un cambio pendiente de aprobación.${wayOut}`,
                   });
                   if (rejected) {
                     await observeResult(toolName, toolArgs, rejected);
@@ -4887,8 +4891,7 @@ export class AIAgentService {
                       applied: false,
                       error: payload.message,
                       preview: details?.preview,
-                      next_step:
-                        'Este cambio NO quedó propuesto y no hay nada que el usuario pueda aprobar. Corrige lo que falló y vuelve a intentarlo, o dile a la persona qué dato hace falta.',
+                      next_step: `Este cambio NO quedó propuesto y no hay nada que el usuario pueda aprobar. Corrige lo que falló y vuelve a intentarlo, o dile a la persona qué dato hace falta.${wayOut}`,
                     }),
                     tool_call_id: toolCall.id,
                   });

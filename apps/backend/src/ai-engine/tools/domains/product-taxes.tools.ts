@@ -65,7 +65,7 @@ export function createProductTaxTools({
       // El mismo permiso que pide la consulta de la tabla en la web.
       requiredPermissions: ['store:taxes:read'],
       description:
-        'Tabla oficial de impuestos de Colombia publicada por Vendix: tarifas, categorías de producto con el impuesto que les corresponde, la norma y su condición, y documentos de referencia. Úsala para «¿qué IVA lleva el queso?», «¿qué diferencia hay entre excluido y exento?» o para elegir el fiscal_category_code de un producto. Con query da el detalle de lo que coincide; sin query, el índice de categorías. No mira los productos de la tienda: para eso es review_product_taxes.',
+        'Consulta la tabla oficial de impuestos de Colombia: tarifas, categorías de producto, norma y condición. Úsala para «¿qué IVA lleva el queso?», «¿excluido y exento son lo mismo?» o para elegir un fiscal_category_code. No la uses para ver qué impuesto tienen los productos de la tienda (review_product_taxes). No tiene requisitos. Devuelve, con query, el detalle de lo que coincide; sin query, el índice de categorías.',
       parameters: {
         type: 'object',
         properties: {
@@ -155,7 +155,7 @@ export function createProductTaxTools({
       domain: 'products',
       readOnly: true,
       requiredPermissions: ['store:products:read'],
-      description: `Revisa, SIN cambiar nada, si los productos de la tienda tienen el impuesto que indica la tabla oficial: cuáles no tienen, cuáles tienen uno que no corresponde, cuáles confunden excluido con exento, si el precio final cambia y cuáles ya se vendieron con el impuesto anterior. Sirve para uno («¿está bien el IVA del queso?»), para un grupo («solo lácteos»: usa search_terms con varias palabras) o para todo el catálogo (de a ${REVIEW_PAGE}; sigue con after_id y el mismo batch_id). Devuelve batch_steps para UNA tarjeta de propose_write_batch. Los de without_suggestion los puedes clasificar tú: vuelve a llamar con proposals y la categoría de get_official_tax_table; confidence «baja» si dudas. Lo que va para el contador no se cambia.`,
+      description: `Compara, SIN cambiar nada, el impuesto de los productos con la tabla oficial. Úsala para «¿está bien el IVA del queso?», «revisa los lácteos» (search_terms con varias palabras) o todo el catálogo (de a ${REVIEW_PAGE}; sigue con after_id y el mismo batch_id). No la uses para consultar la norma (get_official_tax_table) ni para ver cambios ya hechos (list_product_tax_changes). No tiene requisitos. Devuelve los que no tienen impuesto, los que tienen uno que no corresponde, si el precio final cambia, los ya vendidos con el impuesto anterior y batch_steps para UNA tarjeta de propose_write_batch. Los de without_suggestion los puedes clasificar tú: vuelve a llamar con proposals y la categoría de la tabla; confidence «baja» si dudas. Lo que va para el contador no se cambia.`,
       parameters: {
         type: 'object',
         properties: {
@@ -279,7 +279,7 @@ export function createProductTaxTools({
       requiresConfirmation: true,
       fiscalResponsibility: 'strict',
       requiredPermissions: [EDIT_PERMISSION],
-      description: `Asigna a los productos (máximo ${TAX_REVIEW_MAX_PRODUCTS}) el impuesto que la tabla oficial da a UNA categoría, después de la aprobación. Llama antes a review_product_taxes; si hay varias categorías, propón sus batch_steps tal cual con propose_write_batch en vez de llamar esta herramienta varias veces. Conserva si el impuesto va incluido en el precio o se suma. Lo dudoso se aparta solo.`,
+      description: `Asigna a varios productos (máximo ${TAX_REVIEW_MAX_PRODUCTS}) el impuesto que la tabla oficial da a UNA categoría, tras la aprobación. Úsala para «ponles a estos quesos el IVA que les toca». No la uses varias veces si hay varias categorías: propón los pasos de la revisión tal cual con propose_write_batch. Requiere haber llamado a review_product_taxes. Conserva si el impuesto va incluido en el precio o se suma. Devuelve lo cambiado y lo dudoso, que se aparta solo.`,
       parameters: {
         type: 'object',
         properties: {
@@ -444,7 +444,7 @@ export function createProductTaxTools({
       readOnly: true,
       requiredPermissions: ['store:products:read'],
       description:
-        'Últimos cambios de impuesto de los productos: quién los aprobó, cuándo, el impuesto anterior y el nuevo, el motivo y si fue a mano, por Excel o con Vex. Da el batch_id para deshacer un cambio completo.',
+        'Muestra los últimos cambios de impuesto de los productos, hechos a mano, por Excel o con Vex. Úsala para «¿quién le cambió el IVA al queso?» o para encontrar el cambio que se quiere deshacer. No la uses para saber si el impuesto actual es correcto (review_product_taxes). No tiene requisitos. Devuelve quién aprobó, cuándo, el impuesto anterior y el nuevo, el motivo y el batch_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -488,7 +488,7 @@ export function createProductTaxTools({
       fiscalResponsibility: 'strict',
       requiredPermissions: [EDIT_PERMISSION],
       description:
-        'Deshace en bloque un cambio de impuestos ya aplicado (a mano, por Excel o con Vex) y deja cada producto como estaba. Los que se volvieron a cambiar después no se tocan. El batch_id sale de list_product_tax_changes.',
+        'Deshace en bloque un cambio de impuestos ya aplicado y deja cada producto como estaba. Úsala para «devuelve los impuestos como estaban». No la uses para poner un impuesto distinto (assign_product_taxes). Requiere el batch_id de list_product_tax_changes. Devuelve los productos restaurados y los que no se tocaron porque cambiaron después.',
       parameters: {
         type: 'object',
         properties: {

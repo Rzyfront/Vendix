@@ -535,8 +535,25 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
           },
         ],
         total: 1,
+        has_more: false,
         next_step: expect.stringContaining('transition_kitchen_ticket'),
       });
+    });
+
+    it('lista cortada: total real y cómo seguir', async () => {
+      const { tools } = buildTools({
+        kitchenFireService: {
+          findTickets: jest
+            .fn()
+            .mockResolvedValue({ data: [TICKET_ROW], total: 70 }),
+        },
+      });
+
+      const answer = await run(tools, 'list_kitchen_tickets', {});
+
+      expect(answer.total).toBe(70);
+      expect(answer.has_more).toBe(true);
+      expect(answer.aviso).toContain('limit');
     });
 
     it('ticket_id devuelve detalle + verificación de recetas', async () => {
