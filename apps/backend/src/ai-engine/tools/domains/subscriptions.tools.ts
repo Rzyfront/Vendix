@@ -296,7 +296,7 @@ export function createSubscriptionTools(
       return {
         ok: false,
         message: `No pude leer la deuda: ${toolErrorMessage(error)}`,
-        next_step: 'Consulta la deuda con get_dunning_state.',
+        next_step: 'Consulta la deuda con get_subscription_status (view=debt).',
       };
     }
     const overdue: Array<{
@@ -319,7 +319,7 @@ export function createSubscriptionTools(
           ok: false,
           message: `La factura #${invoiceId} no tiene saldo pendiente.`,
           next_step:
-            'Elige una factura con saldo desde get_dunning_state u omite invoice_id para pagar la más antigua.',
+            'Elige una factura con saldo desde get_subscription_status (view=debt) u omite invoice_id para pagar la más antigua.',
         };
       }
       return { ok: true, invoice: match, dunning };
@@ -337,7 +337,7 @@ export function createSubscriptionTools(
       domain: 'subscriptions',
       readOnly: true,
       description:
-        'Muestra cómo está la suscripción de la tienda en Vendix: estado, plan, periodo, alertas de renovación y la factura pendiente más antigua. Úsala para «¿qué plan tengo?» o «¿hasta cuándo está pago?». No la uses para ver toda la deuda y sus plazos (get_dunning_state) ni el consumo de IA (get_ai_usage). No tiene requisitos. Devuelve la suscripción y las funciones del plan, o found=false si no hay; detail=true agrega la configuración completa de los planes.',
+        'Muestra cómo está la suscripción de la tienda en Vendix: estado, plan, periodo, alertas de renovación y la factura pendiente más antigua. Úsala para «¿qué plan tengo?» o «¿hasta cuándo está pago?»; con view=debt, para «¿cuánto le debo a Vendix?» o «¿cuándo me suspenden?». No la uses para el consumo de IA (get_ai_usage), el historial de facturas (list_subscription_invoices) ni para pagar (pay_subscription_due, retry_subscription_payment). No tiene requisitos. Devuelve la suscripción y las funciones del plan, o found=false si no hay; detail=true agrega la configuración completa de los planes. Con debt devuelve fechas de gracia, suspensión y cancelación, facturas con saldo, total adeudado, funciones que se pierden o se conservan y si el medio de pago falló.',
       parameters: {
         type: 'object',
         properties: {
@@ -345,6 +345,12 @@ export function createSubscriptionTools(
             type: 'boolean',
             description:
               'Agrega la configuración completa de los planes (por defecto false).',
+          },
+          view: {
+            type: 'string',
+            enum: ['status', 'debt'],
+            description:
+              'status (por defecto): plan y periodo. debt: toda la deuda y qué pasa si no se paga.',
           },
         },
         required: [],
@@ -376,6 +382,11 @@ export function createSubscriptionTools(
       version: '1',
       domain: 'subscriptions',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_subscription_status',
+        preset: { view: 'debt' },
+        when: (args) => args.view === 'debt',
+      },
       description:
         'Muestra la deuda de la suscripción y qué pasa si no se paga. Úsala para «¿cuánto le debo a Vendix?» o «¿cuándo me suspenden?». No la uses para el historial de facturas (list_subscription_invoices) ni para pagar (pay_subscription_due, retry_subscription_payment). No tiene requisitos. Devuelve estado, fechas de gracia, suspensión y cancelación, facturas con saldo, total adeudado, funciones que se pierden o se conservan y si el medio de pago falló.',
       parameters: {
@@ -409,7 +420,7 @@ export function createSubscriptionTools(
       domain: 'subscriptions',
       readOnly: true,
       description:
-        'Lista las facturas de la suscripción de Vendix, de la más reciente a la más antigua. Úsala para «muéstrame mis facturas de Vendix». No la uses para las facturas que la tienda emite a sus clientes (list_invoices) ni para ver solo lo que se debe (get_dunning_state). Requiere ser dueño de la tienda o superadministrador y tener una suscripción. Devuelve en data número, estado, total, pagado y fechas, con el total y has_more; detail=true agrega líneas y reparto.',
+        'Lista las facturas de la suscripción de Vendix, de la más reciente a la más antigua. Úsala para «muéstrame mis facturas de Vendix». No la uses para las facturas que la tienda emite a sus clientes (list_invoices) ni para ver solo lo que se debe (get_subscription_status). Requiere ser dueño de la tienda o superadministrador y tener una suscripción. Devuelve en data número, estado, total, pagado y fechas, con el total y has_more; detail=true agrega líneas y reparto.',
       parameters: {
         type: 'object',
         properties: {
@@ -595,7 +606,7 @@ export function createSubscriptionTools(
       version: '1',
       domain: 'subscriptions',
       description:
-        'Vuelve a cobrar la factura pendiente más reciente de la suscripción con el medio de pago guardado. Úsala para «ya puse saldo en la tarjeta, cóbrame otra vez». No la uses para pagar en el navegador con otro medio (pay_subscription_due) ni para pagos de clientes de la tienda (get_payment_status). Requiere ser dueño o superadministrador y que haya deuda (get_dunning_state). Devuelve el id del pago, la factura y su estado; si no hay medio cobrable, la factura sigue pendiente y la cobranza avanza.',
+        'Vuelve a cobrar la factura pendiente más reciente de la suscripción con el medio de pago guardado. Úsala para «ya puse saldo en la tarjeta, cóbrame otra vez». No la uses para pagar en el navegador con otro medio (pay_subscription_due) ni para pagos de clientes de la tienda (get_payment_status). Requiere ser dueño o superadministrador y que haya deuda (get_subscription_status). Devuelve el id del pago, la factura y su estado; si no hay medio cobrable, la factura sigue pendiente y la cobranza avanza.',
       parameters: {
         type: 'object',
         properties: {},
@@ -664,7 +675,7 @@ export function createSubscriptionTools(
         } catch (error) {
           return writeToolError(
             `No pude reintentar el cobro de la factura #${gate.invoice.id}: ${toolErrorMessage(error)}`,
-            'Revisa el medio de pago y la deuda con get_dunning_state.',
+            'Revisa el medio de pago y la deuda con get_subscription_status (view=debt).',
           );
         }
       },
@@ -676,7 +687,7 @@ export function createSubscriptionTools(
       version: '1',
       domain: 'subscriptions',
       description:
-        'Prepara el pago en el navegador de lo que se debe de la suscripción. Úsala para «quiero pagar mi factura de Vendix». No la uses para reintentar el cobro con el medio guardado (retry_subscription_payment) ni para cambiar de plan (preview_subscription_checkout solo lo calcula). Requiere ser dueño o superadministrador y una factura con saldo (get_dunning_state); sin invoice_id toma la más antigua. Las facturas en cero se resuelven solas. Devuelve los datos del formulario de pago de Wompi y la factura; el pago lo completa la persona en el navegador.',
+        'Prepara el pago en el navegador de lo que se debe de la suscripción. Úsala para «quiero pagar mi factura de Vendix». No la uses para reintentar el cobro con el medio guardado (retry_subscription_payment) ni para cambiar de plan (preview_subscription_checkout solo lo calcula). Requiere ser dueño o superadministrador y una factura con saldo (get_subscription_status); sin invoice_id toma la más antigua. Las facturas en cero se resuelven solas. Devuelve los datos del formulario de pago de Wompi y la factura; el pago lo completa la persona en el navegador.',
       parameters: {
         type: 'object',
         properties: {
@@ -822,7 +833,7 @@ export function createSubscriptionTools(
         } catch (error) {
           return writeToolError(
             `No pude preparar el pago de la factura #${gate.invoice.id}: ${toolErrorMessage(error)}`,
-            'Revisa la deuda con get_dunning_state.',
+            'Revisa la deuda con get_subscription_status (view=debt).',
           );
         }
       },
@@ -1253,7 +1264,7 @@ export function createSubscriptionTools(
       domain: 'subscriptions',
       readOnly: true,
       description:
-        'Muestra cuánta IA ha usado la tienda frente al límite del plan, sin gastar nada. Úsala para «¿cuánto me queda de IA este mes?». No la uses para saber qué funciones incluye el plan (get_subscription_access) ni para la deuda (get_dunning_state). No tiene requisitos. Devuelve por cada función lo usado, el límite y si el periodo es diario o mensual.',
+        'Muestra cuánta IA ha usado la tienda frente al límite del plan, sin gastar nada. Úsala para «¿cuánto me queda de IA este mes?». No la uses para saber qué funciones incluye el plan (get_subscription_access) ni para la deuda (get_subscription_status). No tiene requisitos. Devuelve por cada función lo usado, el límite y si el periodo es diario o mensual.',
       parameters: {
         type: 'object',
         properties: {},

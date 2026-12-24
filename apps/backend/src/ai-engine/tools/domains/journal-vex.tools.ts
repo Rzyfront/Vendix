@@ -18,6 +18,7 @@ import { buildReportFilename } from '../../../common/reports/report-response.uti
 import { DEFAULT_STORE_TIMEZONE } from '../../../common/utils/store-timezone.util';
 import { toolFailure } from '../tool-error-guide';
 import { pageParameters, pageRows } from '../tool-page';
+import { givenArg } from '../tool-args.validator';
 
 /**
  * FV2 · TV2 (R1 · RV1.1) — Vex en asientos, trazabilidad y libros auxiliares.
@@ -270,6 +271,15 @@ export function createJournalVexTools(
       version: '1',
       domain: 'accounting',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_journal_entry',
+        preset: { view: 'origin' },
+        when: (args) =>
+          args.view === 'origin' ||
+          // Asking for the detail of an entry_id wins over the number next to it.
+          (givenArg(args.entry_number) &&
+            !(args.view === 'detail' && givenArg(args.entry_id))),
+      },
       description:
         'Muestra de qué documento salió un asiento contable. Úsala para «¿de dónde salió el asiento AE-2026-000123?» o «¿qué venta generó este asiento?». No la uses para ver todos los asientos de un documento (find_journal_entries_by_source) ni para listar los últimos asientos (get_recent_journal_entries). Requiere el número del asiento tal como lo ve la persona. Devuelve el asiento y su origen (documento, operación, tercero y qué asiento revierte); si no tiene documento responde «Sin documento origen»: nunca lo deduzcas por tu cuenta.',
       parameters: {
@@ -426,7 +436,7 @@ export function createJournalVexTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Muestra el libro auxiliar por cuenta (con sus subcuentas), tercero o centro de costo, igual que la pantalla «Libro auxiliar». Úsala para «¿qué movimientos tiene la cuenta 1305?» o «muéstrame el auxiliar del NIT 900123456». No la uses para descargarlo en Excel (export_subsidiary_ledger) ni para los asientos de un documento (find_journal_entries_by_source). Requiere al menos la cuenta, el tercero o el centro de costo. Devuelve saldo inicial, movimientos con su documento y saldo final; los saldos son los del rango completo y se presentan tal cual, sin recalcularlos.',
+        'Muestra el libro auxiliar por cuenta (con sus subcuentas), tercero o centro de costo, igual que la pantalla «Libro auxiliar». Úsala para «¿qué movimientos tiene la cuenta 1305?» o «muéstrame el auxiliar del NIT 900123456»; con view=balances, para «¿cuánto tengo en bancos?» o «¿quién me debe en la 1305?». No la uses para saldos de todas las cuentas (get_trial_balance), para descargarlo en Excel (export_subsidiary_ledger) ni para los asientos de un documento (find_journal_entries_by_source). Requiere al menos la cuenta (búscala con find_puc_account), el tercero o el centro de costo. Devuelve saldo inicial, movimientos con su documento y saldo final; con balances, el total, el saldo de cada subcuenta directa y sus movimientos recientes con tercero. Los saldos se presentan tal cual, sin recalcularlos.',
       parameters: {
         type: 'object',
         properties: {
@@ -447,6 +457,17 @@ export function createJournalVexTools(
           max_lines: {
             type: 'number',
             description: `Movimientos a mostrar en el chat (por defecto ${DEFAULT_LEDGER_LINES}, máximo ${MAX_LEDGER_LINES}). Los saldos siempre son los del rango completo.`,
+          },
+          view: {
+            type: 'string',
+            enum: ['lines', 'balances'],
+            description:
+              'lines (por defecto): libro auxiliar. balances: saldo de una cuenta y sus subcuentas; exige account_code y no usa tercero ni centro de costo.',
+          },
+          max_movements: {
+            type: 'number',
+            description:
+              'Con balances: movimientos recientes a traer (por defecto 15, máximo 50).',
           },
         },
       },

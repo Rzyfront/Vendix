@@ -309,7 +309,7 @@ const FISCAL_PERIOD_REPORTS: Record<string, { read: string }> = {
   'trial-balance': { read: 'get_trial_balance' },
   'balance-sheet': { read: 'get_balance_sheet' },
   'income-statement': { read: 'get_income_statement' },
-  'general-ledger': { read: 'get_account_ledger' },
+  'general-ledger': { read: 'get_subsidiary_ledger' },
 };
 
 const REPORT_IDS = Object.keys(REPORT_CATALOG);
@@ -583,7 +583,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
       domain: 'reporting',
       readOnly: true,
       description:
-        'Lee las cifras de un reporte para conversar sobre ellas. Úsala para «cuánto vendimos en agosto» o «qué está bajo de stock». No la uses para descargar el archivo (export_report o get_report) ni para los contables por periodo fiscal (get_trial_balance, get_balance_sheet, get_income_statement, get_account_ledger). No tiene requisitos. Es la ÚNICA vía de esta familia para hablar de cifras: preséntalas tal cual y NUNCA las recalcules. Pagina con limit y offset. Devuelve resumen o filas, con el total si se conoce y si hay más. Ejemplo: {"report_id":"sales-summary","date_from":"2026-08-01","date_to":"2026-08-31"}',
+        'Lee las cifras de un reporte para conversar sobre ellas. Úsala para «cuánto vendimos en agosto» o «qué está bajo de stock». No la uses para descargar el archivo (export_report o get_report) ni para los contables por periodo fiscal (get_trial_balance, get_balance_sheet, get_income_statement, get_subsidiary_ledger). No tiene requisitos. Es la ÚNICA vía de esta familia para hablar de cifras: preséntalas tal cual y NUNCA las recalcules. Pagina con limit y offset. Devuelve resumen o filas, con el total si se conoce y si hay más. Ejemplo: {"report_id":"sales-summary","date_from":"2026-08-01","date_to":"2026-08-31"}',
       parameters: {
         type: 'object',
         properties: {

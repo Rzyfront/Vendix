@@ -40,6 +40,7 @@ describe('Vex E6: freno de «no avanza»', () => {
       getAvailableDefinitions: jest.fn(() => names.map(def)),
       getDeniedPermissions: jest.fn(() => []),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: () => true,
       get: (n: string) =>
         names.includes(n) ? { name: n, domain: 'products' } : undefined,

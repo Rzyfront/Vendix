@@ -148,6 +148,7 @@ describe('AIAgentService.runAgentStream', () => {
           .sort(),
       ),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: (n: string, scopes: Set<string>) =>
         !!domains[n] && (scopes.has(n) || scopes.has(domains[n])),
       get: (n: string) =>

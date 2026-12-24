@@ -116,12 +116,14 @@ describe('tool sheets', () => {
   });
 
   it('every way out of an error names a tool that exists', () => {
+    // «get_cash_session_status (view=open_session)» also names an option.
+    const fields = JSON.stringify(tools.map((tool) => tool.parameters ?? {}));
     const wrong = Object.entries({
       ...TOOL_ERROR_NEXT_STEPS,
       ...DOMAIN_NEXT_STEPS,
     }).flatMap(([key, step]) =>
       (step.match(TOOL_NAME) ?? [])
-        .filter((name) => !names.has(name))
+        .filter((name) => !names.has(name) && !fields.includes(`"${name}"`))
         .map((name) => `${key} → ${name}`),
     );
     expect(wrong).toEqual([]);

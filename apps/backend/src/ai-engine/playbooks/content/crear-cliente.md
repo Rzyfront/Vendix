@@ -3,7 +3,7 @@
   "name": "crear-cliente",
   "description": "Resolver duplicados y crear/actualizar cliente con documento y contacto confirmados, verificando el ID real.",
   "metadata": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -11,7 +11,7 @@
     "workflow_key": "crear-cliente",
     "tool_contracts": [
       {
-        "name": "lookup_customer",
+        "name": "find_customer",
         "version": "1"
       },
       {
@@ -67,7 +67,7 @@
       {
         "id": "duplicate",
         "section": "steps",
-        "tool": "lookup_customer",
+        "tool": "find_customer",
         "instruction": "Buscar documento/teléfono/correo; varias coincidencias requieren elección.",
         "depends_on": [],
         "approval": "none",
@@ -105,7 +105,7 @@
       {
         "id": "verify",
         "section": "verification",
-        "tool": "lookup_customer",
+        "tool": "find_customer",
         "instruction": "Releer documento, contacto e ID de cliente sin atribuir éxito a prosa.",
         "depends_on": [
           "propose-batch"
@@ -140,7 +140,7 @@
           },
           {
             "step_id": "verify",
-            "tool": "lookup_customer",
+            "tool": "find_customer",
             "status": "ok",
             "fresh": true,
             "complete": true,
@@ -185,7 +185,7 @@
           },
           {
             "step_id": "verify",
-            "tool": "lookup_customer",
+            "tool": "find_customer",
             "status": "ok",
             "fresh": true,
             "complete": true,
@@ -236,7 +236,7 @@ Resolver permisos actuales y tools/versiones del metadata, app/industria, scope 
 Dirección opcional es un flujo separado: no geocodificar inventando coordenadas ni pasar identidad tenant desde contenido. Reusar documento/contacto para no duplicar.
 
 ## steps
-- `duplicate` (inicio) → `lookup_customer` v1: Buscar documento/teléfono/correo; varias coincidencias requieren elección.
+- `duplicate` (inicio) → `find_customer` v1: Buscar documento/teléfono/correo; varias coincidencias requieren elección.
 - `upsert` (duplicate) → `upsert_customer` v1: Usar legacy publicado tras resolver duplicado; mostrar campos y aprobar individualmente.
 Las dependencias son orden lógico, no scheduler automático. Reutilizar IDs/evidencia del objetivo sin repetir descubrimiento; revalidar stock, saldo y estado antes de proponer cambios. Una tool resuelta con error/pending/unknown nunca prueba éxito.
 
@@ -252,7 +252,7 @@ Error recuperable no permite bucle infinito. Respuesta perdida: consultar mismo 
 
 ## verification
 Verificador puro `crear-cliente:v1`, con observaciones completas/frescas de lecturas del dominio posteriores al efecto, IDs enlazados y estado/importe/cantidad verificables. Los ejemplos happy/sad del contrato son sintéticos y se ejecutan en tests; no equivalen a medición proveedor ni a producción.
-- `verify` → `lookup_customer`: Releer documento, contacto e ID de cliente sin atribuir éxito a prosa.
+- `verify` → `find_customer`: Releer documento, contacto e ID de cliente sin atribuir éxito a prosa.
 No cerrar objetivo como completado desde Markdown, una tarjeta pendiente, job completed, recibo histórico ni una afirmación del modelo. Si falta postcondición, informar parcial/bloqueado con evidencia existente.
 
 ## alternative

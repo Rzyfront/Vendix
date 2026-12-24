@@ -176,7 +176,7 @@ describe('SandboxPolicyService: release audit and fresh tenant authority', () =>
     request({ tools: [] }),
     request({ tools: ['list_products', 'list_products'] }),
     request({ tools: Array(21).fill('list_products') }),
-    request({ tools: ['get_low_stock_alerts'] }),
+    request({ tools: ['get_stock_levels'] }),
     request({ tools: ['call_endpoint'] }),
     request({ tools: ['ui_navigate'] }),
     request({ tools: ['run_readonly_script'] }),

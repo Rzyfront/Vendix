@@ -30,6 +30,7 @@ import {
   pageParameters,
   pageRows,
 } from '../tool-page';
+import { givenArg } from '../tool-args.validator';
 
 export interface InventoryToolServices {
   stockLevelsService: StockLevelsService;
@@ -157,7 +158,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Existencias actuales por producto, variante y bodega. Úsala para «cuánto hay de X» o «qué tiene cantidad pero no se controla» (untracked_with_stock). No la uses para buscar una lista de nombres (find_products) ni para saber si alcanza una cantidad sumando bodegas (check_stock_availability). Requiere el product_id si es un producto; sin location_id puede mostrar solo la bodega principal, y lo dice. Devuelve lo físico, lo apartado, lo disponible y si maneja inventario: si no lo maneja, vender no descuenta esas cantidades. Ejemplo: product_id 12, location_id 3.',
+        'Existencias actuales por producto, variante y bodega. Úsala para «cuánto hay de X», «¿me alcanzan 40 de X?» (con quantity), «qué se está acabando» o «qué debo pedir» (view=to_reorder) y «qué tiene cantidad pero no se controla» (untracked_with_stock). No la uses para buscar una lista de nombres (find_products) ni para planear de dónde surtir (get_sourcing_suggestion). Requiere el product_id si es un producto; sin location_id puede mostrar solo la bodega principal, y lo dice. Devuelve lo físico, lo apartado, lo disponible y si maneja inventario: si no lo maneja, vender no descuenta esas cantidades. Con quantity dice si alcanza y de dónde tomarlo, en la bodega indicada o sumando todas; con to_reorder, lo que está en su mínimo o por debajo y cuánto falta. Ejemplo: product_id 12, location_id 3.',
       parameters: {
         type: 'object',
         properties: {
@@ -172,7 +173,7 @@ export function createInventoryTools(
           low_stock_only: {
             type: 'boolean',
             description:
-              'Solo los que están en su mínimo o por debajo (por defecto false).',
+              'Existencias, con lo físico y lo apartado, solo de los que están en su mínimo o por debajo (por defecto false). Para «qué se está acabando» o «qué debo pedir» usa view=to_reorder.',
           },
           untracked_with_stock: {
             type: 'boolean',
@@ -180,6 +181,21 @@ export function createInventoryTools(
               'Solo productos con existencias guardadas y el control de inventario apagado (por defecto false).',
           },
           ...pageParameters(50),
+          view: {
+            type: 'string',
+            enum: ['levels', 'to_reorder'],
+            description:
+              'levels (por defecto): existencias. to_reorder: lo que hay que reponer, con el mínimo propio o el de la tienda.',
+          },
+          quantity: {
+            type: 'number',
+            description:
+              'Cantidad que se necesita de product_id: responde si alcanza, en location_id o, sin ella, entre todas las bodegas.',
+          },
+          product_variant_id: {
+            type: 'number',
+            description: 'Con quantity: ID de la variante, si se pregunta por una.',
+          },
         },
       },
       requiredPermissions: ['store:inventory:stock_levels:read'],
@@ -259,6 +275,11 @@ export function createInventoryTools(
       version: '1',
       domain: 'inventory',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_stock_levels',
+        preset: { view: 'to_reorder' },
+        when: (args) => args.view === 'to_reorder',
+      },
       description:
         'Productos que ya están en su mínimo o por debajo y hay que reponer. Úsala para «qué se está acabando» o «qué debo pedir». No la uses para ver cuánto hay de un producto (get_stock_levels) ni para decidir de dónde surtirlo (get_sourcing_suggestion). No tiene requisitos: si el producto no tiene mínimo propio, usa el de la tienda. Devuelve existencia actual, mínimo y cuánto falta, por bodega.',
       parameters: {
@@ -284,11 +305,13 @@ export function createInventoryTools(
           ? Number(args.location_id)
           : undefined;
 
-        const alerts =
+        const productId = args.product_id ? Number(args.product_id) : null;
+        const alerts = (
           await services.inventoryIntegrationService.getLowStockAlerts(
             orgId,
             locationId,
-          );
+          )
+        ).filter((a) => !productId || a.productId === productId);
 
         const { rows, page } = pageRows<any>(
           inStableOrder(alerts, (a) => [
@@ -324,6 +347,10 @@ export function createInventoryTools(
       version: '1',
       domain: 'inventory',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_stock_levels',
+        when: (args) => args.view !== 'to_reorder' && givenArg(args.quantity),
+      },
       description:
         'Dice si alcanza una cantidad de UN producto sumando todas las bodegas. Úsala para «¿me alcanzan 40 de X?». No la uses para listar existencias (get_stock_levels) ni para planear traslado o compra (get_sourcing_suggestion). Requiere product_id y quantity. Devuelve el disponible total, el detalle por bodega y de dónde tomarlo; si el producto no maneja inventario, lo dice: su venta no depende de existencias.',
       parameters: {
@@ -353,15 +380,37 @@ export function createInventoryTools(
           });
         }
 
-        const result =
+        const required = Number(args.quantity);
+        const everywhere =
           await services.inventoryIntegrationService.validateConsolidatedStockAvailability(
             orgId,
             Number(args.product_id),
-            Number(args.quantity),
+            required,
             args.product_variant_id
               ? Number(args.product_variant_id)
               : undefined,
           );
+        // Asked about one location: the others only count as a hint.
+        const locationId = args.location_id ? Number(args.location_id) : null;
+        const here = everywhere.locations.filter(
+          (l) => l.locationId === locationId,
+        );
+        const totalHere = here.reduce((sum, l) => sum + l.available, 0);
+        const enoughHere = totalHere >= required;
+        const elsewhere = everywhere.totalAvailable - totalHere;
+        const result = locationId
+          ? {
+              isAvailable: enoughHere,
+              totalAvailable: totalHere,
+              locations: here,
+              suggestedAllocation: enoughHere
+                ? [{ locationId, quantity: required }]
+                : undefined,
+            }
+          : everywhere;
+        const where = locationId
+          ? ` en ${here[0]?.locationName ?? 'esa bodega'}`
+          : '';
 
         const [control] =
           await services.adjustmentsService.loadStockControlForAgent([
@@ -378,12 +427,13 @@ export function createInventoryTools(
             control?.manages_inventory === false
               ? `${control.name} no maneja inventario: se vende sin depender de existencias. Lo guardado (${result.totalAvailable}) no es confiable.`
               : result.isAvailable
-                ? `Alcanza: ${result.totalAvailable} unidades disponibles en ${result.locations.length} bodega(s)`
-                : `No alcanza: hay ${result.totalAvailable} disponibles y se necesitan ${args.quantity}`,
+                ? `Alcanza: ${result.totalAvailable} unidades disponibles${where || ` en ${result.locations.length} bodega(s)`}`
+                : `No alcanza${where}: hay ${result.totalAvailable} disponibles y se necesitan ${args.quantity}${locationId && elsewhere > 0 ? `. En otras bodegas hay ${elsewhere}` : ''}`,
           ...(control && { manages_inventory: control.manages_inventory }),
           is_available: result.isAvailable,
           total_available: result.totalAvailable,
-          required: Number(args.quantity),
+          required,
+          ...(locationId && { available_elsewhere: elsewhere }),
           locations: result.locations,
           suggested_allocation: result.suggestedAllocation,
         });
@@ -1874,7 +1924,7 @@ export function createInventoryTools(
       domain: 'inventory',
       readOnly: true,
       description:
-        'Sugiere de dónde surtir UN producto: ya alcanza en la bodega principal, trasladar desde otra o comprar. Úsala para «¿lo traslado o lo compro?». No la uses para la lista de lo que se está acabando (get_low_stock_alerts). Requiere product_id. Devuelve la sugerencia, las bodegas que cubren y el paso siguiente; include_mirror_drift agrega los descuadres entre lo que muestra el catálogo y lo que hay.',
+        'Sugiere de dónde surtir UN producto: ya alcanza en la bodega principal, trasladar desde otra o comprar. Úsala para «¿lo traslado o lo compro?». No la uses para la lista de lo que se está acabando (get_stock_levels). Requiere product_id. Devuelve la sugerencia, las bodegas que cubren y el paso siguiente; include_mirror_drift agrega los descuadres entre lo que muestra el catálogo y lo que hay.',
       parameters: {
         type: 'object',
         properties: {
