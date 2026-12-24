@@ -22,6 +22,10 @@ export const POS_DOCUMENT_PERMISSIONS = [
 ] as const;
 export type DirectPrintFormat = (typeof DIRECT_PRINT_FORMATS)[number];
 
+/** Rótulos del tiquete: cuenta sin pagar y factura electrónica que aún no sale. */
+export const PRINT_NOTICES = ['pre_bill', 'fe_pending'] as const;
+export type PrintNotice = (typeof PRINT_NOTICES)[number];
+
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 

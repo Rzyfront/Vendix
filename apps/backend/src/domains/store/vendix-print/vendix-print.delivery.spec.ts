@@ -4,6 +4,7 @@ import { buildVendixPrint, inStore } from '../../../testing/vendix-print.fixture
 import { printedItemsKey } from '../print-formats/lib/printed-items-key';
 import { VendixPrintController } from './vendix-print.controller';
 import { PrintJobsMaintenanceJob } from './print-jobs-maintenance.job';
+import { noticesFor } from './utils/print-sheet.util';
 
 /**
  * Como dueño de un restaurante, quiero que cada impresión salga una sola vez
@@ -204,6 +205,47 @@ describe('Vendix Print — entrega, confirmación y reconexión', () => {
     t.render.mockRejectedValueOnce(new Error('plantilla rota'));
     await expect(send()).rejects.toThrow('plantilla rota');
     expect(t.db.rows('print_jobs')).toEqual([]);
+  });
+
+  describe('el papel dice lo mismo que hoy en el navegador', () => {
+    const page = '<html><head><title>x</title></head><body><p>$ 100</p></body></html>';
+    const print = async (over: any = {}) => {
+      t.render.mockResolvedValueOnce({
+        html: page, copies: 1, width_mm: 80, printable_width_mm: 72, content_width_mm: 72, is_roll: true, items_key: 'platos',
+      });
+      await send(over);
+      return (await claim())[0];
+    };
+
+    it('la cuenta sin pagar dice «Pre-cuenta», encima de la copia informativa', async () => {
+      const { html, layout } = await print({ notices: ['fe_pending', 'pre_bill'] });
+      expect(html).toMatch(/<body><div[^>]*>Pre-cuenta<\/div><div[^>]*>COPIA INFORMATIVA[^<]*<\/div><p>/);
+      expect(html).toContain('data-vx-print-guard');
+      expect(layout).not.toHaveProperty('notices');
+    });
+
+    it('sin rótulos no agrega nada al cuerpo', async () => {
+      expect((await print()).html).toContain('<body><p>$ 100</p></body>');
+    });
+
+    it('un reintento que rearma la hoja conserva el rótulo', async () => {
+      const job = await print({ notices: ['pre_bill'] });
+      await start(job);
+      await result(job, 'failed');
+      spare.paper_width_mm = 58;
+      t.render.mockResolvedValueOnce({
+        html: page, copies: 1, width_mm: 58, printable_width_mm: 48, content_width_mm: 48, is_roll: true, items_key: 'platos',
+      });
+      await store(() => t.jobs.retry(job.id, spare.id));
+      expect((await claim())[0]).toMatchObject({
+        html: expect.stringContaining('Pre-cuenta'), layout: { width_mm: 58 },
+      });
+    });
+
+    it('una factura nunca lleva rótulo', () => {
+      expect(noticesFor('pos_electronic_invoice', ['pre_bill', 'fe_pending'])).toEqual([]);
+      expect(noticesFor('kitchen_ticket', ['pre_bill'])).toEqual([]);
+    });
   });
 
   describe('reintentar', () => {

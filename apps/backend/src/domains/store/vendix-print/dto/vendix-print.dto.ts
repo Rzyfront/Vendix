@@ -1,4 +1,5 @@
 import {
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
@@ -15,7 +16,12 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { print_job_status_enum } from '@prisma/client';
-import { DIRECT_PRINT_FORMATS, DirectPrintFormat } from '../vendix-print.constants';
+import {
+  DIRECT_PRINT_FORMATS,
+  DirectPrintFormat,
+  PRINT_NOTICES,
+  PrintNotice,
+} from '../vendix-print.constants';
 
 export class UpdatePrintAgentDto {
   @IsString()
@@ -102,6 +108,13 @@ export class CreatePrintJobDto {
   @IsInt()
   @Min(1)
   cash_register_id?: number;
+
+  /** Rótulos que el navegador pondría en este tiquete. Se ignoran en lo demás. */
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(PRINT_NOTICES, { each: true })
+  notices?: PrintNotice[];
 }
 
 export class RetryPrintJobDto {

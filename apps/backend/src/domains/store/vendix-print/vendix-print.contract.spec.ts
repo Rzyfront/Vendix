@@ -10,6 +10,7 @@ import {
   StartPrintJobDto,
   SyncPrintersDto,
 } from './dto/print-agent.dto';
+import { CreatePrintJobDto } from './dto/vendix-print.dto';
 import { ErrorCodes } from '../../../common/errors';
 
 /**
@@ -56,6 +57,19 @@ describe('Vendix Print — contrato v1 con la app instalada', () => {
     await accept(StartPrintJobDto, peticiones.start);
     for (const result of peticiones.result) await accept(PrintJobResultDto, result);
     await expect(accept(StartPrintJobDto, { ...peticiones.start, otro: 1 })).rejects.toThrow();
+  });
+
+  it('acepta lo que envían las pantallas de Vendix al imprimir', async () => {
+    const request_id = '3f0c1a52-6a0e-4a86-9f5b-1d2f7a1c9e44';
+    const bodies = [
+      { format_type: 'kitchen_ticket', document_id: '10', trigger: 'auto' },
+      { format_type: 'kitchen_ticket', document_id: '10:correction:101:1:3', trigger: 'manual', request_id },
+      { format_type: 'pos_sale_ticket', document_id: '81', trigger: 'auto', request_id },
+      { format_type: 'pos_sale_ticket', document_id: '81', trigger: 'manual', request_id, notices: ['fe_pending', 'pre_bill'] },
+      { format_type: 'pos_electronic_invoice', document_id: '5', trigger: 'manual', request_id },
+    ];
+    for (const body of bodies) expect(await accept(CreatePrintJobDto, body)).toMatchObject(body);
+    await expect(accept(CreatePrintJobDto, { ...bodies[3], notices: ['otro'] })).rejects.toThrow();
   });
 
   it('responde todo lo que la app lee, en el recorrido completo', async () => {

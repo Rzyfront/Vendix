@@ -10,11 +10,13 @@ import {
   JOB_IMAGES_FRESH_MS,
   JOB_TTL_MS,
   PRINT_JOB_REASONS,
+  PrintNotice,
 } from '../vendix-print.constants';
 import { CreatePrintJobDto, ListPrintJobsQueryDto } from '../dto/vendix-print.dto';
 import { PrintAgentHubService } from './print-agent-hub.service';
 import { PrintDestination, PrintDestinationsService, PrintTarget } from './print-destinations.service';
 import { assertCanPrint, visibleJobs } from '../utils/print-access.util';
+import { finishSheet, noticesFor } from '../utils/print-sheet.util';
 import { USABLE_PRINTER } from './print-routes.service';
 
 /** Nunca incluye el documento ni la reserva: el panel no los necesita. */
@@ -90,6 +92,7 @@ export class PrintJobsService {
         dto.format_type,
         sheet.document_id,
         paper_width_mm,
+        dto.notices,
       );
       rows.push({
         store_id: storeId,
@@ -120,7 +123,13 @@ export class PrintJobsService {
   }
 
   /** Arma la hoja con la plantilla de la tienda, al ancho de la impresora. */
-  private async build(format: DirectPrintFormat, documentId: string, paperWidthMm: number) {
+  private async build(
+    format: DirectPrintFormat,
+    documentId: string,
+    paperWidthMm: number,
+    requested: readonly PrintNotice[] = [],
+  ) {
+    const notices = noticesFor(format, requested);
     const { html, copies, width_mm, printable_width_mm, content_width_mm, is_roll, items_key } =
       await this.gateway.renderDocument(
         this.requireStoreId(),
@@ -130,10 +139,20 @@ export class PrintJobsService {
         false,
         paperWidthMm,
       );
+    // Una hoja vacía nunca entra en la cola: sin documento, imprime el navegador.
+    if (!html) throw new VendixHttpException(ErrorCodes.PRINT_GATEWAY_RENDER_FAILED_001);
     return {
       template_copies: copies,
-      content_html: html,
-      content_meta: { width_mm, printable_width_mm, content_width_mm, is_roll, items_key },
+      content_html: finishSheet(html, notices),
+      content_meta: {
+        width_mm,
+        printable_width_mm,
+        content_width_mm,
+        is_roll,
+        items_key,
+        // Para que un reintento que rearma la hoja conserve sus rótulos.
+        ...(notices.length > 0 && { notices }),
+      },
     };
   }
 
@@ -279,7 +298,11 @@ export class PrintJobsService {
     job: Awaited<ReturnType<PrintJobsService['ownJob']>>,
     paperWidthMm: number,
   ) {
-    const saved = job.content_meta as { width_mm?: number; items_key?: string } | null;
+    const saved = job.content_meta as {
+      width_mm?: number;
+      items_key?: string;
+      notices?: PrintNotice[];
+    } | null;
     const builtFor = saved?.width_mm ?? 0;
     const isStale = Date.now() - job.created_at.getTime() > JOB_IMAGES_FRESH_MS;
     if (builtFor <= paperWidthMm && !isStale) return {};
@@ -289,6 +312,7 @@ export class PrintJobsService {
         job.format_type as DirectPrintFormat,
         job.document_id,
         paperWidthMm,
+        saved?.notices,
       );
       return content_meta.items_key === saved?.items_key ? { content_html, content_meta } : {};
     } catch (error) {
