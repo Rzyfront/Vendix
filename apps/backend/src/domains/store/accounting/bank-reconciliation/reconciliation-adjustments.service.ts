@@ -481,6 +481,7 @@ export class ReconciliationAdjustmentsService {
     const rounding = this.periodRounding(state);
     if (
       rounding &&
+      !(await this.hasEarlierPending(reconciliation, state, db)) &&
       !discarded.some(
         (row) =>
           row.concept === ROUNDING_KEY && row.bank_transaction_ids.length === 0,
@@ -513,6 +514,38 @@ export class ReconciliationAdjustmentsService {
       confidence: 0.8,
       reason: `Los libros difieren del banco en ${money(cents)} y ningún movimiento lo explica`,
     };
+  }
+
+  /**
+   * ¿Queda algo sin resolver antes de este periodo? Esos centavos pueden ser
+   * un cobro de otro mes, que allá se propone con su propia causa. Lo que dejó
+   * un cierre con nota no cuenta: ya se ve y se resta aquí.
+   */
+  private async hasEarlierPending(
+    { bank_account_id, period_start }: ReconciliationRow,
+    state: ReconciliationState,
+    db: Db,
+  ): Promise<boolean> {
+    const [open, lines] = await Promise.all([
+      db.bank_reconciliations.count({
+        where: {
+          bank_account_id,
+          status: { not: 'completed' },
+          period_start: { lt: period_start },
+        },
+      }),
+      db.bank_transactions.count({
+        where: {
+          bank_account_id,
+          is_reconciled: false,
+          amount: { not: 0 },
+          transaction_date: { lt: period_start },
+          bank_reconciliation_matches: { none: {} },
+          id: { notIn: [...state.carried_line_ids] },
+        },
+      }),
+    ]);
+    return open + lines > 0;
   }
 
   /** Movimientos sin explicar de las otras cuentas a cargo de la persona. */

@@ -1426,6 +1426,65 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect(entries()[1].status).toBe('voided');
     });
 
+    describe('un mes anterior sin resolver frena el redondeo del periodo', () => {
+      const rounding = async () =>
+        (await overview(2)).proposals.filter(
+          (item) => item.concept === 'rounding',
+        );
+      beforeEach(() => {
+        world.reconciliation({
+          ...december,
+          opening_balance: -40,
+          statement_balance: -40,
+        });
+      });
+
+      it('noviembre abierto con un 4×1000 sin aprobar: el gasto queda una sola vez', async () => {
+        world.reconciliation({ statement_balance: -40 });
+        world.line(1, '2026-11-10', 40, 'debit', { description: '4X1000' });
+        expect(await findOne(2)).toMatchObject({ unidentified: -40 });
+        expect(await rounding()).toEqual([]);
+        await expect(
+          world.adjustments.approve(2, [
+            {
+              key: 'rounding',
+              bank_transaction_ids: [],
+              account_id: 530595,
+              amount: -40,
+            },
+          ]),
+        ).rejects.toMatchObject(
+          code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_CHANGED),
+        );
+
+        await world.adjustments.approve(1, [await choose('gmf:debit:2026-11')]);
+        expect(await findOne(2)).toMatchObject({ unidentified: 0 });
+        expect(await rounding()).toEqual([]);
+        expect(entries()).toHaveLength(1);
+      });
+
+      it('noviembre abierto, aunque no tenga movimientos cargados', async () => {
+        world.reconciliation();
+        expect(await rounding()).toEqual([]);
+      });
+
+      it('movimientos de noviembre cargados sin conciliación', async () => {
+        world.line(1, '2026-11-10', 40, 'debit', { description: '4X1000' });
+        expect(await rounding()).toEqual([]);
+      });
+
+      it('sin nada pendiente antes, se sigue proponiendo', async () => {
+        expect(await rounding()).toMatchObject([{ amount: -40 }]);
+      });
+
+      it('lo que dejó un cierre con nota ya se ve aquí y no lo frena', async () => {
+        world.reconciliation({ statement_balance: -30 });
+        world.line(1, '2026-11-10', 30, 'debit', { description: 'XYZ' });
+        await world.reconciliations.complete(1, { note: 'Falta el soporte' });
+        expect(await rounding()).toMatchObject([{ amount: -10 }]);
+      });
+    });
+
     describe('la comisión que Vendix ya registró al cobrar no se repite', () => {
       const PAYABLE = 233520;
       type Row = Record<string, any>;
