@@ -1177,6 +1177,11 @@ export interface RawTableChunk {
    * the normalizer needs them before the first row.
    */
   merges?: RawTableMergedRange[];
+  /**
+   * 0-based columns whose «d.ddd» figures are all numbers of the workbook
+   * («1.250» is 1.25 there, never 1250), only in the first chunk.
+   */
+  native_decimals?: number[];
 }
 
 export interface ImportColumnDecision {
@@ -1245,6 +1250,8 @@ export interface FieldSpec {
   /** Allowed values when `type === 'enum'`. */
   enum_values?: string[];
   max_length?: number;
+  /** Unit its figure is kept in («kg»): a cell in another unit is not converted in silence. */
+  unit?: string;
   description?: string;
 }
 
@@ -1684,6 +1691,12 @@ export interface ImportDocumentHeaderField {
   required: boolean;
 }
 
+/** A non-blocking notice of a table: copy key and its parameters (§14.9). */
+export interface ImportTableNotice {
+  key: string;
+  params?: Record<string, string>;
+}
+
 export interface ImportTableView {
   table_id: string;
   source_id: number;
@@ -1708,6 +1721,8 @@ export interface ImportTableView {
   /** Built by the server. */
   handoff_url?: string;
   counts: ImportTableCounts;
+  /** What the analysis wants to say about the table without asking (`imports.notice.*`). */
+  notices?: ImportTableNotice[];
 }
 
 export interface ImportRelationView {
