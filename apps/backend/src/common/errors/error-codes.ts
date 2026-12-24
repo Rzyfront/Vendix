@@ -2035,7 +2035,37 @@ export const ErrorCodes = {
     code: 'ORD_EMPTIED_CREDIT_001',
     httpStatus: 409,
     devMessage:
-      'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los ítems nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
+      'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los ítems nuevos. Usa «Hacer venta nueva para este cliente» en el detalle de la orden.',
+  },
+  ORD_REPLACE_NOT_AVAILABLE_001: {
+    code: 'ORD_REPLACE_NOT_AVAILABLE_001',
+    httpStatus: 409,
+    devMessage:
+      'La venta a crédito anterior cambió y ya no se puede reemplazar. Ábrela para revisarla.',
+  },
+  // Documento equivalente POS o factura rechazada: no hay nota crédito que emitir.
+  ORD_REPLACE_INVOICE_001: {
+    code: 'ORD_REPLACE_INVOICE_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene un documento POS o una factura rechazada por la DIAN, que no se corrigen con nota crédito. Cancélala y registra la venta nueva aparte.',
+  },
+  ORD_REACTIVATE_REPLACED_001: {
+    code: 'ORD_REACTIVATE_REPLACED_001',
+    httpStatus: 409,
+    devMessage:
+      'Otra venta reemplazó esta orden y su deuda quedó anulada: no se puede reactivar.',
+  },
+  ORD_REPLACE_CUSTOMER_001: {
+    code: 'ORD_REPLACE_CUSTOMER_001',
+    httpStatus: 409,
+    devMessage: 'La venta nueva debe ser para el mismo cliente de la venta a crédito que reemplaza.',
+  },
+  ORD_REPLACE_SALE_001: {
+    code: 'ORD_REPLACE_SALE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta reemplaza una venta a crédito y debe quedar confirmada en el momento: regístrala a crédito o cóbrala con un medio que no sea en línea ni saldo a favor. No se puede guardar como borrador.',
   },
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001: {
     code: 'ORD_CANCEL_CREDIT_NOTE_REQUIRED_001',
