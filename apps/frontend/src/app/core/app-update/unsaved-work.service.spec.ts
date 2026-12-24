@@ -125,7 +125,9 @@ describe('UnsavedWorkService (QUI-1332)', () => {
       backend.expectOne(url).flush({});
     };
     for (const url of ['/store/invoicing/validate-draft', '/store/orders/5/split/preview',
-      '/store/service-plans/3/quote', '/store/shipping/calculate?store_id=7']) {
+      '/store/service-plans/3/quote', '/store/shipping/calculate?store_id=7',
+      '/store/orders/purchase-orders/new-item-conflicts', '/store/orders/purchase-orders/scan/match',
+      '/store/orders/purchase-orders/scan/async?orderType=retail', '/store/orders/purchase-orders/resolve-lines']) {
       post(url);
       expect(work.savedAt).withContext(url).toBe(0);
       expect(work.hasMutationInFlight()).withContext(url).toBeFalse();

@@ -5,7 +5,7 @@ import { UnsavedWorkService } from './unsaved-work.service';
 
 /** Envíos que solo consultan o validan: terminar bien no significa que algo quedó guardado. */
 const READ_ONLY_POST =
-  /\/(?:(?:[\w-]+-)?(?:preview|quote)|validate-(?:draft|coupon|hostname)|(?:discount-code|coupons|templates\/variables)\/validate|estimate|search|search-selections|check-duplicate|check-lines|shipping\/calculate)(?:\?|$)/;
+  /\/(?:(?:[\w-]+-)?(?:preview|quote)|validate-(?:draft|coupon|hostname)|(?:discount-code|coupons|templates\/variables)\/validate|estimate|search|search-selections|check-duplicate|check-lines|new-item-conflicts|resolve-lines|scan\/(?:match|async)|shipping\/calculate)(?:\?|$)/;
 
 /** Envíos que la app hace sola (avisos en vivo, sesión, marcas de leído, Vexi): no guardan la pantalla. */
 const BACKGROUND =
