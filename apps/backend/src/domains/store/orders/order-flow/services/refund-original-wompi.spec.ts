@@ -1761,6 +1761,65 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       expect(h.voids).toHaveLength(1);
     });
 
+    describe('con los productos ya devueltos en efectivo y un pago por Wompi que entró tarde', () => {
+      const late = () => {
+        const h = emptied('refunded');
+        const [online] = h.db().payments;
+        Object.assign(online, { state: 'refunded', gateway_response: { reconciliation_required: true } });
+        h.db().payments.push({
+          ...online, id: 101, transaction_id: null, gateway_response: {},
+          store_payment_method: { system_payment_method: { type: 'cash' } },
+        });
+        h.db().refunds.push({
+          id: 800, order_id: 1, payment_id: 100, amount: TOTAL, subtotal_refund: TOTAL,
+          state: 'completed', refund_method: 'cash',
+        });
+        return h;
+      };
+      const last = (h: ReturnType<typeof build>) => h.db().refunds.at(-1);
+      const retry = (h: ReturnType<typeof build>): Promise<any> =>
+        h.service.retryCancellationGatewayRefund(1, last(h).id, 3);
+
+      it('cancelar le pide a Wompi el pago completo, una vez', async () => {
+        const h = late();
+        const result = await cancel(h);
+        expect(h.voids).toHaveLength(1);
+        expect(last(h)).toMatchObject({ payment_id: 100, amount: TOTAL, state: 'completed' });
+        expect(h.db().refunds).toHaveLength(2);
+        expect(result.warnings ?? []).toEqual([]);
+        expect(h.db().payments[0].state).toBe('refunded');
+      });
+
+      it('si Wompi la rechaza, pedirla otra vez sí llega a Wompi y se cierra una vez', async () => {
+        const h = late();
+        const accept = h.remote.onVoid;
+        h.remote.onVoid = () => ({ status: 422, body: { error: { reason: 'No se puede anular' } } });
+        await cancel(h);
+        expect(last(h)).toMatchObject({ state: 'processing', gateway_response: { manual_payout_required: true } });
+        h.remote.onVoid = accept;
+        expect((await retry(h)).state).toBe('completed');
+        expect(h.voids).toHaveLength(2);
+        await expect(retry(h)).rejects.toMatchObject({ errorCode: 'REF_RESOLUTION_CONFLICT_001' });
+        expect(h.voids).toHaveLength(2);
+        expect(h.db().payments[0].state).toBe('refunded');
+        expect(h.db().order.state).toBe('cancelled');
+      });
+
+      it('si solo falta devolver una parte, no llega a Wompi y consta que no se le puede pedir', async () => {
+        const h = late();
+        h.db().payments.pop();
+        h.db().refunds[0].amount = h.db().refunds[0].subtotal_refund = TOTAL / 2;
+        await cancel(h);
+        expect(h.voids).toHaveLength(0);
+        expect(last(h)).toMatchObject({
+          amount: TOTAL / 2, state: 'processing',
+          gateway_response: { manual_payout_required: true, gateway_cannot_return: true },
+        });
+        await expect(retry(h)).rejects.toMatchObject({ errorCode: 'REFUND_CANCELLED_REJECTED_001' });
+        expect(h.voids).toHaveLength(0);
+      });
+    });
+
     it('ya devuelta por Wompi, cancelar solo cierra la orden', async () => {
       const h = emptied('delivered');
       await h.direct();
@@ -1879,6 +1938,26 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       returnedOnce(h, 2);
     });
 
+    it.each(['aprobado', 'sin conexión'])('con Wompi %s no se cierra como «Fallido»: nadie lo devolvería después', async (how) => {
+      const h = await refused();
+      h.remote.offline = how === 'sin conexión';
+      await expect(h.resolve('failed')).rejects.toMatchObject({ errorCode: 'REFUND_CANCELLED_UNRETURNED_001' });
+      expect(left(h)).toEqual([[TOTAL, 'processing']]);
+      expect((await h.resolve('completed', 900, CASH)).state).toBe('completed');
+      returnedOnce(h, 1);
+    });
+
+    it('si ya quedó devuelta y falla algo después, no avisa que falta por confirmar', async () => {
+      const h = undelivered();
+      h.history.record.mockImplementation(async (_tx: unknown, event: any) => {
+        if (event.type === 'refund_resolved') throw new Error('base caída');
+      });
+      const result = await cancel(h);
+      expect(left(h)).toEqual([[TOTAL, 'completed']]);
+      expect(result.warnings ?? []).toEqual([]);
+      expect(h.events('refund.cancellation_unreturned')).toHaveLength(0);
+    });
+
     it('dos personas la piden a la vez: solo una llega a Wompi', async () => {
       const h = await refused();
       h.remote.onVoid = accepted(h);
@@ -1959,7 +2038,7 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       expect((await retry(h)).state).toBe('processing');
       expect(h.db().refunds[0].gateway_response).toMatchObject({ awaiting_gateway: true, late_void_until });
       await expect(h.resolveNow('completed', 900, CASH)).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_WAIT_001' });
-      await expect(h.resolveNow('failed')).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_WAIT_001' });
+      await expect(h.resolveNow('failed')).rejects.toMatchObject({ errorCode: 'REFUND_CANCELLED_UNRETURNED_001' });
 
       // La primera anulación se confirma tarde: se cierra por la pasarela, una vez.
       h.remote.offline = false;

@@ -2211,7 +2211,9 @@ export class OrdersListComponent {
                 ? ` Quedan ${this.currencyService.format(order.retained_money ?? 0)} cobrados sin devolver: se registra su devolución al cliente.`
                 : ''
             } Si a su factura le falta nota crédito, puedes cancelar y te decimos el valor pendiente.`
-          : ''
+          : (order.wompi_money ?? 0) > 0
+            ? ` Le pediremos a Wompi que devuelva ${this.currencyService.format(order.wompi_money ?? 0)} al cliente.`
+            : ''
       }`,
       confirmText: 'Cancelar Orden',
       cancelText: 'Volver',

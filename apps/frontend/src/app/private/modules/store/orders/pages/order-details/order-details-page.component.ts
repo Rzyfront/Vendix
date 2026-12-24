@@ -5997,12 +5997,21 @@ export class OrderDetailsPageComponent {
    * pedir otra vez. Si ya consta que devolvió, solo falta cerrarla.
    */
   canRetryGatewayRefund(refund: RefundRecord): boolean {
-    const gateway = refund.gateway_response;
     return (
-      refund.state === 'processing' &&
       this.order()?.state === 'cancelled' &&
+      this.owesCancelledSale(refund) &&
+      !refund.gateway_response?.gateway_cannot_return
+    );
+  }
+
+  /** La venta se canceló y su dinero sigue en la tienda: no se puede cerrar como «Fallido». */
+  owesCancelledSale(refund: RefundRecord | null): boolean {
+    const gateway = refund?.gateway_response;
+    return (
+      refund?.state === 'processing' &&
       !gateway?.gateway_reversed &&
-      (gateway?.manual_payout_required === true || gateway?.awaiting_gateway === true)
+      (gateway?.manual_payout_required === true ||
+        (gateway?.awaiting_gateway === true && this.order()?.state === 'cancelled'))
     );
   }
 
@@ -6030,13 +6039,15 @@ export class OrderDetailsPageComponent {
           this.isProcessingAction.set(false);
           if (updated?.state === 'completed') {
             this.toastService.success('La pasarela devolvió el dinero');
+            // También cambian los pagos y el historial de la orden.
+            this.loadData();
           } else {
             this.toastService.warning(
               'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
             );
+            this.loadRefunds();
+            this.loadRefundCoverage();
           }
-          this.loadRefunds();
-          this.loadRefundCoverage();
         },
         error: (err: unknown) => {
           this.isProcessingAction.set(false);

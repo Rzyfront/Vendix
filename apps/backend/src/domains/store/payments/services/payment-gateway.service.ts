@@ -635,8 +635,9 @@ export class PaymentGatewayService {
    * - Raw exceptions from the processor call propagate unchanged; callers that
    *   want a uniform contract should wrap the call in their own try/catch.
    *
-   * `cancelledSale`: cancelling the order already left its payment `cancelled`,
-   * with the refund reserved. Only that flow may ask for the money of such a payment.
+   * `cancelledSale`: cancelling the order already left its payment `cancelled` (or
+   * `refunded`, if the sale had earlier refunds), with the refund of the whole payment
+   * reserved. Only that flow may ask for the money of such a payment.
    */
   public async reversePaymentWithProcessor(
     transactionId: string,
@@ -660,7 +661,8 @@ export class PaymentGatewayService {
     const reversible =
       payment.state === 'succeeded' ||
       payment.state === 'captured' ||
-      (options.cancelledSale === true && payment.state === 'cancelled');
+      (options.cancelledSale === true &&
+        (payment.state === 'cancelled' || payment.state === 'refunded'));
     if (!reversible) {
       throw new PaymentError(
         PaymentErrorCodes.VALIDATION_FAILED,

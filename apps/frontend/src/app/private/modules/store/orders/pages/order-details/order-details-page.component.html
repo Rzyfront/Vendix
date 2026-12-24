@@ -2911,7 +2911,7 @@
                         role="status"
                         data-testid="refund-manual-payout"
                       >
-                        La pasarela no devolvió este dinero{{ refund.gateway_response?.message ? " (" + refund.gateway_response?.message + ")" : "" }}. Pídeselo otra vez, o devuélvelo a mano al cliente y luego pulsa «Resolver manualmente».
+                        La pasarela no devolvió este dinero{{ refund.gateway_response?.message ? " (" + refund.gateway_response?.message + ")" : "" }}. {{ canRetryGatewayRefund(refund) ? "Pídeselo otra vez, o devuélvelo" : "Devuélvelo" }} a mano al cliente y luego pulsa «Resolver manualmente».
                       </p>
                     }
                     @if (refund.state === "processing" && refund.gateway_response?.awaiting_gateway) {
@@ -2926,7 +2926,7 @@
                           La pasarela todavía no confirma esta devolución. No la pidas otra vez: revisa el pago en la pasarela y, según lo que veas allí, pulsa «Resolver manualmente». Los productos vuelven al inventario solo si la marcas como completada.
                         }
                         @if (refund.gateway_response?.late_void_until; as waitUntil) {
-                          Podrás marcarla como «Fallido» o completarla por otro medio desde: {{ storeDateTime(waitUntil) }}.
+                          Podrás {{ owesCancelledSale(refund) ? "" : "marcarla como «Fallido» o " }}completarla por otro medio desde: {{ storeDateTime(waitUntil) }}.
                         }
                       </p>
                     }
@@ -4713,7 +4713,7 @@
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
           >
             <option value="completed">Completado (el dinero salió)</option>
-            @if (!resolveRefundContext()?.gateway_response?.gateway_reversed) {
+            @if (!resolveRefundContext()?.gateway_response?.gateway_reversed && !owesCancelledSale(resolveRefundContext())) {
               <option value="failed">Fallido (cerrar sin reversión)</option>
             }
           </select>

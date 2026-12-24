@@ -1209,6 +1209,19 @@ describe('OrdersService', () => {
       });
     });
 
+    it('dice cuánto se le pedirá a Wompi al cancelar, solo por lo cobrado que sigue vigente', async () => {
+      const pay = (state: string, amount: number, type: string) => ({
+        state, amount, store_payment_method: { system_payment_method: { type, processing_mode: 'ONLINE' } },
+      });
+      mockPrismaService.orders.findMany.mockResolvedValueOnce([
+        { id: 1, state: 'processing', order_items: [], payments: [pay('succeeded', 60000, 'wompi'), pay('failed', 60000, 'wompi'), pay('succeeded', 40000, 'cash')] },
+        { id: 2, state: 'processing', order_items: [], payments: [pay('succeeded', 40000, 'cash')] },
+      ]);
+      mockPrismaService.orders.count.mockResolvedValueOnce(2);
+      const { data } = await service.findAll({} as any);
+      expect(data.map((o: any) => o.wompi_money)).toEqual([60000, undefined]);
+    });
+
     it('returns per-order policy and loads safety evidence in the page query without N+1', async () => {
       mockPrismaService.orders.findMany.mockResolvedValueOnce([
         { id: 1, state: 'processing', order_items: [{ inventory_committed: true }], payments: [] },

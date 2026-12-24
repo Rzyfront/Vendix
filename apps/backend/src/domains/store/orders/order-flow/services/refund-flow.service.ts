@@ -200,6 +200,8 @@ interface OpenGatewayRefund {
   awaiting_gateway?: boolean;
   /** The cancellation could not return it through the gateway: a person pays it out. */
   manual_payout_required?: boolean;
+  /** Only part of the payment is returned: the gateway can never do it. */
+  gateway_cannot_return?: boolean;
   gateway_reversed?: boolean;
   stock_pending?: boolean;
   /** Why the stock could not move, when the refund was completed without it. */
@@ -298,6 +300,8 @@ interface GatewayReversalOutcome {
   message?: string;
   refundId?: string;
   gatewayResponse?: unknown;
+  /** Asking again would never work. */
+  cannotReturn?: boolean;
 }
 
 type RefundLeg = {
@@ -1009,7 +1013,13 @@ export class RefundFlowService {
         this.announceCancellationUnreturned(order, result, left.status);
       } catch (error) {
         // The refund was born reserved: it stays `processing`, never as returned.
-        if (result.leg.asks_gateway) {
+        // If it was already closed, only what follows failed: the money did leave.
+        const saved = result.leg.asks_gateway
+          ? await this.prisma.refunds
+              .findFirst({ where: { id: result.refund.id }, select: { state: true } })
+              .catch(() => null)
+          : null;
+        if (result.leg.asks_gateway && saved?.state !== 'completed') {
           awaiting = awaiting.plus(money);
           this.announceCancellationUnreturned(order, result, 'awaiting_gateway');
         }
@@ -1060,7 +1070,9 @@ export class RefundFlowService {
     // Wompi solo sabe anular el cobro completo: si se devuelve una parte, también
     // saldría el resto (p. ej. un sobrante que ya es saldo a favor del cliente).
     if (toCents(amount) + 1 < toCents(payment.amount)) {
-      return { status: 'failed', message: 'La pasarela solo devuelve el pago completo.' };
+      return {
+        status: 'failed', message: 'La pasarela solo devuelve el pago completo.', cannotReturn: true,
+      };
     }
     try {
       const transactionId =
@@ -1121,6 +1133,7 @@ export class RefundFlowService {
             ...(wait
               ? { awaiting_gateway: true, ...wait, gateway: outcome.gatewayResponse ?? null }
               : { manual_payout_required: true }),
+            ...(outcome.cannotReturn ? { gateway_cannot_return: true } : {}),
             message: outcome.message ?? null,
           } as Prisma.InputJsonObject,
           updated_at: new Date(),
@@ -1191,11 +1204,17 @@ export class RefundFlowService {
           })
         : null;
       const methodType = refundPaymentType(payment);
+      // With earlier refunds, cancelling leaves the payment as refunded.
+      const current = await tx.orders.findFirst({ where: { id: orderId }, select: { state: true } });
+      const cancelledPayment =
+        payment?.state === 'cancelled' ||
+        (current?.state === 'cancelled' &&
+          (payment?.state === 'refunded' || payment?.state === 'partially_refunded'));
       if (
         refund.state !== 'processing' ||
         !isCancellationRefundPlaceholder(refund.refund_transaction_id) ||
         !payment ||
-        payment.state !== 'cancelled' ||
+        !cancelledPayment ||
         !methodType ||
         !(API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(methodType)
       ) {
@@ -2910,7 +2929,8 @@ export class RefundFlowService {
    * Before closing that refund by hand, ask it. If it did return it, the refund keeps
    * that record and can only be completed as gateway; if the payment is still
    * approved, it cannot be completed as returned by the gateway, and closing it any
-   * other way waits until `late_void_until`.
+   * other way waits until `late_void_until`. The refund of a cancelled sale is never
+   * `failed` while its money is still held: nothing could return it afterwards.
    */
   private async assertGatewayAgrees(
     refund: {
@@ -2923,6 +2943,9 @@ export class RefundFlowService {
     // Freeing the balance (or paying through another channel) waits: the gateway may
     // still void the payment. It always expires, so nothing stays stuck.
     const assertWaitIsOver = () => {
+      if (targetState === 'failed' && refund.ofCancelledSale) {
+        throw new VendixHttpException(ErrorCodes.REFUND_CANCELLED_UNRETURNED_001);
+      }
       const minutes = throughGateway ? 0 : minutesUntil(refund.open.late_void_until);
       if (minutes === 0) return;
       throw new VendixHttpException(

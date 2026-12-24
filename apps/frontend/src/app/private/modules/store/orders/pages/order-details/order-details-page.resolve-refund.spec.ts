@@ -113,6 +113,7 @@ describe('OrderDetailsPageComponent — devolución pendiente de una venta cance
       destroyRef: { onDestroy: () => () => undefined },
       toastService: jasmine.createSpyObj('toast', ['success', 'warning', 'error']),
       loadRefunds: jasmine.createSpy('loadRefunds'), loadRefundCoverage: jasmine.createSpy('loadRefundCoverage'),
+      loadData: jasmine.createSpy('loadData'),
       ordersFlowService: { retryGatewayRefund: jasmine.createSpy('retry').and.returnValue(answer) },
     });
     return self;
@@ -124,9 +125,21 @@ describe('OrderDetailsPageComponent — devolución pendiente de una venta cance
     expect(can({})).toBeTrue();
     expect(can({ gateway_response: { awaiting_gateway: true } })).toBeTrue();
     expect(can({ gateway_response: { manual_payout_required: true, gateway_reversed: true } })).toBeFalse();
+    expect(can({ gateway_response: { manual_payout_required: true, gateway_cannot_return: true } })).toBeFalse();
     expect(can({ gateway_response: null })).toBeFalse();
     expect(can({ state: 'completed' })).toBeFalse();
     expect(page(of({}), 'delivered').canRetryGatewayRefund(OPEN)).toBeFalse();
+  });
+
+  it('mientras el dinero siga sin devolverse no se puede marcar «Fallido»', () => {
+    const owes = (gateway_response: any, state = 'cancelled') =>
+      page(of({}), state).owesCancelledSale({ ...OPEN, gateway_response });
+    expect(owes({ manual_payout_required: true })).toBeTrue();
+    expect(owes({ manual_payout_required: true, gateway_cannot_return: true })).toBeTrue();
+    expect(owes({ awaiting_gateway: true })).toBeTrue();
+    expect(owes({ awaiting_gateway: true }, 'delivered')).toBeFalse();
+    expect(owes(null)).toBeFalse();
+    expect(page(of({})).owesCancelledSale(null)).toBeFalse();
   });
 
   it('dice si la devolvió o si todavía no confirma, y recarga el historial', () => {
@@ -134,12 +147,13 @@ describe('OrderDetailsPageComponent — devolución pendiente de una venta cance
     done.retryGatewayRefund(OPEN);
     expect(done.ordersFlowService.retryGatewayRefund).toHaveBeenCalledOnceWith('1', '900');
     expect(done.toastService.success).toHaveBeenCalledTimes(1);
-    expect(done.loadRefunds).toHaveBeenCalledTimes(1);
+    expect(done.loadData).toHaveBeenCalledTimes(1);
 
     const waiting = page(of({ id: 900, state: 'processing' }));
     waiting.retryGatewayRefund(OPEN);
     expect(waiting.toastService.success).not.toHaveBeenCalled();
     expect(waiting.toastService.warning).toHaveBeenCalledTimes(1);
+    expect(waiting.loadRefunds).toHaveBeenCalledTimes(1);
   });
 
   it('si la rechaza otra vez, muestra el porqué y deja volver a intentarlo', () => {
