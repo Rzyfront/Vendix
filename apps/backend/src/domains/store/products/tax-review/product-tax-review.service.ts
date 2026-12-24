@@ -476,9 +476,9 @@ export class ProductTaxReviewService {
       ),
     ]);
     const current = new Map(products.map((product) => [product.id, product]));
-    const charges_iva = isVatResponsible(
-      await this.settingsService.getFiscalData(),
-    );
+    const fiscal = await this.settingsService.getFiscalData();
+    const charges_iva = isVatResponsible(fiscal);
+    const charges_inc = isIncResponsible(fiscal);
     const changes: ProductTaxChange[] = [];
     const skipped: TaxApplyItemResult[] = [];
     for (const [product_id, entry] of byProduct) {
@@ -496,7 +496,12 @@ export class ProductTaxReviewService {
       }
       const now = taxStateOf(product);
       if (sameProductTaxState(now, entry.first)) {
-        skip('Ya tiene el impuesto que tenía antes.');
+        skipped.push({
+          product_id,
+          name: entry.name,
+          status: 'unchanged',
+          message: 'Ya tiene el impuesto que tenía antes.',
+        });
         continue;
       }
       if (!sameProductTaxState(now, entry.last)) {
@@ -507,13 +512,18 @@ export class ProductTaxReviewService {
         skip('El impuesto que tenía antes ya no existe en la tienda.');
         continue;
       }
-      if (
-        !charges_iva &&
+      const had = (type: string) =>
         entry.first.assignments.some(
           (row) =>
-            effectiveTaxType(taxes.get(row.tax_category_id)?.tax_type) === 'iva',
-        )
-      ) {
+            effectiveTaxType(taxes.get(row.tax_category_id)?.tax_type) === type,
+        );
+      if (!charges_inc && had('inc')) {
+        skip(
+          'Antes tenía impuesto al consumo y tu tienda no figura como responsable de ese impuesto.',
+        );
+        continue;
+      }
+      if (!charges_iva && had('iva')) {
         skip('Antes tenía IVA y tu tienda ya no figura como responsable de IVA.');
         continue;
       }
@@ -536,6 +546,9 @@ export class ProductTaxReviewService {
       options.product_ids,
     );
     const page = changes.slice(0, options.limit ?? changes.length);
+    // Lo ya devuelto (por ejemplo, en la tanda anterior) no es una falla.
+    const kept = skipped.filter((row) => row.status === 'skipped');
+    const done = skipped.filter((row) => row.status === 'unchanged');
     const result = await this.apply(page, {
       via: 'revert',
       reverts_batch_id: batch_id,
@@ -544,8 +557,9 @@ export class ProductTaxReviewService {
     });
     return {
       ...result,
-      failed: result.failed + skipped.length,
-      results: [...result.results, ...skipped],
+      unchanged: result.unchanged + done.length,
+      failed: result.failed + kept.length,
+      results: [...result.results, ...kept, ...done],
       remaining: changes.length - page.length,
     };
   }

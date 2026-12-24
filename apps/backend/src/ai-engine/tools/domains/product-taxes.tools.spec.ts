@@ -180,6 +180,56 @@ describe('product-taxes.tools (QUI-1209)', () => {
     expect(store.update).not.toHaveBeenCalled();
   });
 
+  it('cada paso declara sus productos: la tarjeta suma y corta en 100', async () => {
+    const { run, tools } = setup(
+      Array.from({ length: 101 }, (_, i) =>
+        product(i + 1, i % 2 ? 'Queso campesino' : 'Huevos de gallina', IVA_19),
+      ),
+    );
+    const assign = tools.get('assign_product_taxes')!;
+    const first = await run('review_product_taxes', { limit: 100 });
+    const rest = await run('review_product_taxes', {
+      after_id: first.data.next_after_id,
+      batch_id: first.data.batch_id,
+    });
+    const countOf = async (steps: any[]) => {
+      let sum = 0;
+      for (const step of steps) {
+        const { affectedRecords } = await assign.preview!(step.arguments, {} as any);
+        sum += affectedRecords ?? 0;
+      }
+      return sum;
+    };
+    expect(first.data.batch_steps).toHaveLength(2);
+    expect(await countOf(first.data.batch_steps)).toBe(100);
+    expect(
+      await countOf([...first.data.batch_steps, ...rest.data.batch_steps]),
+    ).toBe(101);
+    expect(first.next_step).toContain('hasta 100 productos');
+    expect(first.next_step).not.toContain('500');
+  });
+
+  it('una tarjeta que esperó aplica lo que sigue igual a lo mostrado', async () => {
+    const { run, tools, store } = setup([
+      product(1, 'Queso campesino', IVA_19, { inclusive: false }),
+      product(2, 'Queso campesino', IVA_19, { inclusive: false }),
+    ]);
+    const tool = tools.get('assign_product_taxes')!;
+    expect(tool.revalidatesRows).toBe(true);
+    const { data } = await run('review_product_taxes');
+    const args = data.batch_steps[0].arguments;
+    const { approvedState } = await tool.preview!(args, {} as any);
+    // El precio final que se mostró del primero ya no es el que quedaría.
+    store.products[0].base_price = 20000;
+    const out = await run('assign_product_taxes', {
+      ...args,
+      [APPROVED_STATE_ARG]: approvedState,
+    });
+    expect(out.data).toMatchObject({ applied: 1, set_aside: 1 });
+    expect(stateOf(store.products[0]).assignments[0].tax_category_id).toBe(IVA_19.id);
+    expect(stateOf(store.products[1]).assignments[0].tax_category_id).toBe(EXENTO.id);
+  });
+
   it.each([
     ['QUESO_FRESCO', 'baja'],
     ['LECHE', 'baja'],
@@ -276,5 +326,20 @@ describe('product-taxes.tools (QUI-1209)', () => {
     });
     expect(out.data.applied).toBe(2);
     expect(store.products.map(stateOf)).toEqual(before);
+  });
+
+  it('al deshacer dice el motivo real de lo que no se toca', async () => {
+    const { run, tools, store } = setup(mixed());
+    const { data } = await run('review_product_taxes');
+    for (const step of data.batch_steps) {
+      await run('assign_product_taxes', step.arguments);
+    }
+    store.products.splice(1, 1);
+    const preview = await tools
+      .get('revert_product_tax_changes')!
+      .preview!({ batch_id: data.batch_id }, {} as any);
+    expect(preview.changes).toHaveLength(1);
+    expect(preview.message).toContain('ya no está en el catálogo');
+    expect(preview.message).not.toContain('ya es otro');
   });
 });

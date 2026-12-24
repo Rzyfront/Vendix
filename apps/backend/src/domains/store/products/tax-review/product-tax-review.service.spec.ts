@@ -530,6 +530,46 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
       expect(store.products.slice(0, 2).map(stateOf)).toEqual(applied.slice(0, 2));
     });
 
+    it('no devuelve consumo si la tienda dejó de ser responsable', async () => {
+      const store = fakeStore([
+        product(1, 'Almuerzo', INC_8),
+        product(2, 'Bandeja', INC_8),
+      ]);
+      const plain = { product_tax_assignments: [] };
+      const changes = store.products.map((row) => ({
+        product_id: row.id,
+        name: row.name,
+        before: stateOf(row),
+        after: stateOf({ ...row, ...plain }),
+        unchanged: false,
+      })) as unknown as ProductTaxChange[];
+      await store.review.apply(changes, { via: 'excel', batch_id: BATCH });
+      expect(store.products[0].product_tax_assignments).toEqual([]);
+
+      store.fiscal.tax_responsibilities = ['O-48'];
+      const result = await store.review.revertBatch(BATCH);
+      expect(result).toMatchObject({ applied: 0, failed: 2 });
+      expect(result.results[0].message).toContain('impuesto al consumo');
+      expect(store.products[0].product_tax_assignments).toEqual([]);
+
+      store.fiscal.tax_responsibilities = ['O-48', 'O-33'];
+      expect(await store.review.revertBatch(BATCH)).toMatchObject({ applied: 2 });
+    });
+
+    it('lo que ya se devolvió no cuenta como fallido', async () => {
+      const store = three();
+      await store.review.apply(await changesOf(store), {
+        via: 'vex',
+        batch_id: BATCH,
+      });
+      await store.review.revertBatch(BATCH, { limit: 2 });
+      expect(await store.review.revertBatch(BATCH, { limit: 2 })).toMatchObject({
+        applied: 1,
+        unchanged: 2,
+        failed: 0,
+      });
+    });
+
     it('un lote deshecho y vuelto a aplicar no figura como deshecho', async () => {
       const store = three();
       const changes = await changesOf(store);

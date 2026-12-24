@@ -1,6 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { EMPTY, Observable, expand, map, reduce } from 'rxjs';
+import { EMPTY, Observable, expand, map, toArray } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 
 /** Los mismos nombres que devuelve `store/products/taxes`. */
@@ -99,7 +99,9 @@ export class ProductTaxesService {
    * Deshace un cambio completo. El backend responde por tandas: se repite
    * mientras falten productos y la tanda anterior haya avanzado.
    */
-  revert(batch_id: string): Observable<{ applied: number; failed: number }> {
+  revert(
+    batch_id: string,
+  ): Observable<{ applied: number; failed: number; reason?: string }> {
     const page = () =>
       this.http
         .post<{ data: TaxApplyResult & { remaining: number } }>(
@@ -111,15 +113,24 @@ export class ProductTaxesService {
       expand((result) =>
         result.remaining > 0 && result.applied > 0 ? page() : EMPTY,
       ),
-      // Los omitidos se repiten en cada tanda (y los ya devueltos aparecen como
-      // omitidos): solo cuenta lo que no se pudo en la primera.
-      reduce(
-        (sum, result, index) => ({
-          applied: sum.applied + result.applied,
-          failed: index === 0 ? result.failed : sum.failed,
-        }),
-        { applied: 0, failed: 0 },
-      ),
+      toArray(),
+      map((pages) => {
+        // Un producto se repite entre tandas: cuenta una vez, con su último estado.
+        const last = new Map(
+          pages
+            .flatMap((result) => result.results)
+            .map((row) => [row.product_id, row]),
+        );
+        const failed = [...last.values()].filter(
+          (row) => row.status === 'error' || row.status === 'skipped',
+        );
+        return {
+          applied: pages.reduce((sum, result) => sum + result.applied, 0),
+          // Si una tanda no avanzó, lo que faltaba tampoco se tocó.
+          failed: failed.length + pages[pages.length - 1].remaining,
+          reason: failed[0]?.message,
+        };
+      }),
     );
   }
 }

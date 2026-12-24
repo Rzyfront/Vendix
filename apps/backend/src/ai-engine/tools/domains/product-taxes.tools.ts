@@ -278,6 +278,7 @@ export function createProductTaxTools({
       version: '1',
       domain: 'products',
       requiresConfirmation: true,
+      revalidatesRows: true,
       fiscalResponsibility: 'strict',
       requiredPermissions: [EDIT_PERMISSION],
       description: `Asigna a varios productos (máximo ${TAX_REVIEW_MAX_PRODUCTS}) el impuesto que la tabla oficial da a UNA categoría, tras la aprobación. Úsala para «ponles a estos quesos el IVA que les toca». No la uses varias veces si hay varias categorías: propón los pasos de la revisión tal cual con propose_write_batch. Requiere haber llamado a review_product_taxes. Conserva si el impuesto va incluido en el precio o se suma. Devuelve lo cambiado y lo dudoso, que se aparta solo.`,
@@ -360,12 +361,13 @@ export function createProductTaxTools({
           domain: 'products',
           approvedState: {
             items: Object.fromEntries(
-              plan.items.map(({ change }) => [
-                String(change.product_id),
-                changeFingerprint(change),
+              plan.items.map((item) => [
+                String(item.product_id),
+                approvedFingerprint(item),
               ]),
             ),
           },
+          affectedRecords: plan.items.length,
         };
       },
       handler: async (args, context) => {
@@ -376,9 +378,9 @@ export function createProductTaxTools({
           // cambiaron desde entonces, ese producto se aparta.
           const approved = readApproved(args[APPROVED_STATE_ARG]);
           const ready = plan.items.filter(
-            ({ change }) =>
+            (item) =>
               !approved ||
-              approved[String(change.product_id)] === changeFingerprint(change),
+              approved[String(item.product_id)] === approvedFingerprint(item),
           );
           const moved = plan.items.length - ready.length;
           if (!ready.length) {
@@ -524,14 +526,16 @@ export function createProductTaxTools({
             String(args.batch_id ?? ''),
             readIds(args.product_ids),
           );
+          const kept = skipped.filter((row) => row.status === 'skipped');
           if (!changes.length) {
             return previewError(
-              skipped[0]?.message ?? 'No hay nada que deshacer en ese cambio.',
+              (kept[0] ?? skipped[0])?.message ??
+                'No hay nada que deshacer en ese cambio.',
             );
           }
           const priced = changes.filter((row) => row.price.changes).length;
           return {
-            status: skipped.length || priced ? 'warning' : 'ok',
+            status: kept.length || priced ? 'warning' : 'ok',
             target: plural(changes.length),
             label: `Devolver el impuesto anterior de ${plural(changes.length)}`,
             changes: changes.map((change) => ({
@@ -545,8 +549,12 @@ export function createProductTaxTools({
                 ? `El precio final al cliente cambia en ${plural(priced)}.`
                 : 'El precio final al cliente no cambia.',
               PAST_SALES_NOTE,
-              skipped.length &&
-                `${plural(skipped.length)} no se toca${skipped.length === 1 ? '' : 'n'}: su impuesto ya es otro.`,
+              asideText(
+                kept.map(({ name, message }) => ({
+                  name,
+                  message: message ?? '',
+                })),
+              ),
             ]
               .filter(Boolean)
               .join(' '),
@@ -734,7 +742,7 @@ function describeReview(
     },
     next_step: [
       ready.length
-        ? 'Una tarjeta admite hasta 500 productos; si son más, usa otra. Para dejar uno por fuera, quita su id del paso. Si la persona solo pidió analizar, cuéntaselo y ofrece aplicarlo. Si pidió corregir, llama UNA vez a propose_write_batch con batch_steps tal cual: podrá aprobar todo o solo unos grupos.'
+        ? `Una tarjeta admite hasta ${TAX_REVIEW_MAX_PRODUCTS} productos en total; si son más, propón esos y sigue con los demás cuando la aprueben. Para dejar uno por fuera, quita su id del paso. Si la persona solo pidió analizar, cuéntaselo y ofrece aplicarlo. Si pidió corregir, llama UNA vez a propose_write_batch con batch_steps tal cual: podrá aprobar todo o solo unos grupos.`
         : '',
       ready.some((item) => item.confidence === 'media')
         ? 'Antes de proponer los de confianza media, comprueba que el nombre sí sea de esa categoría; si no, corrígelos con proposals.'
@@ -746,7 +754,7 @@ function describeReview(
         ? 'Clasifica los de without_suggestion con get_official_tax_table y vuelve a revisar con proposals.'
         : '',
       page.next_after_id
-        ? `Quedan productos: sigue con after_id ${page.next_after_id} y el mismo batch_id, y junta los batch_steps en una sola tarjeta.`
+        ? `Quedan productos: sigue con after_id ${page.next_after_id} y el mismo batch_id. Junta los batch_steps en una sola tarjeta solo si suman ${TAX_REVIEW_MAX_PRODUCTS} productos o menos; si no, propón primero estos.`
         : '',
       'Di siempre si el precio final cambia y que las facturas ya emitidas no cambian.',
     ]
@@ -755,8 +763,17 @@ function describeReview(
   };
 }
 
-const changeFingerprint = (change: ProductTaxChange) =>
-  `${taxFingerprint(change.before)}>${taxFingerprint(change.after)}`;
+/** Lo que la tarjeta mostró del producto: impuesto, precio final y condición. */
+const approvedFingerprint = ({
+  change,
+  suggestion,
+}: ProductTaxReviewItem & { change: ProductTaxChange }) =>
+  [
+    taxFingerprint(change.before),
+    taxFingerprint(change.after),
+    change.price.text,
+    suggestion?.condition ?? '',
+  ].join('>');
 
 /** Un solo motivo para el grupo, aunque sus productos coincidan por varios. */
 function groupReason(items: ReadonlyArray<{ reason: string }>): string {

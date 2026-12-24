@@ -473,7 +473,7 @@ export class TaxExcelModalComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
-        next: ({ applied, failed }) => {
+        next: ({ applied, failed, reason }) => {
           const kept = failed ? ` ${this.products(failed)} sin tocar.` : '';
           if (applied) {
             this.toast.success(
@@ -482,7 +482,7 @@ export class TaxExcelModalComponent {
             this.changed.emit();
           } else {
             this.error.set(
-              'No se deshizo nada: esos impuestos ya cambiaron otra vez.',
+              `No se deshizo nada. ${reason ?? 'Esos impuestos ya cambiaron otra vez.'}`,
             );
           }
         },

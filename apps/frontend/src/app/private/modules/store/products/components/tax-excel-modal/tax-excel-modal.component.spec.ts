@@ -222,4 +222,60 @@ describe('TaxExcelModalComponent (QUI-1209)', () => {
     );
     expect(changed).toBe(1);
   });
+
+  it('al deshacer por tandas cuenta cada producto fallido una sola vez', async () => {
+    const row = (product_id: number, status: string, message = '') => ({
+      product_id,
+      name: `P${product_id}`,
+      status,
+      message,
+    });
+    await open([entry()]);
+    await click('Deshacer');
+    // El 2 falla y luego sí se devuelve; el 3 falla siempre; el 4, en la segunda.
+    post('/changes/viejo/revert').flush({
+      data: {
+        applied: 1,
+        failed: 2,
+        remaining: 2,
+        results: [row(1, 'applied'), row(2, 'error'), row(3, 'skipped')],
+      },
+    });
+    post('/changes/viejo/revert').flush({
+      data: {
+        applied: 1,
+        failed: 2,
+        remaining: 0,
+        results: [
+          row(2, 'applied'),
+          row(4, 'error'),
+          row(1, 'unchanged'),
+          row(3, 'skipped'),
+        ],
+      },
+    });
+    http.expectOne((r) => r.url.endsWith('/taxes/changes')).flush({ data: [] });
+    await settle();
+    expect(toast.success).toHaveBeenCalledOnceWith(
+      '2 productos con el impuesto anterior. 2 productos sin tocar.',
+    );
+  });
+
+  it('si no se deshizo nada, dice por qué', async () => {
+    await open([entry()]);
+    await click('Deshacer');
+    post('/changes/viejo/revert').flush({
+      data: {
+        applied: 0,
+        failed: 1,
+        remaining: 0,
+        results: [
+          { product_id: 1, name: 'P1', status: 'skipped', message: 'Motivo real.' },
+        ],
+      },
+    });
+    http.expectOne((r) => r.url.endsWith('/taxes/changes')).flush({ data: [] });
+    await settle();
+    expect(text()).toContain('Motivo real.');
+  });
 });
