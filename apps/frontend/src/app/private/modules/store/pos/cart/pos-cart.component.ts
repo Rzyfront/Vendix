@@ -1922,6 +1922,15 @@ protected cartService = inject(PosCartService);
     this.checkout.emit();
   }
 
+  /** «Guardar / Espera» y «Cobrar cuentas»: la vista en tabla espera el precio en curso. */
+  requestSaveDraft(): void {
+    this.saveDraft.emit();
+  }
+
+  requestChargeAccounts(): void {
+    this.chargeAccounts.emit();
+  }
+
   /**
    * QUI-1324 — «Imprimir ticket»: lo mismo que el botón del detalle de la
    * orden. Carrito con orden → la FE o el tiquete POS de esa orden («Pre-cuenta»

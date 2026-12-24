@@ -1527,6 +1527,7 @@ export class PosCartService {
         this.loading.set(false);
       }),
       catchError((err) => {
+        this.rejectedSaves += 1;
         this.loading.set(false);
         return throwError(() => err);
       }),
@@ -1580,6 +1581,18 @@ export class PosCartService {
       });
       this.runNextSave();
       return result;
+    });
+  }
+
+  /**
+   * QUI-1224 — «Guardar» de una orden guardada: va en la misma fila que los
+   * precios, para que ninguno de los dos pise al otro.
+   */
+  saveOrder<T>(work: () => Observable<T>): Observable<T> {
+    return this.inSaveOrder(() => {
+      this.loading.set(true);
+      const done = () => this.loading.set(false);
+      return defer(work).pipe(tap({ error: done, complete: done }));
     });
   }
 

@@ -170,6 +170,7 @@ describe('POS Guardar al modificar un borrador', () => {
       cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
       isEditMode: signal(true),
       loading: signal(false),
+      cartService: { loading: signal(false) },
       showCartModal: signal(true),
       showCheckoutModal: signal(false),
       mode: signal<'create-draft' | 'edit' | 'create-payment'>('edit'),
@@ -207,6 +208,17 @@ describe('POS Guardar al modificar un borrador', () => {
 
     component.onSaveDraft();
 
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('no guarda si un precio todavía viaja, aunque la copia de la pantalla diga que no', () => {
+    const component = editor();
+    (component as any).cartService.loading.set(true);
+    const update = spyOn<any>(component, 'updateExistingOrder').and.stub();
+
+    component.onSaveDraft();
+
+    expect(component.loading()).toBeFalse();
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -267,6 +279,32 @@ describe('POS cotizar: ubicación del cliente', () => {
     const component = quoting(null);
     component.onQuote();
     expect(component.quoteLocationId()).toBe(10);
+  });
+});
+
+describe('POS editar cotización', () => {
+  it('lleva el precio recién escrito, no el de la copia de la pantalla', () => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const line = (unitPrice: number) => ({
+      items: [{ product: { id: '1', name: 'Arroz' }, quantity: 1, unitPrice, totalPrice: unitPrice, taxAmount: 0 }],
+    });
+    const updateQuotation = jasmine.createSpy('updateQuotation').and.returnValue(of({}));
+    Object.assign(component, {
+      selectedCustomer: signal({ id: 1 }),
+      cartState: signal(line(11900)),
+      cartService: { getCurrentState: () => line(7000) },
+      quotationsService: { updateQuotation },
+      editingQuotationId: signal('5'),
+      loading: signal(false),
+      isQuotationMode: () => false,
+      onClearCart: () => undefined,
+      destroyRef: { onDestroy: () => () => undefined },
+      toastService: { success: () => undefined },
+    });
+
+    component.onQuote();
+
+    expect(updateQuotation.calls.mostRecent().args[1].items[0].unit_price).toBe(7000);
   });
 });
 

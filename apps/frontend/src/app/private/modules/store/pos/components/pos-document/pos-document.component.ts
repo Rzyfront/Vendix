@@ -589,7 +589,7 @@ export class PosDocumentComponent extends PosCartComponent {
   /** Líneas que el cajero dejó en precio normal aunque la orden tenga lista. */
   private readonly normalPriceLines = new Set<string>();
 
-  private waitingToCharge = false;
+  private waitingForSave = false;
 
   /** En una orden guardada la lista de precios no se puede cambiar desde aquí. */
   protected readonly isSavedOrder = computed(() => this.cartState().linkedOrderId != null);
@@ -1008,7 +1008,7 @@ export class PosDocumentComponent extends PosCartComponent {
         this.focusActiveQuantity();
         return true;
       case 'F9':
-        void this.runPrimaryAction();
+        this.runPrimaryAction();
         return true;
       default:
         break;
@@ -1033,32 +1033,54 @@ export class PosDocumentComponent extends PosCartComponent {
     }
   }
 
-  private async runPrimaryAction(): Promise<void> {
-    if (this.isEmpty() || this.isCharging() || this.waitingToCharge) return;
-    // Un precio o una nota a medio escribir se guarda antes de seguir.
+  private runPrimaryAction(): void {
+    void this.whenSaved(() => {
+      if (this.isCharging()) return;
+      if (this.isQuotationMode()) this.quote.emit();
+      else if (this.isLayawayMode()) this.layaway.emit();
+      else if (this.hasFinancialSplit()) this.chargeAccounts.emit();
+      else super.proceedToPayment();
+    });
+  }
+
+  // Los botones esperan igual que F9: el toque que los pulsa también saca el
+  // cursor de la celda, y el precio apenas sale hacia el servidor.
+  override proceedToPayment(): void {
+    this.runPrimaryAction();
+  }
+
+  override requestChargeAccounts(): void {
+    this.runPrimaryAction();
+  }
+
+  override requestSaveDraft(): void {
+    void this.whenSaved(() => this.saveDraft.emit());
+  }
+
+  /** Ejecuta `action` cuando lo escrito quedó guardado; si se rechazó algo, no. */
+  private async whenSaved(action: () => void): Promise<void> {
+    if (this.isEmpty() || this.waitingForSave) return;
+    const rejected = this.cartService.rejectedSaveCount();
+    // Un precio o una nota a medio escribir se guarda antes de seguir. En
+    // tableta el toque puede no quitar el cursor de la celda.
     const active = document.activeElement as HTMLElement | null;
-    if (active && this.documentHost.nativeElement.contains(active)) active.blur();
+    if (isEditableTarget(active) && this.documentHost.nativeElement.contains(active)) {
+      active?.blur();
+    }
     if (this.cartService.loading()) {
-      // En una orden guardada el precio viaja al servidor: se cobra cuando quedó.
-      const before = this.cartService.getCurrentState();
-      const rejected = this.cartService.rejectedSaveCount();
-      this.waitingToCharge = true;
+      this.waitingForSave = true;
       await this.cartSaved();
-      this.waitingToCharge = false;
-      // Si el servidor rechazó alguno, el cajero lo revisa antes de cobrar.
+      this.waitingForSave = false;
+      // El cajero revisa lo que el servidor rechazó antes de seguir.
       if (
         this.destroyRef.destroyed ||
         this.cartService.rejectedSaveCount() !== rejected ||
-        this.cartService.getCurrentState() === before
+        this.isEmpty()
       ) {
         return;
       }
-      if (this.isEmpty() || this.isCharging()) return;
     }
-    if (this.isQuotationMode()) this.quote.emit();
-    else if (this.isLayawayMode()) this.layaway.emit();
-    else if (this.hasFinancialSplit()) this.chargeAccounts.emit();
-    else this.proceedToPayment();
+    action();
   }
 
   private focusCustomer(): void {

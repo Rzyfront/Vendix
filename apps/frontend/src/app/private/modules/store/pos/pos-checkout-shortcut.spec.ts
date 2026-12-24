@@ -388,6 +388,27 @@ describe('POS con el selector de adiciones abierto (QUI-1325)', () => {
     expect(focusSearch).toHaveBeenCalledOnceWith('q');
     expect(onCheckout).toHaveBeenCalledTimes(1);
   });
+
+  it('QUI-1224 — en la tabla, F9 llega a la orden mientras se guarda un precio, no con otra carga o ventana', () => {
+    const { pos, optionSelector, press } = setup();
+    const saving = signal(true);
+    const handleShortcut = jasmine.createSpy('handleShortcut').and.returnValue(true);
+    Object.assign(pos, {
+      tableLayout: () => true,
+      loading: () => true,
+      cartService: { loading: saving },
+      documentView: () => ({ handleShortcut }),
+    });
+    press('F9');
+    expect(handleShortcut).toHaveBeenCalledTimes(1);
+    press('F8');
+    optionSelector.set({ groups: [] });
+    press('F9');
+    optionSelector.set(null);
+    saving.set(false);
+    press('F9');
+    expect(handleShortcut).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('trackConsumedSearch', () => {

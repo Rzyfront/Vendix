@@ -434,14 +434,14 @@ export const POS_CART_ACTIONS = `          <div class="cart-actions">
             } @else {
               <!--
                 PSVERSION0001 — acciones secundarias Stitch (grid 2 col):
-                "Guardar / Espera" conserva saveDraft.emit intacto;
+                "Guardar / Espera" pide saveDraft;
                 "Cliente" abre el selector de cliente del ticket / shell.
               -->
               <div class="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
                   class="cart-btn save-btn"
-                  (click)="saveDraft.emit()"
+                  (click)="requestSaveDraft()"
                   [disabled]="isEmpty()"
                   title="Guardar orden en espera"
                 >
@@ -511,7 +511,7 @@ export const POS_CART_ACTIONS = `          <div class="cart-actions">
                 <button
                   type="button"
                   class="cart-btn checkout-btn"
-                  (click)="chargeAccounts.emit()"
+                  (click)="requestChargeAccounts()"
                   aria-label="Cobrar cuentas"
                 >
                   <app-icon name="credit-card" [size]="20"></app-icon>

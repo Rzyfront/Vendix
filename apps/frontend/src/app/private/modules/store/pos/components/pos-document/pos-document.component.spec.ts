@@ -95,7 +95,10 @@ const tiered = (base: ReturnType<typeof product>, ...tierIds: number[]) => ({
       cashierName="Ana"
       [(saleType)]="saleType"
       [(paymentMethodId)]="paymentMethodId"
+      [hasFinancialSplit]="split()"
       (checkout)="charged = charged + 1"
+      (saveDraft)="onSave()"
+      (chargeAccounts)="accounts = accounts + 1"
       (codeScanned)="codes.push($event)"
     >
       <app-pos-document-search></app-pos-document-search>
@@ -109,7 +112,10 @@ class SaleHost {
   readonly search = viewChild.required(PosDocumentSearchComponent);
   readonly saleType = signal<'mesa' | 'llevar' | 'enviar' | null>(null);
   readonly paymentMethodId = signal<string | null>(null);
+  readonly split = signal(false);
   charged = 0;
+  accounts = 0;
+  onSave: () => void = () => undefined;
   readonly codes: string[] = [];
 }
 
@@ -689,7 +695,7 @@ describe('Venta en tabla (QUI-1224)', () => {
     expect(doc.headerTierId()).toBeNull();
   });
 
-  it('F9 espera a que se guarde el precio de una orden guardada y no cobra si se rechaza', async () => {
+  it('F9 espera a que se guarde el precio de una orden guardada y cobra una sola vez', async () => {
     const fixture = await mount(SaleHost);
     const host = fixture.componentInstance;
     const cart = TestBed.inject(PosCartService);
@@ -703,12 +709,6 @@ describe('Venta en tabla (QUI-1224)', () => {
     await pause();
     expect(host.charged).toBe(0);
     cart.cartState.set({ ...cart.getCurrentState() });
-    cart.loading.set(false);
-    await pause();
-    expect(host.charged).toBe(1);
-
-    cart.loading.set(true);
-    f9();
     cart.loading.set(false);
     await pause();
     expect(host.charged).toBe(1);
@@ -902,6 +902,94 @@ describe('Venta en tabla (QUI-1224)', () => {
       expect([cell(0).value, cell(1).value]).toEqual(['11.900', '4.000']);
       host.document().handleShortcut(new KeyboardEvent('keydown', { key: 'F9' }));
       expect(host.charged).toBe(1);
+      fixture.nativeElement.remove();
+    });
+
+    /** Un toque en tableta: sale de la celda y pulsa el botón sin nada en medio. */
+    const tap = (fixture: ComponentFixture<unknown>, button: string, leave?: HTMLInputElement) => {
+      leave?.blur();
+      (fixture.nativeElement.querySelector(button) as HTMLButtonElement).click();
+    };
+    const SAVE = '[title="Guardar orden en espera"]';
+    const CHARGE = '[aria-label^="Cobrar"]';
+
+    it('«Guardar / Espera» en el mismo toque que saca de la celda lleva el precio nuevo', async () => {
+      const { fixture, host, cart, cell, write, finish, prices } = await openSavedOrder();
+      const saved: number[][] = [];
+      host.onSave = () => {
+        expect(cart.loading()).toBeFalse();
+        saved.push(cart.getCurrentState().items.map((item) => item.finalPrice));
+      };
+      write(0, '7000');
+      tap(fixture, SAVE, cell(0));
+      tap(fixture, SAVE);
+      expect(saved).toEqual([]);
+      await finish();
+      expect(saved).toEqual([[7000, 5000]]);
+      expect(prices()).toEqual([7000, 5000]);
+      fixture.nativeElement.remove();
+    });
+
+    it('si el toque no saca el cursor de la celda, el precio también se guarda antes', async () => {
+      const { fixture, host, write, finish, prices } = await openSavedOrder();
+      let saves = 0;
+      host.onSave = () => (saves += 1);
+      write(0, '7000');
+      tap(fixture, SAVE);
+      expect(saves).toBe(0);
+      await finish();
+      expect(saves).toBe(1);
+      expect(prices()).toEqual([7000, 5000]);
+      fixture.nativeElement.remove();
+    });
+
+    it('«Cobrar» y «Cobrar cuentas» esperan el precio', async () => {
+      const { fixture, host, cell, write, finish, prices } = await openSavedOrder();
+      write(0, '7000');
+      tap(fixture, CHARGE, cell(0));
+      expect(host.charged).toBe(0);
+      await finish();
+      expect(host.charged).toBe(1);
+
+      host.split.set(true);
+      await settle(fixture);
+      write(0, '6000');
+      tap(fixture, CHARGE, cell(0));
+      expect(host.accounts).toBe(0);
+      await finish();
+      expect(host.accounts).toBe(1);
+      expect(host.charged).toBe(1);
+      expect(prices()).toEqual([6000, 5000]);
+      fixture.nativeElement.remove();
+    });
+
+    it('si el precio se rechaza, ni «Guardar / Espera» ni «Cobrar» siguen', async () => {
+      const { fixture, host, cell, write, finish, reject } = await openSavedOrder();
+      let saves = 0;
+      host.onSave = () => (saves += 1);
+      for (const button of [SAVE, CHARGE]) {
+        reject.next = true;
+        write(0, '7000');
+        tap(fixture, button, cell(0));
+        await finish();
+      }
+      expect([saves, host.charged]).toEqual([0, 0]);
+      expect(cell(0).value).toBe('11.900');
+      fixture.nativeElement.remove();
+    });
+
+    it('un precio escrito mientras se guarda la orden espera su turno', async () => {
+      const { fixture, cart, cell, write, finish, prices, save } = await openSavedOrder();
+      let sent = false;
+      cart.saveOrder(() => timer(SAVE_MS).pipe(map(() => (sent = true)))).subscribe();
+      expect(cart.loading()).toBeTrue();
+      write(0, '7000');
+      cell(0).blur();
+      expect(save).not.toHaveBeenCalled();
+      await finish();
+      expect(sent).toBeTrue();
+      expect(prices()).toEqual([7000, 5000]);
+      expect(cart.loading()).toBeFalse();
       fixture.nativeElement.remove();
     });
 

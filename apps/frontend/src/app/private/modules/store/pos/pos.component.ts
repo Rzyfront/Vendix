@@ -1717,7 +1717,9 @@ export class PosComponent {
   /** QUI-1224 — vender sin mouse en la vista en tabla. Con una ventana abierta manda la ventana. */
   private handleDocumentShortcut(event: KeyboardEvent): void {
     if (event.defaultPrevented || !DOCUMENT_SHORTCUT_KEYS.has(event.key)) return;
-    if (this.hasAnyModalOpen()) return;
+    // F9 mientras se guarda un precio: la orden lo atiende cuando termina.
+    const waitsForSave = event.key === 'F9' && this.cartService.loading();
+    if (this.hasAnyModalOpen(waitsForSave)) return;
     if (event.key === 'F2') {
       event.preventDefault();
       this.documentSearch()?.openPicker();
@@ -1823,7 +1825,7 @@ export class PosComponent {
     return children.find((c) => c?.isVisible()) ?? children[0];
   }
 
-  private hasAnyModalOpen(): boolean {
+  private hasAnyModalOpen(ignoreLoading = false): boolean {
     // Señales de modales en el shell POS:
     if (
       this.showCartModal() ||
@@ -1841,7 +1843,7 @@ export class PosComponent {
       this.showLayawayConfigModal() ||
       this.kitchenConfirmOpen() ||
       this.chargeModalOpen() ||
-      this.loading()
+      (!ignoreLoading && this.loading())
     ) {
       return true;
     }
@@ -2474,7 +2476,8 @@ export class PosComponent {
     // create-draft flow. In particular, do not show the initial customer /
     // delivery wizard or call saveDraft (which cancels/recreates the draft).
     if (this.isEditMode()) {
-      if (this.loading()) return;
+      // El servicio, no la copia: la copia se actualiza después del toque.
+      if (this.loading() || this.cartService.loading()) return;
       this.showCartModal.set(false);
       this.updateExistingOrder();
       return;
@@ -2637,7 +2640,8 @@ export class PosComponent {
   private submitQuote(customerAddressId: number | null): void {
     if (!this.cartState() || this.isEmpty) return;
     this.loading.set(true);
-    const items = this.cartState()!.items.map((item) => ({
+    // Del servicio: la copia aún no trae el precio escrito en este mismo toque.
+    const items = this.cartService.getCurrentState().items.map((item) => ({
       product_id:
         typeof item.product.id === 'string'
           ? parseInt(item.product.id, 10)
@@ -4950,7 +4954,8 @@ export class PosComponent {
    */
   private updateExistingOrder(): void {
     const orderId = this.editingOrderId();
-    const state = this.cartState();
+    // El carrito del servicio: la copia aún no trae lo escrito en este toque.
+    const state = this.cartService.getCurrentState();
     if (!state || !orderId) return;
     if (!state.items || state.items.length === 0) {
       this.toastService.warning(EMPTY_CART_MESSAGE);
@@ -4973,8 +4978,8 @@ export class PosComponent {
       }
       throw err;
     }
-    this.ordersService
-      .updateOrderFromEditor(orderId, dto)
+    this.cartService
+      .saveOrder(() => this.ordersService.updateOrderFromEditor(orderId, dto))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (updatedOrder: Order) => {
