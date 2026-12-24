@@ -1253,6 +1253,7 @@ jobs:
           --include='**/core/services/route-manager.service.title.spec.ts'
           --include='**/core/utils/vendix-document-title.util.spec.ts'
           --include='**/vendix-landing/vendix-landing.navigation.spec.ts'
+          --include='**/guides/sector-guide.component.spec.ts'
           --include='**/core/services/breadcrumb.service.super-admin.spec.ts'
           --include='**/core/services/breadcrumb.service.org-admin.spec.ts'
           --include='**/legal/document-viewer/legal-document-metadata.spec.ts'
