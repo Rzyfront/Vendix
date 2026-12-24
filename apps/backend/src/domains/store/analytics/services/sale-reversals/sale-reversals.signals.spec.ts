@@ -1,3 +1,4 @@
+import { classifyReversalReason } from '../../utils/reversal-reason.util';
 import { buildReviewSignals } from './sale-reversals.signals';
 import { UNKNOWN_PERSON, type ReversalRow, type SaleContext } from './sale-reversals.types';
 
@@ -98,6 +99,36 @@ describe('QUI-1349 · «Para revisar»', () => {
     expect(signals[0].explanation).toBe(
       'Canceló en 5 ventas; las demás personas que cancelaron promedian 1.',
     );
+  });
+
+  it('filtrar por la persona no esconde el caso: se compara con todo el período', () => {
+    const mine = [1, 2, 3, 4, 5].map((id) => row({ order_id: id, at: t(`1${id}:00`) }));
+    const period = [...mine, row({ order_id: 9, person: luis })];
+    const [signal] = buildReviewSignals(mine, sales(), period);
+    expect(signal).toMatchObject({ type: 'above_team', person: 'Ana' });
+    // Y quien no está en el filtro tampoco aparece.
+    expect(buildReviewSignals([period[5]], sales(), period)).toEqual([]);
+  });
+
+  it('una sola persona cancela todo: es un caso solo si alguien más trabaja en la tienda', () => {
+    const mine = [1, 2, 3, 4, 5].map((id) => row({ order_id: id, at: t(`1${id}:00`) }));
+    expect(types(mine)).toEqual([]);
+    const [signal] = buildReviewSignals(mine, sales({ seller: luis }));
+    expect(signal).toMatchObject({
+      type: 'above_team',
+      title: 'Una sola persona hizo todas las cancelaciones',
+    });
+    expect(types(mine.slice(1), sales({ seller: luis }))).toEqual([]);
+  });
+
+  it('no señala a nadie por repetir un texto que escribe el sistema', () => {
+    const run = (reason: string) =>
+      [1, 2, 3].map((id) =>
+        row({ order_id: id, at: t(`12:0${id}`), reason, reason_category: classifyReversalReason(reason) }),
+      );
+    expect(types(run('Cancelado en cocina'))).toEqual([]);
+    expect(types(run('Pago en línea no completado en 2 horas: cancelación automática'))).toEqual([]);
+    expect(types(run('Agotado'))).toEqual(['repeated_reason']);
   });
 
   it('tres ventas seguidas con el mismo motivo, no tres productos de la misma', () => {

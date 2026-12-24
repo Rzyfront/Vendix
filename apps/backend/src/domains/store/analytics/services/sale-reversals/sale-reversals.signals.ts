@@ -34,10 +34,14 @@ const oneDecimal = (value: number): string =>
 /**
  * QUI-1349 — cases outside the usual, each one with its reason in plain words.
  * They are hints for a person to look at, never a conclusion about anybody.
+ *
+ * `period` is everybody's rows: filtering by one person must not hide that they
+ * cancel more than the rest.
  */
 export function buildReviewSignals(
   rows: readonly ReversalRow[],
   sales: ReadonlyMap<number, SaleContext>,
+  period: readonly ReversalRow[] = rows,
 ): ReviewSignal[] {
   const signals: ReviewSignal[] = [];
   const ordersOf = (list: readonly ReversalRow[]) =>
@@ -112,37 +116,42 @@ export function buildReviewSignals(
 
   // 3. Cancels in many more sales than the rest of the team.
   const people = byPerson(cancellations);
-  if (people.size >= 2) {
-    const salesPerPerson = [...people].map(([id, list]) => ({
-      id,
-      list,
-      sales: new Set(list.map((r) => r.order_id)).size,
-    }));
-    const allSales = salesPerPerson.reduce((sum, p) => sum + p.sales, 0);
-    for (const person of salesPerPerson) {
-      const average = (allSales - person.sales) / (salesPerPerson.length - 1);
-      if (
-        person.sales < ABOVE_TEAM_MIN_SALES ||
-        person.sales < average * ABOVE_TEAM_TIMES
-      ) {
-        continue;
-      }
-      signals.push({
-        type: 'above_team',
-        title: 'Cancela mucho más que el resto del equipo',
-        explanation: `Canceló en ${person.sales} ventas; las demás personas que cancelaron promedian ${oneDecimal(average)}.`,
-        person: person.list[0].person.name,
-        at: latest(person.list),
-        amount: total(person.list),
-        orders: ordersOf(person.list),
-      });
-    }
+  const salesPerPerson = [
+    ...byPerson(period.filter((r) => r.kind === 'cancellation')),
+  ].map(([id, list]) => ({
+    id,
+    list,
+    sales: new Set(list.map((r) => r.order_id)).size,
+  }));
+  const allSales = salesPerPerson.reduce((sum, p) => sum + p.sales, 0);
+  for (const person of salesPerPerson) {
+    if (!people.has(person.id) || person.sales < ABOVE_TEAM_MIN_SALES) continue;
+    const others = salesPerPerson.length - 1;
+    const average = others ? (allSales - person.sales) / others : 0;
+    if (person.sales < average * ABOVE_TEAM_TIMES) continue;
+    // Nobody else cancelled: only worth a look when others work in the store.
+    if (!others && !worksWithOthers(person.id, sales)) continue;
+    signals.push({
+      type: 'above_team',
+      title: others
+        ? 'Cancela mucho más que el resto del equipo'
+        : 'Una sola persona hizo todas las cancelaciones',
+      explanation: others
+        ? `Canceló en ${person.sales} ventas; las demás personas que cancelaron promedian ${oneDecimal(average)}.`
+        : `Canceló en ${person.sales} ventas del período; nadie más del equipo aparece cancelando.`,
+      person: person.list[0].person.name,
+      at: latest(person.list),
+      amount: total(person.list),
+      orders: ordersOf(person.list),
+    });
   }
 
   // 4. Several sales in a row with the same reason.
   for (const list of people.values()) {
     const byReason = new Map<string, ReversalRow[]>();
     for (const row of list) {
+      // Texts the system writes repeat by themselves: nobody chose them.
+      if (row.reason_category === 'none' || row.reason_category === 'automatic') continue;
       const reason = normalizeReason(row.reason);
       if (reason) byReason.set(reason, [...(byReason.get(reason) ?? []), row]);
     }
@@ -189,6 +198,16 @@ export function buildReviewSignals(
     (a, b) =>
       ORDER.indexOf(a.type) - ORDER.indexOf(b.type) ||
       b.at.getTime() - a.at.getTime(),
+  );
+}
+
+/** Somebody else sold or collected in the sales of the report. */
+function worksWithOthers(
+  personId: number,
+  sales: ReadonlyMap<number, SaleContext>,
+): boolean {
+  return [...sales.values()].some((sale) =>
+    [sale.seller, sale.collector].some((p) => !!p && p.id > 0 && p.id !== personId),
   );
 }
 

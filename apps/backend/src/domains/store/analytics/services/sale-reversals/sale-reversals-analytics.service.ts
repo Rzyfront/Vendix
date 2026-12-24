@@ -248,7 +248,11 @@ export class SaleReversalsAnalyticsService {
     const refunds = rows.filter((r) => r.kind === 'refund');
     const previousCancellations = before.filter((r) => r.kind === 'cancellation');
     const previousRefunds = before.filter((r) => r.kind === 'refund');
-    const signals = buildReviewSignals(rows, current.sales);
+    const signals = buildReviewSignals(
+      rows,
+      current.sales,
+      this.everybody(current.rows, query),
+    );
 
     const cancelledAmount = sum(cancellations);
     const refundedAmount = sum(refunds);
@@ -280,7 +284,12 @@ export class SaleReversalsAnalyticsService {
         by_reason: groupBy(cancellations, reasonGroup),
         by_person: groupBy(cancellations, personGroup),
         by_seller: groupBy(cancellations, (r) => sellerGroup(sale(r))),
-        by_product: groupBy(cancellations, (r) => [r.product_name, r.product_name], TOP_LIMIT),
+        // Shipping, tip and orders without products are not products.
+        by_product: groupBy(
+          cancellations.filter((r) => r.scope !== 'order'),
+          (r) => [r.product_name, r.product_name],
+          TOP_LIMIT,
+        ),
         by_hour: groupBy(cancellations, (r) => hourGroup(r.at, tz)).sort((a, b) =>
           a.key.localeCompare(b.key),
         ),
@@ -371,7 +380,11 @@ export class SaleReversalsAnalyticsService {
         ? (this.viewRows('kitchen', dataset, query) as ReversalDetail[])
         : [],
       refunds: this.viewRows('refunds', dataset, query) as ReversalDetail[],
-      signals: buildReviewSignals(this.applyFilters(dataset.rows, query), dataset.sales),
+      signals: buildReviewSignals(
+        this.applyFilters(dataset.rows, query),
+        dataset.sales,
+        this.everybody(dataset.rows, query),
+      ),
     };
   }
 
@@ -449,6 +462,14 @@ export class SaleReversalsAnalyticsService {
         (!reasons || reasons.has(r.reason_category)) &&
         !r.tags.some((tag) => exclude.includes(tag)),
     );
+  }
+
+  /** The period to compare a person with: every person and reason. */
+  private everybody(
+    rows: readonly ReversalRow[],
+    { exclude }: SaleReversalsQueryDto,
+  ): ReversalRow[] {
+    return this.applyFilters(rows, { exclude });
   }
 
   // ----------------------------------------------------------------- reading

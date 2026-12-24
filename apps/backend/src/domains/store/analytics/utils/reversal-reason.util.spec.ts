@@ -50,9 +50,11 @@ describe('QUI-1349 · motivos agrupados por parecido', () => {
     ['Cargo digitado dos veces', 'duplicate'],
     ['se cayo al piso', 'bad_condition'],
     ['test', 'test'],
+    ['me equivoqué', 'service_error'],
     // Sin causa.
     ['cancelado', 'none'],
     ['Cancelado en cocina', 'none'],
+    ['Liberada desde el POS al vaciar el carrito (orden ORD-12)', 'none'],
     ['', 'none'],
     ['...', 'none'],
     [null, 'none'],

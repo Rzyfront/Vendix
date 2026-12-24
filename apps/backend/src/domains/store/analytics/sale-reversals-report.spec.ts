@@ -307,6 +307,10 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
     expect(summary.refunds.by_product[0]).toMatchObject({ label: 'Jugo', count: 2 });
     expect(summary.cancellations.by_hour.map((h) => h.key)).toEqual(['12', '13', '14']);
     expect(summary.kitchen?.lost).toEqual({ count: 1, cost: 3500 });
+    // Envío, propina y descuentos suman en el total, pero no son un producto.
+    expect(summary.cancellations.by_product.map((p) => p.label).sort()).toEqual([
+      'Café', 'Hamburguesa', 'Pizza',
+    ]);
     expect(summary.review.signals.map((s) => s.type)).toContain('delivered_cancelled');
   });
 

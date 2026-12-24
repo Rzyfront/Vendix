@@ -64,6 +64,9 @@ const NO_REASON = new Set([
   'n/a',
 ]);
 
+/** Emptying the POS cart cancels its order with this text plus the order number. */
+const POS_CART_EMPTIED = 'liberada desde el pos al vaciar el carrito';
+
 /**
  * Reasons picked from a list, already normalized. The picked reason decides the
  * group: the comment after it («Demora: ya no hay tiempo») never changes it.
@@ -102,7 +105,7 @@ const RULES: ReadonlyArray<[ReversalReasonCategory, RegExp]> = [
   ['out_of_stock', /agotad|\bno (hay|habia|tenemos|teniamos|queda|quedan|quedaba)\b|sin (stock|existencia|inventario)|se acab(o|aron)|se termino/],
   ['delay', /demor|tardanza|\btard(o|aron|a|e)\b|mucho tiempo|muy lent/],
   ['bad_condition', /mal estado|danad|defectuos|\bmosca|\bfri[oa]s?\b|\bcrud[oa]s?\b|quemad|cabello|vencid|se cayo|\bcayo\b|calidad|insatisfech|mal sabor|salad[oa]/],
-  ['service_error', /\berror|equivoc|incorrect|\bmal (digitad|marcad|tomad|pedid|cobrad)|no era|digitad/],
+  ['service_error', /\berror|equivo[cq]|incorrect|\bmal (digitad|marcad|tomad|pedid|cobrad)|no era|digitad/],
   ['customer_change', /cambi(o|ar|aron) de (opinion|idea|parecer|producto|plato|pedido)|^cambi(o|ar|a)$|\bno (lo|la|los|las)? ?(quier|quis|queri|dese)|\bya no\b|arrepinti|desisti|\bse (fue|fueron)\b|no (le|les) gust|cliente (cancelo|cancela|no|se|cambi|pidio|decidio)|lo cambi/],
 ];
 
@@ -111,6 +114,7 @@ export function classifyReversalReason(
 ): ReversalReasonCategory {
   const reason = normalizeReason(text);
   if (!reason || !/[a-z]/.test(reason) || NO_REASON.has(reason)) return 'none';
+  if (reason.startsWith(POS_CART_EMPTIED)) return 'none';
   const picked = PICKED_REASONS.get(reason.split(':', 1)[0].trim());
   if (picked) return picked;
   for (const [category, pattern] of RULES) {
