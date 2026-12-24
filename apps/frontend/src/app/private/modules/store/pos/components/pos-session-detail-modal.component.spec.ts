@@ -13,6 +13,8 @@ import { CashSessionReportPrintService } from '../services/cash-session-report-p
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { NoticeRecipientsService } from '../../settings/general/services/notice-recipients.service';
 import { StoreSettingsService } from '../../settings/general/services/store-settings.service';
 
 /**
@@ -39,6 +41,7 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
       settings$?: Observable<unknown>;
       report$?: Observable<unknown>;
       movements?: unknown[];
+      reports?: boolean;
     } = {},
   ) => {
     pos.set(posSettings);
@@ -62,9 +65,11 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
         },
         { provide: PosCashRegisterService, useValue: { getMovements, getCloseReport } },
         { provide: CashSessionReportPrintService, useValue: {} },
-        { provide: ToastService, useValue: { error: () => undefined } },
+        { provide: ToastService, useValue: { error: () => undefined, success: () => undefined } },
         { provide: StoreSettingsService, useValue: { getSettings } },
         { provide: StoreSettingsFacade, useValue: { pos } },
+        { provide: AuthFacade, useValue: { isOwner: () => false, hasPermission: () => opts.reports ?? false } },
+        { provide: NoticeRecipientsService, useValue: { closeSends, resendClose } },
       ],
     }).compileComponents();
     const fixture = TestBed.createComponent(PosSessionDetailModalComponent);
@@ -81,6 +86,8 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     return fixture;
   };
 
+  const closeSends = jasmine.createSpy('closeSends');
+  const resendClose = jasmine.createSpy('resendClose');
   let host: HTMLElement;
   const pageText = () => host.textContent ?? '';
 
@@ -108,6 +115,55 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     expect(getMovements).toHaveBeenCalled();
     expect(getCloseReport).toHaveBeenCalled();
     fixture.destroy();
+  });
+
+  describe('envíos del cierre (QUI-1379)', () => {
+    const send = {
+      id: 1, recipient_id: 2, name: 'Contadora', channel: 'email', address: 'c@fuera.co',
+      state: 'failed', error: 'El correo no se pudo enviar.', manual: false, at: '2026-12-24T10:00:00Z',
+    };
+    const block = () => host.querySelector<HTMLElement>('[data-testid="close-sends"]');
+
+    beforeEach(() => {
+      closeSends.calls.reset();
+      resendClose.calls.reset();
+      closeSends.and.returnValue(of({ enabled: true, sends: [send] }));
+      resendClose.and.returnValue(of({ enabled: true, sends: [{ ...send, state: 'sending', error: null }] }));
+    });
+
+    it('muestra a quién le llegó y lo reenvía', async () => {
+      const fixture = await render(null, { status: 'closed', reports: true });
+      expect(block()!.textContent).toContain('Contadora');
+      expect(block()!.textContent).toContain('Falló');
+      expect(block()!.textContent).toContain('El correo no se pudo enviar.');
+      const button = Array.from(block()!.querySelectorAll('button')).find((b) => b.textContent?.includes('Reenviar'))!;
+      button.click();
+      await fixture.whenStable();
+      expect(resendClose).toHaveBeenCalledOnceWith(7);
+      expect(block()!.textContent).toContain('En camino');
+      fixture.destroy();
+    });
+
+    it('apagado y sin envíos no se ve nada', async () => {
+      closeSends.and.returnValue(of({ enabled: false, sends: [] }));
+      const fixture = await render(null, { status: 'closed', reports: true });
+      expect(block()).toBeNull();
+      fixture.destroy();
+    });
+
+    it('no se consulta sin el permiso, con la caja abierta ni en el POS a ciegas', async () => {
+      for (const [settings, opts] of [
+        [null, { status: 'closed', reports: false }],
+        [null, { status: 'open', reports: true }],
+        [blind, { status: 'closed', reports: true, inPos: true }],
+      ] as const) {
+        const fixture = await render(settings, opts);
+        expect(block()).toBeNull();
+        fixture.destroy();
+        TestBed.resetTestingModule();
+      }
+      expect(closeSends).not.toHaveBeenCalled();
+    });
   });
 
   it('POS con el flag apagado: el detalle se ve como hoy', async () => {
