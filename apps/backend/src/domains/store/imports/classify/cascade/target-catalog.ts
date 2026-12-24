@@ -54,6 +54,22 @@ export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readon
 };
 
 /**
+ * Targets R only recognises when a header or the sheet names them. A list of
+ * rooms is «Código · Tipo · Piso», words any catalogue has: without
+ * «Habitación» / «Cuarto» (or the Rooms context) it never wins nor ties in R,
+ * so those files keep the classification they had (D4). Tested on `headerKey`.
+ */
+export const IMPORT_TARGET_SIGNAL_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
+  rooms: /\b(habitacion(es)?|cuartos?|rooms?)\b/,
+};
+
+/**
+ * Targets that are a file format, not a table: only the format decides them.
+ * The columns of an Excel never make it an electronic document (u3-18).
+ */
+export const IMPORT_FORMAT_TARGETS: ReadonlySet<ImportTargetKey> = new Set<ImportTargetKey>(['received_documents_xml']);
+
+/**
  * Port of the targets the cascade may choose. Every table is classified
  * against ALL of them: the context hint never filters (D11).
  */
