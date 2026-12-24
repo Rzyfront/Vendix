@@ -268,7 +268,7 @@ export class ImportSourceArchiveService {
     });
     const tables = (await this.prisma.import_tables.findMany({
       where: { store_id: run.store_id, source_id: { in: holders.map((h) => h.id) } },
-      select: { id: true, target_key: true, deferred_kind: true, unsupported_kind: true, column_map: true },
+      select: { id: true, target_key: true, deferred_kind: true, unsupported_kind: true, is_payroll: true, column_map: true },
     })) as (ImportArchiveTable & { id: bigint })[];
     // Every card, obsolete too: a new analysis replaces them and never deletes them.
     const cards = (await this.prisma.import_decisions.findMany({
@@ -381,8 +381,10 @@ export class ImportSourceArchiveService {
       if (run.parent_run_id != null && source.delete_reason === null) return 'original_unavailable';
       throw new ImportWorkingCopyGoneError(`source ${source.id} has no file left in imports/`);
     }
-    // An upload the browser never finished: nothing arrived, nothing was read.
-    if (source.storage_status === 'pending_upload' && !(await this.s3.headObjectMeta(source.s3_key))) return null;
+    // An upload that never passed its check (u6-21a): the analysis said so on
+    // the file and read nothing of it, whatever is in S3 now. Copying it could
+    // only fail, or keep a file whose payroll nobody looked for.
+    if (source.storage_status === 'pending_upload') return null;
     await this.copy(run, source, source.s3_key);
     return null;
   }

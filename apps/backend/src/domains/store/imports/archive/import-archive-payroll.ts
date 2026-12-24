@@ -1,25 +1,12 @@
-import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
-import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
 import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from '../classify/cascade/classifier-level';
-import { headerSignature } from '../classify/cascade/signatures';
-import type { ImportUnsupportedKind } from '../contracts/imports-contract';
+import { SETTLED_PAYROLL, headerSignature, isEmployeeHeader } from '../classify/cascade/signatures';
 import { IMPORT_TARGET_READ_PERMISSIONS } from '../reports/import-report-permissions';
 
 /** Read permissions of the payroll module a kept original may ask for (§18.2). */
 const EMPLOYEES_READ = IMPORT_TARGET_READ_PERMISSIONS.employees[0];
 const PAYROLL_RUNS_READ = 'store:payroll:runs:read';
 const EMPLOYEES = 'employees';
-const PAYROLL_KIND: ImportUnsupportedKind = 'payroll_history';
-
-/** Words only the headers of a list of employees have. */
-const EMPLOYEE_HEADER =
-  /\b(salario|sueldo|salary|eps|arl|afp|cesantias|fondo (de )?pension(es)?|caja (de )?compensacion)\b/;
-/** Names of the salary and the pension that are loose words inside a longer header («Precio básico»). */
-const EMPLOYEE_HEADERS: ReadonlySet<string> = new Set(
-  (['base_salary', 'pension_fund'] as const).flatMap((field) =>
-    BULK_ENTITY_PROFILES.employees.synonyms[field].map((name) => headerKey(name)),
-  ),
-);
+const PAYROLL_KIND = SETTLED_PAYROLL.kind;
 
 /** A table of the file, whichever import it was read for. */
 export interface ImportArchiveTable {
@@ -27,6 +14,8 @@ export interface ImportArchiveTable {
   /** What it was recognized as while its module is not open yet: then `target_key` is null and there are no columns. */
   deferred_kind: string | null;
   unsupported_kind: string | null;
+  /** Set aside without its columns (a hidden sheet), and they were of employees or payroll. */
+  is_payroll?: boolean;
   column_map: unknown;
 }
 
@@ -41,10 +30,7 @@ function headersOf(columnMap: unknown): string[] {
   return (columnMap as { header?: unknown }[]).flatMap((c) => (typeof c?.header === 'string' ? [c.header] : []));
 }
 
-const isEmployeeHeader = (header: string): boolean => {
-  const key = headerKey(header);
-  return EMPLOYEE_HEADERS.has(key) || EMPLOYEE_HEADER.test(key);
-};
+const isPayroll = (headers: readonly string[]): boolean => headerSignature(headers)?.kind === PAYROLL_KIND;
 
 /** The modules or kinds a card names. A guess the analysis was not sure of recognizes nothing. */
 function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
@@ -59,7 +45,8 @@ function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
  * as such. «Cambiar de módulo» erases that from the table while the salaries
  * are still in the file, so its cards and its headers count too.
  *
- * u6-21a adds `is_payroll` (hidden sheets) to this same rule.
+ * `is_payroll` (hidden sheets, u6-21a) does not say which of the two it was:
+ * it asks for both.
  */
 export function importArchivePayrollPermissions(
   tables: readonly ImportArchiveTable[],
@@ -68,9 +55,10 @@ export function importArchivePayrollPermissions(
   const needed = new Set<string>();
   for (const table of tables) {
     const headers = headersOf(table.column_map);
-    const payroll = table.unsupported_kind === PAYROLL_KIND || headerSignature(headers)?.kind === PAYROLL_KIND;
-    if (payroll) needed.add(PAYROLL_RUNS_READ);
+    const payroll = table.unsupported_kind === PAYROLL_KIND || isPayroll(headers);
+    if (payroll || table.is_payroll) needed.add(PAYROLL_RUNS_READ);
     if (
+      table.is_payroll ||
       table.target_key === EMPLOYEES ||
       table.deferred_kind === EMPLOYEES ||
       (!payroll && headers.some(isEmployeeHeader))

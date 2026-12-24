@@ -40,7 +40,8 @@ import { STOCK_HISTORY_KEY } from '../../staging/staging.types';
  *
  * JSON shapes (read by u2-04 / u5-03):
  * - `column_map`: `{ column_index, header, field, confidence, decided_by, split_of? }[]`.
- * - `decided_by`: `{ target, movement, notices, stock_history?, cache_hit?, deferred?, classifier_payload_sha256? }`.
+ * - `decided_by`: `{ target, movement, notices, stock_history?, ignored_reason?, cache_hit?, deferred?, classifier_payload_sha256? }`.
+ * - `row_ledger`: `ImportRowLedger`, row numbers and reasons, never a value.
  * - `import_decisions.suggested`: `{ value, column_index, split_of?, target_key,
  *   confidence, details }` (`value: null` and `suggested_by: null` = «Elige
  *   tú»); `chosen`: `{ value }`. Never a header nor a value: the table lives
@@ -66,6 +67,7 @@ const TABLE_STATUS: Readonly<Record<CascadeTableResult['status'], string>> = {
   pending_ai: 'pending_ai',
   deferred: 'deferred',
   unsupported: 'unsupported',
+  skipped: 'skipped',
 };
 
 interface LayoutOp {
@@ -676,6 +678,7 @@ export class ImportCascadePersistenceService {
       notices: table.notices,
       // With a layout set by hand (its header row) the analysis read other columns: Revisar looks again.
       ...(table.stock_history !== undefined && !byHand ? { [STOCK_HISTORY_KEY]: table.stock_history } : {}),
+      ...(table.ignored_reason ? { ignored_reason: table.ignored_reason } : {}),
       ...(table.cache_hit ? { cache_hit: table.cache_hit } : {}),
       ...(table.deferred ? { deferred: { label_key: table.deferred.label_key, ...(table.deferred.route ? { route: table.deferred.route } : {}) } } : {}),
       ...(table.classifier_payload_sha256
@@ -700,6 +703,8 @@ export class ImportCascadePersistenceService {
       status: TABLE_STATUS[table.status],
       deferred_kind: table.deferred_kind ?? null,
       unsupported_kind: table.unsupported_kind ?? null,
+      is_payroll: table.is_payroll ?? false,
+      ...(table.row_ledger ? { row_ledger: json(table.row_ledger) } : {}),
       layout: 'grid',
       layout_ops: layout.length ? json(layout) : Prisma.DbNull,
       classifier_payload: table.classifier_payload ? json(table.classifier_payload) : Prisma.DbNull,

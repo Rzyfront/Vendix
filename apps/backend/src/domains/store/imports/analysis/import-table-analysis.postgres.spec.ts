@@ -30,6 +30,7 @@ import { PartyImportTargetsRegistrar } from '../adapters/party/party-import-targ
 import { ProductsImportTargetsRegistrar } from '../adapters/products-import-targets.registrar';
 import { ImportCascadePersistenceService } from '../classify/cascade/cascade-persistence.service';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
+import { IMPORT_UNSUPPORTED_LABELS } from '../classify/cascade/target-labels';
 import { canonicalPartyDocument } from '../adapters/party/import-party-document';
 import { SIIGO_NUBE_PRODUCTS, WORLD_OFFICE_THIRD_PARTIES } from '../classify/catalog/fixtures/source-exports.fixtures-spec';
 import {
@@ -45,6 +46,7 @@ import { ImportStagingDecisionsService } from '../staging/import-staging-decisio
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
+import { TableNormalizerSession } from '../normalize/table-normalizer';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { ImportAnalyzeProcessor } from './import-analyze.processor';
 import { ImportTableAnalysisService } from './import-table-analysis.service';
@@ -204,6 +206,13 @@ function xlsx(sheets: Record<string, unknown[][]>, tune?: (sheet: XLSX.WorkSheet
     tune?.(sheet);
     XLSX.utils.book_append_sheet(book, sheet, name);
   }
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+}
+
+/** The same book with some of its sheets hidden. */
+function withHidden(sheets: Record<string, unknown[][]>, ...hidden: string[]): Buffer {
+  const book = XLSX.read(xlsx(sheets), { type: 'buffer' });
+  book.Workbook = { ...book.Workbook, Sheets: book.SheetNames.map((name) => ({ name, Hidden: hidden.includes(name) ? 1 : 0 })) } as any;
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }
 
@@ -1333,5 +1342,249 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(JSON.stringify(await runOf(run), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).toContain(
       'El libro tiene 21 hojas y el máximo son 20. Divide el libro en varios archivos',
     );
+  });
+
+  // ─── u6-21a · qué trajo el archivo y qué se descartó (§18.1, §18.2) ─────
+
+  const COSTS = (n: number): unknown[][] => [['Código', 'Costo'], ...Array.from({ length: n }, (_, i) => [`OC-${i}`, 3_000 + i])];
+  const ledgersOf = async (run: SpecRun) => (await tablesOf(run)).map((t) => t.row_ledger);
+
+  it('u6-21a · 412 filas de productos (2 vacías), 100 ventas y 30 ocultas: 542 recibidas, 2 descartadas y «Hoja oculta»', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': withHidden(
+        {
+          Productos: [PRODUCT_HEADERS, ...products(200, 5_000), [], ...products(150, 5_200), [], ...products(60, 5_350)],
+          Ventas: [SALES_HEADERS, ...sales(100)],
+          Costos: COSTS(30),
+        },
+        'Costos',
+      ),
+    });
+    const tables = await tablesOf(run);
+    expect(tables.map((t) => [t.locator, t.status, t.unsupported_kind, t.is_payroll])).toEqual([
+      ['Productos', expect.any(String), null, false],
+      ['Ventas', 'unsupported', 'historical_sales', false],
+      ['Costos', 'unsupported', 'hidden_sheet', false],
+    ]);
+    expect(tables.map((t) => t.row_ledger)).toEqual([
+      {
+        received: 412,
+        first_row: 2,
+        last_row: 413,
+        discarded: [{ from: 202, to: 202, reason: 'blank' }, { from: 353, to: 353, reason: 'blank' }],
+      },
+      { received: 100, first_row: 2, last_row: 101, discarded: [] },
+      { received: 30, first_row: 2, last_row: 31, discarded: [] },
+    ]);
+    expect(tables.reduce((sum, t) => sum + t.row_ledger.received, 0)).toBe(542);
+    // It loads the 410 products and nothing else, and the hidden sheet blocks nothing.
+    expect(await rowsOf(run)).toHaveLength(410);
+    expect(tables[2].column_map).toEqual([]);
+    expect(await runOf(run)).toMatchObject({ status: 'ready' });
+    const view = await review(a, run);
+    expect(view).toMatchObject({ can_confirm: true, confirm_mode: 'load' });
+    // The screen writes the name of that kind.
+    expect(view.tables[2]).toMatchObject({ unsupported_kind: 'hidden_sheet', target: null });
+    expect(IMPORT_UNSUPPORTED_LABELS.hidden_sheet).toBe('Hoja oculta');
+  });
+
+  it('u6-21a · título, encabezado repetido, vacías, total y pie: cada fila con su motivo y ningún valor en la cuenta', async () => {
+    const file = withHidden(
+      {
+        Productos: [
+          ['Inventario de Zoraida'], // 1 · título
+          PRODUCT_HEADERS, // 2
+          ['Cafeína', 'ZK-901', 8_811], // 3
+          [], // 4 · vacía
+          ['Teína', 'ZK-902', 8_822], // 5
+          PRODUCT_HEADERS, // 6 · encabezado repetido
+          ['Mateína', 'ZK-903', 8_833], // 7
+          [], // 8 · vacía
+          ['Total', '', 26_466], // 9 · total
+          ['Generado por Zoraida'], // 10 · pie
+          ['', '', ''], // 11 · final
+          ['', '', ''], // 12 · final
+        ],
+        Ventas: [SALES_HEADERS, ...sales(2)],
+        Privada: COSTS(3),
+      },
+      'Privada',
+    );
+    const [run, other] = [await analyzed(a, { 'libro.xlsx': file }), await analyzed(b, { 'uno.csv': csv([PRODUCT_HEADERS, ...products(1)]) })];
+    const ledgers = await ledgersOf(run);
+    expect(ledgers).toEqual([
+      {
+        received: 8,
+        first_row: 3,
+        last_row: 10,
+        discarded: [
+          { from: 4, to: 4, reason: 'blank' },
+          { from: 6, to: 6, reason: 'repeated_header' },
+          { from: 8, to: 8, reason: 'blank' },
+          { from: 9, to: 9, reason: 'total' },
+          { from: 10, to: 10, reason: 'footer' },
+        ],
+      },
+      { received: 2, first_row: 2, last_row: 3, discarded: [] },
+      { received: 3, first_row: 2, last_row: 4, discarded: [] },
+    ]);
+    expect((await rowsOf(run)).map((r) => r.data.sku)).toEqual(['ZK-901', 'ZK-902', 'ZK-903']);
+    expect(JSON.stringify(ledgers)).not.toMatch(/Zoraida|ZK-|ína|88\d\d|26466|Producto|OC-|300\d|500\d/);
+    // The other store only has its own.
+    expect(await ledgersOf(other)).toEqual([{ received: 1, first_row: 2, last_row: 2, discarded: [] }]);
+    expect(new Set((await tablesOf(run)).map((t) => t.store_id))).toEqual(new Set([a.store_id]));
+    expect(await inStore(b, async () => await (prisma as any).import_tables.count({ where: { run_id: run.id } }))).toBe(0);
+  });
+
+  it('u6-21a · dos tablas en una hoja, una «más adelante» y una no soportada: cada una con su cuenta', async () => {
+    const run = await analyzed(a, {
+      'dos.csv': csv([
+        [...PRODUCT_HEADERS], // 1
+        ...products(2, 7_000), // 2–3
+        [], // 4
+        [], // 5
+        ['Nombres', 'Correo'], // 6
+        ['Ana', 'ana.dos@correo.test'], // 7
+        ['Luz', 'luz.dos@correo.test'], // 8
+        ['Eva', 'eva.dos@correo.test'], // 9
+      ]),
+      'activos.csv': csv([['Activo fijo', 'Valor', 'Vida útil'], ['Nevera', 2000000, 10], ['Horno', 3000000, 10]]),
+      'habitaciones.csv': csv([['Habitación', 'Capacidad', 'Piso'], ['Suite 1', 2, 1], ['Suite 2', 4, 1]]),
+    });
+    expect(await ledgersOf(run)).toEqual([
+      { received: 2, first_row: 2, last_row: 3, discarded: [] },
+      { received: 3, first_row: 7, last_row: 9, discarded: [] },
+      { received: 2, first_row: 2, last_row: 3, discarded: [] },
+      { received: 2, first_row: 2, last_row: 3, discarded: [] },
+    ]);
+  });
+
+  it.each([
+    ['pierde una fila', 4, () => undefined],
+    // No gap in the numbers: only the count of the reader can tell.
+    ['pierde la última fila', 7, () => undefined],
+    ['repite una fila', 4, (emit: () => void) => (emit(), emit())],
+  ])('u6-21a · si el normalizador %s, el análisis falla y se avisa a la plataforma, sin valores', async (_name, row, tamper) => {
+    const session = TableNormalizerSession.prototype as any;
+    const { emit } = session;
+    jest.spyOn(session, 'emit').mockImplementation(function (this: unknown, ...args: any[]) {
+      const real = () => emit.apply(this, args);
+      return args[1].row_number === row ? tamper(real) : real();
+    });
+    const service = app.get(ImportTableAnalysisService) as any;
+    const { alerts } = service;
+    const capture = jest.fn();
+    service.alerts = { capture };
+    try {
+      const run = await upload(a, { 'lista.csv': csv([PRODUCT_HEADERS, ...products(6, 8_000)]) });
+      await expect(work(jobOf(a, run, 0))).rejects.toThrow();
+      expect(await runOf(run)).toMatchObject({ status: 'failed' });
+      expect(await rowsOf(run)).toEqual([]);
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(capture).toHaveBeenCalledWith(
+        expect.objectContaining({ errorType: 'IMPORT_ANALYSIS_ROW_COUNT', severity: 'critical', storeId: a.store_id }),
+      );
+      expect(JSON.stringify(capture.mock.calls)).not.toMatch(/Producto|SKU-|lista/);
+    } finally {
+      service.alerts = alerts;
+    }
+  });
+
+  it('u6-21a · las filas ocultas no cuentan para el tope, y un libro solo con hojas ocultas se guarda sin cargar nada', async () => {
+    const big = await analyzed(a, {
+      'libro.xlsx': withHidden({ Productos: [PRODUCT_HEADERS, ...products(3, 9_000)], Costos: COSTS(50_001) }, 'Costos'),
+    });
+    expect(await runOf(big)).toMatchObject({ status: 'ready' });
+    expect((await ledgersOf(big)).map((l: Row) => l.received)).toEqual([3, 50_001]);
+    expect(await rowsOf(big)).toHaveLength(3);
+
+    const only = await analyzed(a, {
+      'libro.xlsx': withHidden({ Portada: [], Nómina: [['Nombre', 'Cédula', 'Cargo', 'Salario'], ['Ana', '1020304050', 'Cajera', 1_800_000]] }, 'Nómina'),
+    });
+    expect(await tablesOf(only)).toEqual([
+      expect.objectContaining({ status: 'unsupported', unsupported_kind: 'hidden_sheet', is_payroll: true, column_map: [] }),
+    ]);
+    expect(await rowsOf(only)).toEqual([]);
+    expect(await review(a, only)).toMatchObject({ confirm_mode: 'save_only' });
+  });
+
+  it('u6-21a · una hoja oculta de más de 100.000 filas se cuenta entera y no frena lo visible', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': withHidden({ Costos: COSTS(120_000), Productos: [PRODUCT_HEADERS, ...products(3, 9_100)] }, 'Costos'),
+    });
+    expect(await runOf(run)).toMatchObject({ status: 'ready' });
+    expect((await tablesOf(run)).map((t) => [t.locator, t.unsupported_kind, t.row_ledger])).toEqual([
+      ['Productos', null, { received: 3, first_row: 2, last_row: 4, discarded: [] }],
+      ['Costos', 'hidden_sheet', { received: 120_000, first_row: 2, last_row: 120_001, discarded: [] }],
+    ]);
+    expect(await rowsOf(run)).toHaveLength(3);
+  });
+
+  it('u6-21a · un archivo que queda con problema conserva su cuenta y su marca de nómina, y no reemplaza a nadie', async () => {
+    const run = await analyzed(a, { 'lista.csv': csv([PRODUCT_HEADERS, ...products(3, 9_200)]) });
+    const [original] = await sourcesOf(run);
+    const nomina = withHidden({ Portada: [], Nómina: [['Nombre', 'Cédula', 'Cargo', 'Salario'], ['Ana', '1020304050', 'Cajera', 1_800_000]] }, 'Nómina');
+    const corrected = await addFile(a, run, 'corregido.xlsx', nomina, original.id);
+    const totals = await addFile(a, run, 'totales.csv', csv([PRODUCT_HEADERS, ['Total', '', 26_466]]));
+    expect((await runOf(run)).error_detail.sources.map((p: Row) => [p.source_id, p.code])).toEqual([
+      [Number(corrected), 'file_unreadable'],
+      [Number(totals), 'file_unreadable'],
+    ]);
+    expect((await tablesOf(run)).map((t) => [t.source_id, t.status, t.is_payroll, t.row_ledger.received])).toEqual([
+      [original.id, expect.stringMatching(/^(pending|ready|mapped)$/), false, 3],
+      [Number(corrected), 'unsupported', true, 1],
+      [Number(totals), 'skipped', false, 1],
+    ]);
+    expect(await liveTables(run)).toHaveLength(3);
+    expect(await rowsOf(run)).toHaveLength(3);
+    // A later correction that can be read takes the place of both.
+    await addFile(a, run, 'bueno.csv', csv([PRODUCT_HEADERS, ...products(4, 9_200)]), Number(corrected));
+    expect(await rowsOf(run)).toHaveLength(4);
+  });
+
+  it('u6-21a · si la segunda lectura no trae las filas contadas, el análisis falla y se avisa', async () => {
+    const service = app.get(ImportTableAnalysisService) as any;
+    const { alerts, writeSource } = service;
+    const capture = jest.fn();
+    service.alerts = { capture };
+    const session = TableNormalizerSession.prototype as any;
+    const { emit } = session;
+    let spy: jest.SpyInstance | undefined;
+    service.writeSource = function (...args: unknown[]) {
+      spy = jest.spyOn(session, 'emit').mockImplementation(function (this: unknown, ...row: any[]) {
+        return row[1].row_number === 7 ? undefined : emit.apply(this, row);
+      });
+      return writeSource.apply(this, args);
+    };
+    try {
+      const run = await upload(a, { 'lista.csv': csv([PRODUCT_HEADERS, ...products(6, 9_300)]) });
+      await expect(work(jobOf(a, run, 0))).rejects.toThrow();
+      expect(await runOf(run)).toMatchObject({ status: 'failed' });
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(capture.mock.calls[0][0].details).toMatchObject({ read: 6, accounted: 5 });
+    } finally {
+      spy?.mockRestore();
+      service.alerts = alerts;
+      delete service.writeSource;
+    }
+  });
+
+  it('u6-21a · R6 · un Excel de 6 MB subido por enlace directo se verifica, queda guardado y se analiza; el que no llegó lo dice', async () => {
+    const long = 'x'.repeat(1_100);
+    const big = csv([[...PRODUCT_HEADERS, 'Descripción'], ...products(6_000, 20_000).map((p) => [...p, long])]);
+    expect(big.length).toBeGreaterThan(6_000_000);
+    const run = await upload(a, { 'grande.csv': big, 'perdido.csv': csv([PRODUCT_HEADERS, ...products(2, 30_000)]) });
+    await db().import_sources.updateMany({ where: { run_id: run.id }, data: { storage_status: 'pending_upload' } });
+    const [stored, lost] = await sourcesOf(run);
+    objects.delete(lost.s3_key);
+    expect(await work(jobOf(a, run, 0))).toEqual({ outcome: 'analyzed' });
+    expect(await sourcesOf(run)).toEqual([
+      expect.objectContaining({ id: stored.id, storage_status: 'stored', s3_version_id: 'v1' }),
+      expect.objectContaining({ id: lost.id, storage_status: 'pending_upload' }),
+    ]);
+    expect(await rowsOf(run)).toHaveLength(6_000);
+    expect((await runOf(run)).error_detail.sources).toEqual([
+      { source_id: lost.id, code: 'file_unreadable', message: 'El archivo no terminó de subir. Intenta de nuevo.' },
+    ]);
   });
 });

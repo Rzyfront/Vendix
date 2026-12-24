@@ -7,6 +7,7 @@ import { ResponseService } from '@common/responses/response.service';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { ImportCascadePersistenceService } from '../classify/cascade/cascade-persistence.service';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
+import { SETTLED_PAYROLL } from '../classify/cascade/signatures';
 import { RegistryCascadeTargetCatalog } from '../classify/cascade/target-catalog';
 import { TableNormalizer } from '../normalize/table-normalizer';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
@@ -181,7 +182,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
     const STAFF_EN = [['Full name', 'Document number', 'Position', 'Salary', 'Hire date'], ['Ana Ruiz', '1020304050', 'Cashier', '1800000', '2024-02-01']];
 
     /** The real cascade and its real persistence: the row a download finds is the one the analysis writes. */
-    async function analyze(run: any, source: any, sheets: string[][][]) {
+    async function analyze(run: any, source: any, sheets: string[][][], hidden?: number) {
       const cascade = new ImportCascadeService(
         new RegistryCascadeTargetCatalog(),
         {} as any,
@@ -193,7 +194,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       );
       const tables = sheets.map((rows, i) => {
         const [table] = new TableNormalizer({ today: '2026-12-13' }).normalize({ table_key: `s${i}`, locator: `Hoja${i}`, rows });
-        return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: `Hoja${i}`, format: 'sheet' as const, table };
+        return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: `Hoja${i}`, format: 'sheet' as const, table, ...(i === hidden ? { set_aside: 'hidden_sheet' as const } : {}) };
       });
       const { store_id, organization_id, id: run_id, public_id: run_public_id, user_id } = run;
       await cascade.run({ store_id, organization_id, run_id, run_public_id, user_id, revision: 1, tables });
@@ -219,6 +220,33 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       expect(await status(run, source, PAYROLL)).toBe(403);
       expect(w.audit.log).not.toHaveBeenCalled();
       expect(await status(run, source, EMPLOYEES)).toBe(200);
+    });
+
+    // u6-21a · nobody sees that sheet in the workbook, and its headers are not stored.
+    it.each([
+      ['empleados', STAFF],
+      ['empleados sin «Salario»', STAFF_BASIC],
+      ['nómina liquidada', [['Empleado', 'Total devengado', 'Neto a pagar'], ['Ana Ruiz', '2000000', '1800000']]],
+      ['empleados sin salario ni seguridad social', [['Código empleado', 'Nombres', 'Apellidos', 'Número documento', 'Cargo'], ['E-1', 'Ana', 'Ruiz', '1020304050', 'Cajera']]],
+    ])('una hoja oculta con encabezados de %s: 403 sin permiso de nómina; con él, 200', async (_what, rows) => {
+      const { run, source } = await loaded();
+      const [, hidden] = await analyze(run, source, [PRODUCTS, rows], 1);
+      expect(hidden).toMatchObject({ status: 'unsupported', unsupported_kind: 'hidden_sheet', is_payroll: true, column_map: [] });
+      expect(await status(run, source)).toBe(403);
+      expect(w.audit.log).not.toHaveBeenCalled();
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
+    it.each([
+      ['de costos', [['Código', 'Costo'], ['A-1', '3000']]],
+      // One sign alone may be of anything: the contact of a customer, who sold.
+      ['de contactos', [['Contacto', 'Cargo', 'Celular'], ['Ana Ruiz', 'Compras', '3001234567']]],
+      ['de ventas', [['Fecha', 'Empleado', 'Zona'], ['2026-01-02', 'Ana Ruiz', 'Norte']]],
+    ])('una hoja oculta %s, sin esos encabezados, se descarga con archive:read', async (_what, rows) => {
+      const { run, source } = await loaded();
+      const [, hidden] = await analyze(run, source, [PRODUCTS, rows], 1);
+      expect(hidden).toMatchObject({ unsupported_kind: 'hidden_sheet', is_payroll: false });
+      expect(await status(run, source)).toBe(200);
     });
 
     it('en un reintento se miran las tablas de todo el archivo, no solo las suyas', async () => {
@@ -252,7 +280,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
 
     it.each([
       ['Empleados ya encendido (O5)', { target_key: 'employees' }, EMPLOYEES],
-      ['nómina liquidada', { unsupported_kind: 'payroll_history' }, PAYROLL],
+      ['nómina liquidada', { unsupported_kind: SETTLED_PAYROLL.kind }, PAYROLL],
       // Moved before there was a card: only its columns say what it was.
       ['empleados pasados a Clientes', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'Básico' }] }, EMPLOYEES],
       ['pensión', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'AFP' }] }, EMPLOYEES],

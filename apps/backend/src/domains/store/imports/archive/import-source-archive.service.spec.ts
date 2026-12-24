@@ -190,6 +190,16 @@ describe('Copia del original al confirmar (u6-01, D21)', () => {
     expect(w.archiveKeys()).toEqual([importSourceArchiveKey(run, src.id)]);
     expect(w.rowOf('import_sources', pending.id).archive_key).toBeNull();
   });
+
+  it('una que llegó pero no pasó su verificación tampoco: el análisis no la leyó (u6-21a)', async () => {
+    const w = build();
+    const run = w.run();
+    const src = w.source(run, FILE);
+    const other = w.source(run, Buffer.from('otro archivo'), { sha256: '0'.repeat(64), storage_status: 'pending_upload' });
+    await w.confirm(run);
+    expect(w.archiveKeys()).toEqual([importSourceArchiveKey(run, src.id)]);
+    expect(w.rowOf('import_sources', other.id).archive_key).toBeNull();
+  });
 });
 
 describe('Qué copia se conserva y cuál se borra (u6-01, D21)', () => {

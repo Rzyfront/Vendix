@@ -51,7 +51,8 @@ import {
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
-import { isPastStock, isSupplierDataHeader } from './signatures';
+import { hasPayrollHeaders, isPastStock, isSupplierDataHeader } from './signatures';
+import { maskClassifierText } from '../masker';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import { CascadeTargetCatalog, type CascadeTargetSpec } from './target-catalog';
@@ -154,6 +155,7 @@ function emptyResult(input: CascadeTableInput): CascadeTableResult {
     notices: [],
     classifier_payload: null,
     classifier_payload_sha256: null,
+    ...(input.row_ledger ? { row_ledger: input.row_ledger } : {}),
   };
 }
 
@@ -271,6 +273,10 @@ export class ImportCascadeService {
     // ── R ──
     for (const table of input.tables) {
       const result = emptyResult(table);
+      if (table.set_aside) {
+        results.push(this.setAsideResult(result, table));
+        continue;
+      }
       const person = this.personOutcome(result, table, input, specs);
       if (person?.done) {
         results.push(person.done);
@@ -681,6 +687,20 @@ export class ImportCascadeService {
       target: { key: null, decided_by: by, confidence: by === 'rule' ? 1 : null },
       ...(sourceSystem ? { source_system: sourceSystem } : {}),
     };
+  }
+
+  /**
+   * A table nobody classifies (u6-21a). Its headers only go through the
+   * signatures of employees and payroll, for the permission of the download,
+   * and are not stored. The name of a hidden sheet is stored masked: nobody
+   * sees it in the workbook.
+   */
+  private setAsideResult(result: CascadeTableResult, table: CascadeTableInput): CascadeTableResult {
+    const headers = (table.table?.columns ?? []).map((c) => c.header);
+    const base = { ...result, is_payroll: hasPayrollHeaders(headers) };
+    return table.set_aside === 'hidden_sheet'
+      ? { ...this.unsupportedResult(base, 'hidden_sheet', 'rule'), locator: maskClassifierText(table.locator) }
+      : { ...base, status: 'skipped', ignored_reason: 'totals' };
   }
 
   private targetOptions(specs: readonly CascadeTargetSpec[]): ImportDecisionOption[] {

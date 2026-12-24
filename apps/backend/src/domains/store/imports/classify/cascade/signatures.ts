@@ -916,3 +916,43 @@ export function mentionsSupplier(header: string): boolean {
 export function isSupplierDataHeader(header: string): boolean {
   return mentionsSupplier(header) && !new HeaderSet([header]).has(...PRODUCT_DATA_WORDS);
 }
+
+/** What the signatures call a payroll already settled. */
+export const SETTLED_PAYROLL = { kind: 'payroll_history' } as const satisfies { kind: ImportUnsupportedKind };
+
+/** Words only the headers of a list of employees have. */
+const EMPLOYEE_HEADER =
+  /\b(salario|sueldo|salary|eps|arl|afp|cesantias|fondo (de )?pension(es)?|caja (de )?compensacion)\b/;
+/** Names of the salary and the pension that are loose words inside a longer header («Precio básico»). */
+const EMPLOYEE_HEADERS: ReadonlySet<string> = new Set(
+  (['base_salary', 'pension_fund'] as const).flatMap((field) =>
+    BULK_ENTITY_PROFILES.employees.synonyms[field].map((name) => headerKey(name)),
+  ),
+);
+
+export const isEmployeeHeader = (header: string): boolean => {
+  const key = headerKey(header);
+  return EMPLOYEE_HEADERS.has(key) || EMPLOYEE_HEADER.test(key);
+};
+
+/** Signs of a list of employees that alone may be of anything; two of them are not. */
+const STAFF_SIGNS: readonly (readonly string[])[] = [
+  ['empleado', 'empleados', 'trabajador', 'trabajadores', 'colaborador', 'employee'],
+  ['cargo', 'puesto', 'position', 'job title'],
+  ['fecha de ingreso', 'fecha ingreso', 'fecha de contratacion', 'hire date'],
+  ['tipo de contrato', 'tipo contrato', 'contract type'],
+];
+
+/**
+ * `import_tables.is_payroll`: the headers of a table nobody classifies are of
+ * employees or payroll. Nobody sees a hidden sheet, so it also takes a list
+ * of employees without salaries.
+ */
+export function hasPayrollHeaders(headers: readonly string[]): boolean {
+  const set = new HeaderSet(headers);
+  return (
+    headerSignature(headers)?.kind === SETTLED_PAYROLL.kind ||
+    headers.some(isEmployeeHeader) ||
+    STAFF_SIGNS.filter((names) => set.has(...names)).length >= 2
+  );
+}
