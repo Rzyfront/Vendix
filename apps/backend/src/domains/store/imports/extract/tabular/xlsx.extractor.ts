@@ -116,7 +116,8 @@ export async function fingerprintInWorker(
  * one slot of the parse semaphore, capped heap and time. Each sheet is one
  * table (`table_key = s<position>`, locator = sheet name), delivered in chunks
  * of ≤ 1.000 rows with backpressure; the hidden ones are marked (`hidden`) and
- * out of the row cap (u6-21a).
+ * out of the row cap: one longer than the read cap is read whole, by parts,
+ * after the others (u6-21a).
  */
 export class XlsxWorkerExtractor implements TabularExtractor {
   readonly key = 'xlsx';
@@ -156,7 +157,7 @@ export class XlsxWorkerExtractor implements TabularExtractor {
         // Same read cap as the count of `uploaded`: a sheet whose data runs
         // past row `maxRows` through blank rows is read as it was counted,
         // so the run never fails here with fewer rows than the cap.
-        options: { sheetRows: sheetRowCap(IMPORT_SPLIT_MAX_ROWS), maxRows },
+        options: { sheetRows: sheetRowCap(IMPORT_SPLIT_MAX_ROWS), maxRows, skipHidden: !!ctx.skipHidden },
       },
       this.options.onOutcome,
     );

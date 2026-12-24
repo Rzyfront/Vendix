@@ -1,6 +1,7 @@
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import type { RawTableChunk } from '../../contracts/imports-contract';
 import { ImportParseSemaphore } from './parse-semaphore';
+import * as AdmZip from 'adm-zip';
 import * as XLSX from 'xlsx';
 import {
   IMPORT_ANALYZE_LOCK_DURATION_MS,
@@ -418,22 +419,107 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     expect(rowsOf(chunks, 's1').at(-1)).toEqual([]);
   });
 
-  it('a hidden sheet does not count for the row cap, but one past the read window is never half counted (u6-21a)', async () => {
-    const hidden = Array.from({ length: 30 }, (_, i) => [`x${i}`]);
-    const small = withHidden({ Datos: [['sku'], ['A'], ['B']], Oculta: hidden });
+  it('a hidden sheet does not count for the row cap, and it can be left out (u6-21a)', async () => {
+    const small = withHidden({ Datos: [['sku'], ['A'], ['B']], Oculta: Array.from({ length: 30 }, (_, i) => [`x${i}`]) });
     const chunks = await collect(new XlsxWorkerExtractor().extract(input(small), { ...ctx, maxRows: 2 }));
     expect(rowsOf(chunks, 's2')).toHaveLength(30);
+    const visible = await collect(new XlsxWorkerExtractor().extract(input(small), { ...ctx, maxRows: 2, skipHidden: true }));
+    expect(visible.map((c) => c.table_key)).toEqual(['s1']);
+  });
 
-    const cut = await collect(
-      runTabularWorker({
-        mode: 'xlsx_extract',
-        bytes: small,
-        semaphore: new ImportParseSemaphore(1),
-        options: { sheetRows: 10, maxRows: 100 },
-      }),
-    ).catch((e: unknown) => e);
-    expect(cut).toBeInstanceOf(ImportRowLimitError);
-    expect((cut as ImportRowLimitError).atLeast).toBe(true);
+  it('a sheet that declares less than it has is read and counted whole (u6-21a)', async () => {
+    const zip = new AdmZip(withHidden({ Datos: [['sku', 'precio'], ['A', 1], ['B', 2], ['C', 3]] }));
+    const part = 'xl/worksheets/sheet1.xml';
+    zip.updateFile(part, Buffer.from(zip.readAsText(part).replace(/<dimension[^>]*>/, '<dimension ref="A1:A2"/>')));
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(zip.toBuffer()), ctx));
+    expect(rowsOf(chunks)).toEqual([['sku', 'precio'], ['A', '1'], ['B', '2'], ['C', '3']]);
+    expect(chunks.at(-1)!.value_rows).toBe(4);
+  });
+
+  describe('a hidden sheet longer than the read window (u6-21a)', () => {
+    // Header, 25 rows (three blank ones) and a value far below: rows 1–26 and 40.
+    const LONG = [
+      ['', 'Código', 'Costo'],
+      ...Array.from({ length: 25 }, (_, i) => ([9, 10, 11].includes(i) ? [] : ['', `C${i}`, i])),
+      ...Array.from({ length: 13 }, () => []),
+      ['', 'último', 7],
+    ];
+    const read = (bytes: Buffer, options: Record<string, unknown> = {}) =>
+      collect(
+        runTabularWorker({
+          mode: 'xlsx_extract',
+          bytes,
+          semaphore: new ImportParseSemaphore(1),
+          options: { sheetRows: 10, maxRows: 100, ...options },
+        }),
+      );
+    const book = (bookType: 'xlsx' | 'xlml' = 'xlsx') => {
+      const wb = XLSX.read(withHidden({ Datos: [['sku'], ['A'], ['B']], Oculta: LONG, Final: [['nit'], ['1']] }, (sheet, name) => {
+        if (name === 'Oculta') sheet['!merges'] = [XLSX.utils.decode_range('B25:B26')];
+      }));
+      return XLSX.write(wb, { type: 'buffer', bookType }) as Buffer;
+    };
+    /** The same book with the XML of its hidden sheet written another way. */
+    const rewritten = (change: (xml: string) => string) => {
+      const zip = new AdmZip(book());
+      const part = 'xl/worksheets/sheet2.xml';
+      zip.updateFile(part, Buffer.from(change(zip.readAsText(part))));
+      return zip.toBuffer();
+    };
+
+    it.each([
+      ['xlsx', () => book()],
+      ['with rows that do not say their number', () => rewritten((xml) => xml.replace(/<row r="(\d+)"/g, (all, n) => (Number(n) <= 26 && n !== '14' ? '<row' : all)))],
+      ['with a declared size that is not true', () => rewritten((xml) => xml.replace(/<dimension[^>]*>/, '<dimension ref="A1:B2"/>'))],
+      ['with a prefix in its XML', () => rewritten((xml) => xml.replace(/<(\/?)(sheetData|row|c|v|is|t)\b/g, '<$1x:$2'))],
+      ['Excel 2003 XML', () => book('xlml')],
+    ])('%s: it comes last and whole, with its numbers and its count; the visible ones are read', async (_name, make) => {
+      const bytes = make();
+      const chunks = await read(bytes);
+      expect([...new Set(chunks.map((c) => c.table_key))]).toEqual(['s1', 's3', 's2']);
+      expect(rowsOf(chunks, 's1')).toEqual([['sku'], ['A'], ['B']]);
+      const hidden = chunks.filter((c) => c.table_key === 's2');
+      expect(hidden.every((c) => c.hidden)).toBe(true);
+      expect(hidden.map((c) => c.done)).toEqual([...hidden.slice(1).map(() => false), true]);
+      // Header + 22 rows + the last one.
+      expect(hidden.at(-1)!.value_rows).toBe(24);
+      const rows = rowsOf(chunks, 's2').map((r) => r.map(String));
+      expect(rows).toHaveLength(40);
+      expect(rows.flatMap((r, i) => (r.length ? [] : [i + 1]))).toEqual([11, 12, 13, ...Array.from({ length: 13 }, (_, i) => i + 27)]);
+      expect(rows[0]).toEqual(['', 'Código', 'Costo']);
+      expect(rows[25]).toEqual(['', expect.any(String), '24']);
+      expect(rows[39]).toEqual(['', 'último', '7']);
+      let next = 1;
+      for (const chunk of hidden) {
+        expect(chunk.first_row_number).toBe(next);
+        next += chunk.rows.length;
+      }
+      // Left out when it was already counted.
+      expect((await read(bytes, { skipHidden: true })).map((c) => c.table_key)).toEqual(['s1', 's3']);
+    });
+
+    it('1.048.576 rows with text in three columns fit in the heap of the thread', async () => {
+      const N = 1_048_576;
+      const small = XLSX.read(withHidden({ Datos: [['sku'], ['A']], Oculta: [['Código', 'Costo', 'Nota'], ['x', 'y', 'z']] }));
+      const zip = new AdmZip(XLSX.write(small, { type: 'buffer', bookType: 'xlsx', bookSST: true }) as Buffer);
+      const part = 'xl/worksheets/sheet2.xml';
+      const cells = Array.from({ length: N }, (_, i) => {
+        const r = i + 1;
+        return `<row r="${r}"><c r="A${r}" t="s"><v>0</v></c><c r="B${r}" t="s"><v>1</v></c><c r="C${r}" t="s"><v>1</v></c></row>`;
+      }).join('');
+      zip.updateFile(part, Buffer.from(zip.readAsText(part).replace(/<sheetData>.*<\/sheetData>/s, `<sheetData>${cells}</sheetData>`)));
+      let rows = 0;
+      let counted: number | undefined;
+      let outcome: TabularWorkerOutcome | null = null;
+      const extractor = new XlsxWorkerExtractor({}, { semaphore: new ImportParseSemaphore(1), onOutcome: (o) => (outcome = o) });
+      for await (const chunk of extractor.extract(input(zip.toBuffer()), ctx)) {
+        if (!chunk.hidden) continue;
+        rows += chunk.rows.length;
+        counted = chunk.value_rows;
+      }
+      expect([rows, counted]).toEqual([N, N]);
+      expect(outcome!.peak_heap_bytes).toBeLessThan(IMPORT_LIMITS.xlsxWorkerHeapMb * 1024 * 1024 * 0.75);
+    });
   });
 
   it.each(['xlsx', 'xls'] as const)('%s: long numbers keep every digit, and the formats of a cell stay as they are seen', async (type) => {

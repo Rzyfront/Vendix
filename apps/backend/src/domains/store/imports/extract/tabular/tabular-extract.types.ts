@@ -24,6 +24,8 @@ export interface TabularExtractWarning {
 export interface TabularExtractorContext extends ExtractorContext {
   maxRows?: number;
   onWarning?: (warning: TabularExtractWarning) => void;
+  /** Leaves the hidden sheets out: they were already counted (second reading). */
+  skipHidden?: boolean;
 }
 
 /**
