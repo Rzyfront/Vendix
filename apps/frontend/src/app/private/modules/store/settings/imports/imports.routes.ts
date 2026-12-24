@@ -11,8 +11,8 @@ export { IMPORTS_TABS } from './pages/imports-shell/imports-shell.component';
  *
  * `new` and `:public_id` paint the same run shell (Subir before the import
  * exists; any state after); the steps are not routes. Each screen unit
- * replaces the one-line stub its route or step loads. Visibility (§16.1):
- * nothing mounts these routes until u5-05 does it in O5.
+ * replaces the one-line stub its route or step loads. Mounted in
+ * `store_admin.routes.ts` since B1 (u5-05, §18.4).
  */
 export const IMPORTS_ROUTES: Routes = [
   {

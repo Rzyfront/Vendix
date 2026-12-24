@@ -25,7 +25,7 @@ describe('Importación inteligente — rutas (u5-01, §14.11)', () => {
     }
   });
 
-  it('new y :public_id cargan el run-shell; history su página (stub de u5-05)', async () => {
+  it('new y :public_id cargan el run-shell; history su página', async () => {
     expect(await load('new')).toBe(RunShellComponent);
     expect(await load(':public_id')).toBe(RunShellComponent);
     expect(await load('history')).toBe(ImportHistoryPageComponent);

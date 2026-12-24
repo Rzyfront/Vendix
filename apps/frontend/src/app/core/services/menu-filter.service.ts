@@ -113,6 +113,9 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
   'customers_tasks',
   'customers_segments',
   'apps',
+  // Importación inteligente (u5-05): stores and users with a panel saved before
+  // the key exists see it and may open its URL; an explicit `false` hides it.
+  'settings_imports',
   // P5.7: the sidebar children of Flujos and Documentos. Opt-out so every
   // user who saw the single entry before keeps seeing the screens; the
   // parent key (`flows`/`documents`) and the permission prefilter
@@ -525,7 +528,8 @@ export class MenuFilterService {
       'settings',
     ],
     'Precios y Tarifas': 'settings_price_tiers',
-    // Importador universal: la entrada de menú llega en la entrega O5 (u5-01).
+    // The item carries its own `panelUiKey`; the «nuevo» mark reads this map.
+    'Importación inteligente': ['settings_imports', 'settings_general', 'settings'],
     Apariencia: 'settings_appearance',
     Seguridad: 'settings_security',
     // 'Dominios' supports both ORG_ADMIN (domains) and STORE_ADMIN (settings_domains)
