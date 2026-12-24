@@ -173,6 +173,7 @@ import {
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
 } from './utils/credit-payment-legs.util';
+import type { ChargeLineTaxes } from './interfaces/charge-line-taxes.interface';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
 import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
@@ -557,7 +558,14 @@ export class PaymentsService {
   async processPaymentWithOrder(
     createOrderPaymentDto: CreateOrderPaymentDto,
     user: any,
-    options?: { isPosSale?: boolean },
+    options?: {
+      isPosSale?: boolean;
+      /**
+       * Impuesto por línea, en el orden de `items`. Va aparte del DTO porque lo
+       * calcula el servidor: por HTTP no se puede mandar.
+       */
+      lineTaxes?: ChargeLineTaxes[];
+    },
   ) {
     try {
       await this.validateUserAccess(user, createOrderPaymentDto.storeId);
@@ -611,6 +619,7 @@ export class PaymentsService {
         items: createOrderPaymentDto.items || [],
         billingAddressId: createOrderPaymentDto.billingAddressId,
         shippingAddressId: createOrderPaymentDto.shippingAddressId,
+        ...(options?.lineTaxes && { lineTaxes: options.lineTaxes }),
       }, this.counterSaleOptions());
 
       return {
@@ -624,6 +633,72 @@ export class PaymentsService {
         throw new VendixHttpException(mapped, error.message, error.details);
       }
       throw error;
+    }
+  }
+
+  /**
+   * Anuncia (`payment.received`) un cobro de mostrador hecho con
+   * `processPaymentWithOrder`, que solo cobra y no avisa: sin esto el pago no
+   * llega al libro. Mismo payload que el webhook de pagos en línea. Nunca lanza:
+   * el dinero ya entró.
+   */
+  async announceCounterPayment(paymentId: number, user_id?: number) {
+    try {
+      const payment = await this.prisma.withoutScope().payments.findUnique({
+        where: { id: paymentId },
+        include: {
+          store_payment_method: { include: { system_payment_method: true } },
+          orders: {
+            include: {
+              stores: { select: { organization_id: true } },
+              order_items: {
+                where: { cancelled_at: null },
+                include: { order_item_taxes: true },
+              },
+            },
+          },
+        },
+      });
+      const order = payment?.orders;
+      if (!payment || !order || !['succeeded', 'captured'].includes(payment.state)) {
+        return;
+      }
+      const sale_tax = buildOrderSaleTaxPayload({
+        product_tax_rows: order.order_items.flatMap((item) =>
+          item.order_item_taxes.map((tax) => ({
+            ...tax,
+            taxable_amount: Number(item.total_price || 0),
+          })),
+        ),
+        order,
+        order_items: order.order_items,
+      });
+      this.eventEmitter.emit('payment.received', {
+        payment_id: payment.id,
+        store_id: order.store_id,
+        organization_id: order.stores?.organization_id,
+        order_id: order.id,
+        order_number: order.order_number,
+        amount: Number(payment.amount),
+        subtotal_amount: Number(order.subtotal_amount || 0),
+        tax_amount: sale_tax.tax_amount,
+        shipping_amount: sale_tax.shipping_amount,
+        tax_breakdown: sale_tax.tax_breakdown,
+        withholding_breakdown: [],
+        discount_amount: sale_tax.discount_amount,
+        tip_amount: Number(order.tip_amount || 0),
+        currency: payment.currency || order.currency || 'COP',
+        payment_method:
+          payment.store_payment_method?.system_payment_method?.display_name ||
+          payment.store_payment_method?.display_name ||
+          'Unknown',
+        user_id,
+        customer: order.customer_id ? { id: order.customer_id } : undefined,
+      });
+    } catch (error) {
+      this.logger.error(
+        `payment.received no salió para el pago ${paymentId}: ${error instanceof Error ? error.message : error}`,
+      );
     }
   }
 

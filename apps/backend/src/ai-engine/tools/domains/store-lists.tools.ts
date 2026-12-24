@@ -32,7 +32,10 @@ import { normalizeShortcut } from '../../../domains/store/customers/crm/quick-re
 import { MetadataFieldsService } from '../../../domains/store/metadata/metadata-fields.service';
 import { CreateMetadataFieldDto } from '../../../domains/store/metadata/dto/create-metadata-field.dto';
 import { UpdateMetadataFieldDto } from '../../../domains/store/metadata/dto/update-metadata-field.dto';
-import { buildStoreListTools } from './store-list.factory';
+import { toPlanTaxBreakdown } from '../../../domains/store/membership-plans/utils/plan-charge.util';
+import { toolErrorMessage } from '../tool-error-guide';
+import { planChargeText } from './memberships.tools';
+import { buildStoreListTools, ListValues, PlannedLine } from './store-list.factory';
 import {
   active,
   allPages,
@@ -177,6 +180,52 @@ export function createMembershipPlanListTools(
   deps: { membershipPlansService: MembershipPlansService } & StoreListDeps,
 ): RegisteredTool[] {
   const { membershipPlansService, lookups, moduleGate } = deps;
+  const CHARGE_FIELDS = ['price', 'product_id', 'tax_category_id', 'tax_is_inclusive'];
+  const NO_TAX = 'se cobra este valor, sin sumar impuesto';
+  /** Aviso de cada línea: `check` lo calcula (consulta el impuesto) y `warn` lo dice. */
+  const notices = new WeakMap<ListValues, string>();
+
+  /** Revisa el impuesto pedido y arma «precio + impuesto = total». */
+  const reviewTax = async ({ values, before, current }: Omit<PlannedLine, 'dto'>) => {
+    const { tax_category_id: asked } = values;
+    if (asked && asked !== current?.tax_category_id) {
+      try {
+        await membershipPlansService.assertTaxAssignable(asked);
+      } catch (error) {
+        return toolErrorMessage(error).replace(/\.$/, '');
+      }
+      // La tarjeta dice si el precio ya lo trae, y así Deshacer también lo devuelve.
+      if (values.tax_is_inclusive === undefined) {
+        const mode = await membershipPlansService.defaultInclusive(asked);
+        if (mode !== current?.tax_is_inclusive) {
+          values.tax_is_inclusive = mode;
+          if (current) before.tax_is_inclusive = current.tax_is_inclusive ?? false;
+        }
+      }
+    }
+    const plan: ListValues = { ...current, ...values };
+    if (!plan.tax_category_id)
+      return values.tax_is_inclusive === undefined ? null : 'falta decir qué impuesto lleva';
+    const charge = toPlanTaxBreakdown(await membershipPlansService.chargeFor(plan));
+    if (!charge) return null;
+    const others = plan.product_id
+      ? (await membershipPlansService.productTaxes(plan.product_id)).filter(
+          ({ id }) => id !== plan.tax_category_id,
+        )
+      : [];
+    notices.set(
+      values,
+      [
+        `se cobra ${planChargeText(charge)}`,
+        others.length &&
+          `el servicio lleva ${others.map(({ name }) => name).join(', ')}, pero manda el impuesto del plan`,
+      ]
+        .filter(Boolean)
+        .join('; '),
+    );
+    return null;
+  };
+
   return buildStoreListTools({
     domain: 'memberships',
     one: 'plan de membresía',
@@ -190,7 +239,7 @@ export function createMembershipPlanListTools(
     name: (row) => row.name,
     save: {
       tool: 'save_membership_plans',
-      description: `Crea planes de membresía o cambia su precio, duración, cupos y si se siguen vendiendo. Úsala para «crea el plan mensual en 90.000» o «sube el plan trimestral». No la uses para inscribir a un cliente (sell_membership). Requiere código y nombre al crear, y el id de list_membership_plans para cambiar uno; las membresías ya vendidas no cambian de precio hasta renovarse. ${SAVE_RULES}`,
+      description: `Crea planes de membresía o cambia su precio, impuesto, duración, cupos y si se siguen vendiendo. Úsala para «crea el plan mensual en 90.000», «ponle IVA al plan mensual» o «sube el plan trimestral». No la uses para inscribir a un cliente (sell_membership). Requiere código y nombre al crear, y el id de list_membership_plans para cambiar uno; las membresías ya vendidas no cambian de precio hasta renovarse. ${SAVE_RULES}`,
       createPermission: 'store:membership_plans:create',
       updatePermission: 'store:membership_plans:update',
       synonyms: ['crear plan de membresía', 'cambiar precio de la mensualidad', 'editar plan del gimnasio'],
@@ -198,7 +247,22 @@ export function createMembershipPlanListTools(
         nameField(160),
         text('code', 'Código', 60, { required: true }),
         description(2000),
-        money('price', 'Precio sin impuestos', { required: true }),
+        money('price', 'Precio', { required: true }),
+        {
+          key: 'tax_category_id',
+          label: 'Impuesto',
+          schema: {
+            type: 'number',
+            description:
+              'Impuesto opcional del plan (id de list_tax_categories); null lo quita',
+          },
+          nullable: true,
+          lookup: {
+            load: (ids) => membershipPlansService.taxNames(ids),
+            missing: 'ese impuesto no existe en esta tienda',
+          },
+        },
+        flag('tax_is_inclusive', 'El precio ya incluye el impuesto'),
         integer('duration_days', 'Duración en días', 1, 3650),
         integer('access_limit_per_period', 'Ingresos por periodo', 0, 100_000, {
           nullable: true,
@@ -224,10 +288,11 @@ export function createMembershipPlanListTools(
       ],
       dto: { create: CreateMembershipPlanDto, update: UpdateMembershipPlanDto },
       unique: [{ key: 'code', label: 'el código' }],
-      // El cobro usa el precio del plan tal cual, aunque el servicio tenga IVA.
+      check: reviewTax,
+      // Sin impuesto en el plan se cobra el precio tal cual, aunque el servicio tenga IVA.
       warn: ({ current, values }) =>
-        !current || 'price' in values || 'product_id' in values
-          ? 'se cobra este valor, sin sumar impuesto'
+        !current || CHARGE_FIELDS.some((key) => key in values)
+          ? (notices.get(values) ?? NO_TAX)
           : null,
       checkWith: 'list_membership_plans',
       create: (dto) => membershipPlansService.create(dto),
