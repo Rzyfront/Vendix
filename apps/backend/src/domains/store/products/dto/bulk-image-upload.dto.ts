@@ -25,6 +25,8 @@ export class BulkImageUploadResultDto {
   total_skus: number;
   /** Desde dónde sigue la próxima parte; `null` = terminó. */
   next_offset: number | null;
+  /** Esta parte ya estaba cargada: se devuelve su resultado, sin repetirla. */
+  already_processed?: boolean;
 }
 
 /**

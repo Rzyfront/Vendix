@@ -22,7 +22,7 @@ import {
 import { lightenImageZip } from '../../utils/lighten-image-zip';
 
 /** Carpetas SKU por petición: ninguna dura tanto como para cortarse. */
-const SKUS_PER_PART = 20;
+const SKUS_PER_PART = 10;
 
 @Component({
   selector: 'app-bulk-image-upload-modal',

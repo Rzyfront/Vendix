@@ -149,12 +149,15 @@ export class ProductsBulkImageController {
       storeId,
       body.limit ? { offset: body.offset ?? 0, limit: body.limit } : undefined,
     );
-    await this.bulkUploadLogs.trackSessionPage(
-      'product_images',
-      body.session_id,
-      body,
-      { ...result, total: result.total_skus },
-    );
+    // Una parte repetida ya se sumó al historial de cargas.
+    if (!result.already_processed) {
+      await this.bulkUploadLogs.trackSessionPage(
+        'product_images',
+        body.session_id,
+        body,
+        { ...result, total: result.total_skus },
+      );
+    }
 
     if (result.failed > 0) {
       return this.responseService.created(

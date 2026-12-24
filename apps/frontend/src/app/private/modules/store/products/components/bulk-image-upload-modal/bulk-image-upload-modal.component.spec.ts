@@ -40,7 +40,7 @@ describe('BulkImageUploadModalComponent · carga por partes', () => {
 
   it('recorre todas las partes y suma los resultados', async () => {
     await component.proceedWithUpload();
-    expect(upload.calls.allArgs().map((args) => args[2].offset)).toEqual([0, 20, 40]);
+    expect(upload.calls.allArgs().map((args) => args[2].offset)).toEqual([0, 10, 20, 30, 40]);
     const total = component.uploadResults();
     expect(total?.successful).toBe(TOTAL);
     expect(new Set(total?.results.map((r) => r.sku)).size).toBe(TOTAL);

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import * as AdmZip from 'adm-zip';
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports, @typescript-eslint/no-unsafe-assignment -- sharp 0.35 types are ESM-only (export default) but CJS runtime exports the function
 import { v4 as uuidv4 } from 'uuid';
@@ -17,6 +18,7 @@ import {
   BulkImageAnalysisResultDto,
   BulkImageAnalysisSkuDto,
 } from './dto';
+import { BulkImageSessionService } from './bulk-image-session.service';
 
 const VALID_IMAGE_EXTENSIONS = [
   '.jpg',
@@ -33,6 +35,8 @@ const VALID_IMAGE_EXTENSIONS = [
   '.svg',
 ];
 const MAX_IMAGES_PER_PRODUCT = 5;
+/** Entre una parte y la siguiente pasan segundos. */
+const OPEN_ZIP_MS = 60_000;
 
 /** Parte de un ZIP: carpetas SKU desde `offset`, máximo `limit`. */
 export interface BulkImagePage {
@@ -44,11 +48,14 @@ export interface BulkImagePage {
 export class ProductsBulkImageService {
   /** Fila única de conversión: ver `inTurn`. */
   private turn: Promise<unknown> = Promise.resolve();
+  /** El último ZIP usado, para no descargarlo en cada parte. Solo uno. */
+  private openZip: { key: string; buffer: Buffer; timer?: NodeJS.Timeout } | null = null;
 
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly s3Service: S3Service,
     private readonly s3PathHelper: S3PathHelper,
+    private readonly sessions: BulkImageSessionService,
   ) {}
 
   /**
@@ -118,12 +125,14 @@ export class ProductsBulkImageService {
   }
 
   /**
-   * Processes a ZIP file containing SKU-named folders with product images
+   * Processes a ZIP file containing SKU-named folders with product images.
+   * With `sessionId`, repeating a part never uploads the same photo twice.
    */
   async processImageZip(
     fileBuffer: Buffer,
     storeId: number,
     page?: BulkImagePage,
+    sessionId?: string,
   ): Promise<BulkImageUploadResultDto> {
     const allFolders = [...this.parseAndGroupZipEntries(fileBuffer)];
     const end = page ? page.offset + page.limit : allFolders.length;
@@ -152,6 +161,7 @@ export class ProductsBulkImageService {
           imageEntries,
           storeId,
           basePath,
+          sessionId,
         );
         results.push(result);
 
@@ -336,7 +346,7 @@ export class ProductsBulkImageService {
 
     // Upload ZIP to temp S3 for later processing
     const sessionId = uuidv4();
-    const tempKey = `tmp/bulk-images/${storeId}/${sessionId}.zip`;
+    const tempKey = this.sessionZipKey(sessionId, storeId);
     await this.s3Service.uploadFile(fileBuffer, tempKey, 'application/zip');
 
     return {
@@ -363,39 +373,77 @@ export class ProductsBulkImageService {
   /**
    * Processes a previously analyzed ZIP from a temp S3 session. With `page` the
    * ZIP is kept until its last part.
+   *
+   * Pedir otra vez una parte terminada devuelve el mismo resultado
+   * (`already_processed`), también la última, cuando el ZIP ya no está.
    */
   async processImageZipFromSession(
     sessionId: string,
     storeId: number,
     page?: BulkImagePage,
   ): Promise<BulkImageUploadResultDto> {
-    const tempKey = `tmp/bulk-images/${storeId}/${sessionId}.zip`;
+    const part = page ? `${page.offset}-${page.limit}` : 'all';
+    return this.sessions.exclusive(storeId, sessionId, async () => {
+      const done = await this.sessions.findPart(storeId, sessionId, part);
+      if (done) return { ...done, already_processed: true };
 
-    let fileBuffer: Buffer;
-    try {
-      fileBuffer = await this.s3Service.downloadImage(tempKey);
-    } catch {
-      throw new VendixHttpException(
-        ErrorCodes.BULK_IMG_SESSION_EXPIRED,
-        'La sesión de análisis no fue encontrada o ha expirado. Por favor, vuelve a subir el archivo.',
-      );
-    }
-
-    // Si una parte falla, el ZIP se conserva para continuar desde ahí.
-    let finished = !page;
-    try {
-      const result = await this.processImageZip(fileBuffer, storeId, page);
-      finished = result.next_offset === null;
-      return result;
-    } finally {
-      // Clean up temp ZIP regardless of success/failure
-      if (finished) {
-        try {
-          await this.s3Service.deleteFile(tempKey);
-        } catch {
-          // Ignore cleanup errors
-        }
+      const tempKey = this.sessionZipKey(sessionId, storeId);
+      const fileBuffer = await this.readSessionZip(tempKey);
+      // Si una parte falla, el ZIP se conserva para continuar desde ahí.
+      let finished = !page;
+      try {
+        const result = await this.processImageZip(fileBuffer, storeId, page, sessionId);
+        const saved = await this.sessions.savePart(storeId, sessionId, part, result);
+        // Sin el resultado guardado, el ZIP es lo único que permite repetirla.
+        finished ||= result.next_offset === null && saved;
+        return result;
+      } finally {
+        if (finished) await this.deleteSessionZip(tempKey);
+        else this.closeZipLater(tempKey);
       }
+    });
+  }
+
+  private sessionZipKey(sessionId: string, storeId: number): string {
+    return `tmp/bulk-images/${storeId}/${sessionId}.zip`;
+  }
+
+  private async readSessionZip(key: string): Promise<Buffer> {
+    let buffer = this.openZip?.key === key ? this.openZip.buffer : null;
+    if (!buffer) {
+      try {
+        buffer = await this.s3Service.downloadImage(key);
+      } catch {
+        throw new VendixHttpException(
+          ErrorCodes.BULK_IMG_SESSION_EXPIRED,
+          'La sesión de análisis no fue encontrada o ha expirado. Por favor, vuelve a subir el archivo.',
+        );
+      }
+    }
+    this.closeZip();
+    this.openZip = { key, buffer };
+    return buffer;
+  }
+
+  /** Queda abierto solo mientras llega la parte siguiente. */
+  private closeZipLater(key: string): void {
+    if (this.openZip?.key !== key) return;
+    clearTimeout(this.openZip.timer);
+    this.openZip.timer = setTimeout(() => this.closeZip(), OPEN_ZIP_MS);
+    this.openZip.timer.unref();
+  }
+
+  private closeZip(): void {
+    clearTimeout(this.openZip?.timer);
+    this.openZip = null;
+  }
+
+  private async deleteSessionZip(key: string): Promise<void> {
+    if (this.openZip?.key === key) this.closeZip();
+    try {
+      await this.s3Service.deleteFile(key);
+    } catch {
+      // Ignore cleanup errors
     }
   }
 
@@ -403,12 +451,7 @@ export class ProductsBulkImageService {
    * Cancels an analysis session by deleting the temp ZIP
    */
   async cancelSession(sessionId: string, storeId: number): Promise<void> {
-    const tempKey = `tmp/bulk-images/${storeId}/${sessionId}.zip`;
-    try {
-      await this.s3Service.deleteFile(tempKey);
-    } catch {
-      // Ignore if already deleted
-    }
+    await this.deleteSessionZip(this.sessionZipKey(sessionId, storeId));
   }
 
   /**
@@ -525,6 +568,7 @@ export class ProductsBulkImageService {
     imageEntries: AdmZip.IZipEntry[],
     storeId: number,
     basePath: string,
+    sessionId?: string,
   ): Promise<BulkImageSkuResultDto> {
     // Find product by SKU (case-insensitive)
     const product = await this.prisma.products.findFirst({
@@ -537,7 +581,7 @@ export class ProductsBulkImageService {
         id: true,
         slug: true,
         product_images: {
-          select: { id: true, is_main: true },
+          select: { id: true, is_main: true, image_url: true },
         },
       },
     });
@@ -551,8 +595,22 @@ export class ProductsBulkImageService {
       };
     }
 
+    // La marca de cada foto lleva la sesión y su nombre en el ZIP: si la parte se
+    // repite (respuesta perdida, reinicio), se reconocen las que ya entraron.
+    const photos = [...imageEntries]
+      .sort((a, b) => a.entryName.localeCompare(b.entryName))
+      .map((entry, i) => ({
+        entry,
+        mark: sessionId
+          ? `-bulk-${sessionId}-${createHash('sha256').update(entry.entryName).digest('hex').slice(0, 12)}`
+          : `-bulk-${Date.now()}-${i}`,
+      }));
+    const isLoaded = (mark: string) =>
+      product.product_images.some((img) => img.image_url?.includes(mark));
+    const alreadyLoaded = photos.filter(({ mark }) => isLoaded(mark)).length;
+
     // Check available slots
-    const existingCount = product.product_images.length;
+    const existingCount = product.product_images.length - alreadyLoaded;
     const slotsAvailable = MAX_IMAGES_PER_PRODUCT - existingCount;
 
     if (slotsAvailable <= 0) {
@@ -575,10 +633,8 @@ export class ProductsBulkImageService {
       };
     }
 
-    // Sort alphabetically, take up to available slots
-    const sortedEntries = imageEntries
-      .sort((a, b) => a.entryName.localeCompare(b.entryName))
-      .slice(0, slotsAvailable);
+    // Alphabetical order, up to available slots
+    const sortedEntries = photos.slice(0, slotsAvailable);
 
     // Check if product has a main image
     const hasMainImage = product.product_images.some((img) => img.is_main);
@@ -587,7 +643,11 @@ export class ProductsBulkImageService {
     let imagesUploaded = 0;
 
     for (let i = 0; i < sortedEntries.length; i++) {
-      const entry = sortedEntries[i];
+      const { entry, mark } = sortedEntries[i];
+      if (isLoaded(mark)) {
+        imagesUploaded++;
+        continue;
+      }
       let imageBuffer = entry.getData();
       const ext = '.' + entry.entryName.split('.').pop()?.toLowerCase();
 
@@ -603,7 +663,7 @@ export class ProductsBulkImageService {
         }
       }
 
-      const imageKey = `${basePath}/${product.slug}-bulk-${Date.now()}-${i}`;
+      const imageKey = `${basePath}/${product.slug}${mark}`;
 
       const uploadResult = await this.inTurn(() =>
         this.s3Service.uploadImage(imageBuffer, imageKey, {

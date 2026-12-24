@@ -7002,6 +7002,11 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Analysis session not found or expired',
   },
+  BULK_IMG_IN_PROGRESS: {
+    code: 'BULK_IMG_IN_PROGRESS',
+    httpStatus: 409,
+    devMessage: 'Another part of this image upload session is still running',
+  },
   BULK_IMG_FORMAT_INVALID: {
     code: 'BULK_IMG_FORMAT_INVALID',
     httpStatus: 400,
