@@ -17,6 +17,7 @@ import {
   SETTLEMENT_STATUS_COLOR_MAP,
   getSettlementReasonLabel,
   getSettlementStatusLabel,
+  usesPreviousSettlementFormula,
 } from '../settlement-labels';
 import {
   ListSearchBarComponent,
@@ -98,7 +99,7 @@ export class SettlementListComponent {
 
   // ── Table columns ────────────────────────────────────
   columns: TableColumn[] = [
-    { key: 'settlement_number', label: '# Liquidacion', sortable: true },
+    { key: 'settlement_number', label: '# Liquidación', sortable: true },
     {
       key: 'employee',
       label: 'Empleado',
@@ -176,7 +177,8 @@ export class SettlementListComponent {
       label: 'Aprobar',
       icon: 'check-circle',
       variant: 'success',
-      show: (item: PayrollSettlement) => item.status === 'calculated',
+      show: (item: PayrollSettlement) =>
+        item.status === 'calculated' && !usesPreviousSettlementFormula(item),
       action: (item: PayrollSettlement) => this.approve.emit(item),
     },
     {

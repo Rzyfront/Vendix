@@ -1543,6 +1543,36 @@ describe('payroll.tools · contrato canónico T4', () => {
       expect(out.earnings.severance).toBe(1300000);
     });
 
+    it('lleva las vacaciones ya disfrutadas a la vista previa y al cálculo (QUI-1126)', async () => {
+      const { deps, tools } = buildTools();
+      deps.employeesService.findOne.mockResolvedValue(activeEmployee);
+      deps.settlementFlowService.createAndCalculate.mockResolvedValue({
+        ...calculatedSettlement,
+        calculation_detail: {
+          steps: [{ concept: 'vacation', amount: 0 }],
+          warnings: ['Revisa'],
+        },
+      });
+      const args = { ...settlementArgs, vacation_days_taken: 12 };
+
+      const card = await preview(tools, 'calculate_settlement', args);
+      expect(card.changes).toContainEqual({
+        field: 'vacaciones_disfrutadas',
+        label: 'Días de vacaciones ya disfrutados',
+        from: null,
+        to: 12,
+      });
+
+      const out = await run(tools, 'calculate_settlement', args);
+      expect(
+        deps.settlementFlowService.createAndCalculate,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({ vacation_days_taken: 12 }),
+      );
+      expect(out.calculation_steps).toHaveLength(1);
+      expect(out.warnings).toEqual(['Revisa']);
+    });
+
     it('(a) sad: motivo inválido no toca services', async () => {
       const { deps, tools } = buildTools();
 

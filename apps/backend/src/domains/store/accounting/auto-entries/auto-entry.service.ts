@@ -12977,7 +12977,8 @@ export class AutoEntryService {
    *   DR 2520 Prima de Servicios por Pagar           (hasta saldo provisionado)
    *   DR 2525 Vacaciones Consolidadas por Pagar      (hasta saldo provisionado)
    *   DR 5105 Gastos de Personal — exceso de liquidación sobre lo provisionado
-   *           (bajo-provisión) + salario pendiente + indemnización
+   *           (bajo-provisión) + salario pendiente (su auxilio de transporte, en
+   *           510527) + indemnización
    *   CR 2505 Salarios por Pagar (total devengado = suma de los débitos)
    *
    * Manejo del exceso: si el monto liquidado de una prestación EXCEDE el saldo
@@ -13004,7 +13005,9 @@ export class AutoEntryService {
     severance_interest: number;
     bonus: number;
     vacation: number;
+    /** Total of the unpaid days, transport subsidy included. */
     pending_salary: number;
+    pending_transport_subsidy?: number;
     indemnification: number;
     user_id?: number;
   }) {
@@ -13091,12 +13094,24 @@ export class AutoEntryService {
     }
 
     // ── Gasto directo (NO son provisiones): salario pendiente + indemnización.
+    // The transport subsidy of the unpaid days goes to the account the monthly
+    // payroll uses for it (same key), not to salaries.
+    const pending_subsidy = Math.min(
+      data.pending_transport_subsidy ?? 0,
+      data.pending_salary,
+    );
     const expense_specs: Array<{ key: string; label: string; amount: number }> =
       [
         {
           key: 'settlement.approved.pending_salary',
           label: 'Salario Pendiente',
-          amount: data.pending_salary,
+          amount:
+            Math.round((data.pending_salary - pending_subsidy) * 100) / 100,
+        },
+        {
+          key: 'payroll.approved.transport_subsidy',
+          label: 'Auxilio de Transporte Pendiente',
+          amount: pending_subsidy,
         },
         {
           key: 'settlement.approved.indemnification',

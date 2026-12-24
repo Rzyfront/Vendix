@@ -2148,6 +2148,7 @@ export class AccountingEventsListener {
     bonus?: number;
     vacation?: number;
     pending_salary?: number;
+    pending_transport_subsidy?: number;
     indemnification?: number;
     net_settlement?: number;
     approved_by?: number;
@@ -2173,6 +2174,7 @@ export class AccountingEventsListener {
         bonus: Number(event.bonus || 0),
         vacation: Number(event.vacation || 0),
         pending_salary: Number(event.pending_salary || 0),
+        pending_transport_subsidy: Number(event.pending_transport_subsidy || 0),
         indemnification: Number(event.indemnification || 0),
         user_id: event.approved_by,
       });

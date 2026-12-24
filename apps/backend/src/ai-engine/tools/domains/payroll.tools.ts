@@ -376,6 +376,8 @@ function projectSettlement(settlement: SettlementRow) {
     },
     gross_settlement: toNumberOrNull(row.gross_settlement),
     net_settlement: toNumberOrNull(row.net_settlement),
+    calculation_steps: row.calculation_detail?.steps ?? [],
+    warnings: row.calculation_detail?.warnings ?? [],
     approved_at: toIsoDate(row.approved_at),
     notes: row.notes ?? null,
   };
@@ -1834,6 +1836,11 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             type: 'number',
             description: 'Días de salario pendientes (opcional).',
           },
+          vacation_days_taken: {
+            type: 'number',
+            description:
+              'Días hábiles de vacaciones ya disfrutados o pagados en todo el contrato (opcional). Sin él se restan los registrados en la nómina.',
+          },
           contract_end_date: {
             type: 'string',
             description:
@@ -1853,6 +1860,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           termination_reason: args.termination_reason,
           ...(args.pending_salary_days !== undefined && {
             pending_salary_days: args.pending_salary_days,
+          }),
+          ...(args.vacation_days_taken !== undefined && {
+            vacation_days_taken: args.vacation_days_taken,
           }),
           ...(args.contract_end_date !== undefined && {
             contract_end_date: args.contract_end_date,
@@ -1911,6 +1921,16 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               from: null,
               to: toNumberOrNull((employee as any).base_salary),
             },
+            ...(dto.vacation_days_taken !== undefined
+              ? [
+                  {
+                    field: 'vacaciones_disfrutadas',
+                    label: 'Días de vacaciones ya disfrutados',
+                    from: null,
+                    to: dto.vacation_days_taken,
+                  },
+                ]
+              : []),
           ],
           message:
             'Cadena verificada: empleado activo (F-59). Crea la liquidación calculada; aprobar (F-66) y pagar (F-67) son pasos aparte.',
@@ -1924,6 +1944,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           termination_reason: args.termination_reason,
           ...(args.pending_salary_days !== undefined && {
             pending_salary_days: args.pending_salary_days,
+          }),
+          ...(args.vacation_days_taken !== undefined && {
+            vacation_days_taken: args.vacation_days_taken,
           }),
           ...(args.contract_end_date !== undefined && {
             contract_end_date: args.contract_end_date,

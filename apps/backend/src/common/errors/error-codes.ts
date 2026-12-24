@@ -6371,6 +6371,13 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid settlement status transition',
   },
+  /** QUI-1126: calculated with a previous formula, amounts are not valid. */
+  SETTLEMENT_STATUS_002: {
+    code: 'SETTLEMENT_STATUS_002',
+    httpStatus: 409,
+    devMessage:
+      'Esta liquidación se calculó con la fórmula anterior. Recalcúlala antes de aprobarla.',
+  },
   SETTLEMENT_CALC_001: {
     code: 'SETTLEMENT_CALC_001',
     httpStatus: 400,
@@ -6385,6 +6392,17 @@ export const ErrorCodes = {
     code: 'SETTLEMENT_VALIDATE_001',
     httpStatus: 400,
     devMessage: 'Employee is already terminated',
+  },
+  SETTLEMENT_VALIDATE_002: {
+    code: 'SETTLEMENT_VALIDATE_002',
+    httpStatus: 400,
+    devMessage:
+      'La fecha de terminación no puede ser anterior a la fecha de ingreso del empleado.',
+  },
+  SETTLEMENT_VALIDATE_003: {
+    code: 'SETTLEMENT_VALIDATE_003',
+    httpStatus: 400,
+    devMessage: 'Los días de salario pendiente no pueden ser negativos.',
   },
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: {

@@ -968,6 +968,13 @@ jobs:
           src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
           src/domains/store/payroll/employees/employees.service.spec.ts
           src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
+          src/domains/store/payroll/calculation/payroll-rules.service.spec.ts
+          src/ai-engine/tools/domains/payroll.tools.spec.ts
+          src/domains/store/payroll/paystubs/paystub.service.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
+          src/domains/store/payroll/settlements/settlement-calculation.service.spec.ts
+          src/domains/store/payroll/settlements/settlement-cases.spec.ts
+          src/domains/store/payroll/settlements/settlement-flow.service.spec.ts
           src/domains/store/accounting/bank-reconciliation/bank-reconciliation-findings.spec.ts
           src/domains/store/accounting/bank-reconciliation/statement-matching.util.spec.ts
           src/domains/store/accounting/bank-reconciliation/statement-reconciliation.service.spec.ts
@@ -1172,6 +1179,8 @@ jobs:
           --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
           --include='**/orders/pages/order-details/can-resend.spec.ts'
           --include='**/orders/utils/emptied-order.util.spec.ts'
+          --include='**/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts'
+          --include='**/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.emptied-invoiced.spec.ts'
           --include='**/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts'
           --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'
