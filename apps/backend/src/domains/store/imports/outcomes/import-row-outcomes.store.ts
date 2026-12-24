@@ -36,7 +36,7 @@ const EXISTING_CODES: string[] = [
 
 /** A code of a module as it comes; anything that does not look like one is not kept. */
 const safeCode = (code: Prisma.Sql): Prisma.Sql =>
-  Prisma.sql`CASE WHEN ${code} IS NULL THEN NULL WHEN ${code} ~ '^[A-Za-z0-9_.:-]{1,64}$' THEN ${code} ELSE 'other' END`;
+  Prisma.sql`CASE WHEN ${code} IS NULL THEN NULL WHEN ${code} ~ '^[A-Za-z][A-Za-z0-9_]{0,63}$' THEN ${code} ELSE 'other' END`;
 
 const isReplaced = Prisma.sql`COALESCE(t."decided_by" ->> ${STAGING_REPLACED_BY_KEY}::text, '') <> ''`;
 const isIgnored = Prisma.sql`t."status" = ANY(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[])`;
@@ -52,11 +52,13 @@ const COLUMNS = Prisma.sql`("run_id", "store_id", "organization_id", "source_id"
 
 const TABLE_COLUMNS = Prisma.sql`t."run_id", t."store_id", t."organization_id", t."source_id", t."table_key"`;
 
-const ON_CONFLICT = Prisma.sql`ON CONFLICT ("run_id", "source_id", "table_key", "row_number") DO UPDATE SET
+/** `keep`: known results the new one never replaces. */
+const onConflict = (keep: Prisma.Sql = Prisma.sql`false`) => Prisma.sql`ON CONFLICT ("run_id", "source_id", "table_key", "row_number") DO UPDATE SET
     "outcome" = EXCLUDED."outcome", "failure_code" = EXCLUDED."failure_code", "matched_by" = EXCLUDED."matched_by",
     "entity" = EXCLUDED."entity", "entity_id" = EXCLUDED."entity_id", "updated_at" = now()
   WHERE (o."outcome", o."failure_code", o."matched_by", o."entity", o."entity_id")
-    IS DISTINCT FROM (EXCLUDED."outcome", EXCLUDED."failure_code", EXCLUDED."matched_by", EXCLUDED."entity", EXCLUDED."entity_id")`;
+    IS DISTINCT FROM (EXCLUDED."outcome", EXCLUDED."failure_code", EXCLUDED."matched_by", EXCLUDED."entity", EXCLUDED."entity_id")
+    AND NOT (${keep})`;
 
 /** Results the writer gave, in the transaction of its page. */
 export async function saveLoadedRows(tx: Db, run: Run, tableId: bigint, rows: readonly ImportLoadedRow[]): Promise<void> {
@@ -77,13 +79,14 @@ export async function saveLoadedRows(tx: Db, run: Run, tableId: bigint, rows: re
       JOIN "import_staging_rows" s ON s."id" = v.row_id AND s."run_id" = ${run.id} AND s."table_id" = ${tableId}
       JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
       WHERE ${tenantSql({ store_id: run.store_id }, 't')} AND t."row_ledger" IS NOT NULL
-      ${ON_CONFLICT}`,
+      ${onConflict()}`,
   );
 }
 
 /**
  * Results the staging already tells: excluded, with an error and repeated
- * rows. A row still to load is not one of them.
+ * rows. A row still to load is not one of them, and one that is already in the
+ * store keeps its result whatever its staging says later.
  */
 export async function saveStagedRows(
   tx: Db,
@@ -129,7 +132,7 @@ export async function saveStagedRows(
       ) r ON r."table_id" = t."id"
       WHERE t."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 't')} ${table}
         AND t."row_ledger" IS NOT NULL AND ${isLoadTable} AND NOT ${isReplaced}
-      ${ON_CONFLICT}`,
+      ${onConflict(Prisma.sql`o."outcome" IN ('created', 'updated')`)}`,
   );
 }
 
@@ -160,7 +163,9 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
   );
   await saveStagedRows(tx, run);
   // What the file brought: every row of a retry is in its staging; of the
-  // rest, every number between the first and the last one.
+  // rest, every number between the first and the last one. The unique index
+  // tells the rows that already have a result: a join would turn quadratic
+  // while Postgres has no statistics of the table.
   await importScopedExecuteRaw(
     tx,
     importScopedSql`WITH tables AS MATERIALIZED (
@@ -200,10 +205,7 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
       FROM tables t
       JOIN received r ON r.table_id = t."id"
       LEFT JOIN discarded d ON d.table_id = r.table_id AND d.row_number = r.row_number
-      LEFT JOIN "import_row_outcomes" known ON known."run_id" = t."run_id" AND known."source_id" = t."source_id"
-        AND known."table_key" = t."table_key" AND known."row_number" = r.row_number AND ${tenantSql(store, 'known')}
-      WHERE known."id" IS NULL OR d.row_number IS NOT NULL OR NOT t.loads
-      ${ON_CONFLICT}`,
+      ${onConflict(Prisma.sql`EXCLUDED."outcome" = 'pending'`)}`,
   );
   const tally = await readTally(tx, run);
   await tx.import_runs.updateMany({
@@ -216,35 +218,62 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
 export const emptyOutcomes = (): ImportOutcomeCounts =>
   Object.fromEntries(IMPORT_ROW_OUTCOMES.map((outcome) => [outcome, 0])) as ImportOutcomeCounts;
 
+/**
+ * Why the stock of the created rows was not loaded: the reason is in the
+ * notice of the staging. Both sides are grouped by row instead of joined: a
+ * join turns quadratic while Postgres has no statistics of the run.
+ */
+function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; reason: string; n: number }[]> {
+  const store = { store_id: run.store_id };
+  return importScopedQueryRaw(
+    tx,
+    importScopedSql`SELECT p.table_id::text AS table_id, p.reason, COUNT(*)::int AS n
+      FROM (
+        SELECT MAX(x.table_id) AS table_id, MAX(x.reason) AS reason
+        FROM (
+          SELECT o."source_id", o."table_key", o."row_number", NULL::bigint AS table_id, NULL::text AS reason
+          FROM "import_row_outcomes" o
+          WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."failure_code" = ${STOCK_NOT_LOADED}
+          UNION ALL
+          SELECT t."source_id", t."table_key", s."row_number", t."id", COALESCE(${safeCode(Prisma.sql`i.issue ->> 'reason'`)}, 'other')
+          FROM "import_staging_rows" s
+          JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
+          CROSS JOIN LATERAL (
+            SELECT e AS issue FROM jsonb_array_elements(s."errors") e WHERE e ->> 'code' = ${STOCK_NOT_LOADED} LIMIT 1
+          ) i
+          WHERE s."run_id" = ${run.id} AND ${tenantSql(store, 's')} AND NOT ${isReplaced}
+            AND s."errors" @> ${JSON.stringify([{ code: STOCK_NOT_LOADED }])}::jsonb
+        ) x
+        GROUP BY x."source_id", x."table_key", x."row_number"
+        HAVING COUNT(*) = 2
+      ) p
+      GROUP BY p.table_id, p.reason`,
+  );
+}
+
 async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
   const store = { store_id: run.store_id };
   const rows = await importScopedQueryRaw<
     { table_id: string; source_id: number; counted: boolean; retry: boolean; outcome: string | null; n: number; no_stock: number }[]
   >(
     tx,
-    importScopedSql`SELECT t."id"::text AS table_id, t."source_id", (t."row_ledger" IS NOT NULL) AS counted, ${isRetry} AS retry,
-        o."outcome", COUNT(o."id")::int AS n,
-        (COUNT(o."id") FILTER (WHERE o."failure_code" = ${STOCK_NOT_LOADED} AND o."outcome" = 'created'))::int AS no_stock
+    // Counted before the join: one read of the results, not one per table.
+    importScopedSql`WITH counts AS MATERIALIZED (
+        SELECT o."source_id", o."table_key", o."outcome", COUNT(*)::int AS n,
+          (COUNT(*) FILTER (WHERE o."failure_code" = ${STOCK_NOT_LOADED} AND o."outcome" = 'created'))::int AS no_stock
+        FROM "import_row_outcomes" o
+        WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')}
+        GROUP BY o."source_id", o."table_key", o."outcome"
+      )
+      SELECT t."id"::text AS table_id, t."source_id", (t."row_ledger" IS NOT NULL) AS counted, ${isRetry} AS retry,
+        c."outcome", COALESCE(c.n, 0) AS n, COALESCE(c.no_stock, 0) AS no_stock
       FROM "import_tables" t
-      LEFT JOIN "import_row_outcomes" o ON o."run_id" = t."run_id" AND o."source_id" = t."source_id"
-        AND o."table_key" = t."table_key" AND ${tenantSql(store, 'o')}
+      LEFT JOIN counts c ON c."source_id" = t."source_id" AND c."table_key" = t."table_key"
       WHERE t."run_id" = ${run.id} AND ${tenantSql(store, 't')} AND NOT ${isReplaced}
         AND (t."row_ledger" IS NOT NULL OR NOT t."is_manual")
-      GROUP BY t."id", o."outcome"
       ORDER BY t."id"`,
   );
-  const reasons = await importScopedQueryRaw<{ table_id: string; reason: string; n: number }[]>(
-    tx,
-    importScopedSql`SELECT t."id"::text AS table_id, ${safeCode(Prisma.sql`i.issue ->> 'reason'`)} AS reason, COUNT(*)::int AS n
-      FROM "import_row_outcomes" o
-      JOIN "import_tables" t ON t."run_id" = o."run_id" AND t."source_id" = o."source_id" AND t."table_key" = o."table_key"
-      JOIN "import_staging_rows" s ON s."table_id" = t."id" AND s."row_number" = o."row_number"
-      CROSS JOIN LATERAL (
-        SELECT e AS issue FROM jsonb_array_elements(s."errors") e WHERE e ->> 'code' = ${STOCK_NOT_LOADED} LIMIT 1
-      ) i
-      WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."failure_code" = ${STOCK_NOT_LOADED} AND NOT ${isReplaced}
-      GROUP BY t."id", 2`,
-  );
+  const reasons = rows.some((row) => row.no_stock > 0) ? await stockReasons(tx, run) : [];
   const tables = new Map<string, ImportStoredTableTally>();
   const total = { received: 0, outcomes: emptyOutcomes(), created_without_stock: 0 };
   for (const row of rows) {
@@ -269,7 +298,7 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
   }
   for (const { table_id, reason, n } of reasons) {
     const table = tables.get(table_id);
-    if (table) table.stock_reasons[reason ?? 'other'] = n;
+    if (table) table.stock_reasons[reason] = n;
   }
   const list = [...tables.values()];
   return { tables: list, total, uncounted_tables: list.filter((t) => t.received === null).length };

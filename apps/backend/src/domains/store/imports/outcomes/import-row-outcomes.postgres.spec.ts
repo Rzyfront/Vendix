@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Workbook } from 'exceljs';
 import {
   closeTwoStoreHarness,
   describeTwoStores,
@@ -21,7 +22,9 @@ import {
   type HandlerOptions,
   type SpecRun,
 } from '../runs/import-run.pg-fixtures-spec';
+import { ImportReportsService } from '../reports/import-reports.service';
 import { ImportRowOutcomesService } from './import-row-outcomes.service';
+import { settleRowOutcomes } from './import-row-outcomes.store';
 
 /**
  * u6-21 · resultado por fila y recuento (odd/tasks/importador-universal.md
@@ -289,6 +292,19 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       expect(count.tally!.tables[0].stock_reasons).toEqual([
         { code: 'variants_without_quantity', count: 2, text: 'El producto tiene variantes y la cantidad del archivo no dice de cuál es.' },
       ]);
+
+      // The download finds them with the real `jsonb` filter.
+      const stored = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: h.a.store_id } });
+      const access = { visible: async () => stored, context: () => ({ permissions: ['store:products:read'], is_super_admin: true }) };
+      const { buffer } = await new ImportReportsService(h.tx as any, access as any, env.registry).errors(run.public_id, new Date(env.clock.now()));
+      const book = new Workbook();
+      await book.xlsx.load(buffer as unknown as ArrayBuffer);
+      const lines: string[][] = [];
+      book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && lines.push([line.getCell(3).text, line.getCell(7).text, line.getCell(10).text]));
+      expect(lines.map(([ref, detail, state]) => [ref.split(':').pop(), detail, state])).toEqual([
+        ['3', 'variants_without_quantity', 'Creado sin inventario'],
+        ['7', 'variants_without_quantity', 'Creado sin inventario'],
+      ]);
     });
   });
 
@@ -333,6 +349,83 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       await continueRun(h, run.id, 'j2');
       expect(await env.runner.execute({ ...job, kind: 'continue' } as ImportApplyJobData, 'j2')).toBe('completed');
       await expectCount(h, run.id, 250, { created: 250 });
+    });
+  });
+
+  it('continuar una parcial sin el permiso de cargar: lo creado sigue creado, solo lo pendiente queda con error y solo eso se reintenta', async () => {
+    await withTwoStores(async (h) => {
+      const handler = productsHandler();
+      const env = await makeEnv(h, [handler]);
+      const { run, table, job } = await loadOf(h, h.a, 250);
+      // Row 240 goes with the product of row 1: the first page writes it, far ahead of its cursor.
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_staging_rows SET group_key = (SELECT group_key FROM import_staging_rows WHERE table_id = $1 AND row_number = 1)
+         WHERE table_id = $1 AND row_number = 240`,
+        table,
+      );
+      const { applyPage } = handler;
+      jest.spyOn(handler, 'applyPage').mockImplementation(async (...args) => {
+        await env.redis.set(importCancelKey(run.public_id), '1', 'EX', 600);
+        return applyPage(...args);
+      });
+      expect(await env.runner.execute(job, JOB)).toBe('partial');
+      await expectCount(h, run.id, 250, { created: 100, pending: 150 });
+      const created = (await outcomesOf(h, run.id)).filter((r) => r.outcome === 'created');
+      expect(created.map((r) => r.row_number)).toContain(240);
+
+      await env.redis.del(importCancelKey(run.public_id));
+      // A page a dead worker left open says «Revisa este registro», not only that the permission is missing.
+      const [cut] = await h.tx.$queryRawUnsafe<any[]>(`SELECT id::int AS id FROM import_staging_rows WHERE table_id = $1 AND row_number = 150`, table);
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET page_mark = $2::jsonb WHERE id = $1`,
+        table,
+        JSON.stringify({ last_row_id: null, at: [new Date().toISOString()], missing: [cut.id], keyless: [] }),
+      );
+      (env.runner as any).permissions.granted = [];
+      await continueRun(h, run.id, 'j2');
+      expect(await env.runner.execute({ ...job, kind: 'continue' } as ImportApplyJobData, 'j2')).toBe('completed');
+
+      await expectCount(h, run.id, 250, { created: 100, error: 150 });
+      const after = await outcomesOf(h, run.id);
+      expect(after.filter((r) => r.outcome === 'created')).toEqual(created);
+      expect(after.find((r) => r.row_number === 150).failure_code).toBe('IMPORT_ROW_INTERRUPTED');
+      expect((await runRow(h, run.id)).counters).toMatchObject({ created: 100, errors: 150 });
+      const { public_id } = await as(h.a, () => env.control.retryErrors(run.public_id));
+      expect((await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } })).row_count).toBe(150);
+    });
+  });
+
+  it('una fila que ya está en la tienda conserva su resultado aunque su vista previa diga después otra cosa', async () => {
+    await withTwoStores(async (h) => {
+      const handler = productsHandler();
+      const { applyPage } = handler;
+      // Two answers for one row: what it wrote wins over a later «skipped».
+      handler.applyPage = async (rows, ctx) => [
+        ...(await applyPage.call(handler, rows, ctx)),
+        { row_id: BigInt(rows[0].id), status: 'skipped' as const },
+      ];
+      const env = await makeEnv(h, [handler]);
+      const { run, table, job } = await loadOf(h, h.a, 3);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 3, { created: 3 });
+      const before = await outcomesOf(h, run.id);
+      await mark(h, table, 2, 2, ERROR);
+      await settleRowOutcomes(h.tx, { id: run.id, store_id: h.a.store_id });
+      expect(await outcomesOf(h, run.id)).toEqual(before);
+    });
+  });
+
+  it('en una tabla de todo o nada, una fila que el módulo no contesta deshace la tabla', async () => {
+    await withTwoStores(async (h) => {
+      const handler = { ...productsHandler(), atomicity: 'table' } as ImportApplyHandler;
+      const { applyPage } = handler;
+      handler.applyPage = (rows, ctx) => applyPage.call(handler, rows.filter((row) => (row.data as any).sku !== 'W-2'), ctx);
+      const env = await makeEnv(h, [handler]);
+      const { run, job } = await loadOf(h, h.a, 3);
+      expect(await env.runner.execute(job, JOB)).toBe('failed');
+      expect(await h.tx.$queryRawUnsafe(`SELECT id FROM spec_widgets`)).toEqual([]);
+      await expectCount(h, run.id, 3, { error: 3 });
+      expect((await outcomesOf(h, run.id)).map((r) => r.failure_code)).toEqual(['IMPORT_TABLE_ROLLED_BACK', 'not_written', 'IMPORT_TABLE_ROLLED_BACK']);
     });
   });
 
@@ -398,9 +491,10 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       const env = await makeEnv(h, [productsHandler({ onPage: () => holder.onPage?.() })]);
       holder.onPage = kill(env, 1);
       const spec = await loadOf(h, h.a, 150);
-      await addTable(h, h.a, spec, 's2', { status: 'unsupported', unsupported_kind: 'hidden_sheet', locator: 'Costos', row_ledger: ledger(1, 50_000) });
+      await addTable(h, h.a, spec, 's2', { status: 'unsupported', unsupported_kind: 'hidden_sheet', locator: 'Costos', row_ledger: ledger(1, 200_000) });
       await env.runner.execute(spec.job, JOB);
       expect((await runRow(h, spec.run.id)).status).toBe('applying');
+      // `import_row_outcomes` has no statistics here, as right after its migration.
 
       const tx = jest.spyOn((env.reconciler as any).tx, 'run');
       const run = await h.tx.import_runs.findFirstOrThrow({ where: { id: spec.run.id, store_id: h.a.store_id } });
@@ -408,7 +502,7 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       env.probe.states.delete(JOB);
       expect(await env.reconciler.reconcileLoad(run as any, new Date())).toBe('partial');
       expect(tx.mock.calls.map((call) => (call[1] as any).timeout)).toEqual([100_000]);
-      await expectCount(h, spec.run.id, 50_150, { created: 100, pending: 50, out_of_scope: 50_000 });
+      await expectCount(h, spec.run.id, 200_150, { created: 100, pending: 50, out_of_scope: 200_000 });
     });
   });
 
@@ -518,8 +612,9 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       await mark(h, table, 4, 4, LEFT_OUT);
       // A module that puts a value where its code goes.
       await mark(h, table, 5, 5, `status = 'error', errors = '[{"field":"x","code":"ana@correo.co 300 123","message":"x","severity":"error"}]'::jsonb`);
+      await mark(h, table, 6, 6, `status = 'error', errors = '[{"field":"x","code":"1020304050","message":"x","severity":"error"}]'::jsonb`);
       expect(await env.runner.execute(job, JOB)).toBe('completed');
-      await expectCount(h, run.id, 8, { created: 3, error: 3, existing: 1, excluded: 1 });
+      await expectCount(h, run.id, 8, { created: 2, error: 4, existing: 1, excluded: 1 });
       const [{ dump }] = await h.tx.$queryRawUnsafe<any[]>(
         `SELECT (SELECT string_agg(o::text, ' ') FROM import_row_outcomes o WHERE run_id = $1) || ' ' || (SELECT tally::text FROM import_runs WHERE id = $1) AS dump`,
         run.id,
@@ -527,7 +622,7 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       for (const value of ['Ana', '1020304050', 'ana@correo.co', 'W-', 'abc', 'Café', 'Ya existe']) {
         expect([value, dump.includes(value)]).toEqual([value, false]);
       }
-      expect((await outcomesOf(h, run.id)).find((r) => r.row_number === 5).failure_code).toBe('other');
+      expect((await outcomesOf(h, run.id)).filter((r) => [5, 6].includes(r.row_number)).map((r) => r.failure_code)).toEqual(['other', 'other']);
     });
   });
 

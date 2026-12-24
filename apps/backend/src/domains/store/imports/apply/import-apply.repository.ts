@@ -217,8 +217,9 @@ const LOAD_DROPS: readonly ImportRunStatus[] = ['ready', 'cancelled', 'expired']
 
 /**
  * Budget of the move with its count: a hidden sheet has no row cap and gets a
- * result per row (300.000 take about 4 s, two full ones 16 s). Under
- * `heartbeatStaleMs`. Every caller of `casMove` that ends a load uses it.
+ * result per row (about 10 to 14 s per million, also right after the
+ * migration, when the table has no statistics). Under `heartbeatStaleMs`.
+ * Every caller of `casMove` that ends a load uses it.
  */
 export const LOAD_END_TX = { timeout: 100_000, maxWait: 5_000 } as const;
 
@@ -560,14 +561,19 @@ export class ImportApplyRepository {
         importScopedSql`SELECT COUNT(*)::int AS n FROM "import_staging_rows" r
           WHERE r."run_id" = ${runId} AND r."table_id" = ${t.id} AND ${tenantSql(store(storeId), 'r')}
             AND r."excluded" = false AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[])
-            AND (r."id" <= ${last} OR r."group_key" IN (
-              SELECT p."group_key" FROM "import_staging_rows" p
-              WHERE p."run_id" = ${runId} AND p."table_id" = ${t.id} AND ${tenantSql(store(storeId), 'p')}
-                AND p."id" <= ${last} AND p."group_key" IS NOT NULL))`,
+            AND ${this.passedRows(storeId, runId, t.id, last)}`,
       );
       passed += found?.n ?? 0;
     }
     return passed;
+  }
+
+  /** `r` is of a group that starts at or before `last`: a page already wrote or left it out. */
+  private passedRows(storeId: number, runId: number, tableId: bigint, last: bigint): Prisma.Sql {
+    return Prisma.sql`(r."id" <= ${last} OR COALESCE(r."group_key" IN (
+      SELECT p."group_key" FROM "import_staging_rows" p
+      WHERE p."run_id" = ${runId} AND p."table_id" = ${tableId} AND ${tenantSql(store(storeId), 'p')}
+        AND p."id" <= ${last} AND p."group_key" IS NOT NULL), false))`;
   }
 
   /** Of `storeIds`, those of the run's organization (an organization run never leaves it). */
@@ -795,12 +801,16 @@ export class ImportApplyRepository {
     );
   }
 
-  /** Marks every loadable row of a table with one error (a table that cannot load). */
+  /**
+   * Marks the loadable rows of a table that are still ahead of its cursor with
+   * one error (a table that cannot load). The rows of its committed pages are
+   * already in the store: they keep their result and are never retried.
+   */
   async markTableRowsError(
     db: ImportApplyDb,
     storeId: number,
     runId: number,
-    tableId: bigint,
+    table: { id: bigint; last_row_id: string | null },
     error: ImportApplyRowError,
   ): Promise<number> {
     const issue = {
@@ -812,10 +822,11 @@ export class ImportApplyRepository {
     };
     return importScopedExecuteRaw(
       db,
-      importScopedSql`UPDATE "import_staging_rows"
-        SET "status" = 'error', "errors" = COALESCE("errors", '[]'::jsonb) || ${jsonb([issue])}
-        WHERE "run_id" = ${runId} AND "table_id" = ${tableId} AND "excluded" = false
-          AND "status" IN ('valid', 'warning') AND ${tenantSql(store(storeId))}`,
+      importScopedSql`UPDATE "import_staging_rows" AS r
+        SET "status" = 'error', "errors" = COALESCE(r."errors", '[]'::jsonb) || ${jsonb([issue])}
+        WHERE r."run_id" = ${runId} AND r."table_id" = ${table.id} AND r."excluded" = false
+          AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[]) AND ${tenantSql(store(storeId), 'r')}
+          ${table.last_row_id ? Prisma.sql`AND NOT ${this.passedRows(storeId, runId, table.id, BigInt(table.last_row_id))}` : Prisma.empty}`,
     );
   }
 

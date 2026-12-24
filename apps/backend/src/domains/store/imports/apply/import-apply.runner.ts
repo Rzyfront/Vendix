@@ -887,7 +887,18 @@ export class ImportApplyRunner {
         try {
           marked = await this.tx.run(async (tx) => {
             await this.assertOwner(tx, state);
-            const n = await this.repo.markTableRowsError(tx, run.store_id, run.id, plan.table.id, error);
+            // A page cut in the middle may have left its records: those rows
+            // say so, like when nothing in the store can be told apart.
+            const cut = [...new Set([...(plan.table.page_mark?.missing ?? []), ...(plan.table.page_mark?.keyless ?? [])])];
+            await this.repo.markRowErrors(tx, run.store_id, run.id, cut.map((id) => ({ row_id: BigInt(id), error: IMPORT_APPLY_INTERRUPTED })));
+            const rest = await this.repo.markTableRowsError(
+              tx,
+              run.store_id,
+              run.id,
+              { id: plan.table.id, last_row_id: plan.table.cursor.last_row_id },
+              error,
+            );
+            const n = cut.length + rest;
             await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { status: 'failed' });
             await this.repo.addCounters(tx, run.store_id, run.id, { ...emptyDelta(), errors: n });
             await saveStagedRows(tx, run, { table_id: plan.table.id });
@@ -1431,7 +1442,7 @@ export class ImportApplyRunner {
           marked = await this.tx.run(async (tx) => {
             await this.assertOwner(tx, state);
             await this.repo.markRowErrors(tx, run.store_id, run.id, specific);
-            const others = await this.repo.markTableRowsError(tx, run.store_id, run.id, plan.table.id, rest);
+            const others = await this.repo.markTableRowsError(tx, run.store_id, run.id, { id: plan.table.id, last_row_id: null }, rest);
             const n = specific.length + others;
             await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { status: 'failed' });
             await this.repo.addCounters(tx, run.store_id, run.id, { ...emptyDelta(), errors: n });
@@ -1560,8 +1571,9 @@ export class ImportApplyRunner {
       }
       if (result.status === 'skipped') {
         delta.skipped += 1;
-        // A row the preview or `openPage` left as repeated says so in the staging.
-        if (row.action !== 'skip') {
+        // A row the preview or `openPage` left as repeated says so in the
+        // staging; one that already wrote something keeps that result.
+        if (row.action !== 'skip' && !outcomes.has(row.id)) {
           outcomes.set(row.id, {
             row_id: row.id,
             outcome: decisions.approval === 'exclude' ? 'excluded' : keeps ? 'existing' : 'unchanged',
@@ -1618,8 +1630,8 @@ export class ImportApplyRunner {
       if (result.effects?.length) await this.repo.insertEffects(tx, run, itemId, result.effects);
     }
     // A row the handler did not answer was not written: it is an error of the
-    // load, so it is in the download and can be retried. It never undoes a
-    // table that is all or nothing.
+    // load, so it is in the download and can be retried. In a table that is
+    // all or nothing it undoes the table, like any other error (D9).
     const unanswered: { row_id: bigint; error: ImportApplyRowError }[] = [];
     for (const row of rows) {
       if (answered.has(String(row.id))) continue;
@@ -1630,7 +1642,7 @@ export class ImportApplyRunner {
       delta.errors += 1;
       unanswered.push({ row_id: BigInt(row.id), error: IMPORT_APPLY_NOT_WRITTEN });
     }
-    if (unanswered.length > 0) await this.repo.markRowErrors(tx, run.store_id, run.id, unanswered);
+    errors.push(...unanswered);
     const stock = await this.writeStock(tx, plan, rows, results, ctx, state, started + STOCK_BUDGET_MS);
     for (const id of stock.not_loaded) {
       const outcome = outcomes.get(id);
@@ -1996,8 +2008,9 @@ export class ImportApplyRunner {
   /**
    * End of the load: `completed` when something was written, even if only
    * categories (or it is a continuation), or when everything new was already
-   * in the store by the time it loaded (§18.2: 0 created, not a failure); otherwise `failed` (`apply_nothing_applied`: data or
-   * permissions, §13.2). The first exit fixes `completed_at` / `undo_until`.
+   * in the store by the time it loaded (§18.2: 0 created, not a failure).
+   * Otherwise `failed` (`apply_nothing_applied`: data or permissions, §13.2).
+   * The first exit fixes `completed_at` / `undo_until`.
    */
   private async finish(state: LoadState, plans: readonly ImportApplyTablePlan[]): Promise<ImportApplyOutcome> {
     const db = this.tx.base();
