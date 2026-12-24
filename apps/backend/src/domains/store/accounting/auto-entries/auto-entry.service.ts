@@ -734,6 +734,13 @@ export interface PayrollAccrualItem {
  * Account codes are resolved via AccountMappingService which supports
  * store-level overrides, organization-level mappings, and PUC defaults.
  */
+/** El consecutivo del asiento lo tomó otro asiento guardado al mismo tiempo. */
+const isEntryNumberTaken = (error: unknown): boolean =>
+  (error as { code?: string } | null)?.code === 'P2002' &&
+  /entity_number_uidx|entry_number/.test(
+    `${(error as Error).message} ${JSON.stringify((error as { meta?: unknown }).meta ?? '')}`,
+  );
+
 @Injectable()
 export class AutoEntryService {
   private readonly logger = new Logger(AutoEntryService.name);
@@ -4371,32 +4378,41 @@ export class AutoEntryService {
     // Generate entry number
     const year = new Date().getFullYear();
     const prefix = `AE-${year}-`;
-    const latest = await db.accounting_entries.findFirst({
-      where: {
-        organization_id,
-        accounting_entity_id: accounting_entity.id,
-        entry_number: { startsWith: prefix },
-      },
-      orderBy: { entry_number: 'desc' },
-    });
+    const nextEntryNumber = async (): Promise<string> => {
+      const latest = await db.accounting_entries.findFirst({
+        where: {
+          organization_id,
+          accounting_entity_id: accounting_entity.id,
+          entry_number: { startsWith: prefix },
+        },
+        orderBy: { entry_number: 'desc' },
+      });
 
-    let sequence = 1;
-    if (latest) {
-      const last_number = parseInt(latest.entry_number.replace(prefix, ''), 10);
-      if (!isNaN(last_number)) {
-        sequence = last_number + 1;
+      let sequence = 1;
+      if (latest) {
+        const last_number = parseInt(latest.entry_number.replace(prefix, ''), 10);
+        if (!isNaN(last_number)) {
+          sequence = last_number + 1;
+        }
       }
-    }
-    const entry_number = `${prefix}${String(sequence).padStart(6, '0')}`;
+      return `${prefix}${String(sequence).padStart(6, '0')}`;
+    };
+    let entry_number = await nextEntryNumber();
 
-    const existing_entry = await db.accounting_entries.findFirst({
-      where: {
-        organization_id,
-        source_type,
-        source_id,
-        accounting_entity_id: accounting_entity.id,
-      },
-    });
+    // QUI-1376: sin `source_id` no hay documento que comparar. Buscar por NULL
+    // encontraba el primer asiento sin documento de ese tipo y descartaba todos
+    // los siguientes (solo el primer recaudo de ruta quedaba en el libro).
+    const existing_entry =
+      source_id == null
+        ? null
+        : await db.accounting_entries.findFirst({
+            where: {
+              organization_id,
+              source_type,
+              source_id,
+              accounting_entity_id: accounting_entity.id,
+            },
+          });
     if (existing_entry) {
       this.logger.warn(
         `Skipping duplicate auto-entry for ${source_type}#${source_id} ` +
@@ -4536,9 +4552,21 @@ export class AutoEntryService {
 
       return created_entry;
     };
+    // QUI-1376: un mismo cobro dispara a la vez su asiento, el de la comisión y
+    // el del costo; si otro tomó el consecutivo, se pide el siguiente.
+    const writeWithFreeNumber = async () => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await this.prisma.$transaction(writeEntry);
+        } catch (error) {
+          if (attempt >= 5 || !isEntryNumberTaken(error)) throw error;
+          entry_number = await nextEntryNumber();
+        }
+      }
+    };
     const entry = transaction
       ? await writeEntry(transaction)
-      : await this.prisma.$transaction(writeEntry);
+      : await writeWithFreeNumber();
 
     // Notices of lines sent to the equivalent or the suspense account: only
     // once the entry exists (best-effort, never throws).
@@ -6612,7 +6640,7 @@ export class AutoEntryService {
     [/wompi|nequi|\bpse\b|bancolombia/, 'wompi'],
     [/wallet|monedero|prepago|saldo\s*a\s*favor/, 'wallet'],
     [/\befectivo\b|\bcash\b/, 'cash'],
-    [/transferencia|bank[\s_-]*transfer|consignaci/, 'bank_transfer'],
+    [/transferencia|^transfer$|bank[\s_-]*transfer|consignaci/, 'bank_transfer'],
     [/paypal/, 'paypal'],
     [/stripe|tarjeta|\bcard\b|cr[eé]dito|d[eé]bito/, 'stripe_card'],
     // La etiqueta visible de `payment_vouchers` es ahora "Datáfono" (llega ya
