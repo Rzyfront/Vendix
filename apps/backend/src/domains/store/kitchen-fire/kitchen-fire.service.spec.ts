@@ -154,6 +154,14 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
     });
   });
 
+  it('QUI-1349 — el motivo elegido en cocina queda en las líneas de la orden', async () => {
+    const { service, orderSync } = harness('ready');
+    await service.cancelTicket(55, 'waste', 'Demora: esperó mucho');
+    expect(orderSync.cancelItemsFromKitchenInTx).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({ reason: 'Demora: esperó mucho' }),
+    );
+  });
+
   it('R1 — si todas las líneas ya estaban canceladas en la orden no se vuelve a cancelar nada', async () => {
     const { service, tx, orderSync } = harness('pending');
     tx.order_items.findMany.mockResolvedValue([]);

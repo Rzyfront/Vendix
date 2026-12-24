@@ -5186,7 +5186,11 @@ export class KitchenFireService {
    * `already_delivered`) so the KDS toasts are actionable instead of
    * the generic dev-message.
    */
-  async cancelTicket(ticketId: number, requestedDisposition?: 'reuse' | 'waste') {
+  async cancelTicket(
+    ticketId: number,
+    requestedDisposition?: 'reuse' | 'waste',
+    reason?: string,
+  ) {
     const { ticket, store_id } = await this.getTicketForStore(ticketId);
 
     // Ver `startPreparation` — station-lock guard uniforme.
@@ -5413,7 +5417,7 @@ export class KitchenFireService {
             orderId: ticket.order_id,
             orderItemIds: liveLines.map((l: { id: number }) => l.id),
             disposition,
-            reason: 'Cancelado en cocina',
+            reason: reason?.trim() || 'Cancelado en cocina',
             ticketId,
             wasPending: ticket.status === 'pending',
           });
