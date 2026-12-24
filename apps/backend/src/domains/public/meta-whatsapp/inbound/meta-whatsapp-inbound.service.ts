@@ -20,6 +20,7 @@ import {
   ContactIdentifier,
   findOnlyStoreCustomer,
 } from '../../../../messaging/contacts/contact-customer-resolver';
+import { applyNoticeWhatsappStatus } from '../../../store/notifications/external/notice-delivery-status';
 import { recordConsentChanges } from '../../../store/customers/consent/customer-consent';
 import {
   OptOutOrigin,
@@ -1210,7 +1211,17 @@ export class MetaWhatsappInboundService {
         },
       },
     });
-    if (!message) return 'missing';
+    if (!message) {
+      // QUI-1379: los avisos a destinatarios externos no van a la bandeja.
+      const notice = await applyNoticeWhatsappStatus(
+        this.prisma,
+        storeId,
+        wamid,
+        target,
+        this.toDate(status.timestamp),
+      );
+      return notice ? 'applied' : 'missing';
+    }
     if (message.store_id !== storeId) {
       this.logger.warn(
         `Status for message ${message.id} arrived through a channel of another store (${storeId}); ignored`,

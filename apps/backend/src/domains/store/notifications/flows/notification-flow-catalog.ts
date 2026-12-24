@@ -137,6 +137,8 @@ interface AdminFlowOptions {
    * before, so it starts off and the store turns it on (S1.15, D111).
    */
   new_notice?: boolean;
+  /** See `NotificationFlowDefinition.external_recipients`. */
+  external_recipients?: boolean;
 }
 
 function admin(
@@ -149,7 +151,8 @@ function admin(
   const delivery = options.delivery ?? 'broadcast';
   const in_app = delivery !== 'email_only';
   const live = delivery === 'live';
-  const email = !live;
+  // QUI-1379: its emails go to the recipients the store writes, not to this channel.
+  const email = !live && !options.external_recipients;
   return {
     key,
     audience: 'admin',
@@ -186,6 +189,7 @@ function admin(
       whatsapp: false,
     },
     user_preference: options.user_preference,
+    external_recipients: options.external_recipients ?? false,
   };
 }
 
@@ -270,6 +274,7 @@ function customer(
       email: channels.email,
       whatsapp: false,
     },
+    external_recipients: false,
   };
 }
 
@@ -1060,6 +1065,20 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
 
+  admin(
+    'cash_close_report',
+    'cash',
+    'Enviar cada cierre',
+    'Cuando se cierra una caja, su resumen por correo o WhatsApp a quien elijas.',
+    {
+      keywords: ['caja', 'cierre', 'arqueo', 'correo', 'whatsapp', 'pdf', 'contador', 'destinatarios'],
+      match: [],
+      delivery: 'email_only',
+      email_sender: 'emitter',
+      new_notice: true,
+      external_recipients: true,
+    },
+  ),
   admin('cash_session_opened', 'cash', 'Apertura de caja', 'Cuando alguien abre una caja.', {
     keywords: ['caja', 'apertura', 'turno', 'cajero', 'base'],
     new_notice: true,

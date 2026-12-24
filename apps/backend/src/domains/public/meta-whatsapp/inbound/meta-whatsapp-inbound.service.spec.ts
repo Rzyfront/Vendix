@@ -78,6 +78,15 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
       findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    // QUI-1379: avisos a destinatarios externos (ninguno, salvo que el test lo diga).
+    notice_recipient_deliveries: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    notice_recipients: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     store_users: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       findFirst: jest.fn().mockImplementation(({ where }) =>

@@ -188,6 +188,8 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'domains/store/notifications/notification-email.service.ts', member: 'sendWithStoreTemplate', calls: 1, reason: 'Aviso al personal con la plantilla de la tienda (QUI-1196)' },
   { file: 'domains/store/reminders/user-reminder-due.job.ts', member: 'sendEmail', calls: 1, reason: 'Recordatorio personal del usuario' },
   { file: 'domains/store/print-formats/listeners/cash-session-blind-close-email.listener.ts', member: 'send', calls: 1, reason: 'Cierre ciego de caja a los dueños' },
+  { file: 'domains/store/notifications/external/notice-sender.service.ts', member: 'sendNotice', calls: 1, reason: 'Aviso interno de la tienda a quien ella eligió (QUI-1379)' },
+  { file: 'domains/store/notifications/external/notice-sender.service.ts', member: 'sendConfirmation', calls: 1, reason: 'Permiso para recibir un aviso interno de la tienda (QUI-1379)' },
   { file: 'domains/store/customers/crm/campaigns/crm-campaign-email.service.ts', member: 'sendTest', calls: 1, reason: 'Prueba de campaña al asesor' },
   { file: 'domains/store/settings/email-template-library/email-template-library.service.ts', member: 'testSend', calls: 1, reason: 'Prueba de plantilla al asesor' },
   { file: 'domains/store/workflows/connectors/connectors.service.ts', member: 'testEmail', calls: 1, reason: 'Prueba del conector' },
@@ -717,6 +719,8 @@ describe('Email send sites audit (QUI-1198)', () => {
       { file: 'domains/store/workflows/connectors/connectors.service.ts', member: '*', calls: 1, method: 'sendTemplate' },
       { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: '*', calls: 1, method: 'sendTemplate' },
       { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: '*', calls: 1, method: 'sendTemplate' },
+      // QUI-1379: internal notice of the store with its figures, kept out of the customer inbox on purpose.
+      { file: 'domains/store/notifications/external/store-whatsapp-notice.channel.ts', member: 'send', calls: 1, method: 'send' },
     ];
     const found = findFieldCalls('MessagingService', 'send|sendTemplate', ['messaging/messaging.service.ts']);
 
