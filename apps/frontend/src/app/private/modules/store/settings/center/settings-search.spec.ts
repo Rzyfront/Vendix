@@ -109,6 +109,26 @@ describe('Buscador de Configuración', () => {
     expect(ids('reservas de más')[0]).toBe('reservas-de-mas');
   });
 
+  it('«email» e «iva» llevan a lo que la gente espera', () => {
+    expect(ids('email')[0]).toBe('correos-personal');
+    expect(ids('email')).toContain('cola-virtual');
+    expect(ids('iva')[0]).toBe('impuestos');
+    expect(ids('iva')).toContain('datos-fiscales');
+  });
+
+  it('encuentra centros de costo y recepción de documentos', () => {
+    expect(ids('centros de costo')[0]).toBe('ajustes-nomina');
+    expect(ids('costo')[0]).toBe('costeo-inventario');
+    expect(ids('recepción de documentos')[0]).toBe('recepcion-documentos');
+    expect(ids('buzón de facturas')).toContain('recepcion-documentos');
+  });
+
+  it('lo que se quiere hacer no impide encontrarlo', () => {
+    expect(ids('cambiar logo')[0]).toBe('logo-negocio');
+    expect(ids('agregar usuario')[0]).toBe('usuarios');
+    expect(ids('crear caja')[0]).toBe('cajas');
+  });
+
   it('el verbo del interruptor no impide encontrarlo', () => {
     expect(ids('habilitar propinas')).toEqual(ids('propinas'));
     expect(ids('permitir ventas anónimas')[0]).toBe('ventas-anonimas');

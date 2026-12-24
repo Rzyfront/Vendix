@@ -280,6 +280,13 @@ describe('Acceso a Configuración por rol', () => {
     }
   });
 
+  it('la recepción de documentos pide el permiso de su buzón', async () => {
+    const received = async (permissions: string[]) =>
+      entryIds(await accessOf({ role: 'admin', panel: ADMIN, permissions })).includes('recepcion-documentos');
+    expect(await received(['invoicing:read'])).toBeFalse();
+    expect(await received(['invoicing:received:read'])).toBeTrue();
+  });
+
   it('consultar el acceso no cambia el árbol del menú que leen los guards', async () => {
     const { center, menuFilter } = setUp(PEOPLE['administrador']);
     const sidebar: MenuItem[] = [{ label: 'Apps', icon: 'app-window', children: [] }];

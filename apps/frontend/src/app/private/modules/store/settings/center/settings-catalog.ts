@@ -603,6 +603,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         ],
       },
       {
+        id: 'recepcion-documentos',
+        label: 'Recepción de documentos',
+        menu: '/admin/invoicing',
+        route: '/admin/invoicing/received-documents',
+        // Opens its assistant for whoever can set it up.
+        queryParams: { setup: 'email' },
+        permissionAnyOf: ['invoicing:received:read'],
+        former: ['Facturación › Buzón de facturas'],
+        settings: [
+          { id: 'recepcion-documentos', name: 'Recepción de documentos', hint: 'Facturas de tus proveedores', keywords: 'recibidas radian' },
+        ],
+      },
+      {
         id: 'perfiles-factura',
         label: 'Perfiles de factura',
         menu: '/admin/invoicing',
@@ -620,7 +633,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: '/admin/taxes',
         former: ['Finanzas › Impuestos de venta'],
         settings: [
-          { id: 'impuestos', name: 'Impuestos de venta', hint: 'IVA, consumo y otros', keywords: 'iva inc ipoconsumo' },
+          { id: 'impuestos', name: 'Impuestos de venta', hint: 'IVA, consumo y otros', keywords: 'inc ipoconsumo', labels: ['IVA'] },
         ],
       },
       {
@@ -660,9 +673,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Nómina',
         menu: '/admin/payroll',
         route: '/admin/payroll/settings',
-        former: ['Nómina › Configuración'],
+        former: ['Nómina › Configuración › Centros de costo'],
         settings: [
-          { id: 'ajustes-nomina', name: 'Ajustes de nómina', hint: 'Periodos y parámetros de ley', keywords: 'salario empleados' },
+          { id: 'ajustes-nomina', name: 'Ajustes de nómina', hint: 'Parámetros de ley y centros de costo', keywords: 'salario empleados' },
         ],
       },
       {
@@ -767,6 +780,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Publicación',
         menu: ECOMMERCE,
         route: ECOMMERCE,
+        fragment: 'section-publication',
         former: ['Tienda en línea'],
         settings: [
           {
@@ -781,6 +795,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Carrito y pago',
         menu: ECOMMERCE,
         route: ECOMMERCE,
+        fragment: 'section-cart',
         former: ['Tienda en línea', 'Checkout'],
         settings: [
           {
@@ -818,6 +833,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Catálogo',
         menu: ECOMMERCE,
         route: ECOMMERCE,
+        fragment: 'section-catalog',
         former: ['Tienda en línea'],
         settings: [
           {
@@ -842,6 +858,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Diseño',
         menu: ECOMMERCE,
         route: ECOMMERCE,
+        fragment: 'section-design',
         former: ['Tienda en línea'],
         settings: [
           {
@@ -855,6 +872,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         label: 'Seguimiento del pedido',
         menu: ECOMMERCE,
         route: ECOMMERCE,
+        fragment: 'section-public-order',
         former: ['Tienda en línea'],
         settings: [
           {

@@ -22,12 +22,11 @@ export class SettingsDraftService {
 
   readonly dirty = computed(() => this.drafts().some((draft) => draft.dirty()));
   readonly saving = computed(() => this.drafts().some((draft) => draft.saving()));
-  readonly canSave = computed(
-    () =>
-      this.dirty() &&
-      !this.saving() &&
-      this.drafts().every((draft) => !draft.dirty() || (draft.valid?.() ?? true)),
+  /** False while an unsaved page has a value that cannot be saved. */
+  readonly valid = computed(() =>
+    this.drafts().every((draft) => !draft.dirty() || (draft.valid?.() ?? true)),
   );
+  readonly canSave = computed(() => this.dirty() && !this.saving() && this.valid());
 
   /** Call it in an injection context: the draft leaves with its page. */
   register(draft: SettingsDraft): void {

@@ -4,6 +4,7 @@ import { Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { SettingsCenterShellComponent } from './components/settings-center-shell.component';
 import { SettingsSectionsModalComponent } from './components/settings-sections-modal.component';
 import { SettingsHomePage } from './pages/settings-home.page';
@@ -43,6 +44,7 @@ class EditorPage {
 describe('Configuración · plantilla', () => {
   let harness: RouterTestingHarness;
   let dialog: jasmine.SpyObj<DialogService>;
+  let toast: jasmine.SpyObj<ToastService>;
   const root = (): HTMLElement => harness.fixture.nativeElement;
   const settle = async (): Promise<void> => {
     harness.detectChanges();
@@ -54,6 +56,7 @@ describe('Configuración · plantilla', () => {
 
   beforeEach(async () => {
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirmChoice']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['warning']);
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -73,6 +76,7 @@ describe('Configuración · plantilla', () => {
           useValue: { sections: signal(SETTINGS_SECTIONS), entries: signal(SETTINGS_ENTRIES) },
         },
         { provide: DialogService, useValue: dialog },
+        { provide: ToastService, useValue: toast },
       ],
     });
     harness = await RouterTestingHarness.create();
@@ -254,6 +258,16 @@ describe('Configuración · plantilla', () => {
       page.serverAccepts = true;
       expect(await leave()).toBe('/admin/configuracion/ventas');
       expect(page.stored()).toBe('nuevo');
+    });
+
+    it('«Guardar» con un valor inválido se queda y dice por qué', async () => {
+      const page = await openEditor();
+      page.value.set('malo');
+      page.valid.set(false);
+      dialog.confirmChoice.and.resolveTo('confirm');
+      expect(await leave()).toBe('/admin/configuracion/negocio');
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+      expect(page.value()).toBe('malo');
     });
 
     it('«Salir sin guardar» sale y no deja cambios pendientes', async () => {

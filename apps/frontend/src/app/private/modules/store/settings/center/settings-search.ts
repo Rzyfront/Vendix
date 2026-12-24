@@ -5,6 +5,8 @@ const STOP_WORDS = new Set([
   'a', 'al', 'con', 'de', 'del', 'el', 'en', 'la', 'las', 'lo', 'los', 'mi', 'para', 'por', 'se', 'un', 'una', 'y',
   // What a switch does, not what it is about: «permitir sobreventa» is «sobreventa».
   'activar', 'configuracion', 'configurar', 'exigir', 'habilitar', 'incluir', 'mostrar', 'permitir', 'registrar', 'requerir',
+  // What the person wants to do with it: «cambiar logo» is «logo».
+  'agregar', 'anadir', 'borrar', 'cambiar', 'crear', 'editar', 'eliminar', 'modificar', 'poner', 'quitar', 'subir',
 ]);
 
 /** Above any sum of word weights: the setting called exactly that goes first. */
@@ -39,11 +41,14 @@ function fieldsOf(entry: SettingEntry): Weighted[] {
   ];
 }
 
-function nameBonus(entry: SettingEntry, tokens: readonly string[]): number {
+/** Every word, verb included: «email» is not the label «Requerir Email». */
+const wholeText = (text: string): string => words(text).map(stem).join(' ');
+
+function nameBonus(entry: SettingEntry, query: string, tokens: readonly string[]): number {
   const typed = tokens.join(' ');
   const name = termsOf(entry.name).join(' ');
   if (name === typed) return EXACT_NAME;
-  if (entry.labels?.some((label) => termsOf(label).join(' ') === typed)) return EXACT_LABEL;
+  if (entry.labels?.some((label) => wholeText(label) === wholeText(query))) return EXACT_LABEL;
   return name.startsWith(typed) ? NAME_START : 0;
 }
 
@@ -66,7 +71,7 @@ export function searchSettings(entries: readonly SettingEntry[], query: string):
       score += hit?.weight ?? 0;
       return !!hit;
     });
-    if (matchesAll) scored.push({ entry, score: score + nameBonus(entry, tokens) });
+    if (matchesAll) scored.push({ entry, score: score + nameBonus(entry, query, tokens) });
   }
   return scored.sort((a, b) => b.score - a.score).map(({ entry }) => entry);
 }
