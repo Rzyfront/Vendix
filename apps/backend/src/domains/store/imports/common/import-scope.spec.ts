@@ -41,8 +41,21 @@ describe('compuerta única del importador (§16.1)', () => {
       'Ana, Cali\nLuis, Bogotá',
       'Café molido de origen único, 3000\nTé, 2000',
       'sku,nombre\nA,Café molido de origen único',
+      'Camisa roja talla mediana, Ropa de hombre\nPantalón azul de algodón, Ropa de hombre',
+      'Listado de mis productos;\nNombre;Precio\nCafé;3000',
     ]) {
       expect(paste(table)).not.toThrow();
+    }
+    for (const message of [
+      'Hola, estos son mis productos de siempre\nTe los paso para que los cargues, gracias',
+      'Hola, te paso los productos del pedido de hoy\nSon 3 camisas azules, 2 pantalones negros',
+      'Buenas; te paso los datos de la tienda\nQuedo atento; muchas gracias por todo',
+      'Hola, necesito 3 cajas de café\nTambién 2 de té, gracias',
+      'Quiero importar mis productos, por favor\nSon muchos, gracias',
+      'Hola; te escribo\nNecesito ayuda; gracias',
+      'Necesito cargar mis productos, por favor.\nTengo camisas, pantalones.\nGracias, Ana',
+    ]) {
+      expect(paste(message)).toThrow(expect.objectContaining({ errorCode: 'DOCUMENT_TYPE_NOT_ALLOWED' }));
     }
   });
 

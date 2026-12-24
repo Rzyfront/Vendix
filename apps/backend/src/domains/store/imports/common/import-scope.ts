@@ -58,28 +58,40 @@ export function declaredFormatRefusal(fileName: string | undefined, mime: string
   return importFormatEnabled(extension) ? null : formatOff(extension);
 }
 
-/** First cells of a table a person may have pasted with «, » between columns. */
-const COLUMN_WORDS =
-  /\b(nombres?|productos?|clientes?|proveedor(es)?|c[oó]digo|sku|referencia|descripci[oó]n|precio|cantidad|existencias?|documento|nit|c[eé]dula|tel[eé]fono|correo|direcci[oó]n|ciudad|categor[ií]a|marca)\b/i;
+/** A cell that IS the name of a column («Nombre», «Precio de venta»), not a phrase that mentions one. */
+const COLUMN_NAME =
+  /^(nombres?|productos?|clientes?|proveedor(es)?|c[oó]digo|sku|ref(erencia)?|descripci[oó]n|precio|costo|cantidad|existencias?|stock|documento|nit|c[eé]dula|tel[eé]fono|celular|correo|email|direcci[oó]n|ciudad|categor[ií]a|marca|fecha|total|valor)( (del?|al?|la|el|los|las|completo|venta|compra|p[uú]blico|barras|unitario|producto|cliente|proveedor|electr[oó]nico|interno|principal|actual))*$/i;
+/** How people write to somebody; no table is written like this. */
+const CONVERSATION =
+  /(^|[^\p{L}])(hola|gracias|saludos|buen[oa]s (d[ií]as|tardes|noches)|buenas|cordialmente|atentamente|por favor|porfa|necesito|quiero|quisiera|tengo|vendo|manejo|adjunto|env[ií]o|ay[uú]d[ae]n?me|ayuda|quedo atent[oa]|(te|les|le) (paso|escribo|mando|comparto|env[ií]o)|estos son|estas son|mis (productos|clientes|proveedores|datos))($|[^\p{L}])/iu;
+const FIGURE_CELL = /^([$]?\s*-?\d[\d.\s]*%?|\S+@\S+)$/;
 
 /**
- * «Hola, buenas tardes ⏎ Te paso la lista, gracias»: a comma per line looks
- * like two columns, but nothing in it is a table (no column name, no figure,
- * and whole phrases between commas).
+ * «Hola, buenas tardes ⏎ Te paso la lista, gracias»: a comma (or a «;») per
+ * line looks like two columns, but it is a message. A row of column names, or
+ * cells that are only a figure, make it a table; otherwise it is prose when it
+ * talks to somebody or its phrases do not keep the same number of columns.
  */
-function isProseWithCommas(detected: DetectedImportFile, buffer: Buffer): boolean {
-  if (detected.sheetFormat !== 'csv' || detected.delimiter !== ',') return false;
+function isProseWithSeparators(detected: DetectedImportFile, buffer: Buffer): boolean {
+  const { delimiter } = detected;
+  if (detected.sheetFormat !== 'csv' || (delimiter !== ',' && delimiter !== ';')) return false;
   const lines = buffer.subarray(0, 4096).toString('utf8').split(/\r?\n/).filter((line) => line.trim());
-  if (lines.filter((line) => line.includes(',')).length * 2 < lines.length) return false;
-  if (COLUMN_WORDS.test(lines[0] ?? '') || lines.some((line) => /\d|@|,\S/.test(line))) return false;
-  return lines.some((line) => line.split(',').some((cell) => cell.trim().split(/\s+/).length >= 4));
+  // The last line of a longer text may be cut.
+  if (buffer.length > 4096 && lines.length > 2) lines.pop();
+  // Quoted cells are written by a program.
+  if (lines.filter((line) => line.includes(delimiter)).length * 2 < lines.length || lines.some((line) => line.includes('"'))) return false;
+  const cells = lines.map((line) => line.split(delimiter).map((cell) => cell.trim()));
+  if (lines.some((line, i) => cells[i].length > 1 && !CONVERSATION.test(line) && cells[i].some((cell) => COLUMN_NAME.test(cell)))) return false;
+  if (cells.filter((row) => row.length > 1 && row.some((cell) => FIGURE_CELL.test(cell))).length * 2 > lines.length) return false;
+  if (lines.some((line) => CONVERSATION.test(line))) return true;
+  return new Set(cells.map((row) => row.length)).size > 1 && cells.some((row) => row.some((cell) => cell.split(/\s+/).length >= 4));
 }
 
 /** What the bytes say. `null` = the scope reads it (or nobody recognises it: the analysis says why). */
 export function detectedFormatRefusal(detected: DetectedImportFile | null, buffer: Buffer): ImportFormatRefusal | null {
   if (!detected) return null;
   const withoutColumns: ImportFormatRefusal = { reason: 'text_without_columns', message: IMPORT_TEXT_WITHOUT_COLUMNS_MESSAGE };
-  if (!IMPORT_ENABLED_SCOPE.free_text && isProseWithCommas(detected, buffer)) return withoutColumns;
+  if (!IMPORT_ENABLED_SCOPE.free_text && isProseWithSeparators(detected, buffer)) return withoutColumns;
   switch (detected.detected_class) {
     case 'text':
       return IMPORT_ENABLED_SCOPE.free_text ? null : withoutColumns;
