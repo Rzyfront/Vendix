@@ -108,6 +108,59 @@ describe('product-taxes.tools (QUI-1209)', () => {
     expect(out.summary).toContain('no figura como responsable de IVA');
   });
 
+  it('una carta de 50 platos hace UNA pregunta sobre el negocio, y se responde una vez', async () => {
+    const dish = { product_type: 'prepared' };
+    const { run } = setup(
+      [
+        // La mitad sin impuesto y la mitad con IVA: es la misma pregunta.
+        ...Array.from({ length: 50 }, (_, i) =>
+          product(i + 1, `Zxqwv ${i + 1}`, i % 2 ? IVA_19 : null, dish),
+        ),
+        product(51, 'Leche condensada', IVA_19),
+      ],
+      { industries: ['restaurant', 'retail'] },
+    );
+    const out = await run('review_product_taxes', { limit: 100 });
+    expect(out.data.doubts.map((row: any) => row.product_id)).toEqual([51]);
+    expect(out.data.business_questions).toHaveLength(1);
+    const [question] = out.data.business_questions;
+    expect(question).toMatchObject({
+      fiscal_category_code: 'RESTAURANTE',
+      products: 50,
+      lowers_tax: 25,
+    });
+    expect(question.question).toContain('franquicia');
+    expect(question.product_ids).toHaveLength(50);
+    expect(out.summary).toContain('1 con duda');
+    expect(out.summary).toContain('50 productos esperan una sola respuesta sobre tu negocio');
+    expect(out.next_step).toContain('UNA sola vez');
+
+    const confirmed = await run('review_product_taxes', {
+      proposals: question.product_ids.map((product_id: number) => ({
+        product_id,
+        fiscal_category_code: question.fiscal_category_code,
+        confidence: 'media',
+        condition_ok: true,
+      })),
+    });
+    expect(confirmed.data.business_questions).toBeUndefined();
+    expect(confirmed.data.batch_steps).toHaveLength(1);
+    expect(confirmed.data.batch_steps[0].arguments).toMatchObject({
+      condition_ok: true,
+      product_ids: question.product_ids,
+    });
+  });
+
+  it('las dudas de cada producto se siguen preguntando una por una', async () => {
+    const { run } = setup([
+      product(1, 'Leche entera chocolatada', IVA_19),
+      product(2, 'Mortadela', IVA_19),
+    ]);
+    const out = await run('review_product_taxes');
+    expect(out.data.doubts).toHaveLength(2);
+    expect(out.data.business_questions).toBeUndefined();
+  });
+
   it('una lista de ids ilegible no se vuelve «todo el catálogo»', async () => {
     const { run } = setup(mixed());
     expect((await run('review_product_taxes', { product_ids: ['x'] })).error).toBeTruthy();

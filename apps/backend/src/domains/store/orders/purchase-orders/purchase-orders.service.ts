@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   Injectable,
   BadRequestException,
@@ -36,6 +37,7 @@ import {
   DraftLineChange,
   describeTax,
   discountExceeds,
+  hasUnconfirmedTax,
   keptRounding,
   matchDraftLines,
   repriceLine,
@@ -45,6 +47,7 @@ import {
   savedLineSnapshot,
   savedLineTaxes,
   splitGeneralDiscount,
+  UNCONFIRMED_TAX,
 } from './purchase-order-draft-edit.util';
 import { RequestedAllocation } from './purchase-order-schedule-allocation';
 import {
@@ -80,6 +83,12 @@ import {
   effectiveTaxType,
   type ProductTaxComboCategory,
 } from '../../products/services/product-tax-combination.util';
+import {
+  PRODUCT_TAX_CHANGE_ACTION,
+  productTaxStateJson,
+  sameProductTaxState,
+  type ProductTaxState,
+} from '../../products/services/product-tax-change.util';
 import {
   localDateString,
   dateOnlyString,
@@ -235,6 +244,8 @@ class LineResolveContext {
   readonly brands = new Map<string, number>();
   /** slug de categoría -> id (ya existente o creada en esta resolución). */
   readonly categories = new Map<string, number>();
+  /** Los impuestos de productos que cambie esta orden se deshacen juntos. */
+  readonly taxBatchId = randomUUID();
 
   constructor(
     private readonly opts: {
@@ -2059,10 +2070,64 @@ export class PurchaseOrdersService {
         productUpdateData.is_featured = false;
       }
 
+      const readTaxes = async (): Promise<ProductTaxState['assignments']> =>
+        (
+          await tx.product_tax_assignments.findMany({
+            where: { product_id: existingProduct.id },
+            select: {
+              tax_category_id: true,
+              is_inclusive: true,
+              tax_categories: { select: { name: true } },
+            },
+            orderBy: { tax_category_id: 'asc' },
+          })
+        ).map((row: any) => ({
+          tax_category_id: row.tax_category_id,
+          name: row.tax_categories?.name ?? null,
+          is_inclusive: row.is_inclusive === true,
+        }));
+      const taxesBefore = taxCategoryIds !== undefined ? await readTaxes() : null;
+
       await tx.products.update({
         where: { id: existingProduct.id },
         data: productUpdateData,
       });
+
+      // QUI-1209 — el mismo registro que deja el formulario, el Excel y Vex.
+      if (taxesBefore) {
+        const before: ProductTaxState = {
+          assignments: taxesBefore,
+          iva_excluded: existingProduct.iva_excluded === true,
+          fiscal_category_code: existingProduct.fiscal_category_code ?? null,
+        };
+        const after: ProductTaxState = {
+          ...before,
+          assignments: await readTaxes(),
+          iva_excluded: productUpdateData.iva_excluded ?? before.iva_excluded,
+        };
+        if (!sameProductTaxState(before, after)) {
+          const context = RequestContextService.getContext();
+          await tx.audit_logs.create({
+            data: {
+              user_id: context?.user_id ?? null,
+              store_id: storeId,
+              organization_id: context?.organization_id ?? null,
+              action: PRODUCT_TAX_CHANGE_ACTION,
+              resource: 'products',
+              resource_id: existingProduct.id,
+              request_id: RequestContextService.getRequestId() ?? null,
+              old_values: productTaxStateJson(before),
+              new_values: productTaxStateJson(after),
+              metadata: {
+                via: 'compra',
+                batch_id: ctx.taxBatchId,
+                reason: null,
+                product_name: existingProduct.name,
+              },
+            },
+          });
+        }
+      }
     } else {
       // Fase 2: a pure ingredient neutralizes every retail-sale
       // construct (mirrors ProductsService.sanitizeIngredientPayload)
@@ -4431,12 +4496,18 @@ export class PurchaseOrdersService {
           plan.skipped.push({ item: change.name, reason: retaxed.reason });
           continue;
         }
+        // Decir que no lleva IVA también es un cambio: deja el 0 confirmado. Si
+        // no se nombra, sigue sin confirmar aunque cambie lo demás.
+        const unconfirmed = hasUnconfirmedTax(line);
+        const taxChanged =
+          retaxed.changed || (unconfirmed && m.input.tax_rate !== undefined);
+        const stillUnconfirmed = unconfirmed && !taxChanged;
         const changesNotes = m.input.notes !== undefined && m.input.notes !== (line.notes ?? '');
-        if (quantity === oldQty && !retaxed.changed && !changesNotes && !price.changed) {
+        if (quantity === oldQty && !taxChanged && !changesNotes && !price.changed) {
           plan.skipped.push({ item: change.name, reason: 'ya está así en la orden' });
           continue;
         }
-        if (quantity === oldQty && !retaxed.changed && !price.changed) {
+        if (quantity === oldQty && !taxChanged && !price.changed) {
           // Solo la nota: ni costo ni impuestos se recalculan, así el impuesto
           // impreso por el proveedor se queda como llegó.
           writes.push({ kind: 'notes', line_id: line.id, notes: m.input.notes as string });
@@ -4514,7 +4585,7 @@ export class PurchaseOrdersService {
               unit_cost: derived.unit_price_net,
               unit_price_net: derived.unit_price_net,
               tax_amount: derived.tax_amount,
-              tax_rate: derived.legacy_tax_rate,
+              tax_rate: stillUnconfirmed ? null : derived.legacy_tax_rate,
               tax_type: derived.legacy_tax_type,
               discount_amount: derived.discount_total,
               ...(price.changed ? { discount_percentage: price.discount_percentage } : {}),
@@ -4531,7 +4602,9 @@ export class PurchaseOrdersService {
                 price.changed ? price.discount_percentage : pricing.exact_percentage,
                 share,
               ),
-              taxes: derived.taxes.map((t) => describeTax({ ...t, tax_rate: t.rate }, quantity)),
+              taxes: stillUnconfirmed
+                ? [UNCONFIRMED_TAX]
+                : derived.taxes.map((t) => describeTax({ ...t, tax_rate: t.rate }, quantity)),
               ...(changesNotes ? { notes: m.input.notes } : {}),
             };
           },
@@ -4619,9 +4692,12 @@ export class PurchaseOrdersService {
             quantity: wanted.quantity,
             unit_cost: derived.unit_price_net,
             ...discountShown(derived, wanted.unit_price, wanted.discount_percentage, share),
-            taxes: derived.taxes.map((t) =>
-              describeTax({ ...t, tax_rate: t.rate }, wanted.quantity),
-            ),
+            taxes:
+              derived.legacy_tax_rate === null
+                ? [UNCONFIRMED_TAX]
+                : derived.taxes.map((t) =>
+                    describeTax({ ...t, tax_rate: t.rate }, wanted.quantity),
+                  ),
             ...(wanted.notes ? { notes: wanted.notes } : {}),
           };
         },

@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { APPROVED_STATE_ARG } from '../interfaces/tool.interface';
 import { createBulkRecipeTools } from './bulk-recipes.tools';
 
@@ -61,6 +62,7 @@ describe('create_recipes', () => {
         existing: [
           ...context.existing,
           ...recipes.map((r) => ({
+            id: r.id,
             product_id: r.product_id,
             product_variant_id: r.product_variant_id,
             is_active: true,
@@ -197,6 +199,35 @@ describe('create_recipes', () => {
       { product_id: 2, ingredients: [{ product_id: 1, quantity: 1 }] },
     ]);
     expect(preview.message).toContain('Limonada: uno de sus ingredientes');
+  });
+
+  it('separa lo rechazado de lo que se cayó, y relee antes de darlo por perdido', async () => {
+    const { signed } = await propose([burger, lemonade]);
+    const save = service.createWithItems.getMockImplementation();
+    service.createWithItems.mockImplementation(async (dto: any, items: any[]) => {
+      if (dto.product_id === 1) throw new BadRequestException('No se puede');
+      await save(dto, items);
+      throw new Error('connection lost');
+    });
+    const answer = await run(signed);
+    expect(answer.recipe_ids).toEqual([50]);
+    expect(answer.summary).toBe('1 de 2 recetas quedaron creadas; 1 no se crearon.');
+    expect(answer.fallaron).toBe('Hamburguesa: No se puede');
+    expect(answer.sin_confirmar).toBeUndefined();
+  });
+
+  it('una caída que no guardó queda sin confirmar, no como «no se creó»', async () => {
+    const { signed } = await propose([burger, lemonade]);
+    const save = service.createWithItems.getMockImplementation();
+    service.createWithItems.mockImplementation(async (dto: any, items: any[]) => {
+      if (dto.product_id === 1) throw new Error('connection lost');
+      return save(dto, items);
+    });
+    const answer = await run(signed);
+    expect(answer.summary).toBe('1 de 2 recetas quedaron creadas; 1 sin confirmar.');
+    expect(answer.sin_confirmar).toContain('Hamburguesa: ');
+    expect(answer.fallaron).toBeUndefined();
+    expect(answer.next_step).toContain('Recetas');
   });
 
   it('repetir la misma aprobación no crea otra', async () => {

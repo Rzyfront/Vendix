@@ -96,6 +96,7 @@ beforeEach(() => {
     'store:kds:update',
     'store:kds:create',
     'store:kds:delete',
+    'store:membership_plans:create',
     'store:membership_plans:update',
     'store:lodging:inventory:write',
   ];
@@ -455,6 +456,39 @@ describe('planes de membresía', () => {
     expect(row).toMatchObject({ access_limit_per_period: null, class_limit_per_period: 4 });
     await undo();
     expect(row).toMatchObject({ access_limit_per_period: 12, class_limit_per_period: null });
+  });
+});
+
+describe('planes de membresía: el precio es lo que se cobra', () => {
+  const NOTICE = 'se cobra este valor, sin sumar impuesto';
+  const save = () =>
+    pick(
+      createMembershipPlanListTools({
+        membershipPlansService: {
+          findAll: async () => ({
+            data: [{ id: 1, name: 'Mensual', code: 'M', price: 90000, is_active: true }],
+            meta: { total: 1 },
+          }),
+        } as never,
+        lookups,
+        moduleGate,
+      }),
+      'save_membership_plans',
+    );
+
+  it.each([
+    ['crear', { name: 'Trimestral', code: 'T', price: 240000 }, 'Trimestral'],
+    ['cambiar el precio', { id: 1, price: 100000 }, 'Mensual'],
+    ['elegir el servicio', { id: 1, product_id: 1 }, 'Mensual'],
+  ])('al %s la tarjeta avisa que no se suma impuesto', async (_name, item, plan) => {
+    const card = await preview(save(), item);
+    expect(card.status).toBe('warning');
+    expect(card.message).toContain(`${plan}: ${NOTICE}`);
+  });
+
+  it('si no toca el precio ni el servicio, no avisa', async () => {
+    const card = await preview(save(), { id: 1, duration_days: 31 });
+    expect(card.message ?? '').not.toContain(NOTICE);
   });
 });
 

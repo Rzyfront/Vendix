@@ -4,6 +4,7 @@ import {
   fakeStore,
   INC_8,
   IVA_19,
+  IVA_5,
   organizationTax,
   product,
   stateOf,
@@ -167,16 +168,38 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
       expect(item).toMatchObject({ change: null, doubt_for: 'tienda' });
     });
 
-    it('un plato de restaurante sin impuesto recibe consumo', async () => {
-      const store = fakeStore(
-        [product(1, 'Bandeja de la casa', null, { product_type: 'prepared' })],
-        { industries: ['restaurant'] },
-      );
-      const [item] = (await store.review.review()).items;
-      expect(item.suggestion?.code).toBe('RESTAURANTE');
-      expect(
-        item.change?.after.assignments[0].tax_category_id ?? item.doubt,
-      ).toBeTruthy();
+    describe('un plato de restaurante sin impuesto', () => {
+      const dish = () =>
+        fakeStore(
+          [product(1, 'Bandeja de la casa', null, { product_type: 'prepared' })],
+          { industries: ['restaurant'] },
+        );
+
+      it('pregunta antes por la franquicia y no lo cambia', async () => {
+        const [item] = (await dish().review.review()).items;
+        expect(item).toMatchObject({
+          suggestion: { code: 'RESTAURANTE' },
+          change: null,
+          doubt_for: 'tienda',
+          asks_business: true,
+        });
+        expect(item.doubt).toContain('franquicia');
+      });
+
+      it('confirmado, recibe consumo del 8 %', async () => {
+        const { items } = await dish().review.evaluateProposals([
+          {
+            product_id: 1,
+            fiscal_category_code: 'RESTAURANTE',
+            confidence: 'media',
+            condition_ok: true,
+          },
+        ]);
+        expect(items[0].doubt).toBeNull();
+        expect(items[0].change?.after.assignments).toEqual([
+          expect.objectContaining({ tax_category_id: INC_8.id }),
+        ]);
+      });
     });
   });
 
@@ -583,6 +606,27 @@ describe('ProductTaxReviewService (QUI-1209)', () => {
       expect(await reverted()).toBe(false);
       await store.review.revertBatch(BATCH);
       expect(await reverted()).toBe(true);
+    });
+
+    it('si alguien lo cambió a mano entre dos pasadas del lote, vuelve a ESE impuesto', async () => {
+      const store = fakeStore([product(1, 'Queso campesino', IVA_19)]);
+      const sameBatch = async () =>
+        store.review.apply(await changesOf(store), { via: 'vex', batch_id: BATCH });
+      await sameBatch(); // 19 % → exento
+      await store.update(
+        1,
+        {
+          tax_category_ids: [IVA_5.id],
+          tax_inclusive_map: { [IVA_5.id]: true },
+          iva_excluded: false,
+          fiscal_category_code: null,
+        },
+        { tax_change: { via: 'manual' } },
+      );
+      const byHand = store.products.map(stateOf);
+      await sameBatch(); // 5 % → exento
+      expect(await store.review.revertBatch(BATCH)).toMatchObject({ applied: 1 });
+      expect(store.products.map(stateOf)).toEqual(byHand);
     });
 
     it('un cambio a mano de un solo producto también se deshace', async () => {
