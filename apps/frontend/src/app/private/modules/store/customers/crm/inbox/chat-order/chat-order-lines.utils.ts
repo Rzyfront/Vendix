@@ -1,3 +1,4 @@
+import type { PriceTier } from '../../../../price-tiers/interfaces';
 import type { ChatOrderCandidate, ChatOrderDraftLine, ChatOrderMatchStatus } from './chat-order.interface';
 
 /** Weight or measure typed by the person for a product sold that way. */
@@ -30,6 +31,8 @@ export interface ChatOrderLine {
   /** What was read or typed; see `lineNote` for the one that is saved. */
   note: string;
   measure: ChatOrderMeasure | null;
+  /** Price tier of the customer the person applied; it survives a new reading. */
+  price_tier: PriceTier | null;
   touched: ChatOrderField[];
 }
 
@@ -41,9 +44,13 @@ const norm = (text: string | null | undefined): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
-/** The best candidate comes chosen; without candidates the person chooses. */
+/** Under this match the options are shown, but the person chooses. */
+const MIN_CHOSEN_SCORE = 65;
+
+/** The best candidate comes chosen when it looks enough like what was asked. */
 export function lineFromDraft(draft: ChatOrderDraftLine): ChatOrderLine {
-  const best = draft.candidates[0];
+  const [first] = draft.candidates;
+  const best = first && first.score >= MIN_CHOSEN_SCORE ? first : undefined;
   return {
     key: draft.key,
     manual: false,
@@ -61,6 +68,7 @@ export function lineFromDraft(draft: ChatOrderDraftLine): ChatOrderLine {
     quantity: Math.max(1, draft.quantity || 1),
     note: draft.note ?? '',
     measure: null,
+    price_tier: null,
     touched: [],
   };
 }
@@ -84,6 +92,7 @@ export function manualLine(key: string): ChatOrderLine {
     quantity: 1,
     note: '',
     measure: null,
+    price_tier: null,
     touched: [],
   };
 }
@@ -136,6 +145,18 @@ function sameRequest(line: ChatOrderLine, draft: ChatOrderDraftLine): number {
   return best !== undefined && best === (line.candidates[0]?.product_id ?? line.product_id) ? 1 : 0;
 }
 
+/** Tells apart two requests of the same product («sin cebolla» and «con todo»). */
+function sameDetails(line: ChatOrderLine, draft: ChatOrderDraftLine): number {
+  const list = (texts: string[]) => texts.map(norm).sort().join('|');
+  return (
+    2 * Number(norm(line.phrase) === norm(draft.phrase)) +
+    2 * Number(norm(line.note) === norm(draft.note)) +
+    Number(norm(line.variant_text) === norm(draft.variant_text)) +
+    Number(list(line.additions) === list(draft.additions)) +
+    Number(line.quantity === draft.quantity)
+  );
+}
+
 /**
  * New reading over the lines on screen: every field the person changed stays,
  * the rest takes the new value («mejor tres» updates the quantity). Lines the
@@ -146,27 +167,39 @@ export function mergeLines(
   removed: ChatOrderLine[],
   drafts: ChatOrderDraftLine[],
 ): ChatOrderLine[] {
-  const pending = [...current];
-  const gone = [...removed];
-  const take = (pool: ChatOrderLine[], draft: ChatOrderDraftLine, min: number) => {
-    let index = -1;
-    let score = min - 1;
-    pool.forEach((line, i) => {
-      const value = sameRequest(line, draft);
-      if (value > score) [index, score] = [i, value];
+  const pairs = drafts.flatMap((draft) => {
+    const pair = (line: ChatOrderLine, gone: boolean) => ({
+      line,
+      gone,
+      draft,
+      same: sameRequest(line, draft),
+      details: sameDetails(line, draft),
     });
-    return index < 0 ? null : pool.splice(index, 1)[0];
-  };
-
-  const read: ChatOrderLine[] = [];
-  for (const draft of drafts) {
-    // Only the very same request of the same message counts as removed.
-    if (take(gone, draft, 3)) continue;
-    const line = lineFromDraft(draft);
-    const before = take(pending, draft, 1);
-    read.push(before ? keepTouched(line, before) : line);
+    return [
+      ...current.map((line) => pair(line, false)).filter(({ same }) => same > 0),
+      // Only the very same request of the same message counts as removed.
+      ...removed.map((line) => pair(line, true)).filter(({ same }) => same === 3),
+    ];
+  });
+  // The closest pairs first, so each request finds its own line.
+  pairs.sort((a, b) => b.same - a.same || b.details - a.details);
+  const matched = new Map<ChatOrderDraftLine, { line: ChatOrderLine; gone: boolean }>();
+  const used = new Set<ChatOrderLine>();
+  for (const { line, gone, draft } of pairs) {
+    if (used.has(line) || matched.has(draft)) continue;
+    used.add(line);
+    matched.set(draft, { line, gone });
   }
-  const kept = pending.filter((line) => line.manual || line.touched.length > 0);
+
+  const read = drafts.flatMap((draft) => {
+    const before = matched.get(draft);
+    if (before?.gone) return [];
+    const line = lineFromDraft(draft);
+    return [before ? keepTouched(line, before.line) : line];
+  });
+  const kept = current.filter(
+    (line) => !used.has(line) && (line.manual || line.touched.length > 0),
+  );
   return uniqueKeys([...read, ...kept]);
 }
 
@@ -189,6 +222,7 @@ function keepTouched(line: ChatOrderLine, before: ChatOrderLine): ChatOrderLine 
     ...(has('quantity') ? { quantity: before.quantity } : {}),
     ...(has('note') ? { note: before.note } : {}),
     measure: productId === before.product_id ? before.measure : null,
+    price_tier: before.price_tier,
     touched: before.touched,
   };
 }

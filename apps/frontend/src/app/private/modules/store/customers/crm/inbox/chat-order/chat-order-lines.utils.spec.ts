@@ -66,6 +66,28 @@ describe('chat order lines (QUI-1312)', () => {
     expect(mergeLines([], [line], [draftLine(), again]).map((l) => l.phrase)).toEqual(['y otra hamburguesa']);
   });
 
+  it('of two equal products only the removed one stays out', () => {
+    const onion = draftLine({ phrase: 'una sin cebolla', quantity: 1 });
+    const full = draftLine({ key: '10-1', phrase: 'una con todo', note: 'con todo', quantity: 1 });
+    const again = mergeLines([lineFromDraft(onion)], [lineFromDraft(full)], [onion, full]);
+    expect(again.map((l) => l.note)).toEqual(['sin cebolla']);
+    const other = mergeLines([lineFromDraft(full)], [lineFromDraft(onion)], [onion, full]);
+    expect(other.map((l) => l.note)).toEqual(['con todo']);
+  });
+
+  it('a weak match shows its options without choosing one', () => {
+    const [first] = draftLine().candidates;
+    const line = lineFromDraft(draftLine({ candidates: [{ ...first, score: 46 }] }));
+    expect(line.product_id).toBeNull();
+    expect(line.candidates.length).toBe(1);
+  });
+
+  it('the price tier applied by hand survives a new reading', () => {
+    const tier = { id: 7, name: 'Mayorista' } as ReturnType<typeof lineFromDraft>['price_tier'];
+    const line = { ...lineFromDraft(draftLine()), price_tier: tier };
+    expect(mergeLines([line], [], [draftLine({ quantity: 3 })])[0].price_tier).toBe(tier);
+  });
+
   it('lines added by hand stay; untouched lines of a removed message leave', () => {
     const manual = withProduct(manualLine('manual-1'), 9);
     const merged = mergeLines([lineFromDraft(draftLine()), manual], [], []);

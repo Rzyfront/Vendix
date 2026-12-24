@@ -1,11 +1,12 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { isFreeService } from '../../../../../../../shared/utils/free-service.util';
 import { optionUnitDelta, sumOptionDeltaParts } from '../../../../../../../shared/utils/option-pricing.util';
-import type { AddToCartRequest } from '../../../../pos/models/cart.model';
+import type { AddToCartRequest, CartItem } from '../../../../pos/models/cart.model';
 import type { PosCustomer } from '../../../../pos/models/customer.model';
 import { PosApiService } from '../../../../pos/services/pos-api.service';
 import { PosCartService } from '../../../../pos/services/pos-cart.service';
@@ -26,6 +27,9 @@ import {
   weighMaxFor,
 } from '../../../../pos/utils/manual-weigh.util';
 import { posProductNeedsSchedule } from '../../../../pos/utils/pos-service-schedule.util';
+import { acceptsTier } from '../../../../pos/utils/customer-tier-prompt.util';
+import type { PriceTier } from '../../../../price-tiers/interfaces';
+import { PriceTierCacheService } from '../../../../price-tiers/services/price-tier-cache.service';
 import { ChatOrderLine, ChatOrderMeasure, lineNote } from './chat-order-lines.utils';
 
 export type ChatOrderIssueKind = 'product' | 'variant' | 'options' | 'measure' | 'blocked';
@@ -41,6 +45,8 @@ export interface ChatOrderPricedLine {
   /** Warning that does not stop the order (sells below the stock). */
   warning: string | null;
   total: number | null;
+  /** Name of the price tier its price has. */
+  tier: string | null;
 }
 
 /** How the product is captured: by units, by its sale unit or by weight. */
@@ -63,6 +69,8 @@ export class ChatOrderCartService {
   private readonly settings = inject(StoreSettingsFacade);
   private readonly menuFilter = inject(MenuFilterService);
   private readonly money = inject(CurrencyFormatService);
+  private readonly auth = inject(AuthFacade);
+  private readonly tiers = inject(PriceTierCacheService);
 
   readonly state = this.cart.cartState.asReadonly();
   readonly total = computed(() => this.state().summary?.total ?? 0);
@@ -72,6 +80,19 @@ export class ChatOrderCartService {
   private readonly captures = signal<ReadonlyMap<number, Capture>>(new Map());
   private readonly failedGroups = signal<ReadonlySet<number>>(new Set());
   private promotions: unknown[] | null = null;
+  /** Each item of the cart with the lines of the screen it joins. */
+  private readonly placed = signal<ReadonlyArray<{ item: CartItem; keys: string[] }>>([]);
+
+  /** Same rule as the register. */
+  readonly canApplyTier = computed(
+    () =>
+      this.auth.hasPermission('store:products:apply_pricing_tier') ||
+      this.auth.hasAnyRole(['super_admin', 'SUPER_ADMIN']),
+  );
+  /** Items for the price tier windows of the POS, each with the key of its line. */
+  readonly tierItems = computed<CartItem[]>(() =>
+    this.placed().map(({ item, keys }) => ({ ...item, id: keys[0] })),
+  );
 
   product(id: number | null): Product | null {
     return id === null ? null : (this.products().get(id) ?? null);
@@ -123,9 +144,31 @@ export class ChatOrderCartService {
       [...new Set(ids)].map(async (id) => {
         const product = this.product(id);
         if (!product) return;
-        await Promise.all([this.loadCapture(id, product), this.loadGroups(id, product)]);
+        await Promise.all([
+          this.loadCapture(id, product),
+          this.loadGroups(id, product),
+          this.loadTierPrices(id, product),
+        ]);
       }),
     );
+  }
+
+  /** The tier while it is still active, with its prices for these lines ready. */
+  async activeTier(id: number, lines: ChatOrderLine[]): Promise<PriceTier | null> {
+    const tiers = await firstValueFrom(this.tiers.getActiveTiers());
+    await Promise.all(
+      lines.map(async ({ product_id }) => {
+        const product = this.product(product_id);
+        if (product) await this.loadTierPrices(Number(product.id), product);
+      }),
+    );
+    return tiers.find((tier) => Number(tier.id) === id) ?? null;
+  }
+
+  /** These lines and the ones that go in the same item of the cart. */
+  joinedKeys(keys: string[]): ReadonlySet<string> {
+    const joined = this.placed().filter((group) => group.keys.some((key) => keys.includes(key)));
+    return new Set([...keys, ...joined.flatMap((group) => group.keys)]);
   }
 
   /** Same list the POS cart applies; without it the server still charges right. */
@@ -157,7 +200,7 @@ export class ChatOrderCartService {
     const groups: Array<{ request: AddToCartRequest; lines: ChatOrderLine[] }> = [];
     for (const line of lines) {
       const issue = this.issueOf(line);
-      result.set(line.key, { issue, warning: null, total: null });
+      result.set(line.key, { issue, warning: null, total: null, tier: null });
       if (issue) continue;
       const request = this.toRequest(line);
       const twin = line.measure
@@ -168,6 +211,11 @@ export class ChatOrderCartService {
     }
 
     const placed: Array<{ id: string; lines: ChatOrderLine[] }> = [];
+    const block = (blocked: ChatOrderLine[], text: string, tier: string | null = null) => {
+      for (const { key } of blocked) {
+        result.set(key, { issue: { kind: 'blocked', text }, warning: null, total: null, tier });
+      }
+    };
     // The cart puts the newest line first: added backwards it reads in order.
     for (const { request, lines: twins } of groups.reverse()) {
       const before = new Set(this.state().items.map((item) => item.id));
@@ -176,31 +224,67 @@ export class ChatOrderCartService {
         .subscribe({
           next: (state) => {
             const added = state.items.find((item) => !before.has(item.id));
-            if (added) placed.push({ id: added.id, lines: twins });
+            if (!added) return;
+            const problem = this.applyTier(added, twins);
+            if (problem) {
+              this.cart.removeFromCart(added.id).subscribe();
+              // The tier stays in sight: taking it off is a way out.
+              block(twins, problem, tierOf(twins)?.name);
+            } else placed.push({ id: added.id, lines: twins });
           },
-          error: (error: unknown) => {
-            const text = error instanceof Error ? error.message : 'No se pudo agregar el producto.';
-            for (const line of twins) {
-              result.set(line.key, { issue: { kind: 'blocked', text }, warning: null, total: null });
-            }
-          },
+          error: (error: unknown) =>
+            block(twins, error instanceof Error ? error.message : 'No se pudo agregar el producto.'),
         });
     }
     if (this.promotions?.length && this.state().items.length) {
       this.cart.applyPromotions(this.promotions).subscribe();
     }
 
+    const items: Array<{ item: CartItem; keys: string[] }> = [];
     for (const { id, lines: twins } of placed) {
       const item = this.state().items.find((candidate) => candidate.id === id);
       if (!item) continue;
+      items.push({ item, keys: twins.map(({ key }) => key) });
       const units = twins.reduce((sum, line) => sum + line.quantity, 0);
       const warning = this.cart.getOversellWarningForItem(item);
       for (const line of twins) {
         const share = twins.length === 1 ? 1 : line.quantity / units;
-        result.set(line.key, { issue: null, warning, total: item.totalPrice * share });
+        result.set(line.key, {
+          issue: null,
+          warning,
+          total: item.totalPrice * share,
+          tier: item.applied_price_tier_name ?? null,
+        });
       }
     }
+    this.placed.set(items.reverse());
     return result;
+  }
+
+  /**
+   * Price tier of the lines on their item, with the calculation of the POS.
+   * Returns why the item cannot be sold like that: a line never goes in with
+   * a price or a quantity different from the one the person sees.
+   */
+  private applyTier(item: CartItem, lines: ChatOrderLine[]): string | null {
+    const tier = tierOf(lines);
+    if (!tier || !acceptsTier(item, Number(tier.id))) return null;
+    let problem: string | null = 'El precio de la tarifa todavía está cargando.';
+    // Its prices were loaded with the product, so it answers right away.
+    this.cart
+      .applyTierToCartItems([item.id], tier)
+      .subscribe({
+        next: (state) => {
+          const quantity = state.items.find(({ id }) => id === item.id)?.quantity;
+          problem =
+            quantity === item.quantity ? null : `No hay existencias para la tarifa ${tier.name}.`;
+        },
+        error: (error: unknown) => {
+          problem = error instanceof Error ? error.message : 'No se pudo aplicar la tarifa.';
+        },
+      })
+      .unsubscribe();
+    return problem;
   }
 
   /** Cart lines the kitchen never prepares from an order (they leave the stock). */
@@ -380,6 +464,11 @@ export class ChatOrderCartService {
     this.captures.update((map) => new Map(map).set(id, capture));
   }
 
+  private async loadTierPrices(id: number, product: Product): Promise<void> {
+    if (!this.canApplyTier() || product.has_multiple_price_tiers !== true) return;
+    await firstValueFrom(this.tiers.getProductOverrides(id));
+  }
+
   private async loadGroups(id: number, product: Product): Promise<void> {
     if (this.groups().has(id)) return;
     const applies =
@@ -438,6 +527,9 @@ function joinedNote(lines: ChatOrderLine[]): string | undefined {
     .map(({ quantity, note }) => `${quantity}: ${note}`)
     .join(' · ');
 }
+
+const tierOf = (lines: ChatOrderLine[]): PriceTier | null =>
+  lines.find((line) => line.price_tier)?.price_tier ?? null;
 
 const tracksStock = (product: Product): boolean =>
   product.effective_track_inventory !== false && product.track_inventory !== false;

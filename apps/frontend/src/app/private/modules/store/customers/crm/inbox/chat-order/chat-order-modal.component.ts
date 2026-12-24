@@ -34,6 +34,8 @@ import { formatStockWarningSummary } from '../../../../../../../core/utils/stock
 import { StoreContextService } from '../../../../../../../core/services/store-context.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { PosCustomerTierButtonComponent } from '../../../../pos/components/pos-customer-tier-button.component';
+import { PosCustomerTierModalComponent } from '../../../../pos/components/pos-customer-tier-modal.component';
 import { PosCustomerSelectorComponent } from '../../../../pos/components/pos-customer-selector/pos-customer-selector.component';
 import { PosOptionSelectorComponent } from '../../../../pos/components/pos-option-selector/pos-option-selector.component';
 import { PosVariantSelectorComponent } from '../../../../pos/components/pos-variant-selector/pos-variant-selector.component';
@@ -47,6 +49,13 @@ import type { PosOptionSelection } from '../../../../pos/services/pos-product-op
 import type { PosProductVariant } from '../../../../pos/services/pos-product.service';
 import { PosRestaurantIntegrationService } from '../../../../pos/services/pos-restaurant-integration.service';
 import { PosShippingService } from '../../../../pos/services/pos-shipping.service';
+import {
+  CustomerTierPrompt,
+  CustomerTierRef,
+  customerTierPrompt,
+  followUpRestorePrompt,
+} from '../../../../pos/utils/customer-tier-prompt.util';
+import type { PriceTier } from '../../../../price-tiers/interfaces';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { KitchenTicketPrintService } from '../../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { CustomerModalComponent } from '../../../components/customer-modal/customer-modal.component';
@@ -77,7 +86,7 @@ import {
   withProduct,
 } from './chat-order-lines.utils';
 import { ChatOrderPaymentsComponent } from './chat-order-payments.component';
-import type { ChatOrderDraft, ChatOrderRef, CreateChatOrderResult } from './chat-order.interface';
+import type { ChatOrderAiStatus, ChatOrderDraft, ChatOrderRef, CreateChatOrderResult } from './chat-order.interface';
 import { MAX_ORDER_MESSAGES, isOrderSource, mediaLabel, mediaOf } from './chat-order-messages.utils';
 
 const ALREADY_EXISTS = 'CRM_INBOX_007';
@@ -110,6 +119,8 @@ type DeliveryMode = 'pickup' | 'delivery';
     ContactMatchModalComponent,
     CustomerModalComponent,
     PosCustomerSelectorComponent,
+    PosCustomerTierButtonComponent,
+    PosCustomerTierModalComponent,
     PosOptionSelectorComponent,
     PosVariantSelectorComponent,
     PosShippingStepComponent,
@@ -153,6 +164,8 @@ export class ChatOrderModalComponent implements OnInit {
   protected readonly selectedIds = signal<number[]>([]);
   /** Messages the proposal on screen was made with. */
   private readonly readIds = signal<number[]>([]);
+  /** The AI already made a proposal: a later failure never replaces it. */
+  private readOnce = false;
   protected readonly addingMessages = signal(false);
   protected readonly chosenMessages = computed(() =>
     this.selectedIds()
@@ -173,13 +186,21 @@ export class ChatOrderModalComponent implements OnInit {
   // ── Proposal ──────────────────────────────────────────────────────────────
   protected readonly loading = signal(true);
   protected readonly draft = signal<ChatOrderDraft | null>(null);
+  /** The last reading failed and the order on screen was left as it was. */
+  private readonly keptAfter = signal<ChatOrderAiStatus | null>(null);
+  protected readonly readStatus = computed(() => this.keptAfter() ?? this.draft()?.ai_status ?? null);
   protected readonly notice = computed(() => {
-    const draft = this.draft();
-    if (this.loading() || !draft || draft.ai_status === 'ok') return null;
-    if (draft.ai_status === 'no_text') {
+    const status = this.readStatus();
+    if (this.loading() || !status || status === 'ok') return null;
+    if (this.keptAfter()) {
+      return status === 'no_balance'
+        ? 'La tienda no tiene saldo de IA. La orden quedó como estaba.'
+        : 'No pudimos leer los mensajes con la IA. La orden quedó como estaba.';
+    }
+    if (status === 'no_text') {
       return 'Los mensajes elegidos no tienen texto para leer. Puedes llenar la orden a mano.';
     }
-    return draft.ai_status === 'no_balance'
+    return status === 'no_balance'
       ? 'La tienda no tiene saldo de IA. Puedes llenar la orden a mano.'
       : 'No pudimos leer los mensajes con la IA. Puedes llenar la orden a mano o volver a intentar.';
   });
@@ -222,6 +243,15 @@ export class ChatOrderModalComponent implements OnInit {
   protected readonly prefill = signal<Partial<CreateCustomerRequest> | null>(null);
   protected readonly matches = signal<CrmContactMatch[]>([]);
   private pendingAddress: AddressPayload | null = null;
+  /** Price tier of the customer, asked and applied as at the register. */
+  protected readonly customerTier = signal<CustomerTierRef | null>(null);
+  protected readonly tierLoading = signal(false);
+  protected readonly tierPrompt = signal<CustomerTierPrompt | null>(null);
+  /** Tier of the customer before this one: its lines are offered to go back. */
+  private previousTier: CustomerTierRef | null = null;
+  private tierCustomer: number | null = null;
+  /** Lines already asked about; the button of the customer stays for them. */
+  private readonly tierAsked = new Set<string>();
   protected readonly noun = computed(() => contactNoun(this.conversation()));
   protected readonly customerName = computed(() => customerDisplayName(this.customer(), 'Cliente'));
   /** Same rule the server applies to an order of the POS. */
@@ -314,7 +344,7 @@ export class ChatOrderModalComponent implements OnInit {
       const lines = this.lines();
       const customer = this.customer();
       const note = this.orderNote();
-      untracked(() => this.priced.set(this.cart.rebuild(lines, customer, note)));
+      untracked(() => this.rebuild(lines, customer, note));
     });
     // Customer of the conversation, also when it is linked while this is open.
     effect(() => {
@@ -322,6 +352,10 @@ export class ChatOrderModalComponent implements OnInit {
       untracked(() => {
         if (id !== null && !this.customerTouched) void this.loadCustomer(id);
       });
+    });
+    effect(() => {
+      const id = this.customer()?.id ?? null;
+      untracked(() => void this.loadCustomerTier(id));
     });
     // Address of the message into the delivery form. It waits a tick because
     // the form first settles on the saved address of its customer.
@@ -371,6 +405,15 @@ export class ChatOrderModalComponent implements OnInit {
       // The window opens anyway: the order can be filled by hand.
       this.draft.update((current) => current ?? emptyDraft(this.conversation().id));
       this.loading.set(false);
+      this.offerTier();
+      return;
+    }
+    const failed = draft.ai_status === 'unavailable' || draft.ai_status === 'no_balance';
+    if (failed && this.readOnce) {
+      // An empty answer is not a new order: what was already made stays whole.
+      this.keptAfter.set(draft.ai_status);
+      this.loading.set(false);
+      this.offerTier();
       return;
     }
     const merged = mergeLines(this.lines(), this.removedLines(), draft.lines);
@@ -390,12 +433,15 @@ export class ChatOrderModalComponent implements OnInit {
     // Edits made while it was reading are not lost.
     this.lines.set(mergeLines(this.lines(), this.removedLines(), draft.lines));
     this.draft.set(draft);
+    this.keptAfter.set(null);
+    if (!failed) this.readOnce = true;
     this.readIds.set(ids);
     this.duplicates.set(null);
     if (!this.noteTouched) this.orderNote.set(draft.order_note ?? '');
     if (!this.deliveryTouched) this.applyDelivery(draft.delivery.type === 'delivery' ? 'delivery' : 'pickup');
     this.applyPayments();
     this.loading.set(false);
+    this.offerTier();
   }
 
   protected toggleMessage(id: number): void {
@@ -575,6 +621,89 @@ export class ChatOrderModalComponent implements OnInit {
     else this.toast.error('No pudimos cargar el cliente. Búscalo para la orden.');
   }
 
+  // ── Price tier of the customer ────────────────────────────────────────────
+  private async loadCustomerTier(id: number | null): Promise<void> {
+    if (id === this.tierCustomer || !this.cart.canApplyTier()) return;
+    this.tierCustomer = id;
+    this.previousTier = this.customerTier() ?? this.previousTier;
+    this.customerTier.set(null);
+    this.tierPrompt.set(null);
+    this.tierAsked.clear();
+    this.tierLoading.set(true);
+    const tier = id ? await firstValueFrom(this.customers.getCustomerPriceTier(id)) : null;
+    if (this.destroyed || id !== this.tierCustomer) return;
+    this.customerTier.set(tier);
+    this.tierLoading.set(false);
+    this.offerTier();
+  }
+
+  /** Same question as the register, once per product, when both are ready. */
+  private offerTier(): void {
+    if (this.loading() || this.tierLoading()) return;
+    this.rebuild(this.lines(), this.customer(), this.orderNote());
+    const prompt = customerTierPrompt({
+      items: this.cart.tierItems().filter(({ id }) => !this.tierAsked.has(id)),
+      previousTier: this.previousTier,
+      nextTier: this.customerTier(),
+      canApplyTier: this.cart.canApplyTier(),
+    });
+    this.previousTier = null;
+    if (!prompt) return;
+    for (const { itemId } of prompt.lines) this.tierAsked.add(itemId);
+    this.tierPrompt.set(prompt);
+  }
+
+  protected dismissTier(): void {
+    this.tierPrompt.set(followUpRestorePrompt(this.tierPrompt(), []));
+  }
+
+  protected async confirmTier(keys: string[]): Promise<void> {
+    const prompt = this.tierPrompt();
+    this.tierPrompt.set(null);
+    if (!prompt || !keys.length) return;
+    if (prompt.mode === 'restore') this.setTier(keys, null);
+    else if (!(await this.applyTier(prompt.tier, keys))) return;
+    this.tierPrompt.set(followUpRestorePrompt(prompt, keys));
+  }
+
+  /** Button next to the customer: every product that accepts it. */
+  protected async applyCustomerTier(): Promise<void> {
+    const tier = this.customerTier();
+    const prompt = customerTierPrompt({
+      items: this.cart.tierItems(),
+      previousTier: null,
+      nextTier: tier,
+      canApplyTier: this.cart.canApplyTier(),
+    });
+    if (tier && prompt) await this.applyTier(tier, prompt.lines.map(({ itemId }) => itemId));
+  }
+
+  /** False when the tier is no longer active or the customer changed meanwhile. */
+  private async applyTier(ref: CustomerTierRef, keys: string[]): Promise<boolean> {
+    if (this.tierLoading()) return false;
+    const customer = this.tierCustomer;
+    this.tierLoading.set(true);
+    const tier = await this.cart.activeTier(
+      ref.id,
+      this.lines().filter((line) => this.cart.joinedKeys(keys).has(line.key)),
+    );
+    if (this.destroyed || customer !== this.tierCustomer) return false;
+    this.tierLoading.set(false);
+    if (!tier) {
+      this.toast.error(`La tarifa ${ref.name} ya no está activa`);
+      return false;
+    }
+    this.setTier(keys, tier);
+    return true;
+  }
+
+  protected setTier(keys: string[], tier: PriceTier | null): void {
+    const joined = this.cart.joinedKeys(keys);
+    this.lines.update((lines) =>
+      lines.map((line) => (joined.has(line.key) ? { ...line, price_tier: tier } : line)),
+    );
+  }
+
   // ── Delivery ──────────────────────────────────────────────────────────────
   protected readonly deliveryOptions: Array<{ mode: DeliveryMode; label: string; icon: string }> = [
     { mode: 'pickup', label: 'Recoger en tienda', icon: 'store' },
@@ -706,7 +835,7 @@ export class ChatOrderModalComponent implements OnInit {
   }
 
   protected async create(confirmDuplicate = false): Promise<void> {
-    if (this.creating() || this.loading() || this.customerLoading()) return;
+    if (this.creating() || this.loading() || this.customerLoading() || this.tierLoading()) return;
     const issue = this.firstIssue();
     if (issue) {
       this.toast.warning(issue.text);
@@ -752,7 +881,7 @@ export class ChatOrderModalComponent implements OnInit {
           ? `Esta orden ya se había creado: ${order.order_number}`
           : `Orden ${order.order_number} creada`,
       );
-      if (!order.replayed && !isDelivery) await this.sendToKitchen(order.order_id);
+      if (order.replayed || !isDelivery) await this.sendToKitchen(order.order_id, order.replayed);
       if (!this.destroyed) this.created.emit(order);
     } catch (error) {
       const { errorCode, details, userMessage } = parseApiError(error);
@@ -769,20 +898,24 @@ export class ChatOrderModalComponent implements OnInit {
 
   /**
    * Same as «Crear orden» at the register: in a restaurant the prepared dishes
-   * of an order without delivery go to the kitchen right away.
+   * of an order without delivery go to the kitchen right away. When the answer
+   * of the creation was lost (`retry`) it sends what had not gone out yet.
    */
-  private async sendToKitchen(orderId: number): Promise<void> {
+  private async sendToKitchen(orderId: number, retry: boolean): Promise<void> {
     if (!this.restaurant.isRestaurantMode()) return;
-    if (!this.lines().some((line) => this.cart.product(line.product_id)?.product_type === 'prepared')) {
+    if (!retry && !this.lines().some((line) => this.cart.product(line.product_id)?.product_type === 'prepared')) {
       return;
     }
     try {
       const order = await firstValueFrom(this.orders.getOrderById(String(orderId)));
+      if (retry && (order.delivery_type !== 'pickup' || order.state === 'cancelled')) return;
       const items = (order.order_items ?? []) as unknown as KitchenItem[];
       const ids = items
         .filter(
           (item) =>
             (item.product?.product_type ?? item.product_type ?? item.item_type) === 'prepared' &&
+            !item.inventory_consumed_at_fire &&
+            !item.skip_kds &&
             !this.cart.leavesFromStock(Number(item.product_id), item.product_variant_id ?? null),
         )
         .map((item) => Number(item.id));
@@ -801,6 +934,10 @@ export class ChatOrderModalComponent implements OnInit {
     return key === null ? null : (this.lines().find((line) => line.key === key) ?? null);
   }
 
+  private rebuild(lines: ChatOrderLine[], customer: PosCustomer | null, note: string): void {
+    this.priced.set(this.cart.rebuild(lines, customer, note));
+  }
+
   /** Products, add-ons or promotions arrived: same lines, new prices. */
   private reprice(): void {
     this.lines.update((lines) => [...lines]);
@@ -813,6 +950,9 @@ interface KitchenItem {
   product_variant_id?: number | null;
   product_type?: string | null;
   item_type?: string | null;
+  /** It already went to the kitchen. */
+  inventory_consumed_at_fire?: boolean | null;
+  skip_kds?: boolean | null;
   product?: { product_type?: string | null } | null;
 }
 

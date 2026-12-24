@@ -68,7 +68,7 @@
           }
         </div>
       }
-      @if (!loading() && (selectionChanged() || draft()?.ai_status === 'unavailable')) {
+      @if (!loading() && (selectionChanged() || readStatus() === 'unavailable')) {
         <div class="mt-2 flex flex-wrap items-center gap-2">
           <app-button
             variant="ai"
@@ -120,6 +120,7 @@
               (variantRequested)="variantFor.set(line.key)"
               (optionsRequested)="askOptions(line)"
               (measureRequested)="askMeasure(line)"
+              (tierRemoved)="setTier([line.key], null)"
             ></app-crm-chat-order-line>
           } @empty {
             <p class="text-sm text-[var(--color-text-secondary)]" data-testid="no-lines">
@@ -175,6 +176,13 @@
                 {{ c.document_number || '' }} {{ c.phone || c.email || '' }}
               </p>
             </div>
+            <app-pos-customer-tier-button
+              size="md"
+              [items]="cart.tierItems()"
+              [tier]="customerTier()"
+              [canApplyTier]="cart.canApplyTier()"
+              (apply)="applyCustomerTier()"
+            ></app-pos-customer-tier-button>
             <app-button variant="outline" size="sm" (clicked)="searchingCustomer.set(true)">Cambiar</app-button>
           </div>
         } @else {
@@ -356,7 +364,7 @@
       variant="primary"
       size="md"
       data-testid="create-order"
-      [disabled]="loading() || customerLoading()"
+      [disabled]="loading() || customerLoading() || tierLoading()"
       [loading]="creating()"
       (clicked)="create()"
     >
@@ -403,3 +411,8 @@
   [saving]="savingCustomer()"
   (link)="linkCustomer($event)"
 ></app-crm-contact-match-modal>
+<app-pos-customer-tier-modal
+  [prompt]="tierPrompt()"
+  (confirmed)="confirmTier($event)"
+  (dismissed)="dismissTier()"
+></app-pos-customer-tier-modal>

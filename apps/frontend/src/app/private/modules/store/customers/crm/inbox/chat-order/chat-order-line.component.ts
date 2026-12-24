@@ -67,6 +67,20 @@ import { ChatOrderLine, lineNote, touch, unmatchedRequests } from './chat-order-
       } @else if (priced()?.warning; as warning) {
         <p class="mt-1 break-words text-xs text-warning">{{ warning }}</p>
       }
+      @if (priced()?.tier; as tier) {
+        <p class="mt-1 flex items-center gap-1 text-xs text-[var(--color-text-secondary)]" data-testid="line-tier">
+          <app-icon name="tags" [size]="14" class="shrink-0"></app-icon>
+          <span class="min-w-0 break-words">Tarifa {{ tier }}</span>
+          <button
+            type="button"
+            class="inline-flex min-h-10 items-center px-1 font-semibold text-primary hover:underline sm:min-h-8"
+            data-testid="line-tier-remove"
+            (click)="tierRemoved.emit()"
+          >
+            Quitar
+          </button>
+        </p>
+      }
       @if (product() && missing().length) {
         <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="line-unmatched">
           Sin opción en el catálogo, va en la nota: {{ missing().join(', ') }}
@@ -195,6 +209,7 @@ export class ChatOrderLineComponent {
   readonly variantRequested = output<void>();
   readonly optionsRequested = output<void>();
   readonly measureRequested = output<void>();
+  readonly tierRemoved = output<void>();
 
   protected readonly chip =
     'inline-flex min-h-10 max-w-full items-center gap-1 rounded-full border border-[var(--color-border)] px-3 py-1 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 sm:min-h-8';
@@ -235,7 +250,10 @@ export class ChatOrderLineComponent {
     const line = this.line();
     if (line.manual) return null;
     const candidate = line.candidates.find((c) => c.product_id === line.product_id);
-    if (!candidate) return line.product_id === null ? { sure: false, text: 'No encontrado' } : null;
+    if (!candidate) {
+      if (line.product_id !== null) return null;
+      return { sure: false, text: line.candidates.length ? 'Elige' : 'No encontrado' };
+    }
     const sure = line.status === 'sure' || line.touched.includes('product');
     return { sure, text: sure ? `${candidate.score} %` : `Revisa · ${candidate.score} %` };
   });

@@ -9,7 +9,7 @@ import {
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
 import { StoreContextService } from '../../../../../../../core/services/store-context.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -180,6 +180,10 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let restaurant: { isRestaurantMode: jasmine.Spy; fireOrderItems: jasmine.Spy };
   let created: unknown[];
   let settings: Record<string, unknown>;
+  let permissions: string[];
+  let tiers: Record<number, { id: number; name: string } | null>;
+  let activeTiers: Array<Record<string, unknown>>;
+  let orderExtra: Record<string, unknown>;
   const catalog = [
     product(101, 'Hamburguesa', 20000, { product_type: 'prepared', track_inventory: false }),
     product(102, 'Coca-Cola 400', 5000),
@@ -190,6 +194,12 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   beforeEach(() => {
     ShippingStepStub.only = CALI;
     settings = {};
+    permissions = [];
+    tiers = {};
+    activeTiers = [
+      { id: 7, name: 'Mayorista', adjustment_type: 'percent_discount', adjustment_value: 10, discount_percentage: 10, is_active: true },
+    ];
+    orderExtra = {};
     inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
     inbox.orderDraft.and.returnValue(of(draftOf()));
     inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: false }));
@@ -217,7 +227,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         { provide: CrmInboxService, useValue: inbox },
         { provide: ToastService, useValue: toast },
         { provide: StoreContextService, useValue: { getUserId: () => 8 } },
-        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }), hasPermission: () => false, isOwner: () => false } },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }), hasPermission: (name: string) => permissions.includes(name), hasAnyRole: () => false, isOwner: () => false } },
         {
           provide: StoreSettingsFacade,
           useValue: { settings: () => settings, pos: () => settings['pos'] ?? null, checkout: () => null },
@@ -255,6 +265,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
             buildDraftPayload: (state: ReturnType<PosCartService['cartState']>, _user: number, _alias: undefined, shipping: { deliveryType: string } | null) => ({
               customer_id: state.customer?.id,
               items: state.items.map((i) => ({ product_id: Number(i.product.id), quantity: i.quantity, notes: i.notes })),
+              tiers: state.items.map((i) => i.applied_price_tier_id ?? null),
               ...(shipping ? { delivery_type: shipping.deliveryType } : {}),
             }),
           },
@@ -277,15 +288,16 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
           provide: PosCustomerService,
           useValue: { fetchCustomerById: (id: number) => of({ id, first_name: 'Ana', last_name: 'Ruiz', phone: '300', addresses: [] }) },
         },
-        { provide: CustomersService, useValue: {} },
+        { provide: CustomersService, useValue: { getCustomerPriceTier: (id: number) => of(tiers[id] ?? null) } },
         { provide: PosRestaurantIntegrationService, useValue: restaurant },
         {
           provide: StoreOrdersService,
           useValue: {
             getOrderById: () =>
               of({
+                delivery_type: 'pickup',
                 order_items: [
-                  { id: 500, product_id: 101, product_type: 'prepared' },
+                  { id: 500, product_id: 101, product_type: 'prepared', ...orderExtra },
                   { id: 501, product_id: 102, product_type: 'physical' },
                 ],
               }),
@@ -293,7 +305,10 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
         },
         { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy() } },
         PriceResolverService,
-        { provide: PriceTierCacheService, useValue: {} },
+        {
+          provide: PriceTierCacheService,
+          useValue: { getActiveTiers: () => of(activeTiers), getProductOverrides: () => of([]) },
+        },
         { provide: WithholdingTaxService, useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) } },
         { provide: PosStationBookingService, useValue: {} },
       ],
@@ -438,6 +453,130 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(sent().agreed_payments).toEqual([{ store_payment_method_id: 1 }]);
     expect(sent().sale['delivery_type']).toBe('pickup');
     expect(restaurant.fireOrderItems).toHaveBeenCalledOnceWith(90, [500]);
+  });
+
+  for (const status of ['unavailable', 'no_balance'] as const) {
+    it(`reading again with the AI ${status} leaves the whole order as it was`, async () => {
+      await open();
+      await press('line-candidate', 1);
+      inbox.orderDraft.and.returnValue(
+        of(draftOf({
+          ai_status: status,
+          lines: [],
+          delivery: { type: null, address: null, city: null, phrase: null },
+          payments: [],
+        })),
+      );
+      await press('edit-messages');
+      document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+      await settle();
+      await press('read-again');
+      expect(text('ai-notice')).toContain('quedó como estaba');
+      expect(all('chat-order-line').length).toBe(2);
+      // 2 × 20000 + 9000 + 6000 of shipping.
+      expect(text('order-total')).toContain('55000');
+      expect(all('read-again').length).toBe(1);
+      await press('create-order');
+      expect(sent().message_ids).toEqual([1, 2, 3]);
+      expect(sent().agreed_payments).toEqual([{ store_payment_method_id: 7 }]);
+      expect(sent().sale['delivery_type']).toBe('home_delivery');
+    });
+  }
+
+  describe('price tier of the customer', () => {
+    const TIERED = { has_multiple_price_tiers: true, enabled_price_tier_ids: [7] };
+    const tierModal = () =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>('app-pos-customer-tier-modal button'));
+    const answer = async (label: string) => {
+      tierModal().find((button) => button.textContent?.includes(label))!.click();
+      await settle();
+    };
+
+    beforeEach(() => {
+      Object.assign(catalog[0], TIERED);
+      permissions = ['store:products:apply_pricing_tier'];
+      tiers = { 5: { id: 7, name: 'Mayorista' } };
+    });
+    afterEach(() => {
+      delete (catalog[0] as Record<string, unknown>)['has_multiple_price_tiers'];
+      delete (catalog[0] as Record<string, unknown>)['enabled_price_tier_ids'];
+    });
+
+    it('asks, applies it to what accepts it and keeps it after every change', async () => {
+      await open();
+      await answer('Aplicar a todas');
+      expect(all('line-tier').length).toBe(1);
+      // 2 × 18000 + 5000 + 6000.
+      expect(text('order-total')).toContain('47000');
+      await press('line-candidate', 1);
+      expect(text('order-total')).toContain('51000');
+      inbox.orderDraft.and.returnValue(of(draftOf({ lines: [{ ...draftOf().lines[0], quantity: 3 }, draftOf().lines[1]] })));
+      await press('edit-messages');
+      document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+      await settle();
+      await press('read-again');
+      // 3 × 18000 + 9000 + 6000, without asking again.
+      expect(text('order-total')).toContain('69000');
+      expect(tierModal().some((button) => button.textContent?.includes('Aplicar a todas'))).toBeFalse();
+      await press('create-order');
+      expect(sent().sale['tiers']).toEqual([7, null]);
+    });
+
+    it('«No aplicar» keeps the regular price and the button applies it later', async () => {
+      await open();
+      await answer('No aplicar');
+      expect(text('order-total')).toContain('51000');
+      document.querySelector<HTMLButtonElement>('app-pos-customer-tier-button button')!.click();
+      await settle();
+      expect(text('order-total')).toContain('47000');
+      await press('line-tier-remove');
+      expect(text('order-total')).toContain('51000');
+    });
+
+    it('a tier that is no longer active is said and changes nothing', async () => {
+      activeTiers = [];
+      await open();
+      await answer('Aplicar a todas');
+      expect(toast.error).toHaveBeenCalledWith('La tarifa Mayorista ya no está activa');
+      expect(text('order-total')).toContain('51000');
+    });
+
+    it('a tier that arrives during a reading that fails is offered at the end', async () => {
+      tiers = {};
+      await open();
+      const reading = new Subject<ChatOrderDraft>();
+      inbox.orderDraft.and.returnValue(reading);
+      await press('edit-messages');
+      document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+      await settle();
+      tiers = { 6: { id: 7, name: 'Mayorista' } };
+      fixture.componentRef.setInput('conversation', { ...conversation, customer: { id: 6 } });
+      await press('read-again');
+      reading.next(draftOf({ ai_status: 'unavailable', lines: [] }));
+      reading.complete();
+      await settle();
+      await answer('Aplicar a todas');
+      expect(text('order-total')).toContain('47000');
+    });
+
+    it('without the permission nothing is offered', async () => {
+      permissions = [];
+      await open();
+      expect(document.querySelector('app-pos-customer-tier-button button')).toBeNull();
+      expect(text('order-total')).toContain('51000');
+    });
+  });
+
+  it('a retry whose order already existed sends to the kitchen only what had not gone', async () => {
+    restaurant.isRestaurantMode.and.returnValue(true);
+    inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: true }));
+    await open();
+    await press('create-order');
+    expect(restaurant.fireOrderItems).toHaveBeenCalledOnceWith(90, [500]);
+    restaurant.fireOrderItems.calls.reset();
+    orderExtra = { inventory_consumed_at_fire: true };
+    await press('create-order');
+    expect(restaurant.fireOrderItems).not.toHaveBeenCalled();
   });
 
   it('a chat without customer asks for one before creating', async () => {
