@@ -31,8 +31,8 @@ describe('set_prices', () => {
   });
 
   /** Igual que el servicio: si ya no tiene lo que se leyó, no escribe. */
-  const guard = (row: any, options: any) => {
-    for (const [field, value] of Object.entries(options.expected_values)) {
+  const guard = (row: any, expected: any = {}) => {
+    for (const [field, value] of Object.entries(expected)) {
       if (row[field] !== value) {
         throw new ConflictException('El precio de este producto cambió');
       }
@@ -59,14 +59,16 @@ describe('set_prices', () => {
       }),
       update: jest.fn(async (id: number, dto: any, options: any) => {
         const row = catalog.find((entry) => entry.id === id);
-        guard(row, options);
+        guard(row, options.expected_values);
         Object.assign(row, JSON.parse(JSON.stringify(dto)));
       }),
       updateVariant: jest.fn(async (id: number, dto: any, options: any) => {
-        const variant = catalog
-          .flatMap((row) => row.product_variants)
-          .find((row: any) => row.id === id);
-        guard(variant, options);
+        const owner = catalog.find((row) =>
+          row.product_variants.some((entry: any) => entry.id === id),
+        );
+        const variant = owner.product_variants.find((row: any) => row.id === id);
+        guard(owner, options.expected_product_values);
+        guard(variant, options.expected_values);
         Object.assign(variant, JSON.parse(JSON.stringify(dto)));
       }),
     };
@@ -473,6 +475,52 @@ describe('set_prices', () => {
       catalog[0].sale_price = 8000;
       await run(signed);
       expect(catalog[0].product_variants[0].price_override).toBe(10000);
+    });
+
+    it.each([
+      ['el precio', { base_price: 20000 }],
+      ['la oferta', offer(7000)],
+    ])(
+      'si mientras se guarda cambia %s del producto, la variante que lo hereda no se toca',
+      async (_what, change) => {
+        catalog = [
+          shirt({}, {}, { price_override: 9000 }),
+          product(4, { product_variants: [{ id: 41, name: 'U', price_override: 500 }] }),
+        ];
+        const { signed } = await propose({
+          percent_change: 8,
+          items: [
+            { product_id: 4, product_variant_id: 41 },
+            M,
+            { product_id: 3, product_variant_id: 32 },
+          ],
+        });
+        const save = service.updateVariant.getMockImplementation();
+        service.updateVariant.mockImplementationOnce(async (...args: any[]) => {
+          await save(...args);
+          Object.assign(catalog[0], change);
+        });
+        const answer = await run(signed);
+        expect(answer.summary).toContain('2 de 3');
+        expect(answer.data.fallaron).toContain('Camisa — M');
+        const [m, l] = catalog[0].product_variants;
+        expect(m.price_override).toBeNull();
+        // La que tiene precio propio no depende del producto.
+        expect(l.price_override).toBe(9720);
+      },
+    );
+
+    it('cambia el producto y su variante en la misma lista', async () => {
+      catalog = [shirt({}, {})];
+      const { signed } = await propose({
+        items: [
+          { product_id: 3, new_price: 12000 },
+          { ...M, new_price: 15000 },
+        ],
+      });
+      expect((await run(signed)).summary).toBe('2 de 2 precios quedaron cambiados.');
+      expect(catalog[0].base_price).toBe(12000);
+      expect(catalog[0].product_variants[0].price_override).toBe(15000);
     });
 
     it('la variante con precio propio no depende de la oferta del producto', async () => {

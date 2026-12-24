@@ -268,6 +268,38 @@ describe('ProductVariantService', () => {
         writes ? 1 : 0,
       );
     });
+
+    it('si cambió el precio del producto que la variante hereda, no escribe', async () => {
+      const row = {
+        id: 1,
+        product_id: 10,
+        price_override: null,
+        products: { id: 10, store_id: 7, product_type: 'physical', base_price: 200 },
+      };
+      mockPrismaService.product_variants.findUnique.mockResolvedValue(row);
+      const guardProduct = jest.fn().mockResolvedValue({ count: 0 });
+      (mockPrismaService.products as any).updateMany = guardProduct;
+      const guardVariant = jest.fn().mockResolvedValue({ count: 1 });
+      (mockPrismaService.product_variants as any).updateMany = guardVariant;
+      const read = { base_price: 100, is_on_sale: false, sale_price: null };
+
+      await expect(
+        service.updateVariant(
+          1,
+          { price_override: 108 } as any,
+          undefined,
+          { price_override: null },
+          read,
+        ),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(guardProduct.mock.calls[0][0].where).toEqual({
+        ...read,
+        id: 10,
+        store_id: 7,
+      });
+      expect(guardVariant).not.toHaveBeenCalled();
+      expect(mockPrismaService.product_variants.update).not.toHaveBeenCalled();
+    });
   });
 
   // QUI-1118 — los endpoints sueltos de variante validaban el SKU pero no el

@@ -7135,14 +7135,18 @@ export class ProductsService {
   async updateVariant(
     variantId: number,
     updateVariantDto: UpdateProductVariantDto,
-    options?: { expected_values?: OptimisticExpectedValues },
+    options?: {
+      expected_values?: OptimisticExpectedValues;
+      expected_product_values?: OptimisticExpectedValues;
+    },
   ) {
-    if (options?.expected_values) {
+    if (options?.expected_values || options?.expected_product_values) {
       return this.productVariantService.updateVariant(
         variantId,
         updateVariantDto,
         undefined,
         options.expected_values,
+        options.expected_product_values,
       );
     }
     return this.productVariantService.updateVariant(

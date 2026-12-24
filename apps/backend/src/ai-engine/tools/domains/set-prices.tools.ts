@@ -72,6 +72,8 @@ interface PriceLine {
   rates: ReturnType<typeof extractTypedRates>;
   /** Lo que debe seguir igual en la fila para poder escribir. */
   expected: ExpectedPrice;
+  /** Si la variante hereda, lo que cobra sale del producto: también se compara. */
+  expectedProduct?: ExpectedPrice;
   /** Presentaciones con precio fijo, que no se mueven con este cambio. */
   ownPriced: string[];
   /** Sigue cobrando su precio de oferta aunque cambie el normal. */
@@ -325,6 +327,14 @@ function planItem(
       ...(variant ? { price_override: override } : { base_price: base }),
       ...(applyTo === 'sale' && { is_on_sale: onSale, sale_price: sale }),
     },
+    ...(variant &&
+      !override && {
+        expectedProduct: {
+          base_price: base,
+          is_on_sale: product.is_on_sale ?? null,
+          sale_price: toNumberOrNull(product.sale_price),
+        },
+      }),
     ownPriced: (product.price_tier_overrides ?? [])
       .filter(
         (row: any) =>
@@ -561,12 +571,14 @@ export function createSetPricesTools(
     data: Record<string, unknown>,
     /** Si otra persona lo cambió mientras tanto, no se escribe. */
     expected: ExpectedPrice,
+    expectedProduct?: ExpectedPrice,
   ): Promise<void> {
     if (line.variantId) {
       const checked = toValidatedDto(UpdateProductVariantDto, data);
       if (!checked.ok) throw new BadRequestException(checked.message);
       await productsService.updateVariant(line.variantId, checked.dto, {
         expected_values: expected,
+        ...(expectedProduct && { expected_product_values: expectedProduct }),
       });
       return;
     }
@@ -616,7 +628,13 @@ export function createSetPricesTools(
     const failed: SetAside[] = [];
     // Una falla que no sea un rechazo pudo alcanzar a guardar.
     let certain = true;
-    for (const line of plan.lines) {
+    // Variantes primero: si la lista también cambia su producto, ese cambio
+    // propio no debe confundirse con el de otra persona.
+    const ordered = [
+      ...plan.lines.filter((line) => line.variantId),
+      ...plan.lines.filter((line) => !line.variantId),
+    ];
+    for (const line of ordered) {
       if (signal?.aborted) {
         failed.push({ label: line.label, reason: INTERRUPTED });
         continue;
@@ -630,6 +648,7 @@ export function createSetPricesTools(
               ? { price_override: line.to }
               : { base_price: line.to },
           line.expected,
+          line.expectedProduct,
         );
         applied.push(line);
       } catch (error) {
