@@ -9,10 +9,14 @@ import {
   SettlementCalculation,
   SettlementCalculationStep,
 } from './interfaces/settlement-calculation.interface';
-import { resolveSettlementLegalValues } from './settlement-legal-values';
+import {
+  PublishedLegalValues,
+  resolveSettlementLegalValues,
+} from './settlement-legal-values';
 import {
   averageSalary,
   monthsBefore,
+  SalaryAverage,
   salaryChangedWithin,
   SalaryPeriod,
   withinContract,
@@ -30,6 +34,8 @@ interface SettlementCalculationParams {
   termination_reason: string;
   contract_type: string;
   rules: PayrollRules;
+  /** Legal figures published for the termination year, when there are any. */
+  published_legal_values?: PublishedLegalValues | null;
   pending_salary_days?: number;
   /**
    * Vacation days already ENJOYED but still unpaid (paid as salary, so they
@@ -46,7 +52,8 @@ interface SettlementCalculationParams {
 
 interface SalaryBase {
   amount: number;
-  averaged: boolean;
+  /** Payroll average behind the amount; null = last salary. */
+  average: SalaryAverage | null;
 }
 
 interface IndemnificationResult {
@@ -59,6 +66,8 @@ interface IndemnificationResult {
 const MONEY = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 });
 const money = (value: number): string => `$${MONEY.format(value)}`;
 const num = (value: number): string => MONEY.format(value);
+const isPartial = (average: SalaryAverage | null): average is SalaryAverage =>
+  average !== null && average.days_used < average.window_days;
 
 @Injectable()
 export class SettlementCalculationService {
@@ -104,11 +113,15 @@ export class SettlementCalculationService {
     const warnings: string[] = [];
     const is_integral = salary_type === 'integral';
     const year = termination_date.getUTCFullYear();
-    const legal = resolveSettlementLegalValues(year, rules);
+    const legal = resolveSettlementLegalValues(
+      year,
+      rules,
+      params.published_legal_values,
+    );
 
     if (legal.unverified) {
       warnings.push(
-        `Vendix no tiene cargado el decreto de salario mínimo y auxilio de transporte de ${year}. Se usó ${money(legal.minimum_wage)} y ${money(legal.transport_subsidy)}: confírmalos antes de aprobar.`,
+        `Vendix no tiene cargado el decreto de salario mínimo y auxilio de transporte de ${year}. Se usó ${money(legal.minimum_wage)} y ${money(legal.transport_subsidy)}: hay que confirmarlos.`,
       );
     }
 
@@ -166,6 +179,19 @@ export class SettlementCalculationService {
       base_salary + (last_year?.commissions ?? 0) + (last_year?.overtime ?? 0),
     );
 
+    // A bonus of the only month in Vendix must not pass for a yearly average.
+    const partial_average = [
+      (last_year?.commissions ?? 0) + (last_year?.overtime ?? 0) > 0
+        ? last_year
+        : null,
+      ...(is_integral ? [] : [severance_salary.average, bonus_salary.average]),
+    ].find(isPartial);
+    if (partial_average) {
+      warnings.push(
+        `El promedio salarial usa solo ${num(partial_average.days_used)} de los ${num(partial_average.window_days)} días del período: los demás no tienen nómina aprobada en Vendix. Puede salir más alto o más bajo que el real: compáralo con lo pagado en esos días.`,
+      );
+    }
+
     const subsidy_limit =
       legal.minimum_wage * rules.transport_subsidy_threshold;
     const subsidyFor = (salary: number): number =>
@@ -202,7 +228,7 @@ export class SettlementCalculationService {
         legal.minimum_wage * SettlementCalculationService.INTEGRAL_MIN_SMMLV;
       if (base_salary < integral_minimum) {
         warnings.push(
-          `El salario integral no puede ser menor a 13 salarios mínimos (${money(integral_minimum)} en ${year}). Si el salario es ordinario, corrige la ficha del empleado y recalcula.`,
+          `El salario integral no puede ser menor a 13 salarios mínimos (${money(integral_minimum)} en ${year}). Revisa el tipo de salario en la ficha del empleado.`,
         );
       }
     } else {
@@ -239,7 +265,7 @@ export class SettlementCalculationService {
     steps.push({
       concept: 'vacation',
       amount: vacation,
-      explanation: `${this.describeVariableBase(base_salary, vacation_base)} ÷ 30 × ${num(vacation_days_pending)} días pendientes (${num(vacation_days_accrued)} causados menos ${num(vacation_days_taken)} ya disfrutados). No lleva auxilio de transporte.`,
+      explanation: `${this.describeVariableBase(base_salary, vacation_base, last_year)} ÷ 30 × ${num(vacation_days_pending)} días pendientes (${num(vacation_days_accrued)} causados menos ${num(vacation_days_taken)} ya disfrutados). No lleva auxilio de transporte.`,
       legal_basis: 'CST art. 186, 189 y 192; Ley 995 de 2005',
     });
     if (vacation_days_taken > vacation_days_accrued) {
@@ -248,7 +274,7 @@ export class SettlementCalculationService {
       );
     } else if (vacation_days_taken === 0 && days_worked > 360) {
       warnings.push(
-        'No hay vacaciones disfrutadas registradas, así que se pagan las de todo el contrato. Si el empleado ya disfrutó días, cancela esta liquidación y créala de nuevo indicándolos.',
+        'No hay vacaciones disfrutadas registradas, así que se pagan las de todo el contrato. Confirma si el empleado ya disfrutó días.',
       );
     }
 
@@ -280,6 +306,7 @@ export class SettlementCalculationService {
     const indemnification = this.calculateIndemnification({
       monthly_base: indemnification_base,
       base_salary,
+      last_year,
       days_worked,
       termination_date,
       termination_reason,
@@ -343,12 +370,12 @@ export class SettlementCalculationService {
     // ── What this settlement does not cover ──
     if (contract_type === 'service') {
       warnings.push(
-        'El contrato es de prestación de servicios: por regla general no genera prestaciones, vacaciones ni indemnización. Confirma con tu contador antes de aprobar.',
+        'El contrato es de prestación de servicios: por regla general no genera prestaciones, vacaciones ni indemnización. Confírmalo con tu contador.',
       );
     }
     if (contract_type === 'apprentice') {
       warnings.push(
-        'Contrato de aprendizaje: las prestaciones corresponden a la fase práctica o a la formación dual, no a la fase lectiva (Ley 2466 de 2025 art. 21). Confirma la fase con tu contador antes de aprobar.',
+        'Contrato de aprendizaje: las prestaciones corresponden a la fase práctica o a la formación dual, no a la fase lectiva (Ley 2466 de 2025 art. 21). Confirma la fase con tu contador.',
       );
     }
     if (base_salary * integral_factor >= legal.minimum_wage * FSP_MIN_SMMLV) {
@@ -424,7 +451,7 @@ export class SettlementCalculationService {
       period_end,
       base_salary,
     );
-    if (!average) return { amount: base_salary, averaged: false };
+    if (!average) return { amount: base_salary, average: null };
 
     const variable = average.overtime + average.commissions;
     const changed = salaryChangedWithin(
@@ -434,23 +461,34 @@ export class SettlementCalculationService {
       base_salary,
     );
     if (variable <= 0 && !changed) {
-      return { amount: base_salary, averaged: false };
+      return { amount: base_salary, average: null };
     }
-    return { amount: this.round(average.fixed + variable), averaged: true };
+    return { amount: this.round(average.fixed + variable), average };
   }
 
   private describeBase(salary: SalaryBase, subsidy: number): string {
-    const label = salary.averaged ? 'Salario promedio' : 'Salario';
+    const label = isPartial(salary.average)
+      ? `Salario promedio de ${num(salary.average.days_used)} de ${num(salary.average.window_days)} días`
+      : salary.average
+        ? 'Salario promedio'
+        : 'Salario';
     return (
       `${label} ${money(salary.amount)}` +
       (subsidy > 0 ? ` + auxilio de transporte ${money(subsidy)}` : '')
     );
   }
 
-  private describeVariableBase(base_salary: number, base: number): string {
+  private describeVariableBase(
+    base_salary: number,
+    base: number,
+    average: SalaryAverage | null,
+  ): string {
     const variable = this.round(base - base_salary);
+    const span = isPartial(average)
+      ? `de ${num(average.days_used)} de ${num(average.window_days)} días`
+      : 'del último año';
     return variable > 0
-      ? `(Salario ${money(base_salary)} + promedio variable del último año ${money(variable)})`
+      ? `(Salario ${money(base_salary)} + promedio variable ${span} ${money(variable)})`
       : `Salario ${money(base_salary)}`;
   }
 
@@ -466,6 +504,7 @@ export class SettlementCalculationService {
   private calculateIndemnification(params: {
     monthly_base: number;
     base_salary: number;
+    last_year: SalaryAverage | null;
     days_worked: number;
     termination_date: Date;
     termination_reason: string;
@@ -487,7 +526,11 @@ export class SettlementCalculationService {
       return none('Solo aplica en el despido sin justa causa.');
     }
 
-    const base = this.describeVariableBase(params.base_salary, monthly_base);
+    const base = this.describeVariableBase(
+      params.base_salary,
+      monthly_base,
+      params.last_year,
+    );
     const pay = (days: number, how: string): IndemnificationResult => ({
       amount: this.round((monthly_base / 30) * days),
       days,
@@ -508,13 +551,13 @@ export class SettlementCalculationService {
       case 'fixed_term': {
         if (!contract_end_date) {
           warnings.push(
-            'Falta la fecha de fin del contrato a término fijo: la indemnización quedó en $0. Complétala en la ficha del empleado y recalcula.',
+            'Falta la fecha de fin del contrato a término fijo: la indemnización quedó en $0.',
           );
           return none('Falta la fecha de fin del contrato en la ficha.');
         }
         if (remaining_days === 0) {
           warnings.push(
-            'Según la fecha de fin del contrato, no quedaban días por indemnizar después del retiro: la indemnización quedó en $0. Si el contrato se renovó, actualiza la fecha en la ficha del empleado y recalcula.',
+            'Según la fecha de fin del contrato, no quedaban días por indemnizar después del retiro: la indemnización quedó en $0. Revisa si el contrato se renovó.',
           );
           return none(
             'No quedaban días de contrato después de la fecha de retiro.',

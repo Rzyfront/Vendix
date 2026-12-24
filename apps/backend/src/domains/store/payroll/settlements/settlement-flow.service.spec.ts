@@ -23,6 +23,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       novelties?: any[];
       items?: any[];
       settlement?: any;
+      other_store?: { id: number } | null;
     } = {},
   ) => {
     let stored: any = options.settlement ?? null;
@@ -30,7 +31,11 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       stored = { id: 80, ...stored, ...data };
       return stored;
     });
+    const other_store = jest
+      .fn()
+      .mockResolvedValue(options.other_store ?? null);
     const prisma: any = {
+      withoutScope: () => ({ employee_stores: { findFirst: other_store } }),
       employees: {
         findFirst: jest
           .fn()
@@ -54,6 +59,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       getRulesForYear: jest
         .fn()
         .mockResolvedValue(COLOMBIAN_PAYROLL_DEFAULTS_2026),
+      getPublishedLegalValues: jest.fn().mockResolvedValue(null),
     };
     const events = { emit: jest.fn() };
     const fiscalScope = {
@@ -70,7 +76,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       events as any,
       fiscalScope as any,
     );
-    return { service, prisma, rules, events, write };
+    return { service, prisma, rules, events, write, other_store };
   };
 
   beforeEach(() => {
@@ -98,6 +104,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
           date_end: day('2025-02-19'),
           days: '15',
           status: 'applied',
+          payroll_run: { status: 'paid' },
         },
         // 21 días corridos = 18 hábiles: el domingo no gasta saldo
         {
@@ -105,12 +112,14 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
           date_end: day('2024-02-25'),
           days: '21',
           status: 'applied',
+          payroll_run: { status: 'paid' },
         },
         {
           date_start: day('2026-06-01'),
           date_end: null,
           days: '6',
           status: 'pending',
+          payroll_run: null,
         },
       ],
     });
@@ -121,7 +130,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     expect(data.calculation_detail.vacation_days_taken).toBe(33);
     expect(data.calculation_detail.vacation_days_taken_input).toBeNull();
     expect(data.calculation_detail.warnings.join(' ')).toContain(
-      'todavía no se han pagado',
+      'todavía no están en una nómina aprobada',
     );
     expect(prisma.payroll_novelties.findMany.mock.calls[0][0].where).toEqual(
       expect.objectContaining({ employee_id: 7, novelty_type: 'vacation' }),
@@ -135,6 +144,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
         date_end: day('2026-07-10'),
         days: '15',
         status: 'applied',
+        payroll_run: { status: 'paid' },
       },
     ];
     const crossing = build({ novelties });
@@ -160,6 +170,85 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     ).not.toContain('terminan después del retiro');
   });
 
+  it.each([
+    ['calculated', 0],
+    ['draft', 0],
+    ['cancelled', 0],
+    ['approved', 15],
+    ['accepted', 15],
+  ])(
+    'vacaciones en una nómina %s: resta %i días',
+    async (run_status, expected) => {
+      const { service, write } = build({
+        novelties: [
+          {
+            date_start: day('2025-02-03'),
+            date_end: null,
+            days: '15',
+            status: 'applied',
+            payroll_run: { status: run_status },
+          },
+        ],
+      });
+      await service.createAndCalculate(dto);
+      const { calculation_detail } = saved(write);
+      expect(calculation_detail.vacation_days_taken).toBe(expected);
+      expect(
+        calculation_detail.warnings.join(' ').includes('nómina aprobada'),
+      ).toBe(expected === 0);
+    },
+  );
+
+  it('avisa si el empleado está en otra tienda, salvo que se escriban los días', async () => {
+    const auto = build({ other_store: { id: 3 } });
+    await auto.service.createAndCalculate(dto);
+    expect(saved(auto.write).calculation_detail.warnings.join(' ')).toContain(
+      'asignado a otra tienda',
+    );
+    expect(auto.other_store.mock.calls[0][0].where).toEqual({
+      employee_id: 7,
+      store_id: { not: 70 },
+    });
+
+    const typed = build({ other_store: { id: 3 } });
+    await typed.service.createAndCalculate({ ...dto, vacation_days_taken: 7 });
+    expect(
+      saved(typed.write).calculation_detail.warnings.join(' '),
+    ).not.toContain('otra tienda');
+
+    const single = build();
+    await single.service.createAndCalculate(dto);
+    expect(
+      saved(single.write).calculation_detail.warnings.join(' '),
+    ).not.toContain('otra tienda');
+  });
+
+  it('ningún aviso guardado manda cancelar: también se lee ya aprobada y en el PDF', async () => {
+    const { service, write } = build({
+      other_store: { id: 3 },
+      novelties: [
+        {
+          date_start: day('2026-06-22'),
+          date_end: day('2026-07-10'),
+          days: '6',
+          status: 'applied',
+          payroll_run: { status: 'paid' },
+        },
+        {
+          date_start: day('2026-06-01'),
+          date_end: null,
+          days: '6',
+          status: 'pending',
+          payroll_run: null,
+        },
+      ],
+    });
+    await service.createAndCalculate(dto);
+    const { warnings } = saved(write).calculation_detail;
+    expect(warnings).toHaveLength(3);
+    expect(warnings.join(' ')).not.toMatch(/cancela|recalcul/i);
+  });
+
   it('los días de vacaciones escritos a mano mandan, también cuando son cero', async () => {
     const novelties = [
       {
@@ -167,6 +256,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
         date_end: null,
         days: '15',
         status: 'applied',
+        payroll_run: { status: 'paid' },
       },
     ];
     const typed = build({ novelties });

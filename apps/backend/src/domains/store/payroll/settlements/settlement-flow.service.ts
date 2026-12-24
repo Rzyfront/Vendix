@@ -45,6 +45,19 @@ const SETTLED_PAYROLL_STATUSES = [
   'paid',
 ] as const;
 
+/** A vacation counts as taken only when its payroll is settled. */
+function isInSettledPayroll(novelty: {
+  status: string;
+  payroll_run: { status: string } | null;
+}): boolean {
+  return (
+    novelty.status === 'applied' &&
+    SETTLED_PAYROLL_STATUSES.some(
+      (status) => status === novelty.payroll_run?.status,
+    )
+  );
+}
+
 const SETTLEMENT_DETAIL_INCLUDE = {
   employee: {
     select: {
@@ -151,7 +164,12 @@ export class SettlementFlowService {
       input.store_id,
     );
 
-    const [vacations, payroll_items] = await Promise.all([
+    const [
+      vacations,
+      payroll_items,
+      published_legal_values,
+      works_in_another_store,
+    ] = await Promise.all([
       this.prisma.payroll_novelties.findMany({
         where: {
           employee_id: employee.id,
@@ -159,7 +177,13 @@ export class SettlementFlowService {
           status: { in: ['applied', 'pending'] },
           date_start: { gte: employee.hire_date, lte: termination_date },
         },
-        select: { date_start: true, date_end: true, days: true, status: true },
+        select: {
+          date_start: true,
+          date_end: true,
+          days: true,
+          status: true,
+          payroll_run: { select: { status: true } },
+        },
       }),
       this.prisma.payroll_items.findMany({
         where: {
@@ -176,11 +200,15 @@ export class SettlementFlowService {
           payroll_run: { select: { period_start: true, period_end: true } },
         },
       }),
+      this.payroll_rules_service.getPublishedLegalValues(
+        termination_date.getUTCFullYear(),
+      ),
+      this.worksInAnotherStore(employee.id, input.store_id),
     ]);
 
-    const applied_vacations = vacations.filter(
-      (novelty: { status: string }) => novelty.status === 'applied',
-    );
+    // Calculating a payroll already marks its novelties as applied, but that
+    // payroll can still be cancelled: only an approved one consumes the balance.
+    const settled_vacations = vacations.filter(isInSettledPayroll);
     const calculation = this.calculation_service.calculateSettlement({
       base_salary: Number(employee.base_salary),
       salary_type: employee.salary_type,
@@ -189,9 +217,10 @@ export class SettlementFlowService {
       termination_reason: input.termination_reason,
       contract_type: employee.contract_type,
       rules,
+      published_legal_values,
       pending_salary_days: input.pending_salary_days,
       vacation_days_taken:
-        input.vacation_days_taken ?? countVacationDaysTaken(applied_vacations),
+        input.vacation_days_taken ?? countVacationDaysTaken(settled_vacations),
       // Art. 64 CST: la indemnización de contrato a término fijo / obra-labor
       // necesita la fecha de fin de contrato para liquidar el tiempo faltante.
       contract_end_date: input.contract_end_date
@@ -202,10 +231,16 @@ export class SettlementFlowService {
 
     if (
       input.vacation_days_taken === null &&
-      applied_vacations.length < vacations.length
+      settled_vacations.length < vacations.length
     ) {
       calculation.detail.warnings.push(
-        'Hay vacaciones registradas que todavía no se han pagado en una nómina: no se restaron. Si ya se disfrutaron, cancela esta liquidación y créala de nuevo indicando los días.',
+        'Hay vacaciones registradas que todavía no están en una nómina aprobada: no se restaron. Confirma si ya se disfrutaron.',
+      );
+    }
+
+    if (input.vacation_days_taken === null && works_in_another_store) {
+      calculation.detail.warnings.push(
+        'El empleado está o estuvo asignado a otra tienda: las vacaciones registradas allá no se ven aquí ni se restaron. Confirma los días disfrutados en todas sus tiendas.',
       );
     }
 
@@ -213,13 +248,13 @@ export class SettlementFlowService {
     // the termination are the accountant's call, never a silent one.
     if (
       input.vacation_days_taken === null &&
-      applied_vacations.some(
+      settled_vacations.some(
         (novelty: { date_end: Date | null }) =>
           novelty.date_end !== null && novelty.date_end > termination_date,
       )
     ) {
       calculation.detail.warnings.push(
-        'Hay vacaciones ya pagadas en la nómina que terminan después del retiro: se restaron completas. Si no corresponde, cancela esta liquidación y créala de nuevo indicando los días.',
+        'Hay vacaciones de una nómina aprobada que terminan después del retiro: se restaron completas. Confirma si corresponde.',
       );
     }
 
@@ -227,6 +262,24 @@ export class SettlementFlowService {
     calculation.detail.vacation_days_taken_input = input.vacation_days_taken;
     calculation.detail.contract_end_date = input.contract_end_date;
     return calculation;
+  }
+
+  /**
+   * True when the employee is, or was, assigned to a store other than the one
+   * settling. Unscoped on purpose: it only answers yes or no, and the figures
+   * of the other store are never read.
+   */
+  private async worksInAnotherStore(
+    employee_id: number,
+    store_id: number | null | undefined,
+  ): Promise<boolean> {
+    // An organization request already reads the novelties of every store.
+    if (store_id == null) return false;
+    const other = await this.prisma.withoutScope().employee_stores.findFirst({
+      where: { employee_id, store_id: { not: store_id } },
+      select: { id: true },
+    });
+    return other !== null;
   }
 
   /**

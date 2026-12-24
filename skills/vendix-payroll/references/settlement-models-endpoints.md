@@ -15,11 +15,11 @@ All day math is 30/360 (`calculateWorkedDays360`).
 
 Bases (QUI-1126, `SETTLEMENT_CALCULATION_VERSION = 2`):
 
-- **Cesantías / prima**: salary + transport subsidy when it is ≤ 2 SMMLV (Ley 1/1963 art. 7). Average of the period when the salary is variable or changed (`settlement-salary-base.ts`, reads settled payroll items).
+- **Cesantías / prima**: salary + transport subsidy when it is ≤ 2 SMMLV (Ley 1/1963 art. 7). Average of the period when the salary is variable or changed (`settlement-salary-base.ts`, reads settled payroll items). Days without a settled payroll are left out of the average; when it is partial (`days_used < window_days`) a warning says so and the label never claims a full year.
 - **Integral salary** (CST 132): cesantías, interest and prima are 0; vacation and indemnification use the full salary; contributions use 70%.
-- **Vacation**: pending = accrued − taken, never negative, no subsidy. Taken = `vacation_days_taken` typed by the user, else the applied `vacation` novelties (`settlement-vacation-days.ts`).
-- **Legal values**: `settlement-legal-values.ts` floors SMMLV/subsidy with the decree of the termination year. A year without a decree there adds a warning: add its row when the decree is published.
-- `calculation_detail.steps/warnings` explain each amount (screen, PDF, AI tool). Approve/pay never recalculate; `approve` refuses a previous formula version (`SETTLEMENT_STATUS_002`, recalculate first). Already approved ones keep their stored values.
+- **Vacation**: pending = accrued − taken, never negative, no subsidy. Taken = `vacation_days_taken` typed by the user, else the `vacation` novelties of a settled payroll run (`applied` alone is not enough: calculating a run already sets it) (`settlement-vacation-days.ts`). Another store's novelties are not visible: warning when the employee has other stores.
+- **Legal values**: `settlement-legal-values.ts` floors SMMLV/subsidy with the decree of the termination year. A later year uses the figures published in `payroll_system_defaults` (`getPublishedLegalValues`) when they rise over the previous year; otherwise it warns.
+- `calculation_detail.steps/warnings` explain each amount (screen, PDF, AI tool). Warnings state facts only, never «cancel» or «recalculate»: they are also read on approved settlements and on the employee's PDF. The screen adds the how-to while it can be recalculated. Approve/pay never recalculate; `approve` refuses a previous formula version (`SETTLEMENT_STATUS_002`, recalculate first). Already approved ones keep their stored values.
 - **Three-month window** (CST 253): a termination on day 30, 31 or the last of February closes the commercial month, so the window starts on the 1st (`monthsBefore`).
 - `detail.pending_transport_subsidy` is included in `pending_salary`; the accrual books it with `payroll.approved.transport_subsidy`.
 - Reference cases: `settlement-cases.spec.ts`. Withholding tax and FSP are not deducted here (warning only).

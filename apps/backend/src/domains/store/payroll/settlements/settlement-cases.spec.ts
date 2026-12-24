@@ -249,9 +249,12 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     ['2026-06-15', 3, '2026-03-16'],
     ['2026-02-28', 12, '2025-03-01'],
     ['2026-06-30', 12, '2025-07-01'],
-  ])('13a. los últimos meses hasta el %s (%i) empiezan el %s', (end, n, start) => {
-    expect(monthsBefore(date(end), n).toISOString().slice(0, 10)).toBe(start);
-  });
+  ])(
+    '13a. los últimos meses hasta el %s (%i) empiezan el %s',
+    (end, n, start) => {
+      expect(monthsBefore(date(end), n).toISOString().slice(0, 10)).toBe(start);
+    },
+  );
 
   it('13b. el aumento de enero no rebaja la liquidación del año nuevo', () => {
     const calc = settle('2025-01-01', '2026-01-31', SMMLV, {
@@ -364,6 +367,70 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     expect(calc.indemnification).toBe(3_090_909.09);
   });
 
+  // Revisión r2 · M1: la tienda empezó a usar la nómina de Vendix en junio.
+  const bonus_in_june = {
+    ...month(2026, 5, 2_000_000, { commissions: 3_000_000 }),
+  };
+  const fired_after_two_years = (salary_history: SalaryPeriod[]) =>
+    settle('2024-07-01', '2026-06-30', 2_000_000, {
+      termination_reason: 'without_just_cause',
+      vacation_days_taken: 15,
+      salary_history,
+    });
+  const explanations = (calc: ReturnType<typeof settle>) =>
+    calc.detail.steps.map((step) => step.explanation).join(' ');
+
+  it('22. un bono con un solo mes de nómina: avisa y no lo llama anual', () => {
+    const calc = fired_after_two_years([bonus_in_june]);
+    expect(calc.net_settlement).toBe(15_983_333.33);
+    expect(calc.detail.warnings).toHaveLength(1);
+    expect(calc.detail.warnings[0]).toContain(
+      'usa solo 30 de los 360 días del período',
+    );
+    expect(explanations(calc)).not.toContain('último año');
+    expect(explanations(calc)).toContain(
+      'promedio variable de 30 de 360 días $3.000.000',
+    );
+    expect(explanations(calc)).toContain(
+      'Salario promedio de 30 de 180 días $5.000.000',
+    );
+  });
+
+  it('22b. el mismo bono con las doce nóminas: promedio anual, sin aviso', () => {
+    const calc = fired_after_two_years([
+      ...Array.from({ length: 6 }, (_, i) => month(2025, i + 6, 2_000_000)),
+      ...months(1, 5, 2_000_000),
+      bonus_in_june,
+    ]);
+    expect(calc.net_settlement).toBe(7_706_567.85);
+    expect(calc.detail.warnings).toEqual([]);
+    expect(explanations(calc)).toContain(
+      'promedio variable del último año $250.000',
+    );
+    expect(explanations(calc)).toContain('(Salario promedio $2.500.000');
+  });
+
+  it('22c. un aumento reciente con nóminas faltantes también avisa', () => {
+    // Enero a abril sin nómina: el salario anterior solo pesa un mes.
+    const partial = settle('2026-01-01', '2026-06-30', 2_600_000, {
+      salary_history: [month(2026, 4, 2_000_000), month(2026, 5, 2_600_000)],
+    });
+    expect(partial.detail.warnings.join(' ')).toContain('60 de los 180 días');
+
+    // Solo falta la nómina del mes del retiro: ese salario sí se conoce.
+    const last_month = settle('2026-01-01', '2026-06-30', 2_600_000, {
+      salary_history: [...months(1, 4, 2_000_000), month(2026, 4, 2_600_000)],
+    });
+    expect(last_month.detail.severance_base).toBe(2_449_095);
+    expect(last_month.detail.warnings).toEqual([]);
+  });
+
+  it('22d. pocas nóminas con salario fijo y sin cambios: no hay nada que avisar', () => {
+    const calc = fired_after_two_years([month(2026, 5, 2_000_000)]);
+    expect(calc.detail.severance_base).toBe(2_249_095);
+    expect(calc.detail.warnings).toEqual([]);
+  });
+
   it('año sin decreto cargado: usa la última cifra oficial y lo advierte', () => {
     const calc = settle('2027-01-01', '2027-03-31', SMMLV);
     expect(calc.detail.minimum_wage).toBe(SMMLV);
@@ -371,6 +438,30 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     expect(settle('2026-01-01', '2026-06-30', SMMLV).detail.warnings).toEqual(
       [],
     );
+  });
+
+  it('un decreto publicado en súper admin quita el aviso y es el piso', () => {
+    const published_legal_values = {
+      minimum_wage: 1_900_000,
+      transport_subsidy: 270_000,
+      decree_ref: 'Decreto de prueba',
+    };
+    const calc = settle('2027-01-01', '2027-06-30', 1_900_000, {
+      published_legal_values,
+    });
+    expect(calc.detail.warnings).toEqual([]);
+    expect(calc.detail.legal_values_source).toBe('Decreto de prueba');
+    expect(calc.severance).toBe(1_085_000); // 2.170.000 × 180 ÷ 360
+
+    // Publicar 2027 con las cifras de 2026 no es un decreto nuevo.
+    const copied = settle('2027-01-01', '2027-06-30', SMMLV, {
+      published_legal_values: {
+        ...published_legal_values,
+        minimum_wage: SMMLV,
+        transport_subsidy: 249_095,
+      },
+    });
+    expect(copied.detail.warnings.join(' ')).toContain('2027');
   });
 
   it('respeta las cifras configuradas cuando superan las legales cargadas', () => {

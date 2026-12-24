@@ -941,6 +941,10 @@ jobs:
           src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
           src/domains/store/payroll/employees/employees.service.spec.ts
           src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
+          src/domains/store/payroll/calculation/payroll-rules.service.spec.ts
+          src/ai-engine/tools/domains/payroll.tools.spec.ts
+          src/domains/store/payroll/paystubs/paystub.service.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
           src/domains/store/payroll/settlements/settlement-calculation.service.spec.ts
           src/domains/store/payroll/settlements/settlement-cases.spec.ts
           src/domains/store/payroll/settlements/settlement-flow.service.spec.ts

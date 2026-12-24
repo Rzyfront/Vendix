@@ -21,6 +21,10 @@ export interface SalaryAverage {
   overtime: number;
   /** Average monthly commissions and salary bonuses. */
   commissions: number;
+  /** Days of the window the average rests on. */
+  days_used: number;
+  /** Days of the whole window. When above `days_used`, the average is partial. */
+  window_days: number;
 }
 
 /**
@@ -29,7 +33,10 @@ export interface SalaryAverage {
  * - Only days backed by a payroll are averaged: the Supreme Court (SL1659-2025)
  *   allows computing only time actually earned, so a gap is not a zero month.
  * - Days after the last payroll (the month of the termination) count with the
- *   current salary, which is what the employee is earning then.
+ *   current salary, which is what the employee is earning then. Their variable
+ *   pay is unknown, so they only back the average of a fixed salary.
+ * - `days_used` says how much of the window that is: one month of payrolls must
+ *   never pass for a whole year.
  *
  * Returns null when no payroll touches the window.
  */
@@ -79,15 +86,24 @@ export function averageSalary(
     clipped.reduce((total, period) => total + pick(period), 0);
   const salary_days = sum((period) => period.days);
 
+  const overtime =
+    (sum((period) => period.overtime * period.share) / covered_days) * 30;
+  const commissions =
+    (sum((period) => period.commissions * period.share) / covered_days) * 30;
+  const window_days = commercialDaysInclusive(window_start, window_end);
+
   return {
     fixed:
       (sum((period) => period.base_salary * period.days) +
         current_salary * tail_days) /
       (salary_days + tail_days),
-    overtime:
-      (sum((period) => period.overtime * period.share) / covered_days) * 30,
-    commissions:
-      (sum((period) => period.commissions * period.share) / covered_days) * 30,
+    overtime,
+    commissions,
+    days_used: Math.min(
+      overtime + commissions > 0 ? covered_days : covered_days + tail_days,
+      window_days,
+    ),
+    window_days,
   };
 }
 

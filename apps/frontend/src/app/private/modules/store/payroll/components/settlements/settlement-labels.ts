@@ -88,9 +88,15 @@ export function getSettlementContractLabel(type: string): string {
   return SETTLEMENT_CONTRACT_LABELS[type] || type || '-';
 }
 
+/** Igual a SETTLEMENT_CALCULATION_VERSION del servidor. */
+const CURRENT_SETTLEMENT_FORMULA = 2;
+
 /** Calculada con la fórmula anterior: hay que recalcularla para aprobarla. */
 export function usesPreviousSettlementFormula(
   settlement: PayrollSettlement | null,
 ): boolean {
-  return (settlement?.calculation_detail?.calculation_version ?? 1) < 2;
+  return (
+    (settlement?.calculation_detail?.calculation_version ?? 1) <
+    CURRENT_SETTLEMENT_FORMULA
+  );
 }

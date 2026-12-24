@@ -20,6 +20,7 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { StepsLineComponent } from '../../../../../../../shared/components/steps-line/steps-line.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import {
   AlertBannerComponent,
@@ -154,14 +155,19 @@ interface BreakdownRow {
                   <li>{{ warning }}</li>
                 }
               </ul>
+              @if (canRecalculate()) {
+                <p class="mt-2">
+                  Si corriges la ficha del empleado o sus nóminas, pulsa «Recalcular». Para cambiar los días de vacaciones, cancela esta liquidación y créala de nuevo.
+                </p>
+              }
             </app-alert-banner>
           }
-          <div class="p-3 bg-[var(--color-info-light)] rounded-lg">
-            <h3 class="text-xs font-bold text-[var(--color-info)] uppercase tracking-wider mb-2">
+          <details class="p-3 bg-[var(--color-info-light)] rounded-lg">
+            <summary class="cursor-pointer text-xs font-bold text-[var(--color-info)] uppercase tracking-wider">
               Cómo se Calcula
-            </h3>
+            </summary>
             @if (calculationSteps().length > 0) {
-              <ul class="space-y-2 text-xs text-text-secondary">
+              <ul class="mt-2 space-y-2 text-xs text-text-secondary">
                 @for (step of calculationSteps(); track step.concept) {
                   <li>
                     <div class="flex items-baseline justify-between gap-3">
@@ -174,7 +180,7 @@ interface BreakdownRow {
                 }
               </ul>
             } @else {
-              <div class="space-y-1.5 text-xs text-text-secondary">
+              <div class="mt-2 space-y-1.5 text-xs text-text-secondary">
                 <p><span class="font-semibold text-text-primary">Cesantías:</span> Salario &times; Dias trabajados &divide; 360</p>
                 <p><span class="font-semibold text-text-primary">Intereses Cesantías:</span> Cesantias &times; Dias trabajados &times; 12% &divide; 360</p>
                 <p><span class="font-semibold text-text-primary">Prima:</span> Salario &times; Dias trabajados en semestre &divide; 360</p>
@@ -184,10 +190,10 @@ interface BreakdownRow {
                 }
               </div>
             }
-            <p class="mt-3 text-xs text-text-secondary">
-              Este resultado es una ayuda para el cálculo: debe revisarlo tu contador antes de pagar.
-            </p>
-          </div>
+          </details>
+          <p class="text-xs text-text-secondary">
+            Este resultado es una ayuda para el cálculo: debe revisarlo tu contador antes de pagar.
+          </p>
           <!-- 6. DEDUCTIONS -->
           <div>
             <h3 class="text-xs font-bold text-text-primary uppercase tracking-wider mb-3">Deducciones</h3>
@@ -442,9 +448,12 @@ export class SettlementDetailComponent {
           this.toastService.show({ variant: 'success', description: 'Liquidacion aprobada' });
           this.updated.emit();
         },
-        error: () => {
+        error: (error: unknown) => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'error', description: 'Error al aprobar' });
+          this.toastService.show({
+            variant: 'error',
+            description: parseApiError(error).userMessage,
+          });
         } });
   }
 

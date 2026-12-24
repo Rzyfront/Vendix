@@ -13,6 +13,7 @@ import {
   SettlementStats } from '../interfaces/payroll.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { openDocumentFromQuery } from '../../../../../shared/utils/open-document-from-query.util';
 import { StatsComponent } from '../../../../../shared/components/stats/stats.component';
 import { PaginationComponent } from '../../../../../shared/components/pagination/pagination.component';
@@ -243,10 +244,10 @@ export class PayrollSettlementsPageComponent {
             description: 'Liquidacion aprobada' });
           this.onSettlementUpdated();
         },
-        error: () =>
+        error: (error: unknown) =>
           this.toastService.show({
             variant: 'error',
-            description: 'Error al aprobar' }) });
+            description: parseApiError(error).userMessage }) });
   }
 
   onPay(settlement: PayrollSettlement): void {
