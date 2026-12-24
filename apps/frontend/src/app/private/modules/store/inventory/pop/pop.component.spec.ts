@@ -192,7 +192,8 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
       });
 
       it('en celular, «Sí» con líneas sin tasa abre el carrito', () => {
-        component.isMobile.set(true);
+        // Vista gráfica en celular: el carrito vive en su propia ventana.
+        Object.defineProperty(component, 'usesMobileCart', { value: () => true });
         taxConfirm.askHasVat.and.returnValue(of(true));
         component.onSubmitOrder();
         expect(component.showCartModal()).toBeTrue();
@@ -319,6 +320,7 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
     function lineState(total: number): any {
       return makeState({
         has_vat: false,
+        vat_declared: true,
         orderDate: new Date('2026-10-13'),
         summary: { subtotal: total, tax_amount: 0, total },
         items: [{ id: 'a', product: { id: 7 }, quantity: 3, unit_cost: total / 3, tax_rate: 0 }],
@@ -481,6 +483,7 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
       cart.clearCart = jasmine.createSpy('clearCart').and.returnValue(of(null));
       cart.currentState = makeState({
         has_vat: false,
+        vat_declared: true,
         orderDate: new Date('2026-11-20'),
         summary: { subtotal: N * 1000, tax_amount: 0, total: N * 1000 },
         items: Array.from({ length: N }, (_, i) => cartLine(i)),

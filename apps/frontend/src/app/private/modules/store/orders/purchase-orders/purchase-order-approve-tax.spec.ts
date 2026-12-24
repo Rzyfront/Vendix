@@ -13,6 +13,7 @@ import { OrgInventoryService } from '../../../organization/inventory/services/or
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { PurchaseOrdersService } from '../../inventory/services/purchase-orders.service';
+import { SuppliersService } from '../../inventory/services/suppliers.service';
 import { SupportDocumentService } from '../../invoicing/services/support-document.service';
 import { DialogService, ToastService } from '../../../../../shared/components/index';
 import { PurchaseTaxConfirmService } from '../../../../../shared/components/purchase-tax-confirm-modal';
@@ -77,6 +78,7 @@ describe('Compras — aprobar pasa por el IVA sin confirmar', () => {
         { provide: Router, useValue: { navigate, url: '/', events: of() } },
         { provide: PurchaseOrdersService, useValue: empty(store) },
         { provide: OrgPurchaseOrdersService, useValue: empty(org) },
+        { provide: SuppliersService, useValue: empty() },
         { provide: OrgInventoryService, useValue: empty() },
         { provide: AuthFacade, useValue: { hasRole: () => true, hasPermission: () => true } },
         { provide: DispatchNotesService, useValue: empty() },
