@@ -74,6 +74,8 @@ jobs:
         run: cargo build --locked --release -p vendix-print
       - name: Probar el .exe con impresoras de mentira
         run: ./ci/probar.ps1
+      - name: Probar la app vinculada a un Vendix de mentira
+        run: python ci/prueba_conectada.py
       - name: Paquete MSIX sin firmar
         run: ./ci/empaquetar.ps1
       - name: Juntar el .exe y su guía

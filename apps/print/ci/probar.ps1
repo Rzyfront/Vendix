@@ -67,11 +67,7 @@ Esperar 20 'La ventana no abrió' { $app.Refresh(); $app.MainWindowTitle -eq 'Ve
 Start-Sleep 4 # que termine de dibujarse y de listar impresoras
 $medidas += "Memoria con la ventana abierta: $(Memoria)"
 
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$imagen = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-[System.Drawing.Graphics]::FromImage($imagen).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-$imagen.Save("$dir\ventana.png")
+& "$PSScriptRoot\captura.ps1" "$dir\ventana.png"
 
 $app.CloseMainWindow() | Out-Null
 Start-Sleep 3
