@@ -3,6 +3,12 @@ import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { NOTIFICATION_FLOWS } from './flows/notification-flow-catalog';
+import {
+  NotificationFlowPolicyService,
+  NotificationFlowRecipientsOverride,
+} from './flows/notification-flow-policy.service';
+import { NotificationChannelFlags } from './notification-catalog';
 import {
   NotificationPreferenceGroup,
   NotificationPreferencesService,
@@ -36,6 +42,15 @@ export interface NotificationTestResult {
   email: { status: NotificationTestEmailStatus; to: string | null };
 }
 
+/** Flows that emit each type; several variants may share one. */
+const FLOW_KEYS_BY_TYPE = NOTIFICATION_FLOWS.reduce((byType, flow) => {
+  if (flow.audience !== 'admin') return byType;
+  for (const { type } of flow.match) {
+    byType.set(type, (byType.get(type) ?? new Set<string>()).add(flow.key));
+  }
+  return byType;
+}, new Map<string, Set<string>>());
+
 /** `juan@correo.com` → `j***@correo.com`. */
 export function maskEmail(email: string | null | undefined): string | null {
   const value = email?.trim();
@@ -62,12 +77,13 @@ export class MyNotificationsService {
     private readonly push_service: NotificationsPushService,
     private readonly email_service: NotificationEmailService,
     private readonly recipients: NotificationRecipientsService,
+    private readonly flow_policy: NotificationFlowPolicyService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   async getView(store_id: number, user_id: number): Promise<MyNotificationsView> {
     const [groups, user, store_email_enabled] = await Promise.all([
-      this.preferences.getGroupedForUser(store_id, user_id),
+      this.groupsGivenByStore(store_id, user_id),
       this.global_prisma.users.findUnique({
         where: { id: user_id },
         select: { email: true },
@@ -101,7 +117,7 @@ export class MyNotificationsService {
       return { push: { enabled: false, devices: 0 }, email: { status: 'off', to: null } };
     }
 
-    const types = (await this.preferences.getGroupedForUser(store_id, user_id)).flatMap(
+    const types = (await this.groupsGivenByStore(store_id, user_id)).flatMap(
       (group) => group.types,
     );
     const pushOn = types.some((t) => t.channels.push && t.effective.push);
@@ -141,6 +157,75 @@ export class MyNotificationsService {
       }
     }
     return { push: { enabled: pushOn, devices }, email: { status, to } };
+  }
+
+  /**
+   * QUI-1228 (P7): the store decides which notices exist and for whom; the
+   * person adjusts only those. Leaves out the notices the store switched off
+   * or sends to others, and the channels it closed. Only what is offered
+   * changes: saved preferences stay, and they apply again if the store gives
+   * the notice back.
+   */
+  private async groupsGivenByStore(
+    store_id: number,
+    user_id: number,
+  ): Promise<NotificationPreferenceGroup[]> {
+    const groups = await this.preferences.getGroupedForUser(store_id, user_id);
+    const given = await Promise.all(
+      groups.map(async (group) => {
+        const types = await Promise.all(
+          group.types.map(async (item) => {
+            const open = await this.channelsGivenByStore(store_id, user_id, item.type);
+            const channels = {
+              push: item.channels.push && open.push,
+              email: item.channels.email && open.email,
+            };
+            return channels.push || channels.email ? { ...item, channels } : null;
+          }),
+        );
+        return { ...group, types: types.filter((item) => item !== null) };
+      }),
+    );
+    return given.filter((group) => group.types.length > 0);
+  }
+
+  private async channelsGivenByStore(
+    store_id: number,
+    user_id: number,
+    type: string,
+  ): Promise<NotificationChannelFlags> {
+    const flow_keys = FLOW_KEYS_BY_TYPE.get(type);
+    // Without a flow the store has nothing to decide about it.
+    if (!flow_keys) return { push: true, email: true };
+    const given: NotificationChannelFlags = { push: false, email: false };
+    for (const key of flow_keys) {
+      const flow = await this.flow_policy.resolveFlow(store_id, key);
+      if (!flow.enabled) continue;
+      if (flow.recipients && !(await this.isRecipient(store_id, user_id, flow.recipients))) continue;
+      given.push ||= flow.in_app;
+      given.email ||= flow.email_enabled;
+    }
+    return given;
+  }
+
+  /** Same rule as the send: chosen people and roles, or the administrators if they resolve to nobody. */
+  private async isRecipient(
+    store_id: number,
+    user_id: number,
+    chosen: NotificationFlowRecipientsOverride,
+  ): Promise<boolean> {
+    try {
+      const by_role = await this.recipients.userIdsByRoles(store_id, chosen.role_ids);
+      const ids = [...new Set([...chosen.user_ids, ...by_role])];
+      const people = await this.recipients.classify(store_id, ids);
+      const staff = ids.filter((id) => people.get(id)?.kind === 'staff');
+      if (staff.length > 0) return staff.includes(user_id);
+      return (await this.recipients.adminUserIds(store_id)).includes(user_id);
+    } catch (error) {
+      // Showing one notice too many is better than hiding one the person gets.
+      this.logger.warn(`Store ${store_id} flow recipients unreadable: ${(error as Error)?.message}`);
+      return true;
+    }
   }
 
   private async storeEmailEnabled(store_id: number): Promise<boolean> {

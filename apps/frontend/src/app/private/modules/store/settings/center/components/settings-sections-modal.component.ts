@@ -34,6 +34,8 @@ export class SettingsSectionsModalComponent {
   protected readonly activeSection = computed(() => {
     if (!this.isOpen()) return null;
     const [path] = this.router.url.split(/[?#]/);
-    return path.startsWith(`${SETTINGS_CENTER_ROUTE}/`) ? path.slice(SETTINGS_CENTER_ROUTE.length + 1) : null;
+    return path.startsWith(`${SETTINGS_CENTER_ROUTE}/`)
+      ? path.slice(SETTINGS_CENTER_ROUTE.length + 1).split('/')[0]
+      : null;
   });
 }

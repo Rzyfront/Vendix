@@ -1058,7 +1058,9 @@ jobs:
     # ~4m30s = 9m15s-9m20s; con 10 min el job se cancelaba con todos los specs
     # en verde. 15 min deja margen sin abrir la puerta a la suite global: se
     # conserva el subconjunto zoneless ya acotado.
-    timeout-minutes: 15
+    # 23-dic-2026: con ~9.400 specs los 15 min cortaban el job sin ninguna
+    # prueba fallida (8.604 y 8.910 ejecutadas). Rafael aprobó subirlo a 20.
+    timeout-minutes: 20
     # El build AOT de producción supera el heap por defecto de Node desde
     # #1871 («Worker terminated due to reaching memory limit: JS heap out of
     # memory» en todos los PR). Mismo tope que los demás jobs.
