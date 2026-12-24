@@ -346,6 +346,8 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         total_a_pagar: savedMoney(saved.total_payable),
         saldo_a_favor: savedMoney(saved.balance_favor),
         presentada_el: isoDate(saved.submitted_at),
+        // El radicado se guarda dentro de las notas («Radicado: …»).
+        notas: saved.notes ?? null,
       }),
       'get_declaration_draft',
     );

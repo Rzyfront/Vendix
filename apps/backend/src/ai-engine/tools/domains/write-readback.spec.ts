@@ -954,6 +954,45 @@ describe('las escrituras responden lo que quedó guardado', () => {
     JSON.parse(await tools.find((t) => t.name === name)!.handler!(args, CONTEXT as any));
 
   it.each([
+    ['leído de nuevo', { ...AR, status: 'written_off', balance: 60 }],
+    ['de la fila que devolvió el castigo, si no pudo releer', null],
+  ])('write_off_receivable: un abono de último momento no deja dos valores: usa el saldo %s', async (_name, saved) => {
+    const findOne = jest.fn().mockResolvedValueOnce(AR).mockResolvedValue(saved);
+    const answer = await call(
+      createReceivablesVexTools({
+        accountsReceivableService: {
+          findOne,
+          writeOff: jest.fn().mockResolvedValue({ ...AR, status: 'written_off', balance: 60 }),
+        },
+        agingService: { getAgingDetail: jest.fn().mockResolvedValue([]) },
+      } as any),
+      'write_off_receivable',
+      { receivable_id: 4, reason: 'cliente ilocalizable' },
+    );
+    expect(answer).toMatchObject({
+      written_off_amount: 60,
+      balance_before: 60,
+      verificado: saved !== null,
+    });
+  });
+
+  it('mark_declaration_submitted: responde el radicado guardado', async () => {
+    const findOne = jest
+      .fn()
+      .mockResolvedValueOnce({ id: 5, status: 'approved' })
+      .mockResolvedValue({ id: 5, status: 'submitted', notes: 'Radicado: 123' });
+    const answer = await call(
+      createFiscalTools({
+        ...FISCAL,
+        declarationsService: { findOne, markSubmitted: jest.fn().mockResolvedValue({ id: 5 }) },
+      } as any),
+      'mark_declaration_submitted',
+      { draft_id: 5, submitted_at: '2026-11-20', external_reference: '123' },
+    );
+    expect(answer.quedo.notas).toBe('Radicado: 123');
+  });
+
+  it.each([
     ['responde con la comanda guardada', true],
     ['si no puede releerla lo dice', false],
   ])('fire_kitchen_order: %s', async (_name, readable) => {

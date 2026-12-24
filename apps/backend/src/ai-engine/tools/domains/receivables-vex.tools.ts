@@ -1333,29 +1333,34 @@ export function createReceivablesVexTools(
         }
         const plan = await planWriteOff(args ?? {});
         if (!plan.ok) return { error: plan.message };
-        await deps.accountsReceivableService.writeOff(
+        const row: any = await deps.accountsReceivableService.writeOff(
           plan.ar.id,
           context.user_id,
           plan.reason,
         );
+        const check = await readBack(
+          () =>
+            deps.accountsReceivableService.findOne(plan.ar.id) as Promise<any>,
+          // El castigo cambia el estado; el saldo de la fila no se toca.
+          (saved) => ({
+            estado: AR_STATUS_LABELS[saved.status] ?? saved.status,
+            saldo_castigado: num(saved.balance),
+          }),
+          'get_receivable',
+        );
+        // Un abono entre el plan y el castigo baja el saldo: manda el guardado.
+        const writtenOff = check.verificado
+          ? check.quedo.saldo_castigado
+          : num(row?.balance ?? plan.balance);
         return {
           applied: true,
           receivable: plan.label,
           status: 'Castigada',
-          written_off_amount: plan.balance,
-          balance_before: plan.balance,
+          written_off_amount: writtenOff,
+          balance_before: writtenOff,
           balance_after: 0,
           reason: plan.reason,
-          ...(await readBack(
-            () =>
-              deps.accountsReceivableService.findOne(plan.ar.id) as Promise<any>,
-            // El castigo cambia el estado; el saldo de la fila no se toca.
-            (saved) => ({
-              estado: AR_STATUS_LABELS[saved.status] ?? saved.status,
-              saldo_castigado: num(saved.balance),
-            }),
-            'get_receivable',
-          )),
+          ...check,
         };
       }),
     },

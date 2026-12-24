@@ -949,6 +949,8 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
               WITHHOLDING_TYPE_LABELS[String(saved?.withholding_type)] ?? null,
             is_active: saved?.is_active !== false,
           },
+          // Cambiar «Aplica a» puede mover la cuenta del asiento sin pedirlo.
+          ...(saved?.account_notice ? { aviso_cuenta: saved.account_notice } : {}),
           ...(await readBack(
             async () =>
               (await deps.withholdingTaxService.findAllConcepts()).find(
@@ -964,6 +966,15 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
               tipo:
                 WITHHOLDING_TYPE_LABELS[String(concept.withholding_type)] ??
                 null,
+              aplica_a: formatConceptValue('applies_to', concept.applies_to),
+              tipo_de_proveedor: formatConceptValue(
+                'supplier_type_filter',
+                concept.supplier_type_filter,
+              ),
+              cuenta_contable: formatConceptValue(
+                'account_code',
+                concept.account_code,
+              ),
               activo: concept.is_active !== false,
             }),
             'Contabilidad › Impuestos › Retenciones',
