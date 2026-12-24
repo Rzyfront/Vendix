@@ -1207,6 +1207,7 @@ jobs:
           --include='**/shared/components/date-range-filter/date-range-calendar.component.spec.ts'
           --include='**/shared/components/date-range-picker/date-range-picker.component.spec.ts'
           --include='**/shared/services/list-url-state.service.spec.ts'
+          --include='**/store/list-return-filters.spec.ts'
           --include='**/store/payment-center/pages/payment-center-pages.spec.ts'
           --include='**/store/customers/components/customer-list/customer-list.component.spec.ts'
           --include='**/store/orders/utils/order-date-range.util.spec.ts'

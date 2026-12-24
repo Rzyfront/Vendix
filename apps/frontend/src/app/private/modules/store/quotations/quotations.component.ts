@@ -21,6 +21,20 @@ import {
 } from './interfaces/quotation.interface';
 import { FilterValues } from '../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  urlOneOf,
+} from '../../../../shared/services/list-url-state.service';
+
+/** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/orders/quotations',
+  rules: {
+    status: urlOneOf(['draft', 'sent', 'accepted', 'rejected', 'expired', 'converted', 'contracted', 'cancelled']),
+  },
+};
+
 @Component({
   selector: 'app-quotations',
   standalone: true,
@@ -183,13 +197,15 @@ export class QuotationsComponent {
     return roles.includes('super_admin') || roles.includes('SUPER_ADMIN');
   }
 
-  readonly searchTerm = signal('');
-  readonly filterValues = signal<FilterValues>({ status: '' });
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly restored = this.listUrl.read(LIST_URL);
+  readonly searchTerm = signal(this.restored.search);
+  readonly filterValues = signal<FilterValues>({ status: '', ...this.restored.values });
   readonly statusFilter = computed<QuotationStatus | undefined>(() => {
     const status = this.filterValues()['status'];
     return status ? status as QuotationStatus : undefined;
   });
-  readonly filters = signal({ page: 1, limit: 50 });
+  readonly filters = signal({ page: this.restored.page, limit: 50 });
   readonly page = computed(() => this.filters().page);
   readonly limit = computed(() => this.filters().limit);
   readonly totalItems = signal(0);
@@ -255,28 +271,38 @@ export class QuotationsComponent {
       });
   }
 
+  /** Deja los filtros en la URL y recarga la lista. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.page(),
+      values: this.filterValues(),
+    });
+    this.loadQuotations();
+  }
+
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((filters) => ({ ...filters, page: 1 }));
-    this.loadQuotations();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
     this.filterValues.set({ ...values });
     this.filters.update((filters) => ({ ...filters, page: 1 }));
-    this.loadQuotations();
+    this.saveAndLoad();
   }
 
   clearFilters(): void {
     this.filterValues.set({ status: '' });
     this.searchTerm.set('');
     this.filters.update((filters) => ({ ...filters, page: 1 }));
-    this.loadQuotations();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((filters) => ({ ...filters, page }));
-    this.loadQuotations();
+    this.saveAndLoad();
   }
 
   onViewDetail(quotation: Quotation): void {

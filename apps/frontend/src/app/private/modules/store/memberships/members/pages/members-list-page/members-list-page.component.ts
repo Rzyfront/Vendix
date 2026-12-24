@@ -54,6 +54,20 @@ interface MembersStats {
   expired: number;
 }
 
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  urlOneOf,
+} from '../../../../../../../shared/services/list-url-state.service';
+
+/** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/memberships/members',
+  rules: {
+    status: urlOneOf(['active', 'pending_payment', 'suspended', 'frozen', 'expired', 'cancelled']),
+  },
+};
+
 @Component({
   selector: 'app-membership-members-list-page',
   standalone: true,
@@ -84,17 +98,22 @@ export class MembershipMembersListPageComponent implements OnInit {
   readonly memberships = signal<GymMembership[]>([]);
   readonly stats = signal<MembersStats>({ total: 0, active: 0, pending: 0, expired: 0 });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly restored = this.listUrl.read(LIST_URL);
+
+  readonly filters = signal({ page: this.restored.page, limit: 10 });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
 
-  readonly searchTerm = signal('');
-  readonly statusFilter = signal<GymMembershipStatus | 'all'>('all');
+  readonly searchTerm = signal(this.restored.search);
+  readonly statusFilter = signal<GymMembershipStatus | 'all'>(
+    (this.restored.values['status'] as GymMembershipStatus) || 'all',
+  );
   /** Drives the bulk-import modal visibility. Server-side permission
    *  (`store:memberships:bulk_import`) is the real gate; we surface the
    *  trigger to any user with `store:memberships:read`. */
   readonly showBulkScanner = signal(false);
-  filterValues: FilterValues = {};
+  filterValues: FilterValues = this.restored.values;
 
   readonly totalPages = computed(
     () => Math.ceil(this.totalItems() / this.filters().limit) || 1,
@@ -283,6 +302,16 @@ export class MembershipMembersListPageComponent implements OnInit {
     });
   }
 
+  /** Deja los filtros en la URL y recarga la lista. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.filters().page,
+      values: this.filterValues,
+    });
+    this.loadMemberships();
+  }
+
   onFilterChange(values: FilterValues): void {
     this.filterValues = values;
     const status = (values['status'] as string | undefined) ?? '';
@@ -290,13 +319,13 @@ export class MembershipMembersListPageComponent implements OnInit {
       status ? (status as GymMembershipStatus) : 'all',
     );
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadMemberships();
+    this.saveAndLoad();
   }
 
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadMemberships();
+    this.saveAndLoad();
   }
 
   clearFilters(): void {
@@ -304,12 +333,12 @@ export class MembershipMembersListPageComponent implements OnInit {
     this.statusFilter.set('all');
     this.filterValues = {};
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadMemberships();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadMemberships();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {
