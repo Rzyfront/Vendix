@@ -787,6 +787,27 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Payment receipt not uploaded',
   },
+  // Gastos: comprobante (QUI-1369)
+  EXP_FIND_001: {
+    code: 'EXP_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Expense not found',
+  },
+  EXP_RECEIPT_NOT_FOUND_001: {
+    code: 'EXP_RECEIPT_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'The expense has no receipt or its file no longer exists',
+  },
+  EXP_RECEIPT_UNAVAILABLE_001: {
+    code: 'EXP_RECEIPT_UNAVAILABLE_001',
+    httpStatus: 503,
+    devMessage: 'Receipt storage could not be reached',
+  },
+  EXP_RECEIPT_PREVIEW_001: {
+    code: 'EXP_RECEIPT_PREVIEW_001',
+    httpStatus: 422,
+    devMessage: 'This receipt page cannot be shown; download the file',
+  },
   PAYMENT_NOT_OWNED: {
     code: 'PAYMENT_NOT_OWNED',
     httpStatus: 403,

@@ -915,6 +915,7 @@ jobs:
           src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
           src/domains/store/invoicing/dian-config/dian-habilitation-scanner.service.spec.ts
           src/domains/store/expenses/expense-scan.processor.spec.ts
+          src/domains/store/expenses/expense-receipt.service.spec.ts
           src/domains/store/inventory/adjustments/inventory-count-scanner.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-sheet-scanner.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-flow.service.spec.ts
@@ -1230,6 +1231,8 @@ jobs:
           --include='**/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts'
           --include='**/payment-center/components/assistant-guide/assistant-guide.component.spec.ts'
           --include='**/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts'
+          --include='**/expenses/components/expense-receipt/expense-receipt.spec.ts'
+          --include='**/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts'
           --include='**/ecommerce/components/table-receipt-upload/table-receipt-upload.component.spec.ts'
           --include='**/ecommerce/services/table-context.service.payment.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.payment-receipt.spec.ts'

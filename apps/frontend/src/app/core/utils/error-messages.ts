@@ -152,6 +152,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ya existe una cuenta de la organización con ese número, pero no está asignada a esta tienda. Asígnala desde Contabilidad → Bancos.',
   BANK_ACCOUNT_INVALID_ASSIGNMENT:
     'Selecciona al menos una tienda valida para asignar esta cuenta bancaria.',
+  EXP_FIND_001: 'El gasto ya no existe.',
+  EXP_RECEIPT_NOT_FOUND_001: 'El archivo del comprobante ya no está disponible.',
+  EXP_RECEIPT_UNAVAILABLE_001:
+    'No pudimos cargar el comprobante. Intenta de nuevo en un momento.',
+  EXP_RECEIPT_PREVIEW_001:
+    'Este PDF no se puede previsualizar aquí. Descárgalo para verlo.',
   PAYMENT_NOT_OWNED: 'No puedes operar este pago: pertenece a otra persona.',
   PRODUCT_VARIANT_MISMATCH: 'La variante seleccionada no corresponde al producto.',
   AUTH_TOKEN_001: 'Token inválido o expirado.',
