@@ -78,6 +78,16 @@ describe('PublicImagesService', () => {
     );
   });
 
+  it('si solo cambió la receta, la copia anterior se anota para el repaso y no se borra ya', async () => {
+    const { service, s3, rows } = setup();
+    await service.generate(KEY);
+    rows.set(KEY, { ...rows.get(KEY), recipe: 'v0', hash: 'anterior', widths: [160, 480] });
+    expect((await service.generate(KEY)).status).toBe('created');
+    expect(s3.deleteFile).not.toHaveBeenCalled();
+    expect(rows.get('public/img/anterior/')).toMatchObject({ hash: 'anterior', widths: [160, 480] });
+    expect((await service.describe(['public/img/anterior/'])).size).toBe(0);
+  });
+
   it('un comprobante no se lee ni se publica', async () => {
     const { service, s3 } = setup();
     expect((await service.generate(RECEIPT, { usedByProduct: true })).status).toBe('skipped');

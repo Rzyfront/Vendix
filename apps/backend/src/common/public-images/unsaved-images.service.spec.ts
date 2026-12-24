@@ -17,6 +17,7 @@ function setup(content: Record<string, string> = {}, env: Record<string, string>
       upsert: jest.fn(async ({ where }) => { rows.set(where.source_key, new Date(NOW)); }),
       findMany: jest.fn(async ({ where }) =>
         [...rows].filter(([, date]) => date < where.created_at.lt).map(([source_key]) => ({ source_key }))),
+      updateMany: jest.fn(async ({ where, data }) => { where.source_key.in.forEach((key: string) => rows.set(key, data.created_at)); }),
       deleteMany: jest.fn(async ({ where }) => { where.source_key.in.forEach((key: string) => rows.delete(key)); }),
     },
     $queryRaw: jest.fn(async (query: { sql: string; values: string[][] }) => {
@@ -77,7 +78,8 @@ describe('UnsavedImagesService', () => {
     expect(s3.deleteFile).not.toHaveBeenCalled();
     s3.deleteFile.mockRejectedValueOnce(new Error('S3'));
     expect(await service.cleanup(NOW)).toEqual({ kept: 0, removed: 0 });
-    expect(rows.has(LOOSE)).toBe(true);
+    // Pasa al final de la fila, todavía vencida.
+    expect(rows.get(LOOSE)).toEqual(new Date(NOW - 7 * DAY - 1));
     expect(await service.cleanup(NOW)).toEqual({ kept: 0, removed: 1 });
   });
 

@@ -3,7 +3,7 @@ import { buildImageSizes } from './image-sizes';
 import { classifyPublicImage } from './public-image-policy';
 import type { GenerateResult } from './public-images.service';
 
-/** Imagen que alguna pantalla pública usa hoy. */
+/** Imagen de la lista permitida que algún registro usa hoy. */
 export interface PublicImageReference {
   key: string;
   used_by_product: boolean;
@@ -47,7 +47,10 @@ function settingsImages(settings: unknown): unknown[] {
 /**
  * Lista, sin repetir, las imágenes que muestran las pantallas públicas de esas
  * tiendas (`null` = todas). Parte de la base y no de las carpetas de S3: así
- * no se publica un archivo que nadie muestra.
+ * no se convierte un archivo que ningún registro usa.
+ *
+ * Incluye borradores e insumos: el panel y el POS también los muestran, y así su
+ * copia ya está lista al activarlos.
  */
 export async function listPublicImageReferences(
   db: PublicImageReferenceDb,

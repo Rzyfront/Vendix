@@ -96,18 +96,23 @@ export async function buildImageSizes(
   const height = turned ? meta.width : meta.height;
 
   const files: ImageSizeFile[] = [];
-  for (const target of pickWidths(kind, width)) {
-    const buffer = await sharp(source)
-      .rotate()
-      .resize({ width: target, withoutEnlargement: true })
-      .webp({
-        quality: QUALITY[kind],
-        alphaQuality: 100,
-        // Bordes de color limpios en letras sobre fondos planos.
-        smartSubsample: kind !== 'photo',
-      })
-      .toBuffer();
-    files.push({ width: target, buffer });
+  try {
+    for (const target of pickWidths(kind, width)) {
+      const buffer = await sharp(source)
+        .rotate()
+        .resize({ width: target, withoutEnlargement: true })
+        .webp({
+          quality: QUALITY[kind],
+          alphaQuality: 100,
+          // Bordes de color limpios en letras sobre fondos planos.
+          smartSubsample: kind !== 'photo',
+        })
+        .toBuffer();
+      files.push({ width: target, buffer });
+    }
+  } catch {
+    // Archivo cortado: la cabecera se lee, pero la foto no.
+    throw new UnsupportedPublicImageError('La imagen está dañada');
   }
   const hash = imageFingerprint(source_key, source);
   if (!isCleanWebp(meta)) return { width, height, hash, files };

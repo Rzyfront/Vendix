@@ -133,10 +133,11 @@ export class PublicImagesService {
         create: { source_key: key, ...data },
         update: data,
       });
-      // La foto reemplazada no debe seguir pública. Si solo cambió la receta se
-      // conserva: puede haber páginas abiertas que aún la usan.
-      if (previous && previous.recipe === data.recipe && previous.hash !== data.hash) {
-        await this.deleteSizes(previous);
+      // La foto reemplazada no debe seguir pública. Si solo cambió la receta, el
+      // repaso nocturno la quita: puede haber páginas abiertas que aún la usan.
+      if (previous && previous.hash !== data.hash) {
+        if (previous.recipe === data.recipe) await this.deleteSizes(previous);
+        else if (previous.widths.length > 0) await this.keepForRetry(previous);
       }
       return {
         status: 'created',
@@ -187,7 +188,8 @@ export class PublicImagesService {
   }
 
   /**
-   * Anota los archivos que S3 no dejó borrar. La anotación no es de ninguna foto
+   * Anota una copia por borrar: la que S3 no dejó quitar o la de una receta
+   * anterior. La anotación no es de ninguna foto
    * en uso, así que el repaso nocturno la toma como copia sin uso y reintenta.
    */
   private async keepForRetry(row: { hash: string; widths: number[] }): Promise<void> {

@@ -102,6 +102,15 @@ describe('tamaños de imagen', () => {
     });
   });
 
+  it('un archivo cortado, con la cabecera sana, también se rechaza con ese error', async () => {
+    const noise = Buffer.alloc(900 * 700 * 3);
+    for (let i = 0, n = 7; i < noise.length; i += 1) noise[i] = (n = (n * 48271) % 2147483647) % 256;
+    const whole = await sharp(noise, { raw: { width: 900, height: 700, channels: 3 } }).jpeg().toBuffer();
+    const cut = whole.subarray(0, whole.length / 2);
+    expect(await sharp(cut).metadata()).toMatchObject({ width: 900, height: 700 });
+    await expect(buildImageSizes(KEY, cut, 'photo')).rejects.toBeInstanceOf(UnsupportedPublicImageError);
+  });
+
   it('una imagen dañada se rechaza con un error propio', async () => {
     await expect(buildImageSizes(KEY, Buffer.from('no soy una foto'), 'photo')).rejects.toBeInstanceOf(
       UnsupportedPublicImageError,

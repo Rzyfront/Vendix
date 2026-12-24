@@ -113,8 +113,9 @@ export class UnsavedImagesService {
     if (this.config.get<string>('UNSAVED_IMAGES_CLEANUP') === 'off') {
       return { kept: 0, removed: 0 };
     }
+    const cutoff = new Date(now - UNSAVED_IMAGE_DAYS * 24 * 60 * 60 * 1000);
     const rows = await this.prisma.unsaved_image_uploads.findMany({
-      where: { created_at: { lt: new Date(now - UNSAVED_IMAGE_DAYS * 24 * 60 * 60 * 1000) } },
+      where: { created_at: { lt: cutoff } },
       select: { source_key: true },
       orderBy: { created_at: 'asc' },
       take: NIGHTLY_LIMIT,
@@ -126,6 +127,7 @@ export class UnsavedImagesService {
     const unused = await this.findUnused(keys);
     const done = keys.filter((key) => !unused.has(key));
     const kept = done.length;
+    const failed: string[] = [];
     for (const key of unused) {
       try {
         // Primero la miniatura: si falla, la fila sigue y se reintenta completo.
@@ -134,9 +136,17 @@ export class UnsavedImagesService {
         done.push(key);
       } catch (error) {
         this.logger.warn(`No se borró la foto sin usar ${key}: ${(error as Error)?.message}`);
+        failed.push(key);
       }
     }
     await this.prisma.unsaved_image_uploads.deleteMany({ where: { source_key: { in: done } } });
+    if (failed.length > 0) {
+      // Al final de la fila: si S3 las niega siempre, no ocupan el cupo de las demás.
+      await this.prisma.unsaved_image_uploads.updateMany({
+        where: { source_key: { in: failed } },
+        data: { created_at: new Date(cutoff.getTime() - 1) },
+      });
+    }
     return { kept, removed: done.length - kept };
   }
 
