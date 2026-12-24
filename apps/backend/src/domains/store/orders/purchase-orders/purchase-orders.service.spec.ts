@@ -3359,6 +3359,54 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
       expect(tx.purchase_orders.create).toHaveBeenCalledTimes(1);
     });
 
+    /** QUI-1208: IVA y «Excluido de IVA» no conviven en un producto. */
+    describe('producto existente excluido de IVA', () => {
+      const updateData = async (
+        tax_category_ids: number[] | undefined,
+        iva_excluded = true,
+      ) => {
+        arrangeCategories();
+        const tx: any = mockCreateTx();
+        tx.products.findFirst = jest
+          .fn()
+          .mockResolvedValue({ id: 5, name: 'Arroz', weight: 0, iva_excluded });
+        tx.products.update = jest.fn().mockResolvedValue({ id: 5 });
+        prismaService.$transaction.mockImplementation((cb: any) => cb(tx));
+        await service.create({
+          ...baseDto(),
+          items: [
+            {
+              product_name: 'Arroz',
+              sku: 'ARROZ-1',
+              quantity: 1,
+              unit_price: 1000,
+              ...(tax_category_ids && { tax_category_ids }),
+            },
+          ],
+        } as any);
+        return tx.products.update.mock.calls[0][0].data;
+      };
+
+      it.each([
+        ['IVA 19 %', 1],
+        ['categoría sin tipo, que cuenta como IVA', 3],
+      ])('al asignarle %s deja de ser excluido', async (_label, id) => {
+        expect(await updateData([id])).toMatchObject({ iva_excluded: false });
+      });
+
+      it.each([
+        ['solo consumo', [2]],
+        ['ningún impuesto', []],
+        ['impuestos sin mencionar', undefined],
+      ])('con %s conserva la marca', async (_label, ids) => {
+        expect(await updateData(ids)).not.toHaveProperty('iva_excluded');
+      });
+
+      it('un producto que no era excluido no se toca', async () => {
+        expect(await updateData([1], false)).not.toHaveProperty('iva_excluded');
+      });
+    });
+
     /**
      * H18 · C3 (D6): una ICA que el producto YA tenía asignada se conserva al
      * pasar por la OC; solo se rechaza una ICA nueva. Misma regla que

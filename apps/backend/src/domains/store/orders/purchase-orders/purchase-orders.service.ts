@@ -225,7 +225,8 @@ class LineResolveContext {
       storeId?: number | null;
       orderType: string;
       header: { prices_include_tax?: boolean | null };
-      allowedTaxCategoryIds: Set<number>;
+      /** Categorías de impuesto permitidas: id → tipo de impuesto efectivo. */
+      allowedTaxCategories: Map<number, string>;
     },
   ) {}
 
@@ -237,8 +238,8 @@ class LineResolveContext {
     return this.opts.header;
   }
 
-  get allowedTaxCategoryIds(): Set<number> {
-    return this.opts.allowedTaxCategoryIds;
+  get allowedTaxCategories(): Map<number, string> {
+    return this.opts.allowedTaxCategories;
   }
 
   /** Tienda donde nace el producto: ubicación -> tienda, o la 1ra de la org. */
@@ -1330,7 +1331,7 @@ export class PurchaseOrdersService {
     items: Array<unknown> | undefined,
     locationId: number | null | undefined,
     ctxStoreId: number | null | undefined,
-  ): Promise<Set<number>> {
+  ): Promise<Map<number, string>> {
     // ===== HOTFIX impuestos — el escáner sugiere, esto valida =====
     //
     // La validación vivía DENTRO del `$transaction` y usaba `tx.tax_categories`
@@ -1353,7 +1354,7 @@ export class PurchaseOrdersService {
         requestedTaxCategoryIds.add(id);
       }
     }
-    const allowedTaxCategoryIds = new Set<number>();
+    const allowedTaxCategories = new Map<number, string>();
     if (requestedTaxCategoryIds.size > 0) {
       const taxScopeStoreId =
         ctxStoreId ??
@@ -1385,10 +1386,13 @@ export class PurchaseOrdersService {
           },
         });
       for (const taxCategory of taxCategories) {
-        allowedTaxCategoryIds.add(taxCategory.id);
+        allowedTaxCategories.set(
+          taxCategory.id,
+          effectiveTaxType(taxCategory.tax_type),
+        );
       }
       const missing = Array.from(requestedTaxCategoryIds).filter(
-        (id) => !allowedTaxCategoryIds.has(id),
+        (id) => !allowedTaxCategories.has(id),
       );
       if (missing.length > 0) {
         // El mensaje NOMBRA los ids: sin eso el operador veía un 400 opaco y no
@@ -1428,7 +1432,7 @@ export class PurchaseOrdersService {
       }
     }
 
-    return allowedTaxCategoryIds;
+    return allowedTaxCategories;
   }
 
   /**
@@ -1518,7 +1522,7 @@ export class PurchaseOrdersService {
     created: boolean;
   }> {
     const orderType = ctx.orderType;
-    const allowedTaxCategoryIds = ctx.allowedTaxCategoryIds;
+    const allowedTaxCategories = ctx.allowedTaxCategories;
     const header = ctx.header;
     let finalProductId: number = item.product_id;
     let finalVariantId: number | null | undefined = item.product_variant_id;
@@ -1892,11 +1896,11 @@ export class PurchaseOrdersService {
     }
 
     // Las categorías ya se validaron ANTES de abrir la transacción
-    // (`allowedTaxCategoryIds`): acá solo se toman las que sobrevivieron.
+    // (`allowedTaxCategories`): acá solo se toman las que sobrevivieron.
     // Leerlas de nuevo con `tx` volvería a aplicar el alcance de tienda
     // que dejaba fuera a las de nivel ORGANIZACIÓN.
     const taxCategoryIds = itemTaxCategoryIds?.filter((id) =>
-      allowedTaxCategoryIds.has(id),
+      allowedTaxCategories.has(id),
     );
 
     if (matchedVariant) {
@@ -1976,6 +1980,14 @@ export class PurchaseOrdersService {
           deleteMany: {},
           create: taxCategoryIds.map((id) => ({ tax_category_id: id })),
         };
+        // QUI-1208 — un producto con IVA deja de ser «Excluido de IVA», igual
+        // que al editarlo o importarlo (`ProductsService.resolveIvaExcluded`).
+        if (
+          existingProduct.iva_excluded &&
+          taxCategoryIds.some((id) => allowedTaxCategories.get(id) === 'iva')
+        ) {
+          productUpdateData.iva_excluded = false;
+        }
       }
 
       // Insumo (configure de producto existente): persistir la config UoM
@@ -2263,16 +2275,16 @@ export class PurchaseOrdersService {
     const needsResolve = (item: any) =>
       !(Number(item?.product_id) > 0) && !!item?.product_name;
     const toValidate = items.filter(needsResolve);
-    let allowedTaxCategoryIds: Set<number>;
+    let allowedTaxCategories: Map<number, string>;
     try {
-      allowedTaxCategoryIds = await this.validateLineTaxCategories(
+      allowedTaxCategories = await this.validateLineTaxCategories(
         toValidate,
         dto.location_id,
         storeId,
       );
     } catch (error: any) {
       if (typeof error?.getStatus !== 'function') throw error;
-      allowedTaxCategoryIds = new Set<number>();
+      allowedTaxCategories = new Map<number, string>();
       for (let index = 0; index < items.length; index++) {
         if (!needsResolve(items[index])) continue;
         try {
@@ -2281,7 +2293,7 @@ export class PurchaseOrdersService {
             dto.location_id,
             storeId,
           );
-          for (const id of ok) allowedTaxCategoryIds.add(id);
+          for (const [id, type] of ok) allowedTaxCategories.set(id, type);
         } catch (rowError: any) {
           if (typeof rowError?.getStatus !== 'function') throw rowError;
           rowErrors.set(index, errorToRowError(rowError));
@@ -2295,7 +2307,7 @@ export class PurchaseOrdersService {
       storeId,
       orderType: dto.order_type ?? 'retail',
       header,
-      allowedTaxCategoryIds,
+      allowedTaxCategories,
     });
 
     const results: ResolveLineResult[] = [];
@@ -2451,7 +2463,7 @@ export class PurchaseOrdersService {
         ? await resolveStoreTimezone(this.prisma, ctxStoreId)
         : DEFAULT_STORE_TIMEZONE;
 
-    const allowedTaxCategoryIds = await this.validateLineTaxCategories(
+    const allowedTaxCategories = await this.validateLineTaxCategories(
       createPurchaseOrderDto.items,
       createPurchaseOrderDto.location_id,
       ctxStoreId,
@@ -2510,7 +2522,7 @@ export class PurchaseOrdersService {
           locationId: createPurchaseOrderDto.location_id,
           orderType,
           header: createPurchaseOrderDto,
-          allowedTaxCategoryIds,
+          allowedTaxCategories,
         });
         const resolvedLines: Array<{
           item: any;
