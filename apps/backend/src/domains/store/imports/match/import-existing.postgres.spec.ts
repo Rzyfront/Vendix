@@ -552,6 +552,110 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(rows.map((r) => (r.match as any)?.existing_id)).toEqual([one.id, one.id, two.id, one.id, undefined, undefined]);
   });
 
+  it('proveedor persona natural: su NIT es su cédula más el dígito, y no se crea otra vez lo escriba como lo escriba', async () => {
+    const { computeNitDv } = await import('@common/utils/nit.util');
+    const cedula = () => String(70_000_000 + ((Date.now() + ++sequence * 7919) % 9_000_000));
+    const withDv = (id: string) => `${id.replace(/(\d{2})(\d{3})(\d{3})/, '$1.$2.$3')}-${computeNitDv(id)}`;
+    const glued = (id: string) => `${id}${computeNitDv(id)}`;
+    const cases: [stored: string, type: string | null, file: string][] = [
+      ['dv', 'NIT', 'bare'],
+      ['bare', 'CC', 'dv'],
+      ['dv', null, 'bare'],
+      ['glued', 'NIT', 'bare'],
+      ['bare', null, 'dv'],
+      ['bare', 'NIT', 'glued'],
+    ];
+    const write = (how: string, id: string) => (how === 'dv' ? withDv(id) : how === 'glued' ? glued(id) : id);
+    const a = await createStore('A');
+    const ids: number[] = [];
+    const list: Cells[] = [];
+    for (const [stored, document_type, file] of cases) {
+      const id = cedula();
+      const saved = await db().suppliers.create({
+        data: { organization_id: a.organization_id, name: `Taller ${uid()}`, code: `P-${uid()}`, tax_id: write(stored, id), document_type },
+      });
+      ids.push(saved.id);
+      list.push([`Jose ${uid()}`, write(file, id)]);
+    }
+    const p = await preview(a, 'suppliers', ['name', 'tax_id'], list);
+    const rows = await rowsOf(a, p);
+    expect(states(rows)).toEqual(cases.map(() => 'skip:nit'));
+    expect(rows.map((r) => (r.match as any).existing_id)).toEqual(ids);
+    expect(rows.flatMap(codes)).not.toContain('tax_id_other_supplier');
+    // The document is the same: it is not one of the changes.
+    expect(rows.flatMap((r) => r.changes ?? []).map((c) => c.field)).not.toContain('tax_id');
+    expect((await load(a, p)).counters).toMatchObject({ created: 0, skipped: cases.length });
+    expect(await db().suppliers.count({ where: { organization_id: a.organization_id } })).toBe(cases.length);
+  });
+
+  it('dos listas del importador, una con código y NIT con dígito y otra solo con la cédula: la segunda no crea nada', async () => {
+    const { computeNitDv } = await import('@common/utils/nit.util');
+    const a = await createStore('A');
+    const id = String(71_000_000 + ++sequence);
+    const first = await preview(a, 'suppliers', ['name', 'code', 'tax_id'], [['Taller Pepe', 'P1', `${id}-${computeNitDv(id)}`]]);
+    expect((await load(a, first)).counters).toMatchObject({ created: 1 });
+    const second = await preview(a, 'suppliers', ['name', 'tax_id'], [['Jose Perez', id]]);
+    expect(states(await rowsOf(a, second))).toEqual(['skip:nit']);
+    expect((await load(a, second)).counters).toMatchObject({ created: 0, skipped: 1 });
+  });
+
+  it('el proveedor persona natural que aparece entre la vista previa y la carga también se omite', async () => {
+    const { computeNitDv } = await import('@common/utils/nit.util');
+    const a = await createStore('A');
+    const id = String(72_000_000 + ++sequence);
+    const p = await preview(a, 'suppliers', ['name', 'tax_id'], [['Jose Perez', id]]);
+    expect(states(await rowsOf(a, p))).toEqual(['create']);
+    await db().suppliers.create({ data: { organization_id: a.organization_id, name: 'Taller Pepe', code: 'P1', tax_id: `${id}-${computeNitDv(id)}`, document_type: 'NIT' } });
+    expect((await load(a, p)).counters).toMatchObject({ created: 0, skipped: 1 });
+  });
+
+  it('el aviso del código derivado de una cédula dice «documento», y con el guion no arrastra el dígito', async () => {
+    const { computeNitDv } = await import('@common/utils/nit.util');
+    const a = await createStore('A');
+    const id = String(73_000_000 + ++sequence);
+    const p = await preview(a, 'suppliers', ['name', 'document_type', 'tax_id'], [['Jose', 'CC', `${id}-${computeNitDv(id)}`]]);
+    const [row] = await rowsOf(a, p);
+    expect(cell(row, '@code')).toMatchObject({ value: id, derived: true });
+    expect(row.issues.find((i) => i.code === 'derived_key')?.message).toContain(`se usará su documento ${id}`);
+  });
+
+  it('dos filas nuevas con el mismo NIT y códigos distintos se crean con aviso; al corregir una, el aviso se va de las dos', async () => {
+    const a = await createStore('A');
+    const id = nit();
+    const p = await preview(a, 'suppliers', ['name', 'code', 'tax_id'], [
+      ['Sede norte', 'P1', id],
+      ['Sede sur', '', id],
+      ['Otro', 'P3', nit()],
+    ]);
+    const rows = await rowsOf(a, p);
+    expect(states(rows)).toEqual(['create', 'create', 'create']);
+    expect(rows.map((r) => codes(r).includes('tax_id_repeated_in_file'))).toEqual([true, true, false]);
+    expect(rows[0].issues.find((i) => i.code === 'tax_id_repeated_in_file')?.message).toContain('La fila 3 trae el mismo NIT');
+    await exclude(a, p, 1, true);
+    expect(codes((await rowsOf(a, p))[0])).toEqual([]);
+    await exclude(a, p, 1, false);
+    expect(codes((await rowsOf(a, p))[0])).toEqual(['tax_id_repeated_in_file']);
+    await edit(a, p, 1, { '2': nit() });
+    expect((await rowsOf(a, p)).flatMap(codes)).not.toContain('tax_id_repeated_in_file');
+    await edit(a, p, 1, { '2': id });
+    expect((await load(a, p)).counters).toMatchObject({ created: 3, errors: 0 });
+  });
+
+  it('cliente persona natural: la cédula guardada y el NIT del archivo son el mismo cliente', async () => {
+    const { computeNitDv } = await import('@common/utils/nit.util');
+    const a = await createStore('A');
+    const id = String(74_000_000 + ++sequence);
+    const ana = await customer(a, { document_type: 'CC', document_number: id });
+    const p = await preview(a, 'customers', ['first_name', 'document_type', 'document_number'], [
+      ['Uno', 'NIT', `${id}-${computeNitDv(id)}`],
+      ['Dos', '', `${id}-${computeNitDv(id)}`],
+      ['Tres', 'CE', id],
+    ]);
+    const rows = await rowsOf(a, p);
+    expect(states(rows)).toEqual(['skip:document', 'skip:document', 'create']);
+    expect((rows[0].match as any).existing_id).toBe(ana.id);
+  });
+
   // ─── Homónimos dentro del archivo (R21-6) ───────────────────────────────
 
   it.each([
@@ -600,6 +704,14 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(states(await rowsOf(a, p))).toEqual(['create', 'skip:name', 'skip:name']);
     await edit(a, p, 0, { '0': 'Lucía' });
     expect(states(await rowsOf(a, p))).toEqual(['create', 'create', 'skip:name']);
+  });
+
+  it('un homónimo escrito en otro alfabeto también se vuelve a evaluar al editar la primera fila', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'customers', ['first_name', 'phone'], [['李 娜', ''], ['李 娜', '']]);
+    expect(states(await rowsOf(a, p))).toEqual(['create', 'skip:name']);
+    await edit(a, p, 0, { '0': '王 芳' });
+    expect(states(await rowsOf(a, p))).toEqual(['create', 'create']);
   });
 
   it('dos «María» en dos hojas del mismo archivo: la segunda es «Posible repetido» y se crea una sola', async () => {

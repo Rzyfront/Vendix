@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { importScopedQueryRaw, importScopedSql, tenantSql, type ImportTenantScope } from '../common/import-tenant-sql';
 import type { ApplyCtx } from '../contracts/import-target-handler.types';
-import { coarseNameKey, documentForms, documentKey, nameKey, sameDocument, textKey, type ExistingCandidate, type TypedDocument } from './import-existing.core';
+import { coarseNameKey, documentForms, documentNumber, nameKey, sameDocument, textKey, type ExistingCandidate, type TypedDocument } from './import-existing.core';
 
 /**
  * Records a page of rows may repeat (§18.4.1), in batches and with the tenant
@@ -53,6 +53,14 @@ const unique = (values: readonly (string | null)[]): string[] => [
 ];
 
 const clean = (column: string): Prisma.Sql => Prisma.raw(`lower(btrim(${column}))`);
+
+/**
+ * `value` (SQL text) is one of the documents `forms` (`documentForms`), also
+ * when a hyphen sets off its verification digit; `sameDocument` decides afterwards.
+ */
+export const documentSql = (value: Prisma.Sql, forms: readonly string[]): Prisma.Sql =>
+  Prisma.sql`(regexp_replace(lower(coalesce(${value}, '')), '[^0-9a-z]', '', 'g') = ANY(${[...forms]}::text[])
+    OR regexp_replace(regexp_replace(lower(coalesce(${value}, '')), '-\\s*[0-9]\\s*$', ''), '[^0-9a-z]', '', 'g') = ANY(${[...forms]}::text[]))`;
 
 /** `<column>` has the letters and digits of one of `names` (`nameKey` decides afterwards). */
 function sameLetters(columns: readonly string[], names: readonly string[]): Prisma.Sql {
@@ -142,12 +150,12 @@ export interface ExistingParty extends ExistingCandidate {
   document: TypedDocument;
 }
 
-/** Records by `documentKey` of their stored document. */
+/** Records by `documentNumber` of their stored document. */
 type PartiesByDocument = Map<string, ExistingParty[]>;
 
 /** The records of `parties` that carry `document`. */
 export function partiesWithDocument(parties: ReadonlyMap<string, readonly ExistingParty[]>, document: TypedDocument): ExistingParty[] {
-  return candidatesOf(parties, documentForms(document.number, document.type)).filter((party) =>
+  return candidatesOf(parties, documentForms(document)).filter((party) =>
     sameDocument(document, party.document),
   );
 }
@@ -213,11 +221,11 @@ export async function readExistingCustomers(
       importScopedSql`
         SELECT ${columns} FROM "users" u
         WHERE ${tenantSql({ organization_id: scope.organization_id }, 'u')} AND ${isCustomer} ${notOfRun(scope, 'customers', 'u."id"')}
-          AND (regexp_replace(lower(u."document_number"), '[^0-9a-z]', '', 'g') = ANY(${documents}::text[])
+          AND (${documentSql(Prisma.raw('u."document_number"'), documents)}
             OR ${clean('u."email"')} = ANY(${emails}::text[]))`,
     );
     for (const row of found) {
-      add(out.document, documentKey(row.document_number), candidate(row));
+      add(out.document, documentNumber(candidate(row).document), candidate(row));
       add(out.email, textKey(row.email), candidate(row));
     }
   }
@@ -253,8 +261,8 @@ export interface ExistingSuppliers {
 
 /**
  * Suppliers the store sees by code, by tax id and by name. The tax id is
- * stored as typed (`900.123.456-7`): the query narrows by its digits and
- * letters and `partiesWithDocument` compares the canonical NIT.
+ * stored as typed (`900.123.456-7`): the query narrows with
+ * `documentSql` and `partiesWithDocument` compares the canonical NIT.
  */
 export async function readExistingSuppliers(
   db: ExistingRawClient,
@@ -277,7 +285,7 @@ export async function readExistingSuppliers(
       WHERE ${tenantSql({ organization_id: scope.organization_id }, 's')} AND ${visibleSupplierSql(scope)}
         ${notOfRun(scope, 'suppliers', 's."id"')}
         AND (${clean('s."code"')} = ANY(${codes}::text[])
-          OR regexp_replace(lower(coalesce(s."tax_id", '')), '[^0-9a-z]', '', 'g') = ANY(${taxIds}::text[])
+          OR ${documentSql(Prisma.raw('s."tax_id"'), taxIds)}
           OR ${sameLetters(['s."name"'], names)})`,
   );
   for (const row of found) {
@@ -290,7 +298,7 @@ export async function readExistingSuppliers(
     };
     add(out.code, textKey(row.code), supplier);
     add(out.name, nameKey(row.name), supplier);
-    add(out.tax_id, documentKey(row.tax_id), supplier);
+    add(out.tax_id, documentNumber(supplier.document), supplier);
   }
   return out;
 }

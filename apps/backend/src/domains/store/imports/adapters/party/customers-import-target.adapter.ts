@@ -375,7 +375,9 @@ const normalizedEmail = (value: unknown): string | null =>
 function rowDocument(data: Record<string, unknown>): TypedDocument {
   const doc = canonicalPartyDocument(data, CUSTOMER_DOCUMENT, 'by_person_type');
   const written = !isEmptyValue(data.document_type) || isJuridicaPersonType(data.person_type);
-  return { number: doc.number, type: written ? doc.type : null };
+  if (written && doc.type === 'NIT') return { number: doc.number, type: doc.type };
+  // As written: its hyphen may set off a verification digit.
+  return { number: doc.number && String(data.document_number), type: written ? doc.type : null };
 }
 
 interface EmailOwner {
@@ -550,8 +552,9 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
       const field = (key: string) => Prisma.sql`coalesce(r."data" ->> ${key}::text, '')`;
       const letters = (value: Prisma.Sql) =>
         Prisma.sql`regexp_replace(lower(normalize(${value}, NFD)), '[^a-z0-9]', '', 'g')`;
+      // Names with no latin letter nor digit have nothing to narrow by.
+      const whole = (value: Prisma.Sql) => Prisma.sql`lower(btrim(${value}))`;
       const coarse = [...new Set(pending.map(coarseNameKey))].filter(Boolean);
-      if (coarse.length === 0) break;
       const found = await importScopedQueryRaw<{ id: bigint | number; data: Record<string, unknown> | null }[]>(
         this.rawClient(),
         importScopedSql`
@@ -560,7 +563,10 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
             AND r."table_id"::text = ANY(${[...(scope.table_ids ?? [scope.table_id])]}::text[]) AND r."excluded" = false
             AND (${letters(Prisma.sql`${field('first_name')} || ${field('last_name')}`)} = ANY(${coarse}::text[])
               OR ${letters(field('full_name'))} = ANY(${coarse}::text[])
-              OR ${letters(field('legal_name'))} = ANY(${coarse}::text[]))`,
+              OR ${letters(field('legal_name'))} = ANY(${coarse}::text[])
+              OR ${whole(Prisma.sql`${field('first_name')} || ' ' || ${field('last_name')}`)} = ANY(${pending}::text[])
+              OR ${whole(field('full_name'))} = ANY(${pending}::text[])
+              OR ${whole(field('legal_name'))} = ANY(${pending}::text[]))`,
       );
       const next = new Set<string>();
       for (const row of found) {
@@ -586,7 +592,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
   ): Promise<ImportExistingVerdicts> {
     const facts = rows.map((row) => ({ row, document: rowDocument(row.data), names: customerNames(row.data) }));
     const found = await readExistingCustomers(db, scope, {
-      documents: facts.flatMap(({ document }) => documentForms(document.number, document.type)),
+      documents: facts.flatMap(({ document }) => documentForms(document)),
       emails: rows.map((row) => textKey(row.data.email)),
       names: facts.flatMap(({ names }) => names),
     });

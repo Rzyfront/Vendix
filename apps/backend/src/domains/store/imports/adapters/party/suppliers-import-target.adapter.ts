@@ -4,6 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { DOCUMENT_TYPE_CODES } from '@common/constants/document-types';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
+import { importScopedQueryRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type { ApplyCtx, ImportValidateScope } from '../../contracts/import-target-handler.types';
 import type {
   FieldSpec,
@@ -17,13 +18,16 @@ import {
   derivedIssue,
   documentForms,
   nameKey,
+  nitBeforeHyphen,
   nitWithGluedDv,
   sameDocument,
   textKey,
+  type TypedDocument,
   type ExistingKey,
 } from '../../match/import-existing.core';
 import {
   candidatesOf,
+  documentSql,
   loadReadScope,
   partiesWithDocument,
   readExistingSuppliers,
@@ -31,11 +35,12 @@ import {
   type ExistingRawClient,
   type ExistingReadScope,
 } from '../../match/import-existing.reader';
-import type {
-  ImportExistingDetail,
-  ImportExistingHooks,
-  ImportExistingVerdicts,
-  ImportMatchRow,
+import {
+  importKeepsExisting,
+  type ImportExistingDetail,
+  type ImportExistingHooks,
+  type ImportExistingVerdicts,
+  type ImportMatchRow,
 } from '../../match/import-existing.types';
 import type { CreatedDependentsSpec } from '../../revert/posterior-activity.probe';
 import {
@@ -189,6 +194,12 @@ interface SupplierByDocument {
   document_type: string | null;
 }
 
+/** Document of a row or of a stored supplier, to compare it: a NIT without its DV, any other as written. */
+function supplierDocument(data: Record<string, unknown>): TypedDocument {
+  const { number, type } = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+  return { number: type === 'NIT' ? number : number && String(data.tax_id), type };
+}
+
 const alphanumeric = (value: string): string =>
   value.toUpperCase().replace(/[^0-9A-Z]/g, '');
 
@@ -200,9 +211,11 @@ const alphanumeric = (value: string): string =>
  * - Movements: `create`, `update`, `upsert`.
  * - Match key: the supplier code, like the writer, among the suppliers the
  *   store sees. The NIT/document is not a match key: the writer never matches
- *   by it. A row whose NIT already belongs to another visible supplier gets a
- *   warning instead (`tax_id_other_supplier`), comparing the canonical NIT on
- *   both sides (`tax_id` is stored as typed, e.g. `900.123.456-7`).
+ *   by it. In «Crear o actualizar», a row whose NIT already belongs to another
+ *   visible supplier gets a warning instead (`tax_id_other_supplier`),
+ *   comparing the canonical NIT on both sides (`tax_id` is stored as typed,
+ *   e.g. `900.123.456-7`). A table that only creates leaves that row out as
+ *   «Ya existe» (`compareExisting`).
  * - Undo: a created supplier is archived (`state = archived`, same as
  *   «Eliminar») unless a document of the organization uses it; an updated one
  *   gets its previous values back while nobody changed it after the import.
@@ -282,6 +295,15 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
       rows,
       active.map((v) => v.row_id),
     );
+    if (importKeepsExisting(scope.movement)) {
+      // A NIT of the store is «Ya existe» there; what is left are the rows of the file.
+      return this.withReactivation(
+        await this.warnSameNitInFile(validations, dataById, scope),
+        scope,
+        new Map(),
+        ['exists_in_store'],
+      );
+    }
     const documents = new Map<number, { number: string; nitWithDv: string | null }>();
     for (const validation of active) {
       const data = dataById.get(validation.row_id);
@@ -338,11 +360,12 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     if (!isEmptyValue(data.code)) return { data };
     const doc = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
     // `9001234567` typed with its verification digit glued, and nowhere else.
-    const number = (doc.dv === null && nitWithGluedDv(doc.number, doc.type)) || doc.number;
+    const number =
+      (doc.dv === null && nitWithGluedDv(doc.number, doc.type)) || nitBeforeHyphen(data.tax_id, doc.type) || doc.number;
     if (!number) return { data };
     return {
       data: { ...data, code: number },
-      issue: derivedIssue('code', `La fila no trae código: se usará su NIT ${number}. Puedes cambiarlo.`),
+      issue: derivedIssue('code', `La fila no trae código: se usará su ${doc.type === null || doc.type === 'NIT' ? 'NIT' : 'documento'} ${number}. Puedes cambiarlo.`),
     };
   }
 
@@ -358,9 +381,76 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     return this.compareExisting(ctx.tx as unknown as ExistingRawClient, loadReadScope(ctx), rows);
   }
 
-  /** Each supplier row stands alone. */
-  rowsTogether(): Promise<number[]> {
-    return Promise.resolve([]);
+  /** Rows of the table with the NIT of `rows`: each one warns about the others. */
+  async rowsTogether(rows: ImportMatchRow[], scope: ImportValidateScope): Promise<number[]> {
+    const documents = rows.map((row) => supplierDocument(row.data));
+    return (await this.rowsWithDocument(documents, scope)).map((row) => row.id);
+  }
+
+  /** Rows of the table that are not excluded and carry one of `documents`. */
+  private async rowsWithDocument(
+    documents: readonly TypedDocument[],
+    scope: ImportValidateScope,
+  ): Promise<{ id: number; row_number: number; action: string; code: string | null; document: TypedDocument }[]> {
+    const forms = [...new Set(documents.flatMap(documentForms))];
+    if (scope.run_id === undefined || forms.length === 0) return [];
+    const { store_id } = requestReadScope(this.key);
+    const found = await importScopedQueryRaw<
+      { id: bigint | number; row_number: number; action: string; data: Record<string, unknown> | null }[]
+    >(
+      this.prisma.withoutScope() as unknown as ExistingRawClient,
+      importScopedSql`
+        SELECT r."id", r."row_number", r."action", r."data" FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id }, 'r')} AND r."run_id" = ${scope.run_id}
+          AND r."table_id"::text = ${scope.table_id} AND r."excluded" = false
+          AND ${documentSql(Prisma.sql`r."data" ->> 'tax_id'`, forms)}
+        ORDER BY r."row_number", r."id"`,
+    );
+    return found
+      .map(({ id, row_number, action, data }) => ({
+        id: Number(id),
+        row_number,
+        action,
+        code: textKey(data?.code),
+        document: supplierDocument(data ?? {}),
+      }))
+      .filter((row) => documents.some((document) => sameDocument(document, row.document)));
+  }
+
+  /** Two rows to create with one NIT and two codes: both are created, and the person knows. */
+  private async warnSameNitInFile(
+    validations: ImportRowValidation[],
+    dataById: Map<number, Record<string, unknown>>,
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    const own = new Map(
+      validations.flatMap((v) => {
+        const data = dataById.get(v.row_id);
+        return v.action === 'skip' || !data ? [] : [[v.row_id, { code: textKey(data.code), document: supplierDocument(data) }] as const];
+      }),
+    );
+    const found = (await this.rowsWithDocument([...own.values()].map((row) => row.document), scope)).filter((row) => row.action !== 'skip');
+    if (found.length === 0) return validations;
+    return validations.map((validation) => {
+      const row = own.get(validation.row_id);
+      const other =
+        row?.code &&
+        found.find((o) => o.id !== validation.row_id && !!o.code && o.code !== row.code && sameDocument(o.document, row.document));
+      if (!other) return validation;
+      return recomputeValidation(
+        validation,
+        [
+          ...validation.issues,
+          {
+            field: 'tax_id',
+            code: 'tax_id_repeated_in_file',
+            message: `La fila ${other.row_number} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`,
+            severity: 'warning',
+          },
+        ],
+        scope.movement,
+      );
+    });
   }
 
   private async compareExisting(
@@ -368,13 +458,10 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     scope: ExistingReadScope,
     rows: ImportMatchRow[],
   ): Promise<ImportExistingVerdicts> {
-    const facts = rows.map((row) => {
-      const doc = canonicalPartyDocument(row.data, DOCUMENT, 'nit_when_hyphenated');
-      return { row, document: { number: doc.number, type: doc.type } };
-    });
+    const facts = rows.map((row) => ({ row, document: supplierDocument(row.data) }));
     const found = await readExistingSuppliers(db, scope, {
       codes: rows.map((row) => textKey(row.data.code)),
-      tax_ids: facts.flatMap(({ document }) => documentForms(document.number, document.type)),
+      tax_ids: facts.flatMap(({ document }) => documentForms(document)),
       names: rows.map((row) => nameKey(row.data.name)),
     });
     const out: ImportExistingVerdicts = new Map();
@@ -386,7 +473,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
           by: 'code',
           field: 'code',
           value: String(row.data.code).trim(),
-          derived: documentForms(document.number, document.type).includes(code),
+          derived: documentForms(document).includes(code),
           candidates: candidatesOf(found.code, [code]),
         });
       }
@@ -427,11 +514,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     for (const { id, existing_id, data } of rows) {
       const record = byId.get(existing_id);
       if (!record) continue;
-      const doc = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
-      const sameNit = sameDocument(
-        { number: doc.number, type: doc.type },
-        { number: record.tax_id as string | null, type: record.document_type as string | null },
-      );
+      const sameNit = sameDocument(supplierDocument(data), supplierDocument(record));
       out.set(id, {
         label: String(record.name ?? ''),
         changes: [

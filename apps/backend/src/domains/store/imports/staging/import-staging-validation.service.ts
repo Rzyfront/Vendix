@@ -116,7 +116,7 @@ const issue = (code: string, message: string, severity: 'error' | 'warning' = 'w
   severity,
 });
 
-const DUPLICATE_ISSUE = issue('duplicate_in_file', 'Esta fila se repite en el archivo: se cargará la otra.');
+const DUPLICATE_ISSUE = issue('duplicate_in_file', 'Esta fila se repite en el archivo: solo se tiene en cuenta la otra.');
 const REACTIVATE_ISSUE = issue('will_reactivate', 'Se reactivará');
 const INACTIVE_ISSUE = issue('inactive_record', 'El registro existe pero está inactivo: decide si reactivarlo.');
 const INACTIVE_SKIPPED_ISSUE = issue('inactive_skipped', 'El registro está inactivo: la fila se omite.');

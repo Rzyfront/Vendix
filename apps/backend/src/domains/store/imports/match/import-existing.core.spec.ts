@@ -1,3 +1,4 @@
+import { computeNitDv } from '@common/utils/nit.util';
 import {
   changeOf,
   decideHomonyms,
@@ -38,14 +39,44 @@ describe('comparable values', () => {
 
   it('a NIT is the same with its verification digit, without it or glued; a cédula never loses a digit', () => {
     const bare = { number: '900123456', type: null };
-    const dv = documentForms('900123456', 'NIT')[1].slice(-1);
+    const dv = computeNitDv('900123456');
     for (const number of [`900.123.456-${dv}`, `900123456${dv}`, '900 123 456']) {
       expect(sameDocument(bare, { number, type: 'NIT' })).toBe(true);
       expect(sameDocument({ number, type: null }, { number: '900123456', type: 'NIT' })).toBe(true);
     }
-    expect(documentForms('1118860776', 'CC')).toEqual(['1118860776']);
+    expect(documentForms({ number: '1118860776', type: 'CC' })).toEqual(['1118860776', `1118860776${computeNitDv('1118860776')}`]);
+    expect(documentForms({ number: 'AB-1', type: 'CE' })).toEqual(['ab1']);
     expect(sameDocument({ number: '123', type: 'CC' }, { number: '123', type: 'CE' })).toBe(false);
     expect(sameDocument({ number: null, type: null }, { number: null, type: null })).toBe(false);
+  });
+});
+
+describe('NIT of a natural person', () => {
+  const id = '79123456';
+  const dv = computeNitDv(id);
+  const wrong = String((Number(dv) + 1) % 10);
+  const same = (a: [string, string | null], b: [string, string | null]) => {
+    const [x, y] = [a, b].map(([number, type]) => ({ number, type }));
+    expect(sameDocument(x, y)).toBe(sameDocument(y, x));
+    return sameDocument(x, y);
+  };
+
+  it('is its cédula plus the digit: same document with either type, or none', () => {
+    for (const type of ['NIT', 'CC', null]) {
+      expect(same([`79.123.456-${dv}`, type], [id, null])).toBe(true);
+      expect(same([`79.123.456-${dv}`, type], [id, 'CC'])).toBe(true);
+      expect(same([id, type], [id, 'NIT'])).toBe(true);
+    }
+    expect(same([`${id}${dv}`, 'NIT'], [id, 'CC'])).toBe(true);
+    expect(same([`${id}${dv}`, 'NIT'], [id, null])).toBe(true);
+  });
+
+  it('a number with no hyphen nor type, or of a cédula, never loses its last digit', () => {
+    expect(same([`${id}${dv}`, null], [id, null])).toBe(false);
+    expect(same([`${id}${dv}`, 'CC'], [id, 'NIT'])).toBe(false);
+    expect(same([`${id}-${wrong}`, 'CC'], [id, 'CC'])).toBe(false);
+    expect(same([`${id}${wrong}`, 'NIT'], [id, 'CC'])).toBe(false);
+    expect(same([id, 'CE'], [id, 'NIT'])).toBe(false);
   });
 });
 

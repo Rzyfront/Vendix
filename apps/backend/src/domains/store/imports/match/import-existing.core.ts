@@ -51,22 +51,40 @@ export const documentKey = (value: unknown): string | null => (textKey(value) ??
 
 /** A company NIT: nine digits that start with 8 or 9. */
 const COMPANY_NIT = /^[89]\d{8}$/;
+/** `79.123.456-1`: the hyphen sets off the verification digit. */
+const HYPHENATED_NIT = /^([\d.\s]+)-\s*(\d)$/;
+
+const isNit = (type: string | null): boolean => type?.toUpperCase() === 'NIT';
+/** The NIT of a person is its cédula plus a verification digit: both types name the same number. */
+const isNitOrCedula = (type: string | null): boolean => isNit(type) || type?.toUpperCase() === 'CC';
 
 /**
- * Ways the same document may be stored: as is and, for a NIT, with its
- * verification digit glued (`9001234567`) or without it. A document of another
- * type never gains nor loses a digit; without a type only a company NIT does.
+ * Digits before the hyphen of `79.123.456-1`; `null` when it is not a NIT with
+ * its verification digit. A cédula written that way needs the right digit.
  */
-export function documentForms(value: unknown, type: string | null): string[] {
-  const key = documentKey(value);
-  if (!key) return [];
-  const forms = [key];
-  const nit = type === null ? COMPANY_NIT : type.toUpperCase() === 'NIT' ? /^\d{5,}$/ : null;
-  if (!nit) return forms;
-  if (nit.test(key)) forms.push(`${key}${computeNitDv(key)}`);
-  const body = nitWithGluedDv(key, type);
-  if (body) forms.push(body);
-  return forms;
+export function nitBeforeHyphen(value: unknown, type: string | null): string | null {
+  const [, head, dv] = HYPHENATED_NIT.exec(plain(value)) ?? [];
+  const digits = (head ?? '').replace(/\D/g, '');
+  if (!digits || (type !== null && !isNitOrCedula(type))) return null;
+  return type === null || isNit(type) || computeNitDv(digits) === dv ? digits : null;
+}
+
+/** Document to compare: without separators, nor the verification digit its hyphen sets off. */
+export const documentNumber = ({ number, type }: TypedDocument): string | null =>
+  nitBeforeHyphen(number, type) ?? documentKey(number);
+
+/**
+ * Ways the document may be stored, to look for it: as is and, unless it is of
+ * another type, with its verification digit glued (`791234561`) or without it.
+ * It is wider than the rule: {@link sameDocument} decides.
+ */
+export function documentForms(document: TypedDocument): string[] {
+  const number = documentNumber(document);
+  if (!number) return [];
+  const { type } = document;
+  if ((type !== null && !isNitOrCedula(type)) || !/^\d{5,}$/.test(number)) return [number];
+  const body = number.slice(0, -1);
+  return [number, `${number}${computeNitDv(number)}`, ...(computeNitDv(body) === number.slice(-1) ? [body] : [])];
 }
 
 /** The NIT inside `9001234567`, whose last digit is its verification digit; `null` when it is not that. */
@@ -83,12 +101,20 @@ export interface TypedDocument {
   type: string | null;
 }
 
-/** Same document: types that agree and the same number, with or without its verification digit. */
+/**
+ * Same document: types that agree and the same number, with or without its
+ * verification digit. A glued digit only counts on a NIT, or on a company
+ * number without a type: a cédula never loses its last digit.
+ */
 export function sameDocument(a: TypedDocument, b: TypedDocument): boolean {
-  if (a.type && b.type && a.type.toUpperCase() !== b.type.toUpperCase()) return false;
-  const type = a.type ?? b.type;
-  const [left, right] = [documentForms(a.number, type), documentForms(b.number, type)];
-  return left.length > 0 && right.length > 0 && (left.includes(right[0]) || right.includes(left[0]));
+  if (a.type && b.type && a.type.toUpperCase() !== b.type.toUpperCase() && !(isNitOrCedula(a.type) && isNitOrCedula(b.type))) return false;
+  const [left, right] = [documentNumber(a), documentNumber(b)];
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const [bare, glued] = left.length < right.length ? [{ ...a, number: left }, { ...b, number: right }] : [{ ...b, number: right }, { ...a, number: left }];
+  if (!/^\d{5,}$/.test(bare.number) || glued.number !== `${bare.number}${computeNitDv(bare.number)}`) return false;
+  if (bare.type !== null && !isNitOrCedula(bare.type)) return false;
+  return isNit(glued.type) || (glued.type === null && (isNit(bare.type) || COMPANY_NIT.test(bare.number)));
 }
 
 // ─── One row against the records ────────────────────────────────────────────
