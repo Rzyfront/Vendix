@@ -1,6 +1,8 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { ImportStockEntryCheck, type ImportStockEntryBlock } from '../accounting/import-stock-entry.check';
+import { stockColumnMovement } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { maskClassifierCell } from '../classify/masker';
@@ -40,6 +42,7 @@ import {
   type ImportRunView,
   type ImportSourceErrorCode,
   type ImportSourceView,
+  type ImportStockEntryView,
   type ImportTableCounts,
   type ImportTableNotice,
   type ImportTableView,
@@ -294,6 +297,8 @@ export class ImportRunViewService {
     @Optional() private readonly aiConsent?: AiConsentService,
     /** u6-21: count of the run (absent in unit specs). */
     @Optional() private readonly outcomes?: ImportRowOutcomesService,
+    /** u6-22: entries of the initial stock (absent in unit specs). */
+    @Optional() private readonly stockEntry?: ImportStockEntryCheck,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -335,8 +340,11 @@ export class ImportRunViewService {
     });
     const openDecisions = decisions.filter((d) => d.status === 'open');
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
-    // §18.3: the same refusal `confirm` gives, before the person tries.
+    const stockEntry = await this.stockEntryOf(run, tables);
+    // §18.3 and the accounts of the stock (§18.4.2): the same refusal
+    // `confirm` gives, before the person tries.
     const canConfirm =
+      !(confirmMode === 'load' && stockEntry?.block) &&
       this.canConfirm(run, tables, sources, openDecisions, countsByTable) &&
       !(confirmMode === 'load' && (await this.historyToLoad(run, tables)));
     // §5.5: what the person asking cannot load blocks their «Importar».
@@ -422,8 +430,26 @@ export class ImportRunViewService {
       sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable)),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
+      stock_entry: stockEntry,
       ...(await this.outcomes?.count(run)),
     };
+  }
+
+  /** Entries of the initial stock: what it will make, or what it made (§18.4.2). */
+  private async stockEntryOf(run: StagingRunRecord, tables: StagingTableRecord[]): Promise<ImportStockEntryView | null> {
+    if (!this.stockEntry) return null;
+    if (this.access.isEditable(run)) {
+      const loadsStock = tables.some(
+        (t) => this.isIncluded(t) && (t.target_key === 'inventory_adjustments' || stockColumnMovement(t.column_map) !== null),
+      );
+      return loadsStock ? this.stockEntry.preview(run) : null;
+    }
+    return run.confirmed_revision === null ? null : this.stockEntry.result(run);
+  }
+
+  /** Accounts that stop a partial load from going on with its stock. */
+  async stockEntryBlock(run: StagingRunRecord): Promise<ImportStockEntryBlock | null> {
+    return (await this.stockEntry?.blockOnContinue(run)) ?? null;
   }
 
   async decisionsOf(run: StagingRunRecord): Promise<{ revision: number; decisions: ImportDecisionView[] }> {

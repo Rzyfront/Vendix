@@ -11,6 +11,7 @@ import {
   importAnalyzeJobId,
   type ImportAnalyzeJobData,
 } from '../analysis/import-analyze.types';
+import { stockEntrySnapshot, type ImportStockEntryBlock } from '../accounting/import-stock-entry.check';
 import { ImportSourceArchiveService, type ImportArchiveNotice } from '../archive/import-source-archive.service';
 import { maskClassifierText } from '../classify/masker';
 import { assertDeclaredFormat, assertImportTablesInScope, declaredFormatRefusal } from '../common/import-scope';
@@ -117,6 +118,8 @@ export class ImportRunLifecycleService {
           table_id: history.id.toString(),
         });
       }
+      // §18.4.2: read again with the view above, whatever the preview said.
+      if (view.stock_entry?.block) throw this.stockMappingRefusal(view.stock_entry.block);
     }
     if (view.missing_permissions.length > 0) {
       throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, view.missing_permissions[0].message, {
@@ -145,8 +148,9 @@ export class ImportRunLifecycleService {
             mode: view.confirm_mode,
             skip_invalid: body.skip_invalid === true,
             ai_review_ack: body.ai_review_ack === true,
+            ...(view.stock_entry ? { stock_entry: stockEntrySnapshot(view.stock_entry) } : {}),
           },
-        } as Prisma.InputJsonValue,
+        } as unknown as Prisma.InputJsonValue,
       },
     });
     if ((moved?.count ?? 0) === 0) {
@@ -195,6 +199,8 @@ export class ImportRunLifecycleService {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
     assertImportTablesInScope(await this.view.scopedTablesOf(run));
+    const block = await this.view.stockEntryBlock(run);
+    if (block) throw this.stockMappingRefusal(block);
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, status: 'partial' },
       data: { status: 'queued' },
@@ -202,6 +208,10 @@ export class ImportRunLifecycleService {
     if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.confirmed_revision }, 'continue');
     return { status: 'queued' };
+  }
+
+  private stockMappingRefusal({ message, mapping_keys, path }: ImportStockEntryBlock): VendixHttpException {
+    return new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, message, { reason: 'stock_mapping', mapping_keys, path });
   }
 
   /** «Reintentar filas con error» copies the parent's tables: same scope as any load (§16.1). */

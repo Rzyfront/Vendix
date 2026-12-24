@@ -1012,6 +1012,7 @@ jobs:
           src/domains/store/imports/cleanup/import-store-purge.spec.ts
           src/domains/store/imports/runs/import-run-control.service.spec.ts
           src/domains/store/imports/outcomes/import-row-outcomes.postgres.spec.ts
+          src/domains/store/imports/accounting/import-stock-entry.check.spec.ts
           src/domains/store/imports/ingest/import-source-remove.service.spec.ts
       # QUI-1261: validar la factura de una orden numera y guarda desde varias
       # conexiones; solo con el trigger real se ve si se espera a sí misma.
