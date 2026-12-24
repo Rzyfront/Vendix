@@ -41,7 +41,7 @@ import type {
   RelationSpec,
   RevertOutcome,
 } from '../../contracts/imports-contract';
-import type { ImportExistingHooks, ImportHomonym, ImportMatchRow } from '../../match/import-existing.types';
+import type { ImportExistingHooks, ImportHomonym, ImportMatchRow, ImportTogetherScope } from '../../match/import-existing.types';
 import {
   CUSTOMER_DOCUMENT,
   type CustomersImportTargetAdapter,
@@ -607,7 +607,7 @@ abstract class MatchedPartyImportTarget<
     return this.adapter.recheckExisting(rows, ctx);
   }
 
-  rowsTogether(rows: ImportMatchRow[], scope: ImportValidateScope) {
+  rowsTogether(rows: ImportMatchRow[], scope: ImportTogetherScope) {
     return this.adapter.rowsTogether(rows, scope);
   }
 

@@ -102,6 +102,8 @@ describe('decideProductGroup', () => {
 
   it('a variant that exists takes its whole product; variants of two products are an error', () => {
     expect(kinds(decideProductGroup({ ...none, rows: [row(1, key('sku', 'NEW')), row(2, key('barcode', '1', record(9)))] }))).toEqual({ 1: 'skip', 2: 'skip' });
+    const [head] = decideProductGroup({ ...none, rows: [row(1, key('sku', 'NEW')), row(2, key('barcode', '1', record(9)))] }).values();
+    expect(head.issue.message).toBe('Ya existe: otra fila de este mismo producto ya está en tu tienda (mismo código de barras 1). No se carga y el registro queda igual.');
     expect(
       kinds(decideProductGroup({ ...none, rows: [row(1, key('sku', 'NEW')), row(2, key('sku', 'A', record(1))), row(3, key('sku', 'B', record(2)))] })),
     ).toEqual({ 1: 'error', 2: 'skip', 3: 'skip' });
@@ -116,7 +118,7 @@ describe('decideProductGroup', () => {
 });
 
 describe('decideHomonyms', () => {
-  const maria = (n: number, phone: string | null, strong = false, names = ['maria']): HomonymRow => ({ id: n, row_ref: `1:s:${n}`, row_number: n, names, phone, strong });
+  const maria = (n: number, phone: string | null, strong = false, names = ['maria']): HomonymRow => ({ id: n, row_ref: `1:s:${n}`, row_number: n, names, phone, strong, table_id: 1n, sheet: null });
 
   it('another phone: both are created, with a notice; same or missing: possible duplicate of the first', () => {
     expect(decideHomonyms([maria(1, '300'), maria(2, '301')]).get(2)).toMatchObject({ kind: 'warning', issue: { code: 'same_name_in_file' } });
@@ -128,6 +130,13 @@ describe('decideHomonyms', () => {
         issue: { match: { by: 'name', same_file_row: '1:s:1' } },
       });
     }
+  });
+
+  it('the sheets of a file go in their order, and the reason names the other sheet', () => {
+    const second: HomonymRow = { ...maria(1, '300'), id: 9, row_ref: '1:s2:1', table_id: 2n, sheet: 'Clientes 2' };
+    const out = decideHomonyms([second, { ...maria(5, '300'), sheet: 'Clientes 1' }]);
+    expect([...out.keys()]).toEqual([9]);
+    expect(out.get(9)).toMatchObject({ issue: { message: expect.stringContaining('la fila 5 de «Clientes 1»'), match: { same_file_row: '1:s:5' } } });
   });
 
   it('only counts previous rows that are created, and a row with its own key is always created', () => {

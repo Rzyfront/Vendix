@@ -17,6 +17,7 @@ import {
   derivedIssue,
   documentForms,
   nameKey,
+  nitWithGluedDv,
   sameDocument,
   textKey,
   type ExistingKey,
@@ -335,7 +336,9 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
   /** A supplier without a code takes its NIT, without separators nor verification digit. */
   deriveKeys(data: Record<string, unknown>): { data: Record<string, unknown>; issue?: ImportRowIssue } {
     if (!isEmptyValue(data.code)) return { data };
-    const { number } = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+    const doc = canonicalPartyDocument(data, DOCUMENT, 'nit_when_hyphenated');
+    // `9001234567` typed with its verification digit glued, and nowhere else.
+    const number = (doc.dv === null && nitWithGluedDv(doc.number, doc.type)) || doc.number;
     if (!number) return { data };
     return {
       data: { ...data, code: number },
@@ -383,7 +386,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
           by: 'code',
           field: 'code',
           value: String(row.data.code).trim(),
-          derived: code === document.number?.toLowerCase(),
+          derived: documentForms(document.number, document.type).includes(code),
           candidates: candidatesOf(found.code, [code]),
         });
       }

@@ -2788,7 +2788,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
       // product, not a clash: «Crear» loads it like «Crear y actualizar».
       const reactivatedByRun = ownItem !== undefined && isReactivation(ownItem);
       if (movement === 'create' && existingId !== null && !group.node.store_parent_id && !reactivatedByRun) {
-        fail(group, { code: 'exists_in_store', field: 'sku', message: 'Ya existe un producto con este SKU; elige «Crear y actualizar» para actualizarlo.' });
+        fail(group, { code: 'exists_in_store', field: 'sku', message: 'Ya existe un producto con este SKU. La fila no se cargó y ese producto queda igual.' });
         continue;
       }
       if ((movement === 'update' || movement === 'price_update') && existingId === null) {

@@ -113,18 +113,30 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
   }
 
   /** The file read and validated, as «Revisar» shows it. `fields` are its columns. */
-  async function preview(store: SpecStore, target_key: ImportTargetKey, fields: string[], rows: Cells[]): Promise<Preview> {
+  const preview = async (store: SpecStore, target_key: ImportTargetKey, fields: string[], rows: Cells[]): Promise<Preview> =>
+    (await previewSheets(store, target_key, fields, [rows]))[0];
+
+  /** One file with several sheets of the same module. */
+  async function previewSheets(store: SpecStore, target_key: ImportTargetKey, fields: string[], sheets: Cells[][]): Promise<Preview[]> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const run = await db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready' } });
     const source = await db().import_sources.create({
       data: { ...tenant, run_id: run.id, file_name: 'lista.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
+    const out: Preview[] = [];
+    for (const [index, rows] of sheets.entries()) out.push(await addSheet(store, run, source.id, target_key, fields, rows, index + 1));
+    return out;
+  }
+
+  async function addSheet(store: SpecStore, run: any, source_id: number, target_key: ImportTargetKey, fields: string[], rows: Cells[], sheet: number): Promise<Preview> {
+    const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const table = await db().import_tables.create({
       data: {
         ...tenant,
         run_id: run.id,
-        source_id: source.id,
-        table_key: 's1',
+        source_id,
+        table_key: `s${sheet}`,
+        locator: `Hoja ${sheet}`,
         target_key,
         movement: 'create',
         status: 'ready',
@@ -137,7 +149,7 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
         })),
       },
     });
-    const refs = rows.map((_, i) => `${source.id}:s1:${i + 2}`);
+    const refs = rows.map((_, i) => `${source_id}:s${sheet}:${i + 2}`);
     await db().import_staging_rows.createMany({
       data: rows.map((cells, i) => ({
         ...tenant,
@@ -346,6 +358,22 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(new Set(states(await rowsOf(a, again)))).toEqual(new Set(['skip:nit']));
     expect((await load(a, again)).counters).toMatchObject({ created: 0, skipped: 20 });
     expect(await db().suppliers.count({ where: { organization_id: a.organization_id } })).toBe(20);
+  });
+
+  it('un NIT con su dígito de verificación pegado da el código sin ese dígito', async () => {
+    const a = await createStore('A');
+    const { computeNitDv } = await import('@common/utils/nit.util');
+    const [one, two, three] = [nit(), nit(), nit()];
+    const glued = (id: string) => `${id}${computeNitDv(id)}`;
+    const p = await preview(a, 'suppliers', ['name', 'document_type', 'tax_id'], [
+      ['Uno', '', glued(one)],
+      ['Dos', 'NIT', glued(two)],
+      ['Tres', 'CC', glued(three)],
+    ]);
+    expect((await rowsOf(a, p)).map((r) => cell(r, '@code')?.value)).toEqual([one, two, glued(three)]);
+    await db().suppliers.create({ data: { organization_id: a.organization_id, name: 'Otro', code: one, tax_id: one } });
+    const again = await preview(a, 'suppliers', ['name', 'tax_id'], [['Uno', glued(one)]]);
+    expect(states(await rowsOf(a, again))).toEqual(['skip:nit']);
   });
 
   // ─── Llaves que faltan (R21-4) ──────────────────────────────────────────
@@ -574,6 +602,69 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(states(await rowsOf(a, p))).toEqual(['create', 'create', 'skip:name']);
   });
 
+  it('dos «María» en dos hojas del mismo archivo: la segunda es «Posible repetido» y se crea una sola', async () => {
+    const fields = ['first_name', 'last_name', 'email', 'phone'];
+    const a = await createStore('A');
+    const [one, two] = await previewSheets(a, 'customers', fields, [
+      [['Relleno', uid(), '', ''], ['María', 'Gómez', '', '300 111 2233']],
+      [['MARIA', 'gomez', '', '+57 300 111 2233'], ['María', 'Gómez', '', '3029998877']],
+    ]);
+    expect(states(await rowsOf(a, one))).toEqual(['create', 'create']);
+    const second = await rowsOf(a, two);
+    expect(states(second)).toEqual(['skip:name', 'create']);
+    expect(second[0].match).toEqual({ by: 'name', same_file_row: one.refs[1] });
+    expect(second[0].issues[0].message).toContain('Posible repetido de la fila 3 de «Hoja 1»');
+    expect(second[1].issues.map((i) => i.message)).toEqual(['La fila 3 de «Hoja 1» tiene el mismo nombre con otro teléfono: se crean las dos.']);
+    expect((await load(a, one)).counters).toMatchObject({ created: 3, skipped: 1, errors: 0 });
+    expect(await db().users.count({ where: { organization_id: a.organization_id, first_name: { in: ['María', 'MARIA', 'Maria'] } } })).toBe(2);
+  });
+
+  it('las hojas siguientes se vuelven a evaluar al editar, excluir, omitir o cambiar de módulo la hoja anterior', async () => {
+    const a = await createStore('A');
+    const fields = ['first_name', 'email', 'phone'];
+    const [one, two, three] = await previewSheets(a, 'customers', fields, [
+      [['María', '', '3001112233']],
+      [['María', '', '']],
+      [['María', '', '3001112233'], ['María', '', '3024445566']],
+    ]);
+    const all = async () => [states(await rowsOf(a, one)), states(await rowsOf(a, two)), states(await rowsOf(a, three))].flat();
+    const decided = ['create', 'skip:name', 'skip:name', 'create'];
+    expect(await all()).toEqual(decided);
+    // Editing a row of the first sheet.
+    await edit(a, one, 0, { '0': 'Lucía' });
+    expect(await all()).toEqual(['create', 'create', 'skip:name', 'skip:name']);
+    await edit(a, one, 0, { '0': 'María' });
+    expect(await all()).toEqual(decided);
+    expect(codes((await rowsOf(a, three))[1])).toEqual(['same_name_in_file']);
+    // Excluding it.
+    await exclude(a, one, 0, true);
+    expect((await all()).slice(1)).toEqual(['create', 'skip:name', 'skip:name']);
+    await exclude(a, one, 0, false);
+    expect(await all()).toEqual(decided);
+    // Leaving the whole sheet out, and bringing it back.
+    const move = async (target_key: string | null) => {
+      const { revision } = await current(one);
+      await inStore(a, () => staging.moveTable(one.run.public_id, one.table_id, { revision, target_key } as any));
+    };
+    await move(null);
+    expect((await all()).slice(1)).toEqual(['create', 'skip:name', 'skip:name']);
+    await move('customers');
+    expect(await all()).toEqual(decided);
+    // Moving it to another module.
+    await move('suppliers');
+    expect((await all()).slice(1)).toEqual(['create', 'skip:name', 'skip:name']);
+  });
+
+  it('un archivo distinto de la misma importación no se compara con este', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'customers', ['first_name', 'phone'], [['María', '3001112233']]);
+    const other = await db().import_sources.create({
+      data: { store_id: a.store_id, organization_id: a.organization_id, run_id: p.run.id, file_name: 'otra.xlsx', sha256: 'b'.repeat(64), size_bytes: 1, storage_status: 'stored' },
+    });
+    const q = await addSheet(a, p.run, other.id, 'customers', ['first_name', 'phone'], [['María', '3001112233']], 1);
+    expect(states(await rowsOf(a, q))).toEqual(['create']);
+  });
+
   // ─── Tiendas y organizaciones ───────────────────────────────────────────
 
   it('un cliente de otra tienda de la organización: la respuesta no trae su nombre, su id ni sus valores', async () => {
@@ -595,6 +686,22 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect((await page(a, p, { match: 'other_store' })).total).toBe(2);
     expect((await load(a, p)).counters).toMatchObject({ created: 1, skipped: 2 });
     expect(await db().store_users.count({ where: { store_id: a.store_id, user_id: secret.id } })).toBe(0);
+  });
+
+  it('llaves cruzadas con un cliente archivado de otra tienda: error sin su id y sin proponer un movimiento apagado', async () => {
+    const a = await createStore('A');
+    const b = await createStore('B', a.organization_id);
+    const doc = String(60_000_000 + ++sequence);
+    const secret = await customer(b, { first_name: 'Secreta', document_type: 'CC', document_number: doc, state: 'archived' });
+    const mine = await customer(a, { first_name: 'Propio' });
+    const p = await preview(a, 'customers', ['first_name', 'document_type', 'document_number', 'email'], [['Cruce', 'CC', doc, mine.email]]);
+    const [row] = await rowsOf(a, p);
+    expect(row).toMatchObject({ action: 'error', status: 'error' });
+    expect(row).not.toHaveProperty('match');
+    expect(codes(row)).toContain('match_conflict');
+    expect(row.issues.map((i) => i.message).join()).not.toContain('Crear o actualizar');
+    for (const hidden of ['Secreta', `:${secret.id}`]) expect(JSON.stringify(row)).not.toContain(hidden);
+    expect((await db().import_staging_rows.findFirstOrThrow({ where: { table_id: p.table_id } })).existing_id).toBeNull();
   });
 
   it('otra organización nunca coincide, y dos tiendas tienen cada una sus productos', async () => {
@@ -656,6 +763,48 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect((await load(a, suppliers)).counters).toMatchObject({ created: 0, skipped: 1 });
   });
 
+  it('al omitir una fila durante la carga se conserva el aviso de su SKU derivado', async () => {
+    const a = await createStore('A');
+    const code = barcode();
+    const p = await preview(a, 'products', ['name', 'barcode', 'base_price'], [['Tarde', code, 1_000], ['Libre', barcode(), 1]]);
+    await product(a, { name: 'Tarde', barcode: code });
+    expect((await load(a, p)).counters).toMatchObject({ created: 1, skipped: 1, errors: 0 });
+    const [row] = await rowsOf(a, p);
+    expect(codes(row)).toEqual(['derived_key', 'already_exists']);
+    expect(cell(row, '@sku')).toEqual({ column: '@sku', value: code, derived: true });
+    expect(row.changes).toEqual([]);
+  });
+
+  it('si el escritor rechaza la página, la fila repetida sigue diciendo «Ya existe» y no cuenta como error', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'suppliers', ['name', 'code'], [['Tarde', 'T-1'], ['Falla', 'T-2']]);
+    await db().suppliers.create({ data: { organization_id: a.organization_id, name: 'Otro', code: 'T-1' } });
+    const handler = app.get(ImportTargetRegistry, { strict: false }).require('suppliers') as any;
+    const failing = jest.spyOn(handler, 'applyPage').mockRejectedValue(new Error('rechazada'));
+    // Only a page of an exact writer becomes row errors; the others stop the load.
+    const undo = jest.replaceProperty(handler, 'undo', 'exact');
+    try {
+      expect((await load(a, p)).counters).toMatchObject({ created: 0, skipped: 1, errors: 1 });
+    } finally {
+      failing.mockRestore();
+      undo.restore();
+    }
+    const rows = await rowsOf(a, p);
+    expect(states(rows)).toEqual(['skip:code', 'create']);
+    expect(codes(rows[0])).toEqual(['already_exists']);
+    expect(rows.map((r) => r.status)).toEqual(['warning', 'error']);
+  });
+
+  it('el mismo SKU en dos hojas: se crea una vez y la otra fila dice por qué no, sin proponer un movimiento apagado', async () => {
+    const a = await createStore('A');
+    const [one, two] = await previewSheets(a, 'products', ['name', 'sku', 'base_price'], [[['Uno', 'H-1', 1]], [['Dos', 'H-1', 2]]]);
+    expect((await load(a, one)).counters).toMatchObject({ created: 1, errors: 1 });
+    expect(await db().products.count({ where: { store_id: a.store_id, sku: 'H-1' } })).toBe(1);
+    const failed = [...(await rowsOf(a, one)), ...(await rowsOf(a, two))].filter((r) => r.status === 'error');
+    expect(failed).toHaveLength(1);
+    expect(failed[0].issues.map((i) => i.message)).toContain('Ya existe un producto con este SKU. La fila no se cargó y ese producto queda igual.');
+  });
+
   it('ningún adaptador recibe `update`: una fila guardada así por un borrador viejo se crea o se omite', async () => {
     const a = await createStore('A');
     const p = await preview(a, 'suppliers', ['name', 'code'], [['Viejo', 'V-1']]);
@@ -682,7 +831,7 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     ]);
     const rows = await rowsOf(a, p);
     expect(rows.map((r) => r.action)).toEqual(['create', 'create', 'create', 'error']);
-    expect(rows[3].issues).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'sku', code: 'required' })]));
+    expect(rows[3].issues).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'sku', code: 'required', message: expect.stringContaining('SKU de la variante') })]));
 
     const { items } = await load(a, p);
     const [variant] = await db().product_variants.findMany({ where: { products: { store_id: a.store_id } } });

@@ -64,9 +64,17 @@ export function documentForms(value: unknown, type: string | null): string[] {
   const nit = type === null ? COMPANY_NIT : type.toUpperCase() === 'NIT' ? /^\d{5,}$/ : null;
   if (!nit) return forms;
   if (nit.test(key)) forms.push(`${key}${computeNitDv(key)}`);
-  const body = key.slice(0, -1);
-  if (COMPANY_NIT.test(body) && computeNitDv(body) === key.slice(-1)) forms.push(body);
+  const body = nitWithGluedDv(key, type);
+  if (body) forms.push(body);
   return forms;
+}
+
+/** The NIT inside `9001234567`, whose last digit is its verification digit; `null` when it is not that. */
+export function nitWithGluedDv(value: unknown, type: string | null): string | null {
+  const key = documentKey(value);
+  if (!key || (type !== null && type.toUpperCase() !== 'NIT')) return null;
+  const body = key.slice(0, -1);
+  return COMPANY_NIT.test(body) && computeNitDv(body) === key.slice(-1) ? body : null;
 }
 
 export interface TypedDocument {
@@ -133,8 +141,8 @@ export function bestCandidate(candidates: readonly ExistingCandidate[]): Existin
 export function existingVerdict(
   key: Pick<ExistingKey, 'by' | 'field' | 'value'>,
   record: Pick<ExistingCandidate, 'id' | 'here' | 'active'>,
-  /** The row is not the record itself but a variant of it. */
-  as_variant = false,
+  /** The row itself matches nothing: it goes with the row of its product that does. */
+  through?: 'product_row' | 'variant_row' | 'parent',
 ): ImportExistingVerdict {
   if (!record.here) {
     // Nothing of that customer leaves the server: no name, no id, no values.
@@ -152,9 +160,12 @@ export function existingVerdict(
     };
   }
   const reason = `mismo ${BY_LABELS[key.by]} ${key.value}`;
-  const what = as_variant
-    ? `Ya existe${record.active ? '' : ' y está archivado'}: es una variante de un producto que ya tienes (${reason})`
-    : `Ya existe${record.active ? '' : ' y está archivado'}: ${reason}`;
+  const why = {
+    parent: `es una variante de un producto que ya tienes (${reason})`,
+    product_row: `es una variante de un producto que ya tienes (${reason}, en la fila de su producto)`,
+    variant_row: `otra fila de este mismo producto ya está en tu tienda (${reason})`,
+  };
+  const what = `Ya existe${record.active ? '' : ' y está archivado'}: ${through ? why[through] : reason}`;
   return {
     kind: 'skip',
     matched_by: key.by,
@@ -296,7 +307,8 @@ export function decideProductGroup(group: ProductGroupInput): ImportExistingVerd
         ),
       );
     } else if (owner) {
-      out.set(row.id, existingVerdict(owner.key, owner.record, true));
+      const through = group.parent ? 'parent' : owner === headMatch ? 'product_row' : 'variant_row';
+      out.set(row.id, existingVerdict(owner.key, owner.record, through));
     } else if (found.length > 0 || headMatch === 'conflict') {
       out.set(row.id, conflictVerdict('sku', 'Las filas de este producto son de registros distintos. Corrige sus códigos.'));
     }
@@ -310,18 +322,28 @@ export interface HomonymRow extends ImportHomonym {
   id: number;
   row_ref: string;
   row_number: number;
+  /** Its table: the ones of a file go in the order the person sees them. */
+  table_id: bigint;
+  /** Name of its sheet, to point at a row of another one. */
+  sheet: string | null;
 }
 
+/** «fila 5», and the sheet when it is another one. */
+const rowOf = (other: HomonymRow, row: HomonymRow): string =>
+  other.table_id === row.table_id
+    ? `fila ${other.row_number}`
+    : `fila ${other.row_number} de ${other.sheet ? `«${other.sheet}»` : 'otra hoja'}`;
+
 /**
- * Rows of one file with the same name, in sheet order, each against the
- * previous ones that will be created. `rows` are only the rows that would be
+ * Rows of one file with the same name, in the order of its sheets and rows,
+ * each against the previous ones that will be created. `rows` are only the rows that would be
  * created. Decided here once: the load never decides it again, so the result
  * does not depend on the page a row falls in.
  */
 export function decideHomonyms(rows: readonly HomonymRow[]): ImportExistingVerdicts {
   const out: ImportExistingVerdicts = new Map();
   const created = new Map<string, HomonymRow[]>();
-  for (const row of [...rows].sort((a, b) => a.row_number - b.row_number || a.id - b.id)) {
+  for (const row of [...rows].sort((a, b) => Number(a.table_id - b.table_id) || a.row_number - b.row_number || a.id - b.id)) {
     const previous = [...new Set(row.names.flatMap((name) => created.get(name) ?? []))];
     if (!row.strong && previous.length > 0) {
       const same = previous.find((other) => !row.phone || !other.phone || row.phone === other.phone);
@@ -333,7 +355,7 @@ export function decideHomonyms(rows: readonly HomonymRow[]): ImportExistingVerdi
           issue: {
             field: 'first_name',
             code: IMPORT_EXISTING_CODES.possible,
-            message: `Posible repetido de la fila ${same.row_number}: tiene el mismo nombre. No se carga; escribe su documento, su correo o un teléfono distinto para volver a revisarlo.`,
+            message: `Posible repetido de la ${rowOf(same, row)}: tiene el mismo nombre. No se carga; escribe su documento, su correo o un teléfono distinto para volver a revisarlo.`,
             severity: 'warning',
             match: { by: 'name', same_file_row: same.row_ref },
           },
@@ -345,7 +367,7 @@ export function decideHomonyms(rows: readonly HomonymRow[]): ImportExistingVerdi
         issue: {
           field: 'phone',
           code: IMPORT_EXISTING_CODES.sameNameInFile,
-          message: `La fila ${previous[0].row_number} tiene el mismo nombre con otro teléfono: se crean las dos.`,
+          message: `La ${rowOf(previous[0], row)} tiene el mismo nombre con otro teléfono: se crean las dos.`,
           severity: 'warning',
         },
       });

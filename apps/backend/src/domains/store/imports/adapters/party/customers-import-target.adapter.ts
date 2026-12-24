@@ -51,6 +51,7 @@ import type {
   ImportExistingVerdicts,
   ImportHomonym,
   ImportMatchRow,
+  ImportTogetherScope,
 } from '../../match/import-existing.types';
 import type {
   CreatedDependentsSpec,
@@ -535,10 +536,10 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
   }
 
   /**
-   * Rows of the table that share a name with `rows`: the first one that will
-   * be created decides for the next ones.
+   * Rows of the file (`table_ids`) that share a name with `rows`: the first one
+   * that will be created decides for the next ones.
    */
-  async rowsTogether(rows: ImportMatchRow[], scope: ImportValidateScope): Promise<number[]> {
+  async rowsTogether(rows: ImportMatchRow[], scope: ImportTogetherScope): Promise<number[]> {
     if (scope.run_id === undefined) return [];
     const { store_id } = requestReadScope(this.key);
     const names = new Set(rows.flatMap((row) => customerNames(row.data)));
@@ -556,7 +557,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
         importScopedSql`
           SELECT r."id", r."data" FROM "import_staging_rows" r
           WHERE ${tenantSql({ store_id }, 'r')} AND r."run_id" = ${scope.run_id}
-            AND r."table_id"::text = ${scope.table_id} AND r."excluded" = false
+            AND r."table_id"::text = ANY(${[...(scope.table_ids ?? [scope.table_id])]}::text[]) AND r."excluded" = false
             AND (${letters(Prisma.sql`${field('first_name')} || ${field('last_name')}`)} = ANY(${coarse}::text[])
               OR ${letters(field('full_name'))} = ANY(${coarse}::text[])
               OR ${letters(field('legal_name'))} = ANY(${coarse}::text[]))`,

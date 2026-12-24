@@ -105,8 +105,12 @@ export interface ImportExistingHooks {
    * groups, without the records this run created.
    */
   recheckExisting(rows: ImportMatchRow[], ctx: ApplyCtx): Promise<ImportExistingVerdicts>;
-  /** Other rows of the table whose verdict depends on `rows` (their data as stored and as given). */
-  rowsTogether(rows: ImportMatchRow[], scope: ImportValidateScope): Promise<number[]>;
+  /**
+   * Other rows whose verdict depends on `rows` (their data as stored and as
+   * given): of the table, or of `table_ids` when the target compares the
+   * whole file (`homonymOf`).
+   */
+  rowsTogether(rows: ImportMatchRow[], scope: ImportTogetherScope): Promise<number[]>;
   /** Only customers: identity to look for homonyms inside the file. */
   homonymOf?(data: Record<string, unknown>): ImportHomonym;
   /** Current label of the matched record and what the file would change in it. */
@@ -115,6 +119,9 @@ export interface ImportExistingHooks {
     ctx: ApplyCtx,
   ): Promise<Map<number, ImportExistingDetail>>;
 }
+
+/** `table_ids`: the tables of the file whose rows are compared with each other. */
+export type ImportTogetherScope = ImportValidateScope & { table_ids?: readonly string[] };
 
 export function hasExistingHooks<T>(handler: T): handler is T & ImportExistingHooks {
   return (

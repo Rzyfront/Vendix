@@ -1020,6 +1020,8 @@ export class ImportStagingService {
         const card = await this.decisions.find(run.id, table.id, 'target');
         if (card) await this.decisions.choose(run.id, card.id, 'skip');
       }
+      // The other sheets of its file were compared with its rows.
+      await this.validation.revalidateHomonyms(run, table);
       return;
     }
     const handler = this.registry.require(plan.target);
