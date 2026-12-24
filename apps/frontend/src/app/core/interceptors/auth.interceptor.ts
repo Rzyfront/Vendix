@@ -18,6 +18,7 @@ import {
 } from '../utils/builder-preview-frame.util';
 import {
   SESSION_CLOSED_CODE,
+  SESSION_CLOSED_FROM_SECURITY_CODE,
   SESSION_LIMIT_CODE,
   STORE_INACTIVE_CODE,
   sessionErrorCode,
@@ -124,6 +125,10 @@ function handleRefreshFailure(
   const sessionCode = sessionErrorCode(error);
   if (sessionCode === SESSION_CLOSED_CODE) {
     sessionService.terminateSession('session_closed_by_owner');
+    return EMPTY;
+  }
+  if (sessionCode === SESSION_CLOSED_FROM_SECURITY_CODE) {
+    sessionService.terminateSession('session_closed_from_security');
     return EMPTY;
   }
   if (sessionCode === SESSION_LIMIT_CODE) {

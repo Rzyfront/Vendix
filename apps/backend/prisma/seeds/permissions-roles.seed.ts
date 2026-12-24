@@ -5282,6 +5282,20 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/users/management',
       method: 'PATCH',
     },
+    // QUI-1228: Configuración → Seguridad (store/security — solo owner/admin)
+    {
+      name: 'store:security:read',
+      description:
+        'Ver sesiones, intentos de acceso y auditoría de la tienda',
+      path: '/api/store/security/*',
+      method: 'GET',
+    },
+    {
+      name: 'store:security:sessions:close',
+      description: 'Cerrar sesiones del personal de la tienda',
+      path: '/api/store/security/sessions/*',
+      method: 'DELETE',
+    },
 
     // PQR (Peticiones, Quejas, Reclamos) — canal público/privado
     {
@@ -5840,6 +5854,8 @@ export async function seedPermissionsAndRoles(
       // Gestión de usuarios de tienda (incl. su panel_ui) es exclusiva de
       // owner/admin por decisión de negocio: manager NO administra usuarios.
       !p.name.startsWith('store:users:') &&
+      // QUI-1228: sesiones y auditoría del personal siguen la misma regla.
+      !p.name.startsWith('store:security:') &&
       // QUI-1284: corregir el vendedor sigue a la gestión de usuarios.
       p.name !== 'store:orders:seller:update' &&
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin

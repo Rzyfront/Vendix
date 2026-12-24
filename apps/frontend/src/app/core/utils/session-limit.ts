@@ -12,6 +12,8 @@
 export const SESSION_LIMIT_CODE = 'AUTH_SESSION_LIMIT_001';
 export const SESSION_LIMIT_OWNER_CODE = 'AUTH_SESSION_LIMIT_OWNER_001';
 export const SESSION_CLOSED_CODE = 'AUTH_SESSION_CLOSED_001';
+/** QUI-1228: alguien cerró esta sesión desde Configuración → Seguridad. */
+export const SESSION_CLOSED_FROM_SECURITY_CODE = 'AUTH_SESSION_CLOSED_002';
 /** La tienda de la sesión quedó inactiva: el refresh la corta con su motivo. */
 export const STORE_INACTIVE_CODE = 'AUTH_STORE_INACTIVE_001';
 

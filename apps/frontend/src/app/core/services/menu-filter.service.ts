@@ -580,6 +580,14 @@ export class MenuFilterService {
     // Register the tree so `currentMenuTree()`/`firstActiveModuleRoute()`
     // reflect the real sidebar (with audit-only items/badges) once mounted.
     this.menuTree = menuItems;
+    return this.filteredTree$(menuItems);
+  }
+
+  /**
+   * Same verdict as `filterMenuItems`, for a screen that only asks what the
+   * person can open: it does not replace the sidebar tree the guards read.
+   */
+  filteredTree$(menuItems: MenuItem[]): Observable<MenuItem[]> {
     return combineLatest([
       this.authFacade.getVisibleModules$(),
       this.authFacade.userStoreType$,
