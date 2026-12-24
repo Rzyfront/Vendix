@@ -397,6 +397,8 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
         fired_item_ids: [9001, 9002],
         skipped_item_ids: [9003],
         cogs_total: 12500,
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
       expect(deps.kitchenFireService.fireOrderItems).toHaveBeenCalledTimes(1);
       expect(deps.kitchenFireService.fireOrderItems).toHaveBeenCalledWith(
@@ -904,6 +906,8 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
         ticket_ids: [78],
         fired_item_ids: [9001],
         cancelled_ticket_ids: [77],
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
     });
 
