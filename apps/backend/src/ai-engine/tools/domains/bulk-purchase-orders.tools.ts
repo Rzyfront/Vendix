@@ -836,6 +836,7 @@ export function createBulkPurchaseOrderTools(
       version: '1',
       domain: DOMAIN,
       requiresConfirmation: true,
+      revalidatesRows: true,
       description:
         'Arma de una vez las órdenes de compra de hasta 100 productos, una por proveedor, todas en borrador. Úsala para «pide lo que se está agotando», «hazme los pedidos de la semana» o una lista de productos de varios proveedores. No la uses para editar o cancelar una orden (manage_purchase_orders) ni para recibir mercancía (approve_receive_purchase_order). Requiere from_low_stock: true, o items con product_id y cantidad; proveedor, costo, impuestos y bodega se completan con lo que la tienda ya tiene (si no hay proveedor vinculado, el de la última compra). Devuelve cada orden con su número y total con impuestos; avisa cuáles van sin impuesto confirmado; aparta lo que no tiene proveedor o costo, y lo que ya viene en camino. Propónla como ÚNICO paso de propose_write_batch: así la tarjeta ofrece Deshacer.',
       parameters: {

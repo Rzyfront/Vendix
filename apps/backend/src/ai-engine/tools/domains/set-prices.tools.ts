@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { BadRequestException } from '@nestjs/common';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -99,10 +100,13 @@ type PlanResult =
   | { ok: true; plan: PricePlan }
   | { ok: false; message: string; nextStep?: string };
 
-/** Lo firmado: precio que mostró la tarjeta, precio nuevo, nombre y oferta que pierde. */
+/**
+ * Lo firmado: precio que mostró la tarjeta, precio nuevo, nombre, oferta que
+ * pierde y huella de lo demás que la tarjeta dijo de ese producto.
+ */
 type ApprovedPrices = Record<
   string,
-  [number | null, number, string, number | null]
+  [number | null, number, string, number | null, string]
 >;
 
 /** Producto, variante, precio anterior (`null` = heredado) y precio puesto. */
@@ -132,6 +136,22 @@ function taxNote(line: PriceLine): string {
       : `(${pesos(total)} con impuestos)`;
   }
   return includesTax(line) ? '(impuestos incluidos)' : '';
+}
+
+/** Impuestos, costo, ofertas y presentaciones que la tarjeta avisó. */
+function noticesOf(line: PriceLine): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        taxNote(line),
+        line.belowCost,
+        line.onSale,
+        [...line.ownOffers].sort(),
+        [...line.ownPriced].sort(),
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 12);
 }
 
 function labelOf(product: any, variant: any): string {
@@ -356,16 +376,19 @@ function keepApproved(plan: PricePlan, approved: ApprovedPrices): void {
     const shown = pending.get(line.key);
     pending.delete(line.key);
     const samePrice = shown?.[0] === line.from;
-    if (shown && samePrice && shown[3] === line.lostOffer) {
+    const sameOffer = shown?.[3] === line.lostOffer;
+    if (shown && samePrice && sameOffer) {
       line.to = shown[1];
-      return true;
+      if (shown[4] === noticesOf(line)) return true;
     }
     plan.aside.push({
       key: line.key,
       label: line.label,
       reason:
         shown && samePrice
-          ? 'la oferta del producto cambió después de aprobar'
+          ? sameOffer
+            ? 'su impuesto, su costo o sus ofertas cambiaron y la tarjeta ya no era exacta'
+            : 'la oferta del producto cambió después de aprobar'
           : shown
             ? `cambió de precio después de aprobar (la tarjeta mostraba ${shown[0] === null ? 'sin oferta' : pesos(shown[0])} y ahora es ${line.from === null ? 'sin oferta' : pesos(line.from)})`
             : 'no estaba en la tarjeta aprobada',
@@ -723,6 +746,7 @@ export function createSetPricesTools(
       version: '1',
       domain: DOMAIN,
       requiresConfirmation: true,
+      revalidatesRows: true,
       description:
         'Cambia de una vez el precio de hasta 100 productos o variantes, o de una categoría entera. Úsala para «sube 8 % todo lo de aseo y redondea a cientos», «bájale $500 a estos» o una lista de precios nuevos. No la uses para un solo producto (update_product_price) ni para tarifas por volumen o cliente (manage_product_price_tiers). Requiere los product_id (find_products) o el category_id (list_categories). El precio va como se guarda: si el producto tiene el impuesto incluido, es el precio al público y NO se le quita el impuesto; si el impuesto se suma, va sin impuestos. Devuelve el precio de antes y el de ahora de cada uno; aparta con su razón los dudosos y avisa los que quedan bajo el costo. Propónla como ÚNICO paso de propose_write_batch, con la lista completa: así la tarjeta ofrece Deshacer. Ejemplo: {"category_id": 7, "percent_change": 8, "round_to": 100}.',
       parameters: {
@@ -826,7 +850,13 @@ export function createSetPricesTools(
           approvedState: Object.fromEntries(
             plan.lines.map((line) => [
               line.key,
-              [line.from, line.to, line.label, line.lostOffer],
+              [
+                line.from,
+                line.to,
+                line.label,
+                line.lostOffer,
+                noticesOf(line),
+              ],
             ]),
           ) satisfies ApprovedPrices as Record<string, unknown>,
         };

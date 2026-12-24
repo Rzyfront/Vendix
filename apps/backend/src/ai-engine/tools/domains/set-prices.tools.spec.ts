@@ -306,6 +306,22 @@ describe('set_prices', () => {
     expect(answer.data.apartados).toContain('no estaba en la tarjeta');
   });
 
+  it.each([
+    ['el impuesto', { product_tax_assignments: [taxed(0.19, false)] }],
+    ['el costo', { cost_price: 5000 }],
+    ['una oferta nueva', { is_on_sale: true, sale_price: 900 }],
+  ])('si cambia %s después de la tarjeta, aparta solo ese producto', async (_que, change) => {
+    catalog = [product(1), product(2)];
+    const { signed } = await propose({
+      items: [{ product_id: 1 }, { product_id: 2 }],
+      percent_change: 10,
+    });
+    Object.assign(catalog[0], change);
+    const result = await run(signed);
+    expect(catalog.map((row) => row.base_price)).toEqual([1000, 1100]);
+    expect(result.data.apartados).toContain('la tarjeta ya no era exacta');
+  });
+
   it('pone oferta sobre el precio normal y no la ofrece deshacer', async () => {
     catalog = [product(1), product(2, { base_price: 0 })];
     const args = {
