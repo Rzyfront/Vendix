@@ -137,14 +137,70 @@ describe('StoreShippingZonesService — impuesto de tarifa', () => {
       expect(prisma.shipping_rates.update.mock.calls[0][0].data).toEqual({ base_cost: 1 });
     });
 
-    it('zona distinta ⇒ 400 en vez de descartarla en silencio', async () => {
-      await expect(
-        service.updateStoreRate(5, { shipping_zone_id: 12 } as any),
-      ).rejects.toMatchObject({
-        status: 400,
-        response: expect.objectContaining({ error_code: 'SHIP_VALIDATE_001' }),
+    it('zona distinta ⇒ la tarifa se mueve a esa zona propia (QUI-1373)', async () => {
+      prisma.shipping_zones.findFirst.mockResolvedValue({ id: 12 });
+      await service.updateStoreRate(5, { shipping_zone_id: 12, base_cost: 9000 } as any);
+      expect(prisma.shipping_zones.findFirst.mock.calls[0][0].where).toEqual({
+        id: 12,
+        is_system: false,
       });
+      expect(prisma.shipping_rates.update.mock.calls[0][0].data).toEqual({
+        base_cost: 9000,
+        shipping_zone_id: 12,
+      });
+    });
+
+    it('zona ajena, inexistente o del sistema ⇒ 404 y no se escribe', async () => {
+      prisma.shipping_zones.findFirst.mockResolvedValue(null);
+      await expect(
+        service.updateStoreRate(5, { shipping_zone_id: 99 } as any),
+      ).rejects.toMatchObject({ status: 404 });
       expect(prisma.shipping_rates.update).not.toHaveBeenCalled();
+    });
+  });
+
+  it('getStoreZonesWithRates trae las zonas sin tarifa y las tarifas de todos los métodos', async () => {
+    prisma.shipping_zones.findMany = jest.fn().mockResolvedValue([
+      { id: 3, name: 'Sin tarifa', shipping_rates: [] },
+      { id: 4, name: 'Con tarifa', shipping_rates: [{ id: 5, tax_category: incCategoryRow }] },
+    ]);
+    const zones = await service.getStoreZonesWithRates();
+    expect(prisma.shipping_zones.findMany.mock.calls[0][0].where).toEqual({ is_system: false });
+    expect(prisma.shipping_zones.findMany.mock.calls[0][0].include.shipping_rates.where).toBeUndefined();
+    expect(zones.map((z) => z.shipping_rates.length)).toEqual([0, 1]);
+    expect(zones[1].shipping_rates[0].tax_category).toMatchObject({ rate_percent: 8 });
+  });
+
+  describe('duplicateStoreZone', () => {
+    it('copia cobertura y tarifas (impuesto y escala incluidos) y la copia nace apagada', async () => {
+      const create = jest.fn().mockResolvedValue({ id: 30 });
+      prisma.withoutScope().shipping_zones = { create };
+      const tiers = [{ from_km: 0, to_km: null, price: 8000 }];
+      prisma.shipping_zones.findFirst.mockResolvedValue({
+        id: 11, store_id: 1, name: 'Centro', display_name: null,
+        countries: ['CO'], regions: ['Antioquia'], cities: ['Medellín'], zip_codes: [],
+        shipping_rates: [
+          { id: 5, shipping_method_id: 2, name: 'A', type: 'flat', base_cost: 10000, is_active: true, tax_category_id: 7, tax_is_inclusive: false, distance_tiers: tiers },
+          { id: 6, shipping_method_id: 3, name: 'B', type: 'flat', base_cost: 0, is_active: false, tax_category_id: null, tax_is_inclusive: true, distance_tiers: null },
+        ],
+      });
+
+      await service.duplicateStoreZone(11);
+
+      const data = create.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        store_id: 1, name: 'Copia de Centro', cities: ['Medellín'], is_active: false, is_system: false,
+      });
+      expect(data.shipping_rates.create).toHaveLength(2);
+      expect(data.shipping_rates.create[0]).toMatchObject({
+        tax_category_id: 7, tax_is_inclusive: false, distance_tiers: tiers, is_active: true,
+      });
+      expect(data.shipping_rates.create[1].is_active).toBe(false);
+    });
+
+    it('zona ajena o del sistema ⇒ 404', async () => {
+      prisma.shipping_zones.findFirst.mockResolvedValue(null);
+      await expect(service.duplicateStoreZone(99)).rejects.toMatchObject({ status: 404 });
     });
   });
 
