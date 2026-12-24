@@ -380,6 +380,11 @@ export class ImportRunControlService {
             select: { id: true },
           });
           tableMap.set(BigInt(table.id), BigInt(copy.id));
+          // An error of the parent's load is not one of the child's: its own end
+          // only looks at what failed while it loaded (`hasLoadErrors`).
+          const withoutStage = Prisma.sql`CASE WHEN jsonb_typeof(s."errors") = 'array' THEN COALESCE(
+            (SELECT jsonb_agg(i.issue - 'stage' ORDER BY i.n) FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS i(issue, n)), '[]'::jsonb)
+            ELSE s."errors" END`;
           await importScopedExecuteRaw(
             tx,
             importScopedSql`INSERT INTO "import_staging_rows"
@@ -388,7 +393,7 @@ export class ImportRunControlService {
                "excluded", "row_version", "extraction_confidence", "created_at", "updated_at")
               SELECT ${created.id}, s."store_id", s."organization_id", ${copy.id}, s."row_ref", s."row_number",
                      s."group_key", s."data", s."raw", s."match_key", s."action", 'error', s."existing_id",
-                     s."errors", s."edited", false, 0, s."extraction_confidence", now(), now()
+                     ${withoutStage}, s."edited", false, 0, s."extraction_confidence", now(), now()
               FROM "import_staging_rows" s
               WHERE s."run_id" = ${parent.id} AND s."table_id" = ${table.id} AND ${tenantSql(store, 's')}
                 AND s."status" = 'error' AND s."excluded" = false`,

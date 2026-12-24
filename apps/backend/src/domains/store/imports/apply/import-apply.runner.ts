@@ -35,7 +35,7 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
 import { saveLoadedRows, saveStagedRows } from '../outcomes/import-row-outcomes.store';
-import { IMPORT_OUTCOME_CODES, type ImportLoadedRow } from '../outcomes/import-row-outcomes.types';
+import type { ImportLoadedRow } from '../outcomes/import-row-outcomes.types';
 import { ImportApplyLockService, type ImportStoreLockPlan } from './import-apply-lock.service';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { ImportProgressCadence } from '../progress/import-progress.cadence';
@@ -59,6 +59,7 @@ import {
   IMPORT_APPLY_TABLE_ROLLED_BACK,
   IMPORT_APPLY_FORBIDDEN,
   IMPORT_APPLY_HEAD_REJECTED,
+  IMPORT_APPLY_NOT_WRITTEN,
   IMPORT_APPLY_INTERRUPTED,
   IMPORT_STOCK_NOT_LOADED,
   IMPORT_APPLY_JOB_DEADLINE_CODE,
@@ -1616,12 +1617,20 @@ export class ImportApplyRunner {
       });
       if (result.effects?.length) await this.repo.insertEffects(tx, run, itemId, result.effects);
     }
-    // A row the handler did not answer was not written.
+    // A row the handler did not answer was not written: it is an error of the
+    // load, so it is in the download and can be retried. It never undoes a
+    // table that is all or nothing.
+    const unanswered: { row_id: bigint; error: ImportApplyRowError }[] = [];
     for (const row of rows) {
       if (answered.has(String(row.id))) continue;
-      delta.skipped += 1;
-      if (row.action !== 'skip') outcomes.set(row.id, { row_id: row.id, outcome: 'error', failure_code: IMPORT_OUTCOME_CODES.notWritten });
+      if (row.action === 'skip') {
+        delta.skipped += 1;
+        continue;
+      }
+      delta.errors += 1;
+      unanswered.push({ row_id: BigInt(row.id), error: IMPORT_APPLY_NOT_WRITTEN });
     }
+    if (unanswered.length > 0) await this.repo.markRowErrors(tx, run.store_id, run.id, unanswered);
     const stock = await this.writeStock(tx, plan, rows, results, ctx, state, started + STOCK_BUDGET_MS);
     for (const id of stock.not_loaded) {
       const outcome = outcomes.get(id);

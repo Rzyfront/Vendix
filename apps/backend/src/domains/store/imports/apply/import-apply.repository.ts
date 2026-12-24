@@ -217,9 +217,10 @@ const LOAD_DROPS: readonly ImportRunStatus[] = ['ready', 'cancelled', 'expired']
 
 /**
  * Budget of the move with its count: a hidden sheet has no row cap and gets a
- * result per row (300.000 take about 4 s). Under `heartbeatStaleMs`.
+ * result per row (300.000 take about 4 s, two full ones 16 s). Under
+ * `heartbeatStaleMs`. Every caller of `casMove` that ends a load uses it.
  */
-const LOAD_END_TX = { timeout: 100_000, maxWait: 5_000 } as const;
+export const LOAD_END_TX = { timeout: 100_000, maxWait: 5_000 } as const;
 
 interface TransactionStarter {
   $transaction<R>(fn: (tx: ImportApplyDb) => Promise<R>, options: { maxWait?: number; timeout?: number }): Promise<R>;

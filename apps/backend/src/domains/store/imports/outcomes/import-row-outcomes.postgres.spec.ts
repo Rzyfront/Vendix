@@ -105,6 +105,10 @@ const EXISTS = `status = 'warning', action = 'skip', matched_by = 'sku', existin
 const LEFT_OUT = `excluded = true, status = 'excluded',
   errors = '[{"field":"sku","code":"duplicate_in_file","message":"Se repite el SKU W-1","severity":"warning"}]'::jsonb`;
 
+/** «Quedarme con la última» as the validation leaves the other row: not loaded, but not `excluded`. */
+const REPEATED = `status = 'warning', action = 'skip',
+  errors = '[{"field":"sku","code":"duplicate_in_file","message":"Se repite el SKU W-3","severity":"warning"}]'::jsonb`;
+
 const outcomesOf = (h: TwoStoreHarness, runId: number) =>
   h.tx.$queryRawUnsafe<any[]>(
     `SELECT table_key, row_number, outcome, failure_code, matched_by, entity, entity_id, store_id, organization_id
@@ -294,13 +298,15 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       const spec = await loadOf(h, h.a, 6);
       await mark(h, spec.table, 1, 1, LEFT_OUT);
       await mark(h, spec.table, 2, 2, `excluded = true, status = 'excluded'`);
+      await mark(h, spec.table, 3, 3, REPEATED);
       await addTable(h, h.a, spec, 's2', { status: 'skipped', target_key: 'customers', row_ledger: ledger(2, 5, [[4, 4, 'total']]) });
       expect(await env.runner.execute(spec.job, JOB)).toBe('completed');
-      await expectCount(h, spec.run.id, 10, { created: 4, excluded: 5, discarded: 1 });
+      await expectCount(h, spec.run.id, 10, { created: 3, excluded: 6, discarded: 1 });
       const codes = (await outcomesOf(h, spec.run.id)).filter((r) => r.outcome !== 'created').map((r) => [r.table_key, r.row_number, r.failure_code]);
       expect(codes).toEqual([
         ['s1', 1, 'duplicate_in_file'],
         ['s1', 2, null],
+        ['s1', 3, 'duplicate_in_file'],
         ['s2', 2, 'table_skipped'],
         ['s2', 3, 'table_skipped'],
         ['s2', 4, 'total'],
@@ -354,6 +360,55 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       expect(await env.runner.execute(job, JOB)).toBe('failed');
       expect(await runRow(h, run.id)).toMatchObject({ status: 'failed', failure_code: 'apply_nothing_applied' });
       await expectCount(h, run.id, 3, { error: 3 });
+    });
+  });
+
+  it('una fila que el módulo no contesta es un error de la carga: no termina en completed, sale en la descarga y se puede reintentar', async () => {
+    await withTwoStores(async (h) => {
+      const handler = productsHandler();
+      const { applyPage } = handler;
+      const mute = new Set(['W-1', 'W-2']);
+      handler.applyPage = (rows, ctx) => applyPage.call(handler, rows.filter((row) => !mute.has((row.data as any).sku)), ctx);
+      const env = await makeEnv(h, [handler]);
+
+      const none = await loadOf(h, h.a, 2);
+      expect(await env.runner.execute(none.job, JOB)).toBe('failed');
+      expect(await runRow(h, none.run.id)).toMatchObject({ failure_code: 'apply_nothing_applied', counters: { errors: 2 } });
+      await expectCount(h, none.run.id, 2, { error: 2 });
+
+      const some = await loadOf(h, h.b, 5);
+      expect(await env.runner.execute(some.job, JOB)).toBe('completed');
+      await expectCount(h, some.run.id, 5, { created: 3, error: 2 });
+      expect((await outcomesOf(h, some.run.id)).filter((r) => r.outcome === 'error').map((r) => [r.row_number, r.failure_code])).toEqual([
+        [1, 'not_written'],
+        [2, 'not_written'],
+      ]);
+      const { public_id } = await as(h.b, () => env.control.retryErrors(some.run.public_id));
+      const child = await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.b.store_id } });
+      expect(child.row_count).toBe(2);
+      // The error stays to be read, but it is not one of the child's own load.
+      const errors = await h.tx.$queryRawUnsafe<any[]>(`SELECT errors FROM import_staging_rows WHERE run_id = $1 ORDER BY row_number`, child.id);
+      expect(errors.map((r) => [r.errors.at(-1).code, r.errors.at(-1).stage])).toEqual([['not_written', undefined], ['not_written', undefined]]);
+    });
+  });
+
+  it('el worker murió a medias y el libro trae una hoja oculta larga: el reconciliador cierra con su recuento y el plazo de los cierres', async () => {
+    await withTwoStores(async (h) => {
+      const holder: { onPage?: () => void } = {};
+      const env = await makeEnv(h, [productsHandler({ onPage: () => holder.onPage?.() })]);
+      holder.onPage = kill(env, 1);
+      const spec = await loadOf(h, h.a, 150);
+      await addTable(h, h.a, spec, 's2', { status: 'unsupported', unsupported_kind: 'hidden_sheet', locator: 'Costos', row_ledger: ledger(1, 50_000) });
+      await env.runner.execute(spec.job, JOB);
+      expect((await runRow(h, spec.run.id)).status).toBe('applying');
+
+      const tx = jest.spyOn((env.reconciler as any).tx, 'run');
+      const run = await h.tx.import_runs.findFirstOrThrow({ where: { id: spec.run.id, store_id: h.a.store_id } });
+      // Its job is gone from BullMQ.
+      env.probe.states.delete(JOB);
+      expect(await env.reconciler.reconcileLoad(run as any, new Date())).toBe('partial');
+      expect(tx.mock.calls.map((call) => (call[1] as any).timeout)).toEqual([100_000]);
+      await expectCount(h, spec.run.id, 50_150, { created: 100, pending: 50, out_of_scope: 50_000 });
     });
   });
 
