@@ -201,6 +201,52 @@ describe('create_purchase_orders', () => {
     expect(told.preview.status).toBe('ok');
   });
 
+  it('si cambió la unidad de compra, avisa que el costo no cuadra', async () => {
+    // Se compró por bulto a $200.000; hoy se compra por kilo y vale $4 el gramo.
+    context.products[0] = product(1, {
+      cost_price: 4,
+      purchase_factor: 1000,
+      purchase_uom: { code: 'kg' },
+    });
+    context.last_costs = [bought(1, 10, { unit_price: 200000 })];
+    const { preview } = await propose({
+      items: [{ product_id: 1, quantity: 10 }],
+    });
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain(
+      'Costo por confirmar (1): Producto 1 (última compra $200.000, inventario $4.000 por kg)',
+    );
+    // El costo que dice la persona no se discute.
+    const told = await propose({
+      items: [{ product_id: 1, quantity: 10, unit_price: 200000 }],
+    });
+    expect(told.preview.status).toBe('ok');
+  });
+
+  it.each([
+    ['de otro proveedor', 11, 5000, 'warning'],
+    ['mucho más bajo', 10, 400, 'warning'],
+    ['una subida normal', 10, 1300, 'ok'],
+    ['neto frente a un inventario con IVA', 10, 840, 'ok'],
+  ])('costo de la última compra %s', async (_n, supplier, unit_price, status) => {
+    context.last_costs = [bought(1, supplier, { unit_price, taxes: [] })];
+    const { preview } = await propose({
+      items: [{ product_id: 1, quantity: 1, tax_rate: 0 }],
+    });
+    expect(preview.status).toBe(status);
+  });
+
+  it('conserva los cuatro decimales del costo', async () => {
+    context.products[0] = product(1, { cost_price: 4 });
+    context.last_costs = [bought(1, 10, { unit_price: 4.1234 })];
+    const { preview, signed } = await propose({
+      items: [{ product_id: 1, quantity: 10000 }],
+    });
+    expect(preview.changes[1].to).toContain('× $4,1234 = $41.234');
+    await run(signed);
+    expect(orders[0].dto.items[0].unit_price).toBe(4.1234);
+  });
+
   it('hereda el IVA de la última compra y muestra neto, impuesto y total', async () => {
     context.last_costs = [
       bought(1, 10, { unit_price: 1000, taxes: iva19 }),

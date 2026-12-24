@@ -67,6 +67,11 @@ interface PurchaseLine {
   taxes: LineTax[] | null;
   /** El costo sale del inventario y puede traer impuestos adentro. */
   referenceCost: boolean;
+  /**
+   * El costo del inventario por unidad de compra, cuando el de la última
+   * compra se aleja mucho: pudo cambiar la unidad en que se compra.
+   */
+  oddAgainst: number | null;
   net: number;
   tax: number;
   /** Disponible hoy; solo cuando sale de lo que está por agotarse. */
@@ -120,6 +125,16 @@ const keyOf = (productId: number, variantId: number | null) =>
   `${productId}:${variantId ?? 0}`;
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
+/** El costo unitario se guarda con cuatro decimales; los totales, con dos. */
+const round4 = (value: number) => Math.round(value * 10_000) / 10_000;
+const costText = (value: number) => `$${quantityText(value)}`;
+
+/**
+ * Desde cuántas veces de diferencia se pide confirmar el costo. Cambiar de
+ * unidad lo mueve al menos al doble (libra y kilo); 1,5 lo alcanza a ver aunque
+ * el costo del inventario traiga el IVA adentro.
+ */
+const ODD_COST_RATIO = 1.5;
 
 /** Neto, impuestos y total, redondeados como los guarda la orden. */
 function totalsOf(lines: readonly PurchaseLine[]) {
@@ -308,17 +323,29 @@ function planLine(
   const last = bought.find((row) => row.supplier_id === supplierId);
   // Sin costo de este proveedor, el neto de la última compra a cualquier otro:
   // el costo del inventario puede traer el IVA adentro y se sumaría dos veces.
-  const net =
-    wanted.unit_price ??
+  const agreed = link?.cost_per_unit ? link.cost_per_unit * factor : null;
+  const fromPurchase =
     last?.unit_price ??
-    (link?.cost_per_unit ? link.cost_per_unit * factor : null) ??
-    bought.find((row) => row.unit_price !== null)?.unit_price ??
+    (agreed === null
+      ? bought.find((row) => row.unit_price !== null)?.unit_price
+      : null) ??
     null;
+  const net = wanted.unit_price ?? fromPurchase ?? agreed;
   const stored =
     toNumberOrNull(variant?.cost_price) || toNumberOrNull(product.cost_price);
   const price = net ?? (stored ? stored * factor : null);
   if (price === null) return aside('no tiene costo registrado: falta decirlo');
   if (price < 0) return aside('el costo no puede ser negativo');
+  // La compra no guarda en qué unidad se hizo: si después cambió, su costo
+  // (por bulto) se leería como el de la unidad de hoy (por kilo).
+  const inStock = stored ? stored * factor : null;
+  const oddAgainst =
+    wanted.unit_price === null &&
+    fromPurchase !== null &&
+    inStock !== null &&
+    Math.max(fromPurchase / inStock, inStock / fromPurchase) >= ODD_COST_RATIO
+      ? round4(inStock)
+      : null;
 
   const taxes =
     wanted.taxes !== undefined
@@ -326,7 +353,7 @@ function planLine(
       : (last?.taxes ?? (defaultTax === null ? null : saidTax(defaultTax)));
   // El mismo cálculo con el que la orden guarda sus totales.
   const amounts = resolvePurchaseLineTaxes({
-    unit_price: round2(price),
+    unit_price: round4(price),
     quantity,
     prices_include_tax: false,
     taxes: (taxes ?? []).map(({ tax_rate, ...tax }) => ({
@@ -353,9 +380,10 @@ function planLine(
       label,
       quantity,
       unit: product.purchase_uom?.code ?? null,
-      price: round2(price),
+      price: round4(price),
       taxes,
       referenceCost: net === null && taxes?.length !== 0,
+      oddAgainst,
       net: amounts.net_total,
       tax: amounts.tax_total,
       available: wanted.available,
@@ -611,8 +639,17 @@ export function createBulkPurchaseOrderTools(
     const free = lines.filter((line) => line.price === 0);
     const untaxed = lines.filter((line) => line.taxes === null);
     const reference = lines.filter((line) => line.referenceCost);
+    const odd = lines.filter((line) => line.oddAgainst !== null);
     const { net, tax, total } = totalsOf(lines);
     const warnings = [
+      odd.length
+        ? `⚠ Costo por confirmar (${odd.length}): ${listLabels(
+            odd.map(
+              (line) =>
+                `${line.label} (última compra ${costText(line.price)}, inventario ${costText(line.oddAgainst!)}${line.unit ? ` por ${line.unit}` : ''})`,
+            ),
+          )}. Se alejan mucho: pudo cambiar la unidad en que se compra. Confirma el costo antes de aprobar.`
+        : null,
       reference.length
         ? `⚠ Costo de referencia (${reference.length}): ${listLabels(reference.map((line) => line.label))}. No hay una compra anterior con su costo; sale del inventario y puede traer impuestos incluidos. Confirma el costo sin impuestos antes de aprobar.`
         : null,
@@ -658,7 +695,7 @@ export function createBulkPurchaseOrderTools(
             line.available === null
               ? null
               : `Quedan ${quantityText(line.available)}`,
-          to: `Pedir ${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${pesos(line.price)} = ${pesos(line.net)}${
+          to: `Pedir ${quantityText(line.quantity)}${line.unit ? ` ${line.unit}` : ''} × ${costText(line.price)} = ${pesos(line.net)}${
             line.taxes === null
               ? ' (impuesto sin confirmar)'
               : line.taxes.length
