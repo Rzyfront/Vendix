@@ -404,6 +404,8 @@ export interface PopCartSummary {
   withholding_amount?: number;
   /** Resolved withholding lines for display/breakdown (preview, informative). */
   withholding_lines?: WithholdingLine[];
+  /** Conceptos de honorarios o arriendo que la compra no aplicó (QUI-1208). */
+  withholding_review?: string[];
   /**
    * QUI-855 — desglose por impuesto (tipo + tasa + al-costo) para el resumen.
    * Suma de `tax_amount` por grupo = `tax_amount`. Vacío ⇒ sin impuesto.

@@ -312,9 +312,14 @@ export class PopCartService {
     const current = this.currentState;
     const amount = Number(result?.total_withholding ?? 0) || 0;
     const lines = result?.lines ?? [];
+    const review = result?.review_concepts ?? [];
+    // Se comparan completas: dos conceptos pueden retener el mismo valor.
     if (
       (current.summary.withholding_amount ?? 0) === amount &&
-      (current.summary.withholding_lines?.length ?? 0) === lines.length
+      JSON.stringify(current.summary.withholding_lines ?? []) ===
+        JSON.stringify(lines) &&
+      JSON.stringify(current.summary.withholding_review ?? []) ===
+        JSON.stringify(review)
     ) {
       return; // No-op: avoids a redundant signal write / re-render loop.
     }
@@ -324,6 +329,7 @@ export class PopCartService {
         ...current.summary,
         withholding_amount: amount,
         withholding_lines: lines,
+        withholding_review: review,
       },
     });
   }
@@ -1352,6 +1358,7 @@ export class PopCartService {
       totalItems: 0,
       withholding_amount: previousSummary?.withholding_amount ?? 0,
       withholding_lines: previousSummary?.withholding_lines,
+      withholding_review: previousSummary?.withholding_review,
       tax_groups: this.buildTaxGroups(
         taxInputs,
         state.prices_include_tax,

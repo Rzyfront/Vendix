@@ -718,8 +718,10 @@ export class WithholdingTaxService {
    * from the client. Nothing is persisted here.
    */
   async previewWithholding(dto: PreviewWithholdingDto): Promise<{
-    lines: WithholdingLine[];
+    lines: Array<WithholdingLine & { concept_name?: string }>;
     total_withholding: number;
+    /** Compra: conceptos que conviene revisar con el contador (QUI-1208). */
+    review_concepts?: string[];
   }> {
     const context = RequestContextService.getContext()!;
 
@@ -748,6 +750,7 @@ export class WithholdingTaxService {
             ivaAmount: dto.ivaAmount,
             items: await this.purchaseItems(dto.items ?? []),
             year: dto.year,
+            with_review: true,
           })
         : await this.withholdingFlow.resolveSufferedByOperation({
             organization_id: context.organization_id!,
@@ -779,7 +782,34 @@ export class WithholdingTaxService {
       0,
     );
 
-    return { lines: resolution.lines, total_withholding };
+    if (dto.role !== 'practiced') {
+      return { lines: resolution.lines, total_withholding };
+    }
+    return {
+      lines: await this.withConceptNames(
+        context.organization_id!,
+        resolution.lines,
+      ),
+      total_withholding,
+      review_concepts: resolution.review_concepts ?? [],
+    };
+  }
+
+  /** Nombre de cada concepto, para mostrarlo en la compra. */
+  private async withConceptNames(
+    organization_id: number,
+    lines: WithholdingLine[],
+  ): Promise<Array<WithholdingLine & { concept_name?: string }>> {
+    const ids = lines.flatMap((line) => (line.concept_id ? [line.concept_id] : []));
+    if (ids.length === 0) return lines;
+    const concepts = await this.prisma.withholding_concepts.findMany({
+      where: { id: { in: ids }, organization_id },
+      select: { id: true, name: true },
+    });
+    return lines.map((line) => ({
+      ...line,
+      concept_name: concepts.find((c) => c.id === line.concept_id)?.name,
+    }));
   }
 
   /** Líneas de la compra con el tipo del catálogo, igual que al causarla. */

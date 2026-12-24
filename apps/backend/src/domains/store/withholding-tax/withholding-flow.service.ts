@@ -63,6 +63,11 @@ export interface WithholdingResolution {
   lines: WithholdingLine[];
   uvt_value_used: number;
   counterparty_type: string | null;
+  /**
+   * Solo con `with_review`: honorarios o arriendos activos que también servían
+   * para los servicios de esta compra y no se aplicaron.
+   */
+  review_concepts?: string[];
 }
 
 /**
@@ -463,6 +468,8 @@ export class WithholdingFlowService {
     year?: number;
     /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
     on_date?: string;
+    /** Vista previa: informa qué conceptos conviene revisar. No cambia el valor. */
+    with_review?: boolean;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
@@ -542,7 +549,64 @@ export class WithholdingFlowService {
       params.client,
     );
 
-    return { lines, uvt_value_used, counterparty_type };
+    if (!params.with_review) {
+      return { lines, uvt_value_used, counterparty_type };
+    }
+
+    // Mismas puertas legales de la retefuente practicada (`evaluate`): si no
+    // aplica ninguna, no hay concepto que revisar.
+    const may_withhold =
+      tenant.is_withholding_agent === true &&
+      supplier.is_self_withholder !== true &&
+      counterparty_type !== 'regimen_simple';
+    const review_concepts =
+      may_withhold && params.items.some((i) => i.product_type === 'service')
+        ? await this.unusedServiceConcepts(
+            params.organization_id,
+            counterparty_type,
+            lines,
+          )
+        : [];
+    return { lines, uvt_value_used, counterparty_type, review_concepts };
+  }
+
+  /**
+   * QUI-1208 — la compra no dice si un servicio es honorario o arriendo. Rige
+   * «Servicios» y, sin él, uno de los otros dos ({@link splitPracticedOperations}).
+   * Devuelve los nombres de los que quedaron por fuera, para avisar.
+   */
+  private async unusedServiceConcepts(
+    organization_id: number,
+    counterparty_type: string,
+    lines: WithholdingLine[],
+  ): Promise<string[]> {
+    const concepts = await this.prisma.withholding_concepts.findMany({
+      where: {
+        organization_id,
+        is_active: true,
+        withholding_type: 'retefuente',
+        applies_to: { in: ['service', 'fees', 'rent'] },
+      },
+      select: {
+        id: true,
+        name: true,
+        applies_to: true,
+        supplier_type_filter: true,
+      },
+      orderBy: { name: 'asc' },
+    });
+    const usable = concepts.filter(
+      (c) =>
+        c.supplier_type_filter === 'any' ||
+        c.supplier_type_filter === counterparty_type,
+    );
+    const operations = new Set<string>(usable.map((c) => c.applies_to));
+    if (operations.size < 2) return [];
+    const applied = operations.has('service')
+      ? 'service'
+      : usable.find((c) => lines.some((l) => l.concept_id === c.id))
+          ?.applies_to;
+    return usable.filter((c) => c.applies_to !== applied).map((c) => c.name);
   }
 
   /**

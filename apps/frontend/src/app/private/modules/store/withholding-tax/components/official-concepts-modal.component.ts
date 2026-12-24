@@ -48,6 +48,8 @@ interface OfficialRow {
   candidates: SelectorOption[];
   /** Con qué otro concepto choca en las compras de servicios; vacío si no choca. */
   purchaseNotice: string;
+  /** Otro concepto activo de la misma operación compite con el que lo sigue. */
+  duplicateNotice: string;
 }
 
 /**
@@ -102,6 +104,9 @@ interface OfficialRow {
               </div>
               @if (row.purchaseNotice) {
                 <p class="text-xs text-text-secondary">{{ row.purchaseNotice }}</p>
+              }
+              @if (row.duplicateNotice) {
+                <p class="text-xs text-text-secondary">{{ row.duplicateNotice }}</p>
               }
 
               @for (concept of row.followers; track concept.id) {
@@ -212,6 +217,7 @@ export class OfficialConceptsModalComponent implements OnInit {
             )})`,
           })),
         purchaseNotice: this.purchaseNotice(official),
+        duplicateNotice: this.duplicateNotice(official, same_operation),
       };
     }),
   );
@@ -314,6 +320,18 @@ export class OfficialConceptsModalComponent implements OnInit {
     return mixed
       ? `También tienes «${mixed.name}»: en una compra de servicios no se distingue cuál de los dos corresponde. Revisa esa retención con tu contador.`
       : 'En compras rige para los productos de tipo servicio, mientras no tengas un concepto de servicios.';
+  }
+
+  /** Con dos conceptos iguales en operación y proveedor, el motor usa uno solo. */
+  private duplicateNotice(
+    official: OfficialWithholdingConcept,
+    same_operation: WithholdingConcept[],
+  ): string {
+    if (!same_operation.some((concept) => concept.official_code === official.code)) return '';
+    const other = same_operation.find((concept) => concept.official_code !== official.code);
+    return other
+      ? `También tienes activo «${other.name}» para la misma operación y solo se aplica uno. Deja activo el que corresponda.`
+      : '';
   }
 
   private describe(rate: number, min_uvt: number): string {

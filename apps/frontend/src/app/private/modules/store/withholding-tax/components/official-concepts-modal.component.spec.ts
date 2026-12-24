@@ -121,4 +121,21 @@ describe('OfficialConceptsModalComponent (QUI-1208)', () => {
     cmp.unfollow(row.followers[0]);
     expect(api.unfollow).toHaveBeenCalledOnceWith(5);
   });
+
+  it('avisa si otro concepto activo compite con el que sigue la tabla', async () => {
+    const follower = { ...own, id: 6, name: 'Compras', official_code: 'COMPRAS' };
+    const agro = { ...own, id: 7, name: 'Compras agrícolas' };
+    for (const [concepts, warns] of [
+      [[follower, agro], true],
+      [[follower], false],
+      [[agro], false],
+      [[follower, { ...agro, supplier_type_filter: 'persona_natural' }], false],
+      [[follower, { ...agro, is_active: false }], false],
+    ] as Array<[WithholdingConcept[], boolean]>) {
+      const { cmp, host } = await setup(concepts);
+      expect(cmp.rows()[0].duplicateNotice.includes('«Compras agrícolas»')).toBe(warns);
+      expect(!!host.textContent?.includes('solo se aplica uno')).toBe(warns);
+      TestBed.resetTestingModule();
+    }
+  });
 });

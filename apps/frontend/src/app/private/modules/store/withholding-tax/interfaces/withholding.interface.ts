@@ -102,6 +102,8 @@ export type WithholdingType = 'retefuente' | 'reteiva' | 'reteica';
 export interface WithholdingLine {
   withholding_type: WithholdingType;
   concept_code: string;
+  /** Solo en compras. */
+  concept_name?: string;
   rate: number;
   base: number;
   amount: number;
@@ -143,6 +145,8 @@ export interface PreviewWithholdingItem {
 export interface WithholdingPreviewResult {
   lines: WithholdingLine[];
   total_withholding: number;
+  /** Compra: honorarios o arriendos activos que no se aplicaron (QUI-1208). */
+  review_concepts?: string[];
 }
 
 // ── Calculations audit (`GET /store/withholding-tax/calculations`) ──

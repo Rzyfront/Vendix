@@ -48,6 +48,7 @@ export class WithholdingTaxService {
           return {
             lines: data?.lines ?? [],
             total_withholding: Number(data?.total_withholding ?? 0) || 0,
+            review_concepts: data?.review_concepts ?? [],
           };
         }),
         catchError(() => of({ lines: [], total_withholding: 0 })),

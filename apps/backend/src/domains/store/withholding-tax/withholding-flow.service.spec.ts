@@ -309,9 +309,16 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
   const OTROS = concept(6, 'OTROS_INGRESOS', 'other', 0.025);
   const RETEIVA = concept(5, 'RETEIVA', 'service', 0.15, { withholding_type: 'reteiva' });
 
-  const practiced = async (
+  const resolve = async (
     concepts: object[],
-    params: { base: number; ivaAmount?: number; items: SufferedOperationItem[] },
+    params: {
+      base: number;
+      ivaAmount?: number;
+      items: SufferedOperationItem[];
+      with_review?: boolean;
+    },
+    supplier: object = {},
+    is_withholding_agent = true,
   ) => {
     const prisma = {
       suppliers: {
@@ -319,6 +326,7 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
           tax_regime: 'COMUN',
           person_type: 'NATURAL',
           is_self_withholder: false,
+          ...supplier,
         }),
       },
       withholding_concepts: { findMany: jest.fn().mockResolvedValue(concepts) },
@@ -332,13 +340,16 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
     );
     jest
       .spyOn(flow as any, 'getTenantFiscalProfile')
-      .mockResolvedValue({ is_withholding_agent: true });
-    const { lines } = await flow.resolvePracticed({
+      .mockResolvedValue({ is_withholding_agent });
+    return flow.resolvePracticed({
       organization_id: 1,
       supplier_id: 4,
       on_date: '2026-12-23',
       ...params,
     });
+  };
+  const practiced = async (...args: Parameters<typeof resolve>) => {
+    const { lines } = await resolve(...args);
     return lines.map((l) => [l.concept_code, l.base, l.amount]);
   };
   const goods = (base: number) => ({ product_type: 'physical', base });
@@ -380,6 +391,52 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
     await expect(
       practiced(concepts, { base, items: [service(base)] }),
     ).resolves.toEqual([[code, base, amount]]);
+  });
+
+  describe('aviso de honorarios y arriendos que no se aplicaron', () => {
+    const named = [SERVICIOS, HONORARIOS_PN, ARRIENDO].map((c) => ({ ...c, name: c.code }));
+    const [servicios, honorarios, arriendo] = named;
+    const review = async (concepts: object[], items = [service(2_000_000)], ...rest: [object?, boolean?]) =>
+      (
+        await resolve(
+          concepts,
+          { base: items.reduce((sum, i) => sum + i.base, 0), items, with_review: true },
+          ...rest,
+        )
+      ).review_concepts;
+
+    it('con Servicios activo nombra los demás, también bajo la base mínima', async () => {
+      await expect(review(named)).resolves.toEqual(['HONORARIOS_PN', 'ARRIENDO_INMUEBLES']);
+      await expect(review(named, [service(50_000)])).resolves.toEqual([
+        'HONORARIOS_PN',
+        'ARRIENDO_INMUEBLES',
+      ]);
+      await expect(review(named, [goods(1_000_000), service(1_000_000)])).resolves.toHaveLength(2);
+    });
+
+    it('sin Servicios nombra solo el que no se aplicó', async () => {
+      await expect(review([honorarios, arriendo])).resolves.toEqual(['ARRIENDO_INMUEBLES']);
+    });
+
+    it('no avisa sin duda posible: mercancía, un solo concepto u otro tipo de proveedor', async () => {
+      await expect(review(named, [goods(2_000_000)])).resolves.toEqual([]);
+      await expect(review([servicios])).resolves.toEqual([]);
+      await expect(
+        review([servicios, { ...honorarios, supplier_type_filter: 'gran_contribuyente' }]),
+      ).resolves.toEqual([]);
+    });
+
+    it('no avisa cuando la retefuente no aplica', async () => {
+      const items = [service(2_000_000)];
+      await expect(review(named, items, {}, false)).resolves.toEqual([]);
+      await expect(review(named, items, { is_self_withholder: true })).resolves.toEqual([]);
+      await expect(review(named, items, { tax_regime: 'SIMPLE' })).resolves.toEqual([]);
+    });
+
+    it('sin pedirlo, el cálculo del documento no lo consulta', async () => {
+      const result = await resolve(named, { base: 2_000_000, items: [service(2_000_000)] });
+      expect(result).not.toHaveProperty('review_concepts');
+    });
   });
 
   it('servicio bajo la base mínima de Servicios no toma Honorarios; con solo Compras no retiene', async () => {

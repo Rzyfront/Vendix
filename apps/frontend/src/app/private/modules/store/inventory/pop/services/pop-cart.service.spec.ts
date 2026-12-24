@@ -854,5 +854,21 @@ describe('PopCartService — retención estimada por tipo de línea (QUI-1208)',
     ]);
     expect(request.on_date).toBeUndefined();
     expect(service.currentState.summary.withholding_amount).toBe(25);
+
+    // Mismo valor con otro concepto y aviso: el resumen también cambia.
+    const lines = [{ concept_code: 'SERV', concept_name: 'Servicios', rate: 0.04, base: 625, amount: 25 }];
+    preview.and.returnValue(
+      of({ lines, total_withholding: 25, review_concepts: ['Honorarios'] }),
+    );
+    service.setSupplier(5);
+    await settle();
+    const honorarios = [{ ...lines[0], concept_code: 'HON', concept_name: 'Honorarios' }];
+    expect(service.currentState.summary.withholding_lines?.[0].concept_code).toBe('SERV');
+    expect(service.currentState.summary.withholding_review).toEqual(['Honorarios']);
+    preview.and.returnValue(of({ lines: honorarios, total_withholding: 25, review_concepts: [] }));
+    service.setSupplier(6);
+    await settle();
+    expect(service.currentState.summary.withholding_lines?.[0].concept_code).toBe('HON');
+    expect(service.currentState.summary.withholding_review).toEqual([]);
   });
 });
