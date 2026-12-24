@@ -126,6 +126,8 @@ export function buildProductTree(
   rawRows: readonly ProductTreeRawRow[],
   storeProductBySku: ReadonlyMap<string, StoreProductRef>,
   parsers: ProductTreeParsers,
+  /** `rawRows` is part of a table that uses `parent_sku` in some other row. */
+  tableHasParentSku = false,
 ): {
   nodes: ParsedProductNode[];
   expandedFromColumns: boolean;
@@ -136,9 +138,8 @@ export function buildProductTree(
   const orphanVariants: BulkProductVariantsSummary['orphan_variants'] = [];
   let expandedFromColumns = false;
 
-  const hasExplicitParentCol = rawRows.some(
-    (r) => !!r.mapped['parent_sku'],
-  );
+  const hasExplicitParentCol =
+    tableHasParentSku || rawRows.some((r) => !!r.mapped['parent_sku']);
   const hasRowTypeCol = rawRows.some((r) => !!r.mapped['row_type']);
 
   // Pass 1: index explicit parent rows by SKU when parent_sku is used
