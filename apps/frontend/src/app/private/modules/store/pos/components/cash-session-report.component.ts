@@ -337,7 +337,7 @@ export function cashDiffLabel(diff: number | null | undefined): string {
         <div class="csr-row csr-strong csr-highlight"><span>Total cobrado</span><span class="csr-num">{{ sl.grand_total | currency }}</span></div>
         <div class="csr-row"><span>Ticket promedio</span><span class="csr-num">{{ sl.average_ticket | currency }}</span></div>
         @if (cancelled(); as c) {
-          <div class="csr-row"><span>Canceladas / reembolsadas ({{ c.count }})</span><span class="csr-num">{{ c.total | currency }}</span></div>
+          <div class="csr-row"><span>{{ r.reversals ? 'Cobradas y luego anuladas' : 'Canceladas / reembolsadas' }} ({{ c.count }})</span><span class="csr-num">{{ c.total | currency }}</span></div>
         }
       </section>
 

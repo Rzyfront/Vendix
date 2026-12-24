@@ -254,7 +254,77 @@ export interface CashSessionCloseReport {
     /** `net_quantity` null cuando las filas mezclan unidades (und y kg). */
     totals: { net_quantity: number | null; net_amount: number };
   };
+  /** QUI-1378 — ausente si no hubo nada cancelado ni devuelto. */
+  reversals?: CashCloseReversals;
   generated_at: string;
+}
+
+export type SessionReversalKind = 'cancellation' | 'refund';
+
+/**
+ * QUI-1378 — «Canceladas y devueltas» del cierre. Informativo: no entra al
+ * arqueo, y los dos grupos no se suman (anular una venta cobrada crea además
+ * su reembolso).
+ */
+export interface CashCloseReversals {
+  cancellations: { count: number; total: number; tax: number };
+  refunds: { count: number; total: number; tax: number };
+  money: { cash_out: number; other_out: number; never_entered: number };
+  unexplained: { count: number; total: number };
+  show_detail: boolean;
+  rows: {
+    kind: SessionReversalKind;
+    order_id: number;
+    order_number: string;
+    at: string;
+    total: number;
+    reason: string | null;
+    unexplained: number;
+  }[];
+  more: number;
+}
+
+export type ReversalOutcome = 'returned' | 'lost' | 'other';
+
+export interface SessionReversalItem {
+  key: string;
+  name: string;
+  quantity: number;
+  amount: number;
+  tax: number;
+  state_label: string | null;
+  station: string | null;
+  delivered_at: string | null;
+  outcome_label: string | null;
+  unexplained: boolean;
+  explanation: { label: string; note: string | null; by: string; at: string } | null;
+}
+
+/** Una orden cancelada (entera o solo algunos productos) o un reembolso. */
+export interface SessionReversalGroup {
+  key: string;
+  kind: SessionReversalKind;
+  order_id: number;
+  order_number: string;
+  at: string;
+  customer_name: string | null;
+  table_name: string | null;
+  amount: number;
+  tax: number;
+  reasons: string[];
+  people: string[];
+  collector_name: string | null;
+  refund_methods: string[];
+  unexplained: number;
+  items: SessionReversalItem[];
+}
+
+export interface SessionReversalsPage {
+  data: SessionReversalGroup[];
+  total: number;
+  page: number;
+  limit: number;
+  truncated: boolean;
 }
 
 /** QUI-1288 — una fila de «Productos vendidos» de la sesión (producto + variante). */
@@ -622,6 +692,39 @@ export class PosCashRegisterService {
     return this.http
       .get<any>(`${this.baseUrl}/sessions/${session_id}/close-report`)
       .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1378 — una página de las canceladas o devueltas de la sesión. */
+  getSessionReversals(
+    session_id: number,
+    query: { kind: SessionReversalKind; page: number; limit: number; unexplained?: boolean },
+  ): Observable<SessionReversalsPage> {
+    const params: Record<string, string> = {
+      kind: query.kind,
+      page: String(query.page),
+      limit: String(query.limit),
+    };
+    if (query.unexplained) params['unexplained'] = 'true';
+    return this.http
+      .get<{ data: SessionReversalsPage }>(
+        `${this.baseUrl}/sessions/${session_id}/reversals`,
+        { params },
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1378 — deja la explicación; no mueve inventario ni cambia la cancelación. */
+  explainReversal(
+    session_id: number,
+    key: string,
+    body: { outcome: ReversalOutcome; note?: string },
+  ): Observable<void> {
+    return this.http
+      .post<unknown>(
+        `${this.baseUrl}/sessions/${session_id}/reversals/${encodeURIComponent(key)}/explanation`,
+        body,
+      )
+      .pipe(map(() => undefined));
   }
 
   /** QUI-1288 — productos vendidos en la sesión (búsqueda y orden en servidor). */

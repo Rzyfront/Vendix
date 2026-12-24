@@ -15,7 +15,7 @@ import {
   cashReportSales,
   cashReportTaxes,
 } from '../components/cash-session-report.component';
-import type { CashSessionCloseReport } from './pos-cash-register.service';
+import type { CashSessionCloseReport, SessionReversalKind } from './pos-cash-register.service';
 
 const CURRENCY_WAIT_TIMEOUT_MS = 1_000;
 const CURRENCY_WAIT_STEP_MS = 50;
@@ -145,7 +145,10 @@ export class CashSessionReportPrintService {
         row('Total cobrado', fmt(sl.grand_total), 'strong') +
         row('Ticket promedio', fmt(sl.average_ticket)) +
         (cancelled && cancelled.count > 0
-          ? row(`Canceladas / reembolsadas (${cancelled.count})`, fmt(cancelled.total))
+          ? row(
+              `${r.reversals ? 'Cobradas y luego anuladas' : 'Canceladas / reembolsadas'} (${cancelled.count})`,
+              fmt(cancelled.total),
+            )
           : ''),
     );
 
@@ -292,6 +295,51 @@ export class CashSessionReportPrintService {
         pendingSection;
     }
 
+    // QUI-1378 — mismo texto que `reversalsHtml` del compositor del backend
+    // (print-layout-composer.service.ts); mantener los dos alineados.
+    const rv = r.reversals;
+    const reversalGroup = (
+      label: string,
+      kind: SessionReversalKind,
+      group: { count: number; total: number; tax: number },
+    ): string =>
+      group.count > 0
+        ? table(
+            row(`${label} (${group.count})`, fmt(group.total), 'strong') +
+              row('Impuesto', fmt(group.tax), 'sub'),
+          ) +
+          (rv!.show_detail
+            ? rv!.rows
+                .filter((o) => o.kind === kind)
+                .map(
+                  (o) =>
+                    table(row(`${o.unexplained > 0 ? '(!) ' : ''}#${o.order_number}`, fmt(o.total))) +
+                    empty(`${o.reason || 'Sin motivo'}${o.unexplained > 0 ? ' · Sin explicación' : ''}`),
+                )
+                .join('')
+            : '')
+        : '';
+    const reversalsSection = rv
+      ? section(
+          'Canceladas y devueltas',
+          reversalGroup('Canceladas', 'cancellation', rv.cancellations) +
+            reversalGroup('Devueltas', 'refund', rv.refunds) +
+            (rv.show_detail && rv.more > 0 ? empty(`y ${rv.more} más`) : '') +
+            table(
+              (rv.money.cash_out > 0 ? row('Salió de la caja en efectivo', fmt(rv.money.cash_out)) : '') +
+                (rv.money.other_out > 0 ? row('Devuelto por otros medios', fmt(rv.money.other_out)) : '') +
+                (rv.money.never_entered > 0
+                  ? row('Cancelado sin cobrar (nunca entró)', fmt(rv.money.never_entered))
+                  : ''),
+            ) +
+            (rv.unexplained.count > 0
+              ? `<div class="note">${this.esc(
+                  `(!) ${rv.unexplained.count} ${rv.unexplained.count === 1 ? 'entregado' : 'entregados'} sin explicación: `,
+                )}${fmt(rv.unexplained.total)}</div>`
+              : ''),
+        )
+      : '';
+
     // QUI-1288 — solo con «Incluir productos vendidos en el cierre» activa.
     const ps = r.products_sold;
     const qty = (n: number, unit: string | null): string => {
@@ -315,6 +363,7 @@ export class CashSessionReportPrintService {
       `<div class="csr">` +
       header +
       top +
+      reversalsSection +
       productsSection +
       section('Descuentos', discounts) +
       `<div class="meta" style="margin-top:8px">Impreso: ${this.esc(printedAt)}${printedBy !== '' ? ` · ${this.esc(printedBy)}` : ''}</div>` +

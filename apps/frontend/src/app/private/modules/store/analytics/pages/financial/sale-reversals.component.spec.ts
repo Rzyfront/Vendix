@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -58,10 +58,11 @@ describe('SaleReversalsComponent', () => {
     collector_name: null, payment_methods: [],
   };
 
-  async function open(is_restaurant = true) {
+  async function open(is_restaurant = true, params: Record<string, string> = {}) {
     api = jasmine.createSpyObj<AnalyticsService>('AnalyticsService', [
-      'getSaleReversalsSummary', 'getSaleReversalsList', 'exportReport',
+      'getSaleReversalsSummary', 'getSaleReversalsList', 'exportReport', 'getCashSessionOptions',
     ]);
+    api.getCashSessionOptions.and.returnValue(of([]));
     api.getSaleReversalsSummary.and.returnValue(of({ success: true, data: summary(is_restaurant) }) as never);
     api.getSaleReversalsList.and.callFake(((q: { view: string }) =>
       of({
@@ -78,6 +79,7 @@ describe('SaleReversalsComponent', () => {
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap(params) } } },
         { provide: AnalyticsService, useValue: api },
         { provide: AnalyticsRefreshService, useValue: { refreshSignal: signal(0) } },
         { provide: ReportDownloadService, useValue: { download } },
@@ -144,6 +146,35 @@ describe('SaleReversalsComponent', () => {
     component.exportReport();
     expect(api.exportReport).toHaveBeenCalledOnceWith('financial/reversals', expected as never);
     expect(download).toHaveBeenCalled();
+  });
+
+  it('desde el cierre llega filtrado por la sesión de caja, y todo se pide con ella (QUI-1378)', async () => {
+    const component = await open(true, { cash_session_id: '77', unexplained: 'true' });
+    const expected = jasmine.objectContaining({ cash_session_id: '77', unexplained: 'true' });
+    expect(api.getSaleReversalsSummary.calls.mostRecent().args[0]).toEqual(expected as never);
+    expect(api.getSaleReversalsList.calls.mostRecent().args[0]).toEqual(expected as never);
+    component.exportReport();
+    expect(api.exportReport).toHaveBeenCalledOnceWith('financial/reversals', expected as never);
+    // Una sesión no tiene ventas propias con qué comparar.
+    expect(text()).not.toContain('4,3 %');
+  });
+
+  it('filtra por estado de entrega y sin explicación, y «limpiar» lo quita (QUI-1378)', async () => {
+    const component = await open();
+    component.onFilterChange({
+      date_range_start: '2026-12-10', date_range_end: '2026-12-10', date_range_preset: 'custom',
+      cash_session_id: '77', delivery_state: ['delivered'], unexplained: 'true',
+    });
+    expect(api.getSaleReversalsList.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ cash_session_id: '77', delivery_state: 'delivered', unexplained: 'true' }) as never,
+    );
+    component.onFilterChange({
+      date_range_start: '2026-12-10', date_range_end: '2026-12-10', date_range_preset: 'custom',
+      cash_session_id: null, delivery_state: [], unexplained: null,
+    });
+    const last = api.getSaleReversalsList.calls.mostRecent().args[0] as unknown as Record<string, unknown>;
+    expect(last['cash_session_id']).toBeUndefined();
+    expect(last['unexplained']).toBeUndefined();
   });
 
   it('cada pestaña se pinta, y ninguna habla de fraude', async () => {

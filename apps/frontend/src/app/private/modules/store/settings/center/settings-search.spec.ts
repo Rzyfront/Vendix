@@ -63,6 +63,7 @@ describe('Buscador de Configuración', () => {
     'Registrar Pagos No Efectivo': 'pagos-no-efectivo',
     'Múltiples Sesiones por Usuario': 'varias-sesiones',
     'Incluir productos vendidos en el cierre': 'productos-cierre',
+    'Imprimir el listado de canceladas y devueltas en el cierre': 'canceladas-cierre',
     'Auto-crear Caja por Defecto': 'caja-defecto',
     'Límite Máximo de Descuento Combinado (%)': 'acumular-promociones',
     'Avisar al cliente': 'recordatorios-cuotas',

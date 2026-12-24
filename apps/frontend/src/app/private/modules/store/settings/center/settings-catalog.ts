@@ -580,6 +580,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             id: 'productos-cierre', name: 'Productos en el cierre', hint: 'Lista lo vendido en el turno',
             labels: ['Incluir productos vendidos en el cierre'],
           },
+          {
+            id: 'canceladas-cierre', name: 'Canceladas y devueltas en el cierre', hint: 'Imprime el listado; apagado, solo los totales',
+            labels: ['Imprimir el listado de canceladas y devueltas en el cierre'],
+          },
           { id: 'caja-defecto', name: 'Caja por defecto', hint: 'Crea sola la primera caja', labels: ['Auto-crear Caja por Defecto'] },
         ],
       },

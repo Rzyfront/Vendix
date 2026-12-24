@@ -31,6 +31,10 @@ import {
   getDefaultEndDate,
   getDefaultStartDate,
 } from '../../../../../../shared/utils/date.util';
+import {
+  CashSessionOptionRow,
+  cashSessionOptionLabel,
+} from '../../../shared/utils/cash-session-option.util';
 import { AnalyticsRefreshService, Refreshable } from '../../../shared/services/analytics-refresh.service';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
@@ -83,8 +87,22 @@ const EXCLUDE_OPTIONS = [
   { value: 'automatic', label: 'Automáticas del sistema' },
 ];
 
-const MULTI_KEYS = ['person_user_id', 'reason_category', 'exclude'] as const;
+/** QUI-1378 */
+const DELIVERY_OPTIONS = [
+  { value: 'not_prepared', label: 'No se preparó' },
+  { value: 'prepared', label: 'Se preparó' },
+  { value: 'delivered', label: 'Se entregó' },
+];
+
+const MULTI_KEYS = ['person_user_id', 'reason_category', 'delivery_state', 'exclude'] as const;
 type MultiKey = (typeof MULTI_KEYS)[number];
+
+const noMulti = (): Record<MultiKey, string[]> => ({
+  person_user_id: [],
+  reason_category: [],
+  delivery_state: [],
+  exclude: [],
+});
 
 /**
  * QUI-1349 — one report that starts from the sales: what was cancelled and
@@ -132,11 +150,11 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
 
   /** Rango compartido con las demás vistas de Analíticas y Reportes. */
   readonly dateRange = inject(DateRangeSyncService).dateRange;
-  private readonly multi = signal<Record<MultiKey, string[]>>({
-    person_user_id: [],
-    reason_category: [],
-    exclude: [],
-  });
+  private readonly multi = signal(noMulti());
+  /** QUI-1378 — with a session chosen, the period does not apply. */
+  private readonly cashSessionId = signal<string | null>(null);
+  private readonly unexplained = signal(false);
+  private readonly cashSessions = signal<CashSessionOptionRow[]>([]);
 
   readonly loading = signal(true);
   readonly summary = signal<SaleReversalsSummary | null>(null);
@@ -175,6 +193,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
 
   readonly rateLabel = computed(() => {
     const rate = this.summary()?.cancellations.rate;
+    if (this.cashSessionId()) return '—';
     return rate === null || rate === undefined ? 'Sin ventas' : this.percent(rate);
   });
   readonly cancelledHint = computed(() => this.growthLabel(this.summary()?.cancellations.amount_growth));
@@ -211,6 +230,29 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
         options: REASON_OPTIONS,
       },
       {
+        key: 'cash_session_id',
+        type: 'select',
+        label: 'Sesión de caja',
+        placeholder: 'Todas',
+        searchable: true,
+        options: this.sessionOptions(),
+        helpText: this.cashSessionId() ? 'Se ve toda la sesión, sin importar el período' : undefined,
+      },
+      {
+        key: 'delivery_state',
+        type: 'multi-select',
+        label: 'Estado de entrega',
+        placeholder: 'Todos',
+        options: DELIVERY_OPTIONS,
+      },
+      {
+        key: 'unexplained',
+        type: 'select',
+        label: 'Entregados sin explicación',
+        placeholder: 'Se muestran todas',
+        options: [{ value: 'true', label: 'Solo sin explicación' }],
+      },
+      {
         key: 'exclude',
         type: 'multi-select',
         label: 'Sin contar',
@@ -220,6 +262,19 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     ];
   });
 
+  private readonly sessionOptions = computed(() => {
+    const tz = this.settingsFacade.timezone();
+    const options = this.cashSessions().map((s) => ({
+      value: String(s.id),
+      label: cashSessionOptionLabel(s, tz),
+    }));
+    // The session can come from a closing outside the period on screen.
+    const chosen = this.cashSessionId();
+    return chosen && !options.some((o) => o.value === chosen)
+      ? [{ value: chosen, label: `Sesión #${chosen}` }, ...options]
+      : options;
+  });
+
   readonly filterValues = computed<FilterValues>(() => {
     const range = this.dateRange();
     return {
@@ -227,6 +282,8 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
       date_range_end: range.end_date || null,
       date_range_preset: range.preset || null,
       ...this.multi(),
+      cash_session_id: this.cashSessionId(),
+      unexplained: this.unexplained() ? 'true' : null,
     };
   });
 
@@ -237,6 +294,8 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     for (const key of MULTI_KEYS) {
       if (multi[key].length) query[key] = multi[key].join(',');
     }
+    if (this.cashSessionId()) query['cash_session_id'] = this.cashSessionId();
+    if (this.unexplained()) query['unexplained'] = 'true';
     return query;
   }
 
@@ -257,8 +316,12 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     this.multi.set({
       person_user_id: list('person_user_id'),
       reason_category: list('reason_category'),
+      delivery_state: list('delivery_state'),
       exclude: list('exclude'),
     });
+    this.cashSessionId.set((values['cash_session_id'] as string | null) || null);
+    this.unexplained.set(values['unexplained'] === 'true');
+    this.loadCashSessions();
     this.loadData();
   }
 
@@ -268,7 +331,10 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
       end_date: getDefaultEndDate(),
       preset: 'thisMonth',
     });
-    this.multi.set({ person_user_id: [], reason_category: [], exclude: [] });
+    this.multi.set(noMulti());
+    this.cashSessionId.set(null);
+    this.unexplained.set(false);
+    this.loadCashSessions();
     this.loadData();
   }
 
@@ -403,6 +469,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
       this.reasonText(m),
       m.delivered_at ? `Entregado ${this.dateTime(m.delivered_at)}` : null,
       m.refund_method,
+      m.unexplained ? 'Sin explicación' : null,
     ]
       .filter(Boolean)
       .join(' · ');
@@ -434,7 +501,7 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   }
 
   private growthLabel(growth: number | null | undefined): string {
-    if (!this.summary()) return '';
+    if (!this.summary() || this.cashSessionId()) return '';
     const previous = comparisonLabelFor(this.dateRange().preset);
     if (growth === null || growth === undefined) return `Sin datos de ${previous} para comparar`;
     return `${growth > 0 ? '+' : ''}${this.percent(growth)} vs ${previous}`;
@@ -456,9 +523,14 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
   }
 
   ngOnInit(): void {
-    const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
+    const params = this.route.snapshot.queryParamMap;
+    const session = Number(params.get('cash_session_id'));
+    if (Number.isInteger(session) && session > 0) this.cashSessionId.set(String(session));
+    this.unexplained.set(params.get('unexplained') === 'true');
+    const urlRange = queryParamsToDateRange(params);
     if (urlRange) this.dateRange.set(urlRange);
     this.currencyService.loadCurrency();
+    this.loadCashSessions();
     this.loadData();
   }
 
@@ -470,6 +542,28 @@ export class SaleReversalsComponent implements OnInit, Refreshable {
     this.loadSummary();
     this.listPage.set(1);
     this.loadList();
+  }
+
+  private sessionsSub?: Subscription;
+  private sessionsRange = '';
+
+  /** Sessions of the period, for the filter. */
+  private loadCashSessions(): void {
+    const { start_date, end_date } = this.dateRange();
+    const range = `${start_date}|${end_date}`;
+    if (range === this.sessionsRange) return;
+    this.sessionsRange = range;
+    this.sessionsSub?.unsubscribe();
+    this.sessionsSub = this.analyticsService
+      .getCashSessionOptions({ date_from: start_date, date_to: end_date })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (sessions) => this.cashSessions.set(sessions),
+        error: () => {
+          this.sessionsRange = '';
+          this.cashSessions.set([]);
+        },
+      });
   }
 
   loadSummary(): void {
