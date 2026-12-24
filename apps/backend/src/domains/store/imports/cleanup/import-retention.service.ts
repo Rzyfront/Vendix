@@ -148,6 +148,13 @@ export function withoutImportMessages(value: unknown): unknown {
  * Cross-store job without a request: it lists unscoped, and every write pins
  * the store of its run and holds the run row, with the rule checked again.
  */
+/**
+ * When a load ended. A failed one has no `completed_at`, and `applied_at` is
+ * when it STARTED: a load of hours counts from its last heartbeat (only the
+ * running load writes it; `GREATEST` ignores a null one).
+ */
+const END_SQL = Prisma.sql`COALESCE(r."completed_at", GREATEST(r."applied_at", r."heartbeat_at"), r."confirmed_at", r."created_at")`;
+
 @Injectable()
 export class ImportRetentionService {
   private readonly logger = new Logger(ImportRetentionService.name);
@@ -221,7 +228,7 @@ export class ImportRetentionService {
         AND (r."expires_at" <= ${this.at(now)} OR r."created_at" <= ${draftMax}
           OR (r."expires_at" IS NULL AND r."created_at" <= ${draft})))
       OR (r."undo_until" IS NULL AND (r."status" = 'completed' OR (r."status" = 'failed' AND ${loadFailed}))
-        AND COALESCE(r."completed_at", r."applied_at", r."confirmed_at", r."created_at") <= ${finished})
+        AND ${END_SQL} <= ${finished})
     )`;
   }
 
