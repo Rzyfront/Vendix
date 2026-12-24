@@ -39,15 +39,6 @@ export class Mt940StatementParser {
         result.account_number = account_match[1].trim();
       }
 
-      // Extract statement date from :28C: (informational only)
-      const statement_number_match = /:28C:(.+)/m.exec(content);
-      if (statement_number_match) {
-        // :28C: contains statement number, not date — kept for reference
-        this.logger.debug(
-          `Statement number: ${statement_number_match[1].trim()}`,
-        );
-      }
-
       // Extract opening balance from :60F:
       const opening_match = /:60F:([CD])(\d{6})([A-Z]{3})([\d,]+)/m.exec(
         content,
@@ -84,15 +75,13 @@ export class Mt940StatementParser {
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unknown error';
           result.errors.push(`Transaction ${i + 1}: ${message}`);
-          this.logger.warn(
-            `Error parsing MT940 transaction ${i + 1}: ${message}`,
-          );
+          this.logger.warn(`Error parsing MT940 transaction ${i + 1}`);
         }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
       result.errors.push(`Failed to parse MT940: ${message}`);
-      this.logger.error(`MT940 parsing failed: ${message}`);
+      this.logger.error('MT940 parsing failed');
     }
 
     return result;

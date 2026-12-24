@@ -47,6 +47,7 @@ describe('BankAccountsComponent & BankAccountFormModalComponent (QUI-1061)', () 
         'getBankAccounts',
         'getBankAccountScopeContext',
         'getReconciliations',
+        'getCapabilities',
         'createBankAccount',
         'updateBankAccount',
         'deleteBankAccount',
@@ -60,6 +61,9 @@ describe('BankAccountsComponent & BankAccountFormModalComponent (QUI-1061)', () 
     );
     reconciliationStub.getReconciliations.and.returnValue(
       of({ success: true, data: [] }),
+    );
+    reconciliationStub.getCapabilities.and.returnValue(
+      of({ success: true, data: { enabled: false, basis: null } }),
     );
     reconciliationStub.createBankAccount.and.returnValue(
       of({ success: true, data: makeAccount({ id: 99, store_id: null }) }),

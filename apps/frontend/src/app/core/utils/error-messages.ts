@@ -124,6 +124,16 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El abono inicial debe ser menor que el total de la venta a crédito.',
   PAY_MULTI_TENDER_WALLET_INSUFFICIENT:
     'El saldo Wallet no cubre los tramos asignados. No se cobró ningún método.',
+  // QUI-1360 — sobrante «Por conciliar» de un pago en línea a crédito.
+  PAY_SURPLUS_NOT_FOUND_001: 'Este pago ya no tiene dinero por conciliar.',
+  PAY_SURPLUS_CHANGED_001:
+    'El dinero por conciliar o la deuda cambiaron. Revisa los valores e inténtalo de nuevo.',
+  PAY_SURPLUS_RESOLVED_001:
+    'El dinero de más de este pago ya se devolvió o se abonó a una venta: Wompi no puede devolver el pago completo.',
+  PAY_SURPLUS_BLOCKED_001:
+    'Este pago tiene una devolución en curso o Wompi ya lo devolvió. Revísalo antes de usar este dinero.',
+  PAY_SURPLUS_TARGET_001:
+    'Este dinero solo se puede abonar a una venta a crédito del mismo cliente que todavía deba.',
   PAY_PERM_001: 'No tiene permisos para acceder a este recurso de pago.',
 
   // Authentication
@@ -1931,6 +1941,25 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No se puede completar la conciliación: todavía hay una diferencia. Concilia los movimientos pendientes hasta que la diferencia sea cero.',
   BANK_RECONCILIATION_CASH_METHOD_REJECTED:
     'Este medio de pago no se liquida por una cuenta bancaria (por ejemplo, efectivo), por eso no se le puede asignar una.',
+  BANK_RECONCILIATION_INVALID_PERIOD:
+    'La fecha final debe ser igual o posterior a la inicial.',
+  BANK_RECONCILIATION_PERIOD_OPEN:
+    'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED:
+    'Esta cuenta bancaria no tiene cuenta contable. Asígnala en Contabilidad → Bancos para poder conciliar.',
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED:
+    'Otra cuenta bancaria usa la misma cuenta contable. Asigna una distinta a cada banco para poder comparar los saldos.',
+  BANK_RECONCILIATION_SUPPORT_REQUIRED:
+    'Elige con qué registro de Vendix se cruza este movimiento.',
+  BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE:
+    'Ese registro no se puede cruzar: ya se usó, se anuló o no es de esta cuenta y periodo.',
+  BANK_RECONCILIATION_AMOUNT_MISMATCH:
+    'El valor del banco y el de Vendix no coinciden.',
+  BANK_RECONCILIATION_BALANCE_MISMATCH:
+    'Todo está cruzado, pero los saldos no coinciden. Revisa los saldos del extracto.',
+  BANK_RECONCILIATION_PENDING_ITEMS: 'Todavía hay movimientos sin cruzar.',
+  ACC_ENTRY_RECONCILED:
+    'Este asiento hace parte de una conciliación bancaria completada y no se puede anular.',
   BANK_TRANSACTION_NOT_FOUND:
     'No encontramos el movimiento bancario. Puede que se haya eliminado.',
   BANK_TRANSACTION_ALREADY_RECONCILED:

@@ -9,6 +9,12 @@ export const REFUND_ITEMS_NET_SELECT = {
   },
 } as const;
 
+/** `refunds` que necesita el saldo de una orden (`refundedBeforeDelivery`). */
+export const COMPLETED_REFUNDS_NET_SELECT = {
+  where: { state: 'completed' },
+  select: { state: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+} as const;
+
 /**
  * Parte de los reembolsos que YA salió del total de la orden.
  *

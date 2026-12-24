@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrderValidationResult } from '../interfaces';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
+import { REFUND_ITEMS_NET_SELECT, refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
 type TypedOrderValidationResult = OrderValidationResult & { errorCode?: string };
@@ -19,7 +20,12 @@ type OrderSettlementSnapshot = {
     withheld_amount: MonetaryValue;
     gateway_response?: unknown;
   }>;
-  refunds?: ReadonlyArray<{ state: string; amount: MonetaryValue }>;
+  refunds?: ReadonlyArray<{
+    state: string;
+    amount: MonetaryValue;
+    /** Optional: tells the refunds that already lowered `grand_total`. */
+    refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
+  }>;
 };
 
 /** Shared, exact-money settlement check for POS and the locked order-pay path.
@@ -67,6 +73,22 @@ export function getCompletedRefundAmount(
     );
 }
 
+/**
+ * QUI-1360 — money of completed refunds whose line left the order before being
+ * delivered: `grand_total` already went down, so it no longer pays the rest of
+ * the sale. Zero when the caller does not load `refund_items`.
+ */
+export function refundedBeforeDelivery(refunds: OrderSettlementSnapshot['refunds']): {
+  refunded: Prisma.Decimal;
+  /** Rounding between the refund and the new total. */
+  tolerance: number;
+} {
+  const refunded = refundedOnCancelledLines(
+    (refunds ?? []).filter((refund) => refund.state === 'completed'),
+  ).amount;
+  return { refunded, tolerance: refunded.gt(0) ? 0.05 : 0 };
+}
+
 export function isOrderFullyPaid(
   order: OrderSettlementSnapshot,
   settledAmount = getSettledOrderAmount(order),
@@ -74,7 +96,9 @@ export function isOrderFullyPaid(
   const owed = new Prisma.Decimal(order.grand_total ?? 0).minus(
     getCompletedRefundAmount(order),
   );
-  return settledAmount.gte(owed);
+  const { refunded, tolerance } = refundedBeforeDelivery(order.refunds);
+  // Out of the money received, and not again out of the total.
+  return settledAmount.minus(refunded).gte(owed.plus(refunded).minus(tolerance));
 }
 
 @Injectable()
@@ -104,6 +128,7 @@ export class PaymentValidatorService {
           // the discount would silently read zero here.
           refunds: {
             where: { state: 'completed' },
+            include: { refund_items: REFUND_ITEMS_NET_SELECT },
           },
         },
       });

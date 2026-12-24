@@ -34,6 +34,8 @@ export function matchesWhere(row: any, where: any): boolean {
       });
     }
     if (value == null) return false;
+    // To-one relation filtered by its own fields.
+    if (Object.getPrototypeOf(value) === Object.prototype) return matchesWhere(value, cond);
     return Object.entries(cond).every(([op, arg]: [string, any]) => {
       switch (op) {
         case 'in': return arg.some((v: unknown) => sameInstant(v, value));

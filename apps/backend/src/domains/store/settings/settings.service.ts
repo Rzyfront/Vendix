@@ -153,6 +153,8 @@ export const KNOWN_SECTIONS = [
   'credit_reminders',
   // Bandeja de clientes (QUI-1198 P6). Sección + DTO, ver `scheduled_orders`.
   'crm',
+  // Conciliación bancaria nueva (QUI-1330). Sección + DTO, ver `scheduled_orders`.
+  'bank_reconciliation',
   // Panel Principal de la tienda (QUI-967). Sección + DTO, ver `scheduled_orders`.
   'home_panel',
   // `app` is intentionally accepted here because the service maps it to

@@ -1036,6 +1036,45 @@ describe('PaymentsService', () => {
       });
     });
 
+    describe('QUI-1360: la pasarela devuelve un pago con sobrante', () => {
+      const refund = (over: any = {}, status = 'succeeded') => {
+        jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
+          id: 77, transaction_id: 'txn_s', amount: 90000, store_payment_method_id: 3,
+          gateway_response: { credit_payment_leg: true, applied_amount: 70000, reconciliation_required: true },
+          store_payment_method: { system_payment_method: { type: 'wompi' } },
+          ...over,
+          orders: { ...mockOrder, store_id: 1, payment_form: '2', ...over.orders },
+        } as any);
+        jest.spyOn(prisma.store_users, 'findMany').mockResolvedValue([{ store_id: 1 }] as any);
+        jest.spyOn(paymentGateway, 'refundPayment').mockResolvedValue({
+          success: status !== 'failed', status, amount: 90000,
+        } as any);
+        return service.refundPayment('txn_s', { paymentId: 'txn_s' }, mockUser).catch(() => undefined);
+      };
+      const surplusEvents = () =>
+        emitMock.mock.calls.filter(([name]) => name === 'credit.surplus_resolved').map(([, event]) => event);
+
+      it('ese sobrante sale del saldo a favor en los libros, una vez', async () => {
+        await refund();
+        expect(surplusEvents()).toEqual([
+          expect.objectContaining({
+            payment_id: 77, store_id: 1, surplus_amount: 20000,
+            resolution: expect.objectContaining({ kind: 'returned', amount: 20000, method: 'original_payment' }),
+          }),
+        ]);
+      });
+
+      it.each([
+        ['no la confirma', {}, 'pending'],
+        ['la rechaza', {}, 'failed'],
+        ['devuelve un pago sin sobrante', { gateway_response: { credit_payment_leg: true, applied_amount: 90000 } }, 'succeeded'],
+        ['devuelve una venta de contado', { orders: { payment_form: '1' } }, 'succeeded'],
+      ])('si %s, no toca el saldo a favor', async (_name, over, status) => {
+        await refund(over, status);
+        expect(surplusEvents()).toEqual([]);
+      });
+    });
+
     it('should throw error if payment not found', async () => {
       const refundDto = {
         paymentId: 'nonexistent_payment',

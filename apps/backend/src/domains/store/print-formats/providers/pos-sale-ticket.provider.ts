@@ -52,6 +52,7 @@ import {
 } from '../../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../../common/helpers/industry-capabilities.helper';
 import { mapUserAddress } from '../lib/customer-address';
+import { creditUnappliedAmount, fromCents, toCents } from '../../payments/utils/credit-payment-legs.util';
 import { formatFiscalMoney } from './fiscal-document-print.mapper';
 import {
   ORDER_CREATOR_SELECT,
@@ -883,6 +884,10 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         is_initial: boolean;
       }> = [];
       for (const p of posPayments) {
+        // QUI-1360 — lo «Por conciliar» no abonó esta venta: si después se le
+        // aplica, sale como su propio abono y no se imprime dos veces.
+        const amount = fromCents(toCents(p.amount) - toCents(creditUnappliedAmount(p)));
+        if (amount <= 0) continue;
         const at = p.paid_at ?? p.created_at;
         const gateway =
           p.gateway_response &&
@@ -898,8 +903,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           sort_key: `${at ? new Date(at).getTime() : 0}-${p.id}`,
           date: at ? new Date(at).toISOString() : null,
           date_formatted: at ? formatStoreDate(new Date(at), tz) : '—',
-          amount: Number(p.amount ?? 0),
-          amount_formatted: this.formatOrderMoney(Number(p.amount ?? 0)),
+          amount,
+          amount_formatted: this.formatOrderMoney(amount),
           method:
             this.resolvePaymentLegLabel(p) ??
             (metadata.is_credit_payment ? 'Abono' : 'Pago'),

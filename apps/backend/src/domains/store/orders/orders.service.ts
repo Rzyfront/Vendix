@@ -8,6 +8,7 @@ import {
   personName,
   receivableCollector,
 } from '../sellers/order-people.util';
+import { SURPLUS_ABONO_REFERENCE } from '../payments/utils/credit-payment-legs.util';
 import { readSellerCodePolicy } from '../sellers/pos-seller.util';
 import { findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
@@ -2226,8 +2227,11 @@ export class OrdersService {
             state: true,
             amount: true,
             payment_id: true,
+            // QUI-1360 — con esto la pantalla sabe si el pago volvió completo.
+            refund_method: true,
+            withholding_reversed: true,
             notes: true,
-            refund_items: { select: { refund_amount: true } },
+            refund_items: REFUND_ITEMS_NET_SELECT,
           },
         },
         // QUI-576 / M1 — retenciones SUFRIDAS que el cliente agente retenedor
@@ -8345,6 +8349,7 @@ export class OrdersService {
         amount: true,
         payment_date: true,
         payment_method: true,
+        reference: true,
         created_by: true,
       },
       orderBy: { id: 'asc' },
@@ -8369,6 +8374,9 @@ export class OrdersService {
       collector: receivableCollector(
         row.created_by ? byId.get(row.created_by) : null,
       ),
+      // QUI-1360 — se abonó con saldo a favor: esa persona no recibió dinero.
+      from_customer_credit:
+        !row.payment_method && !!row.reference?.startsWith(SURPLUS_ABONO_REFERENCE),
     }));
   }
 

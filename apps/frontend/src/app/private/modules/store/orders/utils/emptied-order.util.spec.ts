@@ -85,4 +85,20 @@ describe('emptied-order.util (QUI-1311)', () => {
     });
     expect([retainedOrderMoney(cash), customerCreditMoney(cash)]).toEqual([50, 0]);
   });
+
+  it('QUI-1360: el sobrante ya devuelto no queda a favor ni se devuelve otra vez al cancelar', () => {
+    const paid = order({
+      payment_form: '2',
+      total_paid: 60,
+      payments: [{
+        id: 1, state: 'succeeded', amount: 100,
+        gateway_response: {
+          credit_payment_leg: true, reconciliation_required: true, applied_amount: 60,
+          surplus_resolutions: [{ kind: 'returned', amount: 40 }],
+        },
+      }],
+      refunds: [],
+    });
+    expect([retainedOrderMoney(paid), customerCreditMoney(paid)]).toEqual([60, 0]);
+  });
 });

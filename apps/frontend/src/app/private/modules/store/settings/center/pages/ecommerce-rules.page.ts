@@ -36,6 +36,7 @@ import {
 } from '../ecommerce-rules';
 import { ECOMMERCE, type SettingsGroupDef } from '../settings-catalog';
 import { SettingsDraftService } from '../settings-draft.service';
+import { settingsTabRoute } from '../settings-link';
 import { SettingsSectionPage } from './settings-section.page';
 
 type Control =
@@ -162,7 +163,7 @@ const COLOMBIA: Readonly<Record<'general.currency' | 'general.locale' | 'general
           [activeTab]="group()?.id ?? ''"
           panelId="settings-group-panel"
           ariaLabel="Ajustes de la sección"
-          (tabChange)="openGroup($event)"
+          (tabChange)="openTab($event)"
         />
       }
       @if (group(); as group) {
@@ -190,7 +191,7 @@ const COLOMBIA: Readonly<Record<'general.currency' | 'general.locale' | 'general
                     [settingId]="setting.id"
                     [name]="setting.name"
                     [hint]="setting.hint"
-                    [wide]="isWide(control)"
+                    [layout]="isWide(control) ? 'field' : 'inline'"
                   >
                     <ng-container
                       [ngTemplateOutlet]="field"
@@ -202,7 +203,7 @@ const COLOMBIA: Readonly<Record<'general.currency' | 'general.locale' | 'general
                       [settingId]="detail.id"
                       [name]="detail.name"
                       [hint]="detail.hint ?? ''"
-                      [wide]="isWide(detail.control)"
+                      [layout]="isWide(detail.control) ? 'field' : 'inline'"
                     >
                       <ng-container
                         [ngTemplateOutlet]="field"
@@ -221,8 +222,8 @@ const COLOMBIA: Readonly<Record<'general.currency' | 'general.locale' | 'general
                     } @else {
                       <a
                         class="inline-flex h-10 items-center gap-1 rounded-xl px-3 text-sm font-semibold text-primary-on-tint transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                        [routerLink]="group.id === 'adiciones' ? '/admin/settings/general/venta' : group.route"
-                        [fragment]="group.id === 'adiciones' ? 'section-scheduled-orders' : group.fragment"
+                        [routerLink]="group.id === 'adiciones' ? additionsRoute : group.route"
+                        [fragment]="group.id === 'adiciones' ? undefined : group.fragment"
                         [attr.aria-label]="'Abrir ' + setting.name"
                       >
                         Abrir
@@ -318,7 +319,11 @@ export class EcommerceRulesPage extends SettingsSectionPage {
   private readonly rulesFailed = signal(false);
   protected readonly whatsappConfirm = signal('');
 
-  /** «Adiciones» lives in General › Venta: the online switch depends on it. */
+  protected readonly groups = computed(() => this.tabs().flatMap((tab) => tab.groups));
+  protected readonly group = computed(() => this.tab()?.groups[0]);
+
+  /** «Adiciones» is switched on in Ventas y POS: the online switch depends on it. */
+  protected readonly additionsRoute = settingsTabRoute('ventas', 'pedidos-programados');
   private readonly storedAdditions = signal<{ enabled: boolean; online: boolean } | null>(null);
   protected readonly additions = signal<{ enabled: boolean; online: boolean } | null>(null);
   private readonly additionsFailed = signal(false);

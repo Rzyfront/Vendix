@@ -26,7 +26,9 @@ import {
   getSettledOrderAmount,
   isOrderFullyPaid,
   getCompletedRefundAmount,
+  refundedBeforeDelivery,
 } from '../../payments/services/payment-validator.service';
+import type { refundedOnCancelledLines } from '../shared/refund-cancelled-lines.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 
@@ -88,6 +90,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     amount?: Prisma.Decimal | number | string;
     payment_id?: number | null;
     notes?: string | null;
+    refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
   /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */
   lodging_folio?: { id: number } | null;
@@ -168,7 +171,9 @@ function isFinancialSplitLocked(order: OrderActionSnapshot): boolean {
  * take a narrower `{grand_total, payments, refunds}` shape than this file's
  * richer `OrderActionSnapshot`. Adapt rather than cast — keeps this the one
  * place that has to know both shapes. */
-function toSettlementSnapshot(order: OrderActionSnapshot) {
+function toSettlementSnapshot(
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'payments' | 'refunds'>,
+) {
   return {
     grand_total: order.grand_total,
     payments: (order.payments ?? []).map((p) => ({
@@ -179,6 +184,7 @@ function toSettlementSnapshot(order: OrderActionSnapshot) {
     refunds: (order.refunds ?? []).map((r) => ({
       state: r.state ?? '',
       amount: r.amount ?? 0,
+      refund_items: r.refund_items,
     })),
   };
 }
@@ -540,13 +546,15 @@ function isZeroAmount(
  *  - no settled payment (succeeded/captured/partially_refunded/refunded):
  *    balance = grand_total - 0 = grand_total;
  *  - otherwise balance = remaining_balance, forced to 0 when the settled sum
- *    already covers grand_total (stale-balance safety).
+ *    already covers grand_total (stale-balance safety). QUI-1360: money
+ *    refunded for lines that left before delivery does not cover it, because
+ *    grand_total already went down (same rule as `canPay`).
  * `resultingRemaining` (the `remaining_balance` the same write persists, e.g.
  * payOrder's `settledBalanceMetadata`) takes precedence over everything: the
  * guard judges the RESULTING balance, not the previous one.
  */
 export function getUnpaidBalanceForFinish(
-  order: Pick<OrderActionSnapshot, 'grand_total' | 'remaining_balance' | 'payment_form' | 'payments'>,
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'remaining_balance' | 'payment_form' | 'payments' | 'refunds'>,
   resultingRemaining?: Prisma.Decimal | number | string | null,
 ): number {
   if (order.payment_form === '2') return 0;
@@ -562,7 +570,8 @@ export function getUnpaidBalanceForFinish(
     .reduce((sum, p) => sum + settledPaymentAmount(p), 0);
   const hasSettled = (order.payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
   if (!hasSettled) return grand;
-  if (settled >= grand - 0.01) return 0;
+  const { refunded, tolerance } = refundedBeforeDelivery(toSettlementSnapshot(order).refunds);
+  if (settled - refunded.toNumber() >= grand - Math.max(tolerance, 0.01)) return 0;
   return Math.max(0, Number(order.remaining_balance ?? 0));
 }
 

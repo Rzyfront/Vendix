@@ -162,7 +162,11 @@ import {
   API_REVERSIBLE_REFUND_PROCESSORS,
   CASH_PAYMENT_TYPES,
 } from './services/refund-channel.util';
-import { OPEN_GATEWAY_REFUND_STATES } from '../../payments/utils/gateway-refund-claim.util';
+import {
+  OPEN_GATEWAY_REFUND_STATES,
+  paymentFullyReturned,
+  RETURNED_PAYMENT_REFUND_SELECT,
+} from '../../payments/utils/gateway-refund-claim.util';
 import { shouldRecordCashMovement } from '../../cash-registers/movements/cash-movement-policy.util';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
@@ -204,6 +208,7 @@ import {
   AuditService,
   AuditResource,
 } from '@common/audit/audit.service';
+import { COMPLETED_REFUNDS_NET_SELECT, REFUND_ITEMS_NET_SELECT } from '../shared/refund-cancelled-lines.util';
 import {
   RefundFlowService,
   type CancellationLegRefundResult,
@@ -213,6 +218,7 @@ import {
 import {
   getSettledOrderAmount,
   isOrderFullyPaid,
+  refundedBeforeDelivery,
 } from '../../payments/services/payment-validator.service';
 import {
   paymentWithheldDecimal,
@@ -241,6 +247,7 @@ import {
   CREDIT_ONLINE_PENDING_STATES,
   belongsToSale,
   creditMoneyCents,
+  creditPendingSurplus,
   creditUnappliedAmount,
   customerCreditAmount,
   isLateUnappliedPayment,
@@ -251,6 +258,7 @@ import {
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
   sumLegCents,
+  SURPLUS_ABONO_REFERENCE,
   toCents,
   type CreditLegMethod,
   type CreditOnlineLegMarker,
@@ -634,6 +642,14 @@ function returnedAbonoFilter(
   return (row) =>
     (row.refunds != null && !['failed', 'cancelled'].includes(row.refunds.state)) ||
     (row.payment_id != null && voidedIds.has(row.payment_id));
+}
+
+/**
+ * QUI-1349 — cancelling a dish overwrites its kitchen status, and `ready_at`
+ * belongs to the whole ticket: the history keeps that this dish was ready.
+ */
+function kitchenReadyMark(status: string | null | undefined): { kitchen_ready?: true } {
+  return status === 'ready' ? { kitchen_ready: true } : {};
 }
 
 @Injectable()
@@ -1025,6 +1041,24 @@ export class OrderFlowService {
     }
 
     return order;
+  }
+
+  /**
+   * QUI-1360 — `getOrder` for the pre-flight of `payOrder` and `fastTrackOrder`, with the refunds whose
+   * line left the order before being delivered: they already lowered the total, so
+   * that money does not pay the rest. Same exclusion `payOrder` does under its claim.
+   */
+  async getOrderForPayment(orderId: number) {
+    const order = await this.getOrder(orderId);
+    const refunds = await this.prisma.refunds.findMany({
+      where: {
+        order_id: orderId,
+        state: 'completed',
+        refund_items: { some: { order_items: { cancelled_at: { not: null } } } },
+      },
+      select: { state: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+    });
+    return { ...order, refunds };
   }
 
   /**
@@ -1653,6 +1687,7 @@ export class OrderFlowService {
         payments: {
           select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
         },
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
         order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
         stores: { select: { organization_id: true } },
       },
@@ -2735,11 +2770,14 @@ export class OrderFlowService {
     // payments AFTER it, before draft reservation or any new payment row.
     // m3 invariant (CP-REFUND-FLOW-REDESIGN step 2): `getOrder` carries no
     // `refunds`, so `isOrderFullyPaid` discounts zero here. QUI-1210: a
-    // pre-delivery state can now hold a completed refund, but only of a fully
-    // paid order, and that refund cancels its undelivered lines and lowers
-    // `grand_total` by the same amount — the gross settled amount still
-    // covers the new total, so the order correctly stays "already paid".
-    const settledAmount = getSettledOrderAmount(order).plus(heldDepositToApply);
+    // pre-delivery refund cancels its undelivered lines and lowers
+    // `grand_total` by the same amount, so the gross settled amount still covers
+    // the new total and the order stays "already paid". QUI-1360: unless a charge
+    // was voided afterwards; then what that refund gave back does not pay the
+    // rest, and it is subtracted here.
+    const settledAmount = getSettledOrderAmount(order)
+      .plus(heldDepositToApply)
+      .minus(await this.refundedWithVoidedCharge(this.prisma, order));
     if (isOrderFullyPaid(order, settledAmount)) {
       if (preClaimState && preClaimState !== 'draft') {
         await this.prisma.orders.updateMany({
@@ -4532,7 +4570,11 @@ export class OrderFlowService {
         const otherManualPending = order.payments.some(
           (payment) => payment.id !== pendingPayment.id && isManualConfirmationPending(payment),
         );
-        const unpaid = getUnpaidBalanceForFinish(order);
+        const refunds = await tx.refunds.findMany({
+          ...COMPLETED_REFUNDS_NET_SELECT,
+          where: { ...COMPLETED_REFUNDS_NET_SELECT.where, order_id: orderId },
+        });
+        const unpaid = getUnpaidBalanceForFinish({ ...order, refunds });
         if (otherManualPending || Number(pendingPayment.amount) < unpaid - 0.01) {
           throw new VendixHttpException(ErrorCodes.PAYVAL_PARTIAL_PAYMENT, undefined, {
             remaining_balance: Math.round(unpaid * 100) / 100,
@@ -5174,6 +5216,39 @@ export class OrderFlowService {
     }
   }
 
+  /** Venta de contado: lo que siguen pagando los cobros que «Anular pago» no toca. */
+  private async sumKeptPaymentsInTx(
+    tx: Prisma.TransactionClient,
+    order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
+    voidedIds: number[],
+  ): Promise<Prisma.Decimal> {
+    const payments = order.payments.map((payment) =>
+      voidedIds.includes(payment.id) ? { ...payment, state: 'cancelled' as const } : payment,
+    );
+    const kept = getSettledOrderAmount({ payments }).minus(
+      await this.refundedWithVoidedCharge(tx, { ...order, payments }),
+    );
+    return Prisma.Decimal.max(kept, 0);
+  }
+
+  /**
+   * Lo devuelto por productos que salieron de la orden sin entregarse, cuando
+   * además se anuló otro cobro: el total ya bajó, así que ese dinero no paga lo
+   * que queda. Sin un cobro anulado la orden sigue saldada y no hay que mirarlo.
+   */
+  private async refundedWithVoidedCharge(
+    client: Pick<Prisma.TransactionClient, 'refunds'> | StorePrismaService,
+    order: { id: number; payments?: ReadonlyArray<{ state: string }> },
+  ): Promise<Prisma.Decimal> {
+    const states = new Set((order.payments ?? []).map((payment) => payment.state));
+    if (!states.has('partially_refunded') || !states.has('cancelled')) return new Prisma.Decimal(0);
+    const refunds = await (client as Prisma.TransactionClient).refunds.findMany({
+      where: { order_id: order.id, state: 'completed' },
+      select: { state: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
+    });
+    return refundedBeforeDelivery(refunds).refunded;
+  }
+
   /** Propina que se va con los pagos que «Anular pago» acaba de anular. */
   private async resolveTipRemovedByVoid(
     tx: Prisma.TransactionClient,
@@ -5424,13 +5499,21 @@ export class OrderFlowService {
       const creditPaid = isCreditOrder
         ? await this.sumCreditStillPaidInTx(tx, freshOrder, cancelledPaymentIds)
         : null;
+      const receivableAbonos = creditPaid
+        ? new Prisma.Decimal(0)
+        : await this.sumReceivableAbonosInTx(tx, freshOrder);
+      // De contado también sigue pagado lo que no se anula: un cobro con
+      // devolución parcial conserva el resto de su dinero (QUI-1360).
       const stillPaid =
-        creditPaid?.total ?? (await this.sumReceivableAbonosInTx(tx, freshOrder));
+        creditPaid?.total ??
+        receivableAbonos.plus(
+          await this.sumKeptPaymentsInTx(tx, freshOrder, cancelledPaymentIds),
+        );
       // La propina se anula con su cobro. A crédito es parte de la deuda y de sus
       // cuotas, no del abono: anular un abono no la quita.
       const removedTip = isCreditOrder
         ? new Prisma.Decimal(0)
-        : await this.resolveTipRemovedByVoid(tx, freshOrder, activePayments, stillPaid);
+        : await this.resolveTipRemovedByVoid(tx, freshOrder, activePayments, receivableAbonos);
       const tipTotals = removedTip.gt(0)
         ? this.totalsWithoutTip(freshOrder, removedTip)
         : {};
@@ -5964,7 +6047,10 @@ export class OrderFlowService {
     const [refunds, itemsWithKitchen] = await Promise.all([
       this.prisma.refunds.findMany({
         where: { order_id: orderId },
-        select: { state: true, amount: true, payment_id: true, notes: true },
+        select: {
+          state: true, amount: true, payment_id: true, notes: true,
+          refund_items: REFUND_ITEMS_NET_SELECT,
+        },
       }),
       this.prisma.order_items.findMany({
         where: { order_id: orderId },
@@ -7817,7 +7903,11 @@ export class OrderFlowService {
       organizationId: order.stores?.organization_id,
       type: 'item_cancelled',
       orderItemId,
-      payload: { reason: reason.trim(), cancellation_type: resolvedType },
+      payload: {
+        reason: reason.trim(),
+        cancellation_type: resolvedType,
+        ...kitchenReadyMark(activeKti?.status),
+      },
     });
 
     // Recálculo excluyendo cancelados (`cancelled_at IS NULL`).
@@ -8160,6 +8250,7 @@ export class OrderFlowService {
         quantity_cancelled: units,
         quantity_after: split.keepUnits,
         ...cancelledMoney,
+        ...kitchenReadyMark(kti?.status),
       },
     });
 
@@ -8674,6 +8765,8 @@ export class OrderFlowService {
       reason: string;
       ticketId: number;
       wasPending: boolean;
+      /** Lines whose dish was already ready when its ticket was cancelled. */
+      readyOrderItemIds?: number[];
     },
   ): Promise<void> {
     const { orderId, disposition, ticketId, wasPending } = params;
@@ -8733,6 +8826,7 @@ export class OrderFlowService {
           source: 'kitchen',
           ticket_id: ticketId,
           was_pending: wasPending,
+          ...kitchenReadyMark(params.readyOrderItemIds?.includes(item.id) ? 'ready' : null),
         },
       });
     }
@@ -10564,12 +10658,14 @@ export class OrderFlowService {
         const cancellationType =
           disposition === 'reuse' ? 'after_fire_reused' : 'after_fire_waste';
 
+        let kitchenStatus: string | null = null;
         if (meta.ticketId != null) {
           const currentKdsItem = await tx.kitchen_ticket_items.findFirst({
             where: { kitchen_ticket_id: meta.ticketId, order_item_id: item.id },
             orderBy: { id: 'desc' },
             select: { status: true },
           });
+          kitchenStatus = currentKdsItem?.status ?? null;
           if (currentKdsItem?.status === 'in_preparation' || currentKdsItem?.status === 'ready') {
             if (!kds) {
               throw new InternalServerErrorException('KitchenFireService no disponible para cancelar el plato en cocina');
@@ -10609,6 +10705,7 @@ export class OrderFlowService {
             reason: dto.reason.trim(),
             cancellation_type: cancellationType,
             cascade: true,
+            ...kitchenReadyMark(kitchenStatus),
           },
         });
       }
@@ -10809,6 +10906,12 @@ export class OrderFlowService {
           'En Historial de Reembolsos puedes pedírselo otra vez, o devolverlo por otro medio y cerrarlo ahí.',
       );
     }
+    if (gatewayLeft?.customer_credit_total) {
+      warnings.push(
+        `La venta se canceló y falta devolverle al cliente ${pesos(gatewayLeft.customer_credit_total)} que se habían abonado con su saldo a favor. ` +
+          'Devuélvelo y ciérralo en Historial de Reembolsos.',
+      );
+    }
     if (gatewayLeft && gatewayLeft.awaiting_gateway_total > 0) {
       warnings.push(
         `La venta se canceló, pero la pasarela todavía no confirma la devolución de ${pesos(gatewayLeft.awaiting_gateway_total)}. ` +
@@ -10828,11 +10931,25 @@ export class OrderFlowService {
     if (emptied) warnings.push(...(await this.uncreditedInvoiceWarnings(order)));
     // QUI-1311 — el sobrante de un abono en línea no se devuelve con la venta:
     // ya está en los libros a favor del cliente. Se avisa para que no se pierda.
-    const customerCreditCents = emptied
-      ? order.payments
-          .filter((payment) => SETTLED_PAYMENT_STATES.has(payment.state))
-          .reduce((sum, payment) => sum + toCents(customerCreditAmount(payment)), 0)
-      : 0;
+    const withCustomerCredit = emptied
+      ? order.payments.filter(
+          (payment) =>
+            SETTLED_PAYMENT_STATES.has(payment.state) &&
+            customerCreditAmount(payment) > 0 &&
+            creditPendingSurplus(payment) > 0,
+        )
+      : [];
+    // QUI-1360 — si el pago ya volvió completo, el cliente no conserva nada.
+    const closedRefunds =
+      withCustomerCredit.length > 0
+        ? await this.prisma.refunds.findMany({
+            where: { order_id: orderId, state: 'completed' },
+            select: RETURNED_PAYMENT_REFUND_SELECT,
+          })
+        : [];
+    const customerCreditCents = withCustomerCredit
+      .filter((payment) => !paymentFullyReturned(payment, closedRefunds))
+      .reduce((sum, payment) => sum + toCents(creditPendingSurplus(payment)), 0);
     if (customerCreditCents > 0) {
       warnings.push(
         `El cliente conserva $${fromCents(customerCreditCents).toLocaleString('es-CO', { maximumFractionDigits: 2 })} a favor: ` +
@@ -11451,7 +11568,7 @@ export class OrderFlowService {
       ? 0
       : order.payments
           .filter((payment) => coveredIds.has(payment.id))
-          .reduce((sum, payment) => sum + toCents(creditUnappliedAmount(payment)), 0);
+          .reduce((sum, payment) => sum + toCents(creditPendingSurplus(payment)), 0);
     if (unappliedCents > 0) {
       // Los abonos de Cuentas por cobrar también se devuelven: mismos que
       // `voidOrderCreditBalances` convierte en pierna de reembolso.
@@ -11933,6 +12050,9 @@ export class OrderFlowService {
           amount: new Prisma.Decimal(abono.amount as any),
           method_label: `abono CxC #${abono.id}${abono.payment_method ? ` (${abono.payment_method})` : ''}`,
           method_type: abono.payment_method ?? null,
+          ...(!abono.payment_method && abono.reference?.startsWith(SURPLUS_ABONO_REFERENCE)
+            ? { customer_credit: true }
+            : {}),
         });
       }
       if (ar.status === 'cancelled' || ar.status === 'written_off') {
@@ -12677,6 +12797,7 @@ export class OrderFlowService {
           remaining_balance: true,
           payment_form: true,
           payments: { select: { state: true, amount: true, withheld_amount: true } },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
           state: true,
           order_items: {
             select: { cancelled_at: true, quantity: true, refunded_qty: true },
@@ -14305,7 +14426,7 @@ export class OrderFlowService {
    * recoverable because every intermediate state is valid in the state machine.
    */
   async fastTrackOrder(orderId: number, dto: FastTrackOrderDto) {
-    const order = await this.getOrder(orderId);
+    const order = await this.getOrderForPayment(orderId);
 
     const terminalStates: OrderState[] = ['finished', 'cancelled', 'refunded'];
     if (terminalStates.includes(order.state as OrderState)) {

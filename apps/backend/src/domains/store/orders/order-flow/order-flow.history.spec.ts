@@ -1885,7 +1885,8 @@ describe('OrderFlowService.cancelOrder — item_cancelled en cascada (cascade: t
         organizationId: 1,
         type: 'item_cancelled',
         orderItemId: ADVANCED_ITEM,
-        payload: { reason: 'Mesa se fue', cancellation_type: 'after_fire_waste', cascade: true },
+        // QUI-1349 — el plato ya estaba listo al cancelar.
+        payload: { reason: 'Mesa se fue', cancellation_type: 'after_fire_waste', cascade: true, kitchen_ready: true },
       },
     ]);
     // El ítem no disparado no se cancela a nivel ítem → sin evento.

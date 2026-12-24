@@ -27,14 +27,15 @@ const DEFAULT_ANALYZE_LIMIT = 50;
 const logger = new Logger('vexi-reporting');
 
 /**
- * Catálogo de reportes para A-1/A-2, espejo del registry del frontend
- * (`report-registry.ts`): 51 reportes con dataEndpoint, 34 con exportEndpoint
- * (FV2 · TV2: las tres de nómina). `reporting.tools.spec.ts` amarra los
- * contables, fiscales y de nómina al registro del frontend.
+ * Catálogo de reportes para A-1/A-2: 53 con lectura (`data`) y 41 con descarga
+ * (`export`). 51 son espejo del registro del frontend (`report-registry.ts`);
+ * los dos de «Devoluciones y cancelaciones» viven solo en Analíticas.
+ * `reporting.tools.spec.ts` amarra los contables, fiscales y de nómina al
+ * registro.
  *
- * Los 17 sin export devuelven `{error, next_step}` guiado en A-1 por diseño
- * (el botón de descarga está oculto en la UI para esos reportes): no se
- * inventa ningún archivo. A-2 sí cubre los 51 porque todos tienen lectura.
+ * Los que no tienen `export` devuelven `{error, next_step}` guiado en A-1: no
+ * se inventa ningún archivo. Los contables exigen el periodo fiscal:
+ * `accountingExportQuery` lo resuelve desde las fechas.
  */
 export interface ReportCatalogEntry {
   label: string;
@@ -225,6 +226,16 @@ export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
     label: 'Reembolsos',
     data: 'store/analytics/financial/refunds',
     export: 'store/analytics/financial/refunds/export',
+  },
+  'returns-cancellations': {
+    label: 'Devoluciones y cancelaciones (totales, motivos, personas y casos para revisar)',
+    data: 'store/analytics/financial/reversals/summary',
+    export: 'store/analytics/financial/reversals/export',
+  },
+  'returns-cancellations-by-sale': {
+    label: 'Devoluciones y cancelaciones venta por venta',
+    data: 'store/analytics/financial/reversals/list',
+    export: 'store/analytics/financial/reversals/export',
   },
   'cash-sessions': {
     label: 'Cierres de caja',

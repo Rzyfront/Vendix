@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { VendixHttpException } from '../../../common/errors';
+import type { EffectiveNotificationFlow } from './flows/notification-flow-policy.service';
 import {
   MY_NOTIFICATIONS_ROUTE,
   MyNotificationsService,
@@ -28,6 +29,10 @@ function setup(
     devices?: number;
     storeEmail?: boolean | Error;
     sendOk?: boolean;
+    /** What the store configured, by flow key. */
+    flows?: Record<string, Partial<EffectiveNotificationFlow>>;
+    roleUsers?: number[];
+    admins?: number[];
   } = {},
 ) {
   const groups = [
@@ -75,6 +80,17 @@ function setup(
         ]),
       );
     }),
+    userIdsByRoles: jest.fn(async (..._args: any[]) => options.roleUsers ?? []),
+    adminUserIds: jest.fn(async (..._args: any[]) => options.admins ?? []),
+  };
+  const flow_policy = {
+    resolveFlow: jest.fn(async (_store: number, key: string) => ({
+      enabled: true,
+      in_app: true,
+      email_enabled: true,
+      recipients: null,
+      ...options.flows?.[key],
+    })),
   };
   // Fake Redis `SET key value PX ttl NX`, on the clock passed as `value`.
   const expiries = new Map<string, number>();
@@ -93,6 +109,7 @@ function setup(
     push_service as any,
     email_service as any,
     recipients as any,
+    flow_policy as any,
     redis as any,
   );
   return { service, global_prisma, preferences, push_service, email_service, recipients, groups, redis };
@@ -126,6 +143,64 @@ describe('MyNotificationsService.getView', () => {
   it('an unreadable store master does not break the screen', async () => {
     const { service } = setup({ storeEmail: new Error('db') });
     expect((await service.getView(STORE, USER)).store_email_enabled).toBe(true);
+  });
+});
+
+describe('MyNotificationsService: la tienda decide qué avisos hay y para quién (QUI-1228)', () => {
+  type Options = NonNullable<Parameters<typeof setup>[0]>;
+  const offered = async (options: Options) => {
+    const { service } = setup(options);
+    return Object.fromEntries(
+      (await service.getView(STORE, USER)).groups.flatMap((group) =>
+        group.types.map((item) => [item.type, item.channels]),
+      ),
+    );
+  };
+
+  it('un aviso apagado por la tienda no se ofrece; su grupo tampoco si queda vacío', async () => {
+    expect(await offered({ flows: { crm_task_assigned: { enabled: false } } })).toEqual({
+      crm_task_digest: { push: false, email: true },
+    });
+    const { service } = setup({
+      flows: { crm_task_assigned: { enabled: false }, crm_task_digest: { enabled: false } },
+    });
+    expect((await service.getView(STORE, USER)).groups).toEqual([]);
+  });
+
+  it('solo se ofrecen los canales que la tienda dejó encendidos', async () => {
+    expect((await offered({ flows: { crm_task_assigned: { email_enabled: false } } })).crm_task_assigned).toEqual({
+      push: true,
+      email: false,
+    });
+    expect((await offered({ flows: { crm_task_assigned: { in_app: false } } })).crm_task_assigned).toEqual({
+      push: false,
+      email: true,
+    });
+  });
+
+  it('un aviso para ciertas personas o roles solo lo ve quien lo recibe', async () => {
+    const chosen = (role_ids: number[], user_ids: number[]) => ({
+      crm_task_assigned: { recipients: { role_ids, user_ids } },
+    });
+    expect(await offered({ flows: chosen([], [USER]) })).toHaveProperty('crm_task_assigned');
+    expect(await offered({ flows: chosen([], [99]) })).not.toHaveProperty('crm_task_assigned');
+    expect(await offered({ flows: chosen([7], []), roleUsers: [USER] })).toHaveProperty('crm_task_assigned');
+    expect(await offered({ flows: chosen([7], []), roleUsers: [99] })).not.toHaveProperty('crm_task_assigned');
+  });
+
+  it('si los elegidos no resuelven a nadie, lo ven los administradores, como en el envío', async () => {
+    const flows = { crm_task_assigned: { recipients: { role_ids: [7], user_ids: [] } } };
+    expect(await offered({ flows, admins: [USER] })).toHaveProperty('crm_task_assigned');
+    expect(await offered({ flows, admins: [99] })).not.toHaveProperty('crm_task_assigned');
+  });
+
+  it('la prueba no usa un canal que la tienda cerró', async () => {
+    const { service, email_service } = setup({
+      emailOn: true,
+      flows: { crm_task_assigned: { email_enabled: false } },
+    });
+    expect((await service.sendTest(STORE, USER, T0)).email.status).toBe('off');
+    expect(email_service.send).not.toHaveBeenCalled();
   });
 });
 
