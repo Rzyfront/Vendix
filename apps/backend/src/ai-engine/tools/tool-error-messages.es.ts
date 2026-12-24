@@ -77,6 +77,10 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'Ingreso bloqueado por exceso de intentos fallidos. Si existe una cuenta con estos datos, enviamos un correo con los pasos para desbloquearla. Revisa también tu carpeta de spam.',
   AUTH_DUP_001: 'Ya existe un usuario con este email.',
   AUTH_PERM_001: 'No tiene permisos para realizar esta acción.',
+  AUTH_PERM_ADJUSTMENTS_001:
+    'Solo el dueño o el contador pueden aprobar ajustes.',
+  AUTH_PERM_PAYMENT_METHODS_001:
+    'No tienes permiso para configurar Métodos de pago. Pídeselo al dueño de la tienda.',
   AUTH_STORE_INACTIVE_001:
     'La tienda esta inactiva. Elige otra tienda o pide que la reactiven.',
   AUTH_SESSION_LIMIT_001:

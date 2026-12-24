@@ -196,9 +196,9 @@ export class ReconciliationController {
     );
   }
 
-  /** P5: aprobar contabiliza; exige el permiso de contabilizar asientos. */
+  /** T37.7: aprobar, registrar o descartar es del dueño o del contador. */
   @Post(':id/adjustments/approve')
-  @Permissions('store:accounting:journal_entries:post')
+  @Permissions('store:accounting:bank_reconciliation:approve_adjustments')
   async approveAdjustments(
     @Param('id') id: string,
     @Body() dto: ApproveAdjustmentsDto,
@@ -209,7 +209,7 @@ export class ReconciliationController {
   }
 
   @Post(':id/adjustments/manual')
-  @Permissions('store:accounting:journal_entries:post')
+  @Permissions('store:accounting:bank_reconciliation:approve_adjustments')
   async manualAdjustment(
     @Param('id') id: string,
     @Body() dto: ManualAdjustmentDto,
@@ -220,7 +220,7 @@ export class ReconciliationController {
   }
 
   @Post(':id/adjustments/discard')
-  @Permissions('store:accounting:journal_entries:post')
+  @Permissions('store:accounting:bank_reconciliation:approve_adjustments')
   async discardAdjustment(
     @Param('id') id: string,
     @Body() dto: AdjustmentChoiceDto,

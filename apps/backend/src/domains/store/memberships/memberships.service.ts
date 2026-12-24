@@ -34,8 +34,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  *
  * Renewal delegates the charge to `PaymentsService.processPaymentWithOrder`
  * (which creates an order and processes payment); the accounting entry is
- * inherited from the `payment.received` event — NOT re-implemented here (only
- * renewals of a plan WITH tax announce it when charged at the counter). On a
+ * inherited from the `payment.received` event — NOT re-implemented here. That
+ * charge does not announce itself, so every renewal confirmed at the counter
+ * announces it (`announceCounterPayment`), with or without tax. On a
  * confirmed charge the period is extended one cycle and status set to `active`.
  *
  * Payment invariant (fix H3): a membership is BORN `pending_payment` with a
@@ -662,8 +663,8 @@ export class MembershipsService {
         orderBy: { id: 'desc' },
       });
       if (pay?.order_id != null) sourceOrderId = pay.order_id;
-      // El impuesto cobrado tiene que llegar al libro. Sin impuesto queda igual.
-      if (charge && pay) {
+      // Toda renovación cobrada llega al libro, tenga o no impuesto el plan.
+      if (pay) {
         await this.paymentsService.announceCounterPayment(pay.id, user?.id);
       }
     }

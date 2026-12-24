@@ -33,7 +33,7 @@ type PrintTab = 'agents' | 'rules' | 'jobs';
 
 const RECENT_JOBS = 50;
 
-/** Herramientas → Vendix Print: descargar, vincular, probar, repartir y ver qué salió. */
+/** Configuración → Plantillas → Impresoras: descargar, vincular, probar, repartir y ver qué salió. */
 @Component({
   selector: 'app-vendix-print-page',
   standalone: true,

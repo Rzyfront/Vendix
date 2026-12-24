@@ -353,6 +353,7 @@ jobs:
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/domains/auth/store-security-permission.spec.ts
           src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
+          src/domains/auth/fin-accesos-permissions.spec.ts
           src/domains/auth/attendance-permissions.spec.ts
           src/domains/store/attendance/attendance-rules.spec.ts
           src/domains/superadmin/users/users.remove.spec.ts
@@ -1082,6 +1083,7 @@ jobs:
           src/domains/store/products/tax-review/product-tax-review.service.spec.ts
           src/domains/store/products/tax-review/product-tax-excel.service.spec.ts
           src/domains/store/products/tax-review/product-taxes.controller.spec.ts
+          src/domains/store/products/products-bulk-edit.controller.spec.ts
           src/domains/store/reservations/reservations.service.spec.ts
           src/domains/store/workflows/engine/actions/operations.actions.spec.ts
           src/domains/store/workflows/engine/actions/people.actions.spec.ts
@@ -1170,6 +1172,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/ecommerce/catalog/catalog-copy.postgres.integration.spec.ts
+      # Renovar un plan en el mostrador: caja, asiento, comisión, factura y
+      # reembolso con el motor contable real; con mocks no se ve si cuadra.
+      - name: Jest — renovación de planes en contabilidad contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
       # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
       # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
       # Postgres, el trigger del candado, los únicos parciales y la carrera.
@@ -1601,6 +1610,8 @@ jobs:
           --include='**/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts'
           --include='**/core/models/fiscal-status.model.spec.ts'
           --include='**/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts'
+          --include='**/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts'
+          --include='**/store/inventory/transfers/quick-move/transfer-advanced-page.component.spec.ts'
           --include='**/api-partner/documents/documents-page.component.spec.ts'
           --include='**/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts'
           --include='**/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts'
@@ -1693,6 +1704,9 @@ jobs:
           --include='**/products/components/tax-excel-modal/tax-excel-modal.component.spec.ts'
           --include='**/products/products.component.url-filters.spec.ts'
           --include='**/products/bulk-edit/bulk-selection-panel.categories.spec.ts'
+          --include='**/products/bulk-edit/bulk-editable-fields.constant.spec.ts'
+          --include='**/taxes/pages/taxes-list-page/taxes-list-page.component.spec.ts'
+          --include='**/organization/shared/components/org-fiscal-scope-selector.component.spec.ts'
           --include='**/products/utils/product-list-url.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.retried-photo.spec.ts'

@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ReportExportService } from '../../../../reports/services/report-export.service';
 import { VEX_FISCAL_LOG_COPY, VexFiscalLogComponent } from './vex-fiscal-log.component';
@@ -46,6 +47,7 @@ describe('VexFiscalLogComponent (TV0.7)', () => {
         provideHttpClientTesting(),
         { provide: ToastService, useValue: { error: jasmine.createSpy('error') } },
         { provide: ReportExportService, useValue: exporter },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
       ],
     })
       .overrideComponent(VexFiscalLogComponent, { set: { imports: [], schemas: [NO_ERRORS_SCHEMA] } })
@@ -82,6 +84,27 @@ describe('VexFiscalLogComponent (TV0.7)', () => {
     expect(req.request.params.get('date_from')).toBe('2026-12-01');
     expect(req.request.params.get('date_to')).toBe('2026-12-03');
     req.flush({ data: page });
+  });
+
+  it('filtra por hora con un solo extremo, y el Excel lleva lo mismo que la pantalla', () => {
+    const fixture = TestBed.createComponent(VexFiscalLogComponent);
+    http.expectOne((r) => r.url.endsWith('/store/vex-fiscal-log')).flush({ data: page });
+    const c = fixture.componentInstance;
+    c.dateFrom.set('2026-12-01T08:30');
+    c.load();
+    c.download();
+    for (const path of ['/store/vex-fiscal-log', '/store/vex-fiscal-log/export']) {
+      const { params } = http.expectOne((r) => r.url.endsWith(path)).request;
+      expect(params.get('date_from')).toBe('2026-12-01T08:30');
+      expect(params.has('date_to')).toBeFalse();
+    }
+  });
+
+  it('muestra la hora de la tienda, la misma con la que se filtra', () => {
+    const fixture = TestBed.createComponent(VexFiscalLogComponent);
+    http.expectOne((r) => r.url.endsWith('/store/vex-fiscal-log')).flush({ data: page });
+    const column = fixture.componentInstance.columns.find((col) => col.key === 'occurred_at');
+    expect(column?.transform?.('2026-12-03T15:00:00Z')).toBe('03/12/2026 10:00');
   });
 
   it('«Descargar Excel» pide el XLSX con los mismos filtros y lo descarga', () => {
