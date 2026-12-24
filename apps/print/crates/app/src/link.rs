@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use vendix_print_core::agent::{Agent, Note, State};
 use vendix_print_core::api::{Link, Me, Outcome, Reported, Sheet};
+use vendix_print_core::journal::Journal;
 use vendix_print_core::queue::{Queue, write_file};
 use vendix_print_core::server::Server;
 
@@ -66,7 +67,12 @@ fn agent(setup: &Setup) -> Result<Agent<Client>, String> {
 pub fn pair_once(setup: &Setup, code: &str) -> Result<(), String> {
     let mut agent = agent(setup)?;
     agent.pair(code, Instant::now())?;
-    save(&setup.data, agent.link())
+    save(&setup.data, agent.link())?;
+    let mut journal = Journal::open(&setup.data.join("registro.txt"));
+    for note in agent.take_notes() {
+        journal.add(&system::now(), note);
+    }
+    Ok(())
 }
 
 /// `print` entrega la hoja a la impresora; `tell` cuenta lo que cambió.

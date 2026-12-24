@@ -176,7 +176,10 @@ impl<H: Http> Agent<H> {
         if let Some((title, printer)) = self.queue.title(claim) {
             let (bad, text) = match &outcome {
                 Outcome::Impreso => (false, format!("{title} · {printer} · Impreso")),
-                Outcome::Fallo(why) => (true, format!("{title} · {printer} · No salió: {why}")),
+                Outcome::Fallo(why) => {
+                    let why = why.trim_start_matches("No se envió: ");
+                    (true, format!("{title} · {printer} · No salió: {why}"))
+                }
                 Outcome::Duda(why) => (true, format!("{title} · {printer} · Por verificar: {why}")),
             };
             self.note(bad, text);

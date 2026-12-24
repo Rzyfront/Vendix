@@ -170,6 +170,14 @@ def main():
         assert height(big) < height(wide)
         say("Una hoja de más de 2 MB sale")
 
+        memory = powershell(
+            "$web = Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" |"
+            " Where-Object CommandLine -like '*VendixPrint*';"
+            f"$ids = @({app.pid}) + @($web.ProcessId);"
+            "[int]((Get-Process -Id $ids | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB)"
+        )
+        say(f"Memoria mientras imprime, sin ventana: {memory} MB")
+
         # 3 · Varias seguidas: en orden y una vez
         before = len(printer.sheets)
         jobs = [vendix.send(simple(4 + 4 * i), NET) for i in range(6)]

@@ -38,6 +38,8 @@ class Vendix:
         self.beats = 0
         handler = type("Handler", (Handler,), {"v": self})
         self.http = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+        # Las pruebas cortan conexiones a propósito: no es un error que mostrar.
+        self.http.handle_error = lambda *_: None
         self.http.daemon_threads = True
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
