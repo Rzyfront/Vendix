@@ -4244,6 +4244,8 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
         tx.products.findFirst = jest
           .fn()
           .mockResolvedValue({ id: 5, name: 'Arroz', weight: 0, iva_excluded });
+        tx.product_tax_assignments = { findMany: jest.fn(async () => []) };
+        tx.audit_logs = { create: jest.fn() };
         tx.products.update = jest.fn().mockResolvedValue({ id: 5 });
         prismaService.$transaction.mockImplementation((cb: any) => cb(tx));
         await service.create({
@@ -4278,6 +4280,81 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
 
       it('un producto que no era excluido no se toca', async () => {
         expect(await updateData([1], false)).not.toHaveProperty('iva_excluded');
+      });
+    });
+
+    /** QUI-1209: la compra también deja el cambio en el registro de impuestos. */
+    describe('registro del cambio de impuesto', () => {
+      const buy = async (before: number[], ids: number[] | undefined, lines = 1) => {
+        arrangeCategories();
+        const tx: any = mockCreateTx();
+        let assigned = before;
+        tx.products.findFirst = jest.fn().mockImplementation(async () => ({
+          id: 5,
+          name: 'Arroz',
+          weight: 0,
+          store_id: STORE_ID,
+          iva_excluded: false,
+          fiscal_category_code: null,
+        }));
+        tx.products.update = jest.fn(async ({ data }: any) => {
+          if (data.product_tax_assignments) {
+            assigned = data.product_tax_assignments.create.map(
+              (row: any) => row.tax_category_id,
+            );
+          }
+          return { id: 5 };
+        });
+        tx.product_tax_assignments = {
+          findMany: jest.fn(async () =>
+            assigned.map((id) => ({
+              tax_category_id: id,
+              is_inclusive: false,
+              tax_categories: { name: categories.find((c) => c.id === id)?.name },
+            })),
+          ),
+        };
+        tx.audit_logs = { create: jest.fn() };
+        prismaService.$transaction.mockImplementation((cb: any) => cb(tx));
+        await service.create({
+          ...baseDto(),
+          items: Array.from({ length: lines }, (_, i) => ({
+            product_name: 'Arroz',
+            sku: `ARROZ-${i}`,
+            quantity: 1,
+            unit_price: 1000,
+            ...(ids && { tax_category_ids: i % 2 ? before : ids }),
+          })),
+        } as any);
+        return tx.audit_logs.create.mock.calls.map(([call]: any[]) => call.data);
+      };
+
+      it('guarda quién, el antes, el después y que fue por una compra', async () => {
+        const rows = await buy([1], [2]);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          action: 'PRODUCT_TAX_CHANGED',
+          resource: 'products',
+          resource_id: 5,
+          store_id: STORE_ID,
+          old_values: { assignments: [{ tax_category_id: 1, name: 'IVA 19%' }] },
+          new_values: { assignments: [{ tax_category_id: 2, name: 'INC 8%' }] },
+          metadata: { via: 'compra', product_name: 'Arroz' },
+        });
+        expect(rows[0].metadata.batch_id).toMatch(/^[0-9a-f-]{36}$/);
+      });
+
+      it('todo lo que cambió una misma orden se deshace junto', async () => {
+        const rows = await buy([1], [2], 2);
+        expect(rows).toHaveLength(2);
+        expect(new Set(rows.map((r: any) => r.metadata.batch_id)).size).toBe(1);
+      });
+
+      it.each([
+        ['el mismo impuesto', [1]],
+        ['los impuestos sin mencionar', undefined],
+      ])('con %s no anota nada', async (_name, ids) => {
+        expect(await buy([1], ids)).toEqual([]);
       });
     });
 
@@ -4342,6 +4419,8 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
         tx.products.findFirst = jest
           .fn()
           .mockResolvedValue({ id: 5, name: 'Ron', weight: 0 });
+        tx.product_tax_assignments = { findMany: jest.fn(async () => []) };
+        tx.audit_logs = { create: jest.fn() };
         tx.products.update = jest.fn().mockResolvedValue({ id: 5 });
         tx.products.create = jest.fn();
         prismaService.$transaction.mockImplementation((cb: any) => cb(tx));

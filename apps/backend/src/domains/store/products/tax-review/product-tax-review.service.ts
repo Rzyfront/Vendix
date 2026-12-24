@@ -374,7 +374,7 @@ export class ProductTaxReviewService {
   async apply(
     changes: ProductTaxChange[],
     options: {
-      via: Exclude<ProductTaxChangeVia, 'manual'>;
+      via: Exclude<ProductTaxChangeVia, 'manual' | 'compra'>;
       batch_id?: string;
       reason?: string | null;
       reverts_batch_id?: string;
