@@ -4899,7 +4899,185 @@ export class PurchaseOrdersService {
     };
   }
 
+  /** Líneas en las que nadie ha dicho si llevan impuesto. */
+  private static readonly TAX_CONFIRMATION_SELECT = {
+    status: true,
+    order_number: true,
+    tax_amount: true,
+    total_amount: true,
+    purchase_order_items: {
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        tax_rate: true,
+        quantity_ordered: true,
+        unit_cost: true,
+        unit_price_net: true,
+        products: { select: { name: true } },
+        product_variants: { select: { name: true } },
+        purchase_order_item_taxes: { select: { id: true } },
+      },
+    },
+    payment_schedules: { select: { id: true }, take: 1 },
+  } as const;
+
+  /**
+   * Freno único: toda orden pasa por aprobar antes de recibir, así que ninguna
+   * nueva entra a bodega sin decir si lleva IVA. Solo mira borradores: las ya
+   * aprobadas se siguen recibiendo igual.
+   */
+  private async assertTaxConfirmed(db: any, id: number): Promise<void> {
+    const order = await db.purchase_orders.findUnique({
+      where: { id },
+      select: PurchaseOrdersService.TAX_CONFIRMATION_SELECT,
+    });
+    if (order?.status !== 'draft') return;
+    const lines: any[] = (order.purchase_order_items ?? []).filter(hasUnconfirmedTax);
+    if (lines.length === 0) return;
+    throw new VendixHttpException(
+      ErrorCodes.PO_TAX_UNCONFIRMED_001,
+      'Falta decir si esta compra lleva IVA. Confírmalo en Compras para aprobarla.',
+      {
+        purchase_order_id: id,
+        order_number: order.order_number,
+        total_amount: Number(order.total_amount ?? 0),
+        lines: lines.map((line) => ({
+          line_id: line.id,
+          name:
+            [line.products?.name, line.product_variants?.name]
+              .filter(Boolean)
+              .join(' — ') || `Línea #${line.id}`,
+          net_total: savedLineNetTotal(line),
+        })),
+      },
+    );
+  }
+
+  /**
+   * Guarda lo que la persona dijo del IVA de las líneas sin confirmar de un
+   * borrador: `0` es «no lleva». El IVA se suma encima del costo guardado, que
+   * no cambia. Una línea que ya tenía respuesta tampoco cambia.
+   */
+  async confirmLineTaxes(
+    id: number,
+    answers: Array<{ line_id: number; tax_rate: number }>,
+  ) {
+    const rates = new Map(answers.map((a) => [a.line_id, a.tax_rate]));
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const store_id = RequestContextService.getStoreId();
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!store_id || !organization_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await lockPurchaseOrderRow(tx as unknown as Prisma.TransactionClient, id);
+      // `tx` no filtra por tienda: se exige aquí. Una bodega central no tiene
+      // tienda y solo pertenece a la organización.
+      const order = await tx.purchase_orders.findFirst({
+        where: {
+          id,
+          organization_id,
+          location: { OR: [{ store_id }, { store_id: null }] },
+        },
+        select: PurchaseOrdersService.TAX_CONFIRMATION_SELECT,
+      });
+      if (!order) {
+        throw new VendixHttpException(
+          ErrorCodes.PO_FIND_001,
+          `La orden de compra ${id} no existe.`,
+          { purchase_order_id: id },
+        );
+      }
+      this.assertMutable(order, 'editar');
+
+      const answered = order.purchase_order_items.filter(
+        (line) => hasUnconfirmedTax(line) && rates.has(line.id),
+      );
+      const untaxedIds = answered.filter((l) => rates.get(l.id) === 0).map((l) => l.id);
+      if (untaxedIds.length > 0) {
+        await tx.purchase_order_items.updateMany({
+          where: { id: { in: untaxedIds }, purchase_order_id: id, tax_rate: null },
+          data: { tax_rate: 0 },
+        });
+      }
+      let addedTax = 0;
+      for (const line of answered) {
+        const rate = rates.get(line.id)!;
+        if (rate === 0) continue;
+        const derived = this.resolveLineTaxes(
+          {
+            unit_price: Number(line.unit_price_net ?? line.unit_cost ?? 0),
+            quantity: Number(line.quantity_ordered ?? 0),
+            tax_rate: rate,
+            tax_type: 'iva',
+          },
+          { prices_include_tax: false },
+        );
+        addedTax += derived.tax_amount;
+        await tx.purchase_order_items.update({
+          where: { id: line.id },
+          data: {
+            tax_rate: derived.legacy_tax_rate,
+            tax_type: derived.legacy_tax_type,
+            tax_amount: derived.tax_amount,
+            prices_include_tax: false,
+            purchase_order_item_taxes: this.buildItemTaxRows(derived),
+          },
+        });
+      }
+      addedTax = round2(addedTax);
+      const total = round2(Number(order.total_amount ?? 0) + addedTax);
+      if (addedTax > 0) {
+        await tx.purchase_orders.update({
+          where: { id },
+          data: {
+            tax_amount: round2(Number(order.tax_amount ?? 0) + addedTax),
+            total_amount: total,
+          },
+        });
+        // Un borrador puede tener pagos: con otro total, «pagada» puede dejar de serlo.
+        await tx.purchase_orders.update({
+          where: { id },
+          data: { payment_status: await this.recalculatePaymentStatus(id, tx) },
+        });
+      }
+      return {
+        lines: answered.map((l) => ({ line_id: l.id, tax_rate: rates.get(l.id)! })),
+        total_amount: total,
+        warning:
+          addedTax > 0 && order.payment_schedules.length > 0
+            ? 'El calendario de pagos no se recalcula con el nuevo total: revísalo en la orden.'
+            : null,
+      };
+    }, PO_TX_OPTIONS);
+
+    if (result.lines.length > 0) {
+      try {
+        await this.auditService.logCustom(
+          RequestContextService.getUserId() ?? 0,
+          'PO_TAX_CONFIRMED',
+          'purchase_orders',
+          { purchase_order_id: id, lines: result.lines },
+          id,
+        );
+      } catch (error) {
+        this.logger.error(
+          `Failed to log audit for PO tax confirmation #${id}: ${error.message}`,
+        );
+      }
+    }
+    return {
+      purchase_order_id: id,
+      confirmed: result.lines.length,
+      total_amount: result.total_amount,
+      warning: result.warning,
+    };
+  }
+
   async approve(id: number) {
+    // Antes de la solicitud de aprobación: el monto que se aprueba ya lleva su IVA.
+    await this.assertTaxConfirmed(this.prisma, id);
     // Schema only carries `approved_by_user_id` (FK) — there is no
     // `approved_date` column. Audit timestamp is recorded via auditService.
     const approver_id = RequestContextService.getUserId() ?? null;
@@ -4914,6 +5092,7 @@ export class PurchaseOrdersService {
     const result = await this.prisma.$transaction(async (tx) => {
       const order = await this.loadOrderOrFail(tx, id);
       this.assertTransition(order, purchase_order_status_enum.approved);
+      await this.assertTaxConfirmed(tx, id);
       await consumeApproval(tx, gate);
       const approved = await tx.purchase_orders.update({
         where: { id },
