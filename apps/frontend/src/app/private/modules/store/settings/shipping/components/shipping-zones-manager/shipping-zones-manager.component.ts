@@ -193,9 +193,7 @@ export class ShippingZonesManagerComponent implements OnInit {
         ? 'Gratis'
         : extra > 0 && rate.type === 'weight_based'
           ? `${money(Number(rate.base_cost))} + ${money(extra)} por kg`
-          : extra > 0 && rate.type === 'price_based'
-            ? `${money(Number(rate.base_cost))} + ${money(extra)} variable`
-            : money(Number(rate.base_cost));
+          : money(Number(rate.base_cost));
     return [
       cost,
       rateConditionLabel(rate, money),

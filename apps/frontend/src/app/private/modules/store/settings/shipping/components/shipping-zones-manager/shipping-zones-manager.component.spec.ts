@@ -122,6 +122,16 @@ describe('ShippingZonesManagerComponent', () => {
     expect(shipping.getStoreZonesWithRates).toHaveBeenCalledTimes(2);
   });
 
+  it('solo muestra lo que de verdad se cobra', async () => {
+    await render();
+    const c = fixture.componentInstance;
+    const detail = (extra: Partial<ShippingRate>) =>
+      c.rateDetail(rate(20, 16, 'X', { base_cost: 8000, ...extra }));
+    expect(detail({ type: 'price_based', per_unit_cost: 500 })).toBe('$8000');
+    expect(detail({ type: 'weight_based', per_unit_cost: 500 })).toBe('$8000 + $500 por kg');
+    expect(detail({ type: 'free', min_val: 50000 })).toBe('Gratis · Desde $50000');
+  });
+
   it('si se cancela no toca nada', async () => {
     dialog.confirm.and.resolveTo(false);
     await render();

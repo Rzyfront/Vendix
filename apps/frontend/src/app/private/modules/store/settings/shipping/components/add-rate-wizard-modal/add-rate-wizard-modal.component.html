@@ -151,10 +151,12 @@
         }
 
         @if (rate_form.get('type')?.value === 'weight_based' || rate_form.get('type')?.value === 'price_based') {
-          <div class="form-field">
-            <label class="form-label">{{ variableLabel }}</label>
-            <app-input type="number" formControlName="per_unit_cost" placeholder="0" prefixText="$" />
-          </div>
+          @if (rate_form.get('type')?.value === 'weight_based') {
+            <div class="form-field">
+              <label class="form-label">Costo por Kg Extra</label>
+              <app-input type="number" formControlName="per_unit_cost" placeholder="0" prefixText="$" />
+            </div>
+          }
           <div class="form-row">
             <div class="form-field">
               <label class="form-label">{{ minLabel }}</label>
@@ -370,6 +372,7 @@
   <app-zone-modal
     mode="edit"
     [zone]="editing_zone()!"
+    [used_by]="zoneUsedBy(editing_zone()!)"
     (close)="editing_zone.set(null)"
     (saved)="onZoneEdited()"
   />

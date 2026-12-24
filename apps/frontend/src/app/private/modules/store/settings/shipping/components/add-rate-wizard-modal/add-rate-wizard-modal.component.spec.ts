@@ -60,13 +60,13 @@ describe('AddRateWizardModalComponent — impuesto del envío', () => {
       'getRateTaxOptions',
       'createRate',
       'updateRate',
-      'getStoreZones',
+      'getStoreZonesWithRates',
       'getRateTaxLabel',
     ]);
     service.getRateTaxOptions.and.returnValue(of(taxOptions));
     service.createRate.and.returnValue(of({} as ShippingRate));
     service.updateRate.and.returnValue(of({} as ShippingRate));
-    service.getStoreZones.and.returnValue(of([zone]));
+    service.getStoreZonesWithRates.and.returnValue(of([{ ...zone, shipping_rates: [] }]));
     service.getRateTaxLabel.and.callFake((t) => real.getRateTaxLabel(t));
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['show']);
 
@@ -296,6 +296,37 @@ describe('AddRateWizardModalComponent — impuesto del envío', () => {
     });
   });
 
+  it('«Envío gratis desde 0» viaja como 0 y se anuncia gratis', () => {
+    const c = build();
+    c.rate_form.patchValue({ type: 'flat', base_cost: 8000, free_shipping_threshold: 0 });
+    expect(c.strategySummary).toContain('gratis');
+    c.onSubmit();
+    expect(lastCreateDto().free_shipping_threshold).toBe(0);
+  });
+
+  it('el costo variable solo se anuncia y se guarda en «Por peso»', () => {
+    const c = build();
+    c.rate_form.patchValue({ type: 'price_based', base_cost: 8000, per_unit_cost: 500 });
+    expect(c.strategySummary).not.toContain('500');
+    c.onSubmit();
+    expect(lastCreateDto().per_unit_cost).toBeNull();
+
+    c.rate_form.patchValue({ type: 'weight_based' });
+    expect(c.strategySummary).toContain('$500');
+    c.onSubmit();
+    expect(lastCreateDto().per_unit_cost).toBe(500);
+  });
+
+  it('al editar la zona dice qué otros métodos la usan', () => {
+    const c = build();
+    const rate = (id: number, name: string) =>
+      ({ shipping_method_id: id, shipping_method: { id, name, type: 'custom' } }) as ShippingRate;
+    const shared = { ...zone, shipping_rates: [rate(7, 'Domicilio'), rate(8, 'Moto')] };
+    expect(c.zoneUsedBy(shared)).toEqual(['Domicilio', 'Moto']);
+    expect(c.zoneEditNotices(shared).some((n) => n.includes('tarifas'))).toBeFalse();
+    expect(c.zoneUsedBy({ ...zone, shipping_rates: [rate(7, 'Domicilio')] } as ShippingZone)).toEqual([]);
+  });
+
   it('sin zona elegida no guarda y lo dice', () => {
     const c = build();
     c.selected_zone_id.set(null);
@@ -328,7 +359,7 @@ describe('AddRateWizardModalComponent — impuesto del envío', () => {
     expect(notices.some((n) => n?.includes('sobrescribirán'))).toBeTrue();
 
     c.onZoneEdited();
-    expect(service.getStoreZones).toHaveBeenCalled();
+    expect(service.getStoreZonesWithRates).toHaveBeenCalled();
     expect(c.selected_zone_id()).toBe(zone.id);
     expect(changed).toBe(1);
   });

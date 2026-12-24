@@ -1,11 +1,12 @@
 import { Component, input, output, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { ToastService } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { AddressMapPickerComponent } from '../../../../../ecommerce/components/address-map-picker/address-map-picker.component';
 import { GeocodingService } from '../../../../../ecommerce/services/geocoding.service';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsService } from '../../../general/services/store-settings.service';
 import { StoreShippingMethod } from '../../interfaces/shipping-methods.interface';
 import { ShippingMethodsService } from '../../services/shipping-methods.service';
@@ -24,6 +25,8 @@ describe('ShippingOriginComponent', () => {
   let shipping: jasmine.SpyObj<ShippingMethodsService>;
   let geocoding: jasmine.SpyObj<GeocodingService>;
   let local_address: Record<string, string> | undefined;
+  let settings_forbidden: boolean;
+  let session_settings: unknown;
   let fixture: ComponentFixture<ShippingOriginComponent>;
 
   async function render(inputs: Record<string, unknown> = {}): Promise<ShippingOriginComponent> {
@@ -33,7 +36,12 @@ describe('ShippingOriginComponent', () => {
         provideZonelessChangeDetection(),
         { provide: ShippingMethodsService, useValue: shipping },
         { provide: GeocodingService, useValue: geocoding },
-        { provide: StoreSettingsService, useValue: { getSettings: () => of({ data: { services: { local_address } } }) } },
+        { provide: StoreSettingsService, useValue: {
+          getSettings: () => settings_forbidden
+            ? throwError(() => new Error('403'))
+            : of({ data: { services: { local_address } } }),
+        } },
+        { provide: AuthFacade, useValue: { storeSettings: () => session_settings } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['show']) },
         // Lo pide `app-input`, que también sirve para dinero.
         { provide: CurrencyFormatService, useValue: { currencyFormatStyle: () => 'comma_dot', currencyDecimals: () => 0 } },
@@ -49,6 +57,8 @@ describe('ShippingOriginComponent', () => {
   }
 
   beforeEach(() => {
+    settings_forbidden = false;
+    session_settings = null;
     local_address = { address_line1: 'Calle 10 # 5-20', city: 'Medellín', state_province: 'Antioquia' };
     shipping = jasmine.createSpyObj<ShippingMethodsService>('ShippingMethodsService', ['updateStoreShippingMethod']);
     shipping.updateStoreShippingMethod.and.returnValue(of(method));
@@ -80,6 +90,18 @@ describe('ShippingOriginComponent', () => {
 
   it('usa la dirección de la tienda', async () => {
     const c = await render();
+    await c.useStoreAddress();
+    expect(geocoding.forward).toHaveBeenCalledOnceWith('Calle 10 # 5-20', { city: 'Medellín', state: 'Antioquia' });
+    expect(c.point()).toEqual({ lat: 6.25, lng: -75.56 });
+  });
+
+  it('quien no puede leer la configuración usa la dirección de su sesión', async () => {
+    settings_forbidden = true;
+    const c = await render();
+    await c.useStoreAddress();
+    expect(c.notice()).toContain('No pudimos leer');
+
+    session_settings = { services: { local_address } };
     await c.useStoreAddress();
     expect(geocoding.forward).toHaveBeenCalledOnceWith('Calle 10 # 5-20', { city: 'Medellín', state: 'Antioquia' });
     expect(c.point()).toEqual({ lat: 6.25, lng: -75.56 });

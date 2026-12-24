@@ -102,6 +102,43 @@ describe('ZoneModalComponent', () => {
     expect(c.selectedCities()).toEqual([]);
   });
 
+  it('reconoce «Bogotá» y «Guajira» aunque el catálogo los escriba distinto', async () => {
+    country.getDepartments.and.resolveTo([{ id: 3, name: 'Bogotá D.C.' }, { id: 4, name: 'La Guajira' }]);
+    country.getCitiesByDepartment.and.callFake(async (id: number) =>
+      id === 3
+        ? [{ id: 30, name: 'Bogotá D.C.', departmentId: 3 }]
+        : [{ id: 40, name: 'Riohacha', departmentId: 4 }],
+    );
+    const c = render({ mode: 'edit', zone: { ...zone, regions: ['Bogotá'], cities: ['Bogotá'] } });
+    await fixture.whenStable();
+    expect(c.catalogFailed()).toBeFalse();
+    expect(c.departmentOptions().map((o) => o.value)).toEqual(['Bogotá', 'La Guajira']);
+    expect(c.cityOptions().map((o) => o.value)).toEqual(['Bogotá']);
+
+    c.form.patchValue({ departments: ['Bogotá', 'Guajira'] });
+    await c.onDepartmentsChange(['Bogotá', 'Guajira']);
+    expect(c.catalogFailed()).toBeFalse();
+    expect(c.cityOptions().map((o) => o.value)).toEqual(['Bogotá', 'Riohacha']);
+    c.onSubmit();
+    expect(savedDto().cities).toEqual(['Bogotá']);
+  });
+
+  it('un departamento que no existe en el catálogo no pide reintentar para siempre', async () => {
+    const c = render({ mode: 'edit', zone: { ...zone, regions: ['Antioquia', 'Inventado'] } });
+    await fixture.whenStable();
+    expect(c.catalogFailed()).toBeFalse();
+    await c.onDepartmentsChange(['Antioquia', 'Inventado']);
+    expect(c.selectedCities()).toEqual(['Medellín', 'Envigado']);
+  });
+
+  it('una zona de otro país no ofrece departamentos de Colombia', async () => {
+    const c = render({ mode: 'edit', zone: { ...zone, countries: ['EC'], regions: [], cities: [] } });
+    await fixture.whenStable();
+    expect(country.getDepartments).not.toHaveBeenCalled();
+    expect(c.departmentOptions()).toEqual([]);
+    expect(c.catalogFailed()).toBeFalse();
+  });
+
   it('vaciar el nombre para mostrar lo quita; el país de la zona se respeta', () => {
     const c = render({ mode: 'edit', zone: { ...zone, countries: ['EC'] } });
     c.form.patchValue({ display_name: '' });

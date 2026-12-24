@@ -1,3 +1,7 @@
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import { CreateShippingRateDto } from './dto/shipping.dto';
+import { UpdateRateDto } from './dto/store-shipping-zones.dto';
 import { ShippingCalculatorService } from './shipping-calculator.service';
 import { StoreShippingZonesService } from './services/store-shipping-zones.service';
 
@@ -98,6 +102,29 @@ describe('Editar zonas y tarifas cambia lo que se cobra', () => {
     await zonesService.updateStoreZone(1, { regions: ['Valle del Cauca'], cities: ['Cali'] });
     expect(await costs(cali)).toEqual([10000]);
     expect(await costs(medellin)).toEqual([]);
+  });
+
+  // Mismas opciones que el ValidationPipe global (`main.ts`).
+  const asReceived = <T extends object>(dto: new () => T, body: object): T =>
+    plainToInstance(dto, body, { enableImplicitConversion: true });
+
+  it.each([
+    ['0 = gratis siempre', 0, 0],
+    ['vacío = se cobra', null, 10000],
+    ['texto vacío = se cobra', '', 10000],
+    ['por encima del pedido = se cobra', 60000, 10000],
+    ['alcanzado = gratis', 50000, 0],
+  ])('envío gratis desde: %s', async (_case, free_shipping_threshold, expected) => {
+    const dto = asReceived(UpdateRateDto, { free_shipping_threshold });
+    expect(validateSync(dto)).toEqual([]);
+    await zonesService.updateStoreRate(100, dto);
+    expect(await costs(medellin)).toEqual([expected]);
+  });
+
+  it('las rutas antiguas tratan igual el envío gratis desde 0', () => {
+    const threshold = (value: unknown) =>
+      asReceived(CreateShippingRateDto, { free_shipping_threshold: value }).free_shipping_threshold;
+    expect([threshold(0), threshold(null), threshold('')]).toEqual([0, null, null]);
   });
 
   it('desactivar la zona deja de ofrecerla y activarla la devuelve igual', async () => {

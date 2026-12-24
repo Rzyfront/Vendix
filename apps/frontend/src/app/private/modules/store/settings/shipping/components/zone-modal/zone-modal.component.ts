@@ -27,7 +27,11 @@ import {
   ToastService,
 } from '../../../../../../../shared/components/index';
 import { countriesLabel } from '../../utils/shipping-zones.util';
-import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
+import { dedupeGeoNames, normalizeGeoName } from '../../../../../../../core/utils/geo-name.util';
+
+/** Nombres elegidos por su forma normalizada: «Bogotá» es «Bogotá D.C.». */
+const savedNames = (names: string[]): Map<string, string> =>
+  new Map(names.map((name) => [normalizeGeoName(name), name]));
 
 @Component({
   selector: 'app-zone-modal',
@@ -120,7 +124,7 @@ import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
               label="Departamentos (opcional)"
               formControlName="departments"
               [options]="departmentOptions()"
-              placeholder="Todo Colombia"
+              [placeholder]="'Todo ' + countryLabel()"
               (valueChange)="onDepartmentsChange($event)"
             ></app-multi-selector>
           }
@@ -257,14 +261,30 @@ export class ZoneModalComponent implements OnInit {
   /** El catálogo de lugares es externo: si falla, se dice y se puede reintentar. */
   readonly catalogFailed = computed(() => {
     if (this.loadingDepartments() || this.loadingCities()) return false;
+    if (!this.hasCatalog()) return false;
     if (this.departments().length === 0) return true;
     const loaded = this.citiesByDepartment();
-    return this.selectedDepartments().some((d) => loaded[d]?.length === 0);
+    // Un nombre que no está en el catálogo no es una falla: reintentar no lo trae.
+    return this.selectedDepartments().some(
+      (d) => loaded[d]?.length === 0 && !!this.findDepartment(d),
+    );
   });
 
   readonly countryLabel = computed(() =>
     countriesLabel(this.zone()?.countries?.length ? this.zone()!.countries : ['CO']),
   );
+
+  /** El catálogo solo tiene lugares de Colombia. */
+  private readonly hasCatalog = computed(() => {
+    const countries = this.zone()?.countries ?? [];
+    return countries.length === 0 || countries.includes('CO');
+  });
+
+  /** Departamento del catálogo, aunque la zona lo tenga escrito distinto. */
+  private findDepartment(name: string): Department | undefined {
+    const key = normalizeGeoName(name);
+    return this.departments().find((d) => normalizeGeoName(d.name) === key);
+  }
 
   /**
    * Ciudades por nombre de departamento. Una zona puede cubrir varios
@@ -283,7 +303,8 @@ export class ZoneModalComponent implements OnInit {
    * se vean aunque el catálogo no responda o los escriba distinto.
    */
   readonly departmentOptions = computed(() => {
-    const names = this.departments().map((d) => d.name);
+    const selected = savedNames(this.selectedDepartments());
+    const names = this.departments().map((d) => selected.get(normalizeGeoName(d.name)) ?? d.name);
     const saved = this.selectedDepartments().filter((d) => !names.includes(d));
     return [...saved, ...names].map((name) => ({ value: name, label: name }));
   });
@@ -297,12 +318,12 @@ export class ZoneModalComponent implements OnInit {
     { value: string; label: string; description?: string }[]
   >(() => {
     const byDepartment = this.citiesByDepartment();
+    const selected = savedNames(this.selectedCities());
     const options = this.selectedDepartments().flatMap((depName) =>
-      (byDepartment[depName] ?? []).map((c) => ({
-        value: c.name,
-        label: c.name,
-        description: depName,
-      })),
+      (byDepartment[depName] ?? []).map((c) => {
+        const name = selected.get(normalizeGeoName(c.name)) ?? c.name;
+        return { value: name, label: name, description: depName };
+      }),
     );
     const known = new Set(options.map((o) => o.value));
     const saved = this.selectedCities()
@@ -354,6 +375,7 @@ export class ZoneModalComponent implements OnInit {
   }
 
   private async loadDepartments(): Promise<void> {
+    if (!this.hasCatalog()) return;
     this.loadingDepartments.set(true);
     try {
       const deps = await this.countryService.getDepartments();
@@ -379,7 +401,7 @@ export class ZoneModalComponent implements OnInit {
     try {
       const loaded = await Promise.all(
         pending.map(async (name) => {
-          const dep = this.departments().find((d) => d.name === name);
+          const dep = this.findDepartment(name);
           if (!dep) return [name, [] as City[]] as const;
           try {
             return [
@@ -431,9 +453,9 @@ export class ZoneModalComponent implements OnInit {
     // no se quita nada (antes se perdían las ciudades guardadas).
     const loaded = this.citiesByDepartment();
     if (depNames.some((d) => !loaded[d]?.length)) return;
-    const stillValid = new Set(depNames.flatMap((d) => loaded[d].map((c) => c.name)));
+    const stillValid = new Set(depNames.flatMap((d) => loaded[d].map((c) => normalizeGeoName(c.name))));
     const prunedCities = this.selectedCities().filter((c) =>
-      stillValid.has(c),
+      stillValid.has(normalizeGeoName(c)),
     );
     this.selectedCities.set(prunedCities);
     this.form.patchValue({ cities: prunedCities }, { emitEvent: false });

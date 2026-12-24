@@ -21,7 +21,7 @@ import {
   ShippingRateTaxOptions,
 } from '../../interfaces/shipping-zones.interface';
 import { StoreShippingMethod } from '../../interfaces/shipping-methods.interface';
-import { coverageLabel } from '../../utils/shipping-zones.util';
+import { coverageLabel, zoneMethodNames } from '../../utils/shipping-zones.util';
 import { ShippingMethodsService } from '../../services/shipping-methods.service';
 import { ZoneModalComponent } from '../zone-modal/zone-modal.component';
 import {
@@ -478,12 +478,6 @@ export class AddRateWizardModalComponent implements OnInit {
 
   // ─── Dynamic labels (extracted from rates-modal) ───
 
-  get variableLabel(): string {
-    const type = this.rate_form.get('type')?.value;
-    if (type === 'weight_based') return 'Costo por Kg Extra';
-    return 'Costo Variable';
-  }
-
   get minLabel(): string {
     const type = this.rate_form.get('type')?.value;
     if (type === 'weight_based') return 'Peso Mínimo';
@@ -513,9 +507,9 @@ export class AddRateWizardModalComponent implements OnInit {
       text = 'El envío será totalmente <strong>gratuito</strong>';
     } else {
       text = `Se cobrará un costo base de <strong>$${base}</strong>`;
-      if (variable > 0) {
-        const unit = type === 'weight_based' ? 'kg' : 'unidad';
-        text += ` más <strong>$${variable}</strong> por cada ${unit} adicional`;
+      // Solo «Por peso» cobra un costo variable (igual que el cotizador).
+      if (type === 'weight_based' && variable > 0) {
+        text += ` más <strong>$${variable}</strong> por cada kg adicional`;
       }
     }
 
@@ -736,7 +730,8 @@ export class AddRateWizardModalComponent implements OnInit {
   zoneEditNotices(zone: ShippingZone): string[] {
     const notices: string[] = [];
     const usage = zone._count?.shipping_rates ?? 0;
-    if (usage > 1) {
+    // Si la usan otros métodos, la ventana de zona ya dice cuáles.
+    if (usage > 1 && this.zoneUsedBy(zone).length === 0) {
       notices.push(`Esta zona la usan ${usage} tarifas: los cambios aplican a todas.`);
     }
     if (zone.source_type === 'system_copy') {
@@ -747,6 +742,15 @@ export class AddRateWizardModalComponent implements OnInit {
     return notices;
   }
 
+  /** Métodos que usan la zona, si alguno no es el de esta tarifa. */
+  zoneUsedBy(zone: ShippingZone): string[] {
+    const rates = (zone as Partial<ShippingZoneWithRates>).shipping_rates ?? [];
+    const method_id = this.target_method_id();
+    return rates.some((r) => r.shipping_method_id !== method_id)
+      ? zoneMethodNames({ ...zone, shipping_rates: rates })
+      : [];
+  }
+
   onZoneEdited(): void {
     this.reloadZones();
     this.zones_changed.emit();
@@ -755,7 +759,7 @@ export class AddRateWizardModalComponent implements OnInit {
   /** Recarga las zonas conservando la zona elegida. */
   reloadZones(): void {
     this.is_loading_zones.set(true);
-    this.shippingService.getStoreZones().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.shippingService.getStoreZonesWithRates().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (zones) => {
         this.zones_list.set(zones);
         this.is_loading_zones.set(false);
@@ -814,7 +818,9 @@ export class AddRateWizardModalComponent implements OnInit {
       this.is_saving.set(false);
       return;
     }
-    const perUnitCost = parseNullableNumber(values.per_unit_cost);
+    // Solo «Por peso» lo cobra: en los demás tipos no se guarda.
+    const perUnitCost =
+      values.type === 'weight_based' ? parseNullableNumber(values.per_unit_cost) : null;
     const minVal = parseNullableNumber(values.min_val);
     const maxVal = parseNullableNumber(values.max_val);
     const nameVal =

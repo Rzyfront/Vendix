@@ -73,19 +73,19 @@ import { ShippingZonesManagerComponent } from '../../components/shipping-zones-m
       >
         <app-stats
           title="Zonas"
-          [value]="zones_count()"
+          [value]="zones_failed() ? '—' : zones_count()"
           iconName="map-pin"
           iconBgColor="bg-emerald-100"
           iconColor="text-emerald-500"
-          [loading]="zones() === null"
+          [loading]="zones() === null && !zones_failed()"
         />
         <app-stats
           title="Tarifas activas"
-          [value]="active_rates_count()"
+          [value]="zones_failed() ? '—' : active_rates_count()"
           iconName="tag"
           iconBgColor="bg-purple-100"
           iconColor="text-purple-500"
-          [loading]="zones() === null"
+          [loading]="zones() === null && !zones_failed()"
         />
         <app-stats
           title="Entrega"
@@ -447,6 +447,10 @@ export class MethodDetailComponent implements OnInit {
       zone.shipping_rates.filter((r) => r.shipping_method_id === this.method()?.id),
     ),
   );
+  /** Si nunca cargaron, los indicadores no se quedan esperando. */
+  zones_failed = computed(
+    () => this.zones() === null && (this.zones_manager()?.load_failed() ?? false),
+  );
   zones_count = computed(
     () => new Set(this.method_rates().map((r) => r.shipping_zone_id)).size,
   );
@@ -720,7 +724,7 @@ export class MethodDetailComponent implements OnInit {
 
     const action = m.is_active ? 'desactivar' : 'activar';
     const confirmed = await this.dialogService.confirm({
-      title: `${m.is_active ? 'Desactivar' : 'Activar'} metodo`,
+      title: `${m.is_active ? 'Desactivar' : 'Activar'} método`,
       message: `¿Estás seguro de ${action} el método "${m.name}"?${m.is_active ? ' Sus tarifas también se apagan.' : ''}`,
       confirmText: m.is_active ? 'Desactivar' : 'Activar',
       confirmVariant: m.is_active ? 'danger' : 'primary'});

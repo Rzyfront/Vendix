@@ -622,7 +622,6 @@ export class ShippingDashboardComponent implements OnInit {
               description: 'Método de envío activado'});
             this.loadShippingMethods();
             this.loadShippingMethodStats();
-            // Desactivar un método apaga también sus tarifas.
             this.loadStoreZones();
           },
           error: (error: any) => {

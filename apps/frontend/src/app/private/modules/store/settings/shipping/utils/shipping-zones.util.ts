@@ -73,7 +73,8 @@ export function rateConditionLabel(
   money: (value: number) => string,
 ): string | null {
   const by_weight = rate.type === 'weight_based';
-  if (!by_weight && rate.type !== 'price_based') return null;
+  // «Gratis» también puede tener mínimo o máximo de compra.
+  if (!by_weight && rate.type !== 'price_based' && rate.type !== 'free') return null;
   const show = (value: number) => (by_weight ? `${value} kg` : money(value));
   const min = rate.min_val != null ? Number(rate.min_val) : null;
   const max = rate.max_val != null ? Number(rate.max_val) : null;

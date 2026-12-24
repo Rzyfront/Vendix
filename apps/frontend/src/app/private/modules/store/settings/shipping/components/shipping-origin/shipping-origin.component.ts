@@ -20,6 +20,7 @@ import {
 } from '../../../../../../../shared/components/index';
 import { AddressMapPickerComponent } from '../../../../../ecommerce/components/address-map-picker/address-map-picker.component';
 import { GeocodingService } from '../../../../../ecommerce/services/geocoding.service';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsService } from '../../../general/services/store-settings.service';
 import { StoreShippingMethod } from '../../interfaces/shipping-methods.interface';
 import { ShippingMethodsService } from '../../services/shipping-methods.service';
@@ -27,6 +28,12 @@ import { ShippingMethodsService } from '../../services/shipping-methods.service'
 export interface OriginPoint {
   lat: number;
   lng: number;
+}
+
+interface StoreAddress {
+  address_line1?: string;
+  city?: string;
+  state_province?: string;
 }
 
 /** El backend serializa DECIMAL como texto: se lleva a número. */
@@ -88,6 +95,7 @@ export class ShippingOriginComponent {
   private readonly shipping = inject(ShippingMethodsService);
   private readonly geocoding = inject(GeocodingService);
   private readonly settings = inject(StoreSettingsService);
+  private readonly auth = inject(AuthFacade);
   private readonly toast = inject(ToastService);
 
   readonly method = input.required<StoreShippingMethod>();
@@ -126,10 +134,9 @@ export class ShippingOriginComponent {
     if (this.locating()) return;
     this.locating.set(true);
     try {
-      const response = await firstValueFrom(this.settings.getSettings());
-      const address = response?.data?.services?.local_address;
+      const address = await this.storeAddress();
       const line = address?.address_line1?.trim();
-      if (!line) {
+      if (!address || !line) {
         this.notice.set('Tu tienda no tiene dirección guardada. Búscala o marca el mapa.');
         return;
       }
@@ -141,6 +148,22 @@ export class ShippingOriginComponent {
       this.notice.set('No pudimos leer la dirección de la tienda. Búscala o marca el mapa.');
     } finally {
       this.locating.set(false);
+    }
+  }
+
+  /**
+   * El supervisor puede cambiar envíos pero no leer la configuración general:
+   * para él sirve la dirección que ya trajo su sesión.
+   */
+  private async storeAddress(): Promise<StoreAddress | undefined> {
+    try {
+      const response = await firstValueFrom(this.settings.getSettings());
+      return response?.data?.services?.local_address;
+    } catch (error) {
+      const address: StoreAddress | undefined =
+        this.auth.storeSettings()?.services?.local_address;
+      if (!address?.address_line1) throw error;
+      return address;
     }
   }
 
