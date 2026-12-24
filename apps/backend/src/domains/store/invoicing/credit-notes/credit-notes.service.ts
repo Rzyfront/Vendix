@@ -560,7 +560,7 @@ export class CreditNotesService {
     if (
       rawAnswers !== undefined &&
       (type !== 'credit_note' || creditDto.refund_id !== undefined ||
-        !Array.isArray(rawAnswers) || rawAnswers.length === 0)
+        !Array.isArray(rawAnswers))
     ) {
       throw new VendixHttpException(ErrorCodes.INVOICING_NOTE_SOURCE_001, undefined, { reason: 'refund_answers_invalid' });
     }

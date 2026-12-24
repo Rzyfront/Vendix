@@ -249,6 +249,10 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
       const answers = { createMany: jest.fn(async () => ({ count: 1 })) };
       Object.assign(h.prisma, {
         refunds: { findMany: jest.fn(async () => refunds) },
+        order_items: { findMany: jest.fn(async () => [
+          { id: 11, product_id: 5, product_variant_id: null, product_name: 'Camisa' },
+          { id: 12, product_id: 6, product_variant_id: null, product_name: 'Gorra' },
+        ]) },
         credit_note_refund_answers: answers,
       });
       const create = (quantity: number, refund_answers?: unknown) =>
@@ -328,6 +332,47 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
         errorCode: 'INVOICING_NOTE_REFUND_001',
       });
       expect(h.created).toHaveLength(0);
+    });
+
+    it.each([
+      { name: 'se respondió por otro', answers: [{ refund_id: 31, is_included: true }] },
+      { name: 'al abrir la nota no había ninguno', answers: [] },
+    ])('si aparece un reembolso con la nota abierta, pregunta por él ($name)', async ({ answers }) => {
+      const h = sale();
+      h.refunds.push({ ...h.refunds[0], id: 32 });
+      await expect(h.create(3, answers)).rejects.toMatchObject({
+        errorCode: 'INVOICING_NOTE_REFUND_001',
+      });
+      expect(h.created).toHaveLength(0);
+    });
+
+    it('respuesta vacía y sin reembolsos: la nota se crea y no guarda respuestas', async () => {
+      const h = sale();
+      h.refunds.length = 0;
+      await h.create(3, []);
+      expect(h.created).toHaveLength(1);
+      expect(h.answers.createMany).not.toHaveBeenCalled();
+    });
+
+    it('no puede incluir un reembolso de productos que la nota no tiene', async () => {
+      const h = sale();
+      Object.assign(h.refunds[0].refund_items[0], {
+        order_item_id: 12,
+        order_items: { product_id: 6, product_variant_id: null, product_name: 'Gorra' },
+      });
+      await expect(h.create(3, [{ refund_id: 31, is_included: true }])).rejects.toMatchObject({
+        errorCode: 'INVOICING_NOTE_REFUND_004',
+      });
+      expect(h.created).toHaveLength(0);
+      await h.create(3, [{ refund_id: 31, is_included: false }]);
+      expect(h.created).toHaveLength(1);
+    });
+
+    it('un reembolso por valor, sin productos, sí se puede incluir', async () => {
+      const h = sale();
+      h.refunds[0].refund_items = [];
+      await h.create(3, [{ refund_id: 31, is_included: true }]);
+      expect(h.created).toHaveLength(1);
     });
 
     it('la nota guiada por un reembolso no admite además la respuesta', async () => {

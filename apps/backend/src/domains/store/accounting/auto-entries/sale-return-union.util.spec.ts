@@ -3,6 +3,7 @@ import {
   lineIdentityResolver,
   ReturnDocument,
   returnedUnionCents,
+  separateReturns,
   splitOwnCents,
 } from './sale-return-union.util';
 
@@ -56,6 +57,32 @@ describe('returnedUnionCents · valor devuelto de una venta', () => {
     // Nobody asked about #32: products are compared, as before.
     expect(returnedUnionCents([note([[31, false]])], refunds)).toBe(400n);
     expect(returnedUnionCents([note([])], refunds)).toBe(400n);
+  });
+
+  it('QUI-1370: solo se comparan los reembolsos por los que nadie preguntó', () => {
+    const units = (id: number, count: number, answers: [number, boolean][] = []) => {
+      const base = doc(id, count * 100, [[1, count * 100]]);
+      return {
+        ...base,
+        lines: base.lines.map((line) => ({ ...line, units: count })),
+        refund_answers: new Map(answers),
+      };
+    };
+    const sold = units(0, 10).lines;
+    const union = (notes: ReturnDocument[], refunds: ReturnDocument[]) =>
+      returnedUnionCents(separateReturns(notes, refunds, sold), refunds);
+    const refunds = [units(31, 1), units(32, 2)];
+    expect(union([units(20, 5)], refunds)).toBe(800n);
+    expect(union([units(20, 5, [[31, false]])], refunds)).toBe(800n);
+    expect(union([units(20, 5, [[31, true]])], refunds)).toBe(700n);
+    // Without #31 the note has 2 units left: they may be the later refund.
+    expect(union([units(20, 3, [[31, true]])], refunds)).toBe(300n);
+    // They would go over the 10 units sold: they cannot be different returns.
+    expect(union([units(20, 8, [[31, false]])], refunds)).toBe(900n);
+    // Two notes share the included refund: it is taken out only once.
+    expect(
+      union([units(20, 1, [[31, true]]), units(21, 3, [[31, true]])], refunds),
+    ).toBe(600n);
   });
 
   it('líneas guardadas sin impuesto: se reparten al valor del documento', () => {

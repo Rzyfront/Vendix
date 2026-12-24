@@ -7,6 +7,7 @@ import {
   assertRefundBilledInInvoice,
   billsOrderLines,
 } from '../utils/order-refunded-lines.util';
+import { lineIdentityResolver } from '../../accounting/auto-entries/sale-return-union.util';
 import { LIVE_REFUND_CREDIT_NOTE_WHERE } from './credit-note-balance.service';
 
 /** Invoice being corrected, as `createNote` and the options endpoint read it. */
@@ -50,7 +51,11 @@ interface RefundRow {
   value: Prisma.Decimal;
   created_at: Date | null;
   included_in: string | null;
+  /** Gives back shipping, and whether it gives back nothing else. */
+  shipping: boolean;
+  only_shipping: boolean;
   items: {
+    order_item_id: number;
     product_id: number | null;
     product_variant_id: number | null;
     product_name: string;
@@ -151,7 +156,13 @@ async function readRefunds(
       // `amount` may also carry the tip, which is not sale value.
       value: value.isZero() ? new Prisma.Decimal(refund.amount) : value,
       included_in: holder ? holder.invoice_number || `#${holder.id}` : null,
+      shipping: Number(refund.shipping_refund ?? 0) > 0,
+      only_shipping:
+        !refund.refund_items.length &&
+        Number(refund.shipping_refund ?? 0) > 0 &&
+        Number(refund.subtotal_refund ?? 0) === 0,
       items: refund.refund_items.map((item) => ({
+        order_item_id: item.order_item_id,
         product_id: item.order_items?.product_id ?? null,
         product_variant_id: item.order_items?.product_variant_id ?? null,
         product_name: item.order_items?.product_name ?? '',
@@ -208,7 +219,9 @@ export async function findRefundOptions(
  * Checks the answers of the person against the refunds the sale has now.
  *
  *  - An included refund that is no longer there (it failed, or got its own
- *    note meanwhile) stops the note: the person has to choose again.
+ *    note meanwhile) stops the note: the person has to choose again. So does
+ *    one that appeared while the note was open: nobody was asked about it.
+ *  - A note cannot include a refund it shares no product nor shipping with.
  *  - «It is another return» cannot be true when the units of the note plus the
  *    refunded ones are worth more than what was billed of that product.
  */
@@ -221,19 +234,56 @@ export async function resolveRefundAnswers(
   const refunds = new Map((await readRefunds(prisma, invoice)).map((row) => [row.id, row]));
   const ids = answers.map((answer) => answer.refund_id);
   const gone = answers.filter((row) => row.is_included && !refunds.has(row.refund_id));
-  if (gone.length || new Set(ids).size !== ids.length) {
+  const unasked = [...refunds.keys()].filter((id) => !ids.includes(id));
+  if (gone.length || unasked.length || new Set(ids).size !== ids.length) {
     throw new VendixHttpException(ErrorCodes.INVOICING_NOTE_REFUND_001, undefined, {
       related_invoice_id: invoice.id,
-      refund_ids: gone.map((row) => row.refund_id),
+      refund_ids: [...gone.map((row) => row.refund_id), ...unasked],
     });
   }
   const valid = answers.filter((row) => refunds.has(row.refund_id));
+  await assertIncludedInNote(
+    prisma,
+    invoice,
+    valid.filter((row) => row.is_included).map((row) => refunds.get(row.refund_id)!),
+    note_lines,
+  );
   assertOtherReturnFits(
     invoice,
     valid.filter((row) => !row.is_included).map((row) => refunds.get(row.refund_id)!),
     note_lines,
   );
   return valid.map(({ refund_id, is_included }) => ({ refund_id, is_included }));
+}
+
+async function assertIncludedInNote(
+  prisma: StorePrismaService,
+  invoice: RefundOptionsInvoice,
+  included: readonly RefundRow[],
+  note_lines: ReadonlyArray<{ source_invoice_item_id: number }>,
+): Promise<void> {
+  // A refund by amount does not say what came back: the person knows.
+  const told = included.filter((refund) => refund.items.length || refund.only_shipping);
+  if (!told.length || invoice.order_id == null) return;
+  const sold = await prisma.order_items.findMany({
+    where: { order_id: invoice.order_id },
+    select: { id: true, product_id: true, product_variant_id: true, product_name: true },
+  });
+  const identity = lineIdentityResolver(sold, invoice.invoice_items);
+  const source_ids = new Set(note_lines.map((line) => line.source_invoice_item_id));
+  const noted = invoice.invoice_items.filter((item) => source_ids.has(item.id));
+  const foreign = told.filter(
+    (refund) =>
+      !identity.bills(noted, [
+        ...refund.items.map((item) => identity.ofRefundedItem({ ...item, id: item.order_item_id })),
+        ...(refund.shipping ? [identity.refunded_shipping] : []),
+      ]),
+  );
+  if (!foreign.length) return;
+  throw new VendixHttpException(ErrorCodes.INVOICING_NOTE_REFUND_004, undefined, {
+    related_invoice_id: invoice.id,
+    refund_ids: foreign.map((refund) => refund.id),
+  });
 }
 
 function assertOtherReturnFits(

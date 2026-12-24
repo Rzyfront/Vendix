@@ -244,14 +244,14 @@ describe('InvoiceNoteCreateComponent source-aware editing', () => {
     const fill = () =>
       fixture.componentInstance.noteForm.patchValue({ conceptCode: '1', reason: 'Devolución' });
 
-    it('sin reembolsos no pregunta y el envío es el de siempre', () => {
+    it('sin reembolsos no pregunta y avisa al servidor que no había', () => {
       open();
       fill();
       fixture.detectChanges();
       expect(question()).toBeNull();
       expect(fixture.componentInstance.canSubmit()).toBeTrue();
       fixture.componentInstance.onSubmit();
-      expect(dispatch.calls.mostRecent().args[0].dto.refund_answers).toBeUndefined();
+      expect(dispatch.calls.mostRecent().args[0].dto.refund_answers).toEqual([]);
       fixture.destroy();
     });
 

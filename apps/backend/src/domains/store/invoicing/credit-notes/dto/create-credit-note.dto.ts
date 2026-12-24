@@ -203,12 +203,12 @@ export class CreateCreditNoteDto {
   /**
    * QUI-1370 — sólo en la nota manual: qué respondió la persona sobre cada
    * reembolso que ya tenía la venta. `is_included: false` en todos = «Es otra
-   * devolución». Ausente = no se preguntó, y la contabilidad compara por
-   * producto y unidades. No se combina con `refund_id`.
+   * devolución». Vacío = la pantalla consultó y la venta no tenía reembolsos.
+   * Ausente = no se preguntó, y la contabilidad compara por producto y
+   * unidades. No se combina con `refund_id`.
    */
   @ValidateIf((_object, value) => value !== undefined)
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(200)
   @ValidateNested({ each: true })
   @Type(() => RefundAnswerDto)

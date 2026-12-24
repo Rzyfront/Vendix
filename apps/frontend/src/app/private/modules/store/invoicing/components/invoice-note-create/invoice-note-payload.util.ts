@@ -278,7 +278,7 @@ export function buildNotePayload(params: {
   conceptLabel: string;
   reason: string;
   selections: NoteLineSelection[];
-  /** Solo nota crédito de una venta con reembolsos (QUI-1370). */
+  /** Solo nota crédito; vacío = la venta no tenía reembolsos (QUI-1370). */
   refundAnswers?: NoteRefundAnswer[] | null;
 }): CreateCreditNoteDto {
   const { invoice, scope, conceptCode, conceptLabel, reason, selections } = params;
@@ -298,7 +298,7 @@ export function buildNotePayload(params: {
     // documento. Sin esto, un motivo más largo que 500 caracteres se perdía
     // en silencio — `reason` lo recortaba y nada más lo recogía completo.
     notes: buildNoteText(conceptCode, conceptLabel, reason),
-    ...(params.refundAnswers?.length ? { refund_answers: params.refundAnswers } : {}),
+    ...(params.refundAnswers ? { refund_answers: params.refundAnswers } : {}),
   };
 
   if (scope === 'total') {

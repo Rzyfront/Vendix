@@ -1916,6 +1916,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esas unidades ya se devolvieron en un reembolso. Marca que la nota lo incluye o corrige las cantidades.',
   INVOICING_NOTE_REFUND_003:
     'Otra nota crédito ya incluye este reembolso. Si falta una parte, crea la nota desde la factura.',
+  INVOICING_NOTE_REFUND_004:
+    'La nota no tiene ningún producto de ese reembolso. Desmárcalo o agrega esos productos a la nota.',
   INVOICING_REFUND_UNCONFIRMED_001:
     'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   INVOICING_NOTE_LIMIT_001:

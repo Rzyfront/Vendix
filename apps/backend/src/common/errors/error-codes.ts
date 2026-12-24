@@ -5120,6 +5120,12 @@ export const ErrorCodes = {
     devMessage:
       'Otra nota crédito ya incluye este reembolso. Si falta una parte, crea la nota desde la factura.',
   },
+  INVOICING_NOTE_REFUND_004: {
+    code: 'INVOICING_NOTE_REFUND_004',
+    httpStatus: 422,
+    devMessage:
+      'La nota no tiene ningún producto de ese reembolso. Desmárcalo o agrega esos productos a la nota.',
+  },
   INVOICING_REFUND_UNCONFIRMED_001: {
     code: 'INVOICING_REFUND_UNCONFIRMED_001',
     httpStatus: 409,

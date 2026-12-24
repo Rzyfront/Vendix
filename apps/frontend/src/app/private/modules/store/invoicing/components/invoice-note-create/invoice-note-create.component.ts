@@ -1197,7 +1197,9 @@ export class InvoiceNoteCreateComponent {
       conceptLabel: chosen.label,
       reason: this.formValue().reason ?? '',
       selections: this.selections(),
-      refundAnswers: this.noteType() === 'credit' ? this.refundAnswers() : null,
+      // Vacío = no había reembolsos que preguntar: si aparece uno mientras la
+      // nota está abierta, el servidor lo avisa y aquí se pregunta.
+      refundAnswers: this.noteType() === 'credit' ? (this.refundAnswers() ?? []) : null,
     });
     this.pendingCreate = {
       relatedInvoiceId: this.source().id,

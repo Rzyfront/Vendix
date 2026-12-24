@@ -265,7 +265,7 @@ const build = () => {
     account_code: null,
   });
 
-  const invoice = async (id: number, opts: { base?: number; self?: number; status?: string; units?: number } = {}) => {
+  const invoice = async (id: number, opts: { base?: number; self?: number; status?: string; units?: number; parts?: Record<number, number> } = {}) => {
     const base = opts.base ?? 1000;
     const total = money(base * 1.19);
     t.invoices.push({
@@ -279,7 +279,7 @@ const build = () => {
       tax_amount: money(base * 0.19),
       invoice_taxes: [{ tax_type: 'iva', tax_amount: money(base * 0.19), tax_rate: 19 }],
       created_at: tick(),
-      invoice_items: items({ [A]: total / 2, [B]: total / 2 }, opts.units),
+      invoice_items: items(opts.parts ?? { [A]: total / 2, [B]: total / 2 }, opts.units),
     });
     return service.onInvoiceValidated({
       invoice_id: id,
@@ -1443,6 +1443,21 @@ describe('La nota crédito dice qué reembolsos incluye (QUI-1370)', () => {
     await ctx.refund(32, 200, { units: 2 });
     expectDeducted(ctx, 300, 300, 'venta a crédito');
   });
+
+  for (const later of [
+    { name: '«Es otra devolución»: 1 + 5 + 2', included: false, base: 800 },
+    { name: 'incluye el primero: 5 + 2', included: true, base: 700 },
+  ]) {
+    it(`nota de 5 y otro reembolso de 2 después → descuenta $${later.base} (${later.name})`, async () => {
+      const ctx = build();
+      ctx.creditSale();
+      await ctx.invoice(10, { units: 10, parts: { [A]: 1190 } });
+      await ctx.refund(31, 100, { units: 1 });
+      await ctx.note(20, 500, { units: 5, answers: { 31: later.included } });
+      await ctx.refund(32, 200, { units: 2 });
+      expectDeducted(ctx, later.base, 300, 'venta a crédito');
+    });
+  }
 });
 
 describe('Autorretención: se reversa hasta lo devuelto acumulado (QUI-1244)', () => {
