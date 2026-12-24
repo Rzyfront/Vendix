@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { RegisteredTool } from '../interfaces/tool.interface';
 import { S3Service } from '../../../common/services/s3.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { DEFAULT_STORE_TIMEZONE } from '@common/utils/store-timezone.util';
 import { internalApiBase, internalAuthHeaders } from '../bridge/internal-http';
 
 export interface ReportingToolDeps {
@@ -287,6 +288,17 @@ export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   },
 };
 
+/**
+ * Reportes contables: se piden por periodo fiscal, no solo por fechas. `read` es
+ * la herramienta que los lee para conversar.
+ */
+const FISCAL_PERIOD_REPORTS: Record<string, { read: string }> = {
+  'trial-balance': { read: 'get_trial_balance' },
+  'balance-sheet': { read: 'get_balance_sheet' },
+  'income-statement': { read: 'get_income_statement' },
+  'general-ledger': { read: 'get_account_ledger' },
+};
+
 const REPORT_IDS = Object.keys(REPORT_CATALOG);
 
 function guidedError(error: string, nextStep: string): string {
@@ -348,11 +360,178 @@ function undeclaredQueryParams(body: string): string[] {
   );
 }
 
+interface FiscalPeriodRow {
+  id: number;
+  name: string;
+  start_date: string;
+  end_date: string;
+}
+
+interface AccountRow {
+  id: number;
+  code: string;
+  name: string;
+  accepts_entries?: boolean;
+}
+
+type ExportQuery =
+  | {
+      ok: true;
+      params: Record<string, string | number | undefined>;
+      /** Qué cubre el archivo, para decirlo al entregarlo. */
+      scope?: Record<string, unknown>;
+      /** Sufijo del nombre del archivo cuando no son las fechas pedidas. */
+      suffix?: string;
+    }
+  | { ok: false; body: string };
+
+/** Lectura interna con el token de la persona; `body` es el error guiado. */
+async function readInternal<T>(
+  path: string,
+  params: Record<string, string | number | undefined>,
+  what: string,
+): Promise<{ ok: true; data: T[] } | { ok: false; body: string }> {
+  const response = await fetch(buildUrl(path, params), {
+    method: 'GET',
+    headers: internalAuthHeaders(),
+  });
+  if (!response.ok) {
+    return {
+      ok: false,
+      body: guidedError(
+        `No pude leer ${what}: respondió ${response.status}.`,
+        response.status === 403
+          ? `La persona no tiene permiso para ver ${what}. Explícaselo en vez de reintentar.`
+          : 'Inténtalo de nuevo una sola vez.',
+      ),
+    };
+  }
+  const payload = (await response.json()) as { data?: T[] };
+  return { ok: true, data: payload?.data ?? [] };
+}
+
+/**
+ * Lo que exige `ReportQueryDto`: el periodo fiscal y, en el libro mayor, la
+ * cuenta. El reporte solo suma asientos de UN periodo, así que un rango que
+ * cruza varios se rechaza: el archivo saldría incompleto sin decirlo.
+ */
+async function accountingExportQuery(
+  reportId: string,
+  args: Record<string, any>,
+): Promise<ExportQuery> {
+  const fail = (error: string, nextStep: string): ExportQuery => ({
+    ok: false,
+    body: guidedError(error, nextStep),
+  });
+  const from = args.date_from ? String(args.date_from) : undefined;
+  const to = args.date_to ? String(args.date_to) : undefined;
+  if ([from, to].some((d) => d !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(d))) {
+    return fail('Las fechas no son válidas.', 'Usa el formato YYYY-MM-DD.');
+  }
+  const accountCode = String(args.account_code ?? '').trim();
+  const needsAccount = reportId === 'general-ledger';
+  if (needsAccount && !/^\d{1,10}$/.test(accountCode)) {
+    return fail(
+      'El libro mayor se descarga cuenta por cuenta y falta decir cuál.',
+      'Pregunta la cuenta, busca su código con find_puc_account y repite con account_code.',
+    );
+  }
+
+  const periods = await readInternal<FiscalPeriodRow>(
+    'store/accounting/fiscal-periods',
+    {},
+    'los periodos fiscales',
+  );
+  if (!periods.ok) return periods;
+  if (!periods.data.length) {
+    return fail(
+      'La tienda no tiene periodos fiscales creados, así que no hay reporte contable que descargar.',
+      'Dile que se crean en Contabilidad → Periodos fiscales.',
+    );
+  }
+  const day = (value: string) => String(value).slice(0, 10);
+  const describe = (p: FiscalPeriodRow) =>
+    `${p.name} (${day(p.start_date)} a ${day(p.end_date)})`;
+  const available = `Periodos disponibles: ${periods.data.slice(0, 12).map(describe).join(', ')}.`;
+
+  // El balance general es una foto acumulada al cierre: solo cuenta su corte.
+  const isSnapshot = reportId === 'balance-sheet';
+  const last = to ??
+    from ??
+    new Date().toLocaleDateString('en-CA', { timeZone: DEFAULT_STORE_TIMEZONE });
+  const first = isSnapshot ? last : (from ?? last);
+  const period = periods.data.find(
+    (p) => day(p.start_date) <= first && last <= day(p.end_date),
+  );
+  if (!period) {
+    const covered = (d: string) =>
+      periods.data.some((p) => day(p.start_date) <= d && d <= day(p.end_date));
+    return first !== last && covered(first) && covered(last)
+      ? fail(
+          `De ${first} a ${last} hay más de un periodo fiscal y este reporte sale de a uno.`,
+          `Ofrece un archivo por periodo y repite con las fechas de cada uno. ${available}`,
+        )
+      : fail(
+          `Ningún periodo fiscal cubre ${first === last ? last : `de ${first} a ${last}`}.`,
+          `Pregunta qué periodo quiere. ${available}`,
+        );
+  }
+
+  let account: AccountRow | undefined;
+  if (needsAccount) {
+    // Ordenadas por código: la exacta, si existe, llega de primera.
+    const accounts = await readInternal<AccountRow>(
+      'store/accounting/chart-of-accounts',
+      { code_prefixes: accountCode, limit: 1 },
+      'el plan de cuentas',
+    );
+    if (!accounts.ok) return accounts;
+    account = accounts.data.find((a) => a.code === accountCode);
+    if (!account) {
+      return fail(
+        `No existe la cuenta ${accountCode} en el plan de cuentas.`,
+        'Busca el código correcto con find_puc_account.',
+      );
+    }
+    if (account.accepts_entries === false) {
+      return fail(
+        `La cuenta ${account.code} ${account.name} agrupa otras y no tiene movimientos propios.`,
+        'Pide una de sus subcuentas, o descarga la cuenta con todas sus subcuentas con export_subsidiary_ledger.',
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    params: {
+      fiscal_period_id: period.id,
+      ...(isSnapshot ? {} : { date_from: from, date_to: to }),
+      account_id: account?.id,
+    },
+    scope: {
+      fiscal_period: period.name,
+      ...(isSnapshot
+        ? { corte: day(period.end_date) }
+        : { desde: from ?? day(period.start_date), hasta: to ?? day(period.end_date) }),
+      ...(account ? { cuenta: `${account.code} ${account.name}` } : {}),
+    },
+    suffix: [
+      ...(account ? [account.code] : []),
+      ...(isSnapshot
+        ? ['corte', day(period.end_date)]
+        : [from ?? day(period.start_date), 'a', to ?? day(period.end_date)]),
+    ].join('-'),
+  };
+}
+
 /** Topes que algunos endpoints aplican a `limit` sin avisar. */
 const SILENT_ENDPOINT_CAPS = [100, 200];
 
-/** Tope de `limit` de los DTO que rechazan páginas más grandes. */
-const STRICT_ENDPOINT_LIMIT = 100;
+/** El tope que un DTO estricto dice en su rechazo, o `null` si no fue por eso. */
+function rejectedLimitCap(body: string): number | null {
+  const cap = Number(/\blimit must not be greater than (\d+)/.exec(body)?.[1]);
+  return cap > 0 ? cap : null;
+}
 
 /** El total que declara el propio endpoint, o `null` si no lo dice. */
 function declaredTotal(meta: any): number | null {
@@ -425,6 +604,14 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
         const entry = REPORT_CATALOG[String(args.report_id)];
         if (!entry) return unknownReport(args.report_id);
 
+        const accounting = FISCAL_PERIOD_REPORTS[String(args.report_id)];
+        if (accounting) {
+          return guidedError(
+            `El reporte de ${entry.label} se lee por periodo fiscal y no por aquí.`,
+            `Usa ${accounting.read}, con las mismas fechas.`,
+          );
+        }
+
         const credential = requireCredential();
         if (!credential.ok) return credential.body;
 
@@ -457,6 +644,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
           if (response.status === 400) {
             detail = await response.text();
             const rejected = undeclaredQueryParams(detail);
+            const cap = rejectedLimitCap(detail);
             if (rejected.length && rejected.every((key) => key in params)) {
               for (const key of rejected) delete params[key];
               response = await fetch(buildUrl(entry.data, params), {
@@ -464,11 +652,8 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
                 headers: internalAuthHeaders(),
               });
               detail = undefined;
-            } else if (
-              /\blimit must not be greater than/.test(detail) &&
-              Number(params.limit) > STRICT_ENDPOINT_LIMIT
-            ) {
-              params.limit = STRICT_ENDPOINT_LIMIT;
+            } else if (cap !== null && Number(params.limit) > cap) {
+              params.limit = cap;
               response = await fetch(buildUrl(entry.data, params), {
                 method: 'GET',
                 headers: internalAuthHeaders(),
@@ -592,7 +777,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
       domain: 'reporting',
       readOnly: true,
       description:
-        'Genera el XLSX de un reporte y devuelve un enlace de descarga. Úsala SOLO cuando la persona pide explícitamente descargar o exportar el archivo ("descarga el XLSX", "expórtame las ventas"); para conversar sobre cifras o validar antes de actuar usa analyze_report. El archivo lo construye el propio endpoint de export, con las mismas columnas, totales y fechas en la zona horaria de la tienda que el módulo de Reportes. El enlace vence en 15 minutos: dilo al entregarlo. En turnos Vex, encadena con vex_render_file pasando s3_key (nunca download_url) para mostrar el archivo como bloque descargable: una URL firmada vence y jamás se persiste en un bloque. Descarga los reportes que tienen exportación en el módulo de Reportes, incluidos los fiscales (resumen de impuestos) y los de nómina (resumen, por empleado y provisiones); el balance de prueba, los estados financieros y el libro mayor no tienen descarga. Los asientos y el libro auxiliar se exportan con export_journal_entries y export_subsidiary_ledger.',
+        'Genera el XLSX de un reporte y devuelve un enlace de descarga. Úsala SOLO cuando la persona pide explícitamente descargar o exportar el archivo ("descarga el XLSX", "expórtame las ventas"); para conversar sobre cifras o validar antes de actuar usa analyze_report. El archivo lo construye el propio endpoint de export, con las mismas columnas, totales y fechas en la zona horaria de la tienda que el módulo de Reportes. El enlace vence en 15 minutos: dilo al entregarlo. En turnos Vex, encadena con vex_render_file pasando s3_key (nunca download_url) para mostrar el archivo como bloque descargable: una URL firmada vence y jamás se persiste en un bloque. Descarga los reportes que tienen exportación en el módulo de Reportes, incluidos los fiscales (resumen de impuestos) y los de nómina (resumen, por empleado y provisiones); también el balance de prueba, el balance general, el estado de resultados y el libro mayor, un periodo fiscal por archivo (el libro mayor pide además account_code). Los asientos y el libro auxiliar se exportan con export_journal_entries y export_subsidiary_ledger.',
       parameters: {
         type: 'object',
         properties: {
@@ -608,6 +793,11 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
           date_to: {
             type: 'string',
             description: 'Fecha final del rango, formato YYYY-MM-DD.',
+          },
+          account_code: {
+            type: 'string',
+            description:
+              'Código PUC de la cuenta. Solo para general-ledger, donde es obligatorio.',
           },
         },
         required: ['report_id'],
@@ -628,13 +818,19 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
         const credential = requireCredential();
         if (!credential.ok) return credential.body;
 
-        const url = buildUrl(entry.export, {
-          date_from: args.date_from as string | undefined,
-          date_to: args.date_to as string | undefined,
-        });
-
         try {
-          const response = await fetch(url, {
+          const query: ExportQuery = FISCAL_PERIOD_REPORTS[reportId]
+            ? await accountingExportQuery(reportId, args)
+            : {
+                ok: true,
+                params: {
+                  date_from: args.date_from as string | undefined,
+                  date_to: args.date_to as string | undefined,
+                },
+              };
+          if (query.ok === false) return query.body;
+
+          const response = await fetch(buildUrl(entry.export, query.params), {
             method: 'GET',
             headers: internalAuthHeaders({
               // The export endpoints answer a binary stream, not the JSON envelope.
@@ -671,7 +867,9 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
 
           const context = RequestContextService.getContext();
           const storeId = context?.store_id ?? 0;
-          const fileName = `${reportId}${args.date_from ? `-${args.date_from}` : ''}${args.date_to ? `-a-${args.date_to}` : ''}.xlsx`;
+          const fileName = query.suffix
+            ? `${reportId}-${query.suffix}.xlsx`
+            : `${reportId}${args.date_from ? `-${args.date_from}` : ''}${args.date_to ? `-a-${args.date_to}` : ''}.xlsx`;
           const key = `vexi-reports/stores/${storeId}/${randomUUID()}-${fileName}`;
 
           await s3.uploadFile(
@@ -685,12 +883,13 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
           return JSON.stringify({
             report: entry.label,
             report_id: reportId,
+            ...(query.scope ? { cubre: query.scope } : {}),
             file_name: fileName,
             size_kb: Math.round(buffer.length / 1024),
             s3_key: key,
             download_url: signedUrl,
             expires_in_minutes: Math.round(LINK_TTL_SECONDS / 60),
-            note: 'Entrégale el enlace tal cual, di de qué reporte es y avísale que vence en 15 minutos. No describas el contenido: no lo leíste, solo lo generaste. En turnos Vex, muestra el archivo con vex_render_file pasando s3_key; nunca persistas download_url en un bloque porque vence.',
+            note: 'Entrégale el enlace tal cual, di de qué reporte es y avísale que vence en 15 minutos. Si viene «cubre», di qué periodo y fechas cubre. No describas el contenido: no lo leíste, solo lo generaste. En turnos Vex, muestra el archivo con vex_render_file pasando s3_key; nunca persistas download_url en un bloque porque vence.',
           });
         } catch (error: any) {
           logger.warn(

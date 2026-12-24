@@ -6,6 +6,9 @@ import {
   REPORT_CATALOG,
   ReportingToolDeps,
 } from './reporting.tools';
+import { ValidationPipe } from '@nestjs/common';
+import { ReportQueryDto } from '../../../domains/store/accounting/reports/dto/report-query.dto';
+import { QueryAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/query-account.dto';
 import { RegisteredTool } from '../interfaces/tool.interface';
 
 /**
@@ -464,6 +467,140 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       expect(answer.error).toContain('no tiene descarga XLSX');
       expect(fetchMock).not.toHaveBeenCalled();
       expect(deps.s3.uploadFile).not.toHaveBeenCalled();
+    });
+
+    describe('reportes contables: por periodo fiscal, contra el DTO real', () => {
+      const month = (id: number, name: string, start: string, end: string) => ({
+        id,
+        name,
+        start_date: `${start}T00:00:00.000Z`,
+        end_date: `${end}T00:00:00.000Z`,
+      });
+      const PERIODS = [
+        month(12, 'Diciembre 2026', '2026-12-01', '2026-12-31'),
+        month(11, 'Noviembre 2026', '2026-11-01', '2026-11-30'),
+      ];
+      const CASH = { id: 900, code: '110505', name: 'Caja general', accepts_entries: true };
+      const pipe = new ValidationPipe({
+        transform: true,
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transformOptions: { enableImplicitConversion: true },
+      });
+      const validate = (url: URL, metatype: any) =>
+        pipe.transform(Object.fromEntries(url.searchParams), { type: 'query', metatype });
+
+      /** Responde como los endpoints: valida cada consulta con su DTO. */
+      let received: any;
+      const serve = (accounts: unknown[] = [CASH], periods: unknown[] = PERIODS) => {
+        received = undefined;
+        fetchMock.mockImplementation(async (url: URL) => {
+          if (url.pathname.endsWith('/fiscal-periods')) return jsonResponse({ data: periods });
+          if (url.pathname.endsWith('/chart-of-accounts')) {
+            await validate(url, QueryAccountDto);
+            return jsonResponse({ data: accounts });
+          }
+          received = await validate(url, ReportQueryDto);
+          return binaryResponse(Buffer.alloc(1024, 7));
+        });
+      };
+      const ask = (args: Record<string, any>) => run(buildTools().tools, 'export_report', args);
+      const NOVEMBER = { date_from: '2026-11-01', date_to: '2026-11-30' };
+
+      it.each(['trial-balance', 'income-statement'])('%s: envía el periodo y las fechas', async (id) => {
+        serve();
+        const answer = await ask({ report_id: id, ...NOVEMBER });
+        expect(answer.error).toBeUndefined();
+        expect(answer.s3_key).toContain(id);
+        expect(received).toMatchObject({ fiscal_period_id: 11, ...NOVEMBER });
+        expect(answer.cubre).toEqual({
+          fiscal_period: 'Noviembre 2026',
+          desde: '2026-11-01',
+          hasta: '2026-11-30',
+        });
+      });
+
+      it('balance general: acumulado al cierre, dice el corte real', async () => {
+        serve();
+        const answer = await ask({
+          report_id: 'balance-sheet',
+          date_from: '2026-01-01',
+          date_to: '2026-11-15',
+        });
+        expect(received.fiscal_period_id).toBe(11);
+        expect(received.date_to).toBeUndefined();
+        expect(answer.cubre).toEqual({ fiscal_period: 'Noviembre 2026', corte: '2026-11-30' });
+        expect(answer.file_name).toBe('balance-sheet-corte-2026-11-30.xlsx');
+      });
+
+      it('libro mayor: resuelve la cuenta por su código', async () => {
+        serve();
+        const answer = await ask({
+          report_id: 'general-ledger',
+          account_code: '110505',
+          ...NOVEMBER,
+        });
+        expect(received).toMatchObject({ fiscal_period_id: 11, account_id: 900 });
+        expect(answer.cubre.cuenta).toBe('110505 Caja general');
+      });
+
+      it('libro mayor sin cuenta: la pide, sin tocar la red', async () => {
+        serve();
+        const answer = await ask({ report_id: 'general-ledger', ...NOVEMBER });
+        expect(answer.next_step).toContain('account_code');
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['que no existe', [{ ...CASH, id: 1, code: '11050501' }], 'No existe la cuenta'],
+        ['que agrupa otras', [{ ...CASH, accepts_entries: false }], 'agrupa otras'],
+      ])('libro mayor con una cuenta %s: no descarga', async (_name, accounts, message) => {
+        serve(accounts);
+        const answer = await ask({
+          report_id: 'general-ledger',
+          account_code: '110505',
+          ...NOVEMBER,
+        });
+        expect(answer.error).toContain(message);
+        expect(received).toBeUndefined();
+      });
+
+      it('un rango de varios periodos no sale incompleto en silencio', async () => {
+        serve();
+        const answer = await ask({
+          report_id: 'income-statement',
+          date_from: '2026-11-01',
+          date_to: '2026-12-31',
+        });
+        expect(answer.error).toContain('más de un periodo');
+        expect(answer.next_step).toContain('Noviembre 2026 (2026-11-01 a 2026-11-30)');
+        expect(received).toBeUndefined();
+      });
+
+      it('fechas sin periodo, o tienda sin periodos: lo dice y no descarga', async () => {
+        serve();
+        const outside = await ask({ report_id: 'trial-balance', date_to: '2025-03-31' });
+        expect(outside.error).toContain('Ningún periodo fiscal cubre 2025-03-31');
+        serve([CASH], []);
+        const none = await ask({ report_id: 'trial-balance', ...NOVEMBER });
+        expect(none.error).toContain('no tiene periodos fiscales');
+        expect(received).toBeUndefined();
+      });
+
+      it('sin permiso para los periodos: lo explica', async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ message: 'Forbidden' }, 403));
+        const answer = await ask({ report_id: 'trial-balance', ...NOVEMBER });
+        expect(answer.next_step).toContain('no tiene permiso');
+      });
+
+      it('analyze_report manda a la herramienta que sí los lee', async () => {
+        const answer = await run(buildTools().tools, 'analyze_report', {
+          report_id: 'trial-balance',
+          ...NOVEMBER,
+        });
+        expect(answer.next_step).toContain('get_trial_balance');
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
     });
 
     it('(a) sad: report_id desconocido → error y cero fetch', async () => {
