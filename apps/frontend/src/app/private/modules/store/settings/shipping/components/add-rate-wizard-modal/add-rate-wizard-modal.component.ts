@@ -481,14 +481,14 @@ export class AddRateWizardModalComponent implements OnInit {
   get minLabel(): string {
     const type = this.rate_form.get('type')?.value;
     if (type === 'weight_based') return 'Peso Mínimo';
-    if (type === 'price_based') return 'Compra Mínima';
+    if (type === 'price_based' || type === 'free') return 'Compra Mínima';
     return 'Valor Mínimo';
   }
 
   get maxLabel(): string {
     const type = this.rate_form.get('type')?.value;
     if (type === 'weight_based') return 'Peso Máximo';
-    if (type === 'price_based') return 'Compra Máxima';
+    if (type === 'price_based' || type === 'free') return 'Compra Máxima';
     return 'Valor Máximo';
   }
 
@@ -497,8 +497,10 @@ export class AddRateWizardModalComponent implements OnInit {
     const type = values.type as ShippingRateType;
     const base = values.base_cost || 0;
     const variable = values.per_unit_cost || 0;
-    const min = values.min_val;
-    const max = values.max_val;
+    // `app-input` deja '' al vaciar el campo: también es «sin límite».
+    const bound = (value: unknown) => (value === '' || value === undefined ? null : value);
+    const min = bound(values.min_val);
+    const max = bound(values.max_val);
     const free = values.free_shipping_threshold;
 
     let text = '';
@@ -513,8 +515,9 @@ export class AddRateWizardModalComponent implements OnInit {
       }
     }
 
-    if (min !== null || max !== null) {
-      const unit = type === 'weight_based' ? 'kg' : (type === 'price_based' ? '$' : '');
+    // «Tarifa plana» no tiene condición: el cotizador ignora mínimo y máximo.
+    if (type !== 'flat' && (min !== null || max !== null)) {
+      const unit = type === 'weight_based' ? 'kg' : '$';
       const minText = min !== null ? `${unit}${min}` : 'el inicio';
       const maxText = max !== null ? `${unit}${max}` : 'el infinito';
       text += `, siempre que el pedido esté entre <strong>${minText}</strong> y <strong>${maxText}</strong>`;
@@ -638,6 +641,8 @@ export class AddRateWizardModalComponent implements OnInit {
   }
 
   selectRateType(type: string): void {
+    // Tocar el tipo ya elegido no borra las condiciones de la tarifa.
+    if (type === this.rate_form.controls.type.value) return;
     this.rate_form.patchValue({ type });
     if (type === 'free') {
       this.rate_form.patchValue({

@@ -150,7 +150,7 @@
           </div>
         }
 
-        @if (rate_form.get('type')?.value === 'weight_based' || rate_form.get('type')?.value === 'price_based') {
+        @if (rate_form.get('type')?.value !== 'flat') {
           @if (rate_form.get('type')?.value === 'weight_based') {
             <div class="form-field">
               <label class="form-label">Costo por Kg Extra</label>

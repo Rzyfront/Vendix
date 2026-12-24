@@ -9,6 +9,7 @@ import {
 } from './add-rate-wizard-modal.component';
 import { ShippingMethodsService } from '../../services/shipping-methods.service';
 import { ToastService } from '../../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import {
   CreateRateDto,
   ShippingRate,
@@ -74,6 +75,16 @@ describe('AddRateWizardModalComponent — impuesto del envío', () => {
       providers: [
         { provide: ShippingMethodsService, useValue: service },
         { provide: ToastService, useValue: toast },
+        // Solo lo usa la prueba que pinta la plantilla.
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            format: (n: number) => `$${n}`,
+            loadCurrency: () => Promise.resolve(null),
+            currencyDecimals: () => 0,
+            currencyFormatStyle: () => 'comma_dot',
+          },
+        },
       ],
     });
 
@@ -302,6 +313,52 @@ describe('AddRateWizardModalComponent — impuesto del envío', () => {
     expect(c.strategySummary).toContain('gratis');
     c.onSubmit();
     expect(lastCreateDto().free_shipping_threshold).toBe(0);
+  });
+
+  describe('«Gratis» con compra mínima', () => {
+    const rate = {
+      id: 90,
+      shipping_zone_id: zone.id,
+      shipping_method_id: 7,
+      type: 'free',
+      base_cost: 0,
+      min_val: '50000' as unknown as number,
+      is_active: true,
+    } as ShippingRate;
+
+    it('tocar «Gratis» otra vez conserva el mínimo', () => {
+      const c = build(rate);
+      c.selectRateType('free');
+      expect(c.minLabel).toBe('Compra Mínima');
+      expect(c.strategySummary).toContain('$50000');
+      c.onSubmit();
+      expect(service.updateRate.calls.mostRecent().args[1].min_val).toBe(50000);
+    });
+
+    it('el mínimo se puede cambiar y quitar', () => {
+      const c = build(rate);
+      c.rate_form.patchValue({ min_val: 80000 });
+      c.onSubmit();
+      expect(service.updateRate.calls.mostRecent().args[1].min_val).toBe(80000);
+
+      c.rate_form.patchValue({ min_val: '' as unknown as number });
+      expect(c.strategySummary).not.toContain('siempre que');
+      c.onSubmit();
+      expect(service.updateRate.calls.mostRecent().args[1].min_val).toBeNull();
+    });
+
+    it('la ventana muestra los campos de mínimo y máximo', () => {
+      build(rate);
+      const fixture = TestBed.createComponent(AddRateWizardModalComponent);
+      fixture.componentRef.setInput('method_id', 7);
+      fixture.componentRef.setInput('existing_zones', [zone]);
+      fixture.componentRef.setInput('edit_rate', rate);
+      fixture.detectChanges();
+      const text = document.body.textContent + fixture.nativeElement.textContent;
+      expect(text).toContain('Compra Mínima');
+      expect(text).toContain('Compra Máxima');
+      fixture.destroy();
+    });
   });
 
   it('el costo variable solo se anuncia y se guarda en «Por peso»', () => {
