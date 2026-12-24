@@ -437,7 +437,7 @@ export function createCashRegisterTools(
           },
           cash_register_id: {
             type: 'number',
-            description: 'ID de la caja.',
+            description: 'ID de la caja (sale de list_cash_registers).',
           },
           date_from: { type: 'string', description: 'Desde (YYYY-MM-DD).' },
           date_to: { type: 'string', description: 'Hasta (YYYY-MM-DD).' },
@@ -673,7 +673,7 @@ export function createCashRegisterTools(
       parameters: {
         type: 'object',
         properties: {
-          cash_register_id: { type: 'number', description: 'ID de la caja.' },
+          cash_register_id: { type: 'number', description: 'ID de la caja (sale de list_cash_registers).' },
           opening_amount: {
             type: 'number',
             description: 'Base inicial en efectivo (cero o más).',

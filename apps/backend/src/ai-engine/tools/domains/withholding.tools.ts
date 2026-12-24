@@ -539,7 +539,7 @@ export function createWithholdingTools(
           },
           concept_id: {
             type: 'number',
-            description: 'Filtra por concepto de retención.',
+            description: 'Filtra por concepto de retención (sale de list_withholding_concepts).',
           },
           include_stats: {
             type: 'boolean',

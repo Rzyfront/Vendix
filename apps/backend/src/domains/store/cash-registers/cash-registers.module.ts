@@ -10,6 +10,9 @@ import { SettingsModule } from '../settings/settings.module';
 import { SettingsService } from '../settings/settings.service';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createCashRegisterTools } from '../../../ai-engine/tools/domains/cash-register.tools';
+import { createCashRegisterListTools } from '../../../ai-engine/tools/domains/store-lists.tools';
+import { StoreLookupsService } from '../../../ai-engine/store-lookups.service';
+import { StoreModuleGateService } from '../../../common/access/store-module-gate.service';
 
 @Module({
   imports: [
@@ -31,6 +34,9 @@ export class CashRegistersModule implements OnModuleInit {
     private readonly toolRegistry: AIToolRegistry,
     private readonly sessions: SessionsService,
     private readonly movements: MovementsService,
+    private readonly cashRegisters: CashRegistersService,
+    private readonly storeLookups: StoreLookupsService,
+    private readonly storeModuleGate: StoreModuleGateService,
   ) {}
 
   onModuleInit(): void {
@@ -38,6 +44,13 @@ export class CashRegistersModule implements OnModuleInit {
       createCashRegisterTools({
         sessionsService: this.sessions,
         movementsService: this.movements,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createCashRegisterListTools({
+        cashRegistersService: this.cashRegisters,
+        lookups: this.storeLookups,
+        moduleGate: this.storeModuleGate,
       }),
     );
   }

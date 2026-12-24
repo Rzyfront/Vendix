@@ -1728,7 +1728,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           store_payment_method_id: {
             type: 'number',
             description:
-              'Método de pago de la tienda (el mismo id del checkout/POS).',
+              'Método de pago de la tienda (sale de list_payment_methods).',
           },
           payment_type: {
             type: 'string',

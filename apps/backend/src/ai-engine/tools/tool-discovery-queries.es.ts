@@ -7,6 +7,7 @@ import { CRM_INSIGHTS_DISCOVERY_QUERIES_ES } from './domains/crm-insights.discov
 import { HELP_DISCOVERY_QUERIES_ES } from './domains/help.discovery.es';
 import { CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES } from './domains/crm-tasks-campaigns.discovery.es';
 import { BULK_IMPORT_DISCOVERY_QUERIES_ES } from './domains/bulk-import.discovery.es';
+import { STORE_LISTS_DISCOVERY_QUERIES_ES } from './domains/store-lists.discovery.es';
 
 /**
  * Consultas sintéticas versionadas (español colombiano) con las que un comerciante pide
@@ -498,6 +499,7 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'agregame un producto nuevo con su código de barras',
   ],
   create_promotion: [
+    'Deja lista y activa una promo del 15 % en bebidas para el fin de semana',
     'Crea una promoción de descuento del 10% para la próxima semana.',
     'Quiero armar una promo de monto fijo, por ejemplo 5000 pesos de rebaja.',
     'Registra una promoción que empiece el 1 de julio y termine el 31.',
@@ -516,6 +518,26 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Oe, agregue la cuenta de ingresos por domicilios al plan',
     'Quiero crear la cuenta del PUC y que reciba movimientos',
     'Monte una cuenta nueva con su papá, que sea hija de la 4135',
+  ],
+  create_purchase_orders: [
+    'Pide lo que se está agotando a cada proveedor',
+    'Hazme los pedidos de la semana',
+    'Arma las órdenes de compra de lo que está por acabarse',
+    'Qué me falta y pídeselo a los proveedores',
+    'Prepárame el surtido de lo que está en el mínimo',
+    'Te dicto una lista para comprar, sepárala por proveedor',
+    'Crea las órdenes en borrador para varios proveedores',
+    'Repón todo lo que tiene poco stock',
+  ],
+  create_recipes: [
+    'Móntame las recetas de estos platos',
+    'Te paso cinco recetas con sus ingredientes, créalas',
+    'Agrega las recetas del menú nuevo de una vez',
+    'Cada hamburguesa lleva 150 gramos de carne y un pan, y el perro lleva',
+    'Crea varias recetas con cantidades en kilos y litros',
+    'Pon los ingredientes de todos los jugos',
+    'Quiero que al vender estos platos se descuenten los insumos',
+    'Carga las recetas que tengo en esta lista',
   ],
   create_quotation: [
     'Hágame una cotización para un cliente con esos productos.',
@@ -2752,6 +2774,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Mande la coti al correo del cliente',
     'Envía la cotización guardada',
   ],
+  set_prices: [
+    'Súbele 8 % a todo lo de aseo y redondea a cientos',
+    'Cambia los precios de estos productos',
+    'Te paso la lista de precios nuevos',
+    'Baja quinientos pesos a todas las gaseosas',
+    'Sube los precios de la categoría bebidas',
+    'Actualiza varios precios a la vez',
+    'Pon en oferta con 15 % de descuento estos productos',
+    'El proveedor subió, ajústame todos los precios un 5 por ciento',
+  ],
   set_product_promotions: [
     'oe, meteme ese producto en la promo de navidad',
     'quitale la promoción al shampoo ese, ya no va más',
@@ -3545,4 +3577,5 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
   ...CRM_INSIGHTS_DISCOVERY_QUERIES_ES,
   ...DOCUMENTS_DISCOVERY_QUERIES_ES,
   ...BULK_IMPORT_DISCOVERY_QUERIES_ES,
+  ...STORE_LISTS_DISCOVERY_QUERIES_ES,
 };

@@ -106,6 +106,10 @@ import { FixedAssetCategoriesController } from './fixed-assets/fixed-asset-categ
 import { FixedAssetsService } from './fixed-assets/fixed-assets.service';
 import { FixedAssetCategoriesService } from './fixed-assets/fixed-asset-categories.service';
 import { DepreciationCalculatorService } from './fixed-assets/depreciation-calculator.service';
+import {
+  createBudgetListTools,
+  createFixedAssetCategoryTools,
+} from '../../../ai-engine/tools/domains/accounting-lists.tools';
 
 @Module({
   imports: [
@@ -226,6 +230,8 @@ export class AccountingModule implements OnModuleInit {
     private readonly consolidationService: ConsolidationService,
     private readonly s3: S3Service,
     private readonly storePrisma: StorePrismaService,
+    private readonly budgetsService: BudgetsService,
+    private readonly fixedAssetCategoriesService: FixedAssetCategoriesService,
   ) {}
 
   /**
@@ -274,6 +280,18 @@ export class AccountingModule implements OnModuleInit {
         reconciliationService: this.reconciliationService,
         reconciliationMatchingService: this.reconciliationMatchingService,
         consolidationService: this.consolidationService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createBudgetListTools({
+        budgetsService: this.budgetsService,
+        fiscalPeriodsService: this.fiscalPeriodsService,
+        chartOfAccountsService: this.chartOfAccountsService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createFixedAssetCategoryTools({
+        fixedAssetCategoriesService: this.fixedAssetCategoriesService,
       }),
     );
   }

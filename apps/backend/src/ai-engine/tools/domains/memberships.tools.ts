@@ -208,7 +208,7 @@ export function createMembershipTools(
             description: 'Estado de la membresía.',
           },
           customer_id: { type: 'number', description: 'ID del cliente.' },
-          plan_id: { type: 'number', description: 'ID del plan.' },
+          plan_id: { type: 'number', description: 'ID del plan (sale de list_membership_plans).' },
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
@@ -316,7 +316,7 @@ export function createMembershipTools(
             type: 'number',
             description: 'ID del cliente (socio).',
           },
-          plan_id: { type: 'number', description: 'ID del plan.' },
+          plan_id: { type: 'number', description: 'ID del plan (sale de list_membership_plans).' },
           period_start: {
             type: 'string',
             description: 'Inicio del periodo (YYYY-MM-DD, opcional).',

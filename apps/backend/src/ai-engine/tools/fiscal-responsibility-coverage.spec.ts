@@ -56,6 +56,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // Fiscal y contable
   'ai-engine/tools/domains/accounting.tools.ts': 'fiscal',
   'ai-engine/tools/domains/finance-ops.tools.ts': 'fiscal',
+  // Presupuestos y categorías de activos fijos.
+  'ai-engine/tools/domains/accounting-lists.tools.ts': 'fiscal',
   'ai-engine/tools/domains/fiscal.tools.ts': 'fiscal',
   // FV1 · TV1: obligaciones, impuestos y asistente fiscal.
   'ai-engine/tools/domains/fiscal-vex.tools.ts': 'fiscal',
@@ -81,6 +83,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // El puente HTTP no declara: `write_endpoint` sobre una ruta fiscal o
   // contable siempre reconfirma por su ruta (`PlanApprovalService`).
   'ai-engine/tools/bridge/api-bridge.tools.ts': 'operation',
+  'ai-engine/tools/domains/bulk-purchase-orders.tools.ts': 'operation',
+  'ai-engine/tools/domains/bulk-recipes.tools.ts': 'operation',
   'ai-engine/tools/domains/capability-request.tools.ts': 'operation',
   'ai-engine/tools/domains/cash-register.tools.ts': 'operation',
   'ai-engine/tools/domains/catalog-taxonomy.tools.ts': 'operation',
@@ -111,7 +115,12 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/reservations.tools.ts': 'operation',
   'ai-engine/tools/domains/returns.tools.ts': 'operation',
   'ai-engine/tools/domains/services.tools.ts': 'operation',
+  'ai-engine/tools/domains/set-prices.tools.ts': 'operation',
   'ai-engine/tools/domains/shipping.tools.ts': 'operation',
+  // Listas de la tienda: categorías de gasto, cajas, habitaciones, estaciones…
+  'ai-engine/tools/domains/lodging-lists.tools.ts': 'operation',
+  'ai-engine/tools/domains/store-lists.tools.ts': 'operation',
+  'ai-engine/tools/domains/venue-lists.tools.ts': 'operation',
   'ai-engine/tools/domains/store-users.tools.ts': 'operation',
   'ai-engine/tools/domains/subscriptions.tools.ts': 'operation',
   'ai-engine/tools/domains/suppliers.tools.ts': 'operation',
@@ -139,6 +148,8 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   create_puc_account: 'standard',
   update_puc_account: 'standard',
   update_account_mapping: 'standard',
+  save_budgets: 'standard',
+  save_fixed_asset_categories: 'standard',
   reset_account_mappings: 'standard',
   retry_entry_failure: 'standard',
   // FV8 · TV8: importar asientos o saldos iniciales (quedan en borrador)
