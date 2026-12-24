@@ -24,7 +24,7 @@ import {
 } from './tabular-limits';
 import { TabularExtractorRegistry } from './tabular-extractors';
 import { countWorkbookRows, fingerprintInWorker } from './xlsx.extractor';
-import { zipTabularEntries } from './zip.extractor';
+import { productImagesTable, zipTabularEntries } from './zip.extractor';
 
 /** Same extension rule as `computeBulkFileFingerprint` (C4). */
 const SPREADSHEET_EXTENSION = /\.(xlsx|xlsm|xls|csv|ods)$/i;
@@ -234,6 +234,15 @@ async function countZip(
   buffer: Buffer,
   options: VerifyImportSourceOptions,
 ): Promise<{ tables: VerifiedTable[]; rows: number | null; lowerBound: boolean }> {
+  const images = productImagesTable(buffer);
+  if (images) {
+    const { table_key, locator, rows } = images;
+    return {
+      tables: [{ table_key, locator, rows: rows.length }],
+      rows: rows.length,
+      lowerBound: false,
+    };
+  }
   const tables: VerifiedTable[] = [];
   let rows = 0;
   let counted = false;
