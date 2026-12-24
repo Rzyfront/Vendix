@@ -68,10 +68,12 @@ import {
 import { TrmService } from './services/trm.service';
 import {
   DEFAULT_STORE_TIMEZONE,
+  fiscalDayFilter,
   fiscalIssueDate,
   localDateString,
   resolveOrganizationTimezone,
   resolveStoreTimezone,
+  resolveStoreTimezoneOrDefault,
 } from '../../../common/utils/store-timezone.util';
 import { resolveUneceUnitCode } from '../products/services/uom-uncefact.util';
 import {
@@ -1865,6 +1867,18 @@ export class InvoicingService {
     // que el usuario quiere. Un CUDS inexistente devuelve 200 con `data:[]`.
     const trimmed_cuds = cuds?.trim();
 
+    const issued_on =
+      date_from || date_to
+        ? fiscalDayFilter(
+            date_from,
+            date_to,
+            await resolveStoreTimezoneOrDefault(
+              this.prisma,
+              RequestContextService.getContext()?.store_id,
+            ),
+          )
+        : undefined;
+
     const where: Prisma.invoicesWhereInput = {
       ...(search && {
         OR: [
@@ -1889,12 +1903,8 @@ export class InvoicingService {
       ...(purchase_order_id && { purchase_order_id }),
       ...(trimmed_cuds && { cufe: trimmed_cuds }),
       // `date_to` solo también filtra (antes se ignoraba sin `date_from`).
-      ...((date_from || date_to) && {
-        issue_date: {
-          ...(date_from && { gte: new Date(date_from) }),
-          ...(date_to && { lte: new Date(date_to) }),
-        },
-      }),
+      // En AND: la búsqueda ya ocupa el `OR` de arriba.
+      ...(issued_on && { AND: [issued_on] }),
     };
 
     const [data, total] = await Promise.all([

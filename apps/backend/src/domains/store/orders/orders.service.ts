@@ -65,10 +65,19 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   DEFAULT_STORE_TIMEZONE,
+  isLocalRangeEnd,
+  localInstantFilter,
   resolveStoreTimezone,
-  zonedWallClockToUtc,
 } from '@common/utils/store-timezone.util';
 import { OrderStatsDto } from './dto/order-stats.dto';
+import { buildReportBuffer } from '@common/reports/report-builder';
+import { buildReportFilename } from '@common/reports/report-response.util';
+import {
+  MAX_ORDERS_EXPORT_ROWS,
+  ORDERS_EXPORT_SELECT,
+  orderExportColumns,
+  toOrderExportRow,
+} from './utils/orders-export.util';
 import { S3Service } from '@common/services/s3.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { OnEvent } from '@nestjs/event-emitter';
@@ -370,8 +379,6 @@ export function splitTaxSnapshotAcrossRates(
 }
 
 export { SORTABLE_COLUMNS, type SortableOrderColumn } from './dto/order-query.dto';
-
-const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * QUI-1063 — local projection of the `lodging_folio.reservation` read by
@@ -1422,44 +1429,33 @@ export class OrdersService {
    * (only `gte`, only `lte`, both or none). A date-only value (`YYYY-MM-DD`, the
    * bulk-operations date filter) is a CALENDAR day in the store timezone: from
    * local 00:00 to local 23:59:59.999, so «hoy a hoy» is the whole local day
-   * instead of the empty `[00:00Z, 00:00Z]`. A full ISO instant (the main list
-   * presets) is applied as is.
+   * instead of the empty `[00:00Z, 00:00Z]`; `YYYY-MM-DDTHH:mm` narrows it to
+   * that minute. A full ISO instant (other clients) is applied as is.
    */
   private async createdAtRange(
     date_from?: string,
     date_to?: string,
   ): Promise<Prisma.DateTimeFilter | undefined> {
     if (!date_from && !date_to) return undefined;
-    const isDateOnly = (v?: string) => !!v && DATE_ONLY_PATTERN.test(v);
     let tz = DEFAULT_STORE_TIMEZONE;
-    if (isDateOnly(date_from) || isDateOnly(date_to)) {
+    if (isLocalRangeEnd(date_from) || isLocalRangeEnd(date_to)) {
       const store_id = RequestContextService.getContext()?.store_id;
       if (store_id) tz = await resolveStoreTimezone(this.prisma, store_id);
     }
-    const bound = (v: string, endOfDay: boolean): Date => {
-      if (!isDateOnly(v)) return new Date(v);
-      const [y, m, d] = v.split('-').map(Number);
-      return endOfDay
-        ? zonedWallClockToUtc(y, m, d, 23, 59, 59, 999, tz)
-        : zonedWallClockToUtc(y, m, d, 0, 0, 0, 0, tz);
-    };
-    return {
-      ...(date_from && { gte: bound(date_from, false) }),
-      ...(date_to && { lte: bound(date_to, true) }),
-    };
+    return localInstantFilter(date_from, date_to, tz);
   }
 
-  async findAll(query: OrderQueryDto) {
+  /**
+   * Filters of the orders list. `findAll` and `exportReport` share it, so the
+   * Excel always holds the same orders as the screen.
+   */
+  private async listWhere(query: OrderQueryDto): Promise<Prisma.ordersWhereInput> {
     const {
-      page = 1,
-      limit = 10,
       search,
       status,
       customer_id,
       table_id,
       // store_id removed: StorePrismaService auto-scopes /store/* queries.
-      sort_by,
-      sort_order,
       date_from,
       date_to,
       channel,
@@ -1481,7 +1477,6 @@ export class OrdersService {
       has_customer,
       pending_balance,
     } = query;
-    const skip = (page - 1) * limit;
 
     // Context validation handled by StorePrismaService auto-scoping
     const createdAt = await this.createdAtRange(date_from, date_to);
@@ -1641,12 +1636,79 @@ export class OrdersService {
       ];
     }
 
-    const orderBy: Prisma.ordersOrderByWithRelationInput = {};
-    if (sort_by) {
-      orderBy[sort_by] = sort_order === 'desc' ? 'desc' : 'asc';
-    } else {
-      orderBy.created_at = 'desc';
+    return where;
+  }
+
+  /** Order of the list and of its Excel: the chosen column or newest first. */
+  private listOrderBy(query: OrderQueryDto): Prisma.ordersOrderByWithRelationInput {
+    const { sort_by, sort_order } = query;
+    if (!sort_by) return { created_at: 'desc' };
+    return { [sort_by]: sort_order === 'desc' ? 'desc' : 'asc' };
+  }
+
+  /** «Neto actual»: total minus completed refunds. Same figure on screen and Excel. */
+  private listNetTotal(order: {
+    grand_total: Prisma.Decimal | number | null;
+    refunds?: Array<
+      { amount: Prisma.Decimal | number } & Parameters<typeof refundedOnCancelledLines>[0][number]
+    >;
+  }) {
+    const refunds = order.refunds ?? [];
+    const refunded = refunds.reduce(
+      (sum, refund) => sum.plus(refund.amount),
+      new Prisma.Decimal(0),
+    );
+    const net = Prisma.Decimal.max(
+      new Prisma.Decimal(0),
+      new Prisma.Decimal(order.grand_total ?? 0)
+        .minus(refunded)
+        .plus(refundedOnCancelledLines(refunds).amount),
+    );
+    return { refunded, net, is_partially_refunded: refunded.gt(0) && net.gt(0) };
+  }
+
+  /**
+   * Excel of the filtered list: every order of the filters, not only the page.
+   * Above {@link MAX_ORDERS_EXPORT_ROWS} it refuses instead of truncating.
+   */
+  async exportReport(
+    query: OrderQueryDto,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const where = await this.listWhere(query);
+    const total = await this.prisma.orders.count({ where });
+    if (total === 0) throw new VendixHttpException(ErrorCodes.REPORT_EXPORT_EMPTY);
+    if (total > MAX_ORDERS_EXPORT_ROWS) {
+      throw new VendixHttpException(ErrorCodes.ORD_EXPORT_TOO_LARGE);
     }
+    const store_id = RequestContextService.getContext()?.store_id;
+    const tz = store_id
+      ? await resolveStoreTimezone(this.prisma, store_id)
+      : DEFAULT_STORE_TIMEZONE;
+    const orders = await this.prisma.orders.findMany({
+      where,
+      orderBy: [this.listOrderBy(query), { id: 'desc' }],
+      take: MAX_ORDERS_EXPORT_ROWS,
+      select: ORDERS_EXPORT_SELECT,
+    });
+    const rows = orders.map((order) => {
+      const { net, is_partially_refunded } = this.listNetTotal(order);
+      return toOrderExportRow(order, {
+        net_total: net.toNumber(),
+        pending_balance: computeOrderPendingBalance(order),
+        is_partially_refunded,
+      });
+    });
+    const buffer = await buildReportBuffer({
+      sheets: [{ name: 'Órdenes', tz, columns: orderExportColumns(rows), rows }],
+    });
+    return { buffer, filename: buildReportFilename('ordenes', { tz }) };
+  }
+
+  async findAll(query: OrderQueryDto) {
+    const { page = 1, limit = 10 } = query;
+    const skip = (page - 1) * limit;
+    const where = await this.listWhere(query);
+    const orderBy = this.listOrderBy(query);
 
     const [orders, total] = await Promise.all([
       this.prisma.orders.findMany({
@@ -1761,16 +1823,11 @@ export class OrdersService {
         );
         // The minimal payment projection is policy input, not a partial
         // Payment[] response that consumers could mistake for receipt data.
-        const completedRefundTotal = (order.refunds ?? []).reduce(
-          (sum, refund) => sum.plus(refund.amount),
-          new Prisma.Decimal(0),
-        );
-        const netTotal = Prisma.Decimal.max(
-          new Prisma.Decimal(0),
-          new Prisma.Decimal(order.grand_total ?? 0)
-            .minus(completedRefundTotal)
-            .plus(refundedOnCancelledLines(order.refunds ?? []).amount),
-        );
+        const {
+          refunded: completedRefundTotal,
+          net: netTotal,
+          is_partially_refunded,
+        } = this.listNetTotal(order);
         // Neither the policy-only payments nor raw refund rows are part of
         // the list contract. Project only the aggregate read model.
         const { payments: _policyPayments, refunds: _completedRefunds, ...listOrder } = order;
@@ -1793,7 +1850,7 @@ export class OrdersService {
             : {}),
           net_total: netTotal.toNumber(),
           completed_refund_amount: completedRefundTotal.toNumber(),
-          is_partially_refunded: completedRefundTotal.gt(0) && netTotal.gt(0),
+          is_partially_refunded,
           // QUI-1314 — lo que falta por cobrar (0 si está paga o anulada).
           pending_balance: computeOrderPendingBalance(order),
         };

@@ -47,6 +47,58 @@
         </div>
 
         <div class="range-main">
+          @if (openEnded()) {
+            <div class="range-ends" role="group" aria-label="Límites del rango">
+              <div class="range-end-field" [class.range-end-field--active]="activeEdge() === 'start'">
+                <button
+                  #startField
+                  type="button"
+                  class="range-end-field__pick"
+                  [attr.aria-pressed]="activeEdge() === 'start'"
+                  (click)="pickEdge('start')"
+                  data-testid="date-range-pick-start"
+                >
+                  <span>Desde</span>
+                  <strong>{{ startLabel() }}</strong>
+                </button>
+                @if (start()) {
+                  <button
+                    type="button"
+                    class="range-icon-button"
+                    aria-label="Quitar la fecha inicial"
+                    (click)="clearEdge('start'); startField.focus()"
+                    data-testid="date-range-clear-start"
+                  >
+                    <app-icon name="x" [size]="14"></app-icon>
+                  </button>
+                }
+              </div>
+              <div class="range-end-field" [class.range-end-field--active]="activeEdge() === 'end'">
+                <button
+                  #endField
+                  type="button"
+                  class="range-end-field__pick"
+                  [attr.aria-pressed]="activeEdge() === 'end'"
+                  (click)="pickEdge('end')"
+                  data-testid="date-range-pick-end"
+                >
+                  <span>Hasta</span>
+                  <strong>{{ endLabel() }}</strong>
+                </button>
+                @if (end()) {
+                  <button
+                    type="button"
+                    class="range-icon-button"
+                    aria-label="Quitar la fecha final"
+                    (click)="clearEdge('end'); endField.focus()"
+                    data-testid="date-range-clear-end"
+                  >
+                    <app-icon name="x" [size]="14"></app-icon>
+                  </button>
+                }
+              </div>
+            </div>
+          }
           <div class="range-calendar">
             <button type="button" class="range-icon-button range-nav range-nav--prev" (click)="moveMonths(-1)" aria-label="Mes anterior">
               <app-icon name="chevron-left" [size]="16"></app-icon>
@@ -72,7 +124,7 @@
                         @for (day of week; track $index) {
                           <td
                             [class.in-range]="day && isInRange(day.key)"
-                            [class.range-start]="day && day.key === start()"
+                            [class.range-start]="day && day.key === (start() ?? end())"
                             [class.range-end]="day && day.key === (end() ?? start())"
                             [attr.aria-selected]="day ? isInRange(day.key) || isEdge(day.key) : null"
                           >
@@ -109,6 +161,7 @@
                 <input
                   type="time"
                   [ngModel]="startTime()"
+                  [disabled]="openEnded() && !start()"
                   (ngModelChange)="startTime.set($event)"
                   [attr.aria-invalid]="inverted()"
                   data-testid="date-range-start-time"
@@ -119,6 +172,7 @@
                 <input
                   type="time"
                   [ngModel]="endTime()"
+                  [disabled]="openEnded() && !end()"
                   (ngModelChange)="endTime.set($event)"
                   [attr.aria-invalid]="inverted()"
                   data-testid="date-range-end-time"

@@ -8,6 +8,7 @@ import {
   ReactiveFormsModule,
 } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subscription } from 'rxjs';
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import {
   ToastService,
@@ -22,8 +23,11 @@ import {
   ItemListCardConfig,
   ModalComponent,
   InputComponent,
+  PaginationComponent,
   SelectorComponent,
   SelectorOption,
+  FilterConfig,
+  FilterValues,
 } from '../../../../shared/components/index';
 import {
   StickyHeaderComponent,
@@ -48,6 +52,8 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
 
 type CashRegistersTab = 'registers' | 'sessions' | 'closings';
 
+const SESSIONS_PAGE_SIZE = 50;
+
 @Component({
   selector: 'app-cash-registers',
   standalone: true,
@@ -63,6 +69,7 @@ type CashRegistersTab = 'registers' | 'sessions' | 'closings';
     StickyHeaderComponent,
     ModalComponent,
     InputComponent,
+    PaginationComponent,
     SelectorComponent,
     PosSessionDetailModalComponent,
     PosSessionCloseModalComponent,
@@ -195,11 +202,14 @@ type CashRegistersTab = 'registers' | 'sessions' | 'closings';
           <!-- Sticky search header -->
           <app-list-search-bar
             offset="header-tabs"
-            [title]="session_view().title + ' (' + filtered_sessions().length + ')'"
+            [title]="session_view().title + ' (' + session_count() + ')'"
             [placeholder]="session_view().placeholder"
             [searchValue]="sessions_search_term()"
             (termChange)="onSessionsSearchChange($event)"
-            [showOptions]="false"
+            [filters]="sessions_filter_configs"
+            [filterValues]="sessions_filter_values()"
+            (filterChange)="onSessionsFilterChange($event)"
+            (clearAllFilters)="onSessionsFilterChange({})"
           />
 
           <!-- Data View -->
@@ -239,7 +249,7 @@ type CashRegistersTab = 'registers' | 'sessions' | 'closings';
                   class="text-gray-400"
                 ></app-icon>
               </div>
-              @if (sessions_search_term()) {
+              @if (sessions_search_term() || sessions_date_params()) {
                 <p class="text-sm text-text-secondary">
                   Sin resultados
                 </p>
@@ -253,6 +263,20 @@ type CashRegistersTab = 'registers' | 'sessions' | 'closings';
                   </p>
                 }
               }
+            </div>
+          }
+
+          <!-- La búsqueda es sobre la página visible: sin resultados aquí, se puede seguir a la otra -->
+          @if (!session_view().loading && session_total_pages() > 1) {
+            <div class="flex justify-center px-2 pb-4">
+              <app-pagination
+                [currentPage]="session_view().page"
+                [totalPages]="session_total_pages()"
+                [total]="session_view().total"
+                [limit]="sessions_page_size"
+                infoStyle="range"
+                (pageChange)="onSessionsPageChange($event)"
+              />
             </div>
           }
         </app-card>
@@ -435,16 +459,49 @@ export class CashRegistersComponent {
 
   // Sessions state (signals)
   readonly sessions = signal<CashRegisterSession[]>([]);
+  private readonly sessions_total = signal(0);
   readonly is_loading_sessions = signal(false);
 
   // Cierres: sesiones cerradas, pedidas aparte para que las abiertas no les
   // quiten espacio en la página.
   readonly closings = signal<CashRegisterSession[]>([]);
   readonly is_loading_closings = signal(false);
+  private readonly closings_total = signal(0);
+  private readonly closings_page = signal(1);
+  private closings_request?: Subscription;
+
+  // Aparte de `sessions`: las tarjetas de arriba cuentan sobre las recientes y
+  // no deben cambiar al filtrar la lista por fecha ni al pasar de página.
+  private readonly sessions_in_range = signal<CashRegisterSession[] | null>(null);
+  private readonly range_total = signal(0);
+  private readonly sessions_page = signal(1);
+  private readonly is_loading_range = signal(false);
+  private range_request?: Subscription;
 
   // Search
   readonly registers_search_term = signal('');
   readonly sessions_search_term = signal('');
+
+  /** Rango de apertura: vale para Sesiones y Cierres, y lo filtra el servidor. */
+  readonly sessions_filter_configs: FilterConfig[] = [
+    {
+      key: 'opened_at',
+      label: 'Fecha de apertura',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
+    },
+  ];
+  readonly sessions_filter_values = signal<FilterValues>({});
+  readonly sessions_date_params = computed(() => {
+    const date_from = this.sessions_filter_values()['date_from'];
+    const date_to = this.sessions_filter_values()['date_to'];
+    if (!date_from && !date_to) return null;
+    return { ...(date_from && { date_from }), ...(date_to && { date_to }) };
+  });
 
   readonly filtered_registers = computed(() => {
     const term = this.registers_search_term().toLowerCase();
@@ -461,7 +518,9 @@ export class CashRegistersComponent {
   readonly filtered_sessions = computed(() => {
     const term = this.sessions_search_term().toLowerCase();
     const data =
-      this.active_tab() === 'closings' ? this.closings() : this.sessions();
+      this.active_tab() === 'closings'
+        ? this.closings()
+        : (this.sessions_in_range() ?? this.sessions());
     if (!term) return data;
     return data.filter(
       (s) =>
@@ -471,6 +530,17 @@ export class CashRegistersComponent {
         s.status?.toLowerCase().includes(term),
     );
   });
+
+  readonly sessions_page_size = SESSIONS_PAGE_SIZE;
+  readonly session_total_pages = computed(() =>
+    Math.ceil(this.session_view().total / SESSIONS_PAGE_SIZE),
+  );
+  /** Con búsqueda, lo encontrado en la página; sin ella, el total del servidor. */
+  readonly session_count = computed(() =>
+    this.sessions_search_term()
+      ? this.filtered_sessions().length
+      : this.session_view().total,
+  );
 
   // Stats (computed)
   readonly active_registers_count = computed(
@@ -819,6 +889,8 @@ export class CashRegistersComponent {
           columns: this.closings_table_columns,
           card: this.closings_card_config,
           loading: this.is_loading_closings(),
+          page: this.closings_page(),
+          total: this.closings_total(),
         }
       : {
           title: 'Historial de Sesiones',
@@ -826,7 +898,11 @@ export class CashRegistersComponent {
           empty: 'No hay sesiones registradas',
           columns: this.sessions_table_columns,
           card: this.sessions_card_config,
-          loading: this.is_loading_sessions(),
+          loading: this.is_loading_sessions() || this.is_loading_range(),
+          page: this.sessions_page(),
+          total: this.sessions_in_range()
+            ? this.range_total()
+            : this.sessions_total(),
         },
   );
 
@@ -956,6 +1032,24 @@ export class CashRegistersComponent {
     this.sessions_search_term.set(term);
   }
 
+  onSessionsFilterChange(values: FilterValues): void {
+    this.sessions_filter_values.set(values);
+    this.sessions_page.set(1);
+    this.closings_page.set(1);
+    this.loadSessionsInRange();
+    if (this.active_tab() === 'closings') this.loadClosings();
+  }
+
+  onSessionsPageChange(page: number): void {
+    if (this.active_tab() === 'closings') {
+      this.closings_page.set(page);
+      this.loadClosings();
+    } else {
+      this.sessions_page.set(page);
+      this.loadSessionsInRange();
+    }
+  }
+
   // ========== DATA LOADING ==========
 
   loadRegisters(): void {
@@ -977,36 +1071,81 @@ export class CashRegistersComponent {
   }
 
   loadSessions(): void {
+    this.loadSessionsInRange();
     this.is_loading_sessions.set(true);
     this.cash_register_service
-      .getSessionHistory({ limit: 50 })
+      .getSessionHistory({ limit: SESSIONS_PAGE_SIZE })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
           this.sessions.set(result.data);
+          this.sessions_total.set(result.meta?.total ?? result.data.length);
           this.is_loading_sessions.set(false);
         },
         error: (error: any) => {
           this.toast_service.error(extractApiErrorMessage(error));
           this.sessions.set([]);
+          this.sessions_total.set(0);
           this.is_loading_sessions.set(false);
         },
       });
   }
 
+  /** Sesiones del rango o la página elegidos; sin ellos, las más recientes. */
+  private loadSessionsInRange(): void {
+    this.range_request?.unsubscribe();
+    const range = this.sessions_date_params();
+    const page = this.sessions_page();
+    if (!range && page === 1) {
+      this.sessions_in_range.set(null);
+      this.is_loading_range.set(false);
+      return;
+    }
+    this.is_loading_range.set(true);
+    this.range_request = this.cash_register_service
+      .getSessionHistory({
+        limit: SESSIONS_PAGE_SIZE,
+        ...(page > 1 ? { page } : {}),
+        ...range,
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.sessions_in_range.set(result.data);
+          this.range_total.set(result.meta?.total ?? result.data.length);
+          this.is_loading_range.set(false);
+        },
+        error: (error: unknown) => {
+          this.toast_service.error(extractApiErrorMessage(error));
+          this.sessions_in_range.set([]);
+          this.range_total.set(0);
+          this.is_loading_range.set(false);
+        },
+      });
+  }
+
   loadClosings(): void {
+    this.closings_request?.unsubscribe();
+    const page = this.closings_page();
     this.is_loading_closings.set(true);
-    this.cash_register_service
-      .getSessionHistory({ status: 'closed', limit: 50 })
+    this.closings_request = this.cash_register_service
+      .getSessionHistory({
+        status: 'closed',
+        limit: SESSIONS_PAGE_SIZE,
+        ...(page > 1 ? { page } : {}),
+        ...this.sessions_date_params(),
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
           this.closings.set(result.data);
+          this.closings_total.set(result.meta?.total ?? result.data.length);
           this.is_loading_closings.set(false);
         },
         error: (error: unknown) => {
           this.toast_service.error(extractApiErrorMessage(error));
           this.closings.set([]);
+          this.closings_total.set(0);
           this.is_loading_closings.set(false);
         },
       });

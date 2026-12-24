@@ -148,6 +148,7 @@ const ALL_TAB: ScrollableTab = { id: 'all', label: 'Todas', icon: 'list-checks' 
             @if (canSeeAll() && tab() !== 'today') {
               <app-options-dropdown
                 title="Personas"
+                [adaptive]="true"
                 [filters]="peopleFilters()"
                 [filterValues]="peopleValues()"
                 [showActions]="false"

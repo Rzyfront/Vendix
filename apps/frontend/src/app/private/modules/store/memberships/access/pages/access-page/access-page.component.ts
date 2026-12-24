@@ -49,6 +49,12 @@ import { MembershipAccessService } from '../../services';
 import { MembershipsService } from '../../../members/services';
 import type { GymMembership } from '../../../members/interfaces';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  urlDate,
+  urlOneOf,
+} from '../../../../../../../shared/services/list-url-state.service';
 import { MembershipCredentialFormModalComponent } from '../../components/credential-form-modal/credential-form-modal.component';
 import { AforoGaugeComponent } from '../../components/aforo-gauge/aforo-gauge.component';
 import { AforoCheckinPanelComponent } from '../../components/aforo-checkin-panel/aforo-checkin-panel.component';
@@ -64,6 +70,17 @@ import type {
 } from '../../../../../../../core/models/store-settings.interface';
 
 type AccessTab = 'aforo' | 'logs' | 'credentials' | 'configuracion';
+
+/** QUI-1331 — la Bitácora conserva sus filtros al recargar o volver atrás. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/memberships/access',
+  rules: {
+    tab: urlOneOf(['logs']),
+    result: urlOneOf(Object.keys(GYM_ACCESS_RESULT_LABELS)),
+    date_from: urlDate(),
+    date_to: urlDate(),
+  },
+};
 
 /** Urgency bucket driving the "días restantes" badge color. */
 type ExpiringUrgency = 'expired' | 'soon' | 'ok';
@@ -392,6 +409,7 @@ export class MembershipAccessPageComponent implements OnInit {
 
   // ─── Logs state ──────────────────────────────────────────────────────────
   readonly logs = signal<GymAccessLog[]>([]);
+  private readonly listUrl = inject(ListUrlStateService);
   readonly logsFilters = signal({ page: 1, limit: 20 });
   readonly logsTotal = signal(0);
   readonly resultFilter = signal<GymAccessResult | 'all'>('all');
@@ -496,14 +514,14 @@ export class MembershipAccessPageComponent implements OnInit {
       ],
     },
     {
-      key: 'date_from',
-      label: 'Desde',
-      type: 'date',
-    },
-    {
-      key: 'date_to',
-      label: 'Hasta',
-      type: 'date',
+      key: 'date_range',
+      label: 'Fecha',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
   ];
 
@@ -694,6 +712,7 @@ export class MembershipAccessPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
+    this.restoreLogsFromUrl();
     this.loadOccupancy();
     this.loadExpiring();
     this.hydrateConfigFromSettings();
@@ -733,6 +752,7 @@ export class MembershipAccessPageComponent implements OnInit {
 
   onTabChanged(tabId: string): void {
     this.activeTab.set(tabId as AccessTab);
+    this.saveLogsUrl();
     if (tabId === 'aforo') {
       this.loadOccupancy();
       this.loadExpiring();
@@ -1217,13 +1237,42 @@ export class MembershipAccessPageComponent implements OnInit {
     );
   }
 
-  onLogsFilterChange(values: FilterValues): void {
+  private restoreLogsFromUrl(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    const { tab, ...filters } = values;
+    if (tab !== 'logs') return;
+    this.activeTab.set('logs');
+    this.logsSearch.set(search);
+    this.applyLogsFilters(filters);
+    this.logsFilters.update((f) => ({ ...f, page }));
+  }
+
+  /** Los filtros son de la Bitácora: en las otras pestañas la URL queda limpia. */
+  private saveLogsUrl(): void {
+    this.listUrl.write(
+      LIST_URL,
+      this.activeTab() === 'logs'
+        ? {
+            search: this.logsSearch(),
+            page: this.logsFilters().page,
+            values: { ...this.logsFilterValues, tab: 'logs' },
+          }
+        : { search: '', page: 1, values: {} },
+    );
+  }
+
+  private applyLogsFilters(values: FilterValues): void {
     this.logsFilterValues = values;
     const result = (values['result'] as string | undefined) ?? '';
     this.resultFilter.set(result ? (result as GymAccessResult) : 'all');
     this.logsDateFrom.set((values['date_from'] as string) || null);
     this.logsDateTo.set((values['date_to'] as string) || null);
+  }
+
+  onLogsFilterChange(values: FilterValues): void {
+    this.applyLogsFilters(values);
     this.logsFilters.update((f) => ({ ...f, page: 1 }));
+    this.saveLogsUrl();
     this.loadLogs();
   }
 
@@ -1234,11 +1283,13 @@ export class MembershipAccessPageComponent implements OnInit {
     this.logsDateTo.set(null);
     this.logsFilterValues = {};
     this.logsFilters.update((f) => ({ ...f, page: 1 }));
+    this.saveLogsUrl();
     this.loadLogs();
   }
 
   onLogsPageChange(page: number): void {
     this.logsFilters.update((f) => ({ ...f, page }));
+    this.saveLogsUrl();
     this.loadLogs();
   }
 
@@ -1254,6 +1305,7 @@ export class MembershipAccessPageComponent implements OnInit {
   onLogsSearch(term: string): void {
     this.logsSearch.set(term);
     this.logsFilters.update((f) => ({ ...f, page: 1 }));
+    this.saveLogsUrl();
     this.loadLogs();
   }
 

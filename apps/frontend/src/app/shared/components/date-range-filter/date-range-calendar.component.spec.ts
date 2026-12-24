@@ -111,6 +111,82 @@ describe('DateRangeCalendarComponent', () => {
     expect(day('2027-01-07')!.getAttribute('tabindex')).toBe('0');
   });
 
+  describe('rango abierto (T30)', () => {
+    const empty: DateRangeFilter = { start_date: '', end_date: '' };
+    const both = { start_date: '2026-12-03', end_date: '2026-12-14' };
+    const open = { optional: true, withTime: true };
+
+    it('sólo «Desde»: aplica sin fin, con su hora, y el botón lo dice', async () => {
+      await setup({ start_date: '2026-12-03', end_date: '' }, open);
+      expect(q('date-range-trigger')!.textContent).toContain('Desde 3 dic 2026');
+      expect(q('date-range-summary')!.textContent).toContain('sin fecha final');
+      expect(q<HTMLInputElement>('date-range-end-time')!.disabled).toBeTrue();
+      await setTime('date-range-start-time', '08:00');
+      await click(day('2026-12-05'));
+      await click(q('date-range-clear-end'));
+      await click(q('date-range-apply'));
+      expect(emitted).toEqual([
+        { start_date: '2026-12-03T08:00', end_date: '', preset: 'custom' },
+      ]);
+    });
+
+    it('un solo toque en un día vacío es «Desde»; un segundo cierra el rango', async () => {
+      await setup(empty, open);
+      fixture.componentInstance.selectDay('2026-12-03');
+      await fixture.whenStable();
+      expect(q('date-range-summary')!.textContent).toContain('Desde el 3 dic 2026');
+      expect(q('date-range-summary')!.textContent).toContain('Para un solo día, tócalo otra vez.');
+      fixture.componentInstance.selectDay('2026-12-14');
+      await click(q('date-range-apply'));
+      expect(emitted).toEqual([{ ...both, preset: 'custom' }]);
+    });
+
+    it('sólo «Hasta»: se elige primero, con su hora, y no exige inicio', async () => {
+      await setup(empty, open);
+      await click(q('date-range-pick-end'));
+      fixture.componentInstance.selectDay('2026-12-14');
+      await fixture.whenStable();
+      expect(q('date-range-summary')!.textContent).toContain('sin fecha inicial');
+      await setTime('date-range-end-time', '18:30');
+      await click(q('date-range-apply'));
+      expect(emitted).toEqual([
+        { start_date: '', end_date: '2026-12-14T18:30', preset: 'custom' },
+      ]);
+    });
+
+    it('quitar «Desde» de un rango completo deja sólo «Hasta»', async () => {
+      await setup(both, open);
+      await click(q('date-range-clear-start'));
+      await click(q('date-range-apply'));
+      expect(emitted).toEqual([{ start_date: '', end_date: '2026-12-14', preset: 'custom' }]);
+    });
+
+    it('cambiar un extremo elegido a propósito conserva el otro', async () => {
+      await setup(both, open);
+      await click(q('date-range-pick-start'));
+      await click(day('2026-12-01'));
+      await click(q('date-range-pick-end'));
+      await click(day('2026-12-20'));
+      await click(q('date-range-apply'));
+      expect(emitted).toEqual([
+        { start_date: '2026-12-01', end_date: '2026-12-20', preset: 'custom' },
+      ]);
+    });
+
+    it('donde se exigen los dos extremos, un solo día vale por ese día', async () => {
+      await setup({ start_date: '2026-12-01', end_date: '2026-12-05' }, {
+        ...open,
+        requireBothEnds: true,
+      });
+      expect(q('date-range-pick-start')).toBeNull();
+      await click(day('2026-12-03'));
+      await click(q('date-range-apply'));
+      expect(emitted).toEqual([
+        { start_date: '2026-12-03', end_date: '2026-12-03', preset: 'custom' },
+      ]);
+    });
+  });
+
   it('«Limpiar» quita el filtro sólo si el rango es opcional', async () => {
     await setup({ start_date: '2026-12-01', end_date: '2026-12-01' }, { optional: true });
     fixture.componentInstance.clear();

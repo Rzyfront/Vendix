@@ -1888,6 +1888,12 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Order not found',
   },
+  ORD_EXPORT_TOO_LARGE: {
+    code: 'ORD_EXPORT_TOO_LARGE',
+    httpStatus: 422,
+    devMessage:
+      'Hay demasiadas órdenes para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
+  },
   ORD_CREATE_001: {
     code: 'ORD_CREATE_001',
     httpStatus: 400,

@@ -205,6 +205,7 @@ function matches(term: string, ...values: (string | null | undefined)[]): boolea
               />
               <app-options-dropdown
                 class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+                [adaptive]="true"
                 [filters]="filterConfigs"
                 [filterValues]="filterValues()"
                 [actions]="dropdownActions()"

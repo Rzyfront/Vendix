@@ -377,6 +377,7 @@ jobs:
           src/domains/fiscal-operations/services/fiscal-close.service.r5-single-close.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
           src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
+          src/domains/superadmin/accounting/journal-entries/journal-entries.service.spec.ts
           src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
           src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
 
@@ -909,6 +910,9 @@ jobs:
           src/domains/store/orders/orders.editor-discount.spec.ts
           src/domains/store/orders/orders-bulk.service.spec.ts
           src/domains/store/orders/orders.service.spec.ts
+          src/domains/store/orders/orders.controller.spec.ts
+          src/domains/organization/api-partner/documents/documents.service.spec.ts
+          src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
           src/ai-engine/tools/domains/writes.tools.spec.ts
           src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
           src/ai-engine/tools/domains/stock-control.helper.spec.ts
@@ -1231,6 +1235,17 @@ jobs:
           --include='**/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts'
           --include='**/shared/components/multi-selector/multi-selector.search.spec.ts'
           --include='**/shared/components/date-range-filter/date-range-calendar.component.spec.ts'
+          --include='**/shared/components/date-range-picker/date-range-picker.component.spec.ts'
+          --include='**/shared/services/list-url-state.service.spec.ts'
+          --include='**/store/list-return-filters.spec.ts'
+          --include='**/store/payment-center/pages/payment-center-pages.spec.ts'
+          --include='**/store/customers/components/customer-list/customer-list.component.spec.ts'
+          --include='**/store/orders/utils/order-date-range.util.spec.ts'
+          --include='**/store/orders/services/store-orders.date-range.spec.ts'
+          --include='**/store/orders/purchase-orders/components/purchase-order-list.date-range.spec.ts'
+          --include='**/store/inventory/movements/movements.date-range.spec.ts'
+          --include='**/organization/inventory/pages/movements/movements.server-filters.spec.ts'
+          --include='**/store/invoicing/components/invoice-list/invoice-list.component.spec.ts'
           --include='**/shared/components/button/button.component.icon-slot.spec.ts'
           --include='**/workflows/editor/components/vex-flow-chat-panel.component.spec.ts'
           --include='**/service-stations/catalog-search.util.spec.ts'
@@ -1393,6 +1408,7 @@ jobs:
           --include='**/super-admin/official-uvt/official-uvt.component.spec.ts'
           --include='**/core/models/fiscal-status.model.spec.ts'
           --include='**/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts'
+          --include='**/api-partner/documents/documents-page.component.spec.ts'
           --include='**/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts'
           --include='**/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts'
           --include='**/store/exogenous/exogenous.component.spec.ts'

@@ -37,6 +37,7 @@ imports: [
         [withTime]="withTime()"
         [presetRange]="presetRange()"
         [optional]="emptyWhenUnset()"
+        [requireBothEnds]="requireBothEnds()"
         [disabled]="disabled()"
         [block]="stacked()"
         [note]="calendarNote()"
@@ -171,6 +172,12 @@ export class DateRangeFilterComponent {
 
   /** Sólo con `calendar`: permite elegir hora inicial y final. */
   withTime = input<boolean>(false);
+
+  /**
+   * Sólo con `calendar`. Un filtro opcional (`emptyWhenUnset`) acepta sólo
+   * «Desde» o sólo «Hasta»; esto lo impide donde la consulta exige ambos.
+   */
+  requireBothEnds = input<boolean>(false);
 
   /** Sólo con `calendar`: aclaración visible dentro del calendario. */
   calendarNote = input<string>('');
