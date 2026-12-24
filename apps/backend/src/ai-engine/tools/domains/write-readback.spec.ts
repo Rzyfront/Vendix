@@ -1,4 +1,3 @@
-import { RegisteredTool } from '../interfaces/tool.interface';
 import { createCashRegisterTools } from './cash-register.tools';
 import { createCostCenterVexTools } from './cost-center-vex.tools';
 import { createDispatchTools } from './dispatch.tools';
@@ -8,6 +7,11 @@ import { createMarketingTools } from './marketing.tools';
 import { createPaymentTools } from './payments.tools';
 import { createPurchasingTools } from './purchasing.tools';
 import { createReservationsTools } from './reservations.tools';
+import type { ReadBackCase } from '../../../testing/write-readback-cases/case';
+import { CATALOG_CASES } from '../../../testing/write-readback-cases/catalog.cases';
+import { CRM_CASES } from '../../../testing/write-readback-cases/crm.cases';
+import { OPS_CASES } from '../../../testing/write-readback-cases/ops.cases';
+import { STOCK_CASES } from '../../../testing/write-readback-cases/stock.cases';
 
 /**
  * «Listo» de verdad: estas escrituras responden con lo que quedó guardado,
@@ -18,16 +22,7 @@ import { createReservationsTools } from './reservations.tools';
  */
 const CONTEXT = { organization_id: 3, store_id: 7, user_id: 11, roles: [] };
 
-interface Case {
-  name: string;
-  args: Record<string, unknown>;
-  /** `read` responde primero lo previo a escribir y después lo que quedó. */
-  build: (read: jest.Mock) => RegisteredTool[];
-  before: unknown[];
-  saved: unknown;
-  /** Dato que solo está en lo guardado. */
-  truth: string;
-}
+type Case = ReadBackCase;
 
 const PO = { id: 5, order_number: 'OC-5', status: 'draft', total_amount: 1, purchase_order_items: [] };
 const ROUTE = { id: 9, route_number: 'PLN-9', status: 'in_transit', stops: [] };
@@ -291,6 +286,10 @@ const CASES: Case[] = [
     saved: [{ id: 6, code: 'BOD', name: 'nombre-leido', is_active: true }],
     truth: 'nombre-leido',
   },
+  ...CATALOG_CASES,
+  ...STOCK_CASES,
+  ...CRM_CASES,
+  ...OPS_CASES,
 ];
 
 describe('las escrituras responden lo que quedó guardado', () => {
@@ -302,13 +301,13 @@ describe('las escrituras responden lo que quedó guardado', () => {
     return JSON.parse(await tool.handler!(args, CONTEXT as any));
   };
 
-  it.each(CASES.map((c) => [`${c.name} ${c.args.action ?? ''}`.trim(), c] as const))('%s', async (_name, c) => {
+  it.each(CASES.map((c) => [`${c.name} ${c.label ?? c.args.action ?? ''}`.trim(), c] as const))('%s', async (_name, c) => {
     const answer = await run(c, (read) => read.mockResolvedValue(c.saved));
     expect(answer.verificado).toBe(true);
     expect(JSON.stringify(answer.quedo)).toContain(c.truth);
   });
 
-  it.each(CASES.map((c) => [`${c.name} ${c.args.action ?? ''}`.trim(), c] as const))(
+  it.each(CASES.map((c) => [`${c.name} ${c.label ?? c.args.action ?? ''}`.trim(), c] as const))(
     '%s: si no puede releer lo dice, y no responde un error que invite a repetir',
     async (_name, c) => {
       const answer = await run(c, (read) => read.mockRejectedValue(new Error('timeout')));
