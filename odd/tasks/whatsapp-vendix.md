@@ -194,14 +194,14 @@ Alto riesgo: migraciones, accesos, separación entre tiendas y dinero.
 
 ### Entrega 1
 
-- [ ] T1.1 Migraciones y configuración cifrada (S1, S2). Skill `vendix-prisma-migrations`.
-- [ ] T1.2 Entrada, cola y protección del número (S1, S2). Prueba: un mensaje al canal no crea nada en el CRM.
-- [ ] T1.3 Vincular, confirmar, cambiar y desvincular (S3 a S7). Skill `vendix-backend-auth`.
-- [ ] T1.4 Botones de respuesta en plantillas y envío con el canal de Vendix (S12).
-- [ ] T1.5 Avisos, preferencias, silencio, baja y reintentos (S8, S9, S13 a S15). Skill `vendix-notifications-system`.
-- [ ] T1.6 Salida para el cierre sobre lo publicado por QUI-1379 (S10, S11).
+- [x] T1.1 Migraciones y configuración cifrada (S1, S2). Skill `vendix-prisma-migrations`.
+- [x] T1.2 Entrada, cola y protección del número (S1, S2). Prueba: un mensaje al canal no crea nada en el CRM.
+- [x] T1.3 Vincular, confirmar, cambiar y desvincular (S3 a S7). Skill `vendix-backend-auth`.
+- [x] T1.4 Botones de respuesta en plantillas y envío con el canal de Vendix (S12).
+- [x] T1.5 Avisos, preferencias, silencio, baja y reintentos (S8, S9, S13 a S15). Skill `vendix-notifications-system`.
+- [ ] T1.6 (espera a que #2135 esté unido a develop) Salida para el cierre sobre lo publicado por QUI-1379 (S10, S11).
 - [ ] T1.7 Pantallas: Mis notificaciones, destinatarios y súper administrador. Skill `vendix-zoneless-signals`.
-- [ ] T1.8 Medir mensajes y costo por tienda, con interruptores general y por tienda.
+- [x] T1.8 Medir mensajes y costo por tienda, con interruptores general y por tienda.
 - [ ] T1.9 Piloto con tiendas elegidas y revisión de H1 a H4.
 
 ### Entrega 2
@@ -255,3 +255,7 @@ envían plantillas aprobadas como «utility».
 ## Log
 
 - 24-dic-2026 · Análisis, plan y respuestas de negocio.
+- 24-dic-2026 · Servidor de la entrega 1 (T1.1 a T1.5 y T1.8). Las preferencias por persona van en `platform_whatsapp_preferences` y no en `notification_subscriptions`: una fila ahí habría encendido también los avisos del navegador.
+- 24-dic-2026 · Solo los avisos gastan el tope; las respuestas del chat se miden aparte. Si un envío queda sin confirmar no se repite. El tope por defecto es de 1.000 mensajes al mes.
+- 24-dic-2026 · Probado contra Postgres real (25 casos) y con la aplicación completa arrancada. Sin mensajes reales ni llamadas a Meta.
+- 24-dic-2026 · T1.6 pendiente: el cierre con PDF se une como otra salida de QUI-1379 cuando #2135 llegue a develop.
