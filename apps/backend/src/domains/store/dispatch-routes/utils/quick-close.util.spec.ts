@@ -3,6 +3,7 @@ import {
   nextOrderBalance,
   quickCloseToken,
   QuickCloseRow,
+  returnedUnitsByLine,
   summarizeQuickClose,
   undeliveredLineCents,
 } from './quick-close.util';
@@ -110,5 +111,26 @@ describe('Cierre rápido: reglas de cálculo (QUI-1376)', () => {
     expect(quickCloseToken(route, [row()])).toBe(token);
     expect(quickCloseToken(route, [row({ collected_amount: 9_999 })])).not.toBe(token);
     expect(quickCloseToken({ ...route, status: 'in_transit' }, [row()])).not.toBe(token);
+  });
+
+  it('reparte lo ya devuelto entre las líneas del mismo producto, variante y precio', () => {
+    const line = (id: number, units: number, over = {}) => ({
+      id,
+      product_id: 1,
+      product_variant_id: null,
+      unit_price: 1_000,
+      dispatched_quantity: units,
+      ...over,
+    });
+    const { id: _, ...returned } = line(0, 3);
+    const back = returnedUnitsByLine(
+      [line(1, 2, { unit_price: 900 }), line(2, 2), line(3, 5), line(4, 5, { product_variant_id: 8 })],
+      [returned, { ...returned, product_variant_id: 8, dispatched_quantity: 1 }],
+    );
+    expect([...back]).toEqual([
+      [2, 2],
+      [3, 1],
+      [4, 1],
+    ]);
   });
 });

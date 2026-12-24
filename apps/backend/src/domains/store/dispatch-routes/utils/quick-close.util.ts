@@ -49,6 +49,42 @@ export function undeliveredLineCents(
   return Math.round((toCents(noteLineTotal(line)) * quantity) / dispatched);
 }
 
+interface UnitsLine {
+  product_id: number;
+  product_variant_id?: number | null;
+  unit_price?: unknown;
+  dispatched_quantity: number;
+}
+
+/**
+ * Units each remisión line sent back in its customer return. The return keeps
+ * no reference to the original line, so units go to the lines of the same
+ * product, variant and price, in order, up to what each one dispatched.
+ */
+export function returnedUnitsByLine(
+  lines: ReadonlyArray<UnitsLine & { id: number }>,
+  returned: ReadonlyArray<UnitsLine>,
+): Map<number, number> {
+  const back = new Map<number, number>();
+  for (const ret of returned) {
+    let left = Number(ret.dispatched_quantity);
+    for (const line of lines) {
+      if (left <= 0) break;
+      const same =
+        line.product_id === ret.product_id &&
+        (line.product_variant_id ?? null) === (ret.product_variant_id ?? null) &&
+        toCents(line.unit_price) === toCents(ret.unit_price);
+      if (!same) continue;
+      const used = back.get(line.id) ?? 0;
+      const take = Math.min(left, Number(line.dispatched_quantity) - used);
+      if (take <= 0) continue;
+      back.set(line.id, used + take);
+      left -= take;
+    }
+  }
+  return back;
+}
+
 /** Balance of an order after one more stop of the same route is collected. */
 export function nextOrderBalance(
   balance: number,

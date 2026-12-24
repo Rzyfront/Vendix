@@ -73,6 +73,7 @@ import {
   nextOrderBalance,
   noteLineTotal,
   quickCloseToken,
+  returnedUnitsByLine,
   summarizeQuickClose,
   toCents as moneyToCents,
   undeliveredLineCents,
@@ -277,6 +278,20 @@ const QUICK_CLOSE_STOP_INCLUDE = {
         },
       },
       dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
+    },
+  },
+  // What a partial settled before (detailed path) already sent back.
+  return_dispatch_note: {
+    select: {
+      dispatch_note_items: {
+        orderBy: { id: 'asc' as const },
+        select: {
+          product_id: true,
+          product_variant_id: true,
+          unit_price: true,
+          dispatched_quantity: true,
+        },
+      },
     },
   },
 };
@@ -2650,7 +2665,13 @@ export class RouteFlowService {
       card_due_amount: delivered ? card_due : 0,
       refund_due: 0,
       credit_keeps_debt: false,
-      items: this.quickCloseItems(stop, new Map()),
+      items: this.quickCloseItems(
+        stop,
+        returnedUnitsByLine(
+          stop.dispatch_note.dispatch_note_items ?? [],
+          stop.return_dispatch_note?.dispatch_note_items ?? [],
+        ),
+      ),
       error: null,
     };
   }

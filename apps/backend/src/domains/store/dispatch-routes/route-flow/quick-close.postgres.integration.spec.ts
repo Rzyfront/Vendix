@@ -792,6 +792,44 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
     expect(await db.payments.count({ where: { order_id: shop.orderIds[1] } })).toBe(0);
   });
 
+  it('una parcial registrada antes aparece con lo que ya volvió', async () => {
+    const shop = await openRoute([
+      { order: 'a', lines: [[5, 1_000]] },
+      { order: 'b', lines: [[1, 5_000]] },
+    ]);
+    await asStaff(shop, () =>
+      routes.settleStop(shop.routeId, shop.stopIds[0], {
+        result: 'partial',
+        collected_amount: 3_000,
+        change_amount: 0,
+        payment_method: 'cash',
+        partial_collection_mode: 'delivered_only',
+        partial_items: [
+          {
+            dispatch_note_item_id: shop.itemIds[0][0],
+            undelivered_quantity: 2,
+            reason: 'rejected_by_customer',
+            disposition: 'restock',
+          },
+        ],
+      }),
+    );
+    await drain();
+    const { preview } = await closeFast(shop, {});
+    await drain();
+    expect(preview.stops[0]).toMatchObject({
+      source: 'registered',
+      delivered_amount: 3_000,
+      collected_amount: 3_000,
+      items: [{ delivered_quantity: 3, undelivered_quantity: 2, undelivered_amount: 2_000 }],
+    });
+    expect(preview.summary).toMatchObject({
+      items_delivered: 4,
+      items_returned: 2,
+      expected_total: 8_000,
+    });
+  });
+
   it('una ruta de 100 remisiones cierra con la transacción abierta poco tiempo', async () => {
     const shop = await openRoute(
       Array.from({ length: 100 }, (_, i) => ({
@@ -809,10 +847,14 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
         times.push(Date.now() - start);
       }
     });
+    // En una máquina lenta la respuesta sale antes de terminar los efectos.
+    const effects = jest.spyOn(routes as any, 'runQuickCloseEffects');
     const start = Date.now();
     await closeFast(shop, { 7: { action: 'deliver', back: [2] }, 8: { action: 'release' } });
     const total = Date.now() - start;
+    await effects.mock.results[0].value;
     spy.mockRestore();
+    effects.mockRestore();
     await drain();
     process.stdout.write(
       `\n[QUI-1376] 100 remisiones: transacción ${times[0]} ms, respuesta ${total} ms\n`,
