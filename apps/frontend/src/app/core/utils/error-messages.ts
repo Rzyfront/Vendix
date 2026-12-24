@@ -574,6 +574,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No hay stock suficiente para uno o más productos o insumos. Quítalos de la orden o desactiva «Maneja inventario» en el producto.',
   INV_LOC_001: 'Ubicación no encontrada.',
   INV_ADJ_001: 'Ajuste no encontrado.',
+  INV_ADJ_CONTROL_OFF_001:
+    'Este producto no maneja inventario. Enciende el control de inventario para ajustar sus existencias.',
+  INV_ADJ_STOCK_CHANGED_001:
+    'Las existencias cambiaron después de aprobar. Confirma la cantidad antes de ajustar.',
+  INV_ADJ_CONTROL_NOT_ALLOWED_001:
+    'Este producto no puede manejar existencias propias.',
   INV_BULK_001: 'El archivo está vacío o no contiene datos válidos.',
   INV_BULK_002: 'Se excedió el límite máximo de 10.000 items por carga.',
 

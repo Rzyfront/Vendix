@@ -121,6 +121,9 @@ import {
                     <div>
                       <p class="text-sm font-medium text-text-primary">{{ product.name }}</p>
                       <p class="text-xs text-text-secondary">SKU: {{ product.sku || 'N/A' }}</p>
+                      @if (product.manages_inventory === false) {
+                        <p class="text-xs text-warning">No maneja inventario</p>
+                      }
                     </div>
                     <div class="text-right">
                       <p class="text-xs font-medium text-text-primary">
@@ -170,6 +173,15 @@ import {
                     <app-icon name="trash-2" [size]="16"></app-icon>
                   </button>
                 </div>
+
+                @if (item.manages_inventory === false) {
+                  <p class="text-xs text-warning flex items-start gap-1.5">
+                    <app-icon name="alert-triangle" [size]="14" class="shrink-0 mt-0.5"></app-icon>
+                    <span>
+                      No maneja inventario. Para guardar su cantidad hay que encenderlo, si el producto lo permite.
+                    </span>
+                  </p>
+                }
 
                 <!-- Adjustment Type Grid -->
                 <div>
@@ -263,6 +275,15 @@ import {
                     }
                   </p>
                 </div>
+
+                @if (item.manages_inventory === false) {
+                  <p class="text-xs text-warning flex items-start gap-1.5">
+                    <app-icon name="alert-triangle" [size]="14" class="shrink-0 mt-0.5"></app-icon>
+                    <span>
+                      No maneja inventario. Para guardar su cantidad hay que encenderlo, si el producto lo permite.
+                    </span>
+                  </p>
+                }
 
                 <!-- Adjustment Type Grid -->
                 <div>
@@ -625,6 +646,7 @@ export class AdjustmentCreateModalComponent {
         quantity_after: product.stock_at_location.quantity_on_hand,
         reason_code: 'INV_COUNT',
         description: '',
+        manages_inventory: product.manages_inventory,
       },
     ];
     this.productSearchResults.set([]);

@@ -26,7 +26,8 @@ export const SETTING_QUERY_PARAM = 'ajuste';
   host: { class: 'block' },
   template: `
     <div
-      class="flex min-h-16 items-center justify-between gap-4 px-4 py-3 transition-colors"
+      class="flex min-h-16 justify-between rounded-2xl px-4 py-3 transition-colors"
+      [class]="wide() ? 'flex-col gap-2 md:flex-row md:items-center md:gap-4' : 'items-center gap-4'"
       [class.bg-primary/10]="highlighted()"
       [attr.data-highlighted]="highlighted() || null"
     >
@@ -36,7 +37,7 @@ export const SETTING_QUERY_PARAM = 'ajuste';
           <p class="text-xs text-text-secondary">{{ hint() }}</p>
         }
       </div>
-      <div class="flex shrink-0 items-center justify-end"><ng-content /></div>
+      <div class="flex shrink-0 items-center justify-end" [class]="wide() ? 'w-full md:w-80' : ''"><ng-content /></div>
     </div>
   `,
 })
@@ -46,6 +47,8 @@ export class SettingRowComponent {
   readonly settingId = input.required<string>();
   readonly name = input.required<string>();
   readonly hint = input('');
+  /** For a control that needs room: a text or a list. Below the name on a phone. */
+  readonly wide = input(false);
 
   private readonly requested = toSignal(
     inject(ActivatedRoute).queryParamMap.pipe(map((params) => params.get(SETTING_QUERY_PARAM))),
