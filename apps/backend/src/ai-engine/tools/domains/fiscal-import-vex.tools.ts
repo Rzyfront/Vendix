@@ -329,7 +329,7 @@ export function createFiscalImportVexTools(
             download_url,
             columns: kind === 'opening_balances' ? OPENING_HEADERS : ENTRY_HEADERS,
             max_rows: BULK_IMPORT_MAX_RECORDS,
-            note: 'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). Cuando la persona suba el archivo lleno, revísalo con prepare_fiscal_import.',
+            note: 'Muestra el archivo con vex_render_file pasando s3_key y filename, que es el file_name de aquí (nunca download_url: vence en 15 minutos). Cuando la persona suba el archivo lleno, revísalo con prepare_fiscal_import.',
           });
         } catch (error: any) {
           return JSON.stringify(toolFailure(error, 'accounting'));
