@@ -1090,20 +1090,10 @@ export const storeAdminRoutes: Routes = [
             queryParams: { [MY_PROFILE_QUERY_PARAM]: 'notificaciones' },
           }),
       },
-      // Tools Routes (apps installed on the store's computers)
-      {
-        path: 'tools',
-        children: [
-          { path: '', pathMatch: 'full', redirectTo: 'vendix-print' },
-          {
-            path: 'vendix-print',
-            loadComponent: () =>
-              import('../../private/modules/store/tools/vendix-print/vendix-print.page').then(
-                (c) => c.VendixPrintPage,
-              ),
-          },
-        ],
-      },
+      // Vendix Print vive en Configuración → Plantillas → Impresoras. Relativos,
+      // para que conserven los parámetros y el fragmento del enlace viejo.
+      { path: 'tools', pathMatch: 'full', redirectTo: 'configuracion/plantillas/impresoras' },
+      { path: 'tools/vendix-print', pathMatch: 'full', redirectTo: 'configuracion/plantillas/impresoras' },
       // Help Routes
       {
         path: 'help',
