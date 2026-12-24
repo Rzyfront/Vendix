@@ -274,6 +274,26 @@ export function keptRounding(
   return round2(keptKnown + Math.max(-keptMax, Math.min(keptMax, share)));
 }
 
+/**
+ * La columna del porcentaje guarda 2 decimales, pero el descuento se calculó con
+ * todos los que se escribieron. Devuelve el porcentaje más corto que redondea al
+ * guardado y sí explica los pesos de la línea; `null` si ninguno lo hace.
+ */
+function finerPercentage(
+  stored: number,
+  estimate: number,
+  explains: (percentage: number) => boolean,
+): number | null {
+  if (!(stored > 0) || !Number.isFinite(estimate)) return null;
+  for (const decimals of [3, 4, 5, 6]) {
+    const candidate = Number(estimate.toFixed(decimals));
+    if (Math.abs(candidate - stored) <= 0.005 + 1e-9 && explains(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export interface SavedLinePricing {
   net: number;
   /** Costo unitario sin impuestos antes del descuento. */
@@ -282,7 +302,7 @@ export interface SavedLinePricing {
   discount_per_unit: number;
   /** Descuento de toda la línea, sin impuestos. */
   discount_total: number;
-  /** Porcentaje guardado si explica el descuento completo; si no, `null`. */
+  /** Porcentaje si explica el descuento completo; si no, `null`. */
   exact_percentage: number | null;
   /** Porcentaje para mostrar. */
   percentage: number;
@@ -308,15 +328,19 @@ export function savedLinePricing(line: any): SavedLinePricing {
   const list = round4(net + perUnit);
   const stored = Number(line.discount_percentage ?? 0);
   // Tolerancia de un centavo por el redondeo del descuento y otro por el neto.
-  const explains =
-    stored > 0 && Math.abs((list * stored) / 100 - perUnit) * quantity <= 0.02 + quantity * 0.0001;
+  const explains = (percentage: number) =>
+    percentage > 0 &&
+    Math.abs((list * percentage) / 100 - perUnit) * quantity <= 0.02 + quantity * 0.0001;
+  const exact = explains(stored)
+    ? stored
+    : finerPercentage(stored, (perUnit / list) * 100, explains);
   return {
     net,
     list,
     discount_per_unit: perUnit,
     discount_total: round2(perUnit * quantity),
-    exact_percentage: explains ? stored : null,
-    percentage: explains ? stored : Math.round((perUnit / list) * 10000) / 100,
+    exact_percentage: exact,
+    percentage: exact ?? Math.round((perUnit / list) * 10000) / 100,
   };
 }
 
@@ -374,14 +398,14 @@ export function splitGeneralDiscount(
     const { unit_price, quantity } = items[index];
     const share = shares[index];
     const saved = Number(line.discount_amount ?? 0);
-    const percentage = Number(line.discount_percentage ?? 0);
+    const stored = Number(line.discount_percentage ?? 0);
     const gross = unit_price * quantity;
     // Misma operación que el kernel: otra redondea distinto los medios centavos.
-    const byPercentage = (extra: number) =>
+    const byPercentage = (extra: number, percentage = stored) =>
       percentage > 0 &&
       Math.abs(round2(Math.min(gross * (percentage / 100) + extra, gross)) - saved) < 0.005;
     if (byPercentage(share)) {
-      entries.set(line.id, { unit_price, discount: { discount_percentage: percentage }, share });
+      entries.set(line.id, { unit_price, discount: { discount_percentage: stored }, share });
       continue;
     }
     const own = round2(saved - share);
@@ -391,9 +415,15 @@ export function splitGeneralDiscount(
     if (own < -slack || (share > 0 && byPercentage(0))) return null;
     // Entre los dos cubrieron la línea completa: lo que sobró no quedó guardado.
     if (share > 0 && own > slack && saved >= round2(gross)) return null;
+    const finer = finerPercentage(stored, (own / gross) * 100, (p) => byPercentage(share, p));
     entries.set(line.id, {
       unit_price,
-      discount: own > slack ? { discount_amount: own } : {},
+      discount:
+        finer !== null
+          ? { discount_percentage: finer }
+          : own > slack
+            ? { discount_amount: own }
+            : {},
       share,
     });
   }

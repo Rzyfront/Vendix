@@ -1083,6 +1083,19 @@ describe('PurchaseOrdersService.receive()', () => {
           expect(off).toEqual([]);
         });
 
+        it('un descuento con más de 2 decimales sigue creciendo con la cantidad', async () => {
+          const three = { discount_percentage: 12.345 };
+          const start = created(1000, 100, false, three);
+          // La columna del porcentaje guarda solo 2 decimales.
+          start.row.discount_percentage = 12.35;
+          const more = await edit(start, { quantity: 200 });
+          // 200 × $1.000 − 12,345 % = $175.310, más IVA.
+          expect(more.total).toBe(208618.9);
+          expect(more.total).toBe(created(1000, 200, false, three).total);
+          const pricier = await edit(start, { unit_price: 2000 });
+          expect(pricier.total).toBe(created(2000, 100, false, three).total);
+        });
+
         it('un descuento en pesos es de toda la línea y no crece con la cantidad', async () => {
           const { total, row } = await edit(
             created(1000, 2, true, { discount_amount: 150 }),
