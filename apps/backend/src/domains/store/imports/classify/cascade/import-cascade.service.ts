@@ -51,7 +51,7 @@ import {
   ruleLevel,
   type RuleOutcome,
 } from './rule-level';
-import { hasPayrollHeaders, isPastStock, isSupplierDataHeader } from './signatures';
+import { hasPayrollHeaders, hiddenSheetMayBePayroll, isPastStock, isSupplierDataHeader } from './signatures';
 import { maskClassifierText } from '../masker';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
@@ -692,15 +692,21 @@ export class ImportCascadeService {
   /**
    * A table nobody classifies (u6-21a). Its headers only go through the
    * signatures of employees and payroll, for the permission of the download,
-   * and are not stored. The name of a hidden sheet is stored masked: nobody
-   * sees it in the workbook.
+   * and are not stored; those of a hidden sheet, with its name and, when it has
+   * no header, the text of its first rows. The name of a hidden sheet is
+   * stored masked: nobody sees it in the workbook.
    */
   private setAsideResult(result: CascadeTableResult, table: CascadeTableInput): CascadeTableResult {
     const headers = (table.table?.columns ?? []).map((c) => c.header);
-    const base = { ...result, is_payroll: hasPayrollHeaders(headers) };
-    return table.set_aside === 'hidden_sheet'
-      ? { ...this.unsupportedResult(base, 'hidden_sheet', 'rule'), locator: maskClassifierText(table.locator) }
-      : { ...base, status: 'skipped', ignored_reason: 'totals' };
+    if (table.set_aside !== 'hidden_sheet') {
+      return { ...result, is_payroll: hasPayrollHeaders(headers), status: 'skipped', ignored_reason: 'totals' };
+    }
+    const is_payroll = hiddenSheetMayBePayroll({
+      headers,
+      sheet: table.sheet_name ?? table.locator,
+      rows: (table.table?.rows ?? []).map((row) => row.cells.map((cell) => cell.raw)),
+    });
+    return { ...this.unsupportedResult({ ...result, is_payroll }, 'hidden_sheet', 'rule'), locator: maskClassifierText(table.locator) };
   }
 
   private targetOptions(specs: readonly CascadeTargetSpec[]): ImportDecisionOption[] {

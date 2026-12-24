@@ -304,6 +304,20 @@ function bestDeferred(
   return hinted && enabled.score - hinted.score < RULE_MIN_MARGIN ? hinted.key : null;
 }
 
+/** Names of a sheet that tell a list of suppliers from one of customers: both are a name and a NIT. */
+const PARTY_SHEET_NAMES: Partial<Record<ImportTargetKey, RegExp>> = {
+  suppliers: /\b(proveedor|proveedores|suppliers?|vendors?)\b/,
+  customers: /\b(clientes?|customers?)\b/,
+};
+
+/** Of two tied parties, the one the sheet is called like; `null` when it names none or both. */
+function partyNamedBy(sheetName: string, tied: readonly RuleCandidate[]): RuleCandidate | null {
+  const parties = tied.filter((c) => PARTY_SHEET_NAMES[c.key]);
+  if (parties.length < 2 || parties.length !== tied.length) return null;
+  const named = parties.filter((c) => PARTY_SHEET_NAMES[c.key]!.test(headerKey(sheetName)));
+  return named.length === 1 ? named[0] : null;
+}
+
 /** How sure the headers, the name and the sampled cells of a table are about it being history. */
 function historyOf(input: CascadeTableInput): HistoryEvidence | null {
   const columns = input.table?.columns ?? [];
@@ -491,15 +505,19 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
 
   const [best, second] = candidates.filter((c) => !isDemoted(c));
   if (!best) return { ...empty, candidates } as RuleOutcome;
+  const tied = candidates.filter((c) => isStrongCandidate(c) && best.score - c.score < RULE_MIN_MARGIN);
+  const named = partyNamedBy(tableName(input), tied);
   const strong = isStrongCandidate;
   let winner: RuleCandidate | null = null;
   let decidedBy: 'rule' | 'context' | null = null;
   if (strong(best) && (!second || best.score - second.score >= RULE_MIN_MARGIN)) {
     winner = best;
     decidedBy = 'rule';
+  } else if (named) {
+    winner = named;
+    decidedBy = 'rule';
   } else if (options.contextHint) {
     // Tie: the hint breaks it among the targets that score like the best one.
-    const tied = candidates.filter((c) => strong(c) && best.score - c.score < RULE_MIN_MARGIN);
     const hinted = tied.find((c) => c.key === options.contextHint);
     if (hinted) {
       winner = hinted;
