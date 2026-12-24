@@ -122,11 +122,11 @@ const PRODUCT_MAP = [
   { column_index: 4, header: 'Cantidad', field: 'quantity', decided_by: 'rule' },
 ];
 
-function build(opts: { tokensCap?: number } = {}) {
+function build(opts: { tokensCap?: number; handlers?: ReturnType<typeof fakeHandler>[] } = {}) {
   const db = new MemoryDb();
   const prisma = memoryPrisma(db);
   const repo = new MemoryStagingRepository(db);
-  const registry = fakeRegistry([products, accounts, customers, suppliers]);
+  const registry = fakeRegistry(opts.handlers ?? [products, accounts, customers, suppliers]);
   const access = new ImportRunAccessService(prisma);
   const decisions = new ImportStagingDecisionsService(prisma);
   const validation = new ImportStagingValidationService(prisma, repo as any, registry, decisions);
@@ -2050,6 +2050,145 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     );
     expect(fresh(w, run).revision).toBe(revision);
     expect(w.db.rows('import_tables', { id: tableId })[0].target_key).toBe('products');
+  });
+
+  describe('un kardex no carga sus cantidades, por el camino que sea (§18.3)', () => {
+    const stockProducts = fakeHandler({
+      key: 'products',
+      fields: [
+        field('sku', 'SKU', true, ['sku', 'codigo']),
+        field('name', 'Nombre', true, ['nombre', 'producto']),
+        field('stock_quantity', 'Cantidad', false, ['cantidad']),
+      ],
+      matchKeys: [['sku']],
+      movements: ['create'],
+    });
+    const adjustments = fakeHandler({
+      key: 'inventory_adjustments',
+      fields: [field('sku', 'SKU', true, ['sku', 'codigo']), field('quantity', 'Cantidad', true, ['cantidad'])],
+      matchKeys: [['sku']],
+      movements: ['initial_stock'],
+    });
+    const world = () => build({ handlers: [stockProducts, adjustments] });
+    const map = (headers: string[], fields: (string | null)[] = []) =>
+      headers.map((header, i) => ({ column_index: i, header, field: fields[i] ?? null, decided_by: 'rule' }));
+    const KARDEX = ['Fecha', 'SKU', 'Producto', 'Tipo', 'Cantidad'];
+    const KARDEX_ROWS = [['2025-11-01', 'A1', 'Café', 'Entrada', '10'], ['2025-11-02', 'B2', 'Té', 'Salida', '3']];
+    const tableOf = (w: World, id: bigint) => w.db.rows('import_tables', { id })[0];
+    const move = (w: World, run: any, id: bigint, target_key: string) =>
+      asUser(AUTHOR, () => w.staging.moveTable(run.public_id, id, { revision: fresh(w, run).revision, target_key }));
+
+    it('pasar por Productos no abre la puerta de Ajustes ni trae su Cantidad', async () => {
+      const w = world();
+      const { run, tableId } = await analyzed(w, AUTHOR, KARDEX_ROWS, { target_key: null, movement: null, column_map: map(KARDEX) });
+      Object.assign(tableOf(w, tableId), { status: 'unsupported', unsupported_kind: 'inventory_movements' });
+      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      await move(w, run, tableId, 'products');
+      expect(tableOf(w, tableId)).toMatchObject({ target_key: 'products', unsupported_kind: null, decided_by: { stock_history: true } });
+      expect(tableOf(w, tableId).column_map.map((c: any) => c.field)).toEqual([null, 'sku', 'name', null, null]);
+      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      await expectHttp(
+        asUser(AUTHOR, () =>
+          w.staging.setColumn(run.public_id, tableId, '4', { revision: fresh(w, run).revision, field: 'stock_quantity' }),
+        ),
+        422,
+        'IMPORT_ROW_INVALID',
+      );
+      const card = await asUser(AUTHOR, async () =>
+        w.decisions.ensure(await w.access.reload(run), {
+          kind: 'column_movement',
+          table_id: tableId,
+          impact: 'high',
+          column: '4',
+          options: [{ value: 'initial_stock', label: 'Stock inicial' }],
+        }),
+      );
+      await expectHttp(
+        asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'initial_stock' })),
+        422,
+        'IMPORT_ROW_INVALID',
+      );
+      expect(tableOf(w, tableId)).toMatchObject({ target_key: 'products', movement: 'create' });
+    });
+
+    it('sin marca del análisis, lo dicen sus columnas y sus filas', async () => {
+      const w = world();
+      const headers = ['Fecha', 'SKU', 'Producto', 'Cantidad'];
+      const rows = [['2025-11-01', 'A1', 'Café', '10'], ['2025-11-02', 'A1', 'Café', '3']];
+      const { run, tableId } = await analyzed(w, AUTHOR, rows, { ...CREATE, column_map: map(headers, [null, 'sku', 'name']) });
+      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+    });
+
+    it('un borrador que ya estaba en Ajustes no se confirma', async () => {
+      const w = world();
+      const { run } = await analyzed(w, AUTHOR, KARDEX_ROWS, {
+        target_key: 'inventory_adjustments',
+        movement: 'initial_stock',
+        column_map: map(KARDEX, [null, 'sku', null, null, 'quantity']),
+      });
+      expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('stock_history');
+      expect(fresh(w, run).status).toBe('ready');
+    });
+
+    it('una lista de existencias sí pasa a Ajustes y se confirma', async () => {
+      const w = world();
+      const { run, tableId } = await analyzed(w, AUTHOR, [['A1', 'Café', '10'], ['B2', 'Té', '3']], {
+        ...CREATE,
+        column_map: map(['SKU', 'Producto', 'Cantidad'], ['sku', 'name']),
+      });
+      await move(w, run, tableId, 'inventory_adjustments');
+      expect(tableOf(w, tableId)).toMatchObject({ target_key: 'inventory_adjustments', movement: 'initial_stock' });
+      const card = (await asUser(AUTHOR, () => w.decisions.list(run.id))).find((d) => d.kind === 'movement' && d.status === 'open')!;
+      await asUser(AUTHOR, () =>
+        w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'initial_stock' }),
+      );
+      await confirm(w, run);
+      expect(fresh(w, run).status).toBe('queued');
+    });
+  });
+
+  it('un run que vuelve a Revisar no conserva el modo con el que se confirmó', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1, { name: ' ' })], CREATE);
+    await confirm(w, run);
+    expect(fresh(w, run)).toMatchObject({ status: 'queued', context: { confirm: { mode: 'save_only' } } });
+    // The queue failed or another load kept the locks: back to review.
+    fresh(w, run).status = 'ready';
+    expect(await at(w, run)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+    const [row] = rowsOf(w, tableId);
+    await asUser(AUTHOR, () =>
+      w.staging.editRow(run.public_id, tableId, row.row_ref, { revision: fresh(w, run).revision, cells: { '1': 'Café' } }),
+    );
+    expect(await at(w, run)).toMatchObject({ confirm_mode: 'load', can_confirm: true });
+    // The controls of a load are back: permissions, cards…
+    const NO_LOAD = { ...AUTHOR, permissions: ['store:imports:use'] };
+    expect(await at(w, run, NO_LOAD)).toMatchObject({ can_confirm: false, missing_permissions: [expect.anything()] });
+    const open = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), { kind: 'column', table_id: tableId, column: '2', impact: 'low', options: [] }),
+    );
+    expect(await at(w, run)).toMatchObject({ confirm_mode: 'load', can_confirm: false });
+    w.db.rows('import_decisions', { id: open.id })[0].status = 'obsolete';
+    // …and the other way round: confirmed to load, nothing left to load.
+    await confirm(w, run);
+    fresh(w, run).status = 'ready';
+    await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, row.row_ref, fresh(w, run).revision, true));
+    expect(await at(w, run)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+  });
+
+  it('una tabla sin movimiento cuenta el que dicen sus filas: actualizar no pasa', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+    w.db.rows('import_tables', { id: tableId })[0].movement = null;
+    rowsOf(w, tableId)[0].action = 'update';
+    expect((await at(w, run)).can_confirm).toBe(false);
+    expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('movement_off');
+  });
+
+  it('quien no tiene permisos también ve primero que el archivo no se puede cargar', async () => {
+    const w = build();
+    const NO_LOAD = { ...AUTHOR, permissions: ['store:imports:use'] };
+    const { run } = await analyzed(w, NO_LOAD, [productRow(1)], { movement: 'upsert' });
+    expect(reasonOf(await expectHttp(confirm(w, run, NO_LOAD), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('movement_off');
   });
 
   it('movement y decisions: actualizar, contar o ajustar se rechazan; mover una tabla la deja en «crear»', async () => {

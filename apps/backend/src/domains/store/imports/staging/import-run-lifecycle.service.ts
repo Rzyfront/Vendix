@@ -35,6 +35,7 @@ import { ImportStagingDecisionsService } from './import-staging-decisions.servic
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
   IMPORT_PENDING_ANALYSIS_KEY,
+  STOCK_HISTORY_MESSAGE,
   importPendingAnalysis,
   type StagingRunRecord,
 } from './staging.types';
@@ -94,17 +95,25 @@ export class ImportRunLifecycleService {
     // An edit still writing its staging: the revision to freeze is not whole yet.
     this.access.assertNoEditInFlight(run);
     const view = await this.view.view(run);
+    const tables = await this.view.tables(run.id);
+    if (view.confirm_mode === 'load') {
+      // What nobody can load is said before what this person cannot.
+      const counts = new Map(view.tables.map((t) => [t.table_id, t.counts]));
+      const limit = this.view.loadRowLimit(tables, counts);
+      if (limit) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, limit.reason, { row_limit: limit });
+      // A draft from before the scope changed says which part is off.
+      assertImportTablesInScope(this.view.scopedTables(tables, counts));
+      // §18.3: whatever path the table took to get here.
+      if (await this.view.loadsStockHistory(run, tables)) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, STOCK_HISTORY_MESSAGE, { reason: 'stock_history' });
+      }
+    }
     if (view.missing_permissions.length > 0) {
       throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, view.missing_permissions[0].message, {
         missing_permissions: view.missing_permissions,
       });
     }
-    const tables = await this.view.tables(run.id);
     if (!view.can_confirm) {
-      const limit = this.view.loadRowLimit(tables, new Map(view.tables.map((t) => [t.table_id, t.counts])));
-      if (limit) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, limit.reason, { row_limit: limit });
-      // A draft from before the scope changed says which part is off.
-      assertImportTablesInScope(this.view.scopedTables(tables));
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'La importación todavía no está lista para cargar.');
     }
     if (this.view.hasAiTables(tables) && body.ai_review_ack !== true) {
@@ -166,7 +175,7 @@ export class ImportRunLifecycleService {
     if (run.status !== 'partial' || !until || until.getTime() <= Date.now()) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
-    assertImportTablesInScope(this.view.scopedTables(await this.view.tables(run.id)));
+    assertImportTablesInScope(await this.view.scopedTablesOf(run));
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, status: 'partial' },
       data: { status: 'queued' },
@@ -179,7 +188,7 @@ export class ImportRunLifecycleService {
   /** «Reintentar filas con error» copies the parent's tables: same scope as any load (§16.1). */
   async assertRetryInScope(publicId: string): Promise<void> {
     const run = await this.access.authored(publicId);
-    assertImportTablesInScope(this.view.scopedTables(await this.view.tables(run.id)));
+    assertImportTablesInScope(await this.view.scopedTablesOf(run));
   }
 
   /**

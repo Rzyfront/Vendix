@@ -27,6 +27,7 @@ import {
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { ImportApplyTransactions } from '../apply/import-apply.ports';
 import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
+import { STOCK_HISTORY_KEY } from '../staging/staging.types';
 import { nextImportRunNumber } from './import-run-number';
 import { ImportRunTransitionHooks } from './import-run-hooks';
 import {
@@ -95,6 +96,14 @@ interface LoadRun {
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+/** What a retry inherits: all but how the parent was confirmed (the child is reviewed and confirmed anew). */
+function retryContext(value: unknown): Prisma.InputJsonValue | undefined {
+  const context = record(value);
+  if (!context) return undefined;
+  const { confirm: _confirm, ...rest } = context;
+  return rest as Prisma.InputJsonValue;
+}
 
 /**
  * Run controls around the load (u2-07, §13.2–§13.5), kept out of
@@ -318,7 +327,7 @@ export class ImportRunControlService {
             user_id: parent.user_id,
             // A retry keeps where the import came from (Vex or the importer).
             origin: parent.origin,
-            context: (record(parent.context) ?? undefined) as Prisma.InputJsonValue | undefined,
+            context: retryContext(parent.context),
             status: 'ready',
             revision: 0,
             stage_progress: [],
@@ -359,6 +368,8 @@ export class ImportRunControlService {
               layout: table.layout,
               layout_ops: (table.layout_ops ?? undefined) as Prisma.InputJsonValue | undefined,
               atomicity: table.atomicity,
+              // A kardex is still one with only its failed rows (§18.3).
+              ...(record(table.decided_by)?.[STOCK_HISTORY_KEY] === true ? { decided_by: { [STOCK_HISTORY_KEY]: true } } : {}),
               apply_order: table.apply_order,
               status: 'ready',
               row_count: count,

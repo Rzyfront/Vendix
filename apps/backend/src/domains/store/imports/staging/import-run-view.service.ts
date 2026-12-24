@@ -9,7 +9,9 @@ import {
   importCanContinueUntil,
   importRunCanExtend,
 } from '../contracts/import-decisions';
-import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
+import { VENDIX_TEMPLATE_SYSTEM } from '../classify/cascade/rule-level';
+import { decisiveHeaderSignature } from '../classify/cascade/signatures';
+import { IMPORT_STOCK_FIELDS, IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   IMPORT_FORMAT_CLASSES,
   IMPORT_SOURCE_ERROR_CODES,
@@ -72,6 +74,7 @@ import {
 import {
   STAGING_IGNORED_TABLE_STATUSES,
   STAGING_UNCONFIRMABLE_TABLE_STATUSES,
+  STOCK_HISTORY_KEY,
   importPendingAnalysis,
   isStagingTableReplaced,
   type StagingRowRecord,
@@ -480,6 +483,41 @@ export class ImportRunViewService {
     return tableColumns(width, map, layout, headerCells);
   }
 
+  /**
+   * §18.3 · the table is a kardex, whatever module it is in now: the analysis
+   * marked it, or its columns and rows say so (a header row set by hand). Its
+   * quantities are entries and exits that already happened, never stock.
+   */
+  async isStockHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
+    if (table.unsupported_kind === 'inventory_movements' || record(table.decided_by)[STOCK_HISTORY_KEY] === true) return true;
+    // A recognised export of another system is what its profile said.
+    if (table.source_system && table.source_system !== VENDIX_TEMPLATE_SYSTEM) return false;
+    const columns = await this.columnsOf(run, table);
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const rows = (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: run.id, table_id: table.id },
+      orderBy: { row_number: 'asc' },
+      take: IMPORT_LIMITS.validatePageSize,
+    })) as StagingRowRecord[];
+    const cells = rows.flatMap((row) => {
+      const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
+      return values ? [columns.map((c) => values[c.ref] ?? '')] : [];
+    });
+    return decisiveHeaderSignature(columns.map((c) => c.header ?? ''), undefined, cells)?.kind === 'inventory_movements';
+  }
+
+  /** A kardex about to load as stock: as adjustments or by a quantity column of another module. */
+  async loadsStockHistory(run: StagingRunRecord, tables: StagingTableRecord[]): Promise<boolean> {
+    for (const table of tables) {
+      if (!this.isIncluded(table)) continue;
+      const stock =
+        table.target_key === 'inventory_adjustments' ||
+        readColumnMap(table.column_map).some((c) => !!c.movement || (!!c.field && IMPORT_STOCK_FIELDS.has(c.field)));
+      if (stock && (await this.isStockHistory(run, table))) return true;
+    }
+    return false;
+  }
+
   /** Required fields «Datos del documento» supplies for `table` (handler hook; none by default). */
   headerCovered(table: Pick<StagingTableRecord, 'target_key' | 'document_header' | 'column_map'>): Set<string> {
     if (!table.target_key || !isImportTargetKey(table.target_key)) return new Set();
@@ -521,7 +559,7 @@ export class ImportRunViewService {
       return failedSources.size === 0 && !tables.some((t) => STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(t.status));
     }
     const included = tables.filter((t) => this.isIncluded(t));
-    if (this.scopedTables(included).some((t) => importTableScopeRejection(t))) return false;
+    if (this.scopedTables(included, counts).some((t) => importTableScopeRejection(t))) return false;
     let loadable = 0;
     for (const table of included) {
       if (STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(table.status)) return false;
@@ -543,7 +581,8 @@ export class ImportRunViewService {
   /**
    * §18.2 · `load` while a row can load or the person still has to answer
    * something; `save_only` when all of it is out of scope, repeated,
-   * excluded or with errors. Once confirmed, the mode it was confirmed with.
+   * excluded or with errors. Once confirmed, the mode it was confirmed with;
+   * a run that came back to review (queue failure, retry) is asked again.
    */
   confirmMode(
     run: StagingRunRecord,
@@ -551,7 +590,8 @@ export class ImportRunViewService {
     open: { table_id: bigint | null }[],
     counts: Map<string, ImportTableCounts>,
   ): ImportRunView['confirm_mode'] {
-    const confirmed = record(record(run.context).confirm).mode;
+    const reviewing = this.access.isEditable(run) || run.status === 'uploaded' || run.status === 'analyzing';
+    const confirmed = reviewing ? null : record(record(run.context).confirm).mode;
     if (confirmed === 'load' || confirmed === 'save_only') return confirmed;
     if (run.status !== 'ready' || tables.length === 0) return 'load';
     const live = tables.filter((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
@@ -573,14 +613,29 @@ export class ImportRunViewService {
     return importLoadRowLimit(rows);
   }
 
-  /** What each table that loads would write, as the scope gate reads it. */
-  scopedTables(tables: StagingTableRecord[]): ImportScopedTable[] {
+  /**
+   * What each table that loads would write, as the scope gate reads it. A
+   * table without a movement (an old draft) counts the ones its rows imply.
+   */
+  scopedTables(tables: StagingTableRecord[], counts: Map<string, ImportTableCounts>): ImportScopedTable[] {
     return tables
       .filter((t) => this.isIncluded(t))
       .map((t) => ({
         target_key: t.target_key,
-        movements: [t.movement, ...this.tableColumnsSummary(t).map((c) => c.movement)].filter((m): m is MovementKind => !!m),
+        movements: [
+          ...(isImportTargetKey(t.target_key) ? this.tableMovements(t, t.target_key, counts.get(t.id.toString())) : []),
+          ...this.tableColumnsSummary(t).map((c) => c.movement),
+        ].filter((m): m is MovementKind => !!m),
       }));
+  }
+
+  /** `scopedTables` of a run read from the database (continue, retry). */
+  async scopedTablesOf(run: StagingRunRecord): Promise<ImportScopedTable[]> {
+    const [tables, counts] = await Promise.all([
+      this.tables(run.id),
+      this.repo.tableCounts(this.access.tenantOf(run), run.id),
+    ]);
+    return this.scopedTables(tables, this.countsByTable(counts));
   }
 
   /**

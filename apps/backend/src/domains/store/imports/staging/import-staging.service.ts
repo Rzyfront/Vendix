@@ -4,7 +4,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
-import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS } from '../classify/cascade/target-labels';
+import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
 import { IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
 import {
@@ -47,6 +47,8 @@ import {
 import {
   IMPORT_PENDING_ANALYSIS_KEY,
   STAGING_IGNORED_TABLE_STATUSES,
+  STOCK_HISTORY_KEY,
+  STOCK_HISTORY_MESSAGE,
   importPendingAnalysis,
   type StagingColumnMapEntry,
   type StagingLayoutOp,
@@ -73,6 +75,10 @@ const invalid = (message: string, details?: Record<string, unknown>) =>
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/** The columns of a kardex without the ones that would load its quantities as stock (§18.3). */
+const withoutStock = (columns: StagingColumn[], history: boolean): StagingColumn[] =>
+  history ? columns.map((c) => (c.field && IMPORT_STOCK_FIELDS.has(c.field) ? { ...c, field: null, movement: undefined } : c)) : columns;
 
 /** Page of a document row (`<source>:p<n>:…`); `null` for sheet rows. */
 export function rowPage(rowRef: string): number | null {
@@ -332,6 +338,7 @@ export class ImportStagingService {
     const fields = this.fields(table);
     const field = body.field === IMPORT_IGNORE_COLUMN ? null : body.field;
     if (field !== null && !fields.some((f) => f.key === field)) throw invalid('Ese campo no existe en el módulo de esta tabla.');
+    await this.assertStockColumn(run, table, field);
     const columns = await this.view.columnsOf(run, table);
     const target = columns.find((c) => c.ref === column);
     if (!target) throw invalid('La columna no existe en esta tabla.');
@@ -360,7 +367,7 @@ export class ImportStagingService {
    */
   async moveTable(publicId: string, tableId: bigint, body: { revision: number; target_key: string | null; movement?: string | null }): Promise<StagingEditResult> {
     const { run, table } = await this.start(publicId, tableId, body.revision);
-    const plan = this.planMove(table, body.target_key, body.movement ?? null);
+    const plan = await this.planMove(run, table, body.target_key, body.movement ?? null);
     return this.access.edit(run, body.revision, async (bumped) => {
       await this.applyMove(bumped, table, plan);
       await this.decisions.settle(bumped);
@@ -498,7 +505,8 @@ export class ImportStagingService {
         // carried in silence — its card opens again on the new column.
         const relationOf = new Map(before.filter((c) => c.field && c.relation).map((c) => [c.field as string, c.relation]));
         const stockFields = new Set(before.filter((c) => c.field && c.movement).map((c) => c.field as string));
-        columns = autoMapColumns(columns, this.fields(table)).map((c) =>
+        const history = await this.view.isStockHistory(bumped, fresh);
+        columns = withoutStock(autoMapColumns(columns, this.fields(table)), history).map((c) =>
           c.field && relationOf.has(c.field) ? { ...c, relation: relationOf.get(c.field) } : c,
         );
         await this.decisions.obsoleteColumns(run.id, tableId);
@@ -771,14 +779,18 @@ export class ImportStagingService {
     // Validate before the revision moves.
     let movePlan: MovePlan | null = null;
     if (table && card.kind === 'target') {
-      if (isImportTargetKey(body.value)) movePlan = this.planMove(table, body.value, null);
-      else if (body.value === 'skip' || body.value === 'none' || body.value === IMPORT_IGNORE_COLUMN) movePlan = this.planMove(table, null, null);
+      if (isImportTargetKey(body.value)) movePlan = await this.planMove(run, table, body.value, null);
+      else if (body.value === 'skip' || body.value === 'none' || body.value === IMPORT_IGNORE_COLUMN) movePlan = await this.planMove(run, table, null, null);
     }
     if (table && card.kind === 'movement') this.assertMovement(table.target_key, body.value);
     if (card.kind === 'column_movement') assertImportMovementOn(body.value);
     if (table && card.kind === 'column' && body.value !== IMPORT_IGNORE_COLUMN && !this.fields(table).some((f) => f.key === body.value)) {
       // Same rule as `setColumn`: only a field of the table's module.
       throw invalid('Ese campo no existe en el módulo de esta tabla.');
+    }
+    if (table && card.kind === 'column') await this.assertStockColumn(run, table, body.value);
+    if (table && card.kind === 'column_movement' && isImportMovementKind(body.value) && (await this.view.isStockHistory(run, table))) {
+      throw invalid(STOCK_HISTORY_MESSAGE);
     }
 
     return this.access.edit(run, body.revision, async (bumped) => {
@@ -973,13 +985,18 @@ export class ImportStagingService {
     await this.validation.revalidateTable(run, table.id);
   }
 
-  private planMove(table: StagingTableRecord, targetKey: string | null, movement: string | null): MovePlan {
+  /** §18.3: the quantity of a kardex is not stock in any module. */
+  private async assertStockColumn(run: StagingRunRecord, table: StagingTableRecord, field: string | null): Promise<void> {
+    if (field && IMPORT_STOCK_FIELDS.has(field) && (await this.view.isStockHistory(run, table))) throw invalid(STOCK_HISTORY_MESSAGE);
+  }
+
+  private async planMove(run: StagingRunRecord, table: StagingTableRecord, targetKey: string | null, movement: string | null): Promise<MovePlan> {
     if (targetKey === null) return { target: null, movement: null };
     if (!isImportTargetKey(targetKey) || !this.registry.has(targetKey)) throw invalid('Ese módulo no se puede importar aquí.');
     assertImportTargetOn(targetKey);
     // §18.3: a kardex tells what already happened; its quantities are never stock.
-    if (targetKey === 'inventory_adjustments' && table.unsupported_kind === 'inventory_movements') {
-      throw invalid('Un historial de movimientos no se carga como ajuste: cambiaría tu stock con entradas y salidas que ya pasaron.');
+    if (targetKey === 'inventory_adjustments' && (await this.view.isStockHistory(run, table))) {
+      throw invalid(STOCK_HISTORY_MESSAGE);
     }
     const kind = movement ? this.assertMovement(targetKey, movement) : this.defaultMovement(targetKey);
     return { target: targetKey, movement: kind, explicitMovement: !!movement };
@@ -1007,7 +1024,8 @@ export class ImportStagingService {
       movement: undefined,
       relation: undefined,
     }));
-    const mapped = autoMapColumns(columns, fields);
+    const history = await this.view.isStockHistory(run, table);
+    const mapped = withoutStock(autoMapColumns(columns, fields), history);
     const decidedBy = record(table.decided_by);
     const rest = { ...decidedBy };
     delete rest.ignored_reason;
@@ -1025,6 +1043,7 @@ export class ImportStagingService {
         column_map: json(mapped.map(columnEntry)),
         decided_by: json({
           ...rest,
+          ...(history ? { [STOCK_HISTORY_KEY]: true } : {}),
           notices,
           target: { key: plan.target, decided_by: 'user' },
           movement: { kind: plan.movement, decided_by: 'user' },
