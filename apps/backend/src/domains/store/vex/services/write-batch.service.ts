@@ -10,6 +10,10 @@ import {
 } from '../../../../ai-engine/tools/ai-tool-registry';
 import type { RegisteredTool } from '../../../../ai-engine/tools/interfaces/tool.interface';
 import { PlanApprovalService } from './plan-approval.service';
+import {
+  canApproveTaxesInContext,
+  editsProductTaxes,
+} from '../../products/tax-review/product-tax-approval';
 import { readInOrder } from '../../../../ai-engine/tools/parallel-reads';
 import { VexBlockService, type VexUiBlockView } from './vex-block.service';
 import {
@@ -443,6 +447,19 @@ export class WriteBatchService {
       return refuse(
         'not_compensable',
         `"${label}" cambia datos fiscales o contables y Vex no puede deshacerlo, así que va sola con su propia confirmación (${where}). No propuse el lote; en un lote solo van cambios que se pueden deshacer.`,
+      );
+    }
+
+    // T37.5: several single-product edits under one approval are a list change,
+    // so they need the owner or the accountant; alone, the edit works as always.
+    if (
+      stepCount > 1 &&
+      editsProductTaxes(toolName, args) &&
+      !canApproveTaxesInContext()
+    ) {
+      return refuse(
+        'permission_denied',
+        `Solo el dueño o el contador pueden aprobar cambios de impuestos de varios productos (${where}). No propuse el lote; el impuesto de un producto va solo, con su propia tarjeta.`,
       );
     }
 

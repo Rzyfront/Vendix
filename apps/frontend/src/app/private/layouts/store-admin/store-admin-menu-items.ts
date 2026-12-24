@@ -5,6 +5,7 @@ import {
   TEMPLATES_PANEL_KEY,
   TEMPLATES_ROUTE,
 } from '../../../shared/constants/templates-module.constant';
+import { PRINTERS_ROUTE } from '../../modules/store/settings/center/settings-center.constant';
 
 /**
  * Every possible entry of the STORE_ADMIN sidebar, in render order. A plain
@@ -880,21 +881,6 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     ],
   },
   {
-    // Aplicaciones que se instalan en los equipos de la tienda. Solo para quien
-    // las configura: el resto del personal resuelve las fallas de impresión desde
-    // el aviso del panel (`app-print-issues-notice`).
-    label: 'Herramientas',
-    icon: 'wrench',
-    children: [
-      {
-        label: 'Vendix Print',
-        icon: 'printer',
-        route: '/admin/tools/vendix-print',
-        panelUiKey: 'tools_vendix_print',
-      },
-    ],
-  },
-  {
     label: 'Ayuda',
     icon: 'help-circle',
     children: [
@@ -967,6 +953,15 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: TEMPLATES_ROUTE,
         panelUiKey: TEMPLATES_PANEL_KEY,
         permissionAnyOf: TEMPLATES_ANY_READ_PERMISSION,
+      },
+      {
+        // Vendix Print: solo para quien configura las impresoras
+        // (`ADMINISTRATION_PERMISSION_ROUTES`), aunque tenga apagada Configuración o Plantillas. El resto del personal resuelve las
+        // fallas desde el aviso del panel (`app-print-issues-notice`).
+        label: 'Impresoras',
+        icon: 'printer',
+        route: PRINTERS_ROUTE,
+        permissionOnly: true,
       },
       {
         // Moved from the former "Integraciones" group (one child): configured

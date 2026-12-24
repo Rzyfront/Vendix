@@ -1223,6 +1223,7 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
             purchase_order_items: lines,
           })),
           receive: jest.fn(async () => ({ ...PO_ROW, status: 'received' })),
+          confirmLineTaxes: jest.fn(),
         },
       });
       (deps as any).adjustmentsService = undefined;
@@ -1259,6 +1260,7 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       expect(card.status).toBe('warning');
       expect(card.message).toContain('Al aprobar confirmas que el proveedor no cobra impuesto por Gaseosa');
       await tool.handler!(args, CONTEXT as any);
+      expect(service.confirmLineTaxes).toHaveBeenCalledWith(501, [{ line_id: 1, tax_rate: 0 }]);
       expect(service.approve).toHaveBeenCalledWith(501);
     });
 
@@ -1267,6 +1269,7 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
       const args = { action: 'approve', purchase_order_id: 501 };
       expect((await tool.preview!(args, CONTEXT as any)).status).toBe('ok');
       await tool.handler!(args, CONTEXT as any);
+      expect(service.confirmLineTaxes).not.toHaveBeenCalled();
       expect(service.approve).toHaveBeenCalledTimes(1);
     });
 

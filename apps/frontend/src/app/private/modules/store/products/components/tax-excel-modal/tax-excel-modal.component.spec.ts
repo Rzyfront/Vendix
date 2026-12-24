@@ -7,6 +7,7 @@ import {
 } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components';
 import type {
   TaxExcelChange,
@@ -21,6 +22,8 @@ describe('TaxExcelModalComponent (QUI-1209)', () => {
   let http: HttpTestingController;
   let toast: { success: jasmine.Spy };
   let changed: number;
+  let owner: boolean;
+  let permissions: string[];
 
   const change = (id: number, over: Partial<TaxExcelChange> = {}): TaxExcelChange => ({
     product_id: id,
@@ -56,6 +59,8 @@ describe('TaxExcelModalComponent (QUI-1209)', () => {
   });
 
   beforeEach(() => {
+    owner = false;
+    permissions = ['store:products:taxes:approve'];
     toast = { success: jasmine.createSpy('success') };
     TestBed.configureTestingModule({
       imports: [TaxExcelModalComponent],
@@ -64,6 +69,13 @@ describe('TaxExcelModalComponent (QUI-1209)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: ToastService, useValue: toast },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isOwner: () => owner,
+            hasPermission: (p: string) => permissions.includes(p),
+          },
+        },
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -259,6 +271,29 @@ describe('TaxExcelModalComponent (QUI-1209)', () => {
     expect(toast.success).toHaveBeenCalledOnceWith(
       '2 productos con el impuesto anterior. 2 productos sin tocar.',
     );
+  });
+
+  it('T37.5 · sin aprobar impuestos prepara y revisa, pero no aplica ni deshace', async () => {
+    permissions = ['store:products:bulk_update'];
+    await open([entry()]);
+    expect(text()).toContain('1 producto · Vex');
+    expect(text()).not.toContain('Deshacer');
+    await upload(plan());
+    expect(text()).toContain('2 productos por cambiar');
+    expect(text()).toContain(
+      'Solo el dueño o el contador pueden aplicar estos cambios.',
+    );
+    expect(text()).not.toContain('Aplicar a');
+  });
+
+  it('T37.5 · el dueño aplica siempre', async () => {
+    owner = true;
+    permissions = [];
+    await open([entry()]);
+    expect(text()).toContain('Deshacer');
+    await upload(plan());
+    expect(text()).toContain('Aplicar a 2 productos');
+    expect(text()).not.toContain('Solo el dueño');
   });
 
   it('si no se deshizo nada, dice por qué', async () => {

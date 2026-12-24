@@ -560,6 +560,8 @@ export interface BulkEditableField {
   label: string;
   /** Texto de apoyo (description/tooltip del formulario individual). */
   description?: string;
+  /** Por qué esta persona no puede usarlo: se ve, pero no se activa. */
+  lockedReason?: string;
   /** Bloque de UI al que pertenece. */
   group: BulkEditGroupKey;
   /** Control con el que se pinta. */

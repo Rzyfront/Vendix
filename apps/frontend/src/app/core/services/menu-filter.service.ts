@@ -53,6 +53,7 @@ import {
   TEMPLATES_ROUTE,
   type TemplatesChannel,
 } from '../../shared/constants/templates-module.constant';
+import { PRINTERS_ROUTE } from '../../private/modules/store/settings/center/settings-center.constant';
 import type {
   OrganizationOperatingScope,
   OrganizationFiscalScope,
@@ -144,9 +145,6 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
   // QUI-1199 (D4): Configuración → Plantillas, opt-out. Each tab also keeps
   // the verdict of the entry it replaces (`openTemplatesChannels`).
   TEMPLATES_PANEL_KEY,
-  // Herramientas → Vendix Print, opt-out: un panel guardado antes de la clave la
-  // muestra a quien tenga el permiso (`ADMINISTRATION_PERMISSION_ROUTES`).
-  'tools_vendix_print',
 ];
 
 /**
@@ -183,8 +181,10 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/reservations/payment-requests': ['store:payment_requests:read'],
   // QUI-1197: módulo Pagos; su API exige `store:payments:view`.
   '/admin/payments': ['store:payments:view'],
+  // T37.6: antes lo veía cualquiera con Configuración; su API exige este permiso.
+  '/admin/settings/payments': ['store:payment_methods:manage'],
   // Vendix Print: equipos, impresoras y reglas. Quien solo imprime no la ve.
-  '/admin/tools/vendix-print': ['store:vendix_print:read'],
+  [PRINTERS_ROUTE]: ['store:vendix_print:read'],
 };
 
 /** Route of the Apps catalog page (apps-module T6). */
@@ -541,9 +541,6 @@ export class MenuFilterService {
     Dominios: ['domains', 'settings_domains'],
     'Métodos de Envío': 'settings_shipping',
     'Documentos Legales': 'settings_legal_documents',
-
-    // Herramientas
-    'Vendix Print': 'tools_vendix_print',
 
     // Ayuda (padre + submódulos)
     Ayuda: 'help',
@@ -1165,6 +1162,12 @@ export class MenuFilterService {
       if (!menuItem) return filtered;
       item = menuItem;
 
+      // The permission checks above are its whole rule.
+      if (item.permissionOnly) {
+        filtered.push(item);
+        return filtered;
+      }
+
       // Operating scope guard:
       //   - 'hide' → drop item (legacy behavior)
       //   - 'lock' → keep item but mark `_locked` so the sidebar can render
@@ -1182,6 +1185,17 @@ export class MenuFilterService {
       // still goes through the access gate (industry in enforce mode).
       if (item.panelUiOptOut) {
         if (!this.optOutPanelAllows(item)) {
+          // Switched off, the group keeps only its `permissionOnly` entries.
+          const children = this.filterItemsRecursive(
+            (item.children ?? []).filter((child) => child.permissionOnly),
+            visibleModules,
+            operatingScope,
+            fiscalScope,
+            activeFiscalAreas,
+            fallbackModuleKeys,
+            userPermissions,
+          );
+          if (children.length) filtered.push({ ...item, children, _locked: locked });
           return filtered;
         }
         if (!this.applyAccessGate(this.gateKeysFor(item), true, 'sidebar', item.route)) {
@@ -2267,14 +2281,9 @@ export class MenuFilterService {
 
   private firstVisibleRoute(items: MenuItem[]): string | null {
     for (const item of items) {
-      // Vendix Print encendida solo por defecto no es página de llegada: un panel
-      // con todo apagado sigue terminando en «sin acceso».
-      if (
-        item.panelUiKey === 'tools_vendix_print' &&
-        !this.authFacade.isModuleVisible(item.panelUiKey)
-      ) {
-        continue;
-      }
+      // Una pantalla que solo se configura no es página de llegada: un panel con
+      // todo apagado sigue terminando en «sin acceso».
+      if (item.permissionOnly) continue;
       if (
         item.fiscalReadFallback &&
         (!this.matchesFiscalScope(item, this.authFacade.fiscalScope()) ||
@@ -2439,7 +2448,8 @@ export class MenuFilterService {
    * prefix in `tree`), or one of its ancestors, is an opt-out entry
    * (`panelUiOptOut`) switched off for this user, or hangs from a switched
    * off section (`panelUiSectionKey`). E.g. «Configuración»
-   * blocked closes `/admin/settings/users`. The URL guards apply it to
+   * blocked closes `/admin/settings/users`, but not its `permissionOnly`
+   * entries. The URL guards apply it to
    * non-owners so a link opens exactly what the sidebar shows.
    */
   closedByOptOutPanel(url: string, tree: MenuItem[]): boolean {
@@ -2462,6 +2472,7 @@ export class MenuFilterService {
       }
     };
     walk(tree, []);
+    if (best.chain.at(-1)?.permissionOnly) return false;
     return best.chain.some(
       (item) =>
         (!!item.panelUiOptOut && !this.optOutPanelAllows(item)) ||

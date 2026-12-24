@@ -193,6 +193,8 @@ export class StorePrismaService extends BasePrismaService {
     'email_templates',
     'template_assignments',
     'store_notification_flows',
+    'notice_recipients',
+    'notice_recipient_deliveries',
     'messaging_channels',
     'social_channels',
     'social_webhook_events',
@@ -2395,6 +2397,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get store_notification_flows() {
     return this.scoped_client.store_notification_flows;
+  }
+
+  get notice_recipients() {
+    return this.scoped_client.notice_recipients;
+  }
+
+  get notice_recipient_deliveries() {
+    return this.scoped_client.notice_recipient_deliveries;
   }
 
   // Messaging Channels

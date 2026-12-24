@@ -15,7 +15,7 @@ import {
   ToastService,
 } from '../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
-import { formatStoreDate, formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
 import {
   ReceivedCertificateRow,
   ReceivedCertificatesQuery,
@@ -142,6 +142,7 @@ export class WithholdingReceivedCertificatesComponent {
       label: 'Fecha de la venta',
       type: 'date-range',
       calendar: true,
+      withTime: true,
       emptyWhenUnset: true,
     },
   ];
@@ -311,8 +312,9 @@ export class WithholdingReceivedCertificatesComponent {
     return value ? 'Con certificado' : 'Sin certificado';
   }
 
+  /** Con hora: el filtro permite elegirla. */
   private dateText(value: string | null): string {
-    return value ? formatStoreDate(value, this.timezone()) : '—';
+    return value ? this.dateTimeText(value) : '—';
   }
 
   private dateTimeText(value: string): string {

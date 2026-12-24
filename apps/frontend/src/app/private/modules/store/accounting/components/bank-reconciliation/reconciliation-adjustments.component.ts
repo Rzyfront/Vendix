@@ -16,7 +16,9 @@ import {
   AdjustmentProposal,
   ReconciliationAdjustments,
   ReconciliationReviewLine,
+  WithheldBy,
 } from '../../interfaces/accounting.interface';
+import { computeNitDv } from '../../../../../../shared/utils/nit.util';
 import { parseMoneyField } from './money-field.util';
 
 type MoneyValue = number | string | null;
@@ -42,8 +44,17 @@ interface ProposalCard {
   parts: PartRow[];
   /** Lo que falta por repartir; negativo si se pasó. */
   left: number;
+  /** Quien retuvo; `null` si no hay retenciones. */
+  withheld_by: WithheldBy | null;
   ready: boolean;
 }
+
+/** NIT de 9 dígitos, con o sin puntos; si trae el dígito, debe ser el suyo. */
+const isNit = (value: string): boolean => {
+  const [number, dv] = value.trim().split(/\s*-\s*/);
+  const digits = number.replace(/[.\s]/g, '');
+  return /^\d{9}$/.test(digits) && (!dv || dv === computeNitDv(digits));
+};
 
 const cents = (value: number): number => Math.round(value * 100);
 
@@ -65,6 +76,11 @@ const cents = (value: number): number => Math.round(value * 100);
     InputComponent,
   ],
   template: `
+    @if (needsApprover() && cards().length > 0) {
+      <p class="mb-3 text-sm text-text-secondary" data-testid="needs-approver">
+        Solo el dueño o el contador pueden aprobar ajustes.
+      </p>
+    }
     @if (canApprove() && cards().length > 1) {
       <div
         class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface px-3 py-2"
@@ -74,10 +90,10 @@ const cents = (value: number): number => Math.round(value * 100);
             type="checkbox"
             class="h-5 w-5 accent-primary"
             [checked]="allSelected()"
-            [disabled]="selectable().length === 0"
+            [disabled]="bulk().length === 0"
             (change)="toggleAll()"
           />
-          Elegir todos
+          {{ hasNotices() ? 'Elegir los que no tienen aviso' : 'Elegir todos' }}
         </label>
         <app-button
           variant="primary"
@@ -244,6 +260,28 @@ const cents = (value: number): number => Math.round(value * 100);
                     }
                   </div>
                 }
+                @if (card.withheld_by; as holder) {
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="withheld-by">
+                    <app-input
+                      label="Quién retuvo"
+                      placeholder="Banco o pasarela"
+                      size="sm"
+                      [required]="true"
+                      [maxlength]="255"
+                      [ngModel]="holder.name"
+                      (ngModelChange)="setWithheldBy(item.key, { name: $event })"
+                    ></app-input>
+                    <app-input
+                      label="NIT"
+                      size="sm"
+                      [required]="true"
+                      [maxlength]="20"
+                      [error]="nitError(holder.tax_id)"
+                      [ngModel]="holder.tax_id"
+                      (ngModelChange)="setWithheldBy(item.key, { tax_id: $event })"
+                    ></app-input>
+                  </div>
+                }
                 @if (card.left !== 0) {
                   <p class="text-right text-xs font-semibold text-text-primary" data-testid="left">
                     {{ card.left > 0 ? 'Falta' : 'Sobra' }} {{ money(abs(card.left)) }}
@@ -340,8 +378,10 @@ export class ReconciliationAdjustmentsComponent {
 
   readonly overview = input.required<ReconciliationAdjustments>();
   readonly lines = input.required<ReconciliationReviewLine[]>();
-  /** Tiene permiso de contabilizar y la conciliación sigue abierta. */
+  /** Tiene permiso de aprobar y la conciliación sigue abierta. */
   readonly canApprove = input(false);
+  /** Sigue abierta, pero esta persona no puede aprobar. */
+  readonly needsApprover = input(false);
   readonly busy = input(false);
   readonly approved = output<AdjustmentApproval[]>();
   readonly discarded = output<AdjustmentChoice>();
@@ -351,6 +391,10 @@ export class ReconciliationAdjustmentsComponent {
   private readonly partValues = signal<Readonly<Record<string, MoneyValue>>>({});
   /** La cuenta de cada parte se elige una vez y sirve para todos los abonos. */
   private readonly partAccounts = signal<Readonly<Record<string, number | null>>>({});
+  /** Quién retuvo, por propuesta. */
+  private readonly holders = signal<Readonly<Record<string, WithheldBy>>>({});
+  /** Lo último escrito se ofrece en los demás abonos. */
+  private readonly lastHolder = signal<WithheldBy>({ tax_id: '', name: '' });
   private readonly excluded = signal<ReadonlySet<number>>(new Set());
   private readonly selected = signal<ReadonlySet<string>>(new Set());
   private readonly opened = signal<ReadonlySet<string>>(new Set());
@@ -400,6 +444,11 @@ export class ReconciliationAdjustmentsComponent {
             parts.reduce((total, part) => total + cents(part.amount), 0)) /
           100
         : 0;
+      const withheld_by = parts.some(
+        (part) => part.amount > 0 && part.concept.startsWith('withholding_'),
+      )
+        ? (this.holders()[proposal.key] ?? this.lastHolder())
+        : null;
       return {
         proposal,
         lines,
@@ -408,10 +457,13 @@ export class ReconciliationAdjustmentsComponent {
         account_id,
         parts,
         left,
+        withheld_by,
         ready:
           (proposal.parts
             ? left === 0 &&
-              parts.every((part) => part.amount === 0 || part.account_id !== null)
+              parts.every((part) => part.amount === 0 || part.account_id !== null) &&
+              (!withheld_by ||
+                (withheld_by.name.trim() !== '' && isNit(withheld_by.tax_id)))
             : account_id !== null) &&
           amount !== 0 &&
           (lines.length === 0 || lines.some((row) => row.included)),
@@ -419,13 +471,20 @@ export class ReconciliationAdjustmentsComponent {
     });
   });
   readonly selectable = computed(() => this.cards().filter((card) => card.ready));
+  /** Lo que tiene aviso pide revisarse: no se elige en bloque. */
+  readonly bulk = computed(() =>
+    this.selectable().filter((card) => !card.proposal.notice),
+  );
+  readonly hasNotices = computed(() =>
+    this.cards().some((card) => !!card.proposal.notice),
+  );
   readonly chosen = computed(() =>
     this.selectable().filter((card) => this.selected().has(card.proposal.key)),
   );
   readonly allSelected = computed(
     () =>
-      this.selectable().length > 0 &&
-      this.chosen().length === this.selectable().length,
+      this.bulk().length > 0 &&
+      this.bulk().every((card) => this.isSelected(card)),
   );
 
   isSelected(card: ProposalCard): boolean {
@@ -449,7 +508,10 @@ export class ReconciliationAdjustmentsComponent {
     this.selected.set(
       this.allSelected()
         ? new Set()
-        : new Set(this.selectable().map((card) => card.proposal.key)),
+        : new Set([
+            ...this.selected(),
+            ...this.bulk().map((card) => card.proposal.key),
+          ]),
     );
   }
 
@@ -474,6 +536,22 @@ export class ReconciliationAdjustmentsComponent {
 
   setPartAccount(concept: string, account_id: number | null): void {
     this.partAccounts.update((current) => ({ ...current, [concept]: account_id }));
+  }
+
+  setWithheldBy(key: string, change: Partial<WithheldBy>): void {
+    const next = {
+      ...(this.holders()[key] ?? this.lastHolder()),
+      ...change,
+    };
+    this.holders.update((current) => ({ ...current, [key]: next }));
+    this.lastHolder.set(next);
+  }
+
+  /** Solo cuando ya hay un número completo: no regaña mientras se escribe. */
+  nitError(tax_id: string): string | undefined {
+    return tax_id.replace(/\D/g, '').length >= 9 && !isNit(tax_id)
+      ? 'Revisa el NIT: son 9 dígitos y, si quieres, el de verificación después del guion'
+      : undefined;
   }
 
   abs(value: number): number {
@@ -549,6 +627,7 @@ export class ReconciliationAdjustmentsComponent {
             ? { concept, account_id, amount }
             : [],
         ),
+        ...(card.withheld_by && { withheld_by: card.withheld_by }),
       },
     ];
   }

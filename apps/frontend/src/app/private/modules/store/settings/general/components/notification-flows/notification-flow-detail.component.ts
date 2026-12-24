@@ -20,6 +20,7 @@ import { NotificationSoundPlayerService } from '../../../../../../../core/servic
 import { WA_TEMPLATE_STATUS_LABEL } from '../../../../../../../shared/constants/whatsapp-templates';
 import { WaTemplateRow } from '../../../templates/whatsapp/lib/whatsapp-templates.interface';
 import { NotificationFlowEmailPreviewComponent } from './notification-flow-email-preview.component';
+import { NoticeRecipientsComponent } from '../notice-recipients/notice-recipients.component';
 import { notificationFlowParamError } from './notification-flow-params';
 import { emailTestNote } from './notification-flow-test';
 import {
@@ -98,6 +99,7 @@ const NO_TEMPLATE = 0;
     ToggleComponent,
     StoreUserMultiSelectComponent,
     NotificationFlowEmailPreviewComponent,
+    NoticeRecipientsComponent,
   ],
   templateUrl: './notification-flow-detail.component.html',
 })

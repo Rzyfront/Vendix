@@ -453,6 +453,11 @@ export interface PopCartState {
    */
   has_vat: boolean;
   /**
+   * La persona (o la factura escaneada) ya dijo si la compra lleva IVA. Sin
+   * esto, `has_vat: false` es solo el valor inicial, no una respuesta.
+   */
+  vat_declared?: boolean;
+  /**
    * QUI-855 — factura escaneada adjunta (una por OC; un re-escaneo la
    * reemplaza). Vive en el estado que se persiste en localStorage y viaja en el
    * payload de creación de la OC.

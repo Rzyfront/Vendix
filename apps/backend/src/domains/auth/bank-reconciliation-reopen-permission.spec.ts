@@ -9,7 +9,7 @@ import { PERMISSIONS_KEY } from './decorators/permissions.decorator';
 
 /** QUI-1330 (P5, P11) · Reabrir y aprobar ajustes no van con el de conciliar. */
 const REOPEN = 'store:accounting:bank_reconciliation:reopen';
-const POST = 'store:accounting:journal_entries:post';
+const APPROVE = 'store:accounting:bank_reconciliation:approve_adjustments';
 const ROLES = ['accountant', 'admin', 'owner', 'super_admin'];
 const sqlOf = (name: string) =>
   readFileSync(
@@ -53,9 +53,9 @@ describe('permisos de la conciliación bancaria', () => {
 
   it.each([
     ['reopen', REOPEN],
-    ['approveAdjustments', POST],
-    ['manualAdjustment', POST],
-    ['discardAdjustment', POST],
+    ['approveAdjustments', APPROVE],
+    ['manualAdjustment', APPROVE],
+    ['discardAdjustment', APPROVE],
     ['adjustments', 'store:accounting:bank_reconciliation:read'],
     ['report', 'store:accounting:bank_reconciliation:read'],
     ['explain', 'store:accounting:bank_reconciliation:update'],

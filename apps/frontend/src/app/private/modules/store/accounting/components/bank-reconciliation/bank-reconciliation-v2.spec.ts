@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { By } from '@angular/platform-browser';
@@ -84,10 +85,15 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
   let settings: jasmine.SpyObj<StoreSettingsService>;
-  let allowed = true;
+  const allowed = signal(true);
+  /** Permisos que le faltan a quien mira. */
+  const denied = signal<string[]>([]);
+  const owner = signal(false);
 
   const setup = (enabled = true) => {
-    allowed = true;
+    allowed.set(true);
+    denied.set([]);
+    owner.set(false);
     service = jasmine.createSpyObj<BankReconciliationService>(
       'BankReconciliationService',
       [
@@ -163,7 +169,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
               of({ id, code: '530505', name: 'Comisiones', accepts_entries: true }),
           },
         },
-        { provide: AuthFacade, useValue: { hasPermission: () => allowed } },
+        { provide: AuthFacade, useValue: { isOwner: () => owner(), hasPermission: (p: string) => allowed() && !denied().includes(p) } },
         {
           provide: BulkUploadLogService,
           useValue: { confirmDuplicate: () => Promise.resolve(true) },
@@ -710,7 +716,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(service.deleteStatementFile).toHaveBeenCalledOnceWith(5);
       expect(host.textContent).not.toContain('noviembre-inventado.pdf');
 
-      allowed = false;
+      allowed.set(false);
       const other = TestBed.createComponent(StatementFilesComponent);
       other.componentRef.setInput('accountId', 100);
       other.detectChanges();
@@ -1323,7 +1329,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(button('Reabrir')).toBeUndefined();
       TestBed.resetTestingModule();
       render(closed);
-      allowed = false;
+      allowed.set(false);
       fixture.componentInstance.review.set(review(closed));
       fixture.detectChanges();
       expect(button('Reabrir')).toBeUndefined();
@@ -1486,6 +1492,26 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(list.chosen().map((card) => card.account_id)).toEqual([50, 50, 77]);
     });
 
+    it('E3 · en bloque: lo que tiene aviso se elige aparte', () => {
+      renderAdjustments({
+        proposals: [
+          fee({ notice: 'Mismo valor que Gasto #12' }),
+          fee({ key: 'gmf', label: '4×1000', bank_transaction_ids: [2], amount: -20 }),
+        ],
+      });
+      tab('Ajustes (2)');
+      expect(text()).toContain('Elegir los que no tienen aviso');
+      const list = child(ReconciliationAdjustmentsComponent);
+      const keys = () => list.chosen().map((card) => card.proposal.key);
+      list.toggleAll();
+      expect(keys()).toEqual(['gmf']);
+      expect(list.allSelected()).toBeTrue();
+      list.toggle(list.cards()[0].proposal.key);
+      expect(keys().length).toBe(2);
+      list.toggleAll();
+      expect(keys()).toEqual([]);
+    });
+
     it('E3 · el descuento del datáfono se reparte según el soporte', async () => {
       const part = (concept: string, label: string, account: object | null) =>
         ({ concept, label, account }) as any;
@@ -1515,7 +1541,22 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(list.cards()[0].left).toBe(0);
       expect(list.cards()[0].ready).toBeFalse();
       list.setPartAccount('withholding_source', 60);
+      // Una retención sin decir quién la practicó no se aprueba.
+      expect(all('withheld-by').length).toBe(1);
+      expect(list.cards()[0].ready).toBeFalse();
+      list.setWithheldBy('card_fee:1', { name: 'Bancolombia' });
+      for (const wrong of ['', '890903', '890.903.938-1', '8909039388']) {
+        list.setWithheldBy('card_fee:1', { tax_id: wrong });
+        expect(list.cards()[0].ready).withContext(wrong).toBeFalse();
+      }
+      list.setWithheldBy('card_fee:1', { tax_id: '890.903.938-8' });
       expect(list.cards()[0].ready).toBeTrue();
+      // El siguiente abono trae lo último escrito; se puede cambiar.
+      expect(list.cards()[1].withheld_by).toBeNull();
+      list.setPart('card_fee:2', 'withholding_source', 5);
+      expect(list.cards()[1].withheld_by?.name).toBe('Bancolombia');
+      list.setWithheldBy('card_fee:2', { name: 'Redeban' });
+      expect(list.cards()[0].withheld_by?.name).toBe('Bancolombia');
       list.setPart('card_fee:1', 'card_fee', 25);
       expect(list.cards()[0].ready).toBeFalse();
       list.setPart('card_fee:1', 'card_fee', 20);
@@ -1531,6 +1572,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
             { concept: 'card_fee', account_id: 50, amount: 20 },
             { concept: 'withholding_source', account_id: 60, amount: 10 },
           ],
+          withheld_by: { tax_id: '890.903.938-8', name: 'Bancolombia' },
         },
       ]);
     });
@@ -1573,7 +1615,7 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
 
     it('E3 · sin permiso de contabilizar se ve, pero no se aprueba', () => {
       renderAdjustments({ proposals: [fee()] });
-      allowed = false;
+      allowed.set(false);
       fixture.componentInstance.adjustments.set(
         adjustments({ proposals: [fee()] }),
       );
@@ -1581,6 +1623,28 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(all('proposal').length).toBe(1);
       expect(button('Aprobar')).toBeUndefined();
       expect(button('Descartar')).toBeUndefined();
+    });
+
+    it('T37.7 · quien contabiliza pero no aprueba cruza, ve los ajustes y sabe quién aprueba', () => {
+      const component = renderAdjustments({ proposals: [fee()] });
+      denied.set(['store:accounting:bank_reconciliation:approve_adjustments']);
+      fixture.detectChanges();
+      expect(component.canMatch()).toBeTrue();
+      tab('Ajustes');
+      expect(all('proposal').length).toBe(1);
+      expect(text()).toContain('Solo el dueño o el contador pueden aprobar ajustes.');
+      expect(button('Aprobar')).toBeUndefined();
+      expect(button('Descartar')).toBeUndefined();
+      expect(button('Registrar ajuste')).toBeUndefined();
+    });
+
+    it('T37.7 · el dueño aprueba siempre y no ve el aviso', () => {
+      renderAdjustments({ proposals: [fee()] });
+      denied.set(['store:accounting:bank_reconciliation:approve_adjustments']);
+      owner.set(true);
+      tab('Ajustes');
+      expect(button('Aprobar')).toBeDefined();
+      expect(all('needs-approver').length).toBe(0);
     });
 
     it('E3 · sin contabilidad no hay ajustes ni aunque lleguen', () => {
@@ -1610,6 +1674,30 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       expect(all('cause')[0].querySelector('a')!.getAttribute('href')).toBe(
         '/admin/orders/12',
       );
+    });
+
+    it('E3 · el gasto del mismo valor se ve en el movimiento y al registrar el ajuste', () => {
+      const component = render({ supports: [] });
+      component.adjustments.set(
+        adjustments({
+          causes: [
+            {
+              bank_transaction_id: 1,
+              kind: 'unknown',
+              label: 'No sé',
+              reason: 'No reconocemos este movimiento',
+              notice: 'Mismo valor que Gasto #12',
+              source: 'rules',
+              candidates: [],
+            },
+          ],
+        }),
+      );
+      tab('Sin explicación');
+      expect(all('cause')[0].textContent).toContain('Mismo valor que Gasto #12');
+      button('Registrar ajuste')!.click();
+      fixture.detectChanges();
+      expect(all('manual-notice')[0].textContent).toContain('Mismo valor que Gasto #12');
     });
 
     it('E3 · un movimiento sin reconocer se ajusta a mano', () => {

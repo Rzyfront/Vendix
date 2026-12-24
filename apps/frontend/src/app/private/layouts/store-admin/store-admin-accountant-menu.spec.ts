@@ -57,6 +57,7 @@ const ACCOUNTANT_PERMISSIONS = [
   'taxes:ica:report', 'store:fiscal:obligations:write', 'store:fiscal:declarations:write',
   'store:fiscal:close:write', 'store:fiscal:evidence:write', 'store:taxes:create',
   'store:taxes:update',
+  'store:products:taxes:approve', 'store:accounting:bank_reconciliation:approve_adjustments',
 ];
 
 describe('STORE_ADMIN menu — el menú real del contador (H16)', () => {

@@ -15449,6 +15449,7 @@ export class OrderFlowService {
       deferredCashSignalId: number | null;
       deferredCashReadyState: 'finished' | 'delivered' | null;
       deferredCashCompensationState: OrderState | null;
+      paymentMethodTypes?: Record<number, string>;
     },
   ): Promise<void> {
     if (historyCtx.deferredCashSessionId == null || historyCtx.deferredCashSignalId == null) return;
@@ -15467,7 +15468,11 @@ export class OrderFlowService {
         movements: legPayments
           .filter(({ leg }) => Number(leg.amount) > 0)
           .map(({ payment, leg }) => {
-            const type = payment.store_payment_method?.system_payment_method?.type;
+            // The row confirmed in place is read back without its method: use the
+            // type this same charge already resolved for the leg.
+            const type =
+              payment.store_payment_method?.system_payment_method?.type ??
+              historyCtx.paymentMethodTypes?.[leg.store_payment_method_id];
             // B26: never default a missing type to cash. The signal's payment_ids
             // must match, so legs are validated here rather than filtered out.
             if (!type) throw new VendixHttpException(ErrorCodes.PAY_METHOD_MISCONFIGURED);

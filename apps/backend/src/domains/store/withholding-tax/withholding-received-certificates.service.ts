@@ -3,8 +3,8 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
+  localInstantFilter,
   resolveStoreTimezone,
-  zonedWallClockToUtc,
 } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { DocumentActor, DossiersService } from '../documents/dossiers.service';
@@ -306,9 +306,16 @@ export class WithholdingReceivedCertificatesService {
         OR u.document_number ILIKE ${like}
       )`);
     }
-    const createdAt = await this.dateRange(storeId, query.date_from, query.date_to);
+    const createdAt =
+      query.date_from || query.date_to
+        ? localInstantFilter(
+            query.date_from,
+            query.date_to,
+            await resolveStoreTimezone(this.prisma, storeId),
+          )
+        : undefined;
     if (createdAt?.gte) conds.push(Prisma.sql`o.created_at >= ${utcTimestampSql(createdAt.gte)}`);
-    if (createdAt?.lt) conds.push(Prisma.sql`o.created_at < ${utcTimestampSql(createdAt.lt)}`);
+    if (createdAt?.lte) conds.push(Prisma.sql`o.created_at <= ${utcTimestampSql(createdAt.lte)}`);
     if (query.status === 'with') conds.push(this.certificateExistsSql(storeId));
     if (query.status === 'without') {
       conds.push(Prisma.sql`NOT ${this.certificateExistsSql(storeId)}`);
@@ -412,37 +419,6 @@ export class WithholdingReceivedCertificatesService {
     });
     if (!item?.file_id) throw new VendixHttpException(ErrorCodes.DOCUMENT_NOT_FOUND);
     return this.storedFiles.signedDownloadUrl(item.file_id);
-  }
-
-  /** `YYYY-MM-DD` bounds in the store timezone → UTC `created_at` range. */
-  private async dateRange(
-    storeId: number,
-    from?: string,
-    to?: string,
-  ): Promise<{ gte?: Date; lt?: Date } | null> {
-    if (!from && !to) return null;
-    const tz = await resolveStoreTimezone(this.prisma, storeId);
-    const range: { gte?: Date; lt?: Date } = {};
-    if (from) {
-      const [y, m, d] = from.split('-').map(Number);
-      range.gte = zonedWallClockToUtc(y, m, d, 0, 0, 0, 0, tz);
-    }
-    if (to) {
-      const [y, m, d] = to.split('-').map(Number);
-      // Next local midnight: `to` is inclusive.
-      const next = new Date(Date.UTC(y, m - 1, d + 1));
-      range.lt = zonedWallClockToUtc(
-        next.getUTCFullYear(),
-        next.getUTCMonth() + 1,
-        next.getUTCDate(),
-        0,
-        0,
-        0,
-        0,
-        tz,
-      );
-    }
-    return range;
   }
 }
 

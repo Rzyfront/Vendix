@@ -597,6 +597,10 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // QUI-1379 (20270504133700): cada cierre de caja y cada estado de WhatsApp
+  // sin mensaje en la bandeja las consulta.
+  'notice_recipients',
+  'notice_recipient_deliveries',
   // QUI-1199 (20270305090100): historial de versiones de plantillas; guardar
   // una plantilla desde Configuración → Plantillas escribe aquí.
   'template_versions',
