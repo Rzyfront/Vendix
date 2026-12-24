@@ -12,8 +12,9 @@ import {
 import { ownsImportArchiveKey } from '../cleanup/import-archive-key';
 import { purgeS3Versions } from '../cleanup/import-s3-purge';
 import { importScopedQueryRaw, importScopedSql, importScopedTx } from '../common/import-tenant-sql';
+import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import { IMPORT_BLOCKING_DECISION_KINDS, IMPORTS_S3_PREFIX } from '../contracts/imports-contract';
-import { importRunRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import { importLoadRowLimit, importRunRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { stagingEditLease } from '../staging/import-run-access.service';
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
@@ -32,6 +33,8 @@ const TX_OPTIONS = { maxWait: 5_000, timeout: 30_000 } as const;
 const NOT_TABULAR: readonly string[] = ['pdf', 'image'];
 
 const ONLY_FILE_TEXT = 'Es el único archivo de esta importación. Si no lo quieres cargar, descarta la importación.';
+const ONLY_READABLE_TEXT =
+  'Es el único archivo que pudimos leer. Agrega otro antes de quitarlo o, si no quieres cargar nada, descarta la importación.';
 const EDIT_IN_FLIGHT_TEXT = 'Se está guardando otro cambio de esta importación; intenta de nuevo en un momento.';
 
 interface SourceRow extends FastLaneSourceRow {
@@ -66,6 +69,26 @@ interface TableRow {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {};
 
+/** Files the last analysis could not read (`error_detail.sources`). */
+function failedSourceIds(run: Pick<StagingRunRecord, 'error_detail'>): Set<number> {
+  const list = record(run.error_detail).sources;
+  return new Set((Array.isArray(list) ? list : []).map((f) => Number(record(f).source_id)));
+}
+
+/**
+ * The files that count, as a partial analysis sees them (0 is no file): not
+ * the ones a corrected version replaced; a correction that could not be read
+ * replaces nothing.
+ */
+function liveSources(
+  sources: readonly SourceRow[],
+  pending: readonly number[],
+  failed: ReadonlySet<number>,
+): FastLaneSourceRow[] {
+  const { selected, kept } = selectAnalysisSources(sources, [0, ...pending], new Set(), failed);
+  return [...selected, ...kept];
+}
+
 /** Files can be removed where they can be added: before confirming, never while analyzing (§7.6). */
 function admitsRemoval(run: Pick<StagingRunRecord, 'status' | 'needs_input_reason'>): boolean {
   return (
@@ -80,7 +103,7 @@ function admitsRemoval(run: Pick<StagingRunRecord, 'status' | 'needs_input_reaso
  * that has not been confirmed, with everything read from it.
  *
  * - One transaction under the lock of the run: rows, cards, tables and the
- *   file go, the `row_limit` notice goes if what is left fits, and the
+ *   file go, the `row_limit` notice goes unless what is left is still over, and the
  *   revision goes up. What is left without its rows in the preview (the
  *   analysis stopped at the cap, or its corrected version is the file that
  *   goes) waits for «Analizar», so the run cannot be confirmed without it.
@@ -123,9 +146,10 @@ export class ImportSourceRemoveService {
         const source = sources.find((s) => s.id === sourceId);
         if (!source) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
         this.assertRemovable(run, sources, revision);
+        await this.assertSomethingReadable(tx, run, source, sources);
 
         const rest = await this.deleteSource(tx, run, source, sources);
-        const next = await this.afterRemoval(tx, run, source, rest);
+        const next = await this.afterRemoval(tx, run, source, sources, rest);
         await tx.import_runs.updateMany({ where: { id: run.id, ...store }, data: { ...next, revision: run.revision + 1 } });
         return { source, revision: run.revision + 1 };
       },
@@ -149,6 +173,27 @@ export class ImportSourceRemoveService {
     // An edit still writing its staging could write on what goes now.
     if (stagingEditLease(run)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, EDIT_IN_FLIGHT_TEXT);
     if (sources.length < 2) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, ONLY_FILE_TEXT);
+  }
+
+  /**
+   * The last file that could be read is, in effect, the only one: without it
+   * the run would be «lista» with nothing to review nor to analyze. A table
+   * written by hand on a file left does count.
+   */
+  private async assertSomethingReadable(
+    tx: Prisma.TransactionClient,
+    run: StagingRunRecord,
+    source: SourceRow,
+    sources: readonly SourceRow[],
+  ): Promise<void> {
+    const failed = failedSourceIds(run);
+    if (failed.has(source.id)) return;
+    const rest = sources.filter((s) => s.id !== source.id);
+    if (rest.some((s) => !failed.has(s.id))) return;
+    const manual = await tx.import_tables.count({
+      where: { run_id: run.id, store_id: run.store_id, source_id: { in: rest.map((s) => s.id) }, is_manual: true },
+    });
+    if (manual === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, ONLY_READABLE_TEXT);
   }
 
   /** Deletes the file and what was read from it; answers the files left. */
@@ -189,6 +234,7 @@ export class ImportSourceRemoveService {
     tx: Prisma.TransactionClient,
     run: StagingRunRecord,
     removed: SourceRow,
+    sources: readonly SourceRow[],
     rest: readonly SourceRow[],
   ): Promise<Prisma.import_runsUncheckedUpdateManyInput> {
     // Not analyzed yet: nothing was read from any file.
@@ -198,13 +244,10 @@ export class ImportSourceRemoveService {
     const failures = (Array.isArray(detail.sources) ? detail.sources : []).filter(
       (f) => record(f).source_id !== removed.id,
     );
-    const failed = new Set(failures.map((f) => Number(record(f).source_id)));
+    const failed = failedSourceIds(run);
 
     const pending = importPendingAnalysis(run).filter((id) => id !== removed.id);
-    // As a partial analysis sees them (0 is no file): a correction that could
-    // not be read replaces nothing.
-    const { selected, kept } = selectAnalysisSources(rest, [0, ...pending], new Set(), failed);
-    const live = [...selected, ...kept];
+    const live = liveSources(rest, pending, failed);
     const unread = await this.unreadSources(tx, run, live, failed);
     const waiting = [...new Set([...pending, ...unread])];
     const context = record(run.context);
@@ -215,9 +258,12 @@ export class ImportSourceRemoveService {
       );
     }
 
-    // Only the reading cap can be told without reading again; the loading one
-    // is counted again by «Analizar» and by the preview itself.
-    const limit = importRunRowLimit(live.map((s) => s.row_count_estimate));
+    // As the analysis counts them: a file that could not be read adds nothing.
+    const counts = (s: FastLaneSourceRow) => !failed.has(s.id);
+    const wasCounted = liveSources(sources, importPendingAnalysis(run), failed).some((s) => s.id === removed.id && counts(s));
+    const limit =
+      importRunRowLimit(live.filter(counts).map((s) => s.row_count_estimate)) ??
+      this.loadLimitLeft(detail.row_limit, wasCounted ? removed.row_count_estimate : 0);
     await this.syncRowLimitCard(tx, run, limit);
     const { sources: _sources, row_limit: _limit, ...others } = detail;
     const error_detail = {
@@ -231,6 +277,18 @@ export class ImportSourceRemoveService {
       ...(run.error_detail || limit ? { error_detail: error_detail as Prisma.InputJsonValue } : {}),
       ...(await this.review(tx, run, rest, !!limit)),
     };
+  }
+
+  /**
+   * The loading cap counts only what loads, which only an analysis knows. But
+   * the file that goes takes at most its own rows with it: when the count of
+   * the notice is still over the cap without them, the notice stays. In doubt
+   * it goes, and «Analizar» counts again before writing a row.
+   */
+  private loadLimitLeft(notice: unknown, removedRows: number | null | undefined): ImportRowLimit | undefined {
+    const { rows, max } = record(notice);
+    if (typeof rows !== 'number' || max !== IMPORT_ENABLED_SCOPE.max_rows || removedRows == null) return undefined;
+    return importLoadRowLimit(rows - removedRows);
   }
 
   /**

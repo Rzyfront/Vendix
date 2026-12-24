@@ -13,7 +13,7 @@ import {
 } from '../../../../../test/imports/two-store.harness';
 import { SavepointTransactions } from '../apply/import-apply.fakes-spec';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
-import { importRowLimit, IMPORT_ROW_LIMIT_OPTIONS } from '../extract/tabular/tabular-limits';
+import { importLoadRowLimit, importRowLimit, IMPORT_ROW_LIMIT_OPTIONS } from '../extract/tabular/tabular-limits';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/import-run-access.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
@@ -306,6 +306,74 @@ describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
     expect(view.sources.find((s) => s.source_id === three.id)?.row_limit).toBeUndefined();
   });
 
+  describe('el máximo de filas por cargar (10.000)', () => {
+    /** The analysis stopped at the loading cap: classified, no rows written. */
+    const overLoad = (estimates: (number | null)[], loadable: number) => {
+      const w = build();
+      const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: importLoadRowLimit(loadable) } });
+      const sources = estimates.map((row_count_estimate, i) => {
+        const source = seedSource(w, run, Object.values(SHA)[i], { row_count_estimate });
+        seedTable(w, source, 0, { status: 'pending' });
+        return source;
+      });
+      return { w, run, sources, card: seedLimitCard(w, run) };
+    };
+
+    it('sigue pasándolo sin ese archivo: el aviso queda, con las filas que quedan', async () => {
+      const { w, run, sources, card } = overLoad([5_000, 15_000], 20_000);
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: { rows: 15_000, max: 10_000 } } });
+      expect(w.db.rows('import_decisions', { id: card.id })[0]).toMatchObject({ status: 'open', suggested: { details: { rows: 15_000 } } });
+      expect((await screen(w, run)).sources.map((s) => s.row_limit?.rows)).toEqual([15_000]);
+      expect(runOf(w, run).context.pending_analysis_sources).toEqual([sources[1].id]);
+    });
+
+    it.each([
+      ['lo que queda cabe', [15_000, 5_000], 20_000],
+      ['no todo lo del otro se cargaba: puede caber', [12_000, 15_000], 20_000],
+      ['no se sabe cuántas filas tenía', [null, 15_000], 20_000],
+    ])('%s: el aviso se va y «Analizar» vuelve a contar', async (_case, estimates, loadable) => {
+      const { w, run, sources, card } = overLoad(estimates, loadable);
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run)).toMatchObject({ status: 'ready', needs_input_reason: null, error_detail: {} });
+      expect(w.db.rows('import_decisions', { id: card.id })[0].status).toBe('obsolete');
+      const view = await screen(w, run);
+      expect(view.sources[0].row_limit).toBeUndefined();
+      expect(view.can_confirm).toBe(false);
+    });
+
+    it('quitar una versión ya reemplazada no resta filas: no estaba en la cuenta', async () => {
+      const { w, run, sources } = overLoad([12_000, 12_000], 12_000);
+      w.db.rows('import_sources', { id: sources[1].id })[0].origin_ref = `replaces_source:${sources[0].id}`;
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run).error_detail).toMatchObject({ row_limit: { rows: 12_000 } });
+    });
+
+    it('del aviso de lectura no se deduce el de carga: se va, y sin analizar no se puede confirmar', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: importRowLimit(75_000) } });
+      const big = seedSource(w, run, SHA.big, { row_count_estimate: 60_000 });
+      const stays = seedSource(w, run, SHA.small, { row_count_estimate: 15_000 });
+      await remove(w, run, big.id);
+      expect(runOf(w, run)).toMatchObject({ status: 'ready', error_detail: {}, context: { pending_analysis_sources: [stays.id] } });
+      expect((await screen(w, run)).can_confirm).toBe(false);
+    });
+  });
+
+  it('las filas de un archivo que no se pudo leer no cuentan para el máximo', async () => {
+    const w = build();
+    const run = seedRun(w, { status: 'needs_input', needs_input_reason: 'decisions' });
+    const big = seedSource(w, run, SHA.big, { row_count_estimate: 60_000 });
+    const good = seedSource(w, run, SHA.small, { row_count_estimate: 10_000 });
+    const bad = seedSource(w, run, SHA.third, { row_count_estimate: 45_000 });
+    const failure = { source_id: bad.id, code: 'format_unsupported', message: 'x' };
+    runOf(w, run).error_detail = { row_limit: importRowLimit(70_000), sources: [failure] };
+    await remove(w, run, big.id);
+    expect(runOf(w, run)).toMatchObject({ status: 'ready', needs_input_reason: null });
+    expect(runOf(w, run).error_detail).toEqual({ sources: [failure] });
+    expect(runOf(w, run).context.pending_analysis_sources).toEqual([good.id]);
+  });
+
   it('el archivo que no se pudo leer se lleva su error', async () => {
     const w = build();
     const run = seedRun(w, { status: 'ready', error_detail: null });
@@ -374,6 +442,24 @@ describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
       const error = await refused(remove(w, run, only.id), 409, 'IMPORT_RUN_STATE_CONFLICT');
       expect(JSON.stringify(error.getResponse())).toContain('descarta la importación');
       untouched(w, run, 1);
+    });
+
+    it('el único que se pudo leer → 409 y dice qué hacer; con una tabla escrita a mano en el otro, sí se quita', async () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const good = seedSource(w, run, SHA.big);
+      const bad = seedSource(w, run, SHA.small);
+      seedTable(w, good, 2);
+      runOf(w, run).error_detail = { sources: [{ source_id: bad.id, code: 'file_unreadable', message: 'x' }] };
+      const error = await refused(remove(w, run, good.id), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      expect(JSON.stringify(error.getResponse())).toContain('único archivo que pudimos leer');
+      expect(w.db.tables.import_staging_rows).toHaveLength(2);
+      untouched(w, run, 2);
+
+      const manual = seedTable(w, bad, 1, { is_manual: true, table_key: 'm1' });
+      await remove(w, run, good.id);
+      expect(sourceIds(w, run)).toEqual([bad.id]);
+      expect(w.db.tables.import_tables.map((t) => t.id)).toEqual([manual.id]);
     });
 
     it.each([
