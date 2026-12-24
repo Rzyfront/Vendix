@@ -1628,6 +1628,30 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       );
     });
 
+    it('E3 · el gasto del mismo valor se ve en el movimiento y al registrar el ajuste', () => {
+      const component = render({ supports: [] });
+      component.adjustments.set(
+        adjustments({
+          causes: [
+            {
+              bank_transaction_id: 1,
+              kind: 'unknown',
+              label: 'No sé',
+              reason: 'No reconocemos este movimiento',
+              notice: 'Mismo valor que Gasto #12',
+              source: 'rules',
+              candidates: [],
+            },
+          ],
+        }),
+      );
+      tab('Sin explicación');
+      expect(all('cause')[0].textContent).toContain('Mismo valor que Gasto #12');
+      button('Registrar ajuste')!.click();
+      fixture.detectChanges();
+      expect(all('manual-notice')[0].textContent).toContain('Mismo valor que Gasto #12');
+    });
+
     it('E3 · un movimiento sin reconocer se ajusta a mano', () => {
       const component = render();
       tab('Sin explicación');

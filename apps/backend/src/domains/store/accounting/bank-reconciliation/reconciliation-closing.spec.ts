@@ -1011,6 +1011,53 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       });
     });
 
+    describe('un pago normal que ya está en Gastos', () => {
+      const RENT = 'PAGO ARRIENDO LOCAL';
+      const cause = async () => (await overview()).causes[0];
+      beforeEach(() => {
+        world.reconciliation({ statement_balance: -1_000_000 });
+        fee(1, '2026-11-05', 1_000_000, RENT);
+      });
+
+      it('sigue sin causa, pero muestra el gasto y cómo no repetirlo', async () => {
+        expect((await cause()).notice).toBeUndefined();
+        expense(12, '2026-11-06', 1_000_000, { description: 'Arriendo local' });
+        expect((await overview()).proposals).toEqual([]);
+        expect(await cause()).toMatchObject({
+          kind: 'unknown',
+          notice:
+            'Mismo valor que Gasto #12 · Arriendo local (06/11/2026). Si es este pago, registra el ajuste contra la cuenta de donde salió, como Caja, y no contra la del gasto',
+        });
+
+        // Como dice el aviso, el gasto queda una sola vez.
+        await world.adjustments.createManual(1, {
+          bank_transaction_ids: [1],
+          account_id: CASH,
+        });
+        expect(balance(FEES)).toBe(1_000_000);
+        expect(balance(CASH)).toBe(0);
+        expect(balance(BANK_LEDGER_ACCOUNT)).toBe(-1_000_000);
+      });
+
+      it('sin pagar o por aprobar: primero se paga en Gastos', async () => {
+        expense(12, '2026-11-06', 1_000_000, {
+          description: 'Arriendo local',
+          paid: false,
+        });
+        expect((await cause()).notice).toContain('márcalo como pagado');
+
+        world.tables.accounting_entries = [];
+        world.tables.expenses[0].state = 'pending';
+        expect((await cause()).notice).toContain('apruébalo');
+      });
+
+      it('de otro valor o de otra fecha no se menciona', async () => {
+        expense(12, '2026-11-06', 900_000, { description: 'Arriendo local' });
+        expense(13, '2027-02-06', 1_000_000, { description: 'Arriendo local' });
+        expect((await cause()).notice).toBeUndefined();
+      });
+    });
+
     it('cancelado, de otro valor o de otra tienda no frena la comisión', async () => {
       world.reconciliation({ statement_balance: -15_000 });
       fee(1, '2026-11-05', 15_000);

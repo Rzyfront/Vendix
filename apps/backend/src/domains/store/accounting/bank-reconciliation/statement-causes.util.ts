@@ -364,6 +364,8 @@ export interface LineCause {
   label: string;
   reason: string;
   source: 'rules' | 'ai';
+  /** Un gasto registrado por el mismo valor: puede ser este pago. */
+  notice?: string;
 }
 
 /** Movimiento pendiente, con lo que la IA dijo de él si se le preguntó. */
@@ -825,6 +827,13 @@ export function explainLines(input: CauseInput): {
       continue;
     }
     explain(line, 'unknown', 'No sé', 'No reconocemos este movimiento');
+    const same = all_records.filter(
+      (item) =>
+        signed(item) === cents && !explained.has(item) && isNear(line, item),
+    );
+    if (cents < 0 && same.length > 0) {
+      causes.get(line.id)!.notice = sameValueNotice(same);
+    }
   }
   return { causes, drafts: [...drafts.values()] };
 }
@@ -870,6 +879,22 @@ export function draftNotice({
       : []),
   ];
   return notices.length > 0 ? notices.join('. ') : undefined;
+}
+
+/** Qué hacer si un pago cualquiera es el gasto que ya está registrado. */
+function sameValueNotice(found: RecordedCost[]): string {
+  const [record] = found;
+  if (record.origin === 'hidden') return recordedReason(found, true);
+  const next: Record<Exclude<RecordedCost['origin'], 'hidden'>, string> = {
+    paid: 'registra el ajuste contra la cuenta de donde salió, como Caja, y no contra la del gasto',
+    unpaid: 'márcalo como pagado en Gastos y vuelve aquí',
+    pending: 'apruébalo y márcalo como pagado en Gastos antes de ajustar',
+    other_bank: 'corrige primero de qué banco salió',
+    organization:
+      'pide a quien lleva la contabilidad de la organización que lo pase a este banco',
+    later: 'se cruza en la conciliación de esa fecha',
+  };
+  return `Mismo valor que ${recordName(record, found.length)}. Si es este pago, ${next[record.origin]}`;
 }
 
 /** Qué registro se parece y qué hacer con él. */
