@@ -922,6 +922,35 @@ describe('PurchaseOrdersService.receive()', () => {
         });
       });
 
+      describe('línea sin impuesto confirmado', () => {
+        const unconfirmed = () => ({
+          total_amount: 10000,
+          purchase_order_items: [
+            { ...line(1, 9, 'Gaseosa', 10, 1000), tax_rate: null, tax_type: 'iva' },
+          ],
+        });
+
+        it('cambiar la cantidad no la da por confirmada', async () => {
+          const { tx } = setup(unconfirmed());
+          const plan = await service.applyDraftEdit(PO_ID, {
+            items: [{ product_id: 9, quantity: 20 }],
+          });
+          expect(writtenLine(tx)).toMatchObject({ quantity_ordered: 20, tax_rate: null });
+          expect(plan.lines[0].after?.taxes).toEqual(['impuesto sin confirmar']);
+        });
+
+        it('decir que no lleva IVA la deja confirmada en 0', async () => {
+          const { tx } = setup(unconfirmed());
+          const plan = await service.applyDraftEdit(PO_ID, {
+            items: [{ product_id: 9, tax_rate: 0 }],
+          });
+          expect(plan.lines[0].before?.taxes).toEqual(['impuesto sin confirmar']);
+          expect(plan.lines[0].after?.taxes).toEqual([]);
+          expect(plan.total_after).toBe(10000);
+          expect(writtenLine(tx)).toMatchObject({ tax_rate: 0 });
+        });
+      });
+
       it('cambiar solo la nota conserva el IVA impreso por el proveedor y no toca dinero', async () => {
         // 10 × $1.000 con IVA 19 %: la factura traía $1.850, no $1.900.
         const printed = { ...IVA19, tax_amount: 1850, amount_override: 1850, taxable_amount: 10000 };

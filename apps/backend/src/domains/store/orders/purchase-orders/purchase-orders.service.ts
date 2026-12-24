@@ -36,6 +36,7 @@ import {
   DraftLineChange,
   describeTax,
   discountExceeds,
+  hasUnconfirmedTax,
   keptRounding,
   matchDraftLines,
   repriceLine,
@@ -45,6 +46,7 @@ import {
   savedLineSnapshot,
   savedLineTaxes,
   splitGeneralDiscount,
+  UNCONFIRMED_TAX,
 } from './purchase-order-draft-edit.util';
 import { RequestedAllocation } from './purchase-order-schedule-allocation';
 import {
@@ -4431,12 +4433,18 @@ export class PurchaseOrdersService {
           plan.skipped.push({ item: change.name, reason: retaxed.reason });
           continue;
         }
+        // Decir que no lleva IVA también es un cambio: deja el 0 confirmado. Si
+        // no se nombra, sigue sin confirmar aunque cambie lo demás.
+        const unconfirmed = hasUnconfirmedTax(line);
+        const taxChanged =
+          retaxed.changed || (unconfirmed && m.input.tax_rate !== undefined);
+        const stillUnconfirmed = unconfirmed && !taxChanged;
         const changesNotes = m.input.notes !== undefined && m.input.notes !== (line.notes ?? '');
-        if (quantity === oldQty && !retaxed.changed && !changesNotes && !price.changed) {
+        if (quantity === oldQty && !taxChanged && !changesNotes && !price.changed) {
           plan.skipped.push({ item: change.name, reason: 'ya está así en la orden' });
           continue;
         }
-        if (quantity === oldQty && !retaxed.changed && !price.changed) {
+        if (quantity === oldQty && !taxChanged && !price.changed) {
           // Solo la nota: ni costo ni impuestos se recalculan, así el impuesto
           // impreso por el proveedor se queda como llegó.
           writes.push({ kind: 'notes', line_id: line.id, notes: m.input.notes as string });
@@ -4514,7 +4522,7 @@ export class PurchaseOrdersService {
               unit_cost: derived.unit_price_net,
               unit_price_net: derived.unit_price_net,
               tax_amount: derived.tax_amount,
-              tax_rate: derived.legacy_tax_rate,
+              tax_rate: stillUnconfirmed ? null : derived.legacy_tax_rate,
               tax_type: derived.legacy_tax_type,
               discount_amount: derived.discount_total,
               ...(price.changed ? { discount_percentage: price.discount_percentage } : {}),
@@ -4531,7 +4539,9 @@ export class PurchaseOrdersService {
                 price.changed ? price.discount_percentage : pricing.exact_percentage,
                 share,
               ),
-              taxes: derived.taxes.map((t) => describeTax({ ...t, tax_rate: t.rate }, quantity)),
+              taxes: stillUnconfirmed
+                ? [UNCONFIRMED_TAX]
+                : derived.taxes.map((t) => describeTax({ ...t, tax_rate: t.rate }, quantity)),
               ...(changesNotes ? { notes: m.input.notes } : {}),
             };
           },
@@ -4619,9 +4629,12 @@ export class PurchaseOrdersService {
             quantity: wanted.quantity,
             unit_cost: derived.unit_price_net,
             ...discountShown(derived, wanted.unit_price, wanted.discount_percentage, share),
-            taxes: derived.taxes.map((t) =>
-              describeTax({ ...t, tax_rate: t.rate }, wanted.quantity),
-            ),
+            taxes:
+              derived.legacy_tax_rate === null
+                ? [UNCONFIRMED_TAX]
+                : derived.taxes.map((t) =>
+                    describeTax({ ...t, tax_rate: t.rate }, wanted.quantity),
+                  ),
             ...(wanted.notes ? { notes: wanted.notes } : {}),
           };
         },

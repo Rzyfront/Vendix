@@ -156,6 +156,17 @@ export function savedLineTaxes(line: any): any[] {
   ];
 }
 
+/** Lo que se lee en lugar del impuesto cuando nadie ha dicho si lo lleva. */
+export const UNCONFIRMED_TAX = 'impuesto sin confirmar';
+
+/**
+ * Nadie ha dicho si la línea lleva impuesto. Solo `null` cuenta: `0` es «no
+ * lleva», y así llega siempre desde la pantalla de compras.
+ */
+export function hasUnconfirmedTax(line: any): boolean {
+  return line.tax_rate === null && !(line.purchase_order_item_taxes?.length > 0);
+}
+
 /**
  * Aplica la tarifa pedida SOLO al IVA y conserva los demás impuestos. Un
  * porcentaje suelto no dice de qué impuesto habla: si la línea tiene otro
@@ -440,7 +451,9 @@ export function savedLineSnapshot(line: any): DraftLineSnapshot {
     ...(pricing.discount_per_unit > 0
       ? { discount: { list_cost: pricing.list, percentage: pricing.percentage } }
       : {}),
-    taxes: savedLineTaxes(line).map((t) => describeTax(t, quantity)),
+    taxes: hasUnconfirmedTax(line)
+      ? [UNCONFIRMED_TAX]
+      : savedLineTaxes(line).map((t) => describeTax(t, quantity)),
   };
 }
 

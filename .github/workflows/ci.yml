@@ -947,6 +947,7 @@ jobs:
           src/domains/store/recipes/recipes.service.spec.ts
           src/domains/store/orders/purchase-orders/purchase-order-bulk-context.spec.ts
           src/domains/store/orders/purchase-orders/purchase-order-draft-edit.util.spec.ts
+          src/ai-engine/tools/domains/purchasing.tools.spec.ts
           src/ai-engine/tools/parallel-reads.spec.ts
           src/ai-engine/tools/domains/product-taxes.tools.spec.ts
           src/ai-engine/tools/fiscal-responsibility-coverage.spec.ts
