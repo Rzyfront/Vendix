@@ -133,6 +133,7 @@ import { SettingsService } from '../../settings/settings.service';
 import { CostPreviewDto } from './dto/cost-preview.dto';
 import { storeIndustriesSupportIngredients } from '@common/helpers/industry-capabilities.helper';
 import { resolvePackSize } from '../../products/services/packaging.util';
+import { canApproveTaxesInContext } from '../../products/tax-review/product-tax-approval';
 import { syncProductSaleUoms } from '../../products/services/sale-uoms-sync.util';
 import {
   assertSaleUomsValid,
@@ -195,6 +196,13 @@ function normalizeTaxCategoryIds(value: unknown): number[] | undefined {
   return ids.length > 0 ? Array.from(new Set(ids)) : undefined;
 }
 
+/** Aviso de la compra que no cambió impuestos de productos existentes (T37.5). */
+function keptTaxesWarning(names: string[]): string {
+  const shown = names.slice(0, 3).map((name) => `«${name}»`).join(', ');
+  const rest = names.length - 3;
+  return `La compra no cambió los impuestos de ${shown}${rest > 0 ? ` y ${rest} más` : ''}: solo el dueño o el contador pueden aprobar ese cambio.`;
+}
+
 /** Opciones de las transacciones largas de la orden (A.11). */
 const PO_TX_OPTIONS = { timeout: 120_000, maxWait: 10_000 };
 
@@ -246,6 +254,8 @@ class LineResolveContext {
   readonly categories = new Map<string, number>();
   /** Los impuestos de productos que cambie esta orden se deshacen juntos. */
   readonly taxBatchId = randomUUID();
+  /** T37.5: productos cuyo impuesto no cambió porque quien compra no lo aprueba. */
+  readonly keptTaxProducts = new Set<string>();
 
   constructor(
     private readonly opts: {
@@ -2009,18 +2019,43 @@ export class PurchaseOrdersService {
         };
       }
 
-      if (taxCategoryIds !== undefined) {
-        productUpdateData.product_tax_assignments = {
-          deleteMany: {},
-          create: taxCategoryIds.map((id) => ({ tax_category_id: id })),
-        };
+      const readTaxes = async (): Promise<ProductTaxState['assignments']> =>
+        (
+          await tx.product_tax_assignments.findMany({
+            where: { product_id: existingProduct.id },
+            select: {
+              tax_category_id: true,
+              is_inclusive: true,
+              tax_categories: { select: { name: true } },
+            },
+            orderBy: { tax_category_id: 'asc' },
+          })
+        ).map((row: any) => ({
+          tax_category_id: row.tax_category_id,
+          name: row.tax_categories?.name ?? null,
+          is_inclusive: row.is_inclusive === true,
+        }));
+      const taxesBefore = taxCategoryIds !== undefined ? await readTaxes() : null;
+
+      if (taxCategoryIds !== undefined && taxesBefore) {
         // QUI-1208 — un producto con IVA deja de ser «Excluido de IVA», igual
         // que al editarlo o importarlo (`ProductsService.resolveIvaExcluded`).
-        if (
-          existingProduct.iva_excluded &&
-          taxCategoryIds.some((id) => allowedTaxCategories.get(id) === 'iva')
+        const endsIvaExclusion =
+          existingProduct.iva_excluded === true &&
+          taxCategoryIds.some((id) => allowedTaxCategories.get(id) === 'iva');
+        if (canApproveTaxesInContext()) {
+          productUpdateData.product_tax_assignments = {
+            deleteMany: {},
+            create: taxCategoryIds.map((id) => ({ tax_category_id: id })),
+          };
+          if (endsIvaExclusion) productUpdateData.iva_excluded = false;
+        } else if (
+          // T37.5: la compra se crea; el impuesto del producto se queda igual.
+          endsIvaExclusion ||
+          taxesBefore.length !== taxCategoryIds.length ||
+          taxesBefore.some((row) => !taxCategoryIds.includes(row.tax_category_id))
         ) {
-          productUpdateData.iva_excluded = false;
+          ctx.keptTaxProducts.add(existingProduct.name);
         }
       }
 
@@ -2069,24 +2104,6 @@ export class PurchaseOrdersService {
         productUpdateData.available_for_ecommerce = false;
         productUpdateData.is_featured = false;
       }
-
-      const readTaxes = async (): Promise<ProductTaxState['assignments']> =>
-        (
-          await tx.product_tax_assignments.findMany({
-            where: { product_id: existingProduct.id },
-            select: {
-              tax_category_id: true,
-              is_inclusive: true,
-              tax_categories: { select: { name: true } },
-            },
-            orderBy: { tax_category_id: 'asc' },
-          })
-        ).map((row: any) => ({
-          tax_category_id: row.tax_category_id,
-          name: row.tax_categories?.name ?? null,
-          is_inclusive: row.is_inclusive === true,
-        }));
-      const taxesBefore = taxCategoryIds !== undefined ? await readTaxes() : null;
 
       await tx.products.update({
         where: { id: existingProduct.id },
@@ -2605,6 +2622,7 @@ export class PurchaseOrdersService {
           shares: number[];
           total: number;
         };
+        keptTaxProducts: string[];
       }> => {
         let advanceToRegister: {
           paymentId: number;
@@ -3221,7 +3239,12 @@ export class PurchaseOrdersService {
           total_amount: purchaseOrder.total_amount,
         });
 
-        return { order: purchaseOrder, advance: advanceToRegister, freight };
+        return {
+          order: purchaseOrder,
+          advance: advanceToRegister,
+          freight,
+          keptTaxProducts: Array.from(lineCtx.keptTaxProducts),
+        };
       },
       // A.11 — techo EXPLÍCITO de transacción. Prisma impone 5.000 ms por
       // omisión y nadie lo había declarado: una orden de 80 líneas emite del
@@ -3343,6 +3366,13 @@ export class PurchaseOrdersService {
       this.logger.warn(
         `purchase_order.created not emitted for PO #${result.id}: ${(error as Error).message}`,
       );
+    }
+
+    if (txResult.keptTaxProducts.length > 0) {
+      return {
+        ...result,
+        tax_warning: keptTaxesWarning(txResult.keptTaxProducts),
+      };
     }
 
     return result;

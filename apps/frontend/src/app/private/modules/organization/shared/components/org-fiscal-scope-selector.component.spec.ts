@@ -95,6 +95,21 @@ describe('OrgFiscalScopeSelectorComponent (F6)', () => {
     expect(emitted).toEqual([11]);
   });
 
+  it('una tienda elegida no se deshace mientras la página la recibe; un valor nuevo de la página sí la cambia', async () => {
+    const fixture = await render('STORE');
+    expect(emitted).toEqual([11]);
+    expect(fixture.componentInstance.currentStoreId()).toBe(11);
+    select(fixture).value = '12';
+    select(fixture).dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(emitted).toEqual([11, 12]);
+    expect(fixture.componentInstance.currentStoreId()).toBe(12);
+    fixture.componentRef.setInput('selectedStoreId', 11);
+    await fixture.whenStable();
+    expect(fixture.componentInstance.currentStoreId()).toBe(11);
+    expect(emitted).toEqual([11, 12]);
+  });
+
   it('F6-R11: muestra nombres de tienda, nunca ids', async () => {
     const fixture = await render('ORGANIZATION', { selectedStoreId: 11 });
     expect(fixture.componentInstance.selectedStoreName()).toBe('Establecimiento: Norte');

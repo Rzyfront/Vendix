@@ -115,6 +115,7 @@ import {
   getBulkEditProductTypeOptions,
   getVisibleBulkEditFields,
   getVisibleBulkEditGroups,
+  lockTaxField,
   resolveEffectiveStoreIndustries,
 } from './bulk-editable-fields.constant';
 import {
@@ -336,16 +337,30 @@ export class ProductsBulkEditPageComponent {
 
   /** Grupos a pintar. El grupo `type` lo renderiza el panel aparte. */
   readonly changeGroups = computed<BulkEditVisibleGroup[]>(() =>
-    getVisibleBulkEditGroups(this.fieldContext()).filter(
-      (group) => group.key !== 'type',
+    lockTaxField(
+      getVisibleBulkEditGroups(this.fieldContext()).filter(
+        (group) => group.key !== 'type',
+      ),
+      this.canApproveTaxes(),
     ),
+  );
+
+  /** T37.5: `bulk_update` no basta para los impuestos; el servidor lo exige. */
+  private readonly canApproveTaxes = computed<boolean>(
+    () =>
+      this.authFacade.isOwner() ||
+      this.authFacade.hasPermission('store:products:taxes:approve'),
   );
 
   /** Claves que EXISTEN para el contexto actual. Base de la intersección. */
   private readonly availableFieldKeys = computed<ReadonlySet<BulkEditableFieldKey>>(
     () =>
       new Set(
-        getVisibleBulkEditFields(this.fieldContext()).map((field) => field.key),
+        getVisibleBulkEditFields(this.fieldContext())
+          .map((field) => field.key)
+          .filter(
+            (key) => key !== 'tax_category_action' || this.canApproveTaxes(),
+          ),
       ),
   );
 
