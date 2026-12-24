@@ -8,6 +8,7 @@ import {
   VexiReplayCursor,
 } from '../../../../../core/services/vexi-stream-transport';
 import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
+import type { VexTurnStatus } from '../../../../../core/services/vex-turn-activity.service';
 import type { VexiToolExecution } from '../../../../../core/services/vexi-api.service';
 import { environment } from '../../../../../../environments/environment';
 import {
@@ -202,6 +203,18 @@ export interface VexBackendConversation {
     /** Another turn still holds it: wait and read the conversation again. */
     in_flight?: boolean;
   } | null;
+  /** How the last turn is doing: running, ended, or cut by the server. */
+  turn?: VexBackendTurn | null;
+}
+
+export interface VexBackendTurn {
+  stream_id: string | null;
+  status: VexTurnStatus;
+  /** Turn without a message of the person (card decision or resume). */
+  continuation?: boolean;
+  error?: string;
+  error_code?: string;
+  seen?: boolean;
 }
 
 export interface VexBackendMessage {
@@ -637,6 +650,8 @@ export class VexApiService {
   streamConversation(
     conversationId: number,
     streamId: string,
+    /** Attaches to a turn already running, from this sequence. */
+    afterSequence?: number,
   ): Observable<VexStreamChunk> {
     return replayEventSource<VexStreamChunk>(
       streamId,
@@ -645,9 +660,12 @@ export class VexApiService {
           await this.getStreamUrl(conversationId, streamId),
           cursor,
         ),
-      this.replayStreams.has(streamId),
+      afterSequence !== undefined || this.replayStreams.has(streamId),
       undefined,
       () => this.voiceSafety.invalidate(),
+      afterSequence !== undefined
+        ? { stream_id: streamId, sequence: afterSequence }
+        : undefined,
     ).pipe(
       map((raw) => {
         const chunk = { ...raw };

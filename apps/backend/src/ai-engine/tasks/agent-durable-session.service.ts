@@ -655,6 +655,16 @@ export class AgentDurableSessionService {
     const effects = await this.repo.listEffects(row.id, 100);
     return effects.some((effect) => effect.status === 'proposed');
   }
+  /** The process that ran this executor is gone: free the conversation now. */
+  async releaseDeadExecutor(executor: {
+    objective_id: string;
+    lease_generation: number;
+  }): Promise<boolean> {
+    return this.repo.releaseDeadLease(
+      executor.objective_id,
+      executor.lease_generation,
+    );
+  }
   async canContinue(conversationId: number): Promise<boolean> {
     let row = await this.repo.getForConversation(conversationId);
     if (row?.semantic_status === 'awaiting_approval')

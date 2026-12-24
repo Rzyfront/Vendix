@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSignal, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { IconComponent, ModalComponent } from '../../../../../../shared/components';
 
@@ -46,12 +46,14 @@ export function receiptKind(url: string | null | undefined, contentType?: string
               </button>
             </div>
             <div class="flex items-center gap-1">
-              <button type="button" class="viewer-btn" (click)="fullscreen.set(true)" aria-label="Ver en pantalla completa">
-                <app-icon name="maximize" [size]="16" />
-              </button>
-              <a class="viewer-btn" [href]="url()" target="_blank" rel="noopener noreferrer" aria-label="Abrir en una pestaña nueva">
-                <app-icon name="external-link" [size]="16" />
-              </a>
+              @if (!embedded()) {
+                <button type="button" class="viewer-btn" (click)="fullscreen.set(true)" aria-label="Ver en pantalla completa">
+                  <app-icon name="maximize" [size]="16" />
+                </button>
+                <a class="viewer-btn" [href]="url()" target="_blank" rel="noopener noreferrer" aria-label="Abrir en una pestaña nueva">
+                  <app-icon name="external-link" [size]="16" />
+                </a>
+              }
               @if (downloadUrl(); as download) {
                 <a class="viewer-btn" [href]="download" download rel="noopener noreferrer" aria-label="Descargar comprobante" data-testid="receipt-download">
                   <app-icon name="download" [size]="16" />
@@ -63,7 +65,14 @@ export function receiptKind(url: string | null | undefined, contentType?: string
             <!-- HEIC y otros formatos que el navegador no pinta (QUI-1197) -->
             <div class="rounded-xl border border-border bg-background p-4 text-center space-y-2">
               <app-icon name="image-off" [size]="24" class="text-text-secondary" />
-              <p class="text-xs text-text-secondary">Este navegador no puede mostrar la foto (por ejemplo, HEIC de iPhone). Descárgala para verla.</p>
+              @if (retryable()) {
+                <p class="text-sm text-text-secondary">No pudimos mostrar la imagen. Reintenta o descárgala para verla.</p>
+                <button type="button" class="viewer-btn viewer-btn--text" (click)="retry.emit()" data-testid="receipt-retry">
+                  <app-icon name="refresh-cw" [size]="16" /> Reintentar
+                </button>
+              } @else {
+                <p class="text-xs text-text-secondary">Este navegador no puede mostrar la foto (por ejemplo, HEIC de iPhone). Descárgala para verla.</p>
+              }
             </div>
           } @else {
             <div class="rounded-xl border border-border bg-background overflow-auto max-h-[70vh]" [class.cursor-zoom-in]="zoomIndex() === 0">
@@ -71,7 +80,9 @@ export function receiptKind(url: string | null | undefined, contentType?: string
                 [src]="url()"
                 [alt]="alt()"
                 class="block h-auto max-w-none mx-auto"
-                [style.width.%]="zoom() * 100"
+                [style.width.%]="fitted() ? null : zoom() * 100"
+                [style.max-width.%]="fitted() ? 100 : null"
+                [style.max-height.vh]="fitted() ? 65 : null"
                 (click)="zoomIndex() === 0 ? zoomIn() : null"
                 (error)="imageFailed.set(true)"
               />
@@ -138,6 +149,13 @@ export function receiptKind(url: string | null | undefined, contentType?: string
         background: var(--color-surface);
         color: var(--color-text-primary);
       }
+      .viewer-btn--text {
+        width: auto;
+        gap: 0.5rem;
+        padding: 0 0.75rem;
+        font-size: var(--fs-sm);
+        font-weight: var(--fw-semibold);
+      }
       .viewer-btn:disabled {
         opacity: 0.4;
         cursor: not-allowed;
@@ -156,15 +174,27 @@ export class ReceiptViewerComponent {
   /** `Content-Type` real del archivo, si se conoce; manda sobre la extensión. */
   readonly contentType = input<string | null>(null);
 
+  /** La imagen ya está dentro de un modal: sin pantalla completa ni pestaña nueva. */
+  readonly embedded = input(false);
+  /** Si la imagen no carga, ofrece «Reintentar» (`retry`) a quien pide el enlace. */
+  readonly retryable = input(false);
+  readonly retry = output<void>();
+
   private readonly sanitizer = inject(DomSanitizer);
 
   readonly maxZoomIndex = ZOOM_STEPS.length - 1;
-  readonly zoomIndex = signal(0);
+  /** Dentro de un modal, otra imagen (otra página del PDF) empieza sin zoom. */
+  readonly zoomIndex = linkedSignal({
+    source: () => (this.embedded() ? this.url() : null),
+    computation: () => 0,
+  });
   readonly fullscreen = signal(false);
   /** El navegador no pudo pintar la imagen (HEIC fuera de Safari). Vuelve a false con otra URL. */
   readonly imageFailed = linkedSignal({ source: this.url, computation: () => false });
   readonly kind = computed(() => receiptKind(this.url(), this.contentType()));
   readonly zoom = computed(() => ZOOM_STEPS[this.zoomIndex()]);
+  /** Dentro de un modal, sin zoom, el documento se ve completo. */
+  readonly fitted = computed(() => this.embedded() && this.zoomIndex() === 0);
   readonly zoomLabel = computed(() => `${this.zoom()}x`);
   /**
    * El PDF se embebe solo si la URL firmada es https (la entrega el backend

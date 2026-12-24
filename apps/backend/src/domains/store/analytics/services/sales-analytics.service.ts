@@ -1087,7 +1087,13 @@ export class SalesAnalyticsService {
       ORDER BY 1 ASC
     `;
 
-    const mapped = results.map((r) => {
+    const mapped: Array<{
+      period: string;
+      revenue: number;
+      orders: number;
+      units_sold: number;
+      average_order_value: number;
+    }> = results.map((r) => {
       const revenue = Number(r.revenue);
       const orders = Number(r.order_count);
       return {

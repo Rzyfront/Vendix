@@ -1,13 +1,12 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { MockStore, provideMockStore } from '@ngrx/store/testing';
 import { of, throwError } from 'rxjs';
 
 import { SupportDocumentsReportPageComponent } from './support-documents-report-page.component';
 import { SupportDocumentsReportService } from '../../services/support-documents-report.service';
-import { ReportExportService } from '../../services/report-export.service';
-import { selectDateRange } from '../../state/reports.selectors';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import {
   SupportDocumentReportRow,
   SupportDocumentsListResponse,
@@ -18,7 +17,6 @@ import { SuppliersService } from '../../../inventory/services/suppliers.service'
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { ToastService } from '../../../../../../shared/components';
-import { storeToday } from '../../../../../../shared/utils/date.util';
 
 const TZ = 'America/Bogota';
 
@@ -77,7 +75,7 @@ describe('SupportDocumentsReportPageComponent', () => {
   let fixture: ComponentFixture<SupportDocumentsReportPageComponent>;
   let component: SupportDocumentsReportPageComponent;
   let service: jasmine.SpyObj<SupportDocumentsReportService>;
-  let exportService: jasmine.SpyObj<ReportExportService>;
+  let save: jasmine.Spy;
   let toast: jasmine.SpyObj<ToastService>;
 
   const lastListQuery = (): SupportDocumentsReportQuery =>
@@ -85,6 +83,7 @@ describe('SupportDocumentsReportPageComponent', () => {
   const lastSummaryQuery = (): SupportDocumentsReportQuery =>
     service.getSummary.calls.mostRecent().args[0];
   const dropdown = () => fixture.debugElement.query(By.css('app-options-dropdown'));
+  const exportButton = () => fixture.debugElement.query(By.css('vendix-export-button'));
 
   beforeEach(() => {
     service = jasmine.createSpyObj<SupportDocumentsReportService>(
@@ -101,21 +100,12 @@ describe('SupportDocumentsReportPageComponent', () => {
     })])));
     service.getSummary.and.returnValue(of(summary));
     service.exportXlsx.and.returnValue(of(new Blob(['xlsx'])));
-    exportService = jasmine.createSpyObj<ReportExportService>('ReportExportService', ['downloadBlob']);
-    toast = jasmine.createSpyObj<ToastService>('ToastService', ['error', 'success']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['error', 'success', 'warning']);
 
     TestBed.configureTestingModule({
       imports: [SupportDocumentsReportPageComponent],
       providers: [
         provideZonelessChangeDetection(),
-        provideMockStore({
-          selectors: [
-            {
-              selector: selectDateRange,
-              value: { start_date: '2026-10-01', end_date: '2026-10-31', preset: 'lastMonth' },
-            },
-          ],
-        }),
         { provide: SupportDocumentsReportService, useValue: service },
         {
           provide: SuppliersService,
@@ -126,7 +116,6 @@ describe('SupportDocumentsReportPageComponent', () => {
         },
         { provide: StoreSettingsFacade, useValue: { timezone: () => TZ } },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
-        { provide: ReportExportService, useValue: exportService },
         { provide: ToastService, useValue: toast },
       ],
     });
@@ -135,17 +124,20 @@ describe('SupportDocumentsReportPageComponent', () => {
       set: { imports: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
     });
 
+    // Período elegido antes en otra vista de Reportes o Analíticas.
+    TestBed.inject(DateRangeSyncService).setDateRange({
+      start_date: '2026-10-01',
+      end_date: '2026-10-31',
+      preset: 'lastMonth',
+    });
+    save = spyOn(TestBed.inject(ReportDownloadService), 'save');
+
     fixture = TestBed.createComponent(SupportDocumentsReportPageComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
   });
 
-  // `selectors` de provideMockStore sobrescribe el selector memoizado global:
-  // sin soltarlo, los specs siguientes del bundle (p. ej. ReportsEffects) leen
-  // este rango falso.
-  afterEach(() => TestBed.inject(MockStore).resetSelectors());
-
-  it('carga lista y totales con el período compartido de Compras (preset por nombre)', () => {
+  it('carga lista y totales con el período compartido (preset por nombre)', () => {
     expect(service.getList).toHaveBeenCalledTimes(1);
     expect(service.getSummary).toHaveBeenCalledTimes(1);
     expect(lastListQuery()).toEqual({ page: 1, limit: 25, date_preset: 'lastMonth' });
@@ -236,6 +228,17 @@ describe('SupportDocumentsReportPageComponent', () => {
     expect(service.getSummary).toHaveBeenCalledTimes(2);
   });
 
+  it('cuenta por día: descarta la hora elegida en otra vista', () => {
+    component.onDateRangeChange({
+      start_date: '2026-11-01T08:00',
+      end_date: '2026-11-15T18:30',
+      preset: 'custom',
+    });
+    expect(lastListQuery()).toEqual(
+      jasmine.objectContaining({ date_from: '2026-11-01', date_to: '2026-11-15' }),
+    );
+  });
+
   it('limpiar filtros vuelve al mes en curso sin estado, tipo ni proveedor', () => {
     dropdown().triggerEventHandler('filterChange', { status: ['voided'], invoice_type: [], supplier_id: '11' });
     dropdown().triggerEventHandler('clearAllFilters', undefined);
@@ -251,34 +254,34 @@ describe('SupportDocumentsReportPageComponent', () => {
     );
   });
 
-  it('el botón Exportar XLSX descarga el dataset completo con los filtros activos', () => {
-    const action = component.dropdownActions().find((a) => a.action === 'export-xlsx');
-    expect(action?.label).toBe('Exportar XLSX');
-
+  it('el botón Descargar Excel descarga el dataset completo con los filtros activos', () => {
     dropdown().triggerEventHandler('filterChange', {
       status: ['accepted'],
       invoice_type: [],
       supplier_id: null,
     });
     component.onPageChange(2);
-    dropdown().triggerEventHandler('actionClick', 'export-xlsx');
+    exportButton().triggerEventHandler('export', undefined);
 
     expect(service.exportXlsx).toHaveBeenCalledOnceWith({
       date_preset: 'lastMonth',
       status: ['accepted'],
     });
-    expect(exportService.downloadBlob).toHaveBeenCalledOnceWith(
+    expect(save).toHaveBeenCalledOnceWith(
       jasmine.any(Blob),
-      `documentos_soporte_${storeToday(TZ)}`,
+      jasmine.objectContaining({ base: 'documentos_soporte', dayOnly: true }),
     );
     expect(component.exporting()).toBeFalse();
   });
 
-  it('si el export falla avisa y libera el botón', () => {
+  it('si el export falla avisa y libera el botón', async () => {
     service.exportXlsx.and.returnValue(throwError(() => new Error('boom')));
-    dropdown().triggerEventHandler('actionClick', 'export-xlsx');
+    exportButton().triggerEventHandler('export', undefined);
 
-    expect(exportService.downloadBlob).not.toHaveBeenCalled();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(save).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalled();
     expect(component.exporting()).toBeFalse();
   });

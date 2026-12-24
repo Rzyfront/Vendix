@@ -1,6 +1,11 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
+import { provideHttpClient } from '@angular/common/http';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+} from '@angular/common/http/testing';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
@@ -15,6 +20,7 @@ import {
   VexConversationsPage,
   VexStreamChunk,
 } from '../services/vex-api.service';
+import { VexTurnActivityService } from '../../../../../core/services/vex-turn-activity.service';
 import { VexChatStore } from './vex-chat.store';
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -41,6 +47,7 @@ class FakeVexApi {
   listCalls: Array<{ page?: number; search?: string }> = [];
   intents: IntentCall[] = [];
   streams: Subject<VexStreamChunk>[] = [];
+  attaches: Array<{ stream_id: string; after: number }> = [];
   /** `false` reproduces a stream that never reached the server. */
   storeUserRowOnStream = true;
   failDetail = false;
@@ -96,7 +103,9 @@ class FakeVexApi {
   streamConversation(
     conversation_id: number,
     stream_id: string,
+    after?: number,
   ): Observable<VexStreamChunk> {
+    if (after !== undefined) this.attaches.push({ stream_id, after });
     const call = this.pending.get(stream_id);
     const row = this.rows.find((r) => r.id === conversation_id);
     if (
@@ -114,6 +123,16 @@ class FakeVexApi {
     const subject = new Subject<VexStreamChunk>();
     this.streams.push(subject);
     return subject.asObservable();
+  }
+
+  requestStepConfirmation(): Observable<{ confirmation_token: string }> {
+    return of({ confirmation_token: 'once' });
+  }
+
+  /** The change being applied: the test decides when the server answers. */
+  applying = new Subject<{ step_status: string; plan_status: string }>();
+  applyConfirmation(): Observable<unknown> {
+    return this.applying.asObservable();
   }
 
   synthesizeSpeech: jasmine.Spy = jasmine
@@ -163,13 +182,48 @@ function conversation(
   };
 }
 
+/** The server side of «Vex keeps working»: stops, marks seen, lists turns. */
+class FakeTurnActivity {
+  calls: string[] = [];
+  statuses = new Map<number, string>();
+  finishStop: (() => void) | null = null;
+  holdStop = false;
+  start(): void {
+    this.calls.push('start');
+  }
+  stop(): void {
+    this.calls.push('leave');
+  }
+  setOpen(id: number | null): void {
+    this.calls.push(`open:${id}`);
+  }
+  watch(id: number): void {
+    this.calls.push(`watch:${id}`);
+  }
+  markSeen(id: number, stream_id?: string | null): void {
+    this.calls.push(`seen:${id}:${stream_id}`);
+  }
+  statusOf(id: number): string | null {
+    return this.statuses.get(id) ?? null;
+  }
+  stopTurn(id: number, stream_id?: string): Promise<void> {
+    this.calls.push(`stop:${id}:${stream_id}`);
+    if (!this.holdStop) return Promise.resolve();
+    return new Promise((resolve) => (this.finishStop = resolve));
+  }
+  only(kind: string): string[] {
+    return this.calls.filter((call) => call.startsWith(kind));
+  }
+}
+
 /** Lets every promise chain queued by the store settle. */
 async function settle(): Promise<void> {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
+  for (let i = 0; i < 24; i++) await Promise.resolve();
 }
 
 describe('VexChatStore', () => {
   let api: FakeVexApi;
+  let activity: FakeTurnActivity;
   let store: VexChatStore;
   let panelVoice: PanelVoicePreferencesService;
   let spoken_streams: string[];
@@ -185,8 +239,9 @@ describe('VexChatStore', () => {
     spoken_streams = [];
     device_spoken = [];
     toast_info = [];
-    jasmine.clock().install();
+    jasmine.clock().install().mockDate();
     api = new FakeVexApi();
+    activity = new FakeTurnActivity();
     api.rows = [
       conversation(1, 'Ventas de la semana', [
         message(11, 'user', '¿Cuánto vendí esta semana?'),
@@ -202,6 +257,7 @@ describe('VexChatStore', () => {
         provideZonelessChangeDetection(),
         VexChatStore,
         { provide: VexApiService, useValue: api },
+        { provide: VexTurnActivityService, useValue: activity },
         {
           provide: VexiVoicePipelineService,
           useValue: {
@@ -255,6 +311,15 @@ describe('VexChatStore', () => {
   async function open(id: string): Promise<void> {
     store.selectConversation(id);
     await settle();
+  }
+
+  /** The server never hears of the turn: past the grace it is a cut answer. */
+  async function giveUpOnTurn(): Promise<void> {
+    await settle();
+    for (const ms of [1_000, 2_000, 4_000, 8_000]) {
+      jasmine.clock().tick(ms);
+      await settle();
+    }
   }
 
   describe('opening a conversation after a search (B2)', () => {
@@ -312,7 +377,7 @@ describe('VexChatStore', () => {
       store.sendMessage(QUESTION);
       await settle();
       api.streams[api.streams.length - 1].error(new Error('cut'));
-      await settle();
+      await giveUpOnTurn();
     }
 
     it('marks the cut answer as retryable and leaves the question stored once', async () => {
@@ -475,7 +540,7 @@ describe('VexChatStore', () => {
     it('ends when the stream closes without done or error, as a cut answer', async () => {
       await ask();
       api.streams.at(-1)!.complete();
-      await settle();
+      await giveUpOnTurn();
       expect(store.is_agent_typing()).toBe(false);
       expect(streamingIn('1')).toBe(0);
       expect(store.active_conversation()?.messages.at(-1)?.can_retry).toBe(true);
@@ -494,6 +559,272 @@ describe('VexChatStore', () => {
       await settle();
       expect(store.is_agent_typing()).toBe(false);
       expect(streamingIn('1')).toBe(0);
+    });
+  });
+
+  describe('Vex keeps working when the person leaves', () => {
+    const RUNNING = { stream_id: 'stream-1', status: 'running' as const };
+    const messages = () => store.active_conversation()?.messages ?? [];
+    async function ask(): Promise<void> {
+      await open('1');
+      store.sendMessage('Revisa el inventario');
+      await settle();
+      api.streams.at(-1)!.next({ type: 'text', content: 'Miro' });
+    }
+
+    it('leaving never stops the turn; coming back attaches to it and shows the text once', async () => {
+      await ask();
+      api.rows[0].turn = RUNNING;
+      await open('2');
+      expect(activity.only('stop')).toEqual([]);
+      expect(activity.only('watch')).toEqual(['watch:1']);
+
+      await open('1');
+      expect(api.attaches).toEqual([{ stream_id: 'stream-1', after: 0 }]);
+      expect(api.intents.length).toBe(1);
+      expect(store.is_agent_typing()).toBeTrue();
+      const live = api.streams.at(-1)!;
+      live.next({ type: 'text', content: 'Miro el inventario.' });
+      expect(messages().map((m) => m.content)).toEqual([
+        '¿Cuánto vendí esta semana?',
+        'Vendiste 42 pedidos.',
+        'Revisa el inventario',
+        'Miro el inventario.',
+      ]);
+      live.next({ type: 'done' });
+      live.complete();
+      await settle();
+      expect(store.is_agent_typing()).toBeFalse();
+      expect(activity.only('seen')).toEqual(['seen:1:stream-1']);
+    });
+
+    it('closing the Vex window follows the turn from outside, without stopping it', async () => {
+      await ask();
+      TestBed.resetTestingModule();
+      expect(activity.only('stop')).toEqual([]);
+      expect(activity.calls).toContain('watch:1');
+    });
+
+    it('«Detener» does stop it, and the next message waits for that', async () => {
+      await ask();
+      activity.holdStop = true;
+      store.stopStream();
+      expect(activity.only('stop')).toEqual(['stop:1:stream-1']);
+      expect(store.is_agent_typing()).toBeFalse();
+
+      store.sendMessage('Otra cosa');
+      await settle();
+      expect(api.intents.length).toBe(1);
+      activity.finishStop!();
+      await settle();
+      expect(api.intents.length).toBe(2);
+    });
+
+    it('«Detener» before the server answered stops the turn as soon as it has an id', async () => {
+      await open('1');
+      const intent = new Subject<string>();
+      spyOn(api, 'createStreamIntent').and.returnValue(intent);
+      store.sendMessage('Hola');
+      await settle();
+      store.stopStream();
+      intent.next('stream-late');
+      intent.complete();
+      await settle();
+      expect(activity.only('stop')).toEqual([
+        'stop:1:undefined',
+        'stop:1:stream-late',
+      ]);
+      expect(api.streams.length).toBe(0);
+    });
+
+    it('a dropped connection shows the answer the server finished meanwhile', async () => {
+      await ask();
+      api.rows[0].turn = { stream_id: 'stream-1', status: 'done' };
+      api.rows[0].messages = [
+        ...api.rows[0].messages!,
+        {
+          ...message(99, 'assistant', 'Miro el inventario: todo bien.'),
+          metadata: { stream_id: 'stream-1' },
+        },
+      ];
+      api.streams.at(-1)!.error(new Error('cut'));
+      await settle();
+      expect(messages().at(-1)?.content).toBe('Miro el inventario: todo bien.');
+      expect(messages().some((m) => m.error || m.can_retry)).toBeFalse();
+      expect(store.is_agent_typing()).toBeFalse();
+    });
+
+    it('without signal it keeps trying and picks the turn up when the signal is back', async () => {
+      await ask();
+      api.failDetail = true;
+      api.streams.at(-1)!.error(new Error('cut'));
+      await settle();
+      expect(store.is_agent_typing()).toBeTrue();
+      expect(store.stream_progress()).toBe('Reconectando con Vex…');
+
+      api.failDetail = false;
+      api.rows[0].turn = RUNNING;
+      window.dispatchEvent(new Event('online'));
+      await settle();
+      expect(api.attaches.length).toBe(1);
+      expect(messages().filter((m) => m.streaming).length).toBe(1);
+      expect(messages().some((m) => m.can_retry)).toBeFalse();
+    });
+
+    it('a server restart shows it was interrupted, with a retry that does not repeat the question', async () => {
+      api.rows[0].messages!.push(message(13, 'user', 'Revisa el inventario'));
+      api.rows[0].turn = {
+        stream_id: 'dead',
+        status: 'interrupted',
+        error_code: 'AI_CHAT_009',
+      };
+      await open('1');
+      expect(messages().at(-1)?.error).toContain('se interrumpió');
+      expect(api.intents.length).toBe(0);
+      await store.retryAnswer();
+      await settle();
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].options?.skipUserMessage).toBeTrue();
+    });
+
+    it('a blink of signal right after sending waits for the turn to start on its own', async () => {
+      await open('1');
+      store.sendMessage('Revisa el inventario');
+      await settle();
+      api.streams.at(-1)!.error(new Error('cut'));
+      await settle();
+      // The server does not know the turn yet: nothing is called lost.
+      expect(store.is_agent_typing()).toBeTrue();
+      expect(messages().some((m) => m.error)).toBeFalse();
+
+      api.rows[0].turn = RUNNING;
+      jasmine.clock().tick(1_000);
+      await settle();
+      expect(api.attaches.length).toBe(1);
+      expect(messages().some((m) => m.error || m.can_retry)).toBeFalse();
+    });
+
+    it('a continuation cut by a restart offers «Continuar», also after a reload', async () => {
+      api.rows[0].turn = {
+        stream_id: 'dead',
+        status: 'interrupted',
+        error_code: 'AI_CHAT_009',
+        continuation: true,
+        seen: true,
+      };
+      await open('1');
+      const notice = messages().at(-1)!;
+      expect(notice.error).toContain('se interrumpió');
+      expect(notice.can_retry).toBeFalse();
+      expect(notice.can_continue).toBeTrue();
+
+      store.continuePending(notice.id);
+      await settle();
+      expect(api.intents.map((i) => i.content)).toEqual([
+        'Continúa con lo que quedó pendiente.',
+      ]);
+      expect(messages().some((m) => m.error)).toBeFalse();
+    });
+
+    describe('approving a card and leaving', () => {
+      const planOf = () => messages().at(-1)!.plan!;
+      async function approveChange(): Promise<void> {
+        api.rows[0].messages!.push({
+          ...message(13, 'assistant', 'Te propongo este cambio.'),
+          metadata: {
+            plan: {
+              plan_id: 'p1',
+              status: 'approved',
+              steps: [
+                { step_id: 's1', tool: 'x', irreversible: true, arguments: {} },
+              ],
+            },
+          },
+        });
+        await open('1');
+        store.toggleVoiceMode();
+        store.approveStep(messages().at(-1)!.id, planOf(), 's1');
+        await settle();
+      }
+      const applied = async () => {
+        api.applying.next({ step_status: 'applied', plan_status: 'applied' });
+        api.applying.complete();
+        await settle();
+      };
+      const continuedAlone = () => {
+        expect(api.intents).toEqual([
+          {
+            conversation_id: 1,
+            content: '',
+            options: { continuation: 'approved', skipUserMessage: true },
+          },
+        ]);
+        expect(api.streams.length).toBe(0);
+        expect(spoken_streams).toEqual([]);
+        expect(activity.only('seen')).toEqual([]);
+      };
+
+      it('one change, Vex closed: it goes on without a stream or voice and is announced', async () => {
+        await approveChange();
+        TestBed.resetTestingModule();
+        expect(activity.only('watch')).toEqual(['watch:1']);
+        await applied();
+        continuedAlone();
+        expect(activity.only('watch')).toEqual(['watch:1', 'watch:1']);
+      });
+
+      it('one change, looking at another chat: that chat is left alone', async () => {
+        await approveChange();
+        await open('2');
+        await applied();
+        continuedAlone();
+        expect(store.active_id()).toBe('2');
+        expect(store.is_agent_typing()).toBeFalse();
+        expect(activity.only('watch')).toEqual(['watch:1', 'watch:1']);
+      });
+
+      it('one change, still there: Vex goes on in front of the person, as always', async () => {
+        await approveChange();
+        await applied();
+        expect(api.streams.length).toBe(1);
+        expect(spoken_streams).toEqual(['stream-1']);
+        expect(activity.only('watch')).toEqual([]);
+      });
+
+      it('several changes: leaving while they apply is leaving Vex at work', async () => {
+        await open('1');
+        store.decisionStarted('b-1');
+        TestBed.resetTestingModule();
+        expect(activity.only('watch')).toEqual(['watch:1']);
+      });
+
+      it('several changes already applied: leaving watches nothing', async () => {
+        await open('1');
+        store.decisionStarted('b-1');
+        store.decisionEnded('b-1');
+        TestBed.resetTestingModule();
+        expect(activity.only('watch')).toEqual([]);
+      });
+    });
+
+    it('a second tab keeps its unsent text and shows the turn that is running', async () => {
+      await open('1');
+      api.rows[0].turn = RUNNING;
+      spyOn(api, 'createStreamIntent').and.returnValue(
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 409,
+              error: { error_code: 'AI_CHAT_008' },
+            }),
+        ),
+      );
+      store.sendMessage('Y otra cosa');
+      await settle();
+      expect(api.attaches.length).toBe(1);
+      const unsent = messages().filter((m) => m.send_failed);
+      expect(unsent.map((m) => m.content)).toEqual(['Y otra cosa']);
+      expect(messages().filter((m) => m.streaming).length).toBe(1);
     });
   });
 
@@ -934,5 +1265,70 @@ describe('VexChatStore', () => {
       expect(spoken_streams).toEqual([]);
       expect(device_spoken).toEqual(['Subí el precio del café a $5.000.']);
     });
+  });
+});
+
+/** Vex is full screen, outside the panel header: nobody else starts the service. */
+describe('VexChatStore with the real turn activity', () => {
+  it('marks the chat left behind, announces it and stops asking when Vex closes', async () => {
+    jasmine.clock().install();
+    try {
+      const api = new FakeVexApi();
+      api.rows = [conversation(1, 'Ventas', []), conversation(2, 'Stock', [])];
+      const show = jasmine.createSpy('show');
+      TestBed.configureTestingModule({
+        providers: [
+          provideZonelessChangeDetection(),
+          provideHttpClient(),
+          provideHttpClientTesting(),
+          VexChatStore,
+          { provide: VexApiService, useValue: api },
+          {
+            provide: VexiVoicePipelineService,
+            useValue: { interrupt: () => undefined },
+          },
+          {
+            provide: VexiVoiceSafetyService,
+            useValue: { invalidate: () => undefined },
+          },
+          { provide: VexiApiService, useValue: {} },
+          { provide: ToastService, useValue: { show } },
+        ],
+      });
+      const http = TestBed.inject(HttpTestingController);
+      const store = TestBed.inject(VexChatStore);
+      const activity = TestBed.inject(VexTurnActivityService);
+      const asked = () => http.match((r) => r.url.endsWith('/ai-chat/turns'));
+      const answer = async (status: string) => {
+        const requests = asked().filter((request) => !request.cancelled);
+        expect(requests.length).toBeGreaterThan(0);
+        requests.at(-1)!.flush({
+          data: [{ conversation_id: 1, title: 'Ventas', stream_id: 's', status }],
+        });
+        await settle();
+      };
+      await settle();
+      store.selectConversation('1');
+      await settle();
+      store.sendMessage('Revisa mis ventas');
+      await settle();
+      store.selectConversation('2');
+      TestBed.tick();
+      await answer('running');
+      expect(activity.statusOf(1)).toBe('running');
+
+      jasmine.clock().tick(5_000);
+      await answer('needs_approval');
+      expect(activity.statusOf(1)).toBe('needs_approval');
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(show.calls.mostRecent().args[0].title).toBe(
+        'Vex necesita tu aprobación',
+      );
+
+      TestBed.resetTestingModule();
+      expect(activity.label()).toBeNull();
+    } finally {
+      jasmine.clock().uninstall();
+    }
   });
 });

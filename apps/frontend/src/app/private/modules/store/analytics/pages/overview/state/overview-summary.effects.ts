@@ -8,6 +8,7 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import * as OverviewActions from './overview-summary.actions';
 import { selectDateRange, selectGranularity } from './overview-summary.selectors';
 import { OverviewAnalyticsQueryDto } from '../../../interfaces/overview-analytics.interface';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
 
 @Injectable()
 export class OverviewSummaryEffects {
@@ -15,6 +16,7 @@ export class OverviewSummaryEffects {
   private store = inject(Store);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
+  private dateRangeSync = inject(DateRangeSyncService);
 
   loadSummary$ = createEffect(() =>
     this.actions$.pipe(
@@ -62,6 +64,16 @@ export class OverviewSummaryEffects {
         );
       }),
     ),
+  );
+
+  /** El período elegido aquí sigue puesto en las demás vistas del módulo. */
+  shareRange$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(OverviewActions.setDateRange),
+        tap(({ dateRange }) => this.dateRangeSync.setDateRange(dateRange)),
+      ),
+    { dispatch: false },
   );
 
   filterChanged$ = createEffect(() =>

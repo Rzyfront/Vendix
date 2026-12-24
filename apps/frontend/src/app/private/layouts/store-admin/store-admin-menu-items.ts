@@ -787,8 +787,8 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   {
     // Finanzas (formerly "Fiscal"): money and fiscal obligations. No panel_ui
     // key, same as the old group: it shows when any child is visible.
-    // Gastos is always available and goes first, so opening the group lands
-    // on it.
+    // Cajas goes first (QUI-1228), then Gastos: opening the group lands on the
+    // first one the user sees.
     //
     // F3 (R1, R3): in a store that owns its fiscal scope every Finanzas module
     // shows and opens in any plan and any state of the fiscal wizard
@@ -802,6 +802,15 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     label: 'Finanzas',
     icon: 'landmark',
     children: [
+      {
+        // QUI-1228: moved from Configuración («Caja Registradora»). Same key
+        // and route; `panelUiSectionKey` keeps the closing it inherited there.
+        label: 'Cajas',
+        icon: 'monitor',
+        route: '/admin/cash-registers',
+        panelUiKey: 'settings_cash_registers',
+        panelUiSectionKey: 'settings',
+      },
       {
         label: 'Gastos',
         icon: 'wallet',
@@ -927,11 +936,6 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         label: 'Roles',
         icon: 'circle',
         route: '/admin/settings/roles',
-      },
-      {
-        label: 'Caja Registradora',
-        icon: 'circle',
-        route: '/admin/cash-registers',
       },
       {
         label: 'Métodos de Pago',

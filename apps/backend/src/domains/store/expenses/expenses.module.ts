@@ -3,6 +3,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { ExpensesController } from './expenses.controller';
 import { ExpensesService } from './expenses.service';
 import { ExpenseFlowService } from './expense-flow/expense-flow.service';
+import { ExpenseReceiptService } from './expense-receipt.service';
 import { ExpenseScannerService } from './expense-scanner.service';
 import { ExpenseScanProcessor } from './expense-scan.processor';
 import { ResponseModule } from '../../../common/responses/response.module';
@@ -29,6 +30,7 @@ import { createExpenseTools } from '../../../ai-engine/tools/domains/expenses.to
   providers: [
     ExpensesService,
     ExpenseFlowService,
+    ExpenseReceiptService,
     ExpenseScannerService,
     ExpenseScanProcessor,
   ],

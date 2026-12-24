@@ -44,7 +44,7 @@ import type { ReceivedDocumentReceptionStatus, ReceivedDocumentsScope } from './
                 <span class="rounded-lg bg-primary/10 p-2 text-primary" aria-hidden="true"><app-icon name="inbox" [size]="18" /></span>
                 <div class="min-w-0">
                   <h2 id="reception-connections-title" class="text-base font-semibold text-text-primary">Recepción de facturas</h2>
-                  <p class="mt-1 text-sm text-text-secondary">Conecta un proveedor API o un webhook firmado. La operación diaria y la revisión de documentos están en el buzón; Vendix no descarga una bandeja universal desde la DIAN.</p>
+                  <p class="mt-1 text-sm text-text-secondary">Conecta un proveedor API o un webhook firmado. Vendix no descarga una bandeja universal desde la DIAN.</p>
                 </div>
               </div>
               <a routerLink="/admin/invoicing/received-documents" [queryParams]="receptionQuery()" class="shrink-0 font-medium text-primary underline focus-visible:ring-2 focus-visible:ring-primary/50">Abrir buzón</a>

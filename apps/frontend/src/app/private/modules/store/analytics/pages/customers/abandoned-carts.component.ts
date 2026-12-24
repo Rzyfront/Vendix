@@ -1,5 +1,12 @@
-import { Component, OnInit, OnDestroy, inject, DestroyRef, computed} from '@angular/core';
+import {
+  Component,
+  OnInit,
+  OnDestroy,
+  inject,
+  DestroyRef,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { ActivatedRoute } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { Observable, combineLatest } from 'rxjs';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -13,8 +20,7 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import {
   FilterConfig,
   FilterValues,
-  DropdownAction,
-} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+  } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   CurrencyPipe,
   CurrencyFormatService,
@@ -38,11 +44,14 @@ import {
 } from '../../../../../../shared/utils/date.util';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-abandoned-carts',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     CardComponent,
     StatsComponent,
@@ -56,8 +65,10 @@ import { getViewsByCategory, AnalyticsView } from '../../config/analytics-regist
   styleUrls: ['./abandoned-carts.component.scss'],
 })
 export class AbandonedCartsComponent implements OnInit, OnDestroy {
+  private readonly dateRangeSync = inject(DateRangeSyncService);
   private destroyRef = inject(DestroyRef);
   private store = inject(Store);
+  private readonly route = inject(ActivatedRoute);
   private currencyService = inject(CurrencyFormatService);
 
   summary$: Observable<AbandonedCartsSummary | null> = this.store.select(
@@ -99,7 +110,7 @@ export class AbandonedCartsComponent implements OnInit, OnDestroy {
     {
       key: 'date_range',
       label: 'Período',
-      type: 'date-range',
+      type: 'date-range', calendar: true, withTime: true,
     },
     {
       key: 'granularity',
@@ -124,9 +135,15 @@ export class AbandonedCartsComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.currencyService.loadCurrency();
 
-    this.store.dispatch(AbandonedCartsActions.loadAbandonedCartsSummary());
-    this.store.dispatch(AbandonedCartsActions.loadAbandonedCartsTrends());
-    this.store.dispatch(AbandonedCartsActions.loadAbandonedCartsByReason());
+    const initialRange = this.dateRangeSync.initialRange(this.route.snapshot.queryParamMap);
+    if (initialRange) {
+      // Cambiar el rango ya recarga todas las secciones.
+      this.store.dispatch(AbandonedCartsActions.setDateRange({ dateRange: initialRange }));
+    } else {
+      this.store.dispatch(AbandonedCartsActions.loadAbandonedCartsSummary());
+      this.store.dispatch(AbandonedCartsActions.loadAbandonedCartsTrends());
+      this.store.dispatch(AbandonedCartsActions.loadAbandonedCartsByReason());
+    }
 
     combineLatest([this.dateRange$, this.granularity$])
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -205,20 +222,6 @@ export class AbandonedCartsComponent implements OnInit, OnDestroy {
 
   exportReport(): void {
     this.store.dispatch(AbandonedCartsActions.exportAbandonedCartsReport());
-  }
-
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
   }
 
   /**

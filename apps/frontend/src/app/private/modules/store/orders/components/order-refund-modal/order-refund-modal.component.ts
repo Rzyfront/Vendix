@@ -7,6 +7,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { NgClass } from '@angular/common';
@@ -1151,14 +1152,20 @@ export class OrderRefundModalComponent {
     return this.availableMethods();
   }
 
+  private readonly orderId = computed(() => this.order()?.id ?? null);
+
   constructor() {
+    // Solo al abrir o al cambiar de orden: una relectura en vivo de la misma
+    // orden no borra lo que la persona ya eligió (QUI-1368).
     effect(() => {
-      if (this.isOpen()) {
+      this.orderId();
+      if (!this.isOpen()) return;
+      untracked(() => {
         this.resetState();
         this.loadLocations();
         this.loadRefundedQuantities();
         this.loadAvailableMethods();
-      }
+      });
     });
     this.destroyRef.onDestroy(() => {
       this.clearPreviewDebounce();

@@ -5,7 +5,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
-import { Acknowledgements, BankNotice, PaymentCenterItem, ValidateResult } from '../interfaces/payment-center.interface';
+import { Acknowledgements, BankNotice, PaymentCenterDetail, PaymentCenterItem, ValidateResult } from '../interfaces/payment-center.interface';
 import { PaymentCenterService } from './payment-center.service';
 
 const REASON_MIN = 3;
@@ -123,10 +123,11 @@ export class PaymentActionsService {
     }
   }
 
-  async revert(item: Pick<PaymentCenterItem, 'ref' | 'amount'>): Promise<boolean> {
+  async revert(item: Pick<PaymentCenterDetail, 'ref' | 'amount' | 'revert_removes_tip'>): Promise<boolean> {
+    const tip = item.revert_removes_tip ? ' También se quita la propina.' : '';
     const reason = await this.askReason({
       title: 'Revertir validación',
-      message: `Se anula el pago de ${this.money(item.amount)}: la orden vuelve a quedar sin pago, se revierte su registro contable y el aviso del banco queda libre para enlazarlo al pago correcto. No se puede deshacer.`,
+      message: `Se anula el pago de ${this.money(item.amount)}: la orden vuelve a quedar sin pago, se revierte su registro contable y el aviso del banco queda libre para enlazarlo al pago correcto.${tip} No se puede deshacer.`,
       label: 'Motivo de la reversión',
       placeholder: 'Ej. El aviso del banco correspondía a otro pedido',
       confirmText: 'Revertir validación',

@@ -851,6 +851,18 @@ describe('ReservationDepositsService', () => {
       expect(result).toMatchObject({ closed: true });
     });
 
+    it('si la pasarela no devolvió, quien cancela o decide recibe el aviso de la orden', async () => {
+      const warnings = ['La venta se canceló, pero la pasarela no devolvió $50.000.'];
+      const cancelled = build({ booking: confirmedBooking, received: paid, balance: 0 });
+      (cancelled.orderFlow as any).cancelOrder = jest.fn().mockResolvedValue({ warnings });
+      await expect(cancelled.service.cancelWithDeposit(77, { leftover_action: 'refund', request_id: 'c-9' }))
+        .resolves.toEqual({ closed: true, warnings });
+      const decided = build({ booking: confirmedBooking, received: paid, balance: 0 });
+      (decided.orderFlow as any).cancelOrder = jest.fn().mockResolvedValue({ warnings });
+      await expect(decided.service.decide(77, { request_id: 'ns-2', action: 'refund' }))
+        .resolves.toEqual({ action: 'refund', warnings });
+    });
+
     it('credit: la reversa de la orden saca el efectivo y receiveInTx lo vuelve a entrar con quien cancela (neto: una sola entrada de la venta original)', async () => {
       const { service, orderFlow, deposits, sessions } = build({ booking: confirmedBooking, received: paid });
       (orderFlow as any).cancelOrder = jest.fn().mockResolvedValue({});

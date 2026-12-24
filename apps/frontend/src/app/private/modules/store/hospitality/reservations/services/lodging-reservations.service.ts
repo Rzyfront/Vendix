@@ -383,8 +383,7 @@ export class LodgingReservationsService {
       .get(`${environment.apiUrl}/store/hospitality/reports/performance/export`, {
         params,
         responseType: 'blob',
-      })
-      .pipe(catchError(this.handleError));
+      });
   }
 
   /** H4.4 — Fontur base of a quarter; without year/quarter the backend picks the last closed one. */
@@ -402,8 +401,7 @@ export class LodgingReservationsService {
       .get(`${environment.apiUrl}/store/hospitality/reports/fontur/export`, {
         params: this.fonturParams(year, quarter),
         responseType: 'blob',
-      })
-      .pipe(catchError(this.handleError));
+      });
   }
 
   private fonturParams(year?: number, quarter?: number): HttpParams {
@@ -419,8 +417,7 @@ export class LodgingReservationsService {
       .get(`${environment.apiUrl}/store/hospitality/reports/pickup/export`, {
         params,
         responseType: 'blob',
-      })
-      .pipe(catchError(this.handleError));
+      });
   }
 
   /** H7.4 — no-shows and cancellations by channel with their penalties. */
@@ -439,8 +436,15 @@ export class LodgingReservationsService {
       .get(`${environment.apiUrl}/store/hospitality/reports/cancellations/export`, {
         params: toParams(query),
         responseType: 'blob',
-      })
-      .pipe(catchError(this.handleError));
+      });
+  }
+
+  /** Resumen del día de negocio en Excel. */
+  exportNightAudit(date: string): Observable<Blob> {
+    return this.http.get(`${this.nightAuditUrl}/export`, {
+      params: new HttpParams().set('date', date),
+      responseType: 'blob',
+    });
   }
 
   /** H7.1 — "Cerrar día": summary of a business day (default: the current one). */

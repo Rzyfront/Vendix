@@ -46,7 +46,6 @@ import {
   weekToPosHours,
 } from '../../../../../../../shared/components/weekly-hours-editor/weekly-hours.util';
 import { agendaQueryParams, AGENDA_ROUTE } from '../../../../scheduling/scheduling-tabs';
-import { printTemplateEditorUrl } from '../../../../../../../shared/constants/templates-module.constant';
 
 @Component({
   selector: 'app-pos-settings-form',
@@ -611,7 +610,7 @@ export class PosSettingsForm implements OnInit {
         `${sessions.length} ${plural}` +
         `${names.length ? ` en ${names.join(', ')}` : ''}. ` +
         `Ciérralas con su conteo antes de apagar el módulo.`,
-      confirmText: 'Ir a Caja Registradora',
+      confirmText: 'Ir a Cajas',
       cancelText: 'Entendido',
     });
 
@@ -629,8 +628,6 @@ export class PosSettingsForm implements OnInit {
   /** Agenda → Configuración → Horario: the same store schedule, editable there. */
   readonly agendaHoursRoute = AGENDA_ROUTE;
   readonly agendaHoursParams = agendaQueryParams('configuracion', 'horario');
-  /** The POS ticket format editor: the paper size this note points to lives there. */
-  protected readonly posTicketEditorRoute = printTemplateEditorUrl('pos_sale_ticket');
 
   /**
    * The store schedule edited with the shared weekly editor (same component as

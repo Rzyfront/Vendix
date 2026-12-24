@@ -17,7 +17,6 @@ import { compactCountAxis, truncateLabel } from '../../../../../../shared/utils/
 import {
   OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { AnalyticsService } from '../../services/analytics.service';
@@ -26,11 +25,15 @@ import {
   InventorySummary} from '../../interfaces/inventory-analytics.interface';
 import { EChartsOption } from 'echarts';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-low-stock',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     RouterModule,
     CardComponent,
     ChartComponent,
@@ -100,18 +103,16 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
           <span class="results-header__title text-base md:text-lg font-bold text-[var(--color-text-primary)] leading-tight whitespace-nowrap">Stock Bajo y Agotados</span>
         </div>
         <div class="flex items-end gap-2 flex-wrap shrink-0">
+        <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
         <app-options-dropdown
+                    [adaptive]="true"
                     [filters]="filterConfigs()"
                     [filterValues]="dropdownFilterValues()"
-                    [actions]="dropdownActions()"
-                    [showActions]="true"
-                    triggerLabel="Acciones"
-                    triggerIcon="plus"
+                    triggerLabel="Filtros"
+                    triggerIcon="filter"
                     [debounceMs]="350"
-                    [isLoading]="exporting()"
                     (filterChange)="onFiltersDropdownChange($event)"
                     (clearAllFilters)="onClearAllFilters()"
-                    (actionClick)="onActionsDropdownClick($event)"
                   ></app-options-dropdown>
         </div>
       </div>
@@ -152,6 +153,7 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
 
 `})
 export class LowStockComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
@@ -161,10 +163,8 @@ export class LowStockComponent implements OnInit {
   exporting = signal(false);
   summary = signal<InventorySummary | null>(null);
   chartOptions = signal<EChartsOption>({});
-  dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth'});
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   readonly inventoryViews: AnalyticsView[] = getViewsByCategory('inventory').filter(
     (v) => v.key !== 'inventory_low_stock'
@@ -283,32 +283,12 @@ legend: {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportInventoryAnalytics({ status: 'low_stock' })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `stock_bajo_${new Date().toISOString().split('T')[0]}.csv`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.toastService.error('Error al exportar');
-          this.exporting.set(false);
-        }});
+    this.downloads.download(
+      this.analyticsService.exportReport('inventory/low-stock'),
+      { base: 'stock_bajo' },
+      this.exporting,
+    );
   }
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
   /**
    * Filter configs unificado para el `<app-options-dropdown>`. El primer
@@ -318,7 +298,7 @@ legend: {
   readonly filterConfigs = computed<FilterConfig[]>(() => [
     {
       key: 'date_range',
-      type: 'date-range',
+      type: 'date-range', calendar: true, calendarNote: 'El stock bajo es el de este momento: el período no lo cambia.',
       label: 'Período',
     },
   ]);
@@ -356,10 +336,5 @@ legend: {
     this.loadSummary();
   }
 
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 
 }
