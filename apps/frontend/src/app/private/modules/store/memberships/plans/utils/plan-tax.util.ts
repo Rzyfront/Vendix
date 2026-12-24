@@ -26,6 +26,16 @@ export function planTaxBlockReason(
   return taxCategoryBlockReason(tax, []) ? 'tiene varias tarifas' : null;
 }
 
+/**
+ * Desglose cuando se cobra `amount`. Otro monto es un total escrito a mano: el
+ * impuesto sale de adentro, igual que en el servidor (`buildPlanCharge`).
+ */
+export function planTaxForAmount(plan: PlanTaxBreakdown, amount: number): PlanTaxBreakdown {
+  return round2(amount) === round2(plan.total)
+    ? plan
+    : previewPlanTax(amount, plan.name, plan.rate_percent / 100, true);
+}
+
 /** Vista previa de lo que se cobrará, con el mismo cálculo del servidor. */
 export function previewPlanTax(
   price: number,

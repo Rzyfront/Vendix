@@ -35,7 +35,7 @@ import { UpdateMetadataFieldDto } from '../../../domains/store/metadata/dto/upda
 import { toPlanTaxBreakdown } from '../../../domains/store/membership-plans/utils/plan-charge.util';
 import { toolErrorMessage } from '../tool-error-guide';
 import { planChargeText } from './memberships.tools';
-import { buildStoreListTools, ListValues, PlannedLine } from './store-list.factory';
+import { buildStoreListTools, CheckContext, ListValues, PlannedLine } from './store-list.factory';
 import {
   active,
   allPages,
@@ -186,7 +186,10 @@ export function createMembershipPlanListTools(
   const notices = new WeakMap<ListValues, string>();
 
   /** Revisa el impuesto pedido y arma «precio + impuesto = total». */
-  const reviewTax = async ({ values, before, current }: Omit<PlannedLine, 'dto'>) => {
+  const reviewTax = async (
+    { values, before, current }: Omit<PlannedLine, 'dto'>,
+    { input }: CheckContext,
+  ) => {
     const { tax_category_id: asked } = values;
     if (asked && asked !== current?.tax_category_id) {
       try {
@@ -194,8 +197,8 @@ export function createMembershipPlanListTools(
       } catch (error) {
         return toolErrorMessage(error).replace(/\.$/, '');
       }
-      // La tarjeta dice si el precio ya lo trae, y así Deshacer también lo devuelve.
-      if (values.tax_is_inclusive === undefined) {
+      // Sin modo pedido manda la regla de la tienda, y la tarjeta la muestra.
+      if (values.tax_is_inclusive === undefined && input.tax_is_inclusive == null) {
         const mode = await membershipPlansService.defaultInclusive(asked);
         if (mode !== current?.tax_is_inclusive) {
           values.tax_is_inclusive = mode;
@@ -289,6 +292,21 @@ export function createMembershipPlanListTools(
       dto: { create: CreateMembershipPlanDto, update: UpdateMembershipPlanDto },
       unique: [{ key: 'code', label: 'el código' }],
       check: reviewTax,
+      // Un impuesto nuevo viaja siempre con su modo: el servicio no lo supone.
+      toUpdate: (values, current) =>
+        values.tax_category_id && values.tax_is_inclusive === undefined
+          ? { ...values, tax_is_inclusive: current.tax_is_inclusive ?? false }
+          : values,
+      // El modo decide el total: Deshacer devuelve el del plan, no el de la tienda.
+      undoExtra: (row, values) =>
+        'tax_category_id' in values
+          ? {
+              left: {
+                tax_is_inclusive: values.tax_is_inclusive ?? row.tax_is_inclusive ?? false,
+              },
+              back: { tax_is_inclusive: row.tax_is_inclusive ?? false },
+            }
+          : undefined,
       // Sin impuesto en el plan se cobra el precio tal cual, aunque el servicio tenga IVA.
       warn: ({ current, values }) =>
         !current || CHARGE_FIELDS.some((key) => key in values)

@@ -7,6 +7,7 @@ import {
   model,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -17,6 +18,7 @@ import {
 } from '../../../../../../../shared/components/index';
 
 import { PlanTaxSummaryComponent } from '../../../plans/components/plan-tax-summary/plan-tax-summary.component';
+import { planTaxForAmount } from '../../../plans/utils/plan-tax.util';
 import { GymMembership, RenewMembershipDto } from '../../interfaces';
 import { MembershipsService } from '../../services';
 
@@ -51,7 +53,7 @@ import { MembershipsService } from '../../services';
       [isProcessing]="isSubmitting()"
       (submit)="onCollectorSubmit($event)"
     >
-      @if (planTax(); as tax) {
+      @if (chargeTax(); as tax) {
         <app-plan-tax-summary paymentHeader class="mb-3 block" [tax]="tax" />
       }
     </app-payment-modal>
@@ -76,6 +78,14 @@ export class RenewMembershipModalComponent {
       this.planTax()?.total ??
       (Number(this.membership()?.plan?.price ?? 0) || 0),
   );
+
+  private readonly paymentModal = viewChild(PaymentModalComponent);
+
+  /** Desglose de lo que se va a cobrar: sigue al monto escrito a mano. */
+  readonly chargeTax = computed(() => {
+    const tax = this.planTax();
+    return tax && planTaxForAmount(tax, this.paymentModal()?.chargeTotal() ?? tax.total);
+  });
 
   /** Keep the plan name visible now that the standalone summary card is gone. */
   readonly modalSubtitle = computed(() => {
