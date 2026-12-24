@@ -60,6 +60,14 @@ export interface ImportMembersResult extends Omit<BulkAddResult, 'not_found'> {
   not_found: string[];
 }
 
+/** Customers of the store behind a list of identifiers. */
+export interface MatchIdentifiersResult {
+  /** Identifier (trimmed, as given) → customer id. */
+  matched: Map<string, number>;
+  /** Identifiers without a customer of this store. */
+  not_found: string[];
+}
+
 /** Customers added or removed in one request. */
 export const BULK_MEMBERS_MAX = 500;
 /** Identifiers read from one imported file. */
@@ -406,15 +414,11 @@ export class CrmSegmentMembersService {
   }
 
   /**
-   * Adds the customers of an imported file: each identifier is an email, a
-   * document number or a phone of a customer of this store (case, spaces,
-   * dots and the country prefix do not matter).
+   * Finds the customer of this store behind each identifier: an email, a
+   * document number or a phone (case, spaces, dots and the country prefix do
+   * not matter). Only reads; the universal importer uses it row by row.
    */
-  async importIdentifiers(
-    segmentId: number,
-    identifiers: string[],
-  ): Promise<ImportMembersResult> {
-    await this.assertSegment(segmentId);
+  async matchIdentifiers(identifiers: string[]): Promise<MatchIdentifiersResult> {
     const values = [
       ...new Set(identifiers.map((value) => String(value ?? '').trim()).filter(Boolean)),
     ];
@@ -455,15 +459,26 @@ export class CrmSegmentMembersService {
       if (row.document) byDocument.set(row.document, id);
       if (row.phone) byPhone.set(row.phone, id);
     }
-    const matched = new Set<number>();
+    const matched = new Map<string, number>();
     const notFound: string[] = [];
     for (const value of values) {
       const id = value.includes('@')
         ? byEmail.get(value.toLowerCase())
         : (byDocument.get(digitsOf(value)) ?? byPhone.get(phoneKey(value)));
       if (id === undefined) notFound.push(value);
-      else matched.add(id);
+      else matched.set(value, id);
     }
+    return { matched, not_found: notFound };
+  }
+
+  /** Adds the customers of an imported file ({@link matchIdentifiers}). */
+  async importIdentifiers(
+    segmentId: number,
+    identifiers: string[],
+  ): Promise<ImportMembersResult> {
+    await this.assertSegment(segmentId);
+    const { matched: byIdentifier, not_found: notFound } = await this.matchIdentifiers(identifiers);
+    const matched = new Set(byIdentifier.values());
     const result = matched.size
       ? await this.addMany(segmentId, [...matched])
       : { added: 0, already: 0, total: null };
