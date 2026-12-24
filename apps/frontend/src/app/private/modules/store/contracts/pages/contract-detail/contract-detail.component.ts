@@ -33,6 +33,7 @@ import type { TimelineStep } from '../../../../../../shared/components/timeline/
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { isUnclassifiedDataError } from '../../../../../../core/utils/parse-api-error';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 const STATUS_BADGE_COLORS: Record<ContractStatus, StickyHeaderBadgeColor> = {
   draft: 'gray',
@@ -405,6 +406,7 @@ export class ContractDetailComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly contractsService = inject(ContractsService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly toastService = inject(ToastService);
   private readonly currencyFormatService = inject(CurrencyFormatService);
 
@@ -616,7 +618,9 @@ export class ContractDetailComponent {
   }
 
   goToList(): void {
-    void this.router.navigate(['/admin/orders/contracts']);
+    void this.router.navigate(['/admin/orders/contracts'], {
+      queryParams: this.listUrl.returnParams('/admin/orders/contracts'),
+    });
   }
 
   /** D.2: apertura del borrador AIU en el modulo de facturacion. */

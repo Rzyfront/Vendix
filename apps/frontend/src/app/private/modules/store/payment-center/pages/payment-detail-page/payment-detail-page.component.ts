@@ -39,6 +39,7 @@ import { ReceiptViewerComponent } from '../../components/receipt-viewer/receipt-
 import { PaymentReceiptUploadComponent } from '../../components/payment-receipt-upload/payment-receipt-upload.component';
 import { ReceiptAiReadingComponent } from '../../components/receipt-ai-reading/receipt-ai-reading.component';
 import { bankAccountLabel, channelLabel, methodLabel, stateLabel, stateVariant } from '../../utils/payment-center-view.util';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 interface CandidateView {
   candidate: NoticeCandidate;
@@ -98,6 +99,7 @@ export function isRevertible(paymentState: string, orderState: string | null | u
 })
 export class PaymentDetailPageComponent implements OnInit {
   private readonly api = inject(PaymentCenterService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly paymentActions = inject(PaymentActionsService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -229,7 +231,9 @@ export class PaymentDetailPageComponent implements OnInit {
   );
 
   back(): void {
-    void this.router.navigateByUrl(this.backRoute);
+    void this.router.navigate([this.backRoute], {
+      queryParams: this.listUrl.returnParams(this.backRoute),
+    });
   }
 
   load(): void {

@@ -49,6 +49,7 @@ import {
   MenuWindowValue,
 } from '../../components/menu-window-modal/menu-window-modal.component';
 import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 const DAY_LABELS = [
   'Domingo',
@@ -98,6 +99,7 @@ interface ProductOption {
 })
 export class MenuBuilderPageComponent implements OnInit {
   private readonly menusService = inject(MenusService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly productsService = inject(ProductsService);
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
@@ -370,7 +372,9 @@ export class MenuBuilderPageComponent implements OnInit {
   /** Vuelve al listado de cartas. La vista autoguarda cada cambio, así que no
    * hay nada pendiente que persistir aquí. */
   exitBuilder(): void {
-    this.router.navigate(['/admin/restaurant-ops/menus']);
+    this.router.navigate(['/admin/restaurant-ops/menus'], {
+      queryParams: this.listUrl.returnParams('/admin/restaurant-ops/menus'),
+    });
   }
 
   // -------------------------- menu name (modal, R2) --------------------
