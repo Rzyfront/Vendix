@@ -104,6 +104,7 @@ function build(overrides: Record<string, unknown> = {}) {
         return { count: rows.length };
       }),
     },
+    order_events: { findMany: jest.fn(async () => []) },
     order_installments: {
       findFirst: jest.fn(async ({ where }: any) => db.installments.find((row: any) => matches(row, where)) ?? null),
       findMany: jest.fn(async ({ where, orderBy }: any) => {

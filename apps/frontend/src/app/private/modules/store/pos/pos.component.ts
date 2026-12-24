@@ -16,6 +16,7 @@ import {
   applyCustomerParam,
   CLEAR_CUSTOMER_PARAM_EXTRAS,
   readCustomerParam,
+  resolveCustomerParamAction,
 } from './utils/pos-customer-param.util';
 import { FormsModule } from '@angular/forms';
 import type {
@@ -106,6 +107,13 @@ import {
 } from './services/pos-product.service';
 import { PosCustomerModalComponent } from './components/pos-customer-modal.component';
 import { PosHolderWarningComponent } from './components/pos-holder-warning.component';
+import { PosSaleReplacementNoticeComponent } from './components/pos-sale-replacement-notice.component';
+import { ERROR_MESSAGES } from '../../../../core/utils/error-messages';
+import { PosSaleReplacementService } from './services/pos-sale-replacement.service';
+import {
+  REPLACE_ORDER_PARAM,
+  toCreditSaleReplacement,
+} from './utils/credit-sale-replacement.util';
 import {
   PosCheckoutShellComponent,
   type EntregaChoice,
@@ -245,6 +253,7 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
     PosDocumentSearchComponent,
     PosCustomerModalComponent,
     PosHolderWarningComponent,
+    PosSaleReplacementNoticeComponent,
     PosCheckoutShellComponent,
     PosOrderConfirmationComponent,
     PosCartComponent,
@@ -282,6 +291,11 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
           <app-button variant="outline" size="sm" (clicked)="showSplitAccounts.set(true)">Dividir / cobrar cuentas</app-button>
         </div>
       }
+      <app-pos-sale-replacement-notice
+        [unread]="replacedSaleUnread()"
+        (retried)="retrySaleReplacement()"
+        (dismissed)="dropSaleReplacement()"
+      ></app-pos-sale-replacement-notice>
       <app-pos-charge-station-modal
         [isOpen]="showChargeStationModal()"
         [cartItems]="cartItems()"
@@ -1099,12 +1113,14 @@ export class PosComponent {
     () =>
       this.documentSavedOrderId() ??
       this.restaurantIntegration.currentTableSession()?.order_id ??
-      null,
+      // QUI-1341 — la venta nueva conserva al vendedor de la que reemplaza.
+      this.saleReplacement.replacedIdFor(this.cartState()),
   );
   readonly documentAsksSellerWithoutOwner = computed<boolean>(
     () =>
       this.documentSavedOrderId() == null &&
-      this.restaurantIntegration.currentTableSession() != null,
+      (this.restaurantIntegration.currentTableSession() != null ||
+        this.saleReplacement.matches(this.cartState())),
   );
   private readonly documentView = viewChild(PosDocumentComponent);
   private readonly documentSearch = viewChild(PosDocumentSearchComponent);
@@ -1151,6 +1167,7 @@ export class PosComponent {
       this.showChargeStationModal.set(true);
       return;
     }
+    if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
     this.chargeStationStartMode.set('charge');
     if (this.cartState()?.linkedOrderId != null) {
       this.toastService.warning(
@@ -1362,6 +1379,15 @@ export class PosComponent {
 
   private destroyRef = inject(DestroyRef);
   private cartService = inject(PosCartService);
+  protected readonly saleReplacement = inject(PosSaleReplacementService);
+  /** QUI-1341 — frena el cobro; una cotización, un plan separé o una edición no reemplazan. */
+  readonly replacedSaleUnread = computed<boolean>(
+    () =>
+      !this.isQuotationMode() &&
+      !this.isLayawayMode() &&
+      !this.isEditMode() &&
+      this.saleReplacement.isUnread(this.cartService.cartState()),
+  );
   private barcodeService = inject(PosBarcodeService);
   private productService = inject(PosProductService);
 
@@ -1667,6 +1693,7 @@ export class PosComponent {
     this.checkQuotationMode();
     this.checkLayawayMode();
     this.checkCustomerParam();
+    this.setupSaleReplacement();
     this.validateScheduleOnInit();
     this.loadTaxCategories();
 
@@ -2792,6 +2819,8 @@ export class PosComponent {
   }
 
   onFireKitchen(): void {
+    // QUI-1341 — la comanda deja los platos en un borrador o en la mesa y vacía el carrito.
+    if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
     const session = this.restaurantIntegration.currentTableSession();
     // No open table → counter / takeaway flow (mostrador / para llevar).
     if (!session?.order_id) {
@@ -3129,6 +3158,10 @@ export class PosComponent {
       this.mode.set('edit');
       this.initialEntrega.set(this.entregaChoiceForEditingOrder());
       this.showCheckoutModal.set(true);
+      return;
+    }
+
+    if (this.replacedSaleUnread() && this.saleReplacement.blocksUnread(this.cartService.cartState())) {
       return;
     }
 
@@ -4719,6 +4752,164 @@ export class PosComponent {
       selectCustomer: (customer) => this.onCustomerSelected(customer),
       warn: (message) => this.toastService.warning(message),
       clearParam: () => this.clearCustomerParam(),
+    });
+  }
+
+  /**
+   * QUI-1341 · `?replaceOrder=<id>` («Hacer venta nueva para este cliente» en una
+   * venta a crédito sin productos) abre la venta con ese cliente, su vendedor y
+   * sus condiciones de crédito. La anterior no cambia hasta confirmar esta. El
+   * parámetro se queda mientras el reemplazo siga vigente, así recargar no lo pierde.
+   * El carrito también la recuerda: al volver al POS por el menú se retoma.
+   */
+  private setupSaleReplacement(): void {
+    const reset = () => {
+      this.saleReplacement.clear();
+      this.saleReplacement.reading.set(false);
+    };
+    this.destroyRef.onDestroy(reset);
+    reset();
+    const params = this.route.snapshot.queryParamMap;
+    const orderId = Number(params.get(REPLACE_ORDER_PARAM));
+    const fromParam =
+      Number.isInteger(orderId) && orderId > 0 && !params.has('editOrder') && !params.has('mode');
+    /** La anterior se está pidiendo (o no se pudo leer): no se vuelve a pedir. */
+    const requested = signal(fromParam || params.has('editOrder'));
+
+    let replacing = false;
+    effect(() => {
+      const active = this.saleReplacement.active();
+      const cart = this.cartService.cartState();
+      // Otro cliente, carrito vacío de nuevo o venta terminada: ya no reemplaza.
+      if (active && !this.saleReplacement.matches(cart)) {
+        untracked(() => this.saleReplacement.clear());
+        return;
+      }
+      if (active) {
+        replacing = true;
+        untracked(() => this.cartService.setReplacedOrder(active.id));
+        return;
+      }
+      if (replacing) {
+        replacing = false;
+        untracked(() => {
+          this.cartService.setReplacedOrder(null);
+          this.clearReplaceOrderParam();
+        });
+        return;
+      }
+      const remembered = cart.replacesOrderId;
+      if (remembered == null || requested() || this.isQuotationMode() || this.isLayawayMode()) return;
+      untracked(() => {
+        requested.set(true);
+        this.resumeSaleReplacement(remembered);
+      });
+    });
+
+    if (!fromParam) return;
+    this.saleReplacement.reading.set(true);
+    this.ordersService
+      .getOrderById(String(orderId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order) => {
+          // «Quitar» mientras respondía.
+          if (!this.saleReplacement.reading()) return;
+          const replacement = toCreditSaleReplacement(order);
+          if (!replacement) {
+            this.saleReplacement.reading.set(false);
+            this.toastService.warning(ERROR_MESSAGES['ORD_REPLACE_NOT_AVAILABLE_001']);
+            this.clearReplaceOrderParam();
+            requested.set(false);
+            return;
+          }
+          const settle = () => {
+            if (!this.saleReplacement.reading()) return;
+            this.saleReplacement.reading.set(false);
+            // `start` va después del cliente: el efecto suelta un reemplazo ajeno.
+            if (resolveCustomerParamAction(this.cartService.getCurrentState(), replacement.customer_id) === 'skip-same') {
+              this.saleReplacement.start(replacement);
+            } else {
+              this.clearReplaceOrderParam();
+            }
+            requested.set(false);
+          };
+          applyCustomerParam<PosCustomer>(replacement.customer_id, {
+            getCartState: () => this.cartService.getCurrentState(),
+            fetchCustomer: (id) =>
+              this.customerService.lookupCustomerById(id).pipe(takeUntilDestroyed(this.destroyRef)),
+            selectCustomer: (customer) => this.onCustomerSelected(customer),
+            warn: (message) => this.toastService.warning(message),
+            clearParam: settle,
+          });
+        },
+        error: () => {
+          if (!this.saleReplacement.reading()) return;
+          this.saleReplacement.reading.set(false);
+          this.toastService.error('No se pudo cargar la venta anterior. Intenta de nuevo.');
+          this.clearReplaceOrderParam();
+        },
+      });
+  }
+
+  /** De vuelta en el POS con el carrito que reemplazaba una venta: la relee y sigue. */
+  private resumeSaleReplacement(orderId: number): void {
+    this.saleReplacement.reading.set(true);
+    this.ordersService
+      .getOrderById(String(orderId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order) => {
+          this.saleReplacement.reading.set(false);
+          const cart = this.cartService.getCurrentState();
+          // Mientras respondía, el carrito pasó a otra venta.
+          if (cart.replacesOrderId !== orderId) return;
+          const replacement = toCreditSaleReplacement(order);
+          if (
+            replacement &&
+            resolveCustomerParamAction(cart, replacement.customer_id) === 'skip-same'
+          ) {
+            this.saleReplacement.start(replacement);
+            return;
+          }
+          this.cartService.setReplacedOrder(null);
+          if (!replacement) {
+            this.toastService.warning(ERROR_MESSAGES['ORD_REPLACE_NOT_AVAILABLE_001']);
+          }
+        },
+        // El carrito la sigue recordando: no se cobra hasta reintentar o quitarla.
+        error: () => {
+          if (!this.saleReplacement.reading()) return;
+          this.saleReplacement.reading.set(false);
+          this.toastService.error(
+            'No se pudo cargar la venta anterior que esta reemplaza. Usa «Reintentar» antes de cobrar.',
+          );
+        },
+      });
+  }
+
+  retrySaleReplacement(): void {
+    const orderId = this.cartService.getCurrentState().replacesOrderId;
+    if (orderId == null || this.saleReplacement.reading()) return;
+    this.resumeSaleReplacement(orderId);
+  }
+
+  /** «Quitar»: la venta sigue sin reemplazar a ninguna, se haya leído o no. */
+  dropSaleReplacement(): void {
+    if (this.saleReplacement.reading()) {
+      this.saleReplacement.reading.set(false);
+      this.clearReplaceOrderParam();
+    }
+    this.saleReplacement.clear();
+    this.cartService.setReplacedOrder(null);
+  }
+
+  private clearReplaceOrderParam(): void {
+    this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { [REPLACE_ORDER_PARAM]: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
     });
   }
 

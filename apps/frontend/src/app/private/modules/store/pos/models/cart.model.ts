@@ -395,6 +395,11 @@ export interface CartState {
   linkedOrderId: number | null;
   linkedOrderNumber: string | null;
   /**
+   * QUI-1341 — venta a crédito sin productos que este carrito reemplaza. Va con
+   * el carrito para que salir del POS y volver no la suelte en silencio.
+   */
+  replacesOrderId?: number;
+  /**
    * QUI-1324 — el carrito espejo de una orden (`linkedOrderId`) tiene cambios
    * locales que el cajero todavía no guardó (cantidad, peso, ítem
    * personalizado, tarifa, cliente, descuento o cupón). La ponen esas

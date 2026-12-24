@@ -1,6 +1,7 @@
 import {
   readSellerCodePolicy,
   ORDER_SELLER_SELECT,
+  inheritedSellerId,
   type OrderSellerRef,
   chargeSavedOrderWithSeller,
   resolvePosSellerUserId,
@@ -12,13 +13,16 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  Inject,
   Logger,
   NotFoundException,
   Optional,
+  forwardRef,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
 import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
+import { CreditSaleReplacementService } from '../orders/order-flow/services/credit-sale-replacement.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
@@ -381,6 +385,11 @@ export class PaymentsService {
     // QUI-1089 — reservas de las líneas agendadas en el carrito, creadas dentro
     // de la transacción de la venta. Mismo `@Optional()`.
     @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
+    // QUI-1341 — reemplazo de una venta a crédito sin productos. `forwardRef`:
+    // OrderFlowModule ya importa este módulo.
+    @Optional()
+    @Inject(forwardRef(() => CreditSaleReplacementService))
+    private readonly creditSaleReplacement?: CreditSaleReplacementService,
   ) {}
 
   async processPayment(createPaymentDto: CreatePaymentDto, user: any) {
@@ -1609,6 +1618,15 @@ export class PaymentsService {
       // QUI-1284 — vendedor de la venta. Siempre lo resuelve el servidor desde
       // el código: `seller_user_id` del navegador no atribuye nada.
       const sellerPolicy = readSellerCodePolicy(settings);
+      const existingSellerOrder = sellerPolicy.enabled
+        ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
+        : null;
+      const replacedSellerId = await inheritedSellerId(this.prisma, {
+        storeId: ctxStoreId,
+        policy: sellerPolicy,
+        replaced: await this.loadReplacedSale(createPosPaymentDto, ctxStoreId, user),
+        existingOrder: existingSellerOrder,
+      });
       createPosPaymentDto.resolved_seller_user_id = await resolvePosSellerUserId(
         this.prisma,
         {
@@ -1619,17 +1637,18 @@ export class PaymentsService {
             ...sellerPolicy,
             required:
               sellerPolicy.required &&
+              replacedSellerId == null &&
               (createPosPaymentDto.order_id == null ||
                 createPosPaymentDto.table_session_id != null ||
                 createPosPaymentDto.table_id != null),
           },
           sellerCode: createPosPaymentDto.seller_code,
-          existingOrder: sellerPolicy.enabled
-            ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
-            : null,
+          existingOrder: existingSellerOrder,
           isDraft: createPosPaymentDto.is_draft === true,
         },
       );
+      createPosPaymentDto.resolved_seller_user_id =
+        replacedSellerId ?? createPosPaymentDto.resolved_seller_user_id;
 
       // ----------------------------------------------------------------
       // CP-POS-CREAR-EDITAR-COBRAR-001 — B.2 draft/payment invariant.
@@ -1768,6 +1787,8 @@ export class PaymentsService {
         }
       }
 
+      // QUI-1341 — venta a crédito que esta reemplaza, ya bloqueada en la transacción.
+      let replacedSale: Awaited<ReturnType<CreditSaleReplacementService['lockInTx']>> | null = null;
       let emitSessionPaidAfterCommit: (() => void) | undefined;
       // QUI-540: `credit_sale.created` debe emitirse DESPUÉS del commit. El
       // listener de CxC (y el de asientos) leen la orden en otra conexión y
@@ -1784,6 +1805,13 @@ export class PaymentsService {
       // sale: no `order.paid`, no fiscal emission (both happen when it settles).
       let committedPartialSale = false;
       const result = await this.prisma.$transaction(async (tx) => {
+        if (createPosPaymentDto.replaces_order_id != null) {
+          replacedSale = await this.creditSaleReplacement!.lockInTx(tx, {
+            orderId: createPosPaymentDto.replaces_order_id,
+            storeId: ctxStoreId,
+            customerId: createPosPaymentDto.customer_id,
+          });
+        }
         // QUI-1312 — orden desde una conversación: candado y repetidas.
         const chatOrigin = createPosPaymentDto.chat_origin;
         if (chatOrigin) await claimChatOrder(tx, ctxStoreId, chatOrigin);
@@ -1797,6 +1825,9 @@ export class PaymentsService {
           lineDepositEvents,
         ))!;
         const order = orderCreation.order;
+        if (replacedSale) {
+          await this.creditSaleReplacement!.linkInTx(tx, replacedSale, order);
+        }
         createdLineBookingIds =
           ('lineBookingIds' in orderCreation ? orderCreation.lineBookingIds : undefined) ?? [];
         // Flujos P1.3: a POS sale whose discount a flow governs is not saved
@@ -1928,6 +1959,12 @@ export class PaymentsService {
               chargeDto,
               partialPlan ? partialPlan.paid : directPayable,
             );
+        // QUI-1341 — un cobro en línea puede no entrar nunca, y la venta anterior ya
+        // estaría cancelada. Contra entrega sí se acepta: la venta nueva queda en
+        // firme y su saldo se cobra al entregar.
+        if (replacedSale && paymentRoute.isDigitalPayment) {
+          throw new VendixHttpException(ErrorCodes.ORD_REPLACE_SALE_001);
+        }
         if (immediateSerialized) {
           if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery) {
             throw new VendixHttpException(
@@ -3966,7 +4003,46 @@ export class PaymentsService {
         (result as any).shipping_cost_adjusted = shippingAdjusted;
       }
 
+      // QUI-1341 — con la venta nueva en firme se cancela la que reemplaza.
+      if (replacedSale && result.success) {
+        (result as any).replaced_order = await this.creditSaleReplacement!.cancelReplaced(
+          replacedSale,
+          result.order,
+        );
+      }
+
       return result;
+  }
+
+  /**
+   * QUI-1341 — condiciones de una venta que reemplaza otra a crédito, revisadas
+   * antes de abrir la transacción. Devuelve la anterior con lo que dice quién la
+   * vendió, o `null` si la venta no reemplaza a ninguna.
+   */
+  private async loadReplacedSale(
+    dto: CreatePosPaymentDto,
+    storeId: number,
+    user: any,
+  ): Promise<OrderSellerRef | null> {
+    if (dto.replaces_order_id == null) return null;
+    if (!this.creditSaleReplacement) {
+      throw new VendixHttpException(ErrorCodes.ORD_REPLACE_NOT_AVAILABLE_001);
+    }
+    // Un borrador no confirma nada: cancelar la anterior sería perderla.
+    if (dto.is_draft === true) {
+      throw new VendixHttpException(ErrorCodes.ORD_REPLACE_SALE_001);
+    }
+    // Reemplazar cancela la venta anterior: pide el mismo permiso que «Cancelar».
+    if (!this.hasActivePermission(user, 'store:orders:order_flow:create')) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para cancelar la venta a crédito que esta reemplaza.',
+      );
+    }
+    return this.prisma.orders.findFirst({
+      where: { id: dto.replaces_order_id, store_id: storeId },
+      select: ORDER_SELLER_SELECT,
+    });
   }
 
   /**

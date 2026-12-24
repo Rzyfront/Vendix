@@ -874,6 +874,7 @@ jobs:
           src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
+          src/domains/store/payments/payments.service.credit-replacement.spec.ts
           src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
           src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
           src/domains/store/analytics/sale-reversals-report.spec.ts
@@ -1162,6 +1163,7 @@ jobs:
           --include='**/customers/components/customer-modal/customer-document-error.spec.ts'
           --include='**/pos/utils/customer-document-requirement.util.spec.ts'
           --include='**/pos/utils/cod-free-credit.util.spec.ts'
+          --include='**/pos/utils/credit-sale-replacement.util.spec.ts'
           --include='**/pos/utils/register-stock-gate.util.spec.ts'
           --include='**/pos/utils/phone-format-hint.util.spec.ts'
           --include='**/pos/services/pos-cart.service.spec.ts'
@@ -1171,6 +1173,8 @@ jobs:
           --include='**/pos/utils/line-units.util.spec.ts'
           --include='**/pos/utils/pos-date-time.util.spec.ts'
           --include='**/pos/services/pos-payment.service.spec.ts'
+          --include='**/pos/services/pos-sale-replacement.service.spec.ts'
+          --include='**/pos/services/pos-seller-code.service.spec.ts'
           --include='**/pos/services/pos-service-station-integration.service.spec.ts'
           --include='**/pos/services/pos-order.service.spec.ts'
           --include='**/pos/services/pos-scheduled-order.service.spec.ts'
@@ -1262,6 +1266,7 @@ jobs:
           --include='**/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts'
           --include='**/shared/components/payment-collector/payment-collector.component.spec.ts'
           --include='**/shared/components/payment-collector/payment-wompi-fields.component.spec.ts'
+          --include='**/shared/components/payment-collector/payment-credit-fields.component.spec.ts'
           --include='**/store/inventory/pop/**/*.spec.ts'
           --include='**/shared/components/item-list/item-list.tooltip.spec.ts'
           --include='**/orders/components/orders-list/orders-list.kds.spec.ts'
