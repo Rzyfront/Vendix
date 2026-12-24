@@ -522,7 +522,8 @@ describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1
     orderFlowService.forceOrderState.mockResolvedValue({ warnings: ['La pasarela no devolvió el dinero.'] });
     const stuck = JSON.parse(String(await tool.handler!(args, ctx)));
     expect(stuck.quedo.estado).toBe('cancelled');
-    expect(stuck.summary).toContain('quedó en cancelled, no en processing');
+    expect(stuck.summary).toBe('Orden CR-7: quedó en cancelled, no en processing.');
+    expect(stuck.nota).toContain('no digas que quedó hecho');
     expect(stuck.avisos).toEqual(['La pasarela no devolvió el dinero.']);
 
     const before = await orderFlowService.findOrderForStatusTransitionForAgent(7);

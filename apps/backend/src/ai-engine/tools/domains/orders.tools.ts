@@ -42,6 +42,7 @@ import {
   summarizeItems,
   toStockLines,
 } from '../_adapters/order.adapter';
+import { ORDER_STATE_LABELS } from '../../../domains/store/orders/utils/order-labels.util';
 import { hasApprovedOnlineCreditPayment } from '../../../domains/store/payments/utils/credit-payment-legs.util';
 import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
@@ -447,17 +448,22 @@ function savedLines(order: any): string {
 
 /**
  * `done` solo si el estado leído es uno de los esperados. Si no se pudo releer
- * queda la nota de `readBack`; si quedó en otro estado, se dice cuál.
+ * queda la nota de `readBack`; si quedó en otro estado, se dice cuál. `nota` es
+ * para Vex; `summary`, para la persona: es lo que muestra un plan de varios pasos.
  */
 function stateNote(
   check: ReadBack<{ estado: string }>,
   expected: readonly string[],
   done: string,
-): string {
-  if (!check.verificado) return check.nota;
-  return expected.includes(check.quedo.estado)
-    ? done
-    : `Ojo: la orden quedó en «${check.quedo.estado}», no en «${expected[0]}». Dilo así; no digas que quedó hecho ni lo repitas sin mirar antes get_order.`;
+): { nota: string; summary?: string } {
+  if (!check.verificado) return { nota: check.nota };
+  const { estado } = check.quedo;
+  if (expected.includes(estado)) return { nota: done };
+  const label = (state: string) => ORDER_STATE_LABELS[state] ?? state;
+  return {
+    nota: `Ojo: la orden quedó en «${estado}», no en «${expected[0]}». Dilo así; no digas que quedó hecho ni lo repitas sin mirar antes get_order.`,
+    summary: `Ojo: la orden quedó en «${label(estado)}», no en «${label(expected[0])}».`,
+  };
 }
 
 export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
@@ -2184,7 +2190,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           return JSON.stringify({
             despacho: { order_id: orderId },
             ...check,
-            nota: stateNote(
+            ...stateNote(
               check,
               ['shipped', 'delivered', 'finished'],
               'La orden quedó despachada y sus reservas de stock se consumieron.',
@@ -2373,7 +2379,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ...(avisos.length > 0
               ? { avisos, next_step: 'Dile al usuario estos avisos tal cual: no afirmes que el dinero ya se devolvió.' }
               : {}),
-            nota: stateNote(
+            ...stateNote(
               check,
               ['cancelled'],
               'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
@@ -3334,7 +3340,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             return JSON.stringify({
               entrega: { order_id: orderId },
               ...check,
-              nota: stateNote(
+              ...stateNote(
                 check,
                 ['delivered', 'finished'],
                 'La orden quedó entregada. Usa confirm_delivery cuando el cliente confirme la recepción para cerrarla.',
@@ -3388,6 +3394,10 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 : check.quedo.entregado
                   ? 'El renglón quedó entregado.'
                   : 'Ojo: el renglón sigue sin entregar. Dilo así y revisa la orden con get_order.',
+              ...(check.verificado &&
+                !check.quedo.entregado && {
+                  summary: `Ojo: ${check.quedo.producto ?? 'el producto'} sigue sin entregar.`,
+                }),
             });
           }
           if (
@@ -3403,7 +3413,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           return JSON.stringify({
             entrega: { order_id: orderId },
             ...check,
-            nota: stateNote(
+            ...stateNote(
               check,
               ['finished'],
               'La recepción quedó confirmada y la orden se cerró.',

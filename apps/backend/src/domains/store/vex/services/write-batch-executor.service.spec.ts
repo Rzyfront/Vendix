@@ -351,6 +351,20 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     });
   });
 
+  it('a step saved but not read back says so on the card (QUI-1371)', async () => {
+    const h = build({ steps: [mkStep(1), mkStep(2), mkStep(3)] });
+    h.executeTool
+      .mockResolvedValueOnce('{"verificado":false,"nota":"No lo repitas"}')
+      .mockResolvedValueOnce('{"verificado":true,"quedo":{}}')
+      .mockResolvedValueOnce('{"verificado":false,"summary":"Propio"}');
+    await approve(h);
+    expect(finalWrite(h).data.steps.map((s: any) => s.result_summary)).toEqual([
+      'Paso 1: se envió, pero no se pudo confirmar. Revísalo antes de repetirlo.',
+      'Paso 2: aplicado.',
+      'Propio',
+    ]);
+  });
+
   it('step 3 fails: partially_applied, message "Se aplicó hasta el paso 2, el resto se omitió."', async () => {
     const steps = [mkStep(1), mkStep(2), mkStep(3), mkStep(4)];
     const h = build({ steps, behaviors: { tool3: 'fail' } });

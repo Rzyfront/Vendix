@@ -123,6 +123,7 @@ describe('orders.tools · contrato T4', () => {
     grand_total: 59500,
     total_paid: 59500,
     remaining_balance: 0,
+    balance_due: 45000,
     dispatch_fulfillment: 'none',
     order_items: [{ id: 1 }, { id: 2 }],
     created_at: new Date('2026-08-30T15:00:00.000Z'),
@@ -138,7 +139,7 @@ describe('orders.tools · contrato T4', () => {
     tipo_entrega: 'delivery',
     total: 59500,
     pagado: 59500,
-    saldo_pendiente: 0,
+    saldo_pendiente: 45000,
     cumplimiento_despacho: 'none',
     items: 2,
     creada: '2026-08-30T15:00:00.000Z',
@@ -1596,6 +1597,8 @@ describe('orders.tools · contrato T4', () => {
 
       expect(answer.quedo.estado).toBe('processing');
       expect(answer.nota).toContain('quedó en «processing»');
+      // La línea que ve la persona, sin instrucciones para Vex.
+      expect(answer.summary).toBe('Ojo: la orden quedó en «Procesando», no en «Cancelada».');
       expect(answer.nota).not.toContain('disponible se restauró');
     });
 

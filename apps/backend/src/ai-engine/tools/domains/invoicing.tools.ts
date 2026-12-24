@@ -258,6 +258,8 @@ export function createInvoicingTools(
     return {
       ...check,
       nota: `Ojo: la factura quedó en «${check.quedo.estado}», no en «${expected[0]}». Dilo así; no digas que quedó hecho ni lo repitas sin mirar antes get_invoice_status.`,
+      // Para la persona: es lo que muestra un plan de varios pasos.
+      summary: `Ojo: la factura ${check.quedo.numero ?? ''} no quedó como se pidió. Revisa su estado en Facturación.`.replace('  ', ' '),
     };
   }
 

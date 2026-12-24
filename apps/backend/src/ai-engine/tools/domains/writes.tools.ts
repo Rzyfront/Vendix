@@ -2193,7 +2193,7 @@ export function createOrderWriteTools(
               ? `${transition.label}: se pidió pasarla de ${transition.from} a ${transition.to}, sin confirmar.`
               : reached
                 ? `${transition.label}: ${transition.from} → ${transition.to}.`
-                : `${transition.label}: quedó en ${check.quedo.estado}, no en ${transition.to}. Dilo así; no digas que quedó hecho.`,
+                : `${transition.label}: quedó en ${check.quedo.estado}, no en ${transition.to}.`,
             data: {
               order_id: transition.orderId,
               order_number: transition.orderNumber,
@@ -2202,6 +2202,10 @@ export function createOrderWriteTools(
               reason,
             },
             ...check,
+            ...(check.verificado &&
+              !reached && {
+                nota: 'Di en qué estado quedó; no digas que quedó hecho.',
+              }),
             ...(avisos.length && { avisos }),
             ...(reached && { note: STATE_EFFECTS[transition.to] }),
           });

@@ -684,6 +684,7 @@ describe('invoicing.tools · contrato canónico T4', () => {
       const answer = await run(tools, 'validate_invoice', { invoice_id: 11 });
       expect(answer.quedo.estado).toBe('draft');
       expect(answer.nota).toContain('quedó en «draft»');
+      expect(answer.summary).toMatch(/^Ojo: la factura .*no quedó como se pidió\. Revisa su estado en Facturación\.$/);
       expect(answer.enables).toBeUndefined();
       expect(answer.applied).toBeUndefined();
     });

@@ -565,16 +565,25 @@ export class WriteBatchExecutorService {
     }
   }
 
-  /** The tool's own `summary` line when short and textual; else the label. */
+  /**
+   * The tool's own `summary` line when short and textual; else the label, which
+   * says so when the tool could not read back what it saved.
+   */
   private humanSummary(output: string, label: string): string {
     try {
-      const parsed = JSON.parse(output) as { summary?: unknown };
+      const parsed = JSON.parse(output) as {
+        summary?: unknown;
+        verificado?: unknown;
+      } | null;
       if (
         typeof parsed?.summary === 'string' &&
         parsed.summary.trim() &&
         parsed.summary.length <= 200
       ) {
         return parsed.summary.trim();
+      }
+      if (parsed?.verificado === false) {
+        return `${label}: se envió, pero no se pudo confirmar. Revísalo antes de repetirlo.`;
       }
     } catch {
       /* not JSON: fall through to the label */
