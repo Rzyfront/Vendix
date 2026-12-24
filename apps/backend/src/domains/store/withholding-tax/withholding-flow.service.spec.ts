@@ -563,8 +563,8 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
       await expect(
         practiced([RETEIVA, RETEIVA_COMPRAS, COMPRAS, ARRIENDO], mixed(1_000_000, 200_000)),
       ).resolves.toEqual([
-        ['COMPRAS', 1_000_000, 25_000],
         ['RETEIVA_COMPRAS', 190_000, 28_500],
+        ['COMPRAS', 1_000_000, 25_000],
       ]);
     });
 
