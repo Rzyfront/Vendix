@@ -28,6 +28,8 @@ function setup(done: string[] = []) {
         { settings: null },
       ]),
     },
+    store_app_media: { findMany: jest.fn(async (_: any) => [{ s3_key: 'stores/94/apps/landing/h.webp' }]) },
+    lodging_unit_types: { findMany: jest.fn(async (_: any) => [{ images: [`${S}/lodging/i.webp`] }]) },
     public_image_sizes: {
       findMany: jest.fn(async (_: any) => done.map((source_key) => ({ source_key, recipe: 'v1', store_id: 94 }))),
     },
@@ -42,7 +44,7 @@ describe('conversión de las imágenes actuales', () => {
   it('la simulación cuenta y no escribe', async () => {
     const { deps, generate, download } = setup();
     const report = await backfillPublicImages(deps, { store_ids: [94], run: false });
-    expect(report).toMatchObject({ simulated: true, total: 7, not_allowed: 1, pending: 6, converted: 0 });
+    expect(report).toMatchObject({ simulated: true, total: 9, not_allowed: 1, pending: 8, converted: 0 });
     expect(generate).not.toHaveBeenCalled();
     expect(download).not.toHaveBeenCalled();
   });
@@ -64,6 +66,9 @@ describe('conversión de las imágenes actuales', () => {
     expect(db.categories.findMany.mock.calls[0][0].where).toMatchObject(store);
     expect(db.store_settings.findMany.mock.calls[0][0].where).toEqual(store);
     expect(db.stores.findMany.mock.calls[0][0].where).toMatchObject({ id: { in: [94, 34] } });
+    // Sin `app_kind` son las firmas y sellos de impresión: nunca se listan.
+    expect(db.store_app_media.findMany.mock.calls[0][0].where).toEqual({ ...store, kind: 'image', app_kind: { not: null } });
+    expect(db.lodging_unit_types.findMany.mock.calls[0][0].where).toEqual(store);
   });
 
   it('nunca pide convertir un comprobante y salta lo ya hecho', async () => {
@@ -72,8 +77,9 @@ describe('conversión de las imágenes actuales', () => {
     const keys = generate.mock.calls.map(([key]) => key);
     expect(keys).toEqual([
       `${S}/products/b.webp`, 'vexi-generated/stores/94/d.webp', `${S}/categories/e.webp`, `${S}/logos/f.webp`, `${S}/ecommerce/slider/g.webp`,
+      'stores/94/apps/landing/h.webp', `${S}/lodging/i.webp`,
     ]);
-    expect(report).toMatchObject({ already_done: 1, converted: 5 });
+    expect(report).toMatchObject({ already_done: 1, converted: 7 });
   });
 
   it('una imagen con error no detiene el lote; se puede limitar y pausar', async () => {
@@ -81,7 +87,7 @@ describe('conversión de las imágenes actuales', () => {
     failing.generate.mockRejectedValueOnce(new Error('S3 caído'));
     const report = await backfillPublicImages(failing.deps, { store_ids: null, run: true });
     expect(report.failed).toEqual([{ key: `${S}/products/a.webp`, reason: 'S3 caído' }]);
-    expect(report.converted).toBe(5);
+    expect(report.converted).toBe(7);
 
     expect((await backfillPublicImages(setup().deps, { store_ids: null, run: true, limit: 2 })).converted).toBe(2);
 
@@ -111,7 +117,7 @@ describe('limpieza de copias sin uso', () => {
     const old = ['categories', 'brands', 'logos', 'ecommerce/slider'].map((folder) => `${S}/${folder}/vieja.webp`);
     const used = [
       `${S}/products/b.webp`, `${S}/categories/e.webp`, `${S}/logos/f.webp`, `${S}/ecommerce/slider/g.webp`,
-      'vexi-generated/stores/94/d.webp', 'organizations/acme-1/logos/org.webp', 'organizations/acme-1/logos/marca.webp',
+      'vexi-generated/stores/94/d.webp', 'stores/94/apps/landing/h.webp', `${S}/lodging/i.webp`, 'organizations/acme-1/logos/org.webp', 'organizations/acme-1/logos/marca.webp',
     ];
     const { keys, removed } = await run([...used, ...old]);
     expect(keys).toEqual(old);

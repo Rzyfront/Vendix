@@ -14,6 +14,16 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   return proto === Object.prototype || proto === null;
 };
 
+const isStorageUrl = (value: string) =>
+  value.startsWith('https://') && value.includes('.amazonaws.com/');
+
+/** Recorre todos los textos de una respuesta. */
+function forEachText(node: unknown, visit: (value: string) => void): void {
+  if (typeof node === 'string') visit(node);
+  else if (Array.isArray(node)) node.forEach((item) => forEachText(item, visit));
+  else if (isPlainObject(node)) Object.values(node).forEach((item) => forEachText(item, visit));
+}
+
 /**
  * Agrega, junto a cada enlace de imagen de la respuesta, los tamaños livianos:
  * `image_url` → `image_url_sizes`, `logo_url` → `logo_url_sizes`, etc.
@@ -50,20 +60,12 @@ export class ImageSizesInterceptor implements NestInterceptor {
   }
 
   /** Junta los enlaces a nuestro almacenamiento: enlace → ruta. */
-  private collect(node: unknown, keys: Map<string, string>): void {
-    if (Array.isArray(node)) {
-      node.forEach((item) => this.collect(item, keys));
-    } else if (isPlainObject(node)) {
-      for (const value of Object.values(node)) {
-        if (typeof value === 'string') {
-          if (!value.startsWith('https://') || !value.includes('.amazonaws.com/')) continue;
-          const key = this.images.keyOf(value);
-          if (key) keys.set(value, key);
-        } else {
-          this.collect(value, keys);
-        }
-      }
-    }
+  private collect(body: unknown, keys: Map<string, string>): void {
+    forEachText(body, (value) => {
+      if (!isStorageUrl(value)) return;
+      const key = this.images.keyOf(value);
+      if (key) keys.set(value, key);
+    });
   }
 
   /** Copia solo las ramas que cambian: el objeto original puede estar en caché. */
@@ -89,5 +91,65 @@ export class ImageSizesInterceptor implements NestInterceptor {
       }
     }
     return copy ?? node;
+  }
+}
+
+/** Con esto en `Accept`, la web pide los tamaños de las fotos de la respuesta. */
+const ASKS_FOR_SIZES = /\bimage-sizes=1\b/;
+const APP_MEDIA_URL = /\/public\/apps\/media\/([0-9a-f-]{36})$/i;
+
+/**
+ * Panel, POS y páginas públicas: agrega al final de la respuesta un índice
+ * `image_sizes` (enlace sin firma → tamaños livianos), solo si quien llama lo
+ * pide. La app móvil, las integraciones y las pestañas viejas no lo piden y
+ * reciben exactamente lo mismo de siempre.
+ */
+@Injectable()
+export class ImageSizesIndexInterceptor implements NestInterceptor {
+  private readonly logger = new Logger(ImageSizesIndexInterceptor.name);
+
+  constructor(private readonly images: PublicImagesService) {}
+
+  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+    if (!this.images.config.base_url || context.getType() !== 'http') return next.handle();
+    const accept: unknown = context.switchToHttp().getRequest()?.headers?.accept;
+    if (typeof accept !== 'string' || !ASKS_FOR_SIZES.test(accept)) return next.handle();
+    if (Reflect.getMetadata('__sse__', context.getHandler()) === true) return next.handle();
+    return next.handle().pipe(mergeMap((body) => from(this.withIndex(body))));
+  }
+
+  private async withIndex(body: unknown): Promise<unknown> {
+    if (!isPlainObject(body)) return body;
+    try {
+      const keys = new Map<string, string>();
+      const tokens = new Map<string, string>();
+      forEachText(body, (value) => {
+        if (isStorageUrl(value)) {
+          const key = this.images.keyOf(value);
+          if (key) keys.set(value.split('?')[0], key);
+          return;
+        }
+        const token = APP_MEDIA_URL.exec(value)?.[1];
+        if (token) tokens.set(value, token.toLowerCase());
+      });
+      if (tokens.size > 0) {
+        const found = await this.images.appMediaKeys([...new Set(tokens.values())]);
+        tokens.forEach((token, url) => {
+          const key = found.get(token);
+          if (key) keys.set(url, key);
+        });
+      }
+      if (keys.size === 0) return body;
+      const sizes = await this.images.describe(keys.values());
+      const image_sizes: Record<string, PublicImageSizes> = {};
+      keys.forEach((key, url) => {
+        const found = sizes.get(key);
+        if (found) image_sizes[url] = found;
+      });
+      return Object.keys(image_sizes).length > 0 ? { ...body, image_sizes } : body;
+    } catch (error) {
+      this.logger.warn(`Respuesta sin índice de tamaños: ${(error as Error)?.message}`);
+      return body;
+    }
   }
 }

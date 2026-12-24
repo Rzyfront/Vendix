@@ -1,8 +1,9 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Global, Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { S3Module } from '../services/s3.module';
-import { ImageSizesInterceptor } from './image-sizes.interceptor';
+import { ImageSizesIndexInterceptor, ImageSizesInterceptor } from './image-sizes.interceptor';
 import {
   PUBLIC_IMAGE_QUEUE,
   PublicImagesListener,
@@ -19,6 +20,7 @@ import { UnsavedImagesService } from './unsaved-images.service';
   providers: [
     PublicImagesService,
     ImageSizesInterceptor,
+    { provide: APP_INTERCEPTOR, useClass: ImageSizesIndexInterceptor },
     PublicImagesListener,
     PublicImagesProcessor,
     PublicImagesNightlyJob,

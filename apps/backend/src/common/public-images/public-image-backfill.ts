@@ -20,6 +20,8 @@ export interface PublicImageReferenceDb {
   brands: { findMany(args: object): Promise<{ logo_url: string | null }[]> };
   stores: { findMany(args: object): Promise<{ logo_url: string | null }[]> };
   store_settings: { findMany(args: object): Promise<{ settings: unknown }[]> };
+  store_app_media: { findMany(args: object): Promise<{ s3_key: string }[]> };
+  lodging_unit_types: { findMany(args: object): Promise<{ images: string[] }[]> };
   public_image_sizes: {
     findMany(args: object): Promise<({ source_key: string; recipe: string } & StoreRow)[]>;
   };
@@ -77,7 +79,7 @@ export async function listPublicImageReferences(
     if (rows.length < PAGE) break;
     last = rows[rows.length - 1].id;
   }
-  const [categories, brands, stores, settings] = [
+  const [categories, brands, stores, settings, media, rooms] = [
     await db.categories.findMany({ where: { ...store, image_url: { not: null } }, select: { image_url: true } }),
     await db.brands.findMany({ where: { ...store, logo_url: { not: null } }, select: { logo_url: true } }),
     await db.stores.findMany({
@@ -85,11 +87,19 @@ export async function listPublicImageReferences(
       select: { logo_url: true },
     }),
     await db.store_settings.findMany({ where: store, select: { settings: true } }),
+    // También las borradas de la galería: una página publicada las sigue mostrando.
+    await db.store_app_media.findMany({
+      where: { ...store, kind: 'image', app_kind: { not: null } },
+      select: { s3_key: true },
+    }),
+    await db.lodging_unit_types.findMany({ where: store, select: { images: true } }),
   ];
   categories.forEach((row) => add(row.image_url));
   brands.forEach((row) => add(row.logo_url));
   stores.forEach((row) => add(row.logo_url));
   settings.forEach((row) => settingsImages(row.settings).forEach((url) => add(url)));
+  media.forEach((row) => add(row.s3_key));
+  rooms.forEach((row) => row.images.forEach((url) => add(url)));
 
   return [...found].map(([key, used_by_product]) => ({ key, used_by_product }));
 }

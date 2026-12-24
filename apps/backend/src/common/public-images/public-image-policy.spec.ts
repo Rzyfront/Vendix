@@ -12,6 +12,9 @@ describe('lista permitida de imágenes públicas', () => {
     [`${STORE}/brands/1-marca.webp`, 'logo', 94],
     [`${STORE}/logos/1-logo.png`, 'logo', 94],
     ['organizations/acme-1/logos/1-logo.webp', 'logo', null],
+    [`${STORE}/lodging/1-suite.webp`, 'photo', 94],
+    ['stores/94/apps/landing/uuid-abc.webp', 'banner', 94],
+    ['stores/94/apps/booking_page/uuid-abc.webp', 'banner', 94],
   ])('publica %s', (key, kind, store_id) => {
     expect(classifyPublicImage(key)).toEqual({ kind, store_id });
   });
@@ -24,13 +27,17 @@ describe('lista permitida de imágenes públicas', () => {
     [`${STORE}/marketing/anuncios/1.webp`],
     [`${STORE}/marketing/email-templates/1.png`],
     [`${STORE}/favicons/1.png`],
-    // Ninguna pantalla usa aún la copia de las habitaciones.
-    [`${STORE}/lodging/1-suite.webp`],
     [`${STORE}/branding/pwa/icon-192.png`],
     ['organizations/acme-1/users/7/avatars/1.webp'],
     ['organizations/acme-1/support/3/1.webp'],
     // La galería de apps también guarda firmas y sellos de impresión.
     ['stores/94/apps/shared/uuid-abc.png'],
+    ['stores/94/apps/shared/uuid-abc.webp'],
+    ['stores/94/apps/landing/../shared/uuid-abc.webp'],
+    ['stores/94/apps/landing/shared/uuid-abc.webp'],
+    ['stores/94/apps/landing/thumb_uuid-abc.webp'],
+    ['stores/94/apps/landing/uuid-abc.pdf'],
+    ['stores/94/otra/landing/uuid-abc.webp'],
     ['global/help-center/articles/1.webp'],
     ['public/img/abc/480.webp'],
     // Una carpeta permitida más adentro no abre una privada.

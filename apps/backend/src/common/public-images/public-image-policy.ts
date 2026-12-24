@@ -16,7 +16,7 @@ export const PUBLIC_IMAGE_PREFIX = 'public/img/';
 /**
  * LISTA PERMITIDA. Solo estas carpetas pueden tener una copia pública; lo que
  * no esté aquí (comprobantes, documentos, firmas, chats, adjuntos, avatares,
- * anuncios, medios de apps…) sigue privado con enlace temporal. Agregar una
+ * anuncios…) sigue privado con enlace temporal. Agregar una
  * carpeta la publica en internet: hazlo solo con aprobación y con su prueba.
  */
 const STORE_FOLDERS: ReadonlyArray<readonly [string, PublicImageKind]> = [
@@ -25,6 +25,8 @@ const STORE_FOLDERS: ReadonlyArray<readonly [string, PublicImageKind]> = [
   ['ecommerce/slider/', 'banner'],
   ['brands/', 'logo'],
   ['logos/', 'logo'],
+  // Fotos de habitaciones que muestra la página de reservas.
+  ['lodging/', 'photo'],
 ];
 const ORG_FOLDERS: ReadonlyArray<readonly [string, PublicImageKind]> = [
   ['brands/', 'logo'],
@@ -34,6 +36,12 @@ const ORG_FOLDERS: ReadonlyArray<readonly [string, PublicImageKind]> = [
 const STORE_PATH = /^organizations\/[^/]+-\d+\/stores\/[^/]+-(\d+)\/(.+)$/;
 const ORG_PATH = /^organizations\/[^/]+-\d+\/(.+)$/;
 const GENERATED_PATH = /^vexi-generated\/stores\/(\d+)\/(.+)$/;
+/**
+ * Fotos de las páginas públicas (landing, citas, servicios…), que esas páginas ya
+ * entregan sin sesión. `shared` queda fuera: ahí se guardan las firmas y sellos
+ * de impresión.
+ */
+const APP_MEDIA_PATH = /^stores\/(\d+)\/apps\/(?!shared\/)[a-z_]+\/[^/]+$/;
 const IMAGE_FILE = /\.(webp|jpe?g|png|avif)$/i;
 
 const kindOf = (
@@ -66,6 +74,8 @@ export function classifyPublicImage(
     const kind = kindOf(org[1], ORG_FOLDERS);
     return kind && { kind, store_id: null };
   }
+  const media = APP_MEDIA_PATH.exec(key);
+  if (media) return { kind: 'banner', store_id: Number(media[1]) };
   const generated = usedByProduct ? GENERATED_PATH.exec(key) : null;
   return generated && { kind: 'photo', store_id: Number(generated[1]) };
 }

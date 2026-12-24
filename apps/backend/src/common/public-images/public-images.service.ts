@@ -84,6 +84,18 @@ export class PublicImagesService {
     return found;
   }
 
+  /**
+   * Ruta de S3 de cada foto de página pública (`/public/apps/media/:token`).
+   * Solo imágenes, como el enlace mismo.
+   */
+  async appMediaKeys(tokens: string[]): Promise<Map<string, string>> {
+    const rows = await this.prisma.store_app_media.findMany({
+      where: { public_token: { in: tokens }, kind: 'image' },
+      select: { public_token: true, s3_key: true },
+    });
+    return new Map(rows.map((row) => [row.public_token, row.s3_key]));
+  }
+
   /** Crea los tamaños de una imagen. Repetirlo no duplica ni toca la original. */
   async generate(
     key: string,
