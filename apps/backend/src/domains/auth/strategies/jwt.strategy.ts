@@ -6,6 +6,7 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { buildActiveUserRolesWhere } from '@common/utils/role-scope.util';
 import {
   checkStoreAdminSession,
+  isClosedFromSecurity,
   sessionIdleMinutes,
   STORE_ADMIN_APP_TYPE,
 } from '../services/concurrent-sessions.service';
@@ -31,6 +32,12 @@ export interface JwtPayload {
   app_type: JwtAppType; // ✅ Scope de dominio del token (DomainScopeGuard)
   sid?: string; // QUI-1093: llave de la sesión del dispositivo (refresh_tokens.session_key)
 }
+
+/** Staff apps besides STORE_ADMIN whose session Seguridad can close (QUI-1228). */
+const CLOSABLE_STAFF_APP_TYPES: readonly JwtAppType[] = [
+  'STORE_DELIVERY',
+  'ORG_ADMIN',
+];
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -103,6 +110,15 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         if (session !== 'ok') {
           throw new UnauthorizedException('Sesión cerrada');
         }
+      } else if (
+        // QUI-1228 — cerrada desde Seguridad: cae ya, sin esperar a que venza
+        // el token. El del panel de organización cuenta porque el equipo pudo
+        // entrar por ahí antes de abrir la tienda con la misma sesión.
+        payload.sid &&
+        CLOSABLE_STAFF_APP_TYPES.includes(payload.app_type) &&
+        (await isClosedFromSecurity(this.prismaService, payload.sid))
+      ) {
+        throw new UnauthorizedException('Sesión cerrada');
       }
 
       // Buscar store si hay store_id en el token

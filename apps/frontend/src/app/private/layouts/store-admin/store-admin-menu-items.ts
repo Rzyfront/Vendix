@@ -963,11 +963,6 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'marketing_social_sales',
       },
       {
-        label: 'Apariencia',
-        icon: 'circle',
-        route: '/admin/settings/appearance',
-      },
-      {
         // QUI-1004: a leaf without a panel key is dropped by the filter's
         // defensive fallback (only groups with children survive), so it
         // reuses the general-settings key.
@@ -978,9 +973,12 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       // Importador universal: la entrada de menú llega en la entrega O5 (u5-01).
       {
+        // QUI-1228: sessions and audit of the staff; without the permission the
+        // screen has nothing to show, so the entry is not offered.
         label: 'Seguridad',
         icon: 'circle',
         route: '/admin/settings/security',
+        permissionAnyOf: ['store:security:read'],
       },
       {
         // apps-f4 S2: key `settings_ai_agents` (new, not offered in the

@@ -1004,6 +1004,27 @@ export const ErrorCodes = {
     httpStatus: 401,
     devMessage: 'The session was closed by the store owner',
   },
+  // QUI-1228: store sessions closed from Configuración → Seguridad.
+  AUTH_SESSION_CLOSED_002: {
+    code: 'AUTH_SESSION_CLOSED_002',
+    httpStatus: 401,
+    devMessage: 'The session was closed from the store security settings',
+  },
+  STORE_SECURITY_SESSION_NOT_FOUND_001: {
+    code: 'STORE_SECURITY_SESSION_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'The session does not exist in this store or is already closed',
+  },
+  STORE_SECURITY_CURRENT_SESSION_001: {
+    code: 'STORE_SECURITY_CURRENT_SESSION_001',
+    httpStatus: 409,
+    devMessage: 'The current session cannot be closed from security settings',
+  },
+  STORE_SECURITY_RANK_001: {
+    code: 'STORE_SECURITY_RANK_001',
+    httpStatus: 403,
+    devMessage: 'The actor cannot close sessions of a higher-ranked person',
+  },
   AUTH_TOKEN_001: {
     code: 'AUTH_TOKEN_001',
     httpStatus: 401,
