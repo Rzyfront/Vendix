@@ -414,7 +414,7 @@ export const POS_CART_ACTIONS = `          <div class="cart-actions">
               <button
                 type="button"
                 class="cart-btn checkout-btn"
-                (click)="quote.emit()"
+                (click)="requestQuote()"
                 [disabled]="isEmpty()"
               >
                 <app-icon name="file-text" [size]="18"></app-icon>
@@ -425,7 +425,7 @@ export const POS_CART_ACTIONS = `          <div class="cart-actions">
               <button
                 type="button"
                 class="cart-btn checkout-btn"
-                (click)="layaway.emit()"
+                (click)="requestLayaway()"
                 [disabled]="isEmpty()"
               >
                 <app-icon name="calendar" [size]="18"></app-icon>

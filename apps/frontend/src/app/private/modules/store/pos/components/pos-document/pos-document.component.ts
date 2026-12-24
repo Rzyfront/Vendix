@@ -1053,6 +1053,14 @@ export class PosDocumentComponent extends PosCartComponent {
     this.runPrimaryAction();
   }
 
+  override requestQuote(): void {
+    this.runPrimaryAction();
+  }
+
+  override requestLayaway(): void {
+    this.runPrimaryAction();
+  }
+
   override requestSaveDraft(): void {
     void this.whenSaved(() => this.saveDraft.emit());
   }

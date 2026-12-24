@@ -52,7 +52,9 @@ const SHIRT: PopSearchProduct = {
     <app-pop-document-header></app-pop-document-header>
     <app-pop-document-search></app-pop-document-search>
     <app-pop-document
-      (createAndReceive)="created = created + 1"
+      (createAndReceive)="created = created + 1; onAction('recibir')"
+      (saveDraft)="onAction('borrador')"
+      (submitOrder)="onAction('crear')"
       (codeScanned)="search().readCode($event)"
     ></app-pop-document>
   `,
@@ -64,6 +66,7 @@ class PurchaseHost {
   readonly search = viewChild.required(PopDocumentSearchComponent);
   readonly document = viewChild.required(PopDocumentComponent);
   created = 0;
+  onAction: (action: string) => void = () => undefined;
 }
 
 describe('Compra en tabla (QUI-1224)', () => {
@@ -316,6 +319,29 @@ describe('Compra en tabla (QUI-1224)', () => {
     press('F9');
     expect(host.created).toBe(1);
     expect(press('a')).toBeFalse();
+    el.remove();
+  });
+
+  it('«Borrador», «Crear orden» y «Crear + Recibir» llevan el costo recién escrito sin salir de la celda', async () => {
+    const { fixture, host, cart, el } = await mount();
+    scan(host.search(), '770001');
+    await settle(fixture);
+    document.body.appendChild(el);
+    const seen: [string, number][] = [];
+    host.onAction = (action) => seen.push([action, cart.currentState.items[0].unit_cost]);
+    for (const [label, cost] of [['Borrador', '3000'], ['Crear orden', '3100'], ['Crear + Recibir', '3200']]) {
+      const cell = el.querySelector('.line__price input') as HTMLInputElement;
+      cell.focus();
+      cell.value = cost;
+      cell.dispatchEvent(new Event('input'));
+      expect(document.activeElement).toBe(cell);
+      const button = Array.from(el.querySelectorAll<HTMLButtonElement>('.doc__actions button')).find(
+        (candidate) => candidate.textContent?.trim() === label,
+      );
+      button?.click();
+      await settle(fixture);
+    }
+    expect(seen).toEqual([['borrador', 3000], ['crear', 3100], ['recibir', 3200]]);
     el.remove();
   });
 

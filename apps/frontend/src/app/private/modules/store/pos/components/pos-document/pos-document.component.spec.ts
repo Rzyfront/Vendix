@@ -96,6 +96,10 @@ const tiered = (base: ReturnType<typeof product>, ...tierIds: number[]) => ({
       [(saleType)]="saleType"
       [(paymentMethodId)]="paymentMethodId"
       [hasFinancialSplit]="split()"
+      [isQuotationMode]="quotation()"
+      [isLayawayMode]="layawayMode()"
+      (quote)="onCreate('cotización')"
+      (layaway)="onCreate('separé')"
       (checkout)="charged = charged + 1"
       (saveDraft)="onSave()"
       (chargeAccounts)="accounts = accounts + 1"
@@ -113,6 +117,9 @@ class SaleHost {
   readonly saleType = signal<'mesa' | 'llevar' | 'enviar' | null>(null);
   readonly paymentMethodId = signal<string | null>(null);
   readonly split = signal(false);
+  readonly quotation = signal(false);
+  readonly layawayMode = signal(false);
+  onCreate: (kind: string) => void = () => undefined;
   charged = 0;
   accounts = 0;
   onSave: () => void = () => undefined;
@@ -975,6 +982,57 @@ describe('Venta en tabla (QUI-1224)', () => {
       }
       expect([saves, host.charged]).toEqual([0, 0]);
       expect(cell(0).value).toBe('11.900');
+      fixture.nativeElement.remove();
+    });
+
+    it('«Crear Cotización» y «Crear Plan Separé» llevan el precio recién escrito sin salir de la celda', async () => {
+      const { fixture, host, cart, write, finish } = await openSavedOrder();
+      const seen: [string, number][] = [];
+      host.onCreate = (kind) => seen.push([kind, cart.getCurrentState().items[0].finalPrice]);
+      host.quotation.set(true);
+      await settle(fixture);
+      write(0, '7000');
+      tap(fixture, '.checkout-btn');
+      await finish();
+      host.quotation.set(false);
+      host.layawayMode.set(true);
+      await settle(fixture);
+      write(0, '6000');
+      tap(fixture, '.checkout-btn');
+      await finish();
+      expect(seen).toEqual([['cotización', 7000], ['separé', 6000]]);
+      fixture.nativeElement.remove();
+    });
+
+    it('en una cotización nueva el botón también lleva el precio recién escrito', async () => {
+      const { fixture, host, cart, write } = await openSavedOrder();
+      cart.cartState.set({ ...cart.getCurrentState(), linkedOrderId: null, linkedOrderNumber: null });
+      const seen: number[] = [];
+      host.onCreate = () => seen.push(cart.getCurrentState().items[0].finalPrice);
+      host.quotation.set(true);
+      await settle(fixture);
+      write(0, '7000');
+      tap(fixture, '.checkout-btn');
+      await settle(fixture);
+      expect(seen).toEqual([7000]);
+      fixture.nativeElement.remove();
+    });
+
+    it('el cliente elegido y sin guardar no se pierde al cambiar un precio', async () => {
+      const { fixture, cart, cell, write, finish } = await openSavedOrder();
+      write(0, '8000');
+      cell(0).blur();
+      await finish();
+      expect(cart.getCurrentState().hasUnsavedChanges).toBeFalsy();
+      cart.setCustomer({ id: 4, first_name: 'Eva', last_name: 'Gil' } as never).subscribe();
+      write(0, '7000');
+      cell(0).blur();
+      await finish();
+      const state = cart.getCurrentState();
+      expect(state.items[0].finalPrice).toBe(7000);
+      expect(state.customer?.id).toBe(4);
+      // «Imprimir ticket» no imprime la orden guardada, que aún no tiene ese cliente.
+      expect(state.hasUnsavedChanges).toBeTrue();
       fixture.nativeElement.remove();
     });
 

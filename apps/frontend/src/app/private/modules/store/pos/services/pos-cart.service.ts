@@ -1673,9 +1673,14 @@ export class PosCartService {
         this.loading.set(false);
         // El cajero pasó a otra venta mientras se guardaba: no se le reemplaza.
         if (current.linkedOrderId !== orderId) return current;
-        // Las notas del encabezado aún no viajan aquí: se conservan las escritas.
+        // El cliente y las notas del encabezado no viajan aquí: se conservan
+        // los que eligió el cajero, y la orden sigue marcada «sin guardar».
+        const customerPending =
+          (Number(current.customer?.id) || 0) !== (Number(fresh.customer?.id) || 0);
         const next = {
           ...fresh,
+          customer: current.customer,
+          ...(customerPending ? { hasUnsavedChanges: true } : {}),
           notes: current.notes,
           internalNotes: current.internalNotes,
         };

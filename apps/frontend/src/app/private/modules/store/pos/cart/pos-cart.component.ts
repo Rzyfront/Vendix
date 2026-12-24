@@ -1927,6 +1927,14 @@ protected cartService = inject(PosCartService);
     this.saveDraft.emit();
   }
 
+  requestQuote(): void {
+    this.quote.emit();
+  }
+
+  requestLayaway(): void {
+    this.layaway.emit();
+  }
+
   requestChargeAccounts(): void {
     this.chargeAccounts.emit();
   }

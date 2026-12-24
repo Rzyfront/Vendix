@@ -261,6 +261,28 @@ export class PopDocumentComponent extends PopCartComponent {
     field.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
+  // En tableta el toque puede no quitar el cursor de la celda: lo escrito se
+  // guarda antes de que la pantalla lea la compra.
+  override onSaveDraft(): void {
+    this.commitTyped();
+    super.onSaveDraft();
+  }
+
+  override onSubmitOrder(): void {
+    this.commitTyped();
+    super.onSubmitOrder();
+  }
+
+  override onCreateAndReceive(): void {
+    this.commitTyped();
+    super.onCreateAndReceive();
+  }
+
+  private commitTyped(): void {
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.matches('input, textarea, select')) active.blur();
+  }
+
   /** Atajos de la compra; la pantalla ya comprobó que no hay ventanas abiertas. */
   handleShortcut(event: KeyboardEvent): boolean {
     if (event.key === 'F8') {
@@ -268,7 +290,7 @@ export class PopDocumentComponent extends PopCartComponent {
       return true;
     }
     if (event.key === 'F9') {
-      (document.activeElement as HTMLElement | null)?.blur();
+      this.commitTyped();
       if (
         !this.isEmpty() &&
         !this.loading() &&
