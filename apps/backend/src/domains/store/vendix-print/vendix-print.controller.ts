@@ -35,8 +35,8 @@ import { canPrintPosDocuments, isPosFormat } from './utils/print-access.util';
 import { VENDIX_PRINT_PERMISSIONS } from './vendix-print.constants';
 
 /**
- * Herramientas → Vendix Print. Configurar pide `manage`; enviar a imprimir y
- * resolver una falla pide `print` y, para tickets y facturas, también un permiso
+ * Configuración → Plantillas → Impresoras. Configurar pide `manage`; enviar a
+ * imprimir y resolver una falla pide `print` y, para tickets y facturas, también un permiso
  * que hoy permita abrirlos (`print-access.util.ts`).
  */
 @Controller('store/vendix-print')
