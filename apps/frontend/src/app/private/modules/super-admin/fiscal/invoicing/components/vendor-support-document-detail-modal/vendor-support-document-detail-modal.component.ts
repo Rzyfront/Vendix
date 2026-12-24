@@ -83,6 +83,12 @@ export class VendorSupportDocumentDetailModalComponent {
       .join(', ');
   });
 
+  /** El servidor envía los decimales como texto. */
+  readonly amounts = computed(() => ({
+    tax: Number(this.document()?.tax_amount ?? 0),
+    total: Number(this.document()?.total ?? 0),
+  }));
+
   readonly showsDianReason = computed(() =>
     ['rejected', 'failed', 'uncertain'].includes(
       this.document()?.fiscal_outcome ?? '',

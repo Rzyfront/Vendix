@@ -76,11 +76,11 @@
       <dl class="ml-auto w-full space-y-1 sm:max-w-xs">
         <div class="flex justify-between">
           <dt class="text-text-secondary">IVA</dt>
-          <dd>{{ doc.tax_amount ?? 0 | currency }}</dd>
+          <dd>{{ amounts().tax | currency }}</dd>
         </div>
         <div class="flex justify-between font-semibold">
           <dt>Total</dt>
-          <dd>{{ doc.total | currency }}</dd>
+          <dd>{{ amounts().total | currency }}</dd>
         </div>
         @for (line of doc.withholdings ?? []; track line.concept_id) {
           <div class="flex justify-between">
