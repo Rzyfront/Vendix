@@ -44,6 +44,7 @@ import {
   SetMovementDto,
   SetRelationDto,
 } from './dto/import-staging.dto';
+import { ImportSourceRemoveService } from './ingest/import-source-remove.service';
 import { ImportRunsService } from './runs/import-runs.service';
 import {
   ImportRunControlService,
@@ -64,6 +65,15 @@ function bigId(value: string): bigint {
 
 function intId(value: string): number {
   if (!/^\d{1,9}$/.test(value ?? '')) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
+  return Number(value);
+}
+
+/** Optional `?revision=`: the version of the preview the person was looking at. */
+function optionalRevision(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^\d{1,9}$/.test(value)) {
+    throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, 'La revisión no es válida.');
+  }
   return Number(value);
 }
 
@@ -99,6 +109,7 @@ export class ImportsController {
     private readonly staging: ImportStagingService,
     private readonly lifecycle: ImportRunLifecycleService,
     private readonly control: ImportRunControlService,
+    private readonly sourceRemoval: ImportSourceRemoveService,
   ) {}
 
   // ─── Run ────────────────────────────────────────────────────────────────
@@ -207,6 +218,21 @@ export class ImportsController {
   @Permissions(IMPORT_PERMISSIONS.use)
   async attachVex(@Param('public_id') publicId: string, @Body() dto: ImportVexAttachmentDto) {
     return this.responseService.success(await this.lifecycle.attachVex(publicId, dto), 'Archivo agregado');
+  }
+
+  @ApiOperation({ summary: 'Quitar un archivo de una importación sin confirmar (con dos o más archivos)' })
+  @Delete(':public_id/sources/:source_id')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async removeSource(
+    @Param('public_id') publicId: string,
+    @Param('source_id') sourceId: string,
+    @Query('revision') revision?: string,
+  ) {
+    const run = await this.access.authored(publicId);
+    return this.responseService.success(
+      await this.sourceRemoval.remove(run, intId(sourceId), optionalRevision(revision)),
+      'Archivo quitado',
+    );
   }
 
   @ApiOperation({ summary: 'Excluir páginas de un documento' })
