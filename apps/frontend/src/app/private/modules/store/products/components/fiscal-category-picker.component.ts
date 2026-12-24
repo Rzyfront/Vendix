@@ -204,6 +204,11 @@ export class FiscalCategoryPickerComponent implements OnInit {
 
   choose(value: string | number | null): void {
     this.patch({ fiscal_category_code: value ? String(value) : null });
+    // La marca de la categoría anterior no se queda, aunque falte el impuesto.
+    const treatment = this.suggestion()?.tax.data.treatment;
+    if (treatment && treatment !== 'excluido' && this.excluded()) {
+      this.patch({ iva_excluded: false });
+    }
     this.apply();
   }
 

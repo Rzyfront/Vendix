@@ -134,6 +134,22 @@ describe('FiscalCategoryPickerComponent (QUI-1208)', () => {
     expect(withCreatedTax([1, 9], IVA5, [IVA19, ICA])).toEqual([9, 2]);
   });
 
+  it('de excluida a una categoría cuyo impuesto falta: quita la marca y no toca impuestos', async () => {
+    for (const code of ['HUEVOS', 'EMBUTIDOS', 'RESTAURANTE']) {
+      TestBed.resetTestingModule();
+      const { cmp, form } = await setup({ tax: [9] }, { taxes: [IVA19, ICA] });
+      cmp.choose('FRUTAS');
+      expect(form.value.iva_excluded).toBeTrue();
+      cmp.choose(code);
+      expect(cmp.plan()?.status).toBe('missing');
+      expect(form.value).toEqual({
+        tax_category_ids: [9],
+        fiscal_category_code: code,
+        iva_excluded: false,
+      });
+    }
+  });
+
   it('un IVA 0 % llamado «Excluido» no se toma como exento', async () => {
     const { cmp, form } = await setup({}, { taxes: [{ ...IVA0, name: 'Excluido' }] });
     cmp.choose('HUEVOS');
