@@ -56,9 +56,13 @@ function build(input: { amount: number; order?: Record<string, any>; abono?: num
     { runInStoreContext: jest.fn((_store: number, fn: any) => fn()) } as any,
     {} as any, {} as any, {} as any, {} as any,
   );
+  const cancelOrder = jest.fn();
+  (handler as any).orderFlowService = { cancelOrder };
   const confirm = jest.spyOn(handler as any, 'confirmOrderPaid').mockResolvedValue(undefined);
   return {
-    order, payment, confirm,
+    order, payment, confirm, cancelOrder,
+    decline: () => (handler as any).updatePaymentStatus(payment.gateway_reference, 'failed',
+      { transaction: { id: 'w-1', status: 'DECLINED' } }),
     approve: () => (handler as any).updatePaymentStatus(payment.gateway_reference, 'succeeded',
       { transaction: { id: 'w-1', status: 'APPROVED' } }),
     events: (name: string) => events.emit.mock.calls.filter(([event]) => event === name).map(([, data]) => data),
@@ -89,21 +93,50 @@ describe('Pago en línea de lo que falta en una venta de contado (QUI-1360)', ()
 describe('Un cobro devuelto sin quitar productos no paga la venta (QUI-1360)', () => {
   const online = (id: number, amount: number, state = 'succeeded') =>
     ({ id, order_id: 12, state, amount, withheld_amount: 0 });
-  const sale = (returned: number, state = 'processing') => ({
-    state, payment_form: '1', total_paid: 0, remaining_balance: 100000,
-    refunds: [{ state: 'completed', amount: returned, refund_items: [] }],
+  const sale = (returned: number, refund: Record<string, unknown> = {}) => ({
+    state: 'processing', payment_form: '1', total_paid: 0, remaining_balance: 100000,
+    refunds: [{
+      state: 'completed', amount: returned, payment_id: 70, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+      refund_items: [], ...refund,
+    }],
   });
+  const shippingOnly = { shipping_refund: 5000 };
 
   it.each([
     ['30.000 + 30.000 con uno devuelto: entrar 10.000 no la paga', 10000, [online(70, 30000), online(71, 30000)], 30000, 0],
     ['cancelada, devuelta y reactivada: entrar 10.000 no la paga', 10000, [online(70, 100000, 'cancelled')], 100000, 0],
     ['cancelada, devuelta y reactivada: entrar los 100.000 sí la paga', 100000, [online(70, 100000, 'cancelled')], 100000, 1],
-    ['pagada completa después de devolver solo el envío', 60000, [online(70, 40000, 'partially_refunded')], 5000, 1],
-  ])('%s', async (_name, amount, others, returned, times) => {
+    ['cancelada por Wompi, devuelta y reactivada: entrar 10.000 no la paga', 10000, [online(70, 100000, 'refunded')], 100000, 0],
+    ['cancelada por Wompi, devuelta y reactivada: entrar los 100.000 sí la paga', 100000, [online(70, 100000, 'refunded')], 100000, 1],
+    ...['succeeded', 'partially_refunded', 'refunded'].flatMap((state) => [
+      [`30.000 + 30.000 con uno devuelto (${state}): entrar 40.000 deja 70.000 y no la paga`, 40000, [online(70, 30000, state), online(71, 30000)], 30000, 0],
+      [`30.000 + 30.000 con uno devuelto (${state}): entrar los 70.000 que faltan sí la paga`, 70000, [online(70, 30000, state), online(71, 30000)], 30000, 1],
+    ] as Array<[string, number, Array<Record<string, any>>, number, number]>),
+  ] as Array<[string, number, Array<Record<string, any>>, number, number]>)('%s', async (_name, amount, others, returned, times) => {
     const h = build({ amount, abono: 0, order: sale(returned), others });
     await h.approve();
     expect(h.payment.state).toBe('succeeded');
     expect(h.confirm).toHaveBeenCalledTimes(times);
+  });
+
+  // Lo devuelto deja de deberse, o no salió de un cobro: el resto sí la paga.
+  it.each([
+    ['solo el envío', sale(5000, shippingOnly)],
+    ['solo la propina', { ...sale(5000), tip_amount: 5000 }],
+    ['el vuelto de una ruta, que no sale de un cobro', sale(5000, { payment_id: null, subtotal_refund: 5000 })],
+  ])('pagada completa después de devolver %s', async (_name, order) => {
+    const h = build({ amount: 60000, abono: 0, order, others: [online(70, 40000, 'partially_refunded')] });
+    await h.approve();
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('un intento rechazado no cancela una venta pagada a la que se le devolvió una parte', async () => {
+    const h = build({
+      amount: 20000, abono: 0, order: { ...sale(20000), order_items: [{ quantity: 1, refunded_qty: 0, cancelled_at: null }] },
+      others: [online(70, 100000, 'partially_refunded')],
+    });
+    await h.decline();
+    expect(h.cancelOrder).not.toHaveBeenCalled();
   });
 });
 
