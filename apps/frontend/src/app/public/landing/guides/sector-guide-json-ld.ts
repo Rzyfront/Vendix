@@ -1,12 +1,18 @@
 import type { SectorGuide } from './sector-guides.content';
+import {
+  VENDIX_ORGANIZATION_ID,
+  VENDIX_ORIGIN,
+} from '../vendix-landing/vendix-landing-structured-data';
 
 /** Id del bloque JSON-LD de la guía en el <head> (uno por página). */
 export const GUIDE_JSON_LD_ID = 'vendix-guide-jsonld';
 
 /**
- * JSON-LD de una guía publicada: Article (autor y editor = la organización Vendix, la misma
- * `@id` que declara la portada) y, si la guía trae video, su VideoObject. Solo se publica en
- * el host comercial (`origin` de marketingOrigin); en tiendas y dominios propios no hay JSON-LD.
+ * JSON-LD de una guía publicada: solo Article. Autor y editor son la organización que declara
+ * la portada, con su mismo `@id` fijo (también en vendix.com) y con nombre, porque la guía no
+ * trae la ficha completa. El video no se declara: la guía muestra una miniatura que abre
+ * YouTube, y Google pide que el video declarado se pueda ver en la propia página.
+ * Solo se publica en el host comercial (`origin` de marketingOrigin); en tiendas no hay JSON-LD.
  */
 export function buildGuideJsonLd(
   guide: SectorGuide,
@@ -14,8 +20,14 @@ export function buildGuideJsonLd(
   origin: string,
 ): Record<string, unknown> {
   const url = `${origin}/guias/${guideKey}`;
-  const organization = { '@id': `${origin}/#organization` };
-  const article: Record<string, unknown> = {
+  const organization = {
+    '@type': 'Organization',
+    '@id': VENDIX_ORGANIZATION_ID,
+    name: 'Vendix',
+    url: `${VENDIX_ORIGIN}/`,
+  };
+  return {
+    '@context': 'https://schema.org',
     '@type': 'Article',
     '@id': `${url}#article`,
     headline: guide.title,
@@ -26,24 +38,4 @@ export function buildGuideJsonLd(
     author: organization,
     publisher: organization,
   };
-  const graph: Record<string, unknown>[] = [article];
-  if (guide.video) {
-    const { youtubeId, title, caption, uploadDate, durationSeconds } = guide.video;
-    const videoId = `${url}#video`;
-    article['video'] = { '@id': videoId };
-    graph.push({
-      '@type': 'VideoObject',
-      '@id': videoId,
-      name: title,
-      description: caption,
-      thumbnailUrl: `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg`,
-      uploadDate,
-      duration: `PT${Math.floor(durationSeconds / 60)}M${durationSeconds % 60}S`,
-      embedUrl: `https://www.youtube.com/embed/${youtubeId}`,
-      contentUrl: `https://www.youtube.com/watch?v=${youtubeId}`,
-      inLanguage: 'es-CO',
-      publisher: organization,
-    });
-  }
-  return { '@context': 'https://schema.org', '@graph': graph };
 }

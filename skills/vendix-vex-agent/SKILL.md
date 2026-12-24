@@ -63,7 +63,7 @@ Vex is configuration: superadmin edits prompt, model, voice, `max_iterations` an
 - `ask_user` takes `questions[{question, options}]` and works with or without a plan. All doubts go together; a question already asked in the task is refused once per turn (`AgentTaskMemory.repeatedQuestions`), then allowed.
 - There is no cap on reads per turn. `AgentProgressGuard` closes the turn after 3 rounds repeating the same call with the same answer, or 6 rounds with nothing new; it warns first and never emits `plan_continue`. Do not bring back a fixed count.
 - `plan_continue` closes a turn that ran out of rounds OR of clock (`AGENT_DEADLINE_EXCEEDED` inside a model call or a read), never with a change pending or uncertain, nor when `hasRoomForAnotherTurn` says the objective spent its own limits (30 min active). A read cut by the clock is not recorded as a failure.
-- `plan_continue`: the browser chains the next turn (`VexChatStore.resumeTask`); without one the server does (`expectPlanResume`), at most 3 in a row. Between both turns the thread carries `turn.resuming`, so whoever opens it sees Vex at work.
+- `plan_continue`: the browser chains the next turn (`VexChatStore.resumeTask`); without one the server does (`expectPlanResume`, Vex threads only; Vexi's panel chains its own), at most 3 in a row. «Detener» while the turn closes calls it off, and a next turn that cannot start with nobody watching (no AI quota, for one) leaves a short notice in the thread (`tellNextTurnFailed`). Between both turns the thread carries `turn.resuming`, so whoever opens it sees Vex at work.
 
 ## UI blocks stay queryable server-side
 

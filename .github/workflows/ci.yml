@@ -986,6 +986,7 @@ jobs:
           src/ai-engine/tools/domains/settings-admin.tools.spec.ts
           src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
           src/ai-engine/tools/domains/payments.tools.spec.ts
+          src/ai-engine/tools/domains/dispatch.tools.spec.ts
           src/ai-engine/tools/domains/reporting.tools.spec.ts
           src/ai-engine/tools/tool-sheets.spec.ts
           src/ai-engine/tools/tool-error-guide.spec.ts
@@ -995,6 +996,8 @@ jobs:
           src/ai-engine/tools/tool-router.service.spec.ts
           src/ai-engine/tools/tool-router.agent-core.spec.ts
           src/ai-engine/sandbox/codemode-allowlist.spec.ts
+          src/ai-engine/sandbox/codemode-bridge.service.spec.ts
+          src/ai-engine/tools/domains/code-execution.code-mode.spec.ts
           src/ai-engine/tools/domains/inventory.tools.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
@@ -1260,6 +1263,10 @@ jobs:
           --include='**/core/utils/marketing-surface.util.spec.ts'
           --include='**/core/utils/keyboard-modality.util.spec.ts'
           --include='**/store/store-scoped-stats-caches.spec.ts'
+          --include='**/core/services/route-manager.service.title.spec.ts'
+          --include='**/core/utils/vendix-document-title.util.spec.ts'
+          --include='**/vendix-landing/vendix-landing.navigation.spec.ts'
+          --include='**/guides/sector-guide.component.spec.ts'
           --include='**/core/services/breadcrumb.service.super-admin.spec.ts'
           --include='**/core/services/breadcrumb.service.org-admin.spec.ts'
           --include='**/legal/document-viewer/legal-document-metadata.spec.ts'

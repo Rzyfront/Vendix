@@ -1110,6 +1110,8 @@ function saveTool(
     permissionCheck: (held) =>
       held.includes(save.createPermission) || held.includes(save.updatePermission),
     requiresConfirmation: true,
+    // `keepApproved` sets aside only the rows that moved after the card.
+    revalidatesRows: true,
     ...(save.fiscalResponsibility && {
       fiscalResponsibility: save.fiscalResponsibility,
     }),

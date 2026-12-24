@@ -215,7 +215,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
       domain: 'customers',
       readOnly: true,
       description:
-        'Busca un cliente por nombre, documento, teléfono o correo. Úsala para «el cliente Martínez», «busca el 300 123 4567» o, antes de registrar a alguien, «¿este número ya es cliente?» (con documento, telefono o email). No la uses para ver su historial (get_customer_history). Requiere query o uno de esos datos; solo encuentra clientes de esta tienda. Es el primer paso de todo lo que necesite un customer_id. Si hay varios, muéstralos todos y pide que confirme cuál; no elijas tú. Devuelve documento, teléfono, ciudad y última compra. Ejemplo: {"query":"Martínez"}',
+        'Busca un cliente por nombre, documento, teléfono o correo. Úsala para «el cliente Martínez», «busca el 300 123 4567» o, antes de registrar a alguien, «¿este número ya es cliente?» (con documento, telefono o email). No la uses para ver su historial (get_customer_history). Requiere query o uno de esos datos; solo encuentra clientes de esta tienda. Es el primer paso de todo lo que necesite un customer_id. Si hay varios, muéstralos todos y pide que confirme cuál; no elijas tú. Devuelve documento, teléfono, ciudad y última compra; el correo solo con detail. Ejemplo: {"query":"Martínez"}',
       parameters: {
         type: 'object',
         properties: {
@@ -245,6 +245,10 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
           email: {
             type: 'string',
             description: 'En vez de query: comprobar si este correo ya está registrado.',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Incluye el correo del cliente (por defecto no).',
           },
         },
       },
@@ -418,7 +422,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
             name: fullName(user),
             document: formatDocument(user),
             phone: user.phone ?? null,
-            email: user.email ?? null,
+            ...(args.detail === true && { email: user.email ?? null }),
             city: cityByUser.get(user.id) ?? null,
             state: user.state,
             finished_orders: aggregate?.orders ?? 0,
@@ -455,7 +459,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
       domain: 'customers',
       readOnly: true,
       description:
-        'Muestra la ficha de compras de un cliente: contacto, cuánto ha comprado, cuánto debe, últimas órdenes y productos que más lleva. Úsala para «qué compra Ana» o «cuánto nos debe». No la uses para su seguimiento comercial, notas y etiquetas (get_customer_crm_profile) ni para buscarlo por nombre (find_customer). Requiere customer_id de un cliente de esta tienda; si solo tienes el nombre, llama antes a find_customer. Devuelve totales, saldo pendiente, órdenes recientes y productos. Ejemplo: {"customer_id":42,"limit":5}',
+        'Muestra la ficha de compras de un cliente: contacto, cuánto ha comprado, cuánto debe, últimas órdenes y productos que más lleva. Úsala para «qué compra Ana» o «cuánto nos debe». No la uses para su seguimiento comercial, notas y etiquetas (get_customer_crm_profile) ni para buscarlo por nombre (find_customer). Requiere customer_id de un cliente de esta tienda; si solo tienes el nombre, llama antes a find_customer. Devuelve totales, saldo pendiente, órdenes recientes y productos; el correo solo con detail. Ejemplo: {"customer_id":42,"limit":5}',
       parameters: {
         type: 'object',
         properties: {
@@ -472,6 +476,10 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
             type: 'boolean',
             description:
               'Incluir los productos que más ha comprado. Por defecto true.',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Incluye el correo del cliente (por defecto no).',
           },
         },
         required: ['customer_id'],
@@ -544,7 +552,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
             name: fullName(customer),
             document: formatDocument(customer),
             phone: customer.phone ?? null,
-            email: customer.email ?? null,
+            ...(args.detail === true && { email: customer.email ?? null }),
             state: customer.state,
             person_type: customer.person_type ?? null,
             tax_regime: customer.tax_regime ?? null,
@@ -813,7 +821,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
           [args.documento, args.telefono, args.email].some(givenArg),
       },
       description:
-        'Comprueba si un documento, teléfono o correo ya es cliente de la tienda. Úsala para «¿este número ya es cliente?» antes de registrar a alguien. No la uses para buscar por nombre (find_customer) ni para ver su historial (get_customer_history). Requiere al menos uno de documento, telefono o email. Solo consulta: no crea ni edita. Devuelve las coincidencias para que la persona confirme; si no hay ninguna, se puede crear en el módulo de clientes.',
+        'Comprueba si un documento, teléfono o correo ya es cliente de la tienda. Úsala para «¿este número ya es cliente?» antes de registrar a alguien. No la uses para buscar por nombre (find_customer) ni para ver su historial (get_customer_history). Requiere al menos uno de documento, telefono o email. Solo consulta: no crea ni edita. Devuelve las coincidencias para que la persona confirme (el correo solo con detail); si no hay ninguna, se puede crear en el módulo de clientes.',
       parameters: {
         type: 'object',
         properties: {
@@ -829,6 +837,10 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
           email: {
             type: 'string',
             description: 'Correo a buscar.',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Incluye el correo del cliente (por defecto no).',
           },
         },
       },
@@ -878,7 +890,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
           name: fullName(user),
           document: formatDocument(user),
           phone: user.phone ?? null,
-          email: user.email ?? null,
+          ...(args.detail === true && { email: user.email ?? null }),
           city: user.addresses?.[0]?.city ?? null,
           state: user.state,
           matched_by,

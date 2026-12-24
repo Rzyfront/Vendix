@@ -5,12 +5,10 @@ import { Meta, Title } from '@angular/platform-browser';
 /**
  * SEO de la tienda en línea (STORE_ECOMMERCE).
  *
- * Todas las apps comparten el mismo `index.html`, que trae la descripción, los
- * `og:*` y el canonical de la web comercial de Vendix. Verificado en producción el
- * 2026-10-23: cada página de producto de cada tienda declaraba
- * `canonical https://vendix.online/`, la descripción de Vendix y como título el
- * slug de la tienda. Para Google, el producto era un duplicado de la portada de
- * Vendix.
+ * Todas las tiendas reciben el mismo `index.html`, que es neutro (SEO-TECH-04):
+ * título «Tienda en línea», sin descripción, `og:*` ni canonical. Aquí cada tienda y
+ * cada página ponen los suyos. Hasta el 23-dic-2026 ese archivo traía los de la web
+ * comercial de Vendix y, para Google, cada producto era un duplicado de su portada.
  *
  * Contrato:
  *  - El layout registra los datos de la tienda (`setStore`). Mientras ninguna

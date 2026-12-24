@@ -13,10 +13,6 @@ export interface SectorGuide {
     readonly youtubeId: string;
     readonly title: string;
     readonly caption: string;
-    /** Fecha de publicación en YouTube (ISO 8601). La pide el VideoObject del JSON-LD. */
-    readonly uploadDate: string;
-    /** Duración en segundos, tal como la reporta YouTube. */
-    readonly durationSeconds: number;
   };
 }
 
@@ -88,8 +84,6 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       title: 'Sistema POS para restaurante: mesa, cocina y cierre en 1 minuto',
       caption:
         'Grabado en la tienda de demostración de Vendix con datos de prueba: abrir la mesa, enviar el pedido a cocina, marcarlo listo y cerrar la mesa.',
-      uploadDate: '2026-12-11T08:05:42-08:00',
-      durationSeconds: 47,
     },
   },
   'ventas-mayoristas-al-detal': {
@@ -258,8 +252,6 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       title: 'Cómo cobrar en el POS con propina y pago mixto (efectivo + datáfono)',
       caption:
         'Grabado en la tienda de demostración de Vendix con datos de prueba: cobrar con varios medios de pago y revisar el resumen de la caja antes de cerrarla.',
-      uploadDate: '2026-12-11T08:06:53-08:00',
-      durationSeconds: 45,
     },
   },
   'control-de-inventario': {
@@ -323,8 +315,6 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       title: 'Cómo llevar el inventario de tu tienda (y cuándo dejar el Excel)',
       caption:
         'Grabado en la tienda de demostración de Vendix con datos de prueba: carga masiva, ventas y compras, movimientos, conteos y alertas de stock bajo.',
-      uploadDate: '2026-12-22T05:24:24-08:00',
-      durationSeconds: 61,
     },
   },
   'elegir-software-pos': {
@@ -411,8 +401,6 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       title: '¿Qué es un sistema POS y cómo funciona? (explicado fácil)',
       caption:
         'Grabado en la tienda de demostración de Vendix con datos de prueba: una venta real, cómo baja el inventario, el cierre de caja y tres cosas para revisar antes de elegir un POS.',
-      uploadDate: '2026-12-16T13:00:08-08:00',
-      durationSeconds: 72,
     },
   },
   'evitar-robos-en-tu-negocio': {
@@ -491,8 +479,6 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       title: 'Cómo evitar robos en tu negocio: 5 controles que sí funcionan',
       caption:
         'Grabado en la tienda de demostración de Vendix con datos de prueba: usuario propio, caja por turno, conteos, ajustes con motivo y reportes.',
-      uploadDate: '2026-12-18T12:51:16-08:00',
-      durationSeconds: 61,
     },
   },
   'del-cuaderno-al-sistema': {
