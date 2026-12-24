@@ -12,6 +12,7 @@ import {
   describeAside,
   INTERRUPTED,
   isRefusal,
+  listLabels,
   MAX_BULK_ITEMS,
   notApplied,
   plural,
@@ -61,6 +62,12 @@ interface RecipeIngredient {
   said: string | null;
 }
 
+/**
+ * Cuándo salen los ingredientes del inventario: al vender el plato, al producir
+ * su lote o nunca (esta tienda no manda ese tipo de producto a cocina).
+ */
+type ConsumedAt = 'sale' | 'production' | 'never';
+
 interface RecipeLine {
   key: string;
   productId: number;
@@ -71,12 +78,21 @@ interface RecipeLine {
   waste: number;
   notes: string | null;
   ingredients: RecipeIngredient[];
+  consumedAt: ConsumedAt;
 }
 
 interface RecipePlan {
   lines: RecipeLine[];
   aside: Array<SetAside & { key?: string }>;
+  /** Lo que cada receta saca del inventario, por `key`. */
+  leaves: Map<string, StockLeaf[]>;
 }
+
+/** Producto que el plato gasta de verdad, ya abiertas sus sub-recetas. */
+type StockLeaf = Pick<
+  Context['products'][number],
+  'id' | 'name' | 'is_batch_produced' | 'track_inventory'
+>;
 
 type PlanResult =
   | { ok: true; plan: RecipePlan }
@@ -241,6 +257,93 @@ function closesCycle(
   return false;
 }
 
+/**
+ * Dónde gasta sus ingredientes, según lo que hace la venta: la cocina solo usa
+ * la receta de los «preparados», un producto por lotes la gasta al producirse y
+ * fuera de restaurantes solo un combo descuenta lo que trae. `null`: con ese
+ * tipo de producto la receta no serviría.
+ */
+function consumedAt(
+  dish: Context['products'][number],
+  isRestaurant: boolean,
+): ConsumedAt | null {
+  if (dish.is_batch_produced) return 'production';
+  if (!isRestaurant && dish.is_combo) return 'sale';
+  if (dish.product_type !== 'prepared') return null;
+  return isRestaurant ? 'sale' : 'never';
+}
+
+/**
+ * Lo que sale del inventario al gastar la receta. Una sub-receta se abre en sus
+ * ingredientes, salvo la que se produce por lotes y tiene existencias propias.
+ */
+function stockLeaves(
+  components: readonly number[],
+  recipeOf: ReadonlyMap<number, readonly number[]>,
+  productOf: ReadonlyMap<number, StockLeaf>,
+): StockLeaf[] {
+  const leaves = new Map<number, StockLeaf>();
+  const visited = new Set<number>();
+  const pending = [...components];
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const product = productOf.get(id);
+    const own = product?.is_batch_produced && product.track_inventory;
+    const inner = recipeOf.get(id);
+    if (inner?.length && !own) pending.push(...inner);
+    else if (product) leaves.set(id, product);
+  }
+  return [...leaves.values()];
+}
+
+/** Ingredientes que se gastan sin que cambien sus existencias. */
+function untracked(plan: RecipePlan, lines = plan.lines): string[] {
+  const off = lines
+    .flatMap((line) => plan.leaves.get(line.key) ?? [])
+    .filter((leaf) => !leaf.track_inventory);
+  return [...new Map(off.map((leaf) => [leaf.id, leaf.name])).values()].sort();
+}
+
+/** Qué le pasa al inventario, sin prometer descuentos que no ocurren. */
+function stockEffect(plan: RecipePlan): string[] {
+  const off = untracked(plan);
+  const groupOf = (moment: ConsumedAt) =>
+    plan.lines.filter(
+      (line) =>
+        line.consumedAt === moment &&
+        (moment === 'never' ||
+          plan.leaves.get(line.key)?.some((leaf) => leaf.track_inventory)),
+    );
+  const say = (lines: RecipeLine[], text: string, warn = '') => {
+    if (!lines.length) return '';
+    const which =
+      lines.length < plan.lines.length
+        ? `: ${listLabels(lines.map((line) => line.label))}`
+        : '';
+    return `${warn}${text}${which}.`;
+  };
+  return [
+    say(
+      groupOf('sale'),
+      'Desde que se aprueben, vender el plato descuenta sus ingredientes del inventario',
+    ),
+    say(
+      groupOf('production'),
+      'Se producen por lotes: sus ingredientes se descuentan al producirlos',
+    ),
+    say(
+      groupOf('never'),
+      'En esta tienda, vender el plato no descuenta sus ingredientes',
+      '⚠ ',
+    ),
+    off.length
+      ? `⚠ No manejan inventario y sus existencias NO cambian: ${listLabels(off)}.`
+      : '',
+  ].filter(Boolean);
+}
+
 function planRecipe(
   context: Context,
   byId: ReadonlyMap<number, Context['products'][number]>,
@@ -282,6 +385,12 @@ function planRecipe(
       existing.is_active === false
         ? 'ya tiene una receta desactivada: hay que reactivarla o editarla'
         : 'ya tiene receta: se edita con manage_recipe',
+    );
+  }
+  const moment = consumedAt(dish, context.is_restaurant);
+  if (!moment) {
+    return aside(
+      'no es un producto de tipo «preparado» ni se produce por lotes, y venderlo no descontaría sus ingredientes: primero cámbiale el tipo en su ficha',
     );
   }
   const yieldQuantity = toNumberOrNull(item.yield_quantity) ?? 1;
@@ -339,6 +448,7 @@ function planRecipe(
     waste: toNumberOrNull(item.waste_percent) ?? 0,
     notes: cleanString(item.preparation_notes) ?? null,
     ingredients,
+    consumedAt: moment,
   };
 }
 
@@ -421,7 +531,7 @@ export function createBulkRecipeTools(
       context.products.map((row) => [row.id, row]),
     );
 
-    const plan: RecipePlan = { lines: [], aside: [] };
+    const plan: RecipePlan = { lines: [], aside: [], leaves: new Map() };
     const graph = new Map<number, readonly number[]>(
       context.sub_recipes.map((recipe) => [
         recipe.product_id,
@@ -464,6 +574,38 @@ export function createBulkRecipeTools(
     );
     plan.lines = plan.lines.filter((line) => !repeated.has(line.key));
 
+    // Con la lista ya definitiva: una receta de aquí puede ser insumo de otra.
+    const recipeOf = new Map<number, readonly number[]>([
+      ...context.sub_recipes.map(
+        (recipe) =>
+          [
+            recipe.product_id,
+            recipe.items.map((row) => row.component_product_id),
+          ] as const,
+      ),
+      ...plan.lines
+        .filter((line) => !line.variantId)
+        .map(
+          (line) =>
+            [
+              line.productId,
+              line.ingredients.map((row) => row.productId),
+            ] as const,
+        ),
+    ]);
+    const productOf = new Map<number, StockLeaf>(
+      [
+        ...context.sub_recipes.flatMap((recipe) =>
+          recipe.items.map((row) => row.component_product),
+        ),
+        ...context.products,
+      ].map((row) => [row.id, row]),
+    );
+    for (const line of plan.lines) {
+      const components = line.ingredients.map((row) => row.productId);
+      plan.leaves.set(line.key, stockLeaves(components, recipeOf, productOf));
+    }
+
     if (!plan.lines.length) {
       return fail(
         `No hay ninguna receta para crear. ${describeAside(plan.aside)}.`,
@@ -476,8 +618,10 @@ export function createBulkRecipeTools(
   function previewOf(plan: RecipePlan): ToolPreview {
     const recipes = plural(plan.lines.length, 'receta', 'recetas');
     const note = asideNote(plan.aside);
+    const effect = stockEffect(plan);
     return {
-      status: note ? 'warning' : 'ok',
+      status:
+        note || effect.some((text) => text.startsWith('⚠')) ? 'warning' : 'ok',
       target: recipes,
       label: `Crear ${recipes}`,
       changes: plan.lines.flatMap((line) => [
@@ -511,7 +655,8 @@ export function createBulkRecipeTools(
           plan.lines.reduce((sum, line) => sum + line.ingredients.length, 0),
           'ingrediente',
           'ingredientes',
-        )}. Desde que se aprueben, vender el plato descuenta sus ingredientes del inventario.`,
+        )}.`,
+        ...effect,
         note,
       ]
         .filter(Boolean)
@@ -586,6 +731,10 @@ export function createBulkRecipeTools(
         )),
       });
     }
+    const off = untracked(
+      plan,
+      created.map(({ line }) => line),
+    );
     return JSON.stringify({
       // De primeros a propósito: `undo` los lee aunque la respuesta se recorte.
       recipe_ids: created.map(({ id }) => id),
@@ -599,6 +748,9 @@ export function createBulkRecipeTools(
         .join('; ')
         .concat('.'),
       recetas: recipes,
+      ...(off.length && {
+        sin_inventario: `No manejan inventario y sus existencias NO cambian: ${listLabels(off)}. Dilo; si la persona quiere que cuenten, se carga su cantidad real con adjust_stock.`,
+      }),
       ...(failed.length && { fallaron: describeAside(failed) }),
       ...(plan.aside.length && { apartadas: describeAside(plan.aside) }),
       ...((failed.length || plan.aside.length) && {
@@ -615,7 +767,7 @@ export function createBulkRecipeTools(
       domain: DOMAIN,
       requiresConfirmation: true,
       description:
-        'Crea varias recetas de una vez, cada una con sus ingredientes. Úsala para «móntame las recetas de estos platos» o cuando la persona dicta o pega varias. No la uses para cambiar, desactivar o borrar una receta que ya existe (manage_recipe), ni para un archivo de Excel (bulk_recipes). Requiere el product_id de cada plato y de cada ingrediente (find_products los trae todos juntos); los que no existan se crean antes. Convierte sola la unidad: «0.5» con unit «kg» se guarda como 500 g. Devuelve cada receta como quedó; si un ingrediente es dudoso, aparta esa receta entera con su razón y crea las demás. Propónla como ÚNICO paso de propose_write_batch: así la tarjeta ofrece Deshacer.',
+        'Crea varias recetas de una vez, cada una con sus ingredientes. Úsala para «móntame las recetas de estos platos» o cuando la persona dicta o pega varias. No la uses para cambiar, desactivar o borrar una receta que ya existe (manage_recipe), ni para un archivo de Excel (bulk_recipes). Requiere el product_id de cada plato y de cada ingrediente (find_products los trae todos juntos); los que no existan se crean antes. El plato debe ser de tipo preparado o de producción por lotes. Convierte sola la unidad: «0.5» con unit «kg» se guarda como 500 g. Devuelve cada receta como quedó; si un ingrediente es dudoso, aparta esa receta entera con su razón y crea las demás. Propónla como ÚNICO paso de propose_write_batch: así la tarjeta ofrece Deshacer.',
       parameters: {
         type: 'object',
         properties: {

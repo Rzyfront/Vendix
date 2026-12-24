@@ -125,6 +125,31 @@ describe('set_prices', () => {
     }
   });
 
+  it.each([
+    ['subir', 8, 120, 'lo bajaría en vez de subirlo'],
+    ['bajar', -8, 180, 'lo subiría en vez de bajarlo'],
+  ])('aparta el precio que el redondeo movería al revés al %s', async (_n, percent_change, base_price, text) => {
+    catalog = [product(1, { base_price }), product(2)];
+    const { preview, signed } = await propose({
+      percent_change,
+      round_to: 100,
+      items: [{ product_id: 1 }, { product_id: 2 }],
+    });
+    expect(preview.changes).toHaveLength(1);
+    expect(preview.message).toContain(`Producto 1: el redondeo a $100 ${text}`);
+    await run(signed);
+    expect(catalog[0].base_price).toBe(base_price);
+  });
+
+  it('sin ningún impuesto, la tarjeta no habla de impuestos', async () => {
+    catalog = [product(1)];
+    const { preview } = await propose({
+      percent_change: 10,
+      items: [{ product_id: 1 }],
+    });
+    expect(preview.message).not.toContain('impuesto');
+  });
+
   it('aparta los dudosos con su razón y deja aprobar el resto', async () => {
     catalog = [
       product(1),

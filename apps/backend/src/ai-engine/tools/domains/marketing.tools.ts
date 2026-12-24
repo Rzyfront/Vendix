@@ -546,6 +546,7 @@ export function createMarketingTools(
             ? `Se apartan y no entran: ${describeSkippedTargets(resolved)}. ${message}`
             : message,
           domain: 'marketing',
+          affectedRecords: resolved.targets.length,
         };
       },
       handler: guard(async (args) => {

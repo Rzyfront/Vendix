@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
 import { signProductImageUrls } from '@common/helpers/sign-product-images.helper';
+import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
@@ -183,11 +184,12 @@ export class RecipesService {
   /**
    * Contexto de `create_recipes`: platos, insumos con su unidad, recetas que ya
    * existen para esos platos y los insumos de las recetas activas de la tienda
-   * (para detectar una receta que termine usándose a sí misma).
+   * (para detectar una receta que termine usándose a sí misma, y qué insumos
+   * salen de verdad del inventario).
    */
   async loadBulkRecipeContextForAgent(productIds: number[]) {
-    this.requireStoreId();
-    const [products, existing, subRecipes, units] = await Promise.all([
+    const storeId = this.requireStoreId();
+    const [products, existing, subRecipes, units, store] = await Promise.all([
       this.prisma.products.findMany({
         where: { id: { in: productIds } },
         select: {
@@ -195,6 +197,10 @@ export class RecipesService {
           name: true,
           sku: true,
           state: true,
+          product_type: true,
+          is_combo: true,
+          is_batch_produced: true,
+          track_inventory: true,
           stock_unit: true,
           stock_uom: {
             select: {
@@ -218,7 +224,19 @@ export class RecipesService {
         where: { product_variant_id: null, is_active: true },
         select: {
           product_id: true,
-          items: { select: { component_product_id: true } },
+          items: {
+            select: {
+              component_product_id: true,
+              component_product: {
+                select: {
+                  id: true,
+                  name: true,
+                  is_batch_produced: true,
+                  track_inventory: true,
+                },
+              },
+            },
+          },
         },
       }),
       this.prisma.units_of_measure.findMany({
@@ -230,8 +248,18 @@ export class RecipesService {
           factor_to_base: true,
         },
       }),
+      this.prisma.stores.findUnique({
+        where: { id: storeId },
+        select: { industries: true },
+      }),
     ]);
-    return { products, existing, sub_recipes: subRecipes, units };
+    return {
+      products,
+      existing,
+      sub_recipes: subRecipes,
+      units,
+      is_restaurant: storeIsRestaurant(store?.industries),
+    };
   }
 
   /** Valida la cabecera y arma lo que se guarda, sin escribir nada. */

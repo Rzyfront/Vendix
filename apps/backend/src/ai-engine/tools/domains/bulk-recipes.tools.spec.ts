@@ -23,22 +23,33 @@ describe('create_recipes', () => {
     name,
     sku: null,
     state: 'active',
+    product_type: 'physical',
+    is_combo: false,
+    is_batch_produced: false,
+    track_inventory: true,
     stock_unit: null,
     stock_uom,
     product_variants: [],
     ...over,
   });
 
+  const DISH = { product_type: 'prepared' };
+  const component = (id: number) => ({
+    component_product_id: id,
+    component_product: context.products.find((p: any) => p.id === id),
+  });
+
   beforeEach(() => {
     recipes = [];
     context = {
+      is_restaurant: true,
       products: [
-        product(1, 'Hamburguesa'),
-        product(2, 'Limonada'),
+        product(1, 'Hamburguesa', null, DISH),
+        product(2, 'Limonada', null, DISH),
         product(10, 'Carne', G),
         product(11, 'Pan', UNIT),
         product(12, 'Agua', ML),
-        product(13, 'Servilleta'),
+        product(13, 'Servilleta', null, DISH),
       ],
       existing: [],
       sub_recipes: [],
@@ -164,9 +175,9 @@ describe('create_recipes', () => {
       { product_id: 1, product_variant_id: null, is_active: false },
     ];
     context.sub_recipes = [
-      { product_id: 12, items: [{ component_product_id: 13 }] },
+      { product_id: 12, items: [component(13)] },
     ];
-    context.products.push(product(3, 'Combo'));
+    context.products.push(product(3, 'Combo', null, DISH));
     const { preview } = await propose([
       burger,
       { product_id: 13, ingredients: [{ product_id: 12, quantity: 1 }] },
@@ -269,5 +280,83 @@ describe('create_recipes', () => {
     ]);
     expect(preview.status).toBe('error');
     expect(preview.message).toContain('llegaron 101');
+  });
+
+  describe('qué pasa con el inventario', () => {
+    const SELLS = 'vender el plato descuenta sus ingredientes del inventario';
+    const byId = (id: number) => context.products.find((p: any) => p.id === id);
+
+    it('un producto normal se aparta: venderlo no descontaría nada', async () => {
+      byId(2).product_type = 'physical';
+      const { preview, signed } = await propose([burger, lemonade]);
+      expect(preview.message).toContain('Limonada: no es un producto de tipo «preparado»');
+      expect(preview.message).toContain(SELLS);
+      await run(signed);
+      expect(recipes.map((r) => r.product_id)).toEqual([1]);
+    });
+
+    it('si el plato deja de ser preparado tras aprobar, no se crea', async () => {
+      const { signed } = await propose([lemonade]);
+      byId(2).product_type = 'physical';
+      const answer = await run(signed);
+      expect(answer.error_code).toBe('NOT_APPLIED');
+      expect(recipes).toHaveLength(0);
+    });
+
+    it('avisa qué ingredientes no manejan inventario, en la tarjeta y al crear', async () => {
+      byId(10).track_inventory = false;
+      const { preview, signed } = await propose([burger]);
+      expect(preview.status).toBe('warning');
+      expect(preview.message).toContain('sus existencias NO cambian: Carne.');
+      expect(preview.message).toContain(SELLS);
+      expect((await run(signed)).sin_inventario).toContain('NO cambian: Carne.');
+    });
+
+    it('si ningún ingrediente maneja inventario, no promete el descuento', async () => {
+      byId(12).track_inventory = false;
+      const { preview } = await propose([burger, lemonade]);
+      expect(preview.message).toContain(`${SELLS}: Hamburguesa.`);
+      const { preview: alone } = await propose([lemonade]);
+      expect(alone.message).not.toContain(SELLS);
+      expect(alone.message).toContain('NO cambian: Agua.');
+    });
+
+    it('mira los ingredientes de una sub-receta, no la sub-receta', async () => {
+      context.products.push(product(20, 'Salsa', G, { track_inventory: false }));
+      byId(12).track_inventory = false;
+      context.sub_recipes = [{ product_id: 20, items: [component(12), component(11)] }];
+      const { preview } = await propose([
+        { product_id: 1, ingredients: [{ product_id: 20, quantity: 5 }] },
+      ]);
+      expect(preview.message).toContain('NO cambian: Agua.');
+      expect(preview.message).toContain(SELLS);
+    });
+
+    it('una preparación por lotes con existencias propias no se abre', async () => {
+      context.products.push(product(20, 'Salsa', G, { is_batch_produced: true }));
+      byId(12).track_inventory = false;
+      context.sub_recipes = [{ product_id: 20, items: [component(12)] }];
+      const { preview } = await propose([
+        { product_id: 1, ingredients: [{ product_id: 20, quantity: 5 }] },
+      ]);
+      expect(preview.status).toBe('ok');
+    });
+
+    it('lo producido por lotes descuenta al producirse, no al venderse', async () => {
+      Object.assign(byId(2), { product_type: 'physical', is_batch_produced: true });
+      const { preview } = await propose([lemonade]);
+      expect(preview.status).toBe('ok');
+      expect(preview.message).toContain('se descuentan al producirlos.');
+      expect(preview.message).not.toContain(SELLS);
+    });
+
+    it('fuera de un restaurante solo el combo descuenta al venderse', async () => {
+      context.is_restaurant = false;
+      Object.assign(byId(2), { product_type: 'physical', is_combo: true });
+      const { preview } = await propose([burger, lemonade]);
+      expect(preview.status).toBe('warning');
+      expect(preview.message).toContain(`${SELLS}: Limonada.`);
+      expect(preview.message).toContain('no descuenta sus ingredientes: Hamburguesa.');
+    });
   });
 });

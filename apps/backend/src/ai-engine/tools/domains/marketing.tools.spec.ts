@@ -317,6 +317,8 @@ describe('marketing.tools · promociones y cupones', () => {
         ['Fin', '2026-10-31'],
         ['Usos totales', 40],
       ]);
+      // Cuentan para el tope de 100 por aprobación.
+      expect(prev.affectedRecords).toBe(2);
     });
 
     it('aparta lo que no sirve, crea con el resto y responde lo que quedó', async () => {

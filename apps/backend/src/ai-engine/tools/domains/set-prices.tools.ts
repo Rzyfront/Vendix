@@ -236,6 +236,13 @@ function planItem(
     // La oferta se calcula sobre el precio normal: «15 % menos» es eso.
     to = Number(applyPriceAdjustment(normal, rule).next);
     if (to <= 0) return aside('quedaría en cero');
+    // $120 + 8 % redondeado a cientos es $100: subir no puede bajar el precio.
+    const raises = rule.op.startsWith('increase');
+    if (applyTo === 'base' && (raises ? to < normal : to > normal)) {
+      return aside(
+        `el redondeo a ${pesos(rule.round_to ?? 0)} lo ${raises ? 'bajaría en vez de subirlo' : 'subiría en vez de bajarlo'}: di su precio exacto o usa un redondeo menor`,
+      );
+    }
   }
   to = round2(to);
   if (to < 0) return aside('el precio no puede ser negativo');
@@ -770,8 +777,12 @@ export function createSetPricesTools(
         const { plan } = resolved;
         const warnings = warningsOf(plan);
         const inclusive = plan.lines.filter(includesTax).length;
-        const taxes =
-          inclusive === 0
+        const taxed = plan.lines.some((line) =>
+          line.rates.some((row) => Number(row.rate) > 0),
+        );
+        const taxes = !taxed
+          ? ''
+          : inclusive === 0
             ? ', sin impuestos'
             : inclusive === plan.lines.length
               ? ', con el impuesto incluido'
