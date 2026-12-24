@@ -759,12 +759,13 @@ export class PosCheckoutShellComponent {
     () =>
       this.editingOrderId() ??
       this.cartState()?.linkedOrderId ??
-      // QUI-1341 — la venta nueva conserva al vendedor de la que reemplaza.
-      (this.saleReplacement.matches(this.cartState())
-        ? (this.saleReplacement.active()?.id ?? null)
-        : null) ??
       (this.checkoutSessionId() != null
         ? (this.integration.currentTableSession()?.order_id ?? null)
+        : null) ??
+      // QUI-1341 — la venta nueva conserva al vendedor de la que reemplaza; una
+      // cuenta de mesa abierta conserva el suyo.
+      (this.saleReplacement.matches(this.cartState())
+        ? (this.saleReplacement.active()?.id ?? null)
         : null),
   );
   /** Una cuenta de mesa abierta por el comensal no tiene vendedor: se pide el código. */

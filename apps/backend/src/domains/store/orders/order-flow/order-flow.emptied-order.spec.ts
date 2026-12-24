@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { findUncreditedInvoices } from '../utils/uncredited-invoices.util';
 import { findReplacementInvoiceBlock } from '../utils/invoice-lock.util';
 import { CreditSaleReplacementService } from './services/credit-sale-replacement.service';
@@ -449,6 +450,13 @@ describe('QUI-1341 — venta nueva en lugar de una venta a crédito sin producto
     await expect(
       service.cancelReplaced({ id: 1, order_number: 'A-1' }, { order_number: 'A-2' }),
     ).resolves.toEqual({ id: 1, order_number: 'A-1', cancelled: false, warnings: [] });
+    // Una regla del negocio sí dice cuál fue; un error técnico no se muestra.
+    orderFlow.cancelOrder.mockRejectedValue(
+      new VendixHttpException(ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001),
+    );
+    await expect(
+      service.cancelReplaced({ id: 1, order_number: 'A-1' }, { order_number: 'A-2' }),
+    ).resolves.toMatchObject({ cancelled: false, reason_code: 'ORD_EMPTIED_REFUND_PENDING_001' });
   });
 });
 

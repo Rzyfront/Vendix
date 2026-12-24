@@ -1,7 +1,7 @@
 import {
   readSellerCodePolicy,
   ORDER_SELLER_SELECT,
-  effectiveSellerId,
+  inheritedSellerId,
   type OrderSellerRef,
   chargeSavedOrderWithSeller,
   resolvePosSellerUserId,
@@ -1617,11 +1617,15 @@ export class PaymentsService {
       // QUI-1284 — vendedor de la venta. Siempre lo resuelve el servidor desde
       // el código: `seller_user_id` del navegador no atribuye nada.
       const sellerPolicy = readSellerCodePolicy(settings);
-      const replacedSellerId = await this.resolveReplacedSaleSeller(
-        createPosPaymentDto,
-        ctxStoreId,
-        user,
-      );
+      const existingSellerOrder = sellerPolicy.enabled
+        ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
+        : null;
+      const replacedSellerId = await inheritedSellerId(this.prisma, {
+        storeId: ctxStoreId,
+        policy: sellerPolicy,
+        replaced: await this.loadReplacedSale(createPosPaymentDto, ctxStoreId, user),
+        existingOrder: existingSellerOrder,
+      });
       createPosPaymentDto.resolved_seller_user_id = await resolvePosSellerUserId(
         this.prisma,
         {
@@ -1638,9 +1642,7 @@ export class PaymentsService {
                 createPosPaymentDto.table_id != null),
           },
           sellerCode: createPosPaymentDto.seller_code,
-          existingOrder: sellerPolicy.enabled
-            ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
-            : null,
+          existingOrder: existingSellerOrder,
           isDraft: createPosPaymentDto.is_draft === true,
         },
       );
@@ -3996,14 +3998,14 @@ export class PaymentsService {
 
   /**
    * QUI-1341 — condiciones de una venta que reemplaza otra a crédito, revisadas
-   * antes de abrir la transacción, y el vendedor que hereda. `null` si la venta
-   * no reemplaza a ninguna o la anterior no tiene vendedor.
+   * antes de abrir la transacción. Devuelve la anterior con lo que dice quién la
+   * vendió, o `null` si la venta no reemplaza a ninguna.
    */
-  private async resolveReplacedSaleSeller(
+  private async loadReplacedSale(
     dto: CreatePosPaymentDto,
     storeId: number,
     user: any,
-  ): Promise<number | null> {
+  ): Promise<OrderSellerRef | null> {
     if (dto.replaces_order_id == null) return null;
     if (!this.creditSaleReplacement) {
       throw new VendixHttpException(ErrorCodes.ORD_REPLACE_NOT_AVAILABLE_001);
@@ -4019,12 +4021,10 @@ export class PaymentsService {
         'No tienes permiso para cancelar la venta a crédito que esta reemplaza.',
       );
     }
-    return effectiveSellerId(
-      await this.prisma.orders.findFirst({
-        where: { id: dto.replaces_order_id, store_id: storeId },
-        select: ORDER_SELLER_SELECT,
-      }),
-    );
+    return this.prisma.orders.findFirst({
+      where: { id: dto.replaces_order_id, store_id: storeId },
+      select: ORDER_SELLER_SELECT,
+    });
   }
 
   /**

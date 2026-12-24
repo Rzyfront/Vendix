@@ -1005,7 +1005,7 @@ export class PosPaymentResponseDto {
   success: boolean;
   message: string;
   /** QUI-1341 — venta a crédito que esta reemplazó (`cancelled: false` = sigue por cancelar). */
-  replaced_order?: { id: number; order_number: string; cancelled: boolean; warnings: string[] };
+  replaced_order?: { id: number; order_number: string; cancelled: boolean; warnings: string[]; reason_code?: string };
   /** Prior status only when POS opened a new table session during this charge. */
   previous_table_status?: table_status_enum;
   order?: {

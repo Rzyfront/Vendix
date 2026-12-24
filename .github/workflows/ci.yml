@@ -1155,6 +1155,7 @@ jobs:
           --include='**/pos/utils/pos-date-time.util.spec.ts'
           --include='**/pos/services/pos-payment.service.spec.ts'
           --include='**/pos/services/pos-sale-replacement.service.spec.ts'
+          --include='**/pos/services/pos-seller-code.service.spec.ts'
           --include='**/pos/services/pos-service-station-integration.service.spec.ts'
           --include='**/pos/services/pos-order.service.spec.ts'
           --include='**/pos/services/pos-scheduled-order.service.spec.ts'

@@ -17,6 +17,8 @@ export interface ReplacedOrderResult extends OrderLink {
   /** `false`: la venta nueva quedó hecha y la anterior sigue por cancelar. */
   cancelled: boolean;
   warnings: string[];
+  /** Por qué no se canceló, si es una regla del negocio. */
+  reason_code?: string;
 }
 
 /**
@@ -103,7 +105,12 @@ export class CreditSaleReplacementService {
         `Order #${previous.id}: replaced by ${next.order_number} but not cancelled: ${(error as Error).message}`,
         (error as Error).stack,
       );
-      return { ...link, cancelled: false, warnings: [] };
+      return {
+        ...link,
+        cancelled: false,
+        warnings: [],
+        ...(error instanceof VendixHttpException ? { reason_code: error.errorCode } : {}),
+      };
     }
   }
 }

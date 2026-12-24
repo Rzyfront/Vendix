@@ -1,5 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 
+import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import type { CartState } from '../models/cart.model';
 import type { CreditSaleReplacement } from '../utils/credit-sale-replacement.util';
@@ -10,6 +11,8 @@ export interface ReplacedOrderResult {
   order_number: string;
   cancelled: boolean;
   warnings?: string[];
+  /** Por qué no se pudo cancelar. */
+  reason_code?: string;
 }
 
 /**
@@ -55,8 +58,9 @@ export class PosSaleReplacementService {
     if (!result) return;
     this.clear();
     if (!result.cancelled) {
+      const reason = ERROR_MESSAGES[result.reason_code ?? ''];
       this.toast.warning(
-        `La venta quedó guardada, pero la orden ${result.order_number} no se pudo cancelar. Ábrela y usa «Cancelar Orden» para anular su deuda.`,
+        `La venta quedó guardada, pero la orden ${result.order_number} no se pudo cancelar.${reason ? ` ${reason}` : ''} Ábrela y usa «Cancelar Orden» para anular su deuda.`,
         undefined,
         12_000,
       );

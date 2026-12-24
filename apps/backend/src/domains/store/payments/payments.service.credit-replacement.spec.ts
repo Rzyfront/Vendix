@@ -47,7 +47,7 @@ describe('PaymentsService — venta que reemplaza una venta a crédito (QUI-1341
       },
     );
 
-  const build = (opts: { route?: any; pos?: Record<string, unknown>; replacement?: any } = {}) => {
+  const build = (opts: { route?: any; pos?: Record<string, unknown>; replacement?: any; table?: any; sellerActive?: boolean } = {}) => {
     const steps: string[] = [];
     const replacement = opts.replacement ?? {
       lockInTx: jest.fn(async () => (steps.push('lock'), previous)),
@@ -74,7 +74,16 @@ describe('PaymentsService — venta que reemplaza una venta a crédito (QUI-1341
       logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
       prisma: {
         orders: { findFirst: jest.fn().mockResolvedValue(seller) },
-        store_users: { findFirst: jest.fn().mockResolvedValue({ user_id: 7 }) },
+        store_users: {
+          // 33 es la vendedora; cualquier otra lectura es la pertenencia del cliente.
+          findFirst: jest.fn(async ({ where }: any) => {
+            if (where.user_id !== 33) return { user_id: 7 };
+            return opts.sellerActive === false
+              ? null
+              : { user: { id: 33, first_name: 'Ana', last_name: 'Ruiz' } };
+          }),
+        },
+        table_sessions: { findFirst: jest.fn().mockResolvedValue(opts.table ?? null) },
         $transaction: jest.fn(async (cb: any) => {
           const result = await cb(inert());
           steps.push('commit');
@@ -148,6 +157,36 @@ describe('PaymentsService — venta que reemplaza una venta a crédito (QUI-1341
     const { service, create } = build({ pos: { seller_code_enabled: true, seller_code_required: true } });
     await service.processPosPayment(dto(), cashier);
     expect(create.mock.calls[0][1].resolved_seller_user_id).toBe(33);
+  });
+
+  it('con el código apagado la venta es de quien la registra, como cualquier otra', async () => {
+    const { service, create } = build();
+    await service.processPosPayment(dto(), cashier);
+    expect(create.mock.calls[0][1].resolved_seller_user_id).toBeNull();
+  });
+
+  it('un vendedor que ya no está activo no se hereda: se pide el código si es obligatorio', async () => {
+    const optional = build({ pos: { seller_code_enabled: true }, sellerActive: false });
+    await optional.service.processPosPayment(dto(), cashier);
+    expect(optional.create.mock.calls[0][1].resolved_seller_user_id).toBeNull();
+
+    const required = build({
+      pos: { seller_code_enabled: true, seller_code_required: true }, sellerActive: false,
+    });
+    await expect(required.service.processPosPayment(dto(), cashier)).rejects.toMatchObject({
+      errorCode: 'SELLER_CODE_REQUIRED_001',
+    });
+    expect(required.steps).toEqual([]);
+  });
+
+  it('en una mesa con cuenta abierta se conserva el vendedor de la mesa', async () => {
+    const waiter = { ...seller, users_orders_seller: { id: 44, first_name: 'Leo', last_name: 'Gil' } };
+    const { service, create } = build({
+      pos: { seller_code_enabled: true, seller_code_required: true }, table: { order: waiter },
+    });
+    await service.processPosPayment(dto({ table_session_id: 5 }), cashier);
+    // Nulo = no se escribe: la mesa ya tiene el suyo.
+    expect(create.mock.calls[0][1].resolved_seller_user_id).toBeNull();
   });
 
   it('si la anterior ya no se puede reemplazar, no crea ni cancela nada', async () => {

@@ -86,7 +86,21 @@ describe('OrderDetailsPageComponent — orden vaciada con factura emitida (QUI-1
     });
 
     it('sin permiso para cancelar órdenes no se ofrece', () => {
-      expect(buttonIds(credit(REPLACE, []))).toEqual(['cancel']);
+      const self = credit(REPLACE, []);
+      expect(buttonIds(self)).toEqual(['cancel']);
+      expect(self.emptiedOrderNotice(self.order()).label).not.toContain('venta nueva');
+      const allowed = credit();
+      expect(allowed.emptiedOrderNotice(allowed.order()).label).toContain('venta nueva');
+    });
+
+    it('ya reemplazada pero sin cancelar: el aviso queda fijo y dice qué hacer', () => {
+      const self = credit({ ...REPLACE, enabled: false, reason: 'ORD_EMPTIED_CONTINUED_001' });
+      const notice = self.emptiedOrderNotice({
+        ...self.order(), continues_in: { id: 9, order_number: 'ORD-9' },
+      });
+      expect(notice.color).toBe('warning');
+      expect(notice.label).toContain('ORD-9');
+      expect(notice.label).toContain('Cancelar Orden');
     });
   });
 });

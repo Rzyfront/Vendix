@@ -3226,13 +3226,7 @@ export class OrderDetailsPageComponent {
       alerts.push({
         id: 'emptied-order-info',
         type: 'alert',
-        color: 'info',
-        icon: 'info',
-        label: canReplaceEmptiedCredit(order)
-          ? 'Todos los productos de esta venta a crédito están cancelados o reembolsados. Puedes hacer una venta nueva para el cliente: al confirmarla, esta se cancela y su deuda se anula.'
-          : canModifyEmptiedOrder(order)
-          ? 'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregar productos y seguir vendiendo.'
-          : 'Todos los productos de esta orden están cancelados o reembolsados. Revisa abajo qué puedes hacer con ella.',
+        ...this.emptiedOrderNotice(order),
       } as OrderActionConfig);
     }
 
@@ -3268,6 +3262,35 @@ export class OrderDetailsPageComponent {
 
     return [...alerts, ...visibleButtons];
   });
+
+  /** Aviso de una orden sin productos activos: qué pasó y qué puede hacer la persona. */
+  private emptiedOrderNotice(order: Order): Pick<OrderActionConfig, 'color' | 'icon' | 'label'> {
+    // QUI-1341 — la venta nueva se guardó, pero esta no se alcanzó a cancelar.
+    if (order.payment_form === '2' && order.continues_in) {
+      return {
+        color: 'warning',
+        icon: 'alert-triangle',
+        label: `Ya fue reemplazada por la orden ${order.continues_in.order_number}, pero falta cancelarla: su deuda sigue vigente. Usa «Cancelar Orden» para anularla y devolver los abonos.`,
+      };
+    }
+    const info = { color: 'info', icon: 'info' } as const;
+    if (
+      canReplaceEmptiedCredit(order) &&
+      this.hasNamedPermission('store:orders:order_flow:create')
+    ) {
+      return {
+        ...info,
+        label:
+          'Todos los productos de esta venta a crédito están cancelados o reembolsados. Puedes hacer una venta nueva para el cliente: al confirmarla, esta se cancela y su deuda se anula.',
+      };
+    }
+    return {
+      ...info,
+      label: canModifyEmptiedOrder(order)
+        ? 'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregar productos y seguir vendiendo.'
+        : 'Todos los productos de esta orden están cancelados o reembolsados. Revisa abajo qué puedes hacer con ella.',
+    };
+  }
 
   /** Botones del backend que esta pantalla muestra para la orden. */
   private orderButtons(order: Order): OrderActionConfig[] {

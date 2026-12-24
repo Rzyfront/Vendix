@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, of } from 'rxjs';
 
+import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { PosPaymentService } from './pos-payment.service';
 import { PosSaleReplacementService } from './pos-sale-replacement.service';
@@ -50,6 +51,14 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
     service.finish({ id: 10, order_number: 'ORD-10', cancelled: false });
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.warning.calls.mostRecent().args[0]).toContain('Cancelar Orden');
+  });
+
+  it('y si se sabe por qué, también dice el motivo', () => {
+    service.finish({ id: 10, order_number: 'ORD-10', cancelled: false, reason_code: 'ORD_INVOICED_LOCKED_001' });
+    const text = toast.warning.calls.mostRecent().args[0];
+    expect(text).toContain(ERROR_MESSAGES['ORD_INVOICED_LOCKED_001']);
+    expect(text).toContain('Cancelar Orden');
+    expect(text).not.toContain('undefined');
   });
 
   it('el cobro a crédito la envía y cierra el reemplazo; un borrador no la lleva', async () => {
