@@ -469,6 +469,66 @@ describe('ProductsBulkService', () => {
       );
     });
 
+    describe('impuestos de productos que ya existen (T37.5)', () => {
+      const upload = async (tax_category_ids: unknown, extra = {}) => {
+        jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          organization_id: 1,
+          store_id: 1,
+          user_id: 1,
+          is_super_admin: false,
+          is_owner: false,
+          permissions: ['store:products:create', 'store:products:bulk_update'],
+          ...extra,
+        });
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 7,
+          sku: 'PROD-001',
+          state: 'active',
+        });
+        (mockPrismaService.product_tax_assignments as any).findMany = jest
+          .fn()
+          .mockResolvedValue([{ tax_category_id: 3 }]);
+        mockProductsService.update.mockResolvedValue({ id: 7 });
+        const { results } = await service.uploadProducts(
+          {
+            products: [
+              { name: 'Queso', base_price: 100, sku: 'PROD-001', tax_category_ids },
+            ],
+          } as any,
+          mockUser,
+        );
+        expect(results[0].status).toBe('success');
+        const [, saved] = mockProductsService.update.mock.calls[0];
+        return { saved, message: results[0].message };
+      };
+      afterEach(() => mockPrismaService.products.findFirst.mockReset());
+
+      it.each([[[5]], [[3, 5]], ['<NULL>']])(
+        'sin aprobar impuestos, %j no se guarda y el resto sí',
+        async (ids) => {
+          const { saved, message } = await upload(
+            ids === '<NULL>' ? (service as any).NULL_MARKER : ids,
+          );
+          expect(saved).not.toHaveProperty('tax_category_ids');
+          expect(saved).toMatchObject({ name: 'Queso', base_price: 100 });
+          expect(message).toContain('solo el dueño o el contador');
+        },
+      );
+
+      it('volver a subir el mismo impuesto no avisa nada', async () => {
+        const { message } = await upload([3]);
+        expect(message).not.toContain('impuestos');
+      });
+
+      it('quien aprueba impuestos los cambia como hoy', async () => {
+        const { saved, message } = await upload([5], {
+          permissions: ['store:products:taxes:approve'],
+        });
+        expect(saved.tax_category_ids).toEqual([5]);
+        expect(message).not.toContain('impuestos');
+      });
+    });
+
     it('should handle empty products array', async () => {
       const bulkUploadDto: BulkProductUploadDto = {
         products: [],

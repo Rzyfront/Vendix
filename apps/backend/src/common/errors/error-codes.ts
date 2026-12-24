@@ -1641,6 +1641,12 @@ export const ErrorCodes = {
     devMessage:
       'Un producto solo se elimina (archiva) con la opción Eliminar: así se da de baja su inventario y queda registrado.',
   },
+  PROD_TAX_APPROVE_001: {
+    code: 'PROD_TAX_APPROVE_001',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño o el contador pueden aprobar cambios de impuestos de varios productos.',
+  },
   PROD_BULK_INITIAL_LOAD_ACK_001: {
     code: 'PROD_BULK_INITIAL_LOAD_ACK_001',
     httpStatus: 400,

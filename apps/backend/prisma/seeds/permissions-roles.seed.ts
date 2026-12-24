@@ -210,6 +210,7 @@ export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
   'store:accounting:bank_reconciliation:create',
   'store:accounting:bank_reconciliation:update',
   'store:accounting:bank_reconciliation:reopen',
+  'store:accounting:bank_reconciliation:approve_adjustments',
   'store:accounting:budgets:create',
   'store:accounting:budgets:update',
   // Activos fijos: el seed solo tiene `:write` (crea y edita; borrar es `:delete`).
@@ -232,6 +233,17 @@ export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
   // Impuestos de venta (sin :delete)
   'store:taxes:create',
   'store:taxes:update',
+  // T37.5: aprobar en lista el impuesto de los productos (Excel y Vex).
+  'store:products:taxes:approve',
+];
+
+/**
+ * T37.5 y T37.7 (Rafael, 23-dic-2026): estas aprobaciones son solo del dueño y
+ * del contador. Ni `admin` ni `manager` las reciben por sus filtros amplios.
+ */
+const OWNER_OR_ACCOUNTANT_ONLY: readonly string[] = [
+  'store:products:taxes:approve',
+  'store:accounting:bank_reconciliation:approve_adjustments',
 ];
 
 export interface SeedPermissionsResult {
@@ -703,6 +715,14 @@ export async function seedPermissionsAndRoles(
       name: 'store:products:bulk_update',
       description: 'Edición masiva de productos (preview y aplicación)',
       path: '/api/store/products/bulk-edit',
+      method: 'POST',
+    },
+    // T37.5: aprobar cambios de impuestos en lista. La edición masiva sola no basta.
+    {
+      name: 'store:products:taxes:approve',
+      description:
+        'Aprobar cambios de impuestos de varios productos (Excel, Vex y edición masiva)',
+      path: '/api/store/products/taxes/excel/apply',
       method: 'POST',
     },
 
@@ -2068,6 +2088,13 @@ export async function seedPermissionsAndRoles(
       description:
         'Escribir configuración de tienda (metadata, templates, email)',
       path: '/api/store/settings',
+      method: 'POST',
+    },
+    // T37.6: Configuración → Métodos de pago (ver la pantalla y cambiarla).
+    {
+      name: 'store:payment_methods:manage',
+      description: 'Ver y configurar los métodos de pago de la tienda',
+      path: '/api/store/payment-methods/enable/:systemMethodId',
       method: 'POST',
     },
     {
@@ -4134,6 +4161,13 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/accounting/bank-reconciliation/reconciliations/:id/reopen',
       method: 'POST',
     },
+    // T37.7: aprobar, registrar o descartar ajustes de la conciliación.
+    {
+      name: 'store:accounting:bank_reconciliation:approve_adjustments',
+      description: 'Aprobar los ajustes de la conciliación bancaria',
+      path: '/api/store/accounting/bank-reconciliation/reconciliations/:id/adjustments/approve',
+      method: 'POST',
+    },
 
     // ──── Presupuestos ────
     {
@@ -5776,7 +5810,8 @@ export async function seedPermissionsAndRoles(
       !p.name.startsWith('superadmin:users:') &&
       !isPlatformPermission(p.name) &&
       !p.name.includes('system.test') &&
-      !p.name.includes('users.impersonate'),
+      !p.name.includes('users.impersonate') &&
+      !OWNER_OR_ACCOUNTANT_ONLY.includes(p.name),
   );
   const adminSync = await syncRolePermissions(
     client,
@@ -5892,6 +5927,8 @@ export async function seedPermissionsAndRoles(
       p.name !== 'store:orders:seller:update' &&
       // QUI-1330 (P11): reabrir lo conciliado es del dueño, el administrador o el contador.
       p.name !== 'store:accounting:bank_reconciliation:reopen' &&
+      // T37.5 y T37.7: impuestos en lista y ajustes, solo dueño o contador.
+      !OWNER_OR_ACCOUNTANT_ONLY.includes(p.name) &&
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
       // (PLAN-CRM §4.1).
       p.name !== 'store:crm_campaigns:send' &&

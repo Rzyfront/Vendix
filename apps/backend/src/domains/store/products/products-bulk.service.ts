@@ -3,6 +3,7 @@ import { isAscii, isUtf8 } from 'node:buffer';
 import { v4 as uuidv4 } from 'uuid';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ProductsService } from './products.service';
+import { canApproveTaxesInContext } from './tax-review/product-tax-approval';
 import { assertVariantsAllowed } from './services/tiers-variants-exclusive.util';
 import { AccessValidationService } from '@common/services/access-validation.service';
 import { S3Service, isS3NotFoundError } from '@common/services/s3.service';
@@ -166,6 +167,9 @@ export class ProductsBulkService {
 
   private readonly INITIAL_LOAD_AS_COUNT_VARIANCE =
     'La cantidad inicial se aplicará como diferencia de conteo (count_variance): la carga inicial solo permite entradas positivas con existencia previa en 0. Se conserva el costo actual.';
+
+  private readonly TAXES_NOT_APPROVED =
+    'Los impuestos quedaron como estaban: solo el dueño o el contador pueden aprobar ese cambio.';
 
   private initialLoadLocationKey(storeId: number, sessionId: string): string {
     return `tmp/bulk-products/${storeId}/${sessionId}.initial-load.json`;
@@ -4052,6 +4056,7 @@ export class ProductsBulkService {
     }
 
     const taxBatchId = uuidv4();
+    const canApproveTaxes = canApproveTaxesInContext();
     const results: BulkUploadItemResultDto[] = [];
     let successful = 0;
     let failed = 0;
@@ -4368,6 +4373,21 @@ export class ProductsBulkService {
             productData,
           );
           const updateProductDto = this.mapToUpdateProductDto(productData);
+          if (
+            !canApproveTaxes &&
+            updateProductDto.tax_category_ids !== undefined
+          ) {
+            // T37.5: el resto de la fila se guarda; el impuesto se queda igual.
+            if (
+              await this.changesTaxes(
+                existingProduct.id,
+                updateProductDto.tax_category_ids,
+              )
+            ) {
+              rowWarnings.push(this.TAXES_NOT_APPROVED);
+            }
+            delete updateProductDto.tax_category_ids;
+          }
           resultProduct = await this.productsService.update(
             existingProduct.id,
             updateProductDto,
@@ -5123,6 +5143,22 @@ export class ProductsBulkService {
         await this.productsService.createVariant(productId, dto as any);
       }
     }
+  }
+
+  /** ¿El archivo pide un impuesto distinto del que ya tiene el producto? */
+  private async changesTaxes(
+    productId: number,
+    taxCategoryIds: number[],
+  ): Promise<boolean> {
+    const current = await this.prisma.product_tax_assignments.findMany({
+      where: { product_id: productId },
+      select: { tax_category_id: true },
+    });
+    const wanted = new Set(taxCategoryIds);
+    return (
+      current.length !== wanted.size ||
+      current.some((row) => !wanted.has(row.tax_category_id))
+    );
   }
 
   private mapToUpdateProductDto(product: BulkProductItemDto): any {

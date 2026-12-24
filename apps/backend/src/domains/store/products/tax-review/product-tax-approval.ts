@@ -1,0 +1,56 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { UserRole } from '../../../auth/enums/user-role.enum';
+
+/**
+ * T37.5: cambiar el impuesto de varios productos a la vez (Excel, Vex, edición
+ * y carga masiva) lo aprueba el dueño o el contador. `bulk_update` no basta.
+ */
+export const TAX_APPROVE_PERMISSION = 'store:products:taxes:approve';
+
+export type PermissionRequest = {
+  user?: {
+    roles?: string[];
+    permissions?: Array<{ name?: string; status?: string }>;
+  };
+};
+
+/** Permiso por nombre: `PermissionsGuard` también acepta por ruta y método. */
+export function holdsPermission(
+  request: PermissionRequest,
+  ...names: string[]
+): boolean {
+  if (request?.user?.roles?.includes(UserRole.SUPER_ADMIN)) return true;
+  return !!request?.user?.permissions?.some(
+    (row) => !!row?.name && names.includes(row.name) && row.status === 'active',
+  );
+}
+
+export function assertCanApproveTaxes(request: PermissionRequest): void {
+  if (!holdsPermission(request, TAX_APPROVE_PERMISSION)) {
+    throw new VendixHttpException(ErrorCodes.PROD_TAX_APPROVE_001);
+  }
+}
+
+/** Paso de Vex que edita un producto por su ruta (`PATCH store/products/:id`) con impuestos. */
+export function editsProductTaxes(
+  tool: string,
+  args: Record<string, any>,
+): boolean {
+  return (
+    tool === 'write_endpoint' &&
+    /^\/*(api\/)?store\/products\/[^/]+\/*$/.test(
+      String(args?.path ?? '').trim(),
+    ) &&
+    args?.body?.tax_category_ids !== undefined
+  );
+}
+
+/** Fuera del controller (Vex y cola de cargas): decide el contexto. */
+export function canApproveTaxesInContext(): boolean {
+  const context = RequestContextService.getContext();
+  return !!(
+    context?.is_super_admin ||
+    context?.permissions?.includes(TAX_APPROVE_PERMISSION)
+  );
+}

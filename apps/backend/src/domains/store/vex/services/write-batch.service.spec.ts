@@ -288,6 +288,41 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       }
     });
 
+    it('T37.5 · impuestos de varios productos en un lote: solo con permiso de aprobarlos', async () => {
+      const edit = (id: number, body: object, path = `store/products/${id}`) => ({
+        tool: 'write_endpoint',
+        arguments: { method: 'PATCH', path, body },
+        label: `Producto ${id}`,
+      });
+      const propose = async (steps: any[], permissions: string[]) => {
+        const h = build({ write_endpoint: writeTool() });
+        const res: any = await run(
+          () => h.service.propose({ conversationId: 1, goal: 'g', steps }),
+          { roles: ['admin'], permissions },
+        );
+        return { res, saved: h.createMany.mock.calls.length };
+      };
+      const admin = ['store:products:update', 'store:products:bulk_update'];
+      const taxes = [
+        edit(1, { tax_category_ids: [4] }),
+        edit(2, { tax_category_ids: [] }, '/api/store/products/2/'),
+      ];
+
+      const denied = await propose(taxes, admin);
+      expect(denied.res).toMatchObject({ refused: true, reason: 'permission_denied', step_order: 1 });
+      expect(denied.res.explanation).toContain('Solo el dueño o el contador');
+      expect(denied.saved).toBe(0);
+      expect((await propose([edit(1, { name: 'A' }), taxes[1]], admin)).res).toMatchObject({
+        refused: true,
+        step_order: 2,
+      });
+
+      expect((await propose(taxes, [...admin, 'store:products:taxes:approve'])).saved).toBe(1);
+      // Un producto suelto y los lotes sin impuestos, como hoy.
+      expect((await propose([taxes[0]], admin)).saved).toBe(1);
+      expect((await propose([edit(1, { name: 'A' }), edit(2, { name: 'B' })], admin)).saved).toBe(1);
+    });
+
     describe('FV0 · Q21/DT-54: fiscal or accounting writes Vex cannot undo', () => {
       const fiscalTools = () => ({
         ...threeTools(),
