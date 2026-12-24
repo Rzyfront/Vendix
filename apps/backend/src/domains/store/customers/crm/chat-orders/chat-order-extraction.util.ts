@@ -47,6 +47,8 @@ export interface ExtractedCustomer {
 
 export interface ChatOrderExtraction {
   lines: ExtractedLine[];
+  /** Phrases of the products over `MAX_ORDER_LINES`: said, never hidden. */
+  omitted_lines: string[];
   delivery: ExtractedDelivery;
   payments: ExtractedPayment[];
   customer: ExtractedCustomer;
@@ -56,6 +58,7 @@ export interface ChatOrderExtraction {
 export function emptyExtraction(): ChatOrderExtraction {
   return {
     lines: [],
+    omitted_lines: [],
     delivery: { type: null, address: null, city: null, phrase: null },
     payments: [],
     customer: { name: null, document: null, phone: null, email: null, phrase: null },
@@ -233,11 +236,12 @@ export function readExtraction(
   const raw = asObject(answer);
   const evidence = new Evidence(sources);
   const note = asText(raw.order_note);
+  const lines = asArray(raw.lines)
+    .map((line) => readLine(line, evidence))
+    .filter((line): line is ExtractedLine => line !== null);
   return {
-    lines: asArray(raw.lines)
-      .slice(0, MAX_ORDER_LINES)
-      .map((line) => readLine(line, evidence))
-      .filter((line): line is ExtractedLine => line !== null),
+    lines: lines.slice(0, MAX_ORDER_LINES),
+    omitted_lines: lines.slice(MAX_ORDER_LINES).map(({ phrase }) => phrase),
     delivery: readDelivery(raw.delivery, evidence),
     payments: asArray(raw.payments)
       .slice(0, 5)

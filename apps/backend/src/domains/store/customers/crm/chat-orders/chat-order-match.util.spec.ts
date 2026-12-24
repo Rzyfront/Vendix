@@ -3,6 +3,7 @@ import {
   matchAddition,
   matchScore,
   matchStatus,
+  matchText,
   rankCandidates,
 } from './chat-order-match.util';
 
@@ -102,6 +103,35 @@ describe('QUI-1312 · coincidencia entre lo que escribe el cliente y el catálog
   it('si el nombre no dice el «sin» del cliente, nunca es seguro', () => {
     expect(matchStatus(rank('yogurt griego natural alpina sin azúcar', ['Yogurt griego natural alpina']))).toBe('doubtful');
     expect(matchStatus(rank('agua', ['Agua sin gas']))).toBe('sure');
+  });
+
+  describe('productos que empiezan por lo que dijo el cliente', () => {
+    const products = (said: string, names: string[]) =>
+      rankCandidates(
+        names.map((name, index) => ({ id: index + 1, name })),
+        (item) => matchScore(said, item.name),
+        { leading: { said: matchText(said), textOf: (item) => matchText(item.name) } },
+      );
+
+    it.each([
+      ['hamburguesa', ['Pan para hamburguesa', 'Hamburguesa Clásica'], 'Hamburguesa Clásica'],
+      ['pollo', ['Arroz con pollo', 'Pollo asado entero con papas'], 'Pollo asado entero con papas'],
+      ['clásica hamburguesa', ['Pan hamburguesa clásica', 'Hamburguesa clásica de la casa'], 'Hamburguesa clásica de la casa'],
+    ])('«%s» en %j va primero «%s»', (said, names, expected) => {
+      const ranked = products(said, names);
+      expect(ranked[0].item.name).toBe(expected);
+      expect(ranked).toHaveLength(names.length);
+      expect(matchStatus(ranked)).toBe('doubtful');
+    });
+
+    it.each([
+      ['poker', ['Cerveza Poker', 'Papas']],
+      ['hamburguesa xl', ['Hamburguesa clásica', 'Combo hamburguesa XL']],
+      ['agua sin gas', ['Agua con gas', 'Botella agua sin gas']],
+      ['pan para hamburguesa', ['Pan para hamburguesa', 'Hamburguesa Clásica']],
+    ])('«%s» en %j no cambia si ninguno que empieza así dice todo lo pedido', (said, names) => {
+      expect(products(said, names)).toEqual(rank(said, names));
+    });
   });
 
   describe('adiciones', () => {

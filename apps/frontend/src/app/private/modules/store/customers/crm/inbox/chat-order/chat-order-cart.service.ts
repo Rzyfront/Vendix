@@ -30,7 +30,7 @@ import { posProductNeedsSchedule } from '../../../../pos/utils/pos-service-sched
 import { acceptsTier } from '../../../../pos/utils/customer-tier-prompt.util';
 import type { PriceTier } from '../../../../price-tiers/interfaces';
 import { PriceTierCacheService } from '../../../../price-tiers/services/price-tier-cache.service';
-import { ChatOrderLine, ChatOrderMeasure, lineNote } from './chat-order-lines.utils';
+import { ChatOrderLine, ChatOrderMeasure, ChatOrderTaken, lineNote } from './chat-order-lines.utils';
 
 export type ChatOrderIssueKind = 'product' | 'variant' | 'options' | 'measure' | 'blocked';
 
@@ -225,7 +225,7 @@ export class ChatOrderCartService {
     };
     // The cart puts the newest line first: added backwards it reads in order.
     for (const { request, lines: twins } of groups.reverse()) {
-      const notes = joinedNote(twins);
+      const notes = joinedNote(twins, (line) => lineNote(line, this.taken(line)));
       if (notes && notes.length > MAX_ITEM_NOTE) {
         block(twins, `Las notas de este producto pasan de ${MAX_ITEM_NOTE} caracteres: acórtalas.`);
         continue;
@@ -389,6 +389,14 @@ export class ChatOrderCartService {
     });
   }
 
+  /** What the order takes for the line; the rest of what was read goes to its note. */
+  taken(line: ChatOrderLine): ChatOrderTaken {
+    return {
+      product_name: this.product(line.product_id)?.name ?? null,
+      option_ids: this.chosenOptions(line).map(({ option }) => Number(option.id)),
+    };
+  }
+
   private variantOf(line: ChatOrderLine): PosProductVariant | null {
     return this.variants(line.product_id).find((v) => Number(v.id) === line.variant_id) ?? null;
   }
@@ -531,8 +539,11 @@ function joinedQuantity(request: AddToCartRequest, lines: ChatOrderLine[]): numb
 }
 
 /** «2: sin cebolla · 1: término medio» when equal products have different notes. */
-function joinedNote(lines: ChatOrderLine[]): string | undefined {
-  const notes = lines.map((line) => ({ quantity: line.quantity, note: lineNote(line) }));
+function joinedNote(
+  lines: ChatOrderLine[],
+  noteOf: (line: ChatOrderLine) => string,
+): string | undefined {
+  const notes = lines.map((line) => ({ quantity: line.quantity, note: noteOf(line) }));
   if (new Set(notes.map(({ note }) => note)).size === 1) return notes[0].note || undefined;
   return notes
     .filter(({ note }) => note)

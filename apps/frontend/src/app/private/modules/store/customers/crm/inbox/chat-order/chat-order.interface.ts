@@ -18,6 +18,8 @@ export interface ChatOrderCandidate {
   score: number;
   variant_id: number | null;
   option_ids: number[];
+  /** What the customer wrote for each of `option_ids`. */
+  matched_additions: Array<{ option_id: number; text: string }>;
   /** Add-ons the customer asked for that go to the note. */
   unmatched_additions: string[];
   /** The ones of `unmatched_additions` the product may have: the person decides. */
@@ -68,6 +70,8 @@ export interface ChatOrderDraft {
   skipped_messages: Array<{ message_id: number; types: string[] }>;
   existing_orders: ChatOrderRef[];
   lines: ChatOrderDraftLine[];
+  /** Phrases of the products that did not fit in one order. */
+  omitted_lines: string[];
   customer: ChatOrderDraftCustomer;
   delivery: ChatOrderDraftDelivery;
   payments: ChatOrderDraftPayment[];

@@ -184,6 +184,23 @@ describe('QUI-1312 · ChatOrdersService', () => {
       expect(await additionsOf(['limón'])).toEqual([[], ['limón'], []]);
     });
 
+    it('dice qué pidió el cliente por cada opción encontrada', async () => {
+      const { service } = setup();
+      const draft = await asUser(() => service.draft(5, { message_ids: [1] }, user));
+      expect(draft.lines[1].candidates[0].matched_additions).toEqual([{ option_id: 90, text: 'hielo' }]);
+    });
+
+    it('«hamburguesa» propone la hamburguesa antes que el pan para hamburguesa', async () => {
+      const { service, prisma } = setup();
+      prisma.products.findMany.mockResolvedValue([
+        { id: 30, name: 'Pan para hamburguesa', product_variants: [] },
+        { id: 31, name: 'Hamburguesa Clásica', product_variants: [] },
+      ]);
+      const draft = await asUser(() => service.draft(5, { message_ids: [1] }, user));
+      expect(draft.lines[0].candidates.map(({ product_id }) => product_id)).toEqual([31, 30]);
+      expect(draft.lines[0].status).toBe('doubtful');
+    });
+
     it('sin saldo o con la IA caída responde vacío, no error', async () => {
       const { service, ai } = setup();
       ai.run.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.AI_POOL_001));

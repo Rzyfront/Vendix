@@ -22,6 +22,10 @@ import {
  * stays under the score the screen chooses alone (65), and one that does not
  * say the «sin» of the customer is never sure.
  *
+ * «hamburguesa» is first «Hamburguesa Clásica» and then «Pan para
+ * hamburguesa»: a product that begins with what the customer said goes before
+ * the ones that only mention it (see `rankCandidates`).
+ *
  * Pure and deterministic: the same text and catalog always give the same
  * number. The AI never produces or changes it.
  */
@@ -214,16 +218,59 @@ export function matchScore(customerText: string, name: string): number {
   return createMatcher(customerText)(matchText(name));
 }
 
+/** Its first word is one the customer said. */
+const beginsWithSaid = (said: MatchText, name: MatchText): boolean =>
+  name.tokens.length > 0 && said.tokens.some((word) => isWord(word, name.tokens[0]));
+
+/**
+ * Names that only mention what the customer said stay one point under the best
+ * one that begins with it. Without such a name, or with a 100, nothing changes.
+ */
+function leadingFirst<T>(
+  scored: ScoredCandidate<T>[],
+  said: MatchText,
+  textOf: (item: T) => MatchText,
+): ScoredCandidate<T>[] {
+  const best = Math.max(
+    0,
+    ...scored
+      .filter(({ item, score }) => {
+        const name = textOf(item);
+        return (
+          score > MAX_WEAK_SCORE &&
+          beginsWithSaid(said, name) &&
+          said.tokens.every((word) => name.tokens.some((other) => isWord(word, other)))
+        );
+      })
+      .map(({ score }) => score),
+  );
+  if (!best) return scored;
+  return scored.map((candidate) =>
+    candidate.score < 100 &&
+    candidate.score >= best &&
+    !beginsWithSaid(said, textOf(candidate.item))
+      ? { ...candidate, score: best - 1 }
+      : candidate,
+  );
+}
+
 /** Best first; ties by shorter name, then alphabetical, then id: always the same order. */
 export function rankCandidates<T extends { id: number; name: string }>(
   items: readonly T[],
   scoreOf: (item: T) => number,
-  options: { min?: number; max?: number } = {},
+  options: {
+    min?: number;
+    max?: number;
+    /** Puts first the names that begin with what the customer said. */
+    leading?: { said: MatchText; textOf: (item: T) => MatchText };
+  } = {},
 ): ScoredCandidate<T>[] {
   const min = options.min ?? MIN_CANDIDATE_SCORE;
-  return items
+  const scored = items
     .map((item) => ({ item, score: scoreOf(item) }))
-    .filter((candidate) => candidate.score >= min)
+    .filter((candidate) => candidate.score >= min);
+  const { leading } = options;
+  return (leading ? leadingFirst(scored, leading.said, leading.textOf) : scored)
     .sort(
       (a, b) =>
         b.score - a.score ||

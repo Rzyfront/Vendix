@@ -229,14 +229,15 @@ export class ChatOrderLineComponent {
   protected readonly variants = computed(() => this.cart.variants(this.line().product_id));
   protected readonly measured = computed(() => this.cart.isMeasured(this.line().product_id));
   protected readonly issue = computed(() => this.priced()?.issue ?? null);
-  protected readonly toReview = computed(() => reviewRequests(this.line()));
+  private readonly taken = computed(() => this.cart.taken(this.line()));
+  protected readonly toReview = computed(() => reviewRequests(this.line(), this.taken()));
   protected readonly missing = computed(() =>
-    unmatchedRequests(this.line()).filter((text) => !this.toReview().includes(text)),
+    unmatchedRequests(this.line(), this.taken()).filter((text) => !this.toReview().includes(text)),
   );
   protected readonly note = computed(() => {
     const line = this.line();
     // As it is being typed: trimming here would eat the space between words.
-    return line.touched.includes('note') ? line.note : lineNote(line);
+    return line.touched.includes('note') ? line.note : lineNote(line, this.taken());
   });
   protected readonly hasOptions = computed(
     () => this.cart.optionGroups(this.line().product_id).length > 0 || this.issue()?.kind === 'options',

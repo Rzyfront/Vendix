@@ -189,6 +189,14 @@ export class ChatOrderModalComponent implements OnInit {
   protected readonly selectionChanged = computed(
     () => [...this.selectedIds()].sort().join() !== [...this.readIds()].sort().join(),
   );
+  /** Messages of the last reading, also when the AI could not read them. */
+  private readonly triedIds = signal<number[]>([]);
+  /** Messages were added or removed and the order was not made again with them. */
+  private readonly unreadChange = computed(
+    () =>
+      this.selectionChanged() &&
+      [...this.selectedIds()].sort().join() !== [...this.triedIds()].sort().join(),
+  );
   protected readonly canAddMessage = computed(() => this.selectedIds().length < MAX_ORDER_MESSAGES);
 
   // ── Proposal ──────────────────────────────────────────────────────────────
@@ -425,6 +433,7 @@ export class ChatOrderModalComponent implements OnInit {
       this.toast.error(parseApiError(error).userMessage);
     }
     if (seq !== this.seq) return;
+    this.triedIds.set(ids);
     if (!draft) {
       // The window opens anyway: the order can be filled by hand.
       this.draft.update((current) => current ?? emptyDraft(this.conversation().id));
@@ -850,6 +859,14 @@ export class ChatOrderModalComponent implements OnInit {
 
   /** First thing missing, in the order of the screen. */
   private firstIssue(): { section: string; text: string } | null {
+    if (this.unreadChange()) {
+      return {
+        section: 'messages',
+        text: this.selectedIds().length
+          ? 'Cambiaste los mensajes: toca «Volver a armar» antes de crear la orden.'
+          : 'Elige al menos un mensaje del cliente.',
+      };
+    }
     if (!this.lines().length) {
       return { section: 'products', text: 'Agrega al menos un producto.' };
     }
@@ -923,9 +940,13 @@ export class ChatOrderModalComponent implements OnInit {
           sale,
         }),
       );
-      if (order.replayed && [...this.unanswered].some((sent) => sent !== content)) {
+      const outdated = order.replayed && [...this.unanswered].some((sent) => sent !== content);
+      if (outdated) {
+        const next = this.restaurant.isRestaurantMode()
+          ? 'Revísala antes de enviarla a cocina.'
+          : 'Revísala.';
         this.toast.warning(
-          `La orden ${order.order_number} ya se había creado sin tus últimos cambios. Revísala.`,
+          `La orden ${order.order_number} ya se había creado sin tus últimos cambios. ${next}`,
         );
       } else {
         this.toast.success(
@@ -934,7 +955,8 @@ export class ChatOrderModalComponent implements OnInit {
             : `Orden ${order.order_number} creada`,
         );
       }
-      if (order.replayed || !isDelivery) await this.sendToKitchen(order.order_id, order.replayed);
+      // The kitchen never prepares what the person was correcting.
+      if (!outdated && (order.replayed || !isDelivery)) await this.sendToKitchen(order.order_id, order.replayed);
       if (!this.destroyed) this.created.emit(order);
     } catch (error) {
       const { errorCode, details, userMessage } = parseApiError(error);
@@ -1063,6 +1085,7 @@ function emptyDraft(conversationId: number): ChatOrderDraft {
     skipped_messages: [],
     existing_orders: [],
     lines: [],
+    omitted_lines: [],
     customer: { name: null, document: null, phone: null, email: null, phrase: null },
     delivery: { type: null, address: null, city: null, phrase: null },
     payments: [],

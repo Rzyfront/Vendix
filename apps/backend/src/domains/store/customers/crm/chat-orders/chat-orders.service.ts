@@ -53,8 +53,8 @@ export const CHAT_ORDER_PERMISSIONS = [
 ];
 
 const AI_DEADLINE_MS = 30_000;
-/** Text sent to the AI: 50 messages of a chat are far below it. */
-const MAX_SOURCE_TEXT = 4000;
+/** Text of each message sent to the AI: the longest one WhatsApp allows. */
+const MAX_SOURCE_TEXT = 4096;
 const CATALOG_PAGE = 5000;
 
 export type ChatOrderAiStatus = 'ok' | 'no_text' | 'no_balance' | 'unavailable';
@@ -187,6 +187,7 @@ export class ChatOrdersService {
         ({ order_id, order_number }) => ({ order_id, order_number }),
       ),
       lines,
+      omitted_lines: extraction.omitted_lines,
       customer: extraction.customer,
       delivery: { ...extraction.delivery, area },
       payments: extraction.payments.map((payment) => ({
@@ -379,10 +380,13 @@ export class ChatOrdersService {
       const said = matchText(wanted);
       const whole = createMatcher(wanted);
       const alone = line.variant ? createMatcher(line.product) : null;
-      const ranked = rankCandidates(catalog, (product) =>
-        alone && product.variants.length && withoutAgreement(said, product.words) !== 'opposite'
-          ? Math.max(alone(product.words), whole(product.words))
-          : whole(product.words),
+      const ranked = rankCandidates(
+        catalog,
+        (product) =>
+          alone && product.variants.length && withoutAgreement(said, product.words) !== 'opposite'
+            ? Math.max(alone(product.words), whole(product.words))
+            : whole(product.words),
+        { leading: { said, textOf: (product) => product.words } },
       );
       matched.push({ line, wanted, ranked, status: matchStatus(ranked) });
       // A big catalog never holds the other requests of the server.
@@ -415,6 +419,7 @@ export class ChatOrdersService {
           score,
           variant_id: this.matchVariant(line, wanted, item),
           option_ids: additions.option_ids,
+          matched_additions: additions.matched,
           unmatched_additions: additions.unmatched,
           review_additions: additions.review,
         };
@@ -451,23 +456,36 @@ export class ChatOrdersService {
     return exact.length === 1 ? exact[0].id : null;
   }
 
-  /** `unmatched` goes to the note; `review`: the ones of it the store may have. */
+  /**
+   * `unmatched` goes to the note; `review`: the ones of it the store may have.
+   * `matched`: what the customer wrote for each option, so the window can say
+   * it when the option does not fit in the line (limit of its group).
+   */
   private matchAdditions(
     additions: string[],
     options: Array<{ id: number; name: string }>,
-  ): { option_ids: number[]; unmatched: string[]; review: string[] } {
+  ): {
+    option_ids: number[];
+    matched: Array<{ option_id: number; text: string }>;
+    unmatched: string[];
+    review: string[];
+  } {
     const option_ids: number[] = [];
+    const matched: Array<{ option_id: number; text: string }> = [];
     const unmatched: string[] = [];
     const review: string[] = [];
     for (const addition of additions) {
       const match = matchAddition(addition, options);
       // An option is charged once: asking for it twice is also for the person.
       const repeated = match.option !== null && option_ids.includes(match.option.id);
-      if (match.option && !repeated) option_ids.push(match.option.id);
+      if (match.option && !repeated) {
+        option_ids.push(match.option.id);
+        matched.push({ option_id: match.option.id, text: addition });
+      }
       if (!match.option || match.review || repeated) unmatched.push(addition);
       if (match.review || repeated) review.push(addition);
     }
-    return { option_ids, unmatched, review };
+    return { option_ids, matched, unmatched, review };
   }
 
   private async optionsOf(storeId: number, productIds: number[]) {

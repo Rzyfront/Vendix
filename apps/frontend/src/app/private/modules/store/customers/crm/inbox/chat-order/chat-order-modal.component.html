@@ -11,7 +11,7 @@
 >
   <div class="flex flex-col gap-5" data-testid="chat-order-modal">
     <!-- Mensajes -->
-    <section class="vx-ai-surface rounded-xl p-3" aria-label="Mensajes usados">
+    <section id="chat-order-messages" class="vx-ai-surface rounded-xl p-3" aria-label="Mensajes usados">
       <div class="flex flex-wrap items-center gap-2">
         <span class="vx-ai-badge vx-ai-badge--soft">IA</span>
         <h3 class="min-w-0 flex-1 text-sm font-semibold text-[var(--color-text-primary)]">
@@ -87,6 +87,11 @@
     @if (skipped().length && !loading()) {
       <div class="rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="status" data-testid="skipped-messages">
         No se tuvo en cuenta: {{ skipped().join(', ') }}. Escucha o mira ese contenido y complétalo a mano.
+      </div>
+    }
+    @if (draft()?.omitted_lines?.length && !loading()) {
+      <div class="rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="status" data-testid="omitted-lines">
+        No cupieron todos los productos. Agrega a mano: {{ draft()!.omitted_lines.join(', ') }}.
       </div>
     }
     @if (notice(); as text) {

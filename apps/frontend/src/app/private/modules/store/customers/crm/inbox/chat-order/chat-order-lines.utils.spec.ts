@@ -7,8 +7,10 @@ import {
   paymentsIssue,
   reviewRequests,
   touch,
+  unmatchedRequests,
   withProduct,
 } from './chat-order-lines.utils';
+import type { ChatOrderLine } from './chat-order-lines.utils';
 import type { ChatOrderDraftLine } from './chat-order.interface';
 
 const draftLine = (extra: Partial<ChatOrderDraftLine> = {}): ChatOrderDraftLine => ({
@@ -22,11 +24,14 @@ const draftLine = (extra: Partial<ChatOrderDraftLine> = {}): ChatOrderDraftLine 
   status: 'doubtful',
   additions: [],
   candidates: [
-    { product_id: 1, name: 'Hamburguesa clásica', score: 86, variant_id: null, option_ids: [], unmatched_additions: [], review_additions: [] },
-    { product_id: 2, name: 'Hamburguesa doble', score: 84, variant_id: 21, option_ids: [5], unmatched_additions: ['tocineta'], review_additions: [] },
+    { product_id: 1, name: 'Hamburguesa clásica', score: 86, variant_id: null, option_ids: [], matched_additions: [], unmatched_additions: [], review_additions: [] },
+    { product_id: 2, name: 'Hamburguesa doble', score: 84, variant_id: 21, option_ids: [5], matched_additions: [{ option_id: 5, text: 'queso' }], unmatched_additions: ['tocineta'], review_additions: [] },
   ],
   ...extra,
 });
+
+/** The line takes everything that was read for it. */
+const all = (line: ChatOrderLine) => ({ product_name: null, option_ids: line.option_ids });
 
 describe('chat order lines (QUI-1312)', () => {
   it('the best option comes chosen and another one changes with a tap', () => {
@@ -34,7 +39,7 @@ describe('chat order lines (QUI-1312)', () => {
     expect(line.product_id).toBe(1);
     const other = withProduct(line, 2);
     expect([other.product_id, other.variant_id, other.option_ids]).toEqual([2, 21, [5]]);
-    expect(lineNote(other)).toBe('sin cebolla, tocineta');
+    expect(lineNote(other, all(other))).toBe('sin cebolla, tocineta');
   });
 
   it('what was not found keeps the words of the customer and has no product', () => {
@@ -46,11 +51,44 @@ describe('chat order lines (QUI-1312)', () => {
   it('an add-on to review stays in the note until the person chooses', () => {
     const [first] = draftLine().candidates;
     const line = lineFromDraft(
-      draftLine({ candidates: [{ ...first, option_ids: [5], unmatched_additions: ['doble queso'], review_additions: ['doble queso'] }] }),
+      draftLine({ candidates: [{ ...first, option_ids: [5], matched_additions: [{ option_id: 5, text: 'doble queso' }], unmatched_additions: ['doble queso'], review_additions: ['doble queso'] }] }),
     );
-    expect(reviewRequests(line)).toEqual(['doble queso']);
-    expect(lineNote(line)).toBe('sin cebolla, doble queso');
-    expect(reviewRequests({ ...line, touched: touch(line, 'options') })).toEqual([]);
+    expect(reviewRequests(line, all(line))).toEqual(['doble queso']);
+    expect(lineNote(line, all(line))).toBe('sin cebolla, doble queso');
+    expect(reviewRequests({ ...line, touched: touch(line, 'options') }, all(line))).toEqual([]);
+  });
+
+  it('an add-on found that the line does not take goes to the note and to review', () => {
+    const [first] = draftLine().candidates;
+    const line = lineFromDraft(
+      draftLine({
+        note: null,
+        candidates: [{
+          ...first,
+          option_ids: [5, 6],
+          matched_additions: [{ option_id: 5, text: 'bbq' }, { option_id: 6, text: 'rosada' }],
+        }],
+      }),
+    );
+    const taken = { product_name: 'Alitas', option_ids: [5] };
+    expect(reviewRequests(line, taken)).toEqual(['rosada']);
+    expect(lineNote(line, taken)).toBe('rosada');
+    expect(lineNote(line, { ...taken, option_ids: [] })).toBe('bbq, rosada');
+    expect(lineNote(line, all(line))).toBe('');
+  });
+
+  it('the variant the name of the product already says is not missing', () => {
+    const missing = (name: string, variant: string) =>
+      unmatchedRequests(lineFromDraft(draftLine({ variant_text: variant })), { product_name: name, option_ids: [] });
+    expect(missing('Coca Cola 1.5L', '1.5')).toEqual([]);
+    expect(missing('Coca Cola 1,5 L', '1.5l')).toEqual([]);
+    expect(missing('Pizza Grande', 'grande')).toEqual([]);
+    expect(missing('Coca Cola 1.5L', '5')).toEqual(['5']);
+    expect(missing('Coca Cola 2.5L', '1.5')).toEqual(['1.5']);
+    expect(missing('Camiseta', 'M')).toEqual(['M']);
+    expect(missing('Agua con gas', 'sin gas')).toEqual(['sin gas']);
+    expect(missing('Agua sin gas', 'con gas')).toEqual(['con gas']);
+    expect(missing('Agua sin gas', 'gas')).toEqual(['gas']);
   });
 
   it('a new reading keeps what the person changed and updates the rest', () => {
@@ -61,7 +99,7 @@ describe('chat order lines (QUI-1312)', () => {
     expect(merged.quantity).toBe(3);
     expect(merged.phrase).toBe('mejor tres');
     expect(merged.product_id).toBe(2);
-    expect(lineNote(merged)).toBe('bien asada');
+    expect(lineNote(merged, all(merged))).toBe('bien asada');
   });
 
   it('a quantity typed by hand wins over the new reading', () => {

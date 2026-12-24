@@ -75,6 +75,17 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     expect(half).toMatchObject({ quantity: 1, note: 'Pidió 0,5' });
   });
 
+  it('los productos que pasan del máximo se dicen con su frase', () => {
+    const phrases = Array.from({ length: 43 }, (_, index) => `producto ${index + 1}`);
+    const result = readExtraction(
+      { lines: phrases.map((phrase) => ({ phrase, product: phrase, quantity: 1 })) },
+      sources(phrases.join(', ')),
+    );
+    expect(result.lines).toHaveLength(40);
+    expect(result.omitted_lines).toEqual(['producto 41', 'producto 42', 'producto 43']);
+    expect(readExtraction({}, texts).omitted_lines).toEqual([]);
+  });
+
   it('los mensajes viajan como datos, sin nada más de la conversación', () => {
     expect(JSON.parse(buildExtractionInput(texts))).toEqual({
       messages: texts.map(({ message_id, text }) => ({ message_id, text })),

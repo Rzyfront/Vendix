@@ -115,30 +115,76 @@ export function withProduct(line: ChatOrderLine, productId: number): ChatOrderLi
   };
 }
 
-/** What the customer asked for and the chosen product cannot represent. */
-export function unmatchedRequests(line: ChatOrderLine): string[] {
+/** What the order really takes for a line: its product and its add-ons. */
+export interface ChatOrderTaken {
+  product_name: string | null;
+  option_ids: number[];
+}
+
+/** «1.5L», «1,5 l» and «1.5» as comparable words. */
+const nameWords = (text: string): string[] =>
+  norm(text)
+    .replace(/(\d),(\d)/g, '$1.$2')
+    .replace(/(\d) (?=(?:ml|l|lt|g|gr|kg|oz|cm)\b)/g, '$1')
+    .split(/[^a-z0-9.ñ]+/)
+    .map((word) => word.replace(/^\.+|\.+$/g, ''))
+    .filter(Boolean);
+
+/** The words together and in order; «gas» is not in «Agua sin gas». */
+function nameSays(name: string | null, text: string): boolean {
+  const wanted = nameWords(text);
+  const words = nameWords(name ?? '');
+  const same = (asked: string, word: string) =>
+    asked === word ||
+    (/^\d+(\.\d+)?$/.test(asked) && word.startsWith(asked) && /^[a-z]+$/.test(word.slice(asked.length)));
+  return (
+    wanted.length > 0 &&
+    words.some(
+      (_, at) => words[at - 1] !== 'sin' && wanted.every((word, index) => same(word, words[at + index] ?? '')),
+    )
+  );
+}
+
+/**
+ * Add-ons the store has but the line does not take: over the limit of their
+ * group, not sold with this product or not visible for this person.
+ */
+function droppedAdditions(line: ChatOrderLine, taken: ChatOrderTaken): string[] {
+  const candidate = line.candidates.find((c) => c.product_id === line.product_id);
+  return (candidate?.matched_additions ?? [])
+    .filter(({ option_id }) => !taken.option_ids.includes(option_id))
+    .map(({ text }) => text);
+}
+
+/** What the customer asked for and the line does not represent. */
+export function unmatchedRequests(line: ChatOrderLine, taken: ChatOrderTaken): string[] {
   if (line.touched.includes('options')) return [];
   const candidate = line.candidates.find((c) => c.product_id === line.product_id);
+  const variant = line.variant_id === null ? line.variant_text : null;
   return [
-    ...(line.variant_text && line.variant_id === null ? [line.variant_text] : []),
-    ...(candidate ? candidate.unmatched_additions : line.additions),
+    ...new Set([
+      ...(variant && !nameSays(taken.product_name, variant) ? [variant] : []),
+      ...(candidate ? candidate.unmatched_additions : line.additions),
+      ...droppedAdditions(line, taken),
+    ]),
   ];
 }
 
-/** Of those, the add-ons the product may have: which one or how many is not clear. */
-export function reviewRequests(line: ChatOrderLine): string[] {
+/** Of those, the add-ons the product may have: the person decides. */
+export function reviewRequests(line: ChatOrderLine, taken: ChatOrderTaken): string[] {
   if (line.touched.includes('options')) return [];
-  return line.candidates.find((c) => c.product_id === line.product_id)?.review_additions ?? [];
+  const candidate = line.candidates.find((c) => c.product_id === line.product_id);
+  return [...new Set([...(candidate?.review_additions ?? []), ...droppedAdditions(line, taken)])];
 }
 
 /**
  * Note of the line: the one of the person as typed; otherwise what was read
  * plus what the product could not represent, so nothing asked gets lost.
  */
-export function lineNote(line: ChatOrderLine): string {
+export function lineNote(line: ChatOrderLine, taken: ChatOrderTaken): string {
   if (line.touched.includes('note')) return line.note.trim();
   const note = line.note.trim();
-  const missing = unmatchedRequests(line).filter((text) => !norm(note).includes(norm(text)));
+  const missing = unmatchedRequests(line, taken).filter((text) => !norm(note).includes(norm(text)));
   return [note, ...missing].filter(Boolean).join(', ');
 }
 

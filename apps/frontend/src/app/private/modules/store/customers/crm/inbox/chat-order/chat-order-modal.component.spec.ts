@@ -118,6 +118,7 @@ const candidate = (id: number, name: string, score: number) => ({
   score,
   variant_id: null,
   option_ids: [],
+  matched_additions: [],
   unmatched_additions: [],
   review_additions: [],
 });
@@ -153,6 +154,7 @@ const draftOf = (extra: Partial<ChatOrderDraft> = {}): ChatOrderDraft => ({
       candidates: [candidate(102, 'Coca-Cola 400', 88), candidate(103, 'Coca-Cola 1.5 L', 86)],
     },
   ],
+  omitted_lines: [],
   customer: { name: null, document: null, phone: null, email: null, phrase: null },
   delivery: { type: 'delivery', address: 'calle 10 #5-20', city: null, phrase: 'a la calle 10 #5-20' },
   payments: [{ method: 'Nequi', amount: null, phrase: 'pago con Nequi', store_payment_method_id: 7 }],
@@ -199,6 +201,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let orderExtra: Record<string, unknown>;
   let addresses: Array<Record<string, unknown>>;
   let promotions: jasmine.Spy;
+  let optionGroups: jasmine.Spy;
   const catalog = [
     product(101, 'Hamburguesa', 20000, { product_type: 'prepared', track_inventory: false }),
     product(102, 'Coca-Cola 400', 5000),
@@ -216,6 +219,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     ];
     orderExtra = {};
     addresses = [];
+    optionGroups = jasmine.createSpy('getGroupsForProduct').and.returnValue(of([]));
     promotions = jasmine.createSpy('getActivePromotions').and.returnValue(of({ data: [] }));
     inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
     inbox.orderDraft.and.returnValue(of(draftOf()));
@@ -275,7 +279,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
           },
         },
         { provide: PosScaleService, useValue: {} },
-        { provide: PosProductOptionsService, useValue: { getGroupsForProduct: () => of([]) } },
+        { provide: PosProductOptionsService, useValue: { getGroupsForProduct: optionGroups } },
         {
           provide: PosPaymentService,
           useValue: {
@@ -692,6 +696,88 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     await press('confirm-duplicate');
     expect(sent().confirm_duplicate).toBeTrue();
     expect(created.length).toBe(1);
+  });
+
+  describe('add-ons found that do not fit in the line', () => {
+    const option = (id: number, name: string) => ({ id, name, price_delta: 0 });
+    const SAUCES = {
+      id: 1, name: 'Salsas', min_select: 0, max_select: 1, is_required: false, scope: 'per_unit',
+      options: [option(5, 'BBQ'), option(6, 'Rosada')],
+    };
+    const [burger] = draftOf().lines;
+
+    beforeEach(() => {
+      settings = { product_options: { enabled: true } };
+      const matched_additions = [{ option_id: 5, text: 'bbq' }, { option_id: 6, text: 'rosada' }];
+      inbox.orderDraft.and.returnValue(
+        of(draftOf({
+          lines: [{
+            ...burger,
+            additions: ['bbq', 'rosada'],
+            candidates: [{ ...burger.candidates[0], option_ids: [5, 6], matched_additions }],
+          }],
+        })),
+      );
+    });
+    const notes = () => (sent().sale['items'] as Array<{ notes?: string }>).map((item) => item.notes);
+
+    it('the one over the limit of the group is said and goes in the note', async () => {
+      optionGroups.and.returnValue(of([SAUCES]));
+      await open();
+      expect(text('line-options')).toContain('BBQ');
+      expect(text('line-review-additions')).toContain('rosada');
+      expect(text('line-review-additions')).not.toContain('bbq');
+      await press('create-order');
+      expect(notes()).toEqual(['sin cebolla, rosada']);
+    });
+
+    it('all of them when the window has no groups for the product', async () => {
+      await open();
+      expect(text('line-review-additions')).toContain('bbq, rosada');
+      await press('create-order');
+      expect(notes()).toEqual(['sin cebolla, bbq, rosada']);
+    });
+
+    it('nothing is said when all fit', async () => {
+      optionGroups.and.returnValue(of([{ ...SAUCES, max_select: 2 }]));
+      await open();
+      expect(all('line-review-additions').length).toBe(0);
+      await press('create-order');
+      expect(notes()).toEqual(['sin cebolla']);
+    });
+  });
+
+  it('messages added and not read stop the order until it is made again', async () => {
+    await open();
+    await press('edit-messages');
+    document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
+    await settle();
+    await press('create-order');
+    expect(inbox.createOrder).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('Volver a armar'));
+    await press('read-again');
+    await press('create-order');
+    expect(sent().message_ids).toEqual([1, 2, 3, 4]);
+  });
+
+  it('an order made before the last changes does not go to the kitchen', async () => {
+    restaurant.isRestaurantMode.and.returnValue(true);
+    await open();
+    await press('delivery-pickup');
+    inbox.createOrder.and.returnValue(throwError(() => ({ status: 0 })));
+    await press('create-order');
+    inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: true }));
+    await press('line-candidate', 1);
+    await press('create-order');
+    expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('antes de enviarla a cocina'));
+    expect(restaurant.fireOrderItems).not.toHaveBeenCalled();
+    expect(created.length).toBe(1);
+  });
+
+  it('the products that did not fit are named', async () => {
+    inbox.orderDraft.and.returnValue(of(draftOf({ omitted_lines: ['tres jabones', 'dos escobas'] })));
+    await open();
+    expect(text('omitted-lines')).toContain('tres jabones, dos escobas');
   });
 
   it('voice notes and images are named as not read', async () => {
