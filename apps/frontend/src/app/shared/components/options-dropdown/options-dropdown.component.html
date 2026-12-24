@@ -102,7 +102,7 @@
       [attr.aria-label]="adaptive() ? 'Filtros' : null"
       [style.max-width.px]="adaptive() ? null : panelMaxWidth()"
       [style.top.px]="adaptive() ? panelBox()?.top : null"
-      [style.left.px]="adaptive() ? panelBox()?.left : null"
+      [style.--panel-left.px]="adaptive() ? panelBox()?.left : null"
       [style.width.px]="adaptive() ? panelBox()?.width : null"
       [style.max-height.px]="adaptive() ? panelBox()?.maxHeight : null"
       (click)="$event.stopPropagation()"

@@ -1,95 +1,62 @@
+import { Component, computed, input, linkedSignal, output } from '@angular/core';
+
 import {
-  Component,
-  input,
-  output,
-  signal,
-  model,
-  computed,
-  DestroyRef,
-  inject,
-} from '@angular/core';
-import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { toLocalDateString, toUTCDateString } from '../../utils/date.util';
+  DateRangeFilter,
+  DateRangeFilterComponent,
+} from '../date-range-filter/date-range-filter.component';
+import { DatePresetRange } from '../../utils/date-range-presets.util';
 
 export interface DateRange {
   from: string | null;
   to: string | null;
 }
 
+/**
+ * Rango de días opcional para pantallas que manejan `{ from, to }`. Es el
+ * calendario de `<vendix-date-range-filter>` con esa forma de datos: siempre
+ * emite los dos extremos, o los dos en `null` al limpiar.
+ */
 @Component({
   selector: 'app-date-range-picker',
   standalone: true,
-  imports: [ReactiveFormsModule],
+  imports: [DateRangeFilterComponent],
   template: `
-    <div class="flex flex-col md:flex-row gap-2 items-center" [formGroup]="rangeForm">
-      <div class="flex flex-col gap-1">
-        <label class="text-xs font-medium text-gray-500">Desde</label>
-        <input
-          type="date"
-          formControlName="from"
-          class="px-3 py-2 border border-border rounded-button bg-surface text-text text-sm focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary transition-shadow"
-          [max]="rangeForm.get('to')?.value || undefined"
-        />
-      </div>
-      <div class="flex flex-col gap-1">
-        <label class="text-xs font-medium text-gray-500">Hasta</label>
-        <input
-          type="date"
-          formControlName="to"
-          class="px-3 py-2 border border-border rounded-button bg-surface text-text text-sm focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary transition-shadow"
-          [min]="rangeForm.get('from')?.value || undefined"
-        />
-      </div>
-      @if (showClear() && hasValue()) {
-        <button
-          type="button"
-          (click)="clear()"
-          class="mt-5 px-3 py-2 text-sm text-gray-500 hover:text-gray-700 hover:bg-gray-50 rounded-button transition-colors"
-        >
-          Limpiar
-        </button>
-      }
-    </div>
+    <vendix-date-range-filter
+      [value]="value()"
+      [calendar]="true"
+      [presetRange]="presetRange()"
+      [emptyWhenUnset]="showClear() || !value()"
+      (valueChange)="onChange($event)"
+    ></vendix-date-range-filter>
   `,
 })
 export class DateRangePickerComponent {
   readonly initialFrom = input<string | null>(null);
   readonly initialTo = input<string | null>(null);
   readonly showClear = input<boolean>(true);
+  readonly presetRange = input<DatePresetRange>('toDate');
 
   readonly dateRangeChange = output<DateRange>();
 
-  readonly rangeForm: FormGroup;
-  private destroyRef = inject(DestroyRef);
+  private readonly range = linkedSignal<DateRangeFilter | undefined>(() => {
+    const start_date = this.initialFrom() ?? '';
+    const end_date = this.initialTo() ?? '';
+    return start_date || end_date
+      ? { start_date, end_date, preset: 'custom' }
+      : undefined;
+  });
+  protected readonly value = computed(() => this.range());
 
-  constructor() {
-    this.rangeForm = new FormGroup({
-      from: new FormControl(this.initialFrom()),
-      to: new FormControl(this.initialTo()),
+  protected onChange(range: DateRangeFilter): void {
+    const empty = !range.start_date && !range.end_date;
+    this.range.set(empty ? undefined : range);
+    this.dateRangeChange.emit({
+      from: range.start_date || null,
+      to: range.end_date || null,
     });
-
-    this.rangeForm.valueChanges
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((value) => {
-        this.dateRangeChange.emit({
-          from: value.from,
-          to: value.to,
-        });
-      });
-  }
-
-  hasValue(): boolean {
-    const from = this.rangeForm.get('from')?.value;
-    const to = this.rangeForm.get('to')?.value;
-    return !!(from || to);
   }
 
   clear(): void {
-    this.rangeForm.reset({ from: null, to: null });
-  }
-
-  setRange(from: string | null, to: string | null): void {
-    this.rangeForm.setValue({ from, to });
+    this.onChange({ start_date: '', end_date: '', preset: 'custom' });
   }
 }
