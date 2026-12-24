@@ -34,6 +34,12 @@ import {
 } from '../../../inventory/interfaces';
 import { PurchaseOrderStats } from './purchase-order-stats.component';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  urlDate,
+  urlOneOf,
+} from '../../../../../../shared/services/list-url-state.service';
 import { PurchaseOrderPrintService } from '../services/purchase-order-print.service';
 import {
   PURCHASE_ORDER_SORT_DEFAULT,
@@ -45,6 +51,16 @@ import {
   parseSortValue,
   saveSortPreference,
 } from '../utils/purchase-order-sort.util';
+
+/** QUI-1331 — lo que se conserva al abrir una orden y volver. El orden ya se guarda aparte. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/orders/purchase-orders',
+  rules: {
+    status: urlOneOf(['draft', 'ordered', 'partial', 'received', 'cancelled']),
+    start_date: urlDate(),
+    end_date: urlDate(),
+  },
+};
 
 @Component({
   selector: 'app-purchase-order-list',
@@ -64,6 +80,7 @@ export class PurchaseOrderListComponent {
   private printService = inject(PurchaseOrderPrintService);
   private router = inject(Router);
   private destroyRef = inject(DestroyRef);
+  private listUrl = inject(ListUrlStateService);
 
   readonly viewOrder = output<PurchaseOrder>();
   readonly create = output<void>();
@@ -310,11 +327,33 @@ export class PurchaseOrderListComponent {
     private dialogService: DialogService,
     private toastService: ToastService,
   ) {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm = search;
+    this.filters.page = page;
+    this.applyFilterValues(values);
     // Hidratar el orden desde el caché del cliente ANTES del primer load, para
     // no disparar dos peticiones (una con el default y otra con la preferencia).
     this.applySortValue(loadSortPreference() ?? PURCHASE_ORDER_SORT_DEFAULT);
     this.loadOrders();
     this.loadSuppliers();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
+    this.filterValues = values;
+    this.selectedStatus = (values['status'] as string) || '';
+    const start_date = (values['start_date'] as string) || '';
+    const end_date = (values['end_date'] as string) || '';
+    this.dateRange = start_date && end_date ? { start_date, end_date } : null;
+  }
+
+  /** Deja los filtros en la URL y recarga la lista. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm,
+      page: this.filters.page,
+      values: this.filterValues,
+    });
+    this.loadOrders();
   }
 
   /**
@@ -469,22 +508,18 @@ export class PurchaseOrderListComponent {
 
   onPageChange(page: number): void {
     this.filters.page = page;
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   // Filter event handlers
   onSearchChange(term: string): void {
     this.searchTerm = term;
     this.filters.page = 1;
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
-    this.filterValues = values;
-    this.selectedStatus = (values['status'] as string) || '';
-    const start_date = (values['start_date'] as string) || '';
-    const end_date = (values['end_date'] as string) || '';
-    this.dateRange = start_date && end_date ? { start_date, end_date } : null;
+    this.applyFilterValues(values);
 
     // El sort viaja como un filtro más. "Limpiar" individual lo deja en null,
     // por eso se cae al default en vez de mandar un sort_by vacío al backend.
@@ -497,7 +532,7 @@ export class PurchaseOrderListComponent {
     }
 
     this.filters.page = 1;
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   clearFilters(): void {
@@ -510,7 +545,7 @@ export class PurchaseOrderListComponent {
     this.applySortValue(PURCHASE_ORDER_SORT_DEFAULT);
     saveSortPreference(PURCHASE_ORDER_SORT_DEFAULT);
     this.filters.page = 1;
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {

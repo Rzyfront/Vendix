@@ -120,6 +120,26 @@ describe('Pagos · páginas con el asistente apagado o encendido (R2 P2-1)', () 
     expect(on.columns().map((c) => c.key)).toContain('match');
   });
 
+  it('list reopens with the filters of the URL and drops a bank account that no longer exists (QUI-1331)', () => {
+    const api = apiWith(false);
+    const queryParams = { search: 'ana', state: 'succeeded', date_from: '2026-12-01T08:00', bank_account_id: '99', page: '3' };
+    Object.assign(router, { routerState: { snapshot: { root: { queryParams } } } });
+    TestBed.configureTestingModule({ imports: [PaymentsListPageComponent], providers: providers(api, router) }).overrideComponent(
+      PaymentsListPageComponent,
+      { set: { imports: [], schemas: [NO_ERRORS_SCHEMA] } },
+    );
+    const fixture = TestBed.createComponent(PaymentsListPageComponent);
+    fixture.detectChanges();
+
+    expect(api.list.calls.first().args[0]).toEqual(
+      jasmine.objectContaining({ search: 'ana', state: ['succeeded', 'captured'], date_from: '2026-12-01T08:00', page: 3 }),
+    );
+    expect(api.list.calls.mostRecent().args[0]?.bank_account_id ?? []).toEqual([]);
+    expect(router.navigate.calls.mostRecent().args[1]?.queryParams).toEqual(
+      jasmine.objectContaining({ search: 'ana', state: ['succeeded'], bank_account_id: null }),
+    );
+  });
+
   it('opening a payment from the queue remembers the tab for «Volver»', () => {
     const page = queue(true);
     page.open(row());

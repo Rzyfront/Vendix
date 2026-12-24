@@ -1,0 +1,23 @@
+# Filtros en las listas del panel (T6, segunda parte)
+Objetivo: llevar el panel adaptable, los selectores con búsqueda y el calendario con hora a las listas de Vendix. Rama `todo/filtros-app`, un PR a `develop`. Tests: `npm run buildcheck:test -- src/<ruta>.spec.ts` y karma con `--include`, siempre con `heavy-lock.sh`.
+
+## Specs
+Historia: Como administrador de una tienda, quiero filtrar cualquier lista con un panel corto, selectores con búsqueda y un rango «Desde – Hasta» con hora, para encontrar justo los registros de ese momento.
+- S1. «cuando son pocos, una columna; cuando son varios, dos o tres columnas en un viewport»: toda lista con filtros usa el panel adaptable; pantalla completa en celular.
+- S2. «en los filtros rápidos tener selectores con búsqueda bien definidos»: los selectores con más de 8 opciones traen buscador.
+- S3. «selección de rangos de fecha inicial y final [...] con hora inicial y hora final»: las listas con fecha usan el calendario de rango. Hora solo donde el dato tiene hora; si es una fecha sin hora, días completos.
+- S4. «El servidor debe filtrar de verdad por hora donde aplique», en la zona de la tienda y con el último día incluido.
+- S5. «Los filtros se conservan al volver (QUI-1331)».
+- S6. «No agregues filtros que nadie pidió» y «CERO regresiones»: valores por defecto, filtros guardados y enlaces de antes siguen funcionando.
+
+## Tasks
+- [x] T1 (S1, S2) piezas comunes: barra de listas, posición en tableta, rangos con un solo extremo. Inline. `dfed4b00b9`
+- [x] T2 (S4) ayuda común del servidor `localInstantFilter` y listas que comparaban en UTC. Inline. `0807583ddd`
+- [x] T3 (S3) listas con fecha: calendario. Inline. `adb0fd2652`
+- [x] T4 (S5) Compras, Pagos y Clientes conservan los filtros al volver del detalle (`ListUrlStateService`). Inline.
+- [x] T5 pruebas y CI. Inline.
+
+## Log
+- L1 (23-dic): encargo `filtros-app` (T6 de DECISIONES.md); las piezas compartidas vienen de #2095.
+- L2: S5 ya se cumplía en Productos y Órdenes (URL) y en Facturas y Asientos (estado en memoria). Producción de planta queda igual: su prueba fija que solo la planta va en el enlace (QUI-1065).
+- L3: no se probó en pantalla; el servidor de desarrollo está prohibido en este encargo.

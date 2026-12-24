@@ -48,6 +48,7 @@
       itemsName="pagos"
       placeholder="Cliente, orden, referencia o valor"
       searchLabel="Buscar pagos"
+      [searchValue]="initialSearch"
       [debounceTime]="500"
       (searchChange)="onSearch($event)"
       [showOptions]="false"
