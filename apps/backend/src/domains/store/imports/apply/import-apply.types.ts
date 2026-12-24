@@ -2,6 +2,7 @@ import type {
   ApplyCtx,
   ApplyRowEffect,
   ApplyRowResult,
+  DerivedTargetRow,
   ImportJobSnapshot,
   ImportTargetHandler,
   ImportValidateScope,
@@ -136,6 +137,23 @@ export interface ImportApplyRowResult extends ApplyRowResult {
   /** Movement really applied (`initial_stock` over stock → `stock_count`). */
   movement?: MovementKind;
   warnings?: string[];
+  /**
+   * Every record the row wrote, already captured (`before`, `after`,
+   * `after_hash`): the runner stores them as they come and builds no item of
+   * its own for the row. Empty = the row wrote over a record that already has
+   * its item in this run.
+   */
+  items?: ImportApplyRowItem[];
+}
+
+/** One `import_run_items` row the handler already captured. */
+export interface ImportApplyRowItem {
+  entity: string;
+  entity_id: number;
+  action: 'created' | 'updated';
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  after_hash: string | null;
 }
 
 /**
@@ -172,7 +190,10 @@ export interface ImportApplyPageCtx extends ApplyCtx {
   options: {
     /** `true` when the run resumes after an approval wait. */
     approval: boolean;
-    /** Movement of the table (`null` = by row action). */
+    /**
+     * Movement of the table (`null` = by row action). On the stock rows a
+     * Products table derives, the movement of its «Cantidad» column.
+     */
     movement: MovementKind | null;
     /** Resolved decision cards of the table, by kind. */
     decisions: Partial<Record<string, string>>;
@@ -281,9 +302,94 @@ export interface ImportApplyRowError {
   http_status?: number;
 }
 
+/** Staging field whose value a Products table hands to the stock target. */
+export const STOCK_QUANTITY_FIELD = 'stock_quantity';
+
+const COLUMN_STOCK_MOVEMENTS: readonly MovementKind[] = ['initial_stock', 'stock_count', 'stock_adjustment'];
+
+/**
+ * Movement of the quantity column (`column_map[].movement`, card
+ * `column_movement`, §5.3.2 b); `null` when nobody chose it, or when two
+ * columns disagree: the stock target then writes nothing.
+ */
+export function stockColumnMovement(columnMap: unknown): MovementKind | null {
+  if (!Array.isArray(columnMap)) return null;
+  const found = new Set<MovementKind>();
+  for (const entry of columnMap as { field?: unknown; movement?: MovementKind }[]) {
+    if (entry?.field !== STOCK_QUANTITY_FIELD) continue;
+    if (entry.movement && COLUMN_STOCK_MOVEMENTS.includes(entry.movement)) found.add(entry.movement);
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+
+/** Code of the notice of a row whose record was saved without its stock (§18.1). */
+export const IMPORT_STOCK_NOT_LOADED = 'stock_not_loaded';
+
+/** Why the stock of a saved row was not loaded. */
+export interface ImportStockNotLoaded {
+  row_id: number;
+  /** `multi_variant_cell`, `variants_without_quantity` or the code of the stock target. */
+  reason: string;
+  message: string;
+}
+
+/** Entity of the variant items of a product row. */
+const IMPORT_VARIANT_ENTITY = 'product_variants';
+
+const quantityOf = (row: ImportStagingRow): number | null => {
+  const value = row.data[STOCK_QUANTITY_FIELD];
+  if (value === null || value === undefined || String(value).trim() === '') return null;
+  const quantity = Number(value);
+  return Number.isFinite(quantity) ? quantity : null;
+};
+
+/**
+ * Rows that created a record and carry a quantity the handler could not give
+ * to anyone: one cell with several variants («S;M;L»), or a product whose
+ * variants bring no quantity. The parent of variants with their own quantity
+ * is not one of them: its stock is theirs.
+ */
+export function rowsWithoutStockOwner(
+  rows: readonly ImportStagingRow[],
+  results: readonly ImportApplyRowResult[],
+  derived: readonly DerivedTargetRow[],
+): ImportStockNotLoaded[] {
+  const byRow = new Map(results.map((r) => [Number(r.row_id), r]));
+  const emitted = new Set(derived.map((d) => d.row_id));
+  const groupOf = (row: ImportStagingRow) => row.group_key ?? row.row_ref;
+  const out: ImportStockNotLoaded[] = [];
+  for (const row of rows) {
+    const result = byRow.get(row.id);
+    if (result?.status !== 'created' || emitted.has(row.id) || !((quantityOf(row) ?? 0) > 0)) continue;
+    const variants = (result.items ?? []).filter((item) => item.entity === IMPORT_VARIANT_ENTITY).length;
+    if (variants > 1) {
+      out.push({
+        row_id: row.id,
+        reason: 'multi_variant_cell',
+        message: 'la fila trae varias variantes en una celda y no se sabe de cuál es la cantidad',
+      });
+      continue;
+    }
+    const variantsBringTheirs = rows.some(
+      (other) => other.id !== row.id && groupOf(other) === groupOf(row) && quantityOf(other) !== null,
+    );
+    if (variantsBringTheirs) continue;
+    out.push({
+      row_id: row.id,
+      reason: 'variants_without_quantity',
+      message: 'el producto tiene variantes y la cantidad no dice de cuál es',
+    });
+  }
+  return out;
+}
+
 /** `import_tables.apply_cursor` (§4.6). */
 export interface ImportApplyCursor {
-  /** Last staging row id applied (rows are walked by ascending id). */
+  /**
+   * First row of the last group applied: groups are walked by the id of their
+   * first row, so a row further down the sheet that belongs to an applied
+   * group is applied too.
+   */
   last_row_id: string | null;
   /**
    * Pages committed with at least one written record: the guard's
@@ -326,6 +432,12 @@ export const IMPORT_APPLY_TABLE_ROLLED_BACK: ImportApplyRowError = {
 export const IMPORT_APPLY_TABLE_FAILED: ImportApplyRowError = {
   code: 'IMPORT_ROW_INVALID',
   message: 'No se pudo cargar esta tabla.',
+};
+
+/** Rows whose own product row has an error: without it they have no parent. */
+export const IMPORT_APPLY_HEAD_REJECTED: ImportApplyRowError = {
+  code: 'IMPORT_ROW_INVALID',
+  message: 'No se cargó: la fila de su producto tiene un error. Corrígela y vuelve a intentar las dos.',
 };
 
 /** The 403 a table gets when the person lost its «Cargar» permission. */

@@ -183,7 +183,14 @@ interface World {
   load(
     movement: MovementKind,
     rows: Record<string, unknown>[],
-    options?: { appliedAt?: Date; statuses?: ImportStagingRow['status'][] },
+    options?: {
+      appliedAt?: Date;
+      statuses?: ImportStagingRow['status'][];
+      /** Target of the table the rows come from (default: stock). */
+      target?: string;
+      /** `ctx.options.movement`, as the runner hands it over. */
+      handed?: MovementKind | null;
+    },
   ): Promise<{ results: InventoryApplyRowResult[]; items: ImportRunItem[] }>;
   revert(items: ImportRunItem[], revertPublicId?: string): ReturnType<InventoryAdjustmentsImportTarget['revert']>;
   newRevert(): Promise<string>;
@@ -313,7 +320,7 @@ async function world(
       })) as number,
     load: async (movement, rows, opts = {}) => {
       await tx.$executeRaw(
-        Prisma.sql`UPDATE import_tables SET movement = ${movement}, target_key = 'inventory_adjustments'
+        Prisma.sql`UPDATE import_tables SET movement = ${movement}, target_key = ${opts.target ?? 'inventory_adjustments'}
           WHERE id = ${run.table_id} AND store_id = ${store.store_id}`,
       );
       const staging: ImportStagingRow[] = rows.map((data, i) => ({
@@ -343,6 +350,7 @@ async function world(
             permissions: [],
             request_id: `import-${run.public_id}`,
           },
+          ...('handed' in opts ? { options: { movement: opts.handed } } : {}),
         }),
       );
       // Persist items and effects as the runner (u2-05) does.
@@ -627,6 +635,34 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         ['error', 'negative_stock'],
       ]);
       expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(2);
+    });
+  });
+
+  it('rows a Products table derives use the movement the runner hands over, never the one of that table', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const [derivedSku, ownSku] = [`SKU-${uid()}`, `SKU-${uid()}`];
+      const derivedId = await w.product({ sku: derivedSku });
+      const ownId = await w.product({ sku: ownSku });
+      await w.stock(ownId, 5, 10);
+      const initial = await w.load('create' as MovementKind, [{ sku: derivedSku, quantity: 7 }], {
+        target: 'products',
+        handed: 'initial_stock',
+      });
+      expect(initial.results).toEqual([expect.objectContaining({ status: 'created', movement: 'initial_stock' })]);
+      expect(num((await stockOf(w, derivedId)).quantity_on_hand)).toBe(7);
+
+      // Fail closed without it, even when the products table carries one of stock.
+      for (const handed of [undefined, null, 'create' as MovementKind]) {
+        const closed = await w.load('stock_count', [{ sku: ownSku, quantity: 9 }], { target: 'products', handed });
+        expect(closed.results[0].error?.code).toBe('invalid_movement');
+      }
+      expect(num((await stockOf(w, ownId)).quantity_on_hand)).toBe(5);
+
+      // A stock table keeps reading its own, whatever the context says.
+      const own = await w.load('stock_count', [{ sku: ownSku, quantity: 3 }], { handed: 'stock_adjustment' });
+      expect(own.results).toEqual([expect.objectContaining({ status: 'created', movement: 'stock_count' })]);
+      expect(num((await stockOf(w, ownId)).quantity_on_hand)).toBe(3);
     });
   });
 

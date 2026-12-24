@@ -225,11 +225,13 @@ class MemoryApplyStore {
         if (patch.status) t.status = patch.status;
         if (patch.cursor) t.cursor = { ...patch.cursor };
       }),
-      pageRows: jest.fn(async (_db, storeId, runId, tableId, afterId, limit) => {
-        const t = findTable(storeId, runId, tableId);
-        if (!t) return [];
+      // Every row is its own group here: a page is the next `limit` rows.
+      pageGroups: jest.fn(async (_db, storeId, runId, tableId, afterId, limit) => {
         const after = afterId ? BigInt(afterId) : 0n;
-        return t.rows.filter((r) => BigInt(r.id) > after).slice(0, limit);
+        const ahead = (findTable(storeId, runId, tableId)?.rows ?? []).filter((r) => BigInt(r.id) > after);
+        const rows = ahead.slice(0, limit);
+        if (rows.length === 0) return null;
+        return { rows, last_row_id: String(rows[rows.length - 1].id), last: ahead.length < limit };
       }),
       upsertItem: jest.fn(async () => {
         const id = this.nextItemId;
