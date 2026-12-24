@@ -80,6 +80,14 @@ metadata:
 3. Export from `tools/index.ts`; register from the owning domain module's `onModuleInit()`.
 4. Schema validation in the registry is partial (`type/enum/required/properties/items`, coerces numeric strings, ignores `minimum/maximum`): enforce bounds in the handler/service.
 
+## Store lists (consult, create, edit)
+
+- A short list of the store (expense categories, registers, rooms, seasons…) is a `StoreListSpec` for `buildStoreListTools` (`tools/domains/store-list.factory.ts`), not a hand-written tool: `read` gives `list_*`, `save` gives `save_*` with up to 100 entries per approval.
+- The factory owns the card (every entry, names instead of ids), the entries set aside with their reason, the separate create/edit permission of each entry, the signature of what the card showed, the re-read and «Deshacer». The spec only says fields, DTOs, own rules (`check`) and the service calls of the screen.
+- `gate` repeats the industry block of the screen with `StoreModuleGateService`: a tool calls the service directly and skips the HTTP guards.
+- `undoCreated` only deactivates or archives. A list whose only way out is a permanent delete declares none.
+- Out of this pattern: money already recorded, user permissions, e-invoicing and permanent deletes.
+
 ## Coverage specs for cross-cutting flags
 
 A flag every dangerous tool must carry needs a registry-wide spec, not review. Exemplar `tools/irreversible-coverage.spec.ts` (`irreversible: true` for writes matching `send_.*dian|close_|void_|cancel_|refund|pay_|collect_|delete_|archive_`): walk real factories on a real registry; scope to `requiresConfirmation` writes (exclude `readOnly`/`clientSide` even if the name matches); pin exclusions with a test; each spec covers only its own factories.
