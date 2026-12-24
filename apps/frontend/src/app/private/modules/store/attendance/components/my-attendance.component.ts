@@ -72,7 +72,7 @@ const BADGE: Record<RowStatus, BadgeVariant> = {
               </p>
               <p class="text-xs text-text-secondary">{{ detail(row) }}</p>
             </div>
-            <app-badge [variant]="badge[row.status]" size="xs">
+            <app-badge class="shrink-0 whitespace-nowrap" [variant]="badge[row.status]" size="xs">
               {{ row.late_minutes > 0 ? row.late_minutes + ' min tarde' : labels[row.status] }}
             </app-badge>
           </li>

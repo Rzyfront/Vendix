@@ -227,4 +227,28 @@ describe('AddressMapPickerComponent · rango (QUI-1375)', () => {
     expect(source.setData).toHaveBeenCalledTimes(1);
     fixture.destroy();
   });
+
+  for (const [radius, anchor] of [
+    [null, 'bottom'],
+    [200, 'center'],
+  ] as const) {
+    it(`${radius ? 'con rango la punta del pin va en el centro' : 'sin rango el pin queda como estaba'}`, () => {
+      TestBed.configureTestingModule({ imports: [AddressMapPickerComponent] });
+      const fixture = TestBed.createComponent(AddressMapPickerComponent);
+      spyOn(fixture.componentInstance, 'ngAfterViewInit').and.stub();
+      fixture.componentRef.setInput('radiusM', radius);
+      const marker = { setLngLat: () => marker, addTo: () => marker, on: () => marker, remove: () => undefined };
+      const Marker = jasmine.createSpy('Marker').and.returnValue(marker);
+      const internals = fixture.componentInstance as unknown as {
+        map: unknown;
+        maplibregl: unknown;
+        ensureMarker(point: { lat: number; lng: number }): void;
+      };
+      internals.map = { remove: () => undefined };
+      internals.maplibregl = { Marker };
+      internals.ensureMarker({ lat: 4.6, lng: -74.08 });
+      expect(Marker.calls.mostRecent().args[0].anchor).toBe(anchor);
+      fixture.destroy();
+    });
+  }
 });

@@ -127,6 +127,7 @@ function wholeNumber(text: unknown, min: number, max: number): number | null {
                   >
                 }
                 <app-address-map-picker
+                  class="block"
                   [center]="center()"
                   [radiusM]="radiusValid() ? value.radius_m : null"
                   hint="Toca el mapa o mueve el pin para ajustar el punto."

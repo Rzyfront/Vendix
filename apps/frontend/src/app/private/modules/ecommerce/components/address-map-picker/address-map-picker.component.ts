@@ -536,7 +536,9 @@ export class AddressMapPickerComponent implements AfterViewInit, OnDestroy {
       this.marker = new this.maplibregl.Marker({
         draggable: true,
         color: '#16a34a',
-        anchor: 'bottom',
+        // With a range drawn, the tip must sit on its centre: MapLibre's default
+        // offset already does that for a centred pin, and lifts a 'bottom' one ~18px.
+        anchor: this.radiusM() == null ? 'bottom' : 'center',
       })
         .setLngLat([coord.lng, coord.lat])
         .addTo(this.map);
