@@ -38,6 +38,15 @@ Solo abre páginas públicas: no inicia sesión ni agrega al carrito. Cada visit
 | `--label <texto>` | Nombre dentro del archivo de resultados |
 | `--out <archivo>` | Guarda el resultado completo |
 
+## Peso de una foto al subirla
+
+```bash
+node scripts/perf/measure-upload.mjs                      # las 7 fotos del carrusel del repo
+node scripts/perf/measure-upload.mjs foto.jpg --out /tmp/subida.json
+```
+
+Usa el mismo código de la app en Chrome. `antes_kB` es el JPEG en base64 que viajaba dentro del guardado; `ahora_kB`, el archivo que se sube al elegir la foto; `reducir_s`, la mediana de 5 corridas en ese equipo. Con `--use banner` o `--use logo` aplica esos límites. No sube nada a ningún servidor.
+
 ## Qué significa cada dato
 
 - `lcp_s`: segundos hasta ver la imagen o el texto principal.
