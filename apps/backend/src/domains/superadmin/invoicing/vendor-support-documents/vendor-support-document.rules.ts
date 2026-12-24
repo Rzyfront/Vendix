@@ -1,0 +1,190 @@
+import { Prisma } from '@prisma/client';
+
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { PLATFORM_TIMEZONE } from '../../../../common/constants/platform-fiscal.constants';
+import { localDateString } from '../../../../common/utils/store-timezone.util';
+import { computeNitDv } from '../../../../common/utils/nit.util';
+import { resolveDianMunicipality } from '../../../store/invoicing/providers/dian-direct/constants/dian-geography';
+import {
+  dianAmount,
+  dianLineExtension,
+  dianLineExtensionTotal,
+} from '../../../store/invoicing/utils/dian-money.util';
+import { CreateVendorSupportDocumentDto } from './dto/create-vendor-support-document.dto';
+
+const NIT = '31';
+
+export interface VendorSupportItem {
+  description: string;
+  quantity: number;
+  unit_price: number;
+}
+
+export function invalidDocument(message: string, details?: object): never {
+  throw new VendixHttpException(
+    ErrorCodes.INVOICING_VALIDATE_001,
+    message,
+    details as Record<string, unknown> | undefined,
+  );
+}
+
+/**
+ * Base e IVA de cada línea con la misma aritmética que declara el XML, para
+ * que lo guardado, lo contabilizado y lo enviado a la DIAN sean iguales.
+ */
+export function vendorSupportLines(
+  items: VendorSupportItem[],
+  tax_rate: Prisma.Decimal.Value,
+) {
+  return items.map((item) => {
+    const line = {
+      quantity: String(item.quantity),
+      unit_price: dianAmount(item.unit_price),
+      discount_amount: '0.00',
+    };
+    const base = new Prisma.Decimal(dianLineExtension(line));
+    const tax = base.times(tax_rate).dividedBy(100).toDecimalPlaces(2);
+    return { ...line, description: item.description, base, tax };
+  });
+}
+
+export function vendorSupportTotals(
+  items: VendorSupportItem[],
+  tax_rate: Prisma.Decimal.Value,
+) {
+  const lines = vendorSupportLines(items, tax_rate);
+  const subtotal = new Prisma.Decimal(dianLineExtensionTotal(lines));
+  const tax_amount = lines.reduce(
+    (sum, line) => sum.plus(line.tax),
+    new Prisma.Decimal(0),
+  );
+  return { subtotal, tax_amount, total: subtotal.plus(tax_amount) };
+}
+
+const calendarDate = (value: string) =>
+  new Date(`${value.slice(0, 10)}T00:00:00.000Z`);
+
+const text = (value?: string | null) => value?.trim() || null;
+
+/** Valida el documento completo y lo devuelve como columnas de la tabla. */
+export function buildVendorSupportColumns(
+  dto: CreateVendorSupportDocumentDto,
+  now: Date = new Date(),
+) {
+  const number = dto.vendor_nit.replace(/[.\s]/g, '').replace(/-\d$/, '');
+  if (!/^\d+$/.test(number)) {
+    invalidDocument(
+      'El número de documento del proveedor solo puede tener números.',
+    );
+  }
+  const vendor_name = text(dto.vendor_name);
+  const vendor_address = text(dto.vendor_address);
+  const invoice_number = text(dto.invoice_number);
+  if (!vendor_name || !vendor_address || !invoice_number) {
+    invalidDocument(
+      'Completa el nombre y la dirección del proveedor y la referencia de la compra.',
+    );
+  }
+
+  const is_nit = dto.vendor_document_type === NIT;
+  const dv = is_nit ? computeNitDv(number) : null;
+  if (is_nit && dto.vendor_nit_dv && dto.vendor_nit_dv !== dv) {
+    invalidDocument(
+      `El dígito de verificación del NIT ${number} debe ser ${dv}.`,
+    );
+  }
+
+  const in_colombia = dto.vendor_country_code === 'CO';
+  if (is_nit && !in_colombia) {
+    invalidDocument(
+      'Un proveedor del exterior no usa NIT colombiano: elige «NIT de otro país» o su documento.',
+    );
+  }
+  const municipality = in_colombia
+    ? resolveDianMunicipality({ city_code: dto.vendor_city_code })
+    : null;
+  if (in_colombia && !municipality) {
+    invalidDocument('Selecciona la ciudad del proveedor.');
+  }
+  if (!in_colombia && !text(dto.vendor_city_name)) {
+    invalidDocument('Escribe la ciudad del proveedor.');
+  }
+
+  const issue = dto.issue_date.slice(0, 10);
+  if (issue > localDateString(now, PLATFORM_TIMEZONE)) {
+    invalidDocument('La fecha de la compra no puede ser futura.');
+  }
+  const on_credit = dto.payment_form === '2';
+  const due = dto.due_date?.slice(0, 10);
+  if (on_credit && !due) {
+    invalidDocument('Indica la fecha de vencimiento del crédito.');
+  }
+  if (on_credit && due! < issue) {
+    invalidDocument('El vencimiento no puede ser anterior a la compra.');
+  }
+
+  const items = dto.items.map((item) => ({
+    description: item.description.trim(),
+    quantity: Number(item.quantity),
+    unit_price: Number(item.unit_price),
+  }));
+  if (items.some((item) => !item.description)) {
+    invalidDocument('Escribe la descripción de cada ítem.');
+  }
+  const totals = vendorSupportTotals(items, dto.tax_rate);
+  if (totals.subtotal.lessThanOrEqualTo(0)) {
+    invalidDocument('El valor de la compra debe ser mayor que cero.');
+  }
+
+  return {
+    vendor_document_type: dto.vendor_document_type,
+    vendor_nit: number,
+    vendor_nit_dv: dv,
+    vendor_name: vendor_name!,
+    vendor_person_type: dto.vendor_person_type,
+    vendor_country_code: dto.vendor_country_code,
+    vendor_department_code: municipality?.department_code ?? null,
+    vendor_department_name:
+      municipality?.department_name ?? text(dto.vendor_department_name),
+    vendor_city_code: municipality?.code ?? null,
+    vendor_city_name: municipality?.name ?? text(dto.vendor_city_name),
+    vendor_address: vendor_address!,
+    vendor_postal_code: text(dto.vendor_postal_code),
+    vendor_email: text(dto.vendor_email),
+    invoice_number: invoice_number!,
+    issue_date: calendarDate(issue),
+    items: items as unknown as Prisma.InputJsonValue,
+    tax_rate: new Prisma.Decimal(dto.tax_rate),
+    ...totals,
+    currency: 'COP',
+    payment_form: dto.payment_form,
+    payment_means_code: dto.payment_means_code,
+    due_date: on_credit ? calendarDate(due!) : null,
+    account_code: dto.account_code,
+    description: text(dto.description),
+  };
+}
+
+/** Los documentos anteriores a QUI-1377 no tienen los datos del proveedor. */
+export function hasCompleteVendorData(doc: {
+  vendor_document_type?: string | null;
+  vendor_person_type?: string | null;
+  vendor_country_code?: string | null;
+  vendor_city_name?: string | null;
+  vendor_address?: string | null;
+  items?: unknown;
+  payment_form?: string | null;
+  payment_means_code?: string | null;
+}): boolean {
+  return Boolean(
+    doc.vendor_document_type &&
+      doc.vendor_person_type &&
+      doc.vendor_country_code &&
+      doc.vendor_city_name &&
+      doc.vendor_address &&
+      doc.payment_form &&
+      doc.payment_means_code &&
+      Array.isArray(doc.items) &&
+      doc.items.length,
+  );
+}

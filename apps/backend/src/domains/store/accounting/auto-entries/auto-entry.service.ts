@@ -145,6 +145,14 @@ type EntityFallbackNotice = {
  */
 export type ExpenseEventKind = 'expense' | 'vendor_support_document';
 
+const roundCents = (value: number): number => Math.round(value * 100) / 100;
+
+/** IVA y retenciones de un documento soporte de la plataforma ya aprobado. */
+export interface SupportDocumentAmounts {
+  tax_amount: number;
+  withholding_breakdown?: WithholdingLine[];
+}
+
 type PayrollDrainSource = {
   net_pay: number;
   deductions: Record<string, unknown>;
@@ -8421,6 +8429,12 @@ export class AutoEntryService {
     /** r8 H3: what `expense_id` identifies (default: an `expenses` row). */
     expense_kind?: ExpenseEventKind;
     /**
+     * Solo el documento soporte de la plataforma lo trae: separa el IVA
+     * descontable y las retenciones como lo hace el de las tiendas. Un gasto
+     * normal no lo trae y su asiento no cambia.
+     */
+    support_document?: SupportDocumentAmounts;
+    /**
      * Snapshot del proveedor/acreedor del gasto. NOTA: el modelo `expenses`
      * genérico no tiene `supplier_id` propio (confirmado — solo
      * `vendor_support_documents`, un flujo DIAN aparte, liga a `suppliers`).
@@ -8439,8 +8453,14 @@ export class AutoEntryService {
         }
       : undefined;
     const category_account_code = await this.expenseCategoryAccountCode(data);
+    const vat = Number(data.support_document?.tax_amount ?? 0);
+    const breakdown = data.support_document?.withholding_breakdown ?? [];
+    const withheld = breakdown.reduce(
+      (sum, line) => sum + Number(line.amount || 0),
+      0,
+    );
 
-    const lines = await Promise.all([
+    const lines: (AutoEntryLine | null)[] = await Promise.all([
       this.resolveEntityOrMappingLine({
         org_id: data.organization_id,
         entity_account_code: category_account_code,
@@ -8448,7 +8468,7 @@ export class AutoEntryService {
         organization_wide: true,
         mapping_key: 'expense.approved.expense',
         description: 'Expense',
-        debit_amount: data.amount,
+        debit_amount: vat > 0 ? roundCents(data.amount - vat) : data.amount,
         credit_amount: 0,
         store_id: data.store_id,
         source_id: data.expense_id,
@@ -8458,11 +8478,34 @@ export class AutoEntryService {
         'expense.approved.accounts_payable',
         'Accounts Payable',
         0,
-        data.amount,
+        withheld > 0 ? roundCents(data.amount - withheld) : data.amount,
         data.store_id,
         supplier_third_party,
       ),
     ]);
+    if (vat > 0) {
+      lines.push(
+        await this.resolveAccountLine(
+          data.organization_id,
+          'support_document.accepted.vat_deductible',
+          'Deductible VAT',
+          vat,
+          0,
+          data.store_id,
+        ),
+      );
+    }
+    if (withheld > 0) {
+      lines.push(
+        ...(await this.resolveWithholdingLines({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          breakdown,
+          side: 'credit',
+          source_id: data.expense_id,
+        })),
+      );
+    }
 
     return this.createAutoEntry({
       source_type: 'expense.approved',
@@ -14108,13 +14151,59 @@ export class AutoEntryService {
     });
   }
 
+  /**
+   * Anulación de un documento soporte de la plataforma: el asiento de la
+   * aprobación, invertido línea por línea (gasto, IVA, retenciones y proveedor).
+   */
+  private async onSupportDocumentVoided(data: {
+    expense_id: number;
+    organization_id: number;
+    user_id?: number;
+  }) {
+    const origin = {
+      source_type: 'expense.approved',
+      source_id: data.expense_id,
+    };
+    const [debits, credits] = await Promise.all([
+      this.postedLedger(data.organization_id, origin, 'debit'),
+      this.postedLedger(data.organization_id, origin, 'credit'),
+    ]);
+    if (!debits.size || !credits.size) return null;
+    const line = (
+      account_code: string,
+      debit_amount: number,
+      credit_amount: number,
+    ): AutoEntryLine => ({
+      account_code,
+      description: 'Anulación documento soporte',
+      debit_amount,
+      credit_amount,
+      posted_account: true,
+    });
+    return this.createAutoEntry({
+      source_type: 'expense.cancelled',
+      source_id: data.expense_id,
+      organization_id: data.organization_id,
+      description: `Anulación documento soporte #${data.expense_id}`,
+      lines: [
+        ...[...credits].map(([code, amount]) => line(code, amount, 0)),
+        ...[...debits].map(([code, amount]) => line(code, 0, amount)),
+      ],
+      user_id: data.user_id,
+    });
+  }
+
   async onExpenseCancelled(data: {
     expense_id: number;
     organization_id: number;
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_kind?: ExpenseEventKind;
   }) {
+    if (data.expense_kind === 'vendor_support_document') {
+      return this.onSupportDocumentVoided(data);
+    }
     const category_account_code = await this.expenseCategoryAccountCode(data);
     const lines: (AutoEntryLine | null)[] = [
       await this.resolveAccountLine(

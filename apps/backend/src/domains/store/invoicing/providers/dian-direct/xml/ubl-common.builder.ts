@@ -696,6 +696,7 @@ export class UblCommonBuilder {
     parent: any,
     issuer: DianIssuerData,
     numbering_prefix?: string,
+    address_role: DianAddressRole = 'emisor',
   ): void {
     const supplier = parent.ele(UBL_NAMESPACES.CAC, 'AccountingSupplierParty');
     // AdditionalAccountID = tipo de persona/organización ('1' Jurídica default,
@@ -716,7 +717,7 @@ export class UblCommonBuilder {
     UblCommonBuilder.buildAddress(
       party.ele(UBL_NAMESPACES.CAC, 'PhysicalLocation'),
       issuer,
-      'emisor',
+      address_role,
     );
 
     // Tax scheme
@@ -745,7 +746,7 @@ export class UblCommonBuilder {
       .att('listName', 'No aplica')
       .txt(toDianTaxLevelCode(issuer.tax_scheme));
 
-    UblCommonBuilder.buildRegistrationAddress(tax_scheme, issuer, 'emisor');
+    UblCommonBuilder.buildRegistrationAddress(tax_scheme, issuer, address_role);
 
     // `cac:TaxScheme` se valida como PAR (ID, Name). El anexo exige `cbc:Name`
     // junto a `cbc:ID` y la DIAN notifica FAJ41 «el contenido de este elemento

@@ -413,6 +413,10 @@ jobs:
           src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
           src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
           src/domains/superadmin/subscriptions/fiscal/platform-invoicing.service.spec.ts
+          src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.account.spec.ts
+          src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.flow.spec.ts
+          src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-fiscal.service.spec.ts
+          src/domains/superadmin/invoicing/vendor-support-documents/vendor-support-pdf.service.spec.ts
 
   # Carril «Importador» (u0-07, ODD importador-universal S22): cada fase
   # O0…O5 llega a develop como PR de feat/importador-universal, que cambia

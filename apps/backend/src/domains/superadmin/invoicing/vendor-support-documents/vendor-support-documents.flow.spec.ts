@@ -1,0 +1,321 @@
+import { Prisma } from '@prisma/client';
+
+import { VendorSupportDocumentsService } from './vendor-support-documents.service';
+import { VendorSupportFiscalListener } from './vendor-support-fiscal.listener';
+
+/**
+ * QUI-1377 — Como súper administrador, quiero crear, aprobar, corregir y anular
+ * documentos soporte de Vendix sin duplicar envíos ni descuadrar los libros.
+ */
+describe('VendorSupportDocumentsService · flujo (QUI-1377)', () => {
+  const form = {
+    vendor_document_type: '31',
+    vendor_nit: '900.123.456',
+    vendor_nit_dv: '8',
+    vendor_name: 'Proveedor SAS',
+    vendor_person_type: '1',
+    vendor_country_code: 'CO',
+    vendor_city_code: '05001',
+    vendor_address: 'Calle 10 # 20-30',
+    invoice_number: 'CC-1',
+    issue_date: '2026-06-01',
+    items: [{ description: 'Asesoría', quantity: 2, unit_price: 50000 }],
+    tax_rate: 19,
+    payment_form: '1',
+    payment_means_code: '47',
+    account_code: '513530',
+  };
+  const storedDoc = {
+    id: 7,
+    organization_id: 1,
+    ...form,
+    vendor_nit: '900123456',
+    vendor_city_name: 'MEDELLÍN',
+    issue_date: new Date('2026-06-01T00:00:00Z'),
+    due_date: null,
+    subtotal: new Prisma.Decimal(100000),
+    tax_amount: new Prisma.Decimal(19000),
+    total: new Prisma.Decimal(119000),
+    tax_rate: new Prisma.Decimal(19),
+    withholdings: [],
+    withholding_amount: new Prisma.Decimal(0),
+    status: 'pending',
+  };
+
+  const build = (
+    doc: Record<string, unknown> = {},
+    transmission: Record<string, unknown> | null = null,
+    entry: { id: number } | null = { id: 500 },
+  ) => {
+    let row: any = { ...storedDoc, ...doc };
+    const tx_row = transmission
+      ? { id: 90, source_id: 7, ...transmission }
+      : null;
+    const apply = ({ data }: any) => {
+      row = { ...row, ...data };
+      return row;
+    };
+    const db: any = {
+      $executeRaw: jest.fn(),
+      chart_of_accounts: {
+        findFirst: jest.fn(async ({ where }: any) => ({
+          code: where.code,
+          name: 'Cuenta',
+          is_active: true,
+          accepts_entries: true,
+        })),
+      },
+      withholding_concepts: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 3,
+            code: 'HON',
+            name: 'Honorarios',
+            rate: new Prisma.Decimal('0.1'),
+            min_uvt_threshold: new Prisma.Decimal(0),
+            withholding_type: 'retefuente',
+            account_code: null,
+            official_code: null,
+            official_since: null,
+          },
+        ]),
+      },
+      vendor_support_documents: {
+        findFirst: jest.fn(async () => ({ ...row })),
+        create: jest.fn(async (args: any) => ({ id: 7, ...apply(args) })),
+        update: jest.fn(async (args: any) => apply(args)),
+        updateMany: jest.fn(async (args: any) => {
+          if (args.where.status !== row.status) return { count: 0 };
+          apply(args);
+          return { count: 1 };
+        }),
+      },
+      fiscal_transmissions: {
+        findMany: jest.fn(async () => (tx_row ? [tx_row] : [])),
+        findFirst: jest.fn(async () => tx_row),
+        update: jest.fn(),
+      },
+      accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },
+    };
+    db.$transaction = jest.fn((work: any) => work(db));
+    const emitAsync = jest.fn().mockResolvedValue([]);
+    const service = new VendorSupportDocumentsService(
+      { withoutScope: () => db } as any,
+      {
+        getPlatformContext: jest
+          .fn()
+          .mockResolvedValue({ organization_id: 1, accounting_entity_id: 5 }),
+      } as any,
+      {} as any,
+      { emitAsync } as any,
+    );
+    return { service, db, emitAsync };
+  };
+  const events = (emitAsync: jest.Mock) =>
+    emitAsync.mock.calls.map(([name]) => name);
+
+  describe('crear', () => {
+    it('calcula los valores y las retenciones en el servidor', async () => {
+      const { service, db } = build();
+      await service.create(
+        { ...form, withholding_concept_ids: [3] } as any,
+        9,
+      );
+      const data = db.vendor_support_documents.create.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        vendor_nit: '900123456',
+        vendor_nit_dv: '8',
+        vendor_city_code: '05001',
+        vendor_department_code: '05',
+        status: 'pending',
+      });
+      expect(Number(data.subtotal)).toBe(100000);
+      expect(Number(data.tax_amount)).toBe(19000);
+      expect(Number(data.total)).toBe(119000);
+      expect(Number(data.withholding_amount)).toBe(10000);
+      expect(data.withholdings[0]).toMatchObject({
+        role: 'practiced',
+        base: 100000,
+        amount: 10000,
+      });
+    });
+
+    it.each([
+      ['DV errado', { vendor_nit_dv: '1' }, /dígito de verificación/],
+      ['sin ciudad', { vendor_city_code: undefined }, /ciudad/],
+      ['documento con letras', { vendor_nit: 'AB12' }, /solo puede tener números/],
+      ['NIT fuera de Colombia', { vendor_country_code: 'US' }, /NIT colombiano/],
+      ['fecha futura', { issue_date: '2999-01-01' }, /futura/],
+      ['crédito sin vencimiento', { payment_form: '2' }, /vencimiento/],
+    ])('no guarda: %s', async (_name, change, message) => {
+      const { service, db } = build();
+      await expect(
+        service.create({ ...form, ...change } as any, 9),
+      ).rejects.toThrow(message);
+      expect(db.vendor_support_documents.create).not.toHaveBeenCalled();
+    });
+
+    it('acepta un proveedor del exterior con su ciudad y país', async () => {
+      const { service, db } = build();
+      await service.create(
+        {
+          ...form,
+          vendor_document_type: '50',
+          vendor_country_code: 'US',
+          vendor_city_code: undefined,
+          vendor_city_name: 'Miami',
+        } as any,
+        9,
+      );
+      expect(
+        db.vendor_support_documents.create.mock.calls[0][0].data,
+      ).toMatchObject({
+        vendor_country_code: 'US',
+        vendor_city_name: 'Miami',
+        vendor_city_code: null,
+        vendor_nit_dv: null,
+      });
+    });
+  });
+
+  describe('aprobar', () => {
+    it('contabiliza y luego pide el envío con el evento propio de la plataforma', async () => {
+      const { service, emitAsync } = build();
+      const result = await service.approve(7, 9);
+      expect(events(emitAsync)).toEqual([
+        'expense.approved',
+        'vendor_support_document.approved',
+      ]);
+      expect(emitAsync.mock.calls[0][1]).toMatchObject({
+        expense_kind: 'vendor_support_document',
+        amount: 119000,
+        support_document: { tax_amount: 19000 },
+      });
+      expect(result).toMatchObject({
+        status: 'approved',
+        approved_journal_entry_id: 500,
+        actions: { can_transmit: true },
+      });
+    });
+
+    it('un segundo clic no repite el asiento ni el envío', async () => {
+      const { service, emitAsync } = build();
+      await service.approve(7, 9);
+      emitAsync.mockClear();
+      await service.approve(7, 9);
+      expect(emitAsync).not.toHaveBeenCalled();
+    });
+
+    it('un documento anterior sin datos del proveedor no se aprueba', async () => {
+      const { service, emitAsync } = build({ vendor_document_type: null });
+      await expect(service.approve(7, 9)).rejects.toThrow(/Completa los datos/);
+      expect(emitAsync).not.toHaveBeenCalled();
+    });
+  });
+
+  it('el envío automático no escucha los gastos de las tiendas', () => {
+    const metadata = Reflect.getMetadata(
+      'EVENT_LISTENER_METADATA',
+      VendorSupportFiscalListener.prototype.onDocumentApproved,
+    );
+    expect([metadata].flat().map((m: any) => m.event)).toEqual([
+      'vendor_support_document.approved',
+    ]);
+  });
+
+  it('paga el total menos las retenciones', async () => {
+    const { service, emitAsync } = build({
+      status: 'approved',
+      withholding_amount: new Prisma.Decimal(10000),
+    });
+    await service.markPaid(7, 9);
+    expect(emitAsync).toHaveBeenCalledWith(
+      'expense.paid',
+      expect.objectContaining({
+        amount: 109000,
+        expense_kind: 'vendor_support_document',
+      }),
+    );
+  });
+
+  const rejected = {
+    transmission_status: 'rejected',
+    provider_response: { dian_status_code: '99' },
+  };
+  const uncertain = {
+    transmission_status: 'error',
+    error_code: 'VENDOR_SUPPORT_FISCAL_UNCERTAIN',
+  };
+
+  describe('corregir un rechazado', () => {
+    it('permite cambiar los datos del proveedor', async () => {
+      const { service, db } = build({ status: 'approved' }, rejected);
+      await service.update(7, { vendor_address: 'Carrera 1 # 2-3' } as any, 9);
+      expect(
+        db.vendor_support_documents.update.mock.calls[0][0].data.vendor_address,
+      ).toBe('Carrera 1 # 2-3');
+    });
+
+    it('no deja cambiar valores ya contabilizados', async () => {
+      const { service, db } = build({ status: 'approved' }, rejected);
+      await expect(
+        service.update(
+          7,
+          {
+            items: [{ description: 'x', quantity: 1, unit_price: 1 }],
+          } as any,
+          9,
+        ),
+      ).rejects.toThrow(/contabilidad/);
+      expect(db.vendor_support_documents.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['aceptado', { transmission_status: 'accepted' }],
+      ['por confirmar', uncertain],
+    ])('no deja cambiar uno %s', async (_name, transmission) => {
+      const { service } = build({ status: 'approved' }, transmission);
+      await expect(
+        service.update(7, { vendor_address: 'x' } as any, 9),
+      ).rejects.toThrow(/ya no se puede modificar/);
+    });
+  });
+
+  describe('anular', () => {
+    it.each([
+      ['aceptado', { transmission_status: 'accepted' }, /nota de ajuste/],
+      [
+        'en envío',
+        { transmission_status: 'submitted', sent_at: new Date() },
+        /Se está enviando/,
+      ],
+      ['por confirmar', uncertain, /No sabemos si la DIAN/],
+    ])('bloquea uno %s y dice por qué', async (_name, transmission, message) => {
+      const { service, db, emitAsync } = build(
+        { status: 'approved' },
+        transmission,
+      );
+      await expect(service.void(7, 9)).rejects.toThrow(message);
+      expect((await service.findOne(7)).actions.void_blocked_reason).toMatch(
+        message,
+      );
+      expect(db.vendor_support_documents.update).not.toHaveBeenCalled();
+      expect(emitAsync).not.toHaveBeenCalled();
+    });
+
+    it('anula un rechazado, cierra su envío y reversa el asiento', async () => {
+      const { service, db, emitAsync } = build({ status: 'approved' }, rejected);
+      expect((await service.void(7, 9)).status).toBe('void');
+      expect(
+        db.fiscal_transmissions.update.mock.calls[0][0].data,
+      ).toMatchObject({ transmission_status: 'cancelled' });
+      expect(events(emitAsync)).toEqual(['expense.cancelled']);
+    });
+
+    it('no reversa un pendiente, que nunca se contabilizó', async () => {
+      const { service, emitAsync } = build();
+      await service.void(7, 9);
+      expect(emitAsync).not.toHaveBeenCalled();
+    });
+  });
+});

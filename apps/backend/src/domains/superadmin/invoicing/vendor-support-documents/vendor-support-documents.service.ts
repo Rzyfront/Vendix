@@ -13,6 +13,39 @@ import {
   entityAccountProblem,
   normalizeAccountCode,
 } from '../../../store/accounting/shared/entity-account-code';
+import {
+  WithholdingLine,
+  WithholdingTypeValue,
+  buildWithholdingAccountRole,
+} from '../../../../common/interfaces/withholding-breakdown.interface';
+import { applyOfficialWithholding } from '../../../../common/services/official-fiscal-resolver';
+import {
+  buildVendorSupportColumns,
+  hasCompleteVendorData,
+  invalidDocument,
+} from './vendor-support-document.rules';
+import {
+  vendorSupportActions,
+  vendorSupportTransmissionOutcome,
+} from './vendor-support-transmission-state';
+
+/** Un documento de la plataforma recién aprobado: solo lo oye su envío a la DIAN. */
+export const VENDOR_SUPPORT_DOCUMENT_APPROVED_EVENT =
+  'vendor_support_document.approved';
+
+/** Campos que un PATCH puede dejar vacíos con `null`. */
+const CLEARABLE_FIELDS = new Set([
+  'vendor_nit_dv',
+  'vendor_department_name',
+  'vendor_city_code',
+  'vendor_city_name',
+  'vendor_postal_code',
+  'vendor_email',
+  'due_date',
+  'description',
+]);
+
+const EXPENSE_KIND = 'vendor_support_document' as const;
 
 const INCLUDE_FULL = {
   organization: { select: { id: true, name: true, legal_name: true } },
@@ -26,6 +59,26 @@ const INCLUDE_FULL = {
     select: { id: true, first_name: true, last_name: true, email: true },
   },
 };
+
+const TRANSMISSION_SELECT = {
+  id: true,
+  source_id: true,
+  document_number: true,
+  transmission_status: true,
+  dian_status: true,
+  cuds: true,
+  error_code: true,
+  error_message: true,
+  provider_response: true,
+  retry_count: true,
+  sent_at: true,
+  accepted_at: true,
+  rejected_at: true,
+} satisfies Prisma.fiscal_transmissionsSelect;
+
+type VendorSupportDocument = Prisma.vendor_support_documentsGetPayload<{
+  include: typeof INCLUDE_FULL;
+}>;
 
 const VENDOR_DOC_ACCEPTED_CONTENT_TYPES = new Set(['application/pdf']);
 
@@ -152,7 +205,7 @@ export class VendorSupportDocumentsService {
     ]);
 
     return {
-      data,
+      data: await this.withFiscalState(data),
       total,
       page,
       limit,
@@ -161,7 +214,165 @@ export class VendorSupportDocumentsService {
 
   async findOne(id: number) {
     const ctx = await this.requirePlatformContext();
-    return this.findDocOrThrow(id, ctx.organization_id);
+    return this.present(id, ctx.organization_id);
+  }
+
+  /** Lee el documento de nuevo, con su estado ante la DIAN. */
+  private async present(id: number, organization_id: number) {
+    const [doc] = await this.withFiscalState([
+      await this.findDocOrThrow(id, organization_id),
+    ]);
+    return doc;
+  }
+
+  private async withFiscalState(docs: VendorSupportDocument[]) {
+    const transmissions = docs.length
+      ? await this.prisma.withoutScope().fiscal_transmissions.findMany({
+          where: {
+            organization_id: docs[0].organization_id,
+            source_type: 'vendor_support_document',
+            source_id: { in: docs.map((doc) => doc.id) },
+          },
+          select: TRANSMISSION_SELECT,
+          orderBy: { created_at: 'asc' },
+        })
+      : [];
+    const by_doc = new Map(transmissions.map((t) => [t.source_id, t]));
+    return docs.map((doc) => {
+      const transmission = by_doc.get(doc.id) ?? null;
+      const outcome = vendorSupportTransmissionOutcome(transmission);
+      // La respuesta cruda de la DIAN no hace falta en la pantalla.
+      const { provider_response: _raw, ...fiscal_transmission } =
+        transmission ?? { provider_response: null };
+      return {
+        ...doc,
+        has_pdf: Boolean(doc.pdf_s3_key),
+        fiscal_transmission: transmission ? fiscal_transmission : null,
+        fiscal_outcome: outcome,
+        actions: vendorSupportActions(doc.status, outcome),
+      };
+    });
+  }
+
+  /**
+   * Bloquea el documento mientras se decide. El envío a la DIAN toma el mismo
+   * candado, así que corregir o anular nunca se cruza con un envío en curso.
+   */
+  private async withLockedDocument<T>(
+    id: number,
+    organization_id: number,
+    work: (
+      tx: Prisma.TransactionClient,
+      doc: Prisma.vendor_support_documentsGetPayload<object>,
+      outcome: ReturnType<typeof vendorSupportTransmissionOutcome>,
+      transmission_id: number | null,
+    ) => Promise<T>,
+  ): Promise<T> {
+    return this.prisma.withoutScope().$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM vendor_support_documents WHERE id = ${id} FOR UPDATE`;
+      const doc = await tx.vendor_support_documents.findFirst({
+        where: { id, organization_id },
+      });
+      if (!doc) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_NOT_FOUND_001,
+          `Vendor support document #${id} not found`,
+        );
+      }
+      const transmission = await tx.fiscal_transmissions.findFirst({
+        where: {
+          organization_id,
+          source_type: 'vendor_support_document',
+          source_id: id,
+        },
+        orderBy: { created_at: 'desc' },
+      });
+      return work(
+        tx,
+        doc,
+        vendorSupportTransmissionOutcome(transmission),
+        transmission?.id ?? null,
+      );
+    });
+  }
+
+  /** Retenciones practicadas al proveedor, con la tarifa vigente en la compra. */
+  private async resolveWithholdings(
+    organization_id: number,
+    concept_ids: number[],
+    issue_date: Date,
+    amounts: { subtotal: Prisma.Decimal; tax_amount: Prisma.Decimal; total: Prisma.Decimal },
+  ): Promise<{
+    withholdings: Prisma.InputJsonValue;
+    withholding_amount: Prisma.Decimal;
+  }> {
+    const ids = [...new Set(concept_ids)];
+    const client = this.prisma.withoutScope();
+    const concepts = ids.length
+      ? await client.withholding_concepts.findMany({
+          where: {
+            id: { in: ids },
+            organization_id,
+            accounting_entity_id: null,
+            is_active: true,
+          },
+        })
+      : [];
+    if (concepts.length !== ids.length) {
+      invalidDocument('Una de las retenciones elegidas ya no está disponible.');
+    }
+    const effective = await applyOfficialWithholding(
+      client,
+      concepts,
+      issue_date.toISOString().slice(0, 10),
+    );
+    const lines = effective.map(({ concept, rate }): WithholdingLine => {
+      const type = concept.withholding_type as WithholdingTypeValue;
+      const base = type === 'reteiva' ? amounts.tax_amount : amounts.subtotal;
+      return {
+        withholding_type: type,
+        concept_code: concept.code,
+        concept_id: concept.id,
+        rate,
+        base: base.toNumber(),
+        amount: base.times(rate).toDecimalPlaces(2).toNumber(),
+        role: 'practiced',
+        account_role: buildWithholdingAccountRole('practiced', type),
+        account_code: concept.account_code,
+      };
+    });
+    if (lines.some((line) => line.amount <= 0)) {
+      invalidDocument(
+        'Una de las retenciones queda en cero: quítala o revisa el IVA de la compra.',
+      );
+    }
+    const withholding_amount = lines.reduce(
+      (sum, line) => sum.plus(line.amount),
+      new Prisma.Decimal(0),
+    );
+    if (withholding_amount.greaterThanOrEqualTo(amounts.total)) {
+      invalidDocument('Las retenciones no pueden superar el total de la compra.');
+    }
+    return {
+      withholdings: lines.map((line) => ({
+        ...line,
+        name: concepts.find((c) => c.id === line.concept_id)?.name ?? null,
+      })) as unknown as Prisma.InputJsonValue,
+      withholding_amount,
+    };
+  }
+
+  private rethrowDuplicate(error: unknown): never {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2002'
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'Ya existe un documento soporte de este proveedor con esa referencia.',
+      );
+    }
+    throw error;
   }
 
   async create(dto: CreateVendorSupportDocumentDto, userId: number | null) {
@@ -173,46 +384,73 @@ export class VendorSupportDocumentsService {
       dto.account_code,
     );
 
+    const columns = buildVendorSupportColumns(dto);
+    const withholding = await this.resolveWithholdings(
+      ctx.organization_id,
+      dto.withholding_concept_ids ?? [],
+      columns.issue_date,
+      columns,
+    );
+
     const created = await this.prisma
       .withoutScope()
       .vendor_support_documents.create({
         data: {
+          ...columns,
+          ...withholding,
           organization_id: ctx.organization_id,
-          vendor_nit: dto.vendor_nit,
-          vendor_name: dto.vendor_name,
-          invoice_number: dto.invoice_number,
-          issue_date: new Date(dto.issue_date),
-          subtotal: dto.subtotal != null ? new Prisma.Decimal(dto.subtotal) : null,
-          tax_amount:
-            dto.tax_amount != null ? new Prisma.Decimal(dto.tax_amount) : null,
-          total: new Prisma.Decimal(dto.total),
-          currency: dto.currency ?? 'COP',
-          account_code: dto.account_code,
-          description: dto.description ?? null,
           status: 'pending',
           created_by_user_id: userId ?? null,
         },
-        include: INCLUDE_FULL,
-      });
+        select: { id: true },
+      })
+      .catch((error) => this.rethrowDuplicate(error));
 
-    return created;
+    return this.present(created.id, ctx.organization_id);
   }
 
+  /** Lo guardado, con la forma del formulario, para completar un PATCH parcial. */
+  private asDto(
+    doc: Prisma.vendor_support_documentsGetPayload<object>,
+  ): CreateVendorSupportDocumentDto {
+    const day = (value: Date | null) => value?.toISOString().slice(0, 10);
+    const withholdings = (doc.withholdings ?? []) as unknown as WithholdingLine[];
+    return {
+      vendor_document_type: doc.vendor_document_type ?? '',
+      vendor_nit: doc.vendor_nit,
+      vendor_name: doc.vendor_name,
+      vendor_person_type: doc.vendor_person_type ?? '',
+      vendor_country_code: doc.vendor_country_code ?? '',
+      vendor_department_name: doc.vendor_department_name ?? undefined,
+      vendor_city_code: doc.vendor_city_code ?? undefined,
+      vendor_city_name: doc.vendor_city_name ?? undefined,
+      vendor_address: doc.vendor_address ?? '',
+      vendor_postal_code: doc.vendor_postal_code ?? undefined,
+      vendor_email: doc.vendor_email ?? undefined,
+      invoice_number: doc.invoice_number,
+      issue_date: day(doc.issue_date)!,
+      items: (doc.items ??
+        []) as unknown as CreateVendorSupportDocumentDto['items'],
+      tax_rate: Number(doc.tax_rate ?? 0),
+      withholding_concept_ids: withholdings.map((line) => line.concept_id!),
+      payment_form: doc.payment_form ?? '',
+      payment_means_code: doc.payment_means_code ?? '',
+      due_date: day(doc.due_date),
+      account_code: doc.account_code,
+      description: doc.description ?? undefined,
+    };
+  }
+
+  /**
+   * Pendiente: se edita todo. Aprobado y sin aceptar por la DIAN: se corrigen
+   * los datos del proveedor y los textos; los valores ya están contabilizados.
+   */
   async update(
     id: number,
     dto: UpdateVendorSupportDocumentDto,
-    userId: number | null,
+    _userId: number | null,
   ) {
     const ctx = await this.requirePlatformContext();
-    const doc = await this.findDocOrThrow(id, ctx.organization_id);
-
-    if (doc.status !== 'pending') {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `Vendor support document #${id} cannot be edited in status '${doc.status}'`,
-      );
-    }
-
     if (dto.account_code) {
       await this.requireAccountCodeExists(
         ctx.organization_id,
@@ -221,198 +459,217 @@ export class VendorSupportDocumentsService {
       );
     }
 
-    const updated = await this.prisma
-      .withoutScope()
-      .vendor_support_documents.update({
-        where: { id: doc.id },
-        data: {
-          ...(dto.vendor_nit != null && { vendor_nit: dto.vendor_nit }),
-          ...(dto.vendor_name != null && { vendor_name: dto.vendor_name }),
-          ...(dto.invoice_number != null && {
-            invoice_number: dto.invoice_number,
-          }),
-          ...(dto.issue_date != null && {
-            issue_date: new Date(dto.issue_date),
-          }),
-          ...(dto.subtotal != null && {
-            subtotal: new Prisma.Decimal(dto.subtotal),
-          }),
-          ...(dto.tax_amount != null && {
-            tax_amount: new Prisma.Decimal(dto.tax_amount),
-          }),
-          ...(dto.total != null && { total: new Prisma.Decimal(dto.total) }),
-          ...(dto.currency != null && { currency: dto.currency }),
-          ...(dto.account_code != null && { account_code: dto.account_code }),
-          ...(dto.description != null && { description: dto.description }),
-          updated_at: new Date(),
-        },
-        include: INCLUDE_FULL,
-      });
+    await this.withLockedDocument(
+      id,
+      ctx.organization_id,
+      async (tx, doc, outcome) => {
+        const actions = vendorSupportActions(doc.status, outcome);
+        if (!actions.can_edit && !actions.can_correct) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Este documento soporte ya no se puede modificar.',
+          );
+        }
+        const provided = Object.fromEntries(
+          Object.entries(dto).filter(
+            ([key, value]) =>
+              value !== undefined &&
+              (value !== null || CLEARABLE_FIELDS.has(key)),
+          ),
+        );
+        const merged: CreateVendorSupportDocumentDto = {
+          ...this.asDto(doc),
+          ...provided,
+        };
+        const columns = buildVendorSupportColumns(merged);
 
-    return updated;
+        if (actions.can_edit) {
+          const withholding = await this.resolveWithholdings(
+            ctx.organization_id,
+            merged.withholding_concept_ids ?? [],
+            columns.issue_date,
+            columns,
+          );
+          await tx.vendor_support_documents.update({
+            where: { id: doc.id },
+            data: { ...columns, ...withholding, updated_at: new Date() },
+          });
+          return;
+        }
+
+        const stored_ids = this.asDto(doc).withholding_concept_ids ?? [];
+        const new_ids = merged.withholding_concept_ids ?? [];
+        const same_values =
+          columns.subtotal.equals(doc.subtotal ?? doc.total) &&
+          columns.tax_amount.equals(doc.tax_amount ?? 0) &&
+          columns.total.equals(doc.total) &&
+          columns.account_code === doc.account_code &&
+          [...stored_ids].sort().join() === [...new_ids].sort().join();
+        if (!same_values) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Los valores, las retenciones y la cuenta ya están en la contabilidad. Para cambiarlos, anula este documento y crea otro.',
+          );
+        }
+        await tx.vendor_support_documents.update({
+          where: { id: doc.id },
+          data: { ...columns, updated_at: new Date() },
+        });
+      },
+    ).catch((error) => this.rethrowDuplicate(error));
+
+    return this.present(id, ctx.organization_id);
   }
 
   async approve(id: number, userId: number | null) {
     const ctx = await this.requirePlatformContext();
     const doc = await this.findDocOrThrow(id, ctx.organization_id);
 
-    if (doc.status === 'approved' || doc.status === 'paid') {
-      return doc;
-    }
-
     if (doc.status === 'void') {
       throw new VendixHttpException(
         ErrorCodes.SYS_CONFLICT_001,
-        `Cannot approve a void vendor support document`,
+        'Un documento soporte anulado no se puede aprobar.',
+      );
+    }
+    if (doc.status === 'pending' && !hasCompleteVendorData(doc)) {
+      invalidDocument(
+        'Completa los datos del proveedor y de la compra antes de aprobar.',
       );
     }
 
-    if (doc.status !== 'pending') {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `Vendor support document #${id} is in an unexpected state '${doc.status}'`,
-      );
-    }
+    // Solo una petición aprueba: un segundo clic lee el resultado y no repite
+    // el asiento ni el envío.
+    const claimed = await this.prisma
+      .withoutScope()
+      .vendor_support_documents.updateMany({
+        where: { id, organization_id: ctx.organization_id, status: 'pending' },
+        data: { status: 'approved', updated_at: new Date() },
+      });
+    if (claimed.count !== 1) return this.present(id, ctx.organization_id);
 
-    const eventPayload = {
-      expense_id: doc.id,
+    // Se relee: pudo editarse entre la lectura y la aprobación.
+    const approved = await this.findDocOrThrow(id, ctx.organization_id);
+    const entry = await this.postEntry('expense.approved', {
+      expense_id: approved.id,
       organization_id: ctx.organization_id,
       store_id: undefined,
-      amount: Number(doc.total),
+      amount: Number(approved.total),
       user_id: userId ?? undefined,
       // r8 H3: `expense_id` is this document's id, not an `expenses` row.
-      expense_kind: 'vendor_support_document' as const,
-    };
-
-    try {
-      await this.eventEmitter.emitAsync('expense.approved', eventPayload);
-    } catch (error: any) {
-      this.logger.error(
-        `expense.approved emission failed for vendor support document #${doc.id}: ${error?.message ?? error}`,
-        error?.stack,
-      );
-    }
-
-    const entry = await this.waitForAutoEntry(
-      ctx.organization_id,
-      'expense.approved',
-      doc.id,
-    );
-
-    const updated = await this.prisma
-      .withoutScope()
-      .vendor_support_documents.update({
-        where: { id: doc.id },
-        data: {
-          status: 'approved',
-          approved_journal_entry_id: entry?.id ?? null,
-          updated_at: new Date(),
-        },
-        include: INCLUDE_FULL,
+      expense_kind: EXPENSE_KIND,
+      support_document: {
+        tax_amount: Number(approved.tax_amount ?? 0),
+        withholding_breakdown: (approved.withholdings ??
+          []) as unknown as WithholdingLine[],
+      },
+    });
+    if (entry) {
+      await this.prisma.withoutScope().vendor_support_documents.update({
+        where: { id },
+        data: { approved_journal_entry_id: entry.id },
       });
-
-    if (!entry) {
-      this.logger.warn(
-        `Vendor support document #${doc.id} approved but no accounting_entries row found for source_type=expense.approved; listener may have skipped (fiscal gate disabled or mapping missing).`,
-      );
     }
 
-    return updated;
+    // Evento propio: un gasto aprobado en una tienda usa `expense.approved` y
+    // no puede llegar al envío de la plataforma.
+    try {
+      await this.eventEmitter.emitAsync(VENDOR_SUPPORT_DOCUMENT_APPROVED_EVENT, {
+        document_id: id,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Auto-transmit failed for vendor support document #${id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return this.present(id, ctx.organization_id);
   }
 
   async markPaid(id: number, userId: number | null) {
     const ctx = await this.requirePlatformContext();
+    const claimed = await this.prisma
+      .withoutScope()
+      .vendor_support_documents.updateMany({
+        where: { id, organization_id: ctx.organization_id, status: 'approved' },
+        data: { status: 'paid', updated_at: new Date() },
+      });
     const doc = await this.findDocOrThrow(id, ctx.organization_id);
-
-    if (doc.status === 'paid') {
-      return doc;
-    }
-
-    if (doc.status === 'void') {
+    if (claimed.count !== 1) {
+      if (doc.status === 'paid') return this.present(id, ctx.organization_id);
       throw new VendixHttpException(
         ErrorCodes.SYS_CONFLICT_001,
-        `Cannot mark-paid a void vendor support document`,
+        doc.status === 'void'
+          ? 'Un documento soporte anulado no se puede marcar como pagado.'
+          : 'Aprueba el documento soporte antes de marcarlo como pagado.',
       );
     }
 
-    if (doc.status !== 'approved') {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `Vendor support document #${id} must be approved before mark-paid (current status: '${doc.status}')`,
-      );
-    }
-
-    const eventPayload = {
-      expense_id: doc.id,
+    const entry = await this.postEntry('expense.paid', {
+      expense_id: id,
       organization_id: ctx.organization_id,
       store_id: undefined,
-      amount: Number(doc.total),
+      // Al proveedor se le paga el total menos lo que se le retuvo.
+      amount: new Prisma.Decimal(doc.total)
+        .minus(doc.withholding_amount ?? 0)
+        .toNumber(),
       user_id: userId ?? undefined,
-    };
-
-    try {
-      await this.eventEmitter.emitAsync('expense.paid', eventPayload);
-    } catch (error: any) {
-      this.logger.error(
-        `expense.paid emission failed for vendor support document #${doc.id}: ${error?.message ?? error}`,
-        error?.stack,
-      );
-    }
-
-    const entry = await this.waitForAutoEntry(
-      ctx.organization_id,
-      'expense.paid',
-      doc.id,
-    );
-
-    const updated = await this.prisma
-      .withoutScope()
-      .vendor_support_documents.update({
-        where: { id: doc.id },
-        data: {
-          status: 'paid',
-          paid_journal_entry_id: entry?.id ?? null,
-          updated_at: new Date(),
-        },
-        include: INCLUDE_FULL,
+      expense_kind: EXPENSE_KIND,
+    });
+    if (entry) {
+      await this.prisma.withoutScope().vendor_support_documents.update({
+        where: { id },
+        data: { paid_journal_entry_id: entry.id },
       });
-
-    if (!entry) {
-      this.logger.warn(
-        `Vendor support document #${doc.id} marked paid but no accounting_entries row found for source_type=expense.paid; listener may have skipped (fiscal gate disabled or mapping missing).`,
-      );
     }
-
-    return updated;
+    return this.present(id, ctx.organization_id);
   }
 
   async void(id: number, userId: number | null) {
     const ctx = await this.requirePlatformContext();
-    const doc = await this.findDocOrThrow(id, ctx.organization_id);
+    const voided = await this.withLockedDocument(
+      id,
+      ctx.organization_id,
+      async (tx, doc, outcome, transmission_id) => {
+        if (doc.status === 'void') return null;
+        const { void_blocked_reason } = vendorSupportActions(
+          doc.status,
+          outcome,
+        );
+        if (void_blocked_reason) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            void_blocked_reason,
+          );
+        }
+        if (transmission_id) {
+          // Sin enviar o rechazado: el número queda cerrado, no se reutiliza.
+          await tx.fiscal_transmissions.update({
+            where: { id: transmission_id },
+            data: { transmission_status: 'cancelled', updated_at: new Date() },
+          });
+        }
+        await tx.vendor_support_documents.update({
+          where: { id },
+          data: { status: 'void', updated_at: new Date() },
+        });
+        return doc;
+      },
+    );
 
-    if (doc.status === 'void') {
-      return doc;
-    }
-
-    if (doc.status === 'paid') {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `Cannot void a paid vendor support document (status: '${doc.status}')`,
-      );
-    }
-
-    const updated = await this.prisma
-      .withoutScope()
-      .vendor_support_documents.update({
-        where: { id: doc.id },
-        data: {
-          status: 'void',
-          updated_at: new Date(),
-        },
-        include: INCLUDE_FULL,
+    // Solo se reversa lo que la aprobación alcanzó a contabilizar.
+    if (
+      voided?.status === 'approved' &&
+      (await this.findEntry(ctx.organization_id, 'expense.approved', id))
+    ) {
+      await this.postEntry('expense.cancelled', {
+        expense_id: id,
+        organization_id: ctx.organization_id,
+        store_id: undefined,
+        amount: Number(voided.total),
+        user_id: userId ?? undefined,
+        expense_kind: EXPENSE_KIND,
       });
-
-    return updated;
+    }
+    return this.present(id, ctx.organization_id);
   }
 
   async remove(id: number, userId: number | null) {
@@ -422,7 +679,24 @@ export class VendorSupportDocumentsService {
     if (doc.status !== 'pending') {
       throw new VendixHttpException(
         ErrorCodes.SYS_CONFLICT_001,
-        `Vendor support document #${id} can only be removed in status 'pending' (current: '${doc.status}')`,
+        'Solo se puede eliminar un documento soporte pendiente.',
+      );
+    }
+
+    // Condicionado al estado: si alguien lo aprobó mientras tanto, no se borra.
+    const deleted = await this.prisma
+      .withoutScope()
+      .vendor_support_documents.deleteMany({
+        where: {
+          id: doc.id,
+          organization_id: ctx.organization_id,
+          status: 'pending',
+        },
+      });
+    if (deleted.count !== 1) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'Solo se puede eliminar un documento soporte pendiente.',
       );
     }
 
@@ -435,10 +709,6 @@ export class VendorSupportDocumentsService {
         );
       }
     }
-
-    await this.prisma
-      .withoutScope()
-      .vendor_support_documents.delete({ where: { id: doc.id } });
 
     return { id: doc.id, deleted: true };
   }
@@ -484,18 +754,53 @@ export class VendorSupportDocumentsService {
       }
     }
 
-    const updated = await this.prisma
-      .withoutScope()
-      .vendor_support_documents.update({
-        where: { id: doc.id },
-        data: {
-          pdf_s3_key: storedKey,
-          updated_at: new Date(),
-        },
-        include: INCLUDE_FULL,
-      });
+    await this.prisma.withoutScope().vendor_support_documents.update({
+      where: { id: doc.id },
+      data: { pdf_s3_key: storedKey, updated_at: new Date() },
+    });
+    return this.present(id, ctx.organization_id);
+  }
 
-    return updated;
+  /** Enlace temporal del PDF que entregó el proveedor. */
+  async getAttachment(id: number) {
+    const ctx = await this.requirePlatformContext();
+    const doc = await this.findDocOrThrow(id, ctx.organization_id);
+    if (!doc.pdf_s3_key) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_NOT_FOUND_001,
+        'Este documento soporte no tiene un PDF adjunto.',
+      );
+    }
+    return { url: await this.s3Service.getPresignedUrl(doc.pdf_s3_key) };
+  }
+
+  /** Contabiliza sin frenar la operación: un fallo queda en la bandeja contable. */
+  private async postEntry(
+    event: 'expense.approved' | 'expense.paid' | 'expense.cancelled',
+    payload: { expense_id: number; organization_id: number } & Record<
+      string,
+      unknown
+    >,
+  ): Promise<{ id: number } | null> {
+    try {
+      await this.eventEmitter.emitAsync(event, payload);
+    } catch (error: any) {
+      this.logger.error(
+        `${event} emission failed for vendor support document #${payload.expense_id}: ${error?.message ?? error}`,
+        error?.stack,
+      );
+    }
+    const entry = await this.waitForAutoEntry(
+      payload.organization_id,
+      event,
+      payload.expense_id,
+    );
+    if (!entry) {
+      this.logger.warn(
+        `Vendor support document #${payload.expense_id}: no accounting entry for ${event}; the listener may have skipped it (fiscal gate disabled or mapping missing).`,
+      );
+    }
+    return entry;
   }
 
   private async waitForAutoEntry(
@@ -507,22 +812,28 @@ export class VendorSupportDocumentsService {
     const delayMs = 250;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const entry = await this.prisma
-        .withoutScope()
-        .accounting_entries.findFirst({
-          where: {
-            organization_id,
-            source_type,
-            source_id,
-          },
-          select: { id: true },
-          orderBy: { id: 'desc' },
-        });
+      const entry = await this.findEntry(
+        organization_id,
+        source_type,
+        source_id,
+      );
       if (entry) return entry;
       if (attempt < maxAttempts - 1) {
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }
     return null;
+  }
+
+  private findEntry(
+    organization_id: number,
+    source_type: string,
+    source_id: number,
+  ): Promise<{ id: number } | null> {
+    return this.prisma.withoutScope().accounting_entries.findFirst({
+      where: { organization_id, source_type, source_id },
+      select: { id: true },
+      orderBy: { id: 'desc' },
+    });
   }
 }

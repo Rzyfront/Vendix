@@ -171,6 +171,41 @@ export class PlatformInvoicePdfService {
     return this.generateOrRetrieve(transmission_id, true);
   }
 
+  /**
+   * PDF de un documento que la plataforma emite como COMPRADORA (documento
+   * soporte): mismo emisor, logo, formato y QR que sus facturas. No guarda nada.
+   */
+  async renderIssuedDocument(
+    document: Omit<
+      InvoicePdfData,
+      'company_name' | 'company_nit' | 'format' | 'qr_code_buffer'
+    >,
+  ): Promise<Buffer> {
+    const ctx = await this.platformOrg.requirePlatformContext();
+    const org = await this.loadPlatformOrganization(ctx.organization_id);
+    const issuer = this.resolveIssuer(org, true);
+    return InvoicePdfBuilder.generate({
+      company_name: issuer.legal_name,
+      company_nit: issuer.nit,
+      company_address: issuer.address_line,
+      company_phone: issuer.phone,
+      company_email: issuer.email,
+      company_logo_buffer: await this.loadLogo(
+        issuer.logo_url,
+        'platform support document PDF',
+      ),
+      company_trade_name: issuer.trade_name,
+      company_fiscal_qualities: issuer.fiscal_qualities,
+      company_tax_responsibility_labels: this.resolveResponsibilityLabels(
+        issuer.tax_responsibilities,
+      ),
+      format: await this.resolveInvoiceFormat(ctx.organization_id),
+      tz: PLATFORM_TIMEZONE,
+      ...document,
+      qr_code_buffer: await this.renderVerificationQr(document.qr_code),
+    });
+  }
+
   /** Lectura de plataforma para diagnóstico — NO es el endpoint público. */
   async diagnoseScope(transmission_id: number): Promise<{
     org_id: number | null;

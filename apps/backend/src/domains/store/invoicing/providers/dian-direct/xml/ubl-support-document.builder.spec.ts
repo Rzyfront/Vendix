@@ -101,6 +101,59 @@ describe('UblSupportDocumentBuilder', () => {
     expect(xml).not.toContain('900123456-7');
   });
 
+  describe('proveedor con datos propios (documento soporte de la plataforma)', () => {
+    const build = (seller_change: Partial<DianCustomerData>, resident: boolean) =>
+      UblSupportDocumentBuilder.buildDocument({
+        support_document_data: { ...baseDocument, support_seller: { resident } },
+        buyer,
+        seller: { ...seller, ...seller_change },
+        software_security,
+        cuds: 'cuds-hash',
+        environment: 'test',
+      }).split('<cac:AccountingCustomerParty>')[0];
+
+    it('declara su ciudad y persona natural, sin tomar nada del comprador', () => {
+      const xml = build({ city_code: '05001', city_name: 'Medellín', department_code: '05' }, true);
+      const party = xml.slice(xml.indexOf('<cac:AccountingSupplierParty>'));
+      expect(xml).toContain('<cbc:CustomizationID>10</cbc:CustomizationID>');
+      expect(party).toContain('<cbc:AdditionalAccountID>2</cbc:AdditionalAccountID>');
+      expect(party).toContain('<cbc:ID>05001</cbc:ID>');
+      expect(party).not.toContain(buyer.email);
+      expect(party).not.toContain('110111');
+    });
+
+    it('un proveedor del exterior sale como no residente y con su país', () => {
+      const xml = build(
+        {
+          document_type: '50',
+          country_code: 'US',
+          city_code: undefined,
+          city_name: 'Miami',
+          department_code: undefined,
+          department_name: 'Florida',
+        },
+        false,
+      );
+      expect(xml).toContain('<cbc:CustomizationID>11</cbc:CustomizationID>');
+      expect(xml).toContain('<cbc:IdentificationCode>US</cbc:IdentificationCode>');
+      expect(xml).toContain('<cbc:CityName>Miami</cbc:CityName>');
+      expect(xml).not.toContain('Colombia</cbc:Name>');
+    });
+
+    it('sin esos datos (tiendas) conserva el respaldo de siempre', () => {
+      const xml = UblSupportDocumentBuilder.buildDocument({
+        support_document_data: baseDocument,
+        buyer,
+        seller,
+        software_security,
+        cuds: 'cuds-hash',
+        environment: 'test',
+      }).split('<cac:AccountingCustomerParty>')[0];
+      expect(xml).toContain('<cbc:AdditionalAccountID>1</cbc:AdditionalAccountID>');
+      expect(xml).toContain(buyer.email);
+    });
+  });
+
   it('builds support adjustment note XML with DIAN type 95 and original CUDS reference', () => {
     const xml = UblSupportDocumentBuilder.buildAdjustmentNote({
       support_adjustment_data: {

@@ -303,6 +303,70 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
       expect(balanced(lines)).toBe(true);
     });
 
+    it('QUI-1377: separa el IVA descontable y las retenciones, y cuadra', async () => {
+      const { service, create, db } = build(null);
+      scoped(db);
+      db.vendor_support_documents.findFirst.mockResolvedValue({ account_code: '513530' });
+      await service.onExpenseApproved({
+        expense_id: 7,
+        organization_id: 2,
+        amount: 119000,
+        expense_kind: 'vendor_support_document',
+        support_document: {
+          tax_amount: 19000,
+          withholding_breakdown: [
+            {
+              withholding_type: 'retefuente',
+              concept_code: 'HON',
+              rate: 0.1,
+              base: 100000,
+              amount: 10000,
+              role: 'practiced',
+              account_role: 'withholding.practiced.retefuente_payable',
+              account_code: null,
+            },
+          ],
+        },
+      });
+      const lines = create.mock.calls[0][0].lines as any[];
+      expect(lines[0]).toMatchObject({ account_code: '513530', debit_amount: 100000 });
+      expect(lines[1]).toMatchObject({ credit_amount: 109000 });
+      expect(lines[2]).toMatchObject({
+        account_code: DEFAULT_ACCOUNT_MAPPINGS['support_document.accepted.vat_deductible'].code,
+        debit_amount: 19000,
+      });
+      expect(lines[3]).toMatchObject({ credit_amount: 10000 });
+      expect(balanced(lines)).toBe(true);
+    });
+
+    it('QUI-1377: anular invierte el asiento de la aprobación', async () => {
+      const { service, create, db } = build(null);
+      db.accounting_entry_lines.findMany.mockImplementation((async ({ where }: any) =>
+        where.debit_amount
+          ? [
+              { debit_amount: 100000, credit_amount: 0, account: { code: '513530' } },
+              { debit_amount: 19000, credit_amount: 0, account: { code: '240810' } },
+            ]
+          : [
+              { debit_amount: 0, credit_amount: 109000, account: { code: '220505' } },
+              { debit_amount: 0, credit_amount: 10000, account: { code: '236515' } },
+            ]) as any);
+      await service.onExpenseCancelled({
+        expense_id: 7,
+        organization_id: 2,
+        amount: 119000,
+        expense_kind: 'vendor_support_document',
+      });
+      const lines = create.mock.calls[0][0].lines as any[];
+      expect(lines.map((l) => [l.account_code, l.debit_amount, l.credit_amount])).toEqual([
+        ['220505', 109000, 0],
+        ['236515', 10000, 0],
+        ['513530', 0, 100000],
+        ['240810', 0, 19000],
+      ]);
+      expect(balanced(lines)).toBe(true);
+    });
+
     it('r9 H3: cuenta del documento de agrupación → mapeo con aviso', async () => {
       const { service, create, db, failures } = build(null);
       scoped(db);

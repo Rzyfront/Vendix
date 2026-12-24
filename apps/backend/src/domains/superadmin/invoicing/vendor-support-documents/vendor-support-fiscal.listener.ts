@@ -1,15 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 
+import { VENDOR_SUPPORT_DOCUMENT_APPROVED_EVENT } from './vendor-support-documents.service';
 import { VendorSupportFiscalService } from './vendor-support-fiscal.service';
 
 /**
- * Listens for `expense.approved` (emitted by VendorSupportDocumentsService
- * on approve) and, when `platform_settings['vendor_support_fiscal'].auto_transmit`
- * is true, transmits the document to DIAN best-effort.
+ * Envía a la DIAN el documento soporte recién aprobado cuando «Transmitir
+ * automático» está encendido.
  *
- * Failures NEVER break the business approval flow — they are logged and
- * surfaced via the fiscal_transmissions row.
+ * Escucha el evento propio de la plataforma, NUNCA `expense.approved`: ese
+ * también lo emiten los gastos de las tiendas y su `expense_id` podía coincidir
+ * con el id de un documento de la plataforma.
+ *
+ * Un fallo no rompe la aprobación: queda en la transmisión y en el log.
  */
 @Injectable()
 export class VendorSupportFiscalListener {
@@ -17,27 +20,15 @@ export class VendorSupportFiscalListener {
 
   constructor(private readonly fiscalService: VendorSupportFiscalService) {}
 
-  @OnEvent('expense.approved')
-  async onExpenseApproved(payload: {
-    expense_id?: number;
-    organization_id?: number;
-    store_id?: number;
-    amount?: number;
-    user_id?: number;
-    source?: string;
-  }): Promise<void> {
-    if (!payload?.expense_id) return;
-
+  @OnEvent(VENDOR_SUPPORT_DOCUMENT_APPROVED_EVENT)
+  async onDocumentApproved(payload: { document_id: number }): Promise<void> {
     try {
-      const result = await this.fiscalService.transmit(payload.expense_id, {
-        source: payload.source ?? 'expense_approved',
+      await this.fiscalService.transmit(payload.document_id, {
+        source: 'approved',
       });
-      this.logger.debug(
-        `vendor-support fiscal transmit doc=${payload.expense_id}: ${JSON.stringify(result)}`,
-      );
     } catch (error) {
       this.logger.warn(
-        `Non-blocking vendor-support fiscal transmit failed doc=${payload.expense_id}: ${
+        `Non-blocking vendor-support fiscal transmit failed doc=${payload.document_id}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );

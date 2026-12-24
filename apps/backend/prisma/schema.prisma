@@ -15331,6 +15331,28 @@ model vendor_support_documents {
   approved_journal_entry_id Int?
   paid_journal_entry_id     Int?
   created_by_user_id        Int?
+  /// QUI-1377: datos reales del proveedor (códigos DIAN y DANE). NULL solo en
+  /// documentos anteriores: se completan antes de aprobar o enviar.
+  vendor_document_type      String?                             @db.VarChar(5)
+  vendor_nit_dv             String?                             @db.VarChar(1)
+  vendor_person_type        String?                             @db.VarChar(1)
+  vendor_country_code       String?                             @db.VarChar(2)
+  vendor_department_code    String?                             @db.VarChar(5)
+  vendor_department_name    String?                             @db.VarChar(100)
+  vendor_city_code          String?                             @db.VarChar(5)
+  vendor_city_name          String?                             @db.VarChar(100)
+  vendor_address            String?                             @db.VarChar(255)
+  vendor_postal_code        String?                             @db.VarChar(10)
+  vendor_email              String?                             @db.VarChar(255)
+  /// [{ description, quantity, unit_price }]
+  items                     Json?
+  tax_rate                  Decimal?                            @db.Decimal(5, 2)
+  /// WithholdingLine[] practicadas al proveedor (con su concepto y tarifa).
+  withholdings              Json?
+  withholding_amount        Decimal?                            @db.Decimal(18, 4)
+  payment_form              String?                             @db.VarChar(1)
+  payment_means_code        String?                             @db.VarChar(5)
+  due_date                  DateTime?                           @db.Date
   created_at                DateTime?                           @default(now()) @db.Timestamp(6)
   updated_at                DateTime?                           @default(now()) @db.Timestamp(6)
 
