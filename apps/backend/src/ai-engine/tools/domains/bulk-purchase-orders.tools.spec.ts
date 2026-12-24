@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { APPROVED_STATE_ARG } from '../interfaces/tool.interface';
 import { createBulkPurchaseOrderTools } from './bulk-purchase-orders.tools';
@@ -85,7 +86,13 @@ describe('create_purchase_orders', () => {
             (sum: number, row: any) => sum + row.quantity * row.unit_price,
             0,
           ),
-          purchase_order_items: dto.items,
+          supplier_id: dto.supplier_id,
+          location_id: dto.location_id,
+          purchase_order_items: dto.items.map((row: any) => ({
+            ...row,
+            quantity_ordered: row.quantity,
+            unit_price_net: row.unit_price,
+          })),
           dto,
         };
         orders.push(order);
@@ -450,6 +457,49 @@ describe('create_purchase_orders', () => {
     expect((await run(signed)).purchase_order_ids).toEqual([100]);
   });
 
+  it('un rechazo se cuenta como «no se creó»', async () => {
+    const { signed } = await propose({ from_low_stock: true });
+    const save = service.create.getMockImplementation();
+    service.create.mockImplementation(async (dto: any) => {
+      if (dto.supplier_id === 10) throw new BadRequestException('Bodega cerrada');
+      return save(dto);
+    });
+    const answer = await run(signed);
+    expect(answer.fallaron).toMatch(/^Orden para Aseo SAS: .*Bodega cerrada$/);
+    expect(answer.summary).toContain('1 no se crearon');
+    expect(answer.sin_confirmar).toBeUndefined();
+  });
+
+  it('si se cayó después de guardar, la encuentra al releer y no la da por perdida', async () => {
+    const { signed } = await propose({ from_low_stock: true });
+    const save = service.create.getMockImplementation();
+    service.create.mockImplementation(async (dto: any) => {
+      const order = await save(dto);
+      if (dto.supplier_id === 10) throw new Error('connection lost');
+      return order;
+    });
+    const answer = await run(signed);
+    expect(answer.purchase_order_ids.sort()).toEqual([100, 101]);
+    expect(answer.summary).toContain('2 de 2');
+    expect(answer.sin_confirmar).toBeUndefined();
+  });
+
+  it('no toma por propia la orden que otra persona hizo al tiempo', async () => {
+    const { signed } = await propose({ from_low_stock: true });
+    const save = service.create.getMockImplementation();
+    service.create.mockImplementation(async (dto: any) => {
+      if (dto.supplier_id !== 10) return save(dto);
+      await save({
+        ...dto,
+        items: dto.items.map((row: any) => ({ ...row, quantity: 1 })),
+      });
+      throw new Error('connection lost');
+    });
+    const answer = await run(signed);
+    expect(answer.purchase_order_ids).toEqual([101]);
+    expect(answer.sin_confirmar).toContain('Orden para Aseo SAS');
+  });
+
   it('si un proveedor falla, las demás órdenes quedan', async () => {
     const { signed } = await propose({ from_low_stock: true });
     const save = service.create.getMockImplementation();
@@ -459,7 +509,11 @@ describe('create_purchase_orders', () => {
     });
     const answer = await run(signed);
     expect(answer.summary).toContain('1 de 2');
-    expect(answer.fallaron).toBe('Orden para Aseo SAS: sin conexión');
+    // Una caída no es un rechazo: no se afirma que no se creó ni se pide repetir.
+    expect(answer.fallaron).toBeUndefined();
+    expect(answer.sin_confirmar).toBe('Orden para Aseo SAS: sin conexión');
+    expect(answer.summary).not.toContain('no se crearon');
+    expect(answer.next_step).toContain('list_purchase_orders');
   });
 
   it('deshacer cancela solo las que siguen en borrador', async () => {

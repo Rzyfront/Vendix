@@ -108,6 +108,9 @@ interface RecipeShape {
 const keyOf = (productId: number, variantId: number | null) =>
   `${productId}:${variantId ?? 0}`;
 
+const CHECK_FIRST =
+  'Las recetas sin confirmar pudieron quedar guardadas: pide mirarlas en la pantalla de Recetas y NO las vuelvas a proponer hasta saber cuáles faltan.';
+
 const shapeOf = (line: RecipeLine): RecipeShape => ({
   label: line.label,
   yields: line.yieldQuantity,
@@ -672,6 +675,38 @@ export function createBulkRecipeTools(
     };
   }
 
+  /**
+   * De las que se cayeron, las que sí alcanzaron a guardarse, por `key`. El plato
+   * no tenía receta al empezar; si aparece una, tiene que ser la misma.
+   */
+  async function findSaved(lines: RecipeLine[]): Promise<Map<string, number>> {
+    const found = new Map<string, number>();
+    try {
+      const { existing } = await recipesService.loadBulkRecipeContextForAgent(
+        lines.map((line) => line.productId),
+      );
+      for (const line of lines) {
+        const row = existing.find(
+          (entry) =>
+            keyOf(entry.product_id, entry.product_variant_id) === line.key,
+        );
+        if (!row) continue;
+        const saved = await recipesService.findOne(row.id);
+        const shape = {
+          yields: Number(saved.yield_quantity),
+          ingredients: saved.items.map((item): [number, number] => [
+            item.component_product_id,
+            Number(item.quantity),
+          ]),
+        };
+        if (sameShape(shape, shapeOf(line))) found.set(line.key, row.id);
+      }
+    } catch {
+      // Tampoco se pudo leer: lo que falte sigue sin confirmar.
+    }
+    return found;
+  }
+
   /** Cada receta se guarda completa o no se guarda; las demás siguen. */
   async function applyPlan(
     plan: RecipePlan,
@@ -680,7 +715,7 @@ export function createBulkRecipeTools(
     const created: Array<{ id: number; line: RecipeLine }> = [];
     const failed: SetAside[] = [];
     // Una falla que no sea un rechazo pudo alcanzar a guardar.
-    let certain = true;
+    const fallen: Array<{ line: RecipeLine; reason: string }> = [];
     for (const line of plan.lines) {
       if (signal?.aborted) {
         failed.push({ label: line.label, reason: INTERRUPTED });
@@ -699,15 +734,30 @@ export function createBulkRecipeTools(
         );
         created.push({ id: recipe.id, line });
       } catch (error) {
-        certain &&= isRefusal(error);
-        failed.push({ label: line.label, reason: describeError(error).message });
+        const reason = describeError(error).message;
+        if (isRefusal(error)) failed.push({ label: line.label, reason });
+        else fallen.push({ line, reason });
+      }
+    }
+    const unsure: SetAside[] = [];
+    if (fallen.length) {
+      const saved = await findSaved(fallen.map(({ line }) => line));
+      for (const { line, reason } of fallen) {
+        const id = saved.get(line.key);
+        if (id) created.push({ id, line });
+        else unsure.push({ label: line.label, reason });
       }
     }
     if (!created.length) {
-      return (certain ? notApplied : toolError)(
-        `No se creó ninguna receta. ${describeAside(failed)}.`,
-        'Explica la razón; no repitas la misma propuesta sin corregirla.',
-      );
+      return unsure.length
+        ? toolError(
+            `No pude confirmar si se crearon ${plural(unsure.length, 'receta', 'recetas')}. ${describeAside(unsure)}.${failed.length ? ` No se crearon: ${describeAside(failed)}.` : ''}`,
+            CHECK_FIRST,
+          )
+        : notApplied(
+            `No se creó ninguna receta. ${describeAside(failed)}.`,
+            'Explica la razón; no repitas la misma propuesta sin corregirla.',
+          );
     }
     const recipes: Array<Record<string, unknown>> = [];
     const prints: Record<string, string> = {};
@@ -741,7 +791,8 @@ export function createBulkRecipeTools(
       huellas: prints,
       summary: [
         `${created.length} de ${plural(plan.lines.length, 'receta quedó creada', 'recetas quedaron creadas')}`,
-        failed.length ? `${failed.length} fallaron y NO se crearon` : '',
+        failed.length ? `${failed.length} no se crearon` : '',
+        unsure.length ? `${unsure.length} sin confirmar` : '',
         plan.aside.length ? `${plan.aside.length} se apartaron` : '',
       ]
         .filter(Boolean)
@@ -752,10 +803,17 @@ export function createBulkRecipeTools(
         sin_inventario: `No manejan inventario y sus existencias NO cambian: ${listLabels(off)}. Dilo; si la persona quiere que cuenten, se carga su cantidad real con adjust_stock.`,
       }),
       ...(failed.length && { fallaron: describeAside(failed) }),
+      ...(unsure.length && { sin_confirmar: describeAside(unsure) }),
       ...(plan.aside.length && { apartadas: describeAside(plan.aside) }),
-      ...((failed.length || plan.aside.length) && {
-        next_step:
-          'Cuenta cuáles no quedaron y por qué. Si la persona lo corrige, llama otra vez SOLO con esas recetas.',
+      ...((failed.length || unsure.length || plan.aside.length) && {
+        next_step: [
+          failed.length || plan.aside.length
+            ? 'Cuenta cuáles no quedaron y por qué. Si la persona lo corrige, llama otra vez SOLO con esas recetas.'
+            : '',
+          unsure.length ? CHECK_FIRST : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
       }),
     });
   }
