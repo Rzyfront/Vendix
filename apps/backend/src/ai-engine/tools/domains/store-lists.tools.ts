@@ -224,6 +224,11 @@ export function createMembershipPlanListTools(
       ],
       dto: { create: CreateMembershipPlanDto, update: UpdateMembershipPlanDto },
       unique: [{ key: 'code', label: 'el código' }],
+      // El cobro usa el precio del plan tal cual, aunque el servicio tenga IVA.
+      warn: ({ current, values }) =>
+        !current || 'price' in values || 'product_id' in values
+          ? 'se cobra este valor, sin sumar impuesto'
+          : null,
       checkWith: 'list_membership_plans',
       create: (dto) => membershipPlansService.create(dto),
       update: (id, dto) => membershipPlansService.update(id, dto),
