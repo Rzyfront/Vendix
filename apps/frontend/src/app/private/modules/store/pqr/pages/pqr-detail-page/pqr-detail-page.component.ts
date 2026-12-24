@@ -15,6 +15,7 @@ import { PqrDetail, PqrCommentCreateDto } from '../../models/pqr.model';
 import { PqrStatusPillComponent } from '../../components/pqr-status-pill.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 /**
  * Admin detail view for a single PQR. Loads by `:id`, lets the operator
@@ -37,6 +38,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 export class PqrDetailPageComponent {
   private destroyRef = inject(DestroyRef);
   private readonly adminService = inject(PqrAdminService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly authFacade = inject(AuthFacade);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -297,7 +299,9 @@ export class PqrDetailPageComponent {
   }
 
   goBack() {
-    this.router.navigate(['/admin/pqrs']);
+    this.router.navigate(['/admin/pqrs'], {
+      queryParams: this.listUrl.returnParams('/admin/pqrs'),
+    });
   }
 
   // ── Content edit (title / description / requester_*) ─────────────────

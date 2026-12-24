@@ -1603,6 +1603,8 @@ jobs:
           --include='**/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts'
           --include='**/core/models/fiscal-status.model.spec.ts'
           --include='**/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts'
+          --include='**/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts'
+          --include='**/store/inventory/transfers/quick-move/transfer-advanced-page.component.spec.ts'
           --include='**/api-partner/documents/documents-page.component.spec.ts'
           --include='**/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts'
           --include='**/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts'
