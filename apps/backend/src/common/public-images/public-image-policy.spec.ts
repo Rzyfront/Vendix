@@ -42,6 +42,8 @@ describe('lista permitida de imágenes públicas', () => {
     [`${STORE}/products/hoja.xlsx`],
     [`${STORE}/products/logo.svg`],
     [`${STORE}/products/thumb_pizza-1.webp`],
+    // El original de buena calidad es privado.
+    [`${STORE}/products/original_pizza-1.webp`],
     ['https://otro.example/products/1.webp'],
     [''],
     [null],

@@ -1,3 +1,4 @@
+import { ORIGINAL_IMAGE_PREFIX } from '../helpers/s3-path.helper';
 import { isSafeS3Key } from '../helpers/s3-url.helper';
 
 /** `logo` = calidad alta y transparencia intacta; `banner` admite 1600 px. */
@@ -52,7 +53,8 @@ export function classifyPublicImage(
   { usedByProduct = false }: { usedByProduct?: boolean } = {},
 ): PublicImageClass | null {
   if (!key || !isSafeS3Key(key) || !IMAGE_FILE.test(key)) return null;
-  if (key.split('/').pop()!.startsWith('thumb_')) return null;
+  const file = key.split('/').pop()!;
+  if (file.startsWith('thumb_') || file.startsWith(ORIGINAL_IMAGE_PREFIX)) return null;
 
   const store = STORE_PATH.exec(key);
   if (store) {

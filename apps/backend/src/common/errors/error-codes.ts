@@ -583,6 +583,11 @@ export const ErrorCodes = {
     httpStatus: 502,
     devMessage: 'File upload failed',
   },
+  UPLOAD_IMAGE_UNREADABLE_001: {
+    code: 'UPLOAD_IMAGE_UNREADABLE_001',
+    httpStatus: 422,
+    devMessage: 'Image is damaged or its format cannot be read',
+  },
   UPLOAD_REMOTE_URL_001: {
     code: 'UPLOAD_REMOTE_URL_001',
     httpStatus: 400,

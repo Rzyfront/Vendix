@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { extractS3KeyFromUrl } from '../helpers/s3-url.helper';
+import { originalImageKey } from '../helpers/s3-path.helper';
 import { S3Service, isS3NotFoundError } from '../services/s3.service';
 import {
   IMAGE_SIZES_RECIPE,
@@ -98,7 +99,9 @@ export class PublicImagesService {
 
     let source: Buffer;
     try {
-      source = await this.s3.downloadFile(key);
+      // Las fotos nuevas tienen un original de mejor calidad; las demás, no.
+      const original = originalImageKey(key);
+      source = await this.s3.downloadFile((await this.s3.objectExists(original)) ? original : key);
     } catch (error) {
       if (isS3NotFoundError(error)) return { status: 'skipped', reason: 'el archivo ya no existe' };
       throw error;

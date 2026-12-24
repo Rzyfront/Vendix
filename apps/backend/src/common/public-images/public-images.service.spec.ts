@@ -24,6 +24,7 @@ function setup(env: Record<string, string> = { PUBLIC_IMAGES_BASE_URL: 'https://
   };
   const s3 = {
     downloadFile: jest.fn(async () => sharp({ create: { width: 900, height: 600, channels: 3, background: '#a33' } }).webp().toBuffer()),
+    objectExists: jest.fn(async (_key: string) => false),
     uploadPublicImage: jest.fn(async (key: string) => { events.push('file'); uploads.push(key); }),
     deleteFile: jest.fn(async (_key: string) => undefined),
   };
@@ -40,6 +41,18 @@ describe('PublicImagesService', () => {
     expect(uploads).toEqual([160, 320, 480, 800, 900].map((w) => `public/img/${hash}/${w}.webp`));
     expect(events[events.length - 1]).toBe('row');
     expect(rows.get(KEY)).toMatchObject({ store_id: 94, recipe: IMAGE_SIZES_RECIPE, width: 900, height: 600 });
+  });
+
+  it('usa el original privado cuando la foto lo tiene, y no lo publica', async () => {
+    const { service, s3, uploads } = setup();
+    const original = KEY.replace('pizza', 'original_pizza');
+    await service.generate(KEY);
+    expect(s3.downloadFile).toHaveBeenLastCalledWith(KEY);
+    s3.objectExists.mockImplementation(async (key: string) => key === original);
+    await service.generate(KEY, { force: true });
+    expect(s3.downloadFile).toHaveBeenLastCalledWith(original);
+    expect(uploads.every((key) => key.startsWith('public/img/'))).toBe(true);
+    expect((await service.generate(original)).status).toBe('skipped');
   });
 
   it('repetir no vuelve a convertir; la original nunca se borra ni se reescribe', async () => {

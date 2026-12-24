@@ -118,6 +118,12 @@ Repite hasta que diga 0 convertidas. Luego usa `PUBLIC_IMAGES_STORES=all` y rein
 
 El mismo repaso borra las copias de fotos que ya nadie usa (por ejemplo, un banner cambiado), un día después de creadas o más. Si S3 no deja borrar una copia, queda anotada y el repaso lo reintenta. CloudFront puede seguir mostrando una copia borrada a quien tenga el enlace, mientras dure su caché. Si una foto debe salir ya, después de borrarla invalida `/img/<huella>/*`.
 
+## Fotos subidas y nunca guardadas
+
+No necesita nada en AWS. Las fotos se suben apenas se eligen; si nadie guarda el formulario, el mismo repaso nocturno las borra a los 7 días. Solo revisa fotos anotadas al subirse desde esta versión: nunca busca archivos viejos. Antes de borrar comprueba que ninguna tabla la use. Para apagarlo, pon `UNSAVED_IMAGES_CLEANUP=off` en el worker y reinicia.
+
+Junto a cada foto nueva queda además `original_<nombre>.webp` (hasta 2000 px), de mejor calidad. Es privado: el dominio de imágenes no puede leerlo.
+
 ## Costo
 
 Estimado del plan: menos de US$1 adicional al mes con el tráfico de hoy. Confírmalo con la primera factura. Para recibir un aviso si sube:

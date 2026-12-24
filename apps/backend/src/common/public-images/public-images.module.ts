@@ -10,6 +10,7 @@ import {
   PublicImagesProcessor,
 } from './public-images.jobs';
 import { PublicImagesService } from './public-images.service';
+import { UnsavedImagesService } from './unsaved-images.service';
 
 /** Global: los controladores de la tienda usan `ImageSizesInterceptor`. */
 @Global()
@@ -21,6 +22,7 @@ import { PublicImagesService } from './public-images.service';
     PublicImagesListener,
     PublicImagesProcessor,
     PublicImagesNightlyJob,
+    UnsavedImagesService,
   ],
   exports: [PublicImagesService, ImageSizesInterceptor],
 })

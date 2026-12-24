@@ -13,6 +13,7 @@ import {
 } from './public-image-backfill';
 import { classifyPublicImage } from './public-image-policy';
 import { PublicImagesService } from './public-images.service';
+import { UnsavedImagesService } from './unsaved-images.service';
 
 export const PUBLIC_IMAGE_QUEUE = 'public-image-sizes';
 
@@ -86,7 +87,7 @@ export class PublicImagesProcessor extends WorkerHost {
 /**
  * Repaso nocturno de las tiendas encendidas: recoge lo que la cola no alcanzó y
  * las fotos creadas con Vex, que son públicas solo al usarse en un producto.
- * Antes quita las copias de imágenes que ya nadie usa, de cualquier tienda.
+ * Antes borra las fotos subidas que nadie guardó en 7 días y quita las copias de imágenes que ya nadie usa, de cualquier tienda.
  */
 @Injectable()
 export class PublicImagesNightlyJob {
@@ -97,6 +98,7 @@ export class PublicImagesNightlyJob {
     private readonly prisma: GlobalPrismaService,
     private readonly s3: S3Service,
     private readonly images: PublicImagesService,
+    private readonly unsaved: UnsavedImagesService,
   ) {}
 
   /** 2:30 a. m. en Colombia. Como todo `@Cron`, no corre en el rol `api`. */
@@ -105,6 +107,7 @@ export class PublicImagesNightlyJob {
     if (this.running) return;
     this.running = true;
     try {
+      await this.removeUnsaved();
       await this.removeUnused();
       if (!this.images.config.base_url) return;
       const stores = await this.prisma.stores.findMany({ select: { id: true } });
@@ -127,6 +130,16 @@ export class PublicImagesNightlyJob {
       this.logger.error(`Falló el repaso de imágenes: ${(error as Error)?.message}`);
     } finally {
       this.running = false;
+    }
+  }
+
+  /** Corre aunque la entrega esté apagada: la subida inmediata no depende de ella. */
+  private async removeUnsaved(): Promise<void> {
+    try {
+      const { removed } = await this.unsaved.cleanup();
+      if (removed > 0) this.logger.log(`Fotos subidas y nunca guardadas, borradas: ${removed}`);
+    } catch (error) {
+      this.logger.error(`Falló la limpieza de fotos sin guardar: ${(error as Error)?.message}`);
     }
   }
 

@@ -1580,27 +1580,17 @@ export class ProductsService {
                   prisma,
                 );
 
-              // Process variant image if base64 provided
-              if (
-                variant_image_url &&
-                variant_image_url.startsWith('data:image')
-              ) {
-                const { org, store: storeCtx } =
-                  await this.getStoreWithOrgContext(store_id);
-                const basePath = this.s3PathHelper.buildProductPath(
-                  org,
-                  storeCtx,
-                );
-                const uploadResult = await this.s3Service.uploadBase64(
-                  variant_image_url,
-                  `${basePath}/${slug}-variant-${createdVariant.id}-${Date.now()}`,
-                  undefined,
-                  { generateThumbnail: true, context: ImageContext.PRODUCT },
-                );
+              // Imagen de la variante: ya subida (clave) o en base64
+              const variantImageKey = await this.storeVariantImage(
+                variant_image_url,
+                `${slug}-variant-${createdVariant.id}`,
+                store_id,
+              );
+              if (variantImageKey) {
                 const variantImage = await prisma.product_images.create({
                   data: {
                     product_id: product.id,
-                    image_url: uploadResult.key,
+                    image_url: variantImageKey,
                     is_main: false,
                   },
                 });
@@ -5542,30 +5532,26 @@ export class ProductsService {
                 );
               };
 
-              // Process variant image: null = clear, data:image = replace, otherwise preserve
+              // Imagen de la variante: null = quitar; foto ya subida (clave) o
+              // base64 = reemplazar; cualquier otro valor = conservar.
               if (variant_image_url === null) {
                 await deletePreviousVariantImage();
               } else if (
-                typeof variant_image_url === 'string' &&
-                variant_image_url.startsWith('data:image')
+                variant_image_url !== previousImageKey &&
+                this.isNewVariantImage(
+                  variant_image_url,
+                  existingProduct.store_id,
+                )
               ) {
                 await deletePreviousVariantImage();
-                const { org, store: storeCtx } =
-                  await this.getStoreWithOrgContext(existingProduct.store_id);
-                const basePath = this.s3PathHelper.buildProductPath(
-                  org,
-                  storeCtx,
-                );
-                const uploadResult = await this.s3Service.uploadBase64(
-                  variant_image_url,
-                  `${basePath}/${product.slug}-variant-${variantId}-${Date.now()}`,
-                  undefined,
-                  { generateThumbnail: true, context: ImageContext.PRODUCT },
-                );
                 const variantImage = await prisma.product_images.create({
                   data: {
                     product_id: id,
-                    image_url: uploadResult.key,
+                    image_url: (await this.storeVariantImage(
+                      variant_image_url,
+                      `${product.slug}-variant-${variantId}`,
+                      existingProduct.store_id,
+                    )) as string,
                     is_main: false,
                   },
                 });
@@ -7276,6 +7262,45 @@ export class ProductsService {
     }
 
     return 'Link y QR de compra online listos.';
+  }
+
+  /**
+   * ¿El valor trae una foto nueva para la variante? Base64, o la clave de una
+   * foto ya subida a la carpeta de productos de ESTA tienda. Un enlace firmado
+   * es la foto actual que el cliente devuelve: se conserva.
+   */
+  private isNewVariantImage(
+    value: string | null | undefined,
+    storeId: number,
+  ): value is string {
+    return (
+      typeof value === 'string' &&
+      (value.startsWith('data:image') ||
+        isStoreProductImageKey(
+          value,
+          storeId,
+          RequestContextService.getOrganizationId(),
+        ))
+    );
+  }
+
+  /** Clave de la foto de la variante; `null` si el valor no trae una nueva. */
+  private async storeVariantImage(
+    value: string | null | undefined,
+    fileName: string,
+    storeId: number,
+  ): Promise<string | null> {
+    if (!this.isNewVariantImage(value, storeId)) return null;
+    if (!value.startsWith('data:image')) return value;
+    const { org, store } = await this.getStoreWithOrgContext(storeId);
+    const basePath = this.s3PathHelper.buildProductPath(org, store);
+    const { key } = await this.s3Service.uploadBase64(
+      value,
+      `${basePath}/${fileName}-${Date.now()}`,
+      undefined,
+      { generateThumbnail: true, context: ImageContext.PRODUCT },
+    );
+    return key;
   }
 
   private async handleImageUploads(

@@ -20849,3 +20849,14 @@ model public_image_sizes {
 
   @@index([store_id])
 }
+
+/// Fotos subidas al elegirlas, antes de guardar el formulario. Si a los 7 días
+/// ningún registro las usa, la limpieza nocturna las borra.
+model unsaved_image_uploads {
+  id         Int      @id @default(autoincrement())
+  /// Ruta en S3 de la imagen subida.
+  source_key String   @unique
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([created_at])
+}

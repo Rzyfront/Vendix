@@ -34,8 +34,17 @@ const VALID_IMAGE_EXTENSIONS = [
 ];
 const MAX_IMAGES_PER_PRODUCT = 5;
 
+/** Parte de un ZIP: carpetas SKU desde `offset`, máximo `limit`. */
+export interface BulkImagePage {
+  offset: number;
+  limit: number;
+}
+
 @Injectable()
 export class ProductsBulkImageService {
+  /** Fila única de conversión: ver `inTurn`. */
+  private turn: Promise<unknown> = Promise.resolve();
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly s3Service: S3Service,
@@ -114,8 +123,11 @@ export class ProductsBulkImageService {
   async processImageZip(
     fileBuffer: Buffer,
     storeId: number,
+    page?: BulkImagePage,
   ): Promise<BulkImageUploadResultDto> {
-    const skuFolders = this.parseAndGroupZipEntries(fileBuffer);
+    const allFolders = [...this.parseAndGroupZipEntries(fileBuffer)];
+    const end = page ? page.offset + page.limit : allFolders.length;
+    const skuFolders = page ? allFolders.slice(page.offset, end) : allFolders;
 
     // Get store context for S3 path
     const { org, store } = await this.getStoreWithOrgContext(storeId);
@@ -159,11 +171,13 @@ export class ProductsBulkImageService {
 
     return {
       success: failed === 0,
-      total_skus_processed: skuFolders.size,
+      total_skus_processed: skuFolders.length,
       successful,
       failed,
       skipped,
       results,
+      total_skus: allFolders.length,
+      next_offset: end < allFolders.length ? end : null,
     };
   }
 
@@ -337,11 +351,23 @@ export class ProductsBulkImageService {
   }
 
   /**
-   * Processes a previously analyzed ZIP from a temp S3 session
+   * Una sola foto a la vez en todo el servidor, aunque varias tiendas carguen
+   * ZIP al tiempo: convertir usa procesador y no debe frenar las ventas.
+   */
+  private inTurn<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.turn.then(task);
+    this.turn = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Processes a previously analyzed ZIP from a temp S3 session. With `page` the
+   * ZIP is kept until its last part.
    */
   async processImageZipFromSession(
     sessionId: string,
     storeId: number,
+    page?: BulkImagePage,
   ): Promise<BulkImageUploadResultDto> {
     const tempKey = `tmp/bulk-images/${storeId}/${sessionId}.zip`;
 
@@ -355,15 +381,20 @@ export class ProductsBulkImageService {
       );
     }
 
+    // Si una parte falla, el ZIP se conserva para continuar desde ahí.
+    let finished = !page;
     try {
-      const result = await this.processImageZip(fileBuffer, storeId);
+      const result = await this.processImageZip(fileBuffer, storeId, page);
+      finished = result.next_offset === null;
       return result;
     } finally {
       // Clean up temp ZIP regardless of success/failure
-      try {
-        await this.s3Service.deleteFile(tempKey);
-      } catch {
-        // Ignore cleanup errors
+      if (finished) {
+        try {
+          await this.s3Service.deleteFile(tempKey);
+        } catch {
+          // Ignore cleanup errors
+        }
       }
     }
   }
@@ -574,13 +605,11 @@ export class ProductsBulkImageService {
 
       const imageKey = `${basePath}/${product.slug}-bulk-${Date.now()}-${i}`;
 
-      const uploadResult = await this.s3Service.uploadImage(
-        imageBuffer,
-        imageKey,
-        {
+      const uploadResult = await this.inTurn(() =>
+        this.s3Service.uploadImage(imageBuffer, imageKey, {
           generateThumbnail: true,
           context: ImageContext.PRODUCT,
-        },
+        }),
       );
 
       await this.prisma.product_images.create({

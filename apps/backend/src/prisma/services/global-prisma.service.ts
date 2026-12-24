@@ -48,6 +48,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.public_image_sizes;
   }
 
+  /** Fotos subidas y aún sin guardar: la limpieza nocturna las revisa. */
+  get unsaved_image_uploads() {
+    return this.baseClient.unsaved_image_uploads;
+  }
+
   get suppliers() {
     return this.baseClient.suppliers;
   }

@@ -1,6 +1,6 @@
 import { S3PathHelper } from '../helpers/s3-path.helper';
 import { ImageContext } from '../config/image-presets';
-import { S3Service, S3_FILE_DELETED, S3_IMAGE_UPLOADED } from './s3.service';
+import { S3Service, S3_FILE_DELETED, S3_IMAGE_UNSAVED, S3_IMAGE_UPLOADED } from './s3.service';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const sharp: typeof import('sharp').default = require('sharp');
 
@@ -43,6 +43,76 @@ describe('S3Service · imágenes', () => {
     expect(events.emit).toHaveBeenCalledWith(S3_IMAGE_UPLOADED, { key: 'a/products/x.webp' });
     await service.deleteFile('a/products/x.webp');
     expect(events.emit).toHaveBeenLastCalledWith(S3_FILE_DELETED, { key: 'a/products/x.webp' });
+  });
+
+  describe('original privado de las imágenes públicas', () => {
+    const KEY = 'organizations/acme-1/stores/centro-94/products/pizza.webp';
+    const ORIGINAL = KEY.replace('pizza', 'original_pizza');
+
+    it('se guarda más grande que la foto de la tienda, derecho y sin datos ocultos', async () => {
+      const { service, saved } = setup();
+      const phone = await photo(3000, 2400).jpeg().withExif({ IFD0: { Make: 'Celular' } }).withMetadata({ orientation: 6 }).toBuffer();
+      await service.uploadImage(phone, KEY, { context: ImageContext.PRODUCT });
+      const original = await sharp(saved[ORIGINAL]).metadata();
+      expect([original.width, original.height, original.exif, original.orientation]).toEqual([1600, 2000, undefined, undefined]);
+      expect((await sharp(saved[KEY]).metadata()).height).toBe(1200);
+    });
+
+    it('la foto que ya llegó comprimida del navegador se guarda tal cual', async () => {
+      const { service, saved } = setup();
+      const light = await photo(2000, 1500).webp().toBuffer();
+      await service.uploadImage(light, KEY, { context: ImageContext.PRODUCT });
+      expect(saved[ORIGINAL]).toBe(light);
+    });
+
+    it('no se guarda para comprobantes ni para un banner que ya quedó igual', async () => {
+      const { service, saved } = setup();
+      await service.uploadImage(await photo(900, 900).png().toBuffer(), 'organizations/acme-1/stores/centro-94/receipts/pago.png', { context: ImageContext.RECEIPT });
+      const banner = KEY.replace('products/', 'ecommerce/slider/');
+      await service.uploadImage(await photo(900, 400).webp().toBuffer(), banner, { context: ImageContext.SLIDER });
+      expect(Object.keys(saved).filter((key) => key.includes('original_'))).toEqual([]);
+    });
+
+    it('si el original no se puede guardar, la subida sigue', async () => {
+      const { service, saved } = setup();
+      jest.spyOn(service as any, 'uploadToS3').mockImplementation(async (file: any, key: any) => {
+        if (key === ORIGINAL) throw new Error('red');
+        saved[key] = file;
+      });
+      await expect(service.uploadImage(await photo(900, 900).png().toBuffer(), KEY, { context: ImageContext.PRODUCT })).resolves.toMatchObject({ key: KEY });
+    });
+
+    it('se borra junto con la foto', async () => {
+      const { service, send } = setup();
+      await service.deleteFile(KEY);
+      expect(send.mock.calls.map(([command]) => (command as any).input.Key)).toEqual([KEY, ORIGINAL]);
+      send.mockClear();
+      await service.deleteFile('organizations/acme-1/stores/centro-94/receipts/pago.webp');
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('avisa que la foto está sin guardar solo cuando se pide', async () => {
+    const { service, events } = setup();
+    const file = await photo(10, 10).png().toBuffer();
+    await service.uploadImage(file, 'a/products/x.png');
+    expect(events.emit).not.toHaveBeenCalledWith(S3_IMAGE_UNSAVED, expect.anything());
+    await service.uploadImage(file, 'a/products/x.png', { unsaved: true });
+    expect(events.emit).toHaveBeenCalledWith(S3_IMAGE_UNSAVED, { key: 'a/products/x.webp' });
+  });
+
+  it('una foto dañada se distingue de un fallo de S3', async () => {
+    const { service } = setup();
+    await expect(service.uploadImage(Buffer.from('roto'), 'a/products/x.jpg')).rejects.toMatchObject({ errorCode: 'UPLOAD_IMAGE_UNREADABLE_001' });
+    await expect(service.convertForPreview(Buffer.from('roto'))).rejects.toMatchObject({ errorCode: 'UPLOAD_IMAGE_UNREADABLE_001' });
+    jest.spyOn(service as any, 'uploadToS3').mockRejectedValue(new Error('S3 caído'));
+    await expect(service.uploadImage(await photo(10, 10).png().toBuffer(), 'a/products/x.png')).rejects.toThrow('S3 caído');
+  });
+
+  it('convierte un TIFF, que el navegador no lee, para poder recortarlo', async () => {
+    const { service } = setup();
+    const preview = await sharp(await service.convertForPreview(await photo(2500, 500).tiff().toBuffer())).metadata();
+    expect([preview.format, preview.width, preview.height]).toEqual(['webp', 2000, 400]);
   });
 
   it('el tamaño público se recuerda un año y solo entra a su carpeta', async () => {
