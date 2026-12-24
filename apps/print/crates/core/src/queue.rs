@@ -147,7 +147,11 @@ impl Queue {
 
     /// Hay que dejarlo escrito ANTES de imprimir. Si falla, no se imprime.
     pub fn start(&mut self, claim: &str) -> Result<(), String> {
-        let mut e = self.entries.get(claim).cloned().ok_or("La impresión ya no está en la cola.")?;
+        let mut e = self
+            .entries
+            .get(claim)
+            .cloned()
+            .ok_or("La impresión ya no está en la cola.")?;
         e.stage = Stage::Empezado;
         self.save(&e)?;
         self.entries.insert(claim.to_owned(), e);

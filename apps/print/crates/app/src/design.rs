@@ -218,10 +218,8 @@ impl Engine {
         match started {
             Err(e) => Ok(Err(e)),
             // Ya se entregó: si no contesta, no se sabe si salió y no se repite solo.
-            Ok(()) => {
-                wait(&rx, "imprimir")
-                    .map_err(|e| Fault::doubtful(format!("{e}. Mira si salió algo en el papel antes de repetir.")))
-            }
+            Ok(()) => wait(&rx, "imprimir")
+                .map_err(|e| Fault::doubtful(format!("{e}. Mira si salió algo en el papel antes de repetir."))),
         }
     }
 

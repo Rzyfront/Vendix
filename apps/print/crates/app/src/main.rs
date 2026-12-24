@@ -531,7 +531,10 @@ impl App {
             Request::Vincular { codigo } => {
                 self.pairing = self.link.send(link::Msg::Pair(codigo)).is_ok();
                 if !self.pairing {
-                    self.say(true, "No se pudo abrir la cola de impresión. Cierra Vendix Print y ábrelo de nuevo.");
+                    self.say(
+                        true,
+                        "No se pudo abrir la cola de impresión. Cierra Vendix Print y ábrelo de nuevo.",
+                    );
                 }
             }
             Request::Desvincular => {
@@ -614,7 +617,11 @@ impl App {
         match survey.windows {
             Ok(list) => {
                 self.printers = list;
-                self.health = survey.networks.into_iter().map(|(id, ok, text)| (id, (ok, text))).collect();
+                self.health = survey
+                    .networks
+                    .into_iter()
+                    .map(|(id, ok, text)| (id, (ok, text)))
+                    .collect();
                 let _ = self.link.send(link::Msg::Printers(self.reported()));
             }
             // Una lista a medias marcaría como perdidas las que sí están.
@@ -645,8 +652,13 @@ impl App {
             let choice = self.choice(&id);
             let paper_width_mm = choice.roll.paper_mm();
             // En Vendix se elige el papel; aquí solo se avisa si no cuadra.
-            let configured = self.configured(&target.key()).map_or(paper_width_mm, |c| c.paper_width_mm);
-            let warning = p.page.filter(|_| !choice.direct).and_then(|d| paper_warning(d, configured));
+            let configured = self
+                .configured(&target.key())
+                .map_or(paper_width_mm, |c| c.paper_width_mm);
+            let warning = p
+                .page
+                .filter(|_| !choice.direct)
+                .and_then(|d| paper_warning(d, configured));
             Reported {
                 key: target.key(),
                 name: p.name.clone(),

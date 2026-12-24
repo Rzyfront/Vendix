@@ -5,8 +5,8 @@
 //! el nombre de una impresora de Windows. Con `diseno=` o `rapida=` adelante,
 //! solo se prueba esa vía.
 
-use crate::{spooler, system};
 use crate::worker::Worker;
+use crate::{spooler, system};
 use std::path::Path;
 use vendix_print_core::job::{DocKind, Job, Target, Via, network};
 use vendix_print_core::paper::Roll;

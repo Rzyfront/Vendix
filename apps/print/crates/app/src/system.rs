@@ -80,7 +80,18 @@ pub fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
 pub fn unprotect(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out = CRYPT_INTEGER_BLOB::default();
-    unsafe { CryptUnprotectData(&blob(bytes), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out) }.ok()?;
+    unsafe {
+        CryptUnprotectData(
+            &blob(bytes),
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+    }
+    .ok()?;
     Some(take(out))
 }
 

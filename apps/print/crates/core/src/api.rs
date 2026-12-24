@@ -140,12 +140,15 @@ fn read(r: &Response) -> Result<Value, Trouble> {
             Err(Trouble::Rejected(text.to_owned()))
         }
         429 => Err(Trouble::Offline("Demasiados intentos. Espera un minuto.".into())),
-        s => Err(Trouble::Offline(format!("Vendix no está disponible ahora (respuesta {s})."))),
+        s => Err(Trouble::Offline(format!(
+            "Vendix no está disponible ahora (respuesta {s})."
+        ))),
     }
 }
 
 fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, Trouble> {
-    serde_json::from_value(v).map_err(|_| Trouble::Offline("Vendix respondió algo que esta versión no entiende.".into()))
+    serde_json::from_value(v)
+        .map_err(|_| Trouble::Offline("Vendix respondió algo que esta versión no entiende.".into()))
 }
 
 pub struct Api<H> {
@@ -153,7 +156,13 @@ pub struct Api<H> {
 }
 
 impl<H: Http> Api<H> {
-    fn call(&self, method: &'static str, path: &str, token: Option<&str>, body: Option<Value>) -> Result<Value, Trouble> {
+    fn call(
+        &self,
+        method: &'static str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Value, Trouble> {
         let path = format!("/print-agent/v1{path}");
         let request = Request {
             method,
@@ -248,12 +257,18 @@ mod tests {
 
     impl Http for Recorder {
         fn send(&self, r: &Request) -> Result<Response, String> {
-            let body = r.body.as_deref().map_or(Value::Null, |b| serde_json::from_str(b).unwrap());
+            let body = r
+                .body
+                .as_deref()
+                .map_or(Value::Null, |b| serde_json::from_str(b).unwrap());
             let what = format!("{} {}", r.method, r.path);
             self.seen.borrow_mut().push((what, r.token.map(str::to_owned), body));
             // Como un servidor más nuevo: con campos que esta versión no conoce.
             let body = json!({ "success": true, "data": *self.answer.borrow(), "novedad": 1 });
-            Ok(Response { status: 200, body: body.to_string().into_bytes() })
+            Ok(Response {
+                status: 200,
+                body: body.to_string().into_bytes(),
+            })
         }
     }
 
@@ -267,13 +282,18 @@ mod tests {
     }
 
     fn answer(status: u16, body: &str) -> Result<Value, Trouble> {
-        read(&Response { status, body: body.as_bytes().to_vec() })
+        read(&Response {
+            status,
+            body: body.as_bytes().to_vec(),
+        })
     }
 
     #[test]
     fn sends_and_reads_exactly_the_v1_contract() {
         let c: Value = serde_json::from_str(CONTRACT).unwrap();
-        let api = Api { http: Recorder::default() };
+        let api = Api {
+            http: Recorder::default(),
+        };
         let reply = |name: &str| *api.http.answer.borrow_mut() = c["respuestas"][name].clone();
         let last = |what: &str, token: Option<&str>, body: &Value| {
             let seen = api.http.seen.borrow_mut().pop().unwrap();
@@ -344,7 +364,9 @@ mod tests {
 
     #[test]
     fn a_strange_sheet_does_not_stop_the_others() {
-        let api = Api { http: Recorder::default() };
+        let api = Api {
+            http: Recorder::default(),
+        };
         *api.http.answer.borrow_mut() = json!([
             { "id": 1, "claim_id": "a", "printer_key": "x", "html": null },
             { "id": 2, "claim_id": "b", "printer_key": "x", "html": "<p>2</p>" },
@@ -359,8 +381,14 @@ mod tests {
         assert!(matches!(answer(401, "<html>proxy</html>"), Err(Trouble::Offline(_))));
         assert!(matches!(answer(200, "<html>wifi</html>"), Err(Trouble::Offline(_))));
         assert!(matches!(answer(404, "nginx"), Err(Trouble::Offline(_))));
-        assert!(matches!(answer(503, r#"{"success":false,"error_code":"SYS_BUSY_001"}"#), Err(Trouble::Offline(_))));
-        let no = answer(400, r#"{"success":false,"error_code":"X","message":"El código venció."}"#);
+        assert!(matches!(
+            answer(503, r#"{"success":false,"error_code":"SYS_BUSY_001"}"#),
+            Err(Trouble::Offline(_))
+        ));
+        let no = answer(
+            400,
+            r#"{"success":false,"error_code":"X","message":"El código venció."}"#,
+        );
         assert_eq!(no, Err(Trouble::Rejected("El código venció.".into())));
     }
 }

@@ -11,11 +11,10 @@ use windows::Win32::Graphics::Printing::{
     AbortPrinter, ClosePrinter, DOC_INFO_1W, EndDocPrinter, EndPagePrinter, EnumJobsW, EnumPrintersW, GetPrinterW,
     JOB_CONTROL_DELETE, JOB_INFO_1W, JOB_STATUS_BLOCKED_DEVQ, JOB_STATUS_COMPLETE, JOB_STATUS_DELETED,
     JOB_STATUS_DELETING, JOB_STATUS_ERROR, JOB_STATUS_OFFLINE, JOB_STATUS_PAPEROUT, JOB_STATUS_PRINTED,
-    JOB_STATUS_PRINTING, JOB_STATUS_USER_INTERVENTION, OpenPrinterW,
-    PRINTER_ATTRIBUTE_WORK_OFFLINE, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W,
-    PRINTER_STATUS_DOOR_OPEN, PRINTER_STATUS_ERROR, PRINTER_STATUS_NOT_AVAILABLE, PRINTER_STATUS_OFFLINE,
-    PRINTER_STATUS_PAPER_JAM, PRINTER_STATUS_PAPER_OUT, PRINTER_STATUS_PAUSED, SetJobW, StartDocPrinterW,
-    StartPagePrinter, WritePrinter,
+    JOB_STATUS_PRINTING, JOB_STATUS_USER_INTERVENTION, OpenPrinterW, PRINTER_ATTRIBUTE_WORK_OFFLINE,
+    PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W, PRINTER_STATUS_DOOR_OPEN,
+    PRINTER_STATUS_ERROR, PRINTER_STATUS_NOT_AVAILABLE, PRINTER_STATUS_OFFLINE, PRINTER_STATUS_PAPER_JAM,
+    PRINTER_STATUS_PAPER_OUT, PRINTER_STATUS_PAUSED, SetJobW, StartDocPrinterW, StartPagePrinter, WritePrinter,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -147,10 +146,7 @@ pub fn list() -> Result<Vec<WinPrinter>, String> {
         .map_err(|e| format!("Windows no entregó la lista de impresoras: {}", e.message()))?;
     // SAFETY: Windows llenó `count` estructuras al inicio del bloque, que está alineado.
     let infos = unsafe { std::slice::from_raw_parts(buffer.0.as_ptr().cast::<PRINTER_INFO_2W>(), count as usize) };
-    let mut out: Vec<WinPrinter> = infos
-        .iter()
-        .map(describe)
-        .collect();
+    let mut out: Vec<WinPrinter> = infos.iter().map(describe).collect();
     out.sort_by_key(|p| p.name.to_lowercase());
     Ok(out)
 }
@@ -181,7 +177,10 @@ impl QueuedJob {
 /// Trabajos de la cola con ese nombre de documento.
 pub fn jobs_named(name: &str, document: &str) -> Vec<u32> {
     let jobs = Printer::open(name).ok().and_then(|p| p.jobs()).unwrap_or_default();
-    jobs.iter().filter(|j| j.document.contains(document)).map(|j| j.id).collect()
+    jobs.iter()
+        .filter(|j| j.document.contains(document))
+        .map(|j| j.id)
+        .collect()
 }
 
 /// Espera a que esos trabajos salgan de la cola de Windows. Si se atascan los
@@ -202,7 +201,9 @@ pub fn settle(name: &str, ids: &[u32]) -> Result<(), Fault> {
             return Ok(());
         }
         if mine.iter().any(|j| j.is(JOB_STATUS_DELETING | JOB_STATUS_DELETED)) {
-            return Err(Fault::doubtful("Alguien la quitó de la cola de Windows. Mira si alcanzó a salir."));
+            return Err(Fault::doubtful(
+                "Alguien la quitó de la cola de Windows. Mira si alcanzó a salir.",
+            ));
         }
         started |= mine.iter().any(|j| j.is(JOB_STATUS_PRINTING));
         let trouble = mine
@@ -222,7 +223,9 @@ pub fn settle(name: &str, ids: &[u32]) -> Result<(), Fault> {
     }
     let end = Instant::now() + Duration::from_secs(5);
     let gone = loop {
-        let left = printer.jobs().is_none_or(|jobs| jobs.iter().any(|j| ids.contains(&j.id)));
+        let left = printer
+            .jobs()
+            .is_none_or(|jobs| jobs.iter().any(|j| ids.contains(&j.id)));
         if !left || Instant::now() > end {
             break !left;
         }
@@ -234,7 +237,9 @@ pub fn settle(name: &str, ids: &[u32]) -> Result<(), Fault> {
         )));
     }
     if started {
-        return Err(Fault::doubtful(format!("{why}. Mira si alcanzó a salir algo antes de repetir.")));
+        return Err(Fault::doubtful(format!(
+            "{why}. Mira si alcanzó a salir algo antes de repetir."
+        )));
     }
     Err(format!("{why}. No salió y se quitó de la cola de Windows.").into())
 }

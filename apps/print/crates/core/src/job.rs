@@ -261,10 +261,7 @@ mod tests {
         let networks = vec!["red:192.168.1.50:9100".to_owned()];
         let net = network("192.168.1.50", "9100").unwrap();
         assert_eq!(Target::from_key(&net.key(), &networks), net);
-        assert_eq!(
-            Target::from_key("Cocina", &networks),
-            Target::Windows("Cocina".into())
-        );
+        assert_eq!(Target::from_key("Cocina", &networks), Target::Windows("Cocina".into()));
         // Ya no está agregada: no se manda a una dirección que nadie autorizó aquí.
         assert!(matches!(Target::from_key("192.168.1.50:9100", &[]), Target::Windows(_)));
     }

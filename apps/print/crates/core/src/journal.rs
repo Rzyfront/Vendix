@@ -33,10 +33,7 @@ impl Journal {
     pub fn add(&mut self, date: &str, note: Note) {
         let text = note.text.replace(['\r', '\n', '\t'], " ");
         // Un registro que no se puede escribir no impide imprimir.
-        let _ = self.append(&format!(
-            "{date}\t{}\t{text}\r\n",
-            if note.bad { BAD } else { GOOD }
-        ));
+        let _ = self.append(&format!("{date}\t{}\t{text}\r\n", if note.bad { BAD } else { GOOD }));
         self.lines.push_back((date.to_owned(), Note { text, ..note }));
         if self.lines.len() > KEEP {
             self.lines.pop_front();
@@ -77,15 +74,30 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut j = Journal::open(&path);
         for i in 0..150 {
-            j.add("hoy", Note { bad: i % 2 == 1, text: format!("línea\n{i}") });
+            j.add(
+                "hoy",
+                Note {
+                    bad: i % 2 == 1,
+                    text: format!("línea\n{i}"),
+                },
+            );
         }
         let again = Journal::open(&path);
         assert_eq!(again.recent().count(), KEEP);
         let (date, last) = again.recent().next().unwrap();
-        assert_eq!((date.as_str(), last.text.as_str(), last.bad), ("hoy", "línea 149", true));
+        assert_eq!(
+            (date.as_str(), last.text.as_str(), last.bad),
+            ("hoy", "línea 149", true)
+        );
 
         std::fs::write(&path, vec![b'x'; MAX_BYTES as usize + 1]).unwrap();
-        j.add("hoy", Note { bad: false, text: "nueva".into() });
+        j.add(
+            "hoy",
+            Note {
+                bad: false,
+                text: "nueva".into(),
+            },
+        );
         assert!(std::fs::metadata(&path).unwrap().len() < 100);
         std::fs::remove_file(path.with_extension("anterior.txt")).unwrap();
         std::fs::remove_file(path).unwrap();

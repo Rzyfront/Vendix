@@ -47,9 +47,7 @@ pub fn paper_layout(paper_mm: u32, driver: Option<DriverPage>) -> PageLayout {
 
 fn matches_paper(d: DriverPage, paper_mm: u32) -> bool {
     let printable = f64::from(printable_mm(paper_mm));
-    d.paper_width_mm >= printable - 8.0
-        && d.paper_width_mm <= f64::from(paper_mm) + 4.0
-        && d.printable_width_mm > 30.0
+    d.paper_width_mm >= printable - 8.0 && d.paper_width_mm <= f64::from(paper_mm) + 4.0 && d.printable_width_mm > 30.0
 }
 
 /// El controlador puede aceptar el pedido y usar otro papel sin decirlo: sale
@@ -106,7 +104,11 @@ mod tests {
     #[test]
     fn warns_when_the_driver_is_not_set_to_the_roll() {
         let warn = |paper, printable, mm| paper_warning(driver(paper, printable, 0.0).unwrap(), mm);
-        assert!(warn(215.9, 203.0, 80).unwrap().contains("papel de 216 mm y aquí es de 80 mm"));
+        assert!(
+            warn(215.9, 203.0, 80)
+                .unwrap()
+                .contains("papel de 216 mm y aquí es de 80 mm")
+        );
         assert!(warn(80.0, 72.0, 58).is_some());
         assert!(warn(72.0, 72.0, 80).is_none() && warn(58.0, 48.0, 58).is_none());
         assert_eq!(roll_of(driver(58.0, 48.0, 5.0)), Roll::Mm58);

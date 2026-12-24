@@ -59,7 +59,13 @@ mod tests {
         let p = Server::choose("");
         assert_eq!((p.secure, p.port, p.base.as_str()), (true, 443, "/api"));
         assert_eq!(p.host, "api.vendix.online");
-        for bad in ["http://api.vendix.online/api", "ftp://x/api", "https://", "https://a@b/api", "nada"] {
+        for bad in [
+            "http://api.vendix.online/api",
+            "ftp://x/api",
+            "https://",
+            "https://a@b/api",
+            "nada",
+        ] {
             assert_eq!(Server::choose(bad), p, "{bad}");
         }
     }

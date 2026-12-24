@@ -213,7 +213,10 @@ impl<H: Http> Agent<H> {
                 self.link = None;
                 self.online = false;
                 self.configured.clear();
-                self.note(true, "Este equipo se desvinculó en Vendix. Pide un código nuevo para volver a imprimir.");
+                self.note(
+                    true,
+                    "Este equipo se desvinculó en Vendix. Pide un código nuevo para volver a imprimir.",
+                );
                 None
             }
             Err(Trouble::Offline(text) | Trouble::Rejected(text)) => {
@@ -336,7 +339,10 @@ impl<H: Http> Agent<H> {
                 CLAIM_EVERY
             };
         if sheets.len() < count {
-            self.note(true, "Vendix envió una impresión que esta versión no entiende. Actualiza Vendix Print.");
+            self.note(
+                true,
+                "Vendix envió una impresión que esta versión no entiende. Actualiza Vendix Print.",
+            );
         }
         let mut new = 0;
         for sheet in sheets {
@@ -384,7 +390,12 @@ mod tests {
 
     impl Server {
         fn add(&mut self, id: i64) {
-            self.jobs.push(Job { id, claim: None, started: false, status: "pending" });
+            self.jobs.push(Job {
+                id,
+                claim: None,
+                started: false,
+                status: "pending",
+            });
         }
 
         fn job(&mut self, id: i64) -> &mut Job {
@@ -406,7 +417,10 @@ mod tests {
         fn answer(&mut self, path: &str, body: &Value) -> (u16, Value) {
             let ok = |data: Value| (200, json!({ "success": true, "data": data }));
             if self.revoked {
-                return (401, json!({ "success": false, "error_code": "VENDIX_PRINT_AGENT_UNAUTHORIZED_001" }));
+                return (
+                    401,
+                    json!({ "success": false, "error_code": "VENDIX_PRINT_AGENT_UNAUTHORIZED_001" }),
+                );
             }
             if path.ends_with("/pair") {
                 return ok(json!({ "token": "t", "agent_id": 7, "name": "PC", "store_name": "Tienda" }));
@@ -459,12 +473,18 @@ mod tests {
             if s.down {
                 return Err("sin red".into());
             }
-            let body = r.body.as_deref().map_or(Value::Null, |b| serde_json::from_str(b).unwrap());
+            let body = r
+                .body
+                .as_deref()
+                .map_or(Value::Null, |b| serde_json::from_str(b).unwrap());
             let (status, answer) = s.answer(r.path, &body);
             if s.deaf.is_some_and(|end| r.path.ends_with(end)) {
                 return Err("se perdió la respuesta".into());
             }
-            Ok(Response { status, body: answer.to_string().into_bytes() })
+            Ok(Response {
+                status,
+                body: answer.to_string().into_bytes(),
+            })
         }
     }
 
@@ -491,7 +511,13 @@ mod tests {
         fn new(name: &str) -> Self {
             let (net, dir, now) = (Net::default(), folder(name), Instant::now());
             let agent = agent(&net, &dir, now);
-            Self { net, dir, agent, now, paper: Vec::new() }
+            Self {
+                net,
+                dir,
+                agent,
+                now,
+                paper: Vec::new(),
+            }
         }
 
         fn server(&self) -> std::cell::RefMut<'_, Server> {
@@ -633,7 +659,12 @@ mod tests {
         pc.run();
         assert_eq!(pc.server().job(1).status, "failed");
         assert!(pc.paper.is_empty());
-        assert!(pc.agent.take_notes().iter().any(|n| n.bad && n.text.contains("Sin papel")));
+        assert!(
+            pc.agent
+                .take_notes()
+                .iter()
+                .any(|n| n.bad && n.text.contains("Sin papel"))
+        );
     }
 
     #[test]
