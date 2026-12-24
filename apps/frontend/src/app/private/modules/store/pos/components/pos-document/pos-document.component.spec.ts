@@ -4,7 +4,7 @@ import { Component, Type, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { Store } from '@ngrx/store';
-import { firstValueFrom, map, of, throwError, timer } from 'rxjs';
+import { Subject, firstValueFrom, map, of, throwError, timer } from 'rxjs';
 
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -503,6 +503,73 @@ describe('Venta en tabla (QUI-1224)', () => {
     doc.onHeaderTierChange(0);
     await settle(fixture);
     expect(prices()).toEqual({ Arroz: 5000, Aceite: 11900, Sal: 1500 });
+  });
+
+  describe('la lista de precios llega tarde', () => {
+    async function lateTier() {
+      const fixture = await mount(SaleHost);
+      const host = fixture.componentInstance;
+      const cart = TestBed.inject(PosCartService);
+      const overrides = new Subject<never[]>();
+      TestBed.inject(PriceTierCacheService).getProductOverrides = () => overrides;
+      await host.search().onAddToCart(tiered(RICE, WHOLESALE.id));
+      await settle(fixture);
+      const doc = host.document();
+      doc.onHeaderTierChange(WHOLESALE.id);
+      return {
+        fixture, host, cart, doc,
+        price: () => cart.getCurrentState().items[0].finalPrice,
+        arrive: async () => {
+          overrides.next([]);
+          overrides.complete();
+          await pause();
+          await settle(fixture);
+        },
+      };
+    }
+
+    it('no reemplaza el precio escrito mientras se consultaba', async () => {
+      const { cart, price, arrive } = await lateTier();
+      const { id } = cart.getCurrentState().items[0];
+      await firstValueFrom(cart.updateCartItemPrice({ itemId: id, finalPrice: 4000 }));
+      await arrive();
+      expect(price()).toBe(4000);
+      expect(cart.applyingTier()).toBeFalse();
+    });
+
+    it('si el cajero vuelve a precio normal antes, ya no se aplica', async () => {
+      const { doc, cart, price, arrive } = await lateTier();
+      doc.onHeaderTierChange(0);
+      expect(cart.applyingTier()).toBeFalse();
+      await arrive();
+      expect(price()).toBe(5000);
+    });
+
+    it('F9 e «Imprimir» la esperan', async () => {
+      const { fixture, host, cart, doc, price, arrive } = await lateTier();
+      const printed: number[] = [];
+      const printer = TestBed.inject(PosPreCuentaPrintService) as unknown as Record<string, unknown>;
+      printer['printTicket'] = async (state: CartState) => void printed.push(state.items[0].finalPrice);
+      const printing = doc.printTicket();
+      await pause();
+      expect(printed).toEqual([]);
+      await arrive();
+      await printing;
+      expect(printed).toEqual([4500]);
+
+      const again = new Subject<never[]>();
+      TestBed.inject(PriceTierCacheService).getProductOverrides = () => again;
+      cart.applyTierToCartItems([cart.getCurrentState().items[0].id], WHOLESALE as never).subscribe();
+      doc.handleShortcut(new KeyboardEvent('keydown', { key: 'F9' }));
+      await pause();
+      expect(host.charged).toBe(0);
+      again.next([]);
+      again.complete();
+      await pause();
+      await settle(fixture);
+      expect(host.charged).toBe(1);
+      expect(price()).toBe(4500);
+    });
   });
 
   it('al recargar, la lista de precios de arriba coincide con las líneas; al vaciar se olvida', async () => {

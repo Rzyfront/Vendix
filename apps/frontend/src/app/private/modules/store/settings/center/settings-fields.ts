@@ -68,6 +68,13 @@ const fixedTip = ({ value }: FieldContext): boolean => value<string>(`${TIPS}.su
 export const SETTINGS_FIELDS = {
   'modulo-apps': [{ kind: 'toggle', setting: 'activar-apps', path: 'apps.enabled', fallback: false }],
   'punto-venta': [
+    {
+      kind: 'select', setting: 'diseno-venta', path: `${POS}.layout_mode`, fallback: 'graphic',
+      options: [
+        { value: 'graphic', label: 'POS gráfico (con fotos)' },
+        { value: 'table', label: 'POS no gráfico (orden y tabla)' },
+      ],
+    },
     { kind: 'toggle', setting: 'ventas-anonimas', path: `${POS}.allow_anonymous_sales`, fallback: true },
     {
       kind: 'toggle', setting: 'anonima-defecto', path: `${POS}.anonymous_sales_as_default`, fallback: true,
@@ -225,6 +232,13 @@ export const SETTINGS_FIELDS = {
     },
   ],
   existencias: [
+    {
+      kind: 'select', setting: 'diseno-compra', path: 'inventory.purchase_layout_mode', fallback: 'table',
+      options: [
+        { value: 'table', label: 'No gráfico (orden y tabla)' },
+        { value: 'graphic', label: 'Gráfico (con fotos)' },
+      ],
+    },
     {
       kind: 'number', setting: 'stock-bajo', path: 'inventory.low_stock_threshold', fallback: 10,
       hint: 'Avisa al llegar a esta cantidad', min: 0, unit: 'unidades',

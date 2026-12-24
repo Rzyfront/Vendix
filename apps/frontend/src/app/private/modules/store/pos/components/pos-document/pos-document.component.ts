@@ -13,7 +13,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule, NgModel } from '@angular/forms';
-import { Subject, catchError, debounceTime, of, switchMap } from 'rxjs';
+import { Subject, catchError, debounceTime, of, switchMap, takeUntil } from 'rxjs';
 
 import {
   BadgeComponent,
@@ -594,6 +594,9 @@ export class PosDocumentComponent extends PosCartComponent {
   /** Líneas que el cajero dejó en precio normal aunque la orden tenga lista. */
   private readonly normalPriceLines = new Set<string>();
 
+  /** Al cambiar la lista de la orden, la anterior que aún se consulta ya no se aplica. */
+  private readonly headerTierChanged$ = new Subject<void>(); // LEGÍTIMO — cancela consultas en curso
+
   private waitingForSave = false;
 
   /** En una orden guardada la lista de precios no se puede cambiar desde aquí. */
@@ -864,6 +867,7 @@ export class PosDocumentComponent extends PosCartComponent {
   }
 
   private setHeaderTier(tierId: number | null): void {
+    this.headerTierChanged$.next();
     this.headerTierId.set(tierId);
     this.normalPriceLines.clear();
     try {
@@ -929,7 +933,7 @@ export class PosDocumentComponent extends PosCartComponent {
         items.map((item) => item.id),
         tier,
       )
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(takeUntil(this.headerTierChanged$), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         error: () => this.toastService.error('No se pudo aplicar la lista de precios'),
       });
@@ -991,8 +995,12 @@ export class PosDocumentComponent extends PosCartComponent {
     if (!this.destroyRef.destroyed) this.codeScanned.emit(code);
   }
 
-  private async cartSaved(): Promise<void> {
-    while (this.cartService.loading() && !this.destroyRef.destroyed) {
+  private cartSaved(): Promise<void> {
+    return this.cartIdle(() => this.cartService.loading());
+  }
+
+  private async cartIdle(busy: () => boolean): Promise<void> {
+    while (busy() && !this.destroyRef.destroyed) {
       await new Promise((resolve) => setTimeout(resolve, CART_SAVE_POLL_MS));
     }
   }
@@ -1093,9 +1101,11 @@ export class PosDocumentComponent extends PosCartComponent {
     if (isEditableTarget(active) && this.documentHost.nativeElement.contains(active)) {
       active?.blur();
     }
-    if (this.cartService.loading()) {
+    // Una lista de precios en camino también cambia lo que se cobra o imprime.
+    const busy = () => this.cartService.loading() || this.cartService.applyingTier();
+    if (busy()) {
       this.waitingForSave = true;
-      await this.cartSaved();
+      await this.cartIdle(busy);
       this.waitingForSave = false;
       // El cajero revisa lo que el servidor rechazó antes de seguir.
       if (

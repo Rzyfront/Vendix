@@ -130,6 +130,9 @@ export class PosCartService {
 
   readonly cartState = signal<CartState>(this.getInitialState());
   readonly loading = signal<boolean>(false);
+  /** Listas de precios que esperan los precios del servidor (`applyTierToCartItems`). */
+  private readonly pendingTiers = signal(0);
+  readonly applyingTier = computed(() => this.pendingTiers() > 0);
 
   /** Cambios de una orden guardada que esperan su turno (ver `inSaveOrder`). */
   private readonly saveQueue: Array<() => void> = [];
@@ -671,7 +674,9 @@ export class PosCartService {
    * Aplica (o quita, con `tier === null`) una tarifa en varias líneas a la vez:
    * la tarifa preferencial del cliente. Carga una vez los overrides de cada
    * producto y reutiliza `processApplyTierToCartItem`, el mismo cálculo del
-   * selector por línea. Las líneas que ya no están en el carrito se ignoran.
+   * selector por línea. Las líneas que ya no están en el carrito se ignoran, y
+   * también las que cambiaron de precio o de tarifa mientras se consultaba: vale
+   * lo último que hizo el cajero.
    */
   applyTierToCartItems(
     itemIds: string[],
@@ -700,12 +705,11 @@ export class PosCartService {
           )
         : of([] as ProductPriceTierOverride[]);
 
-    return overrides$.pipe(
+    const applied$ = overrides$.pipe(
       map((overrides) => {
         for (const item of items) {
-          if (!this.cartState().items.some((line) => line.id === item.id)) {
-            continue;
-          }
+          const line = this.cartState().items.find(({ id }) => id === item.id);
+          if (!line || this.repricedSince(item, line)) continue;
           const productId = Number(item.product.id);
           this.cartState.set(
             this.withUnsavedChanges(
@@ -721,6 +725,23 @@ export class PosCartService {
         }
         return this.cartState();
       }),
+    );
+    return defer(() => {
+      this.pendingTiers.update((count) => count + 1);
+      return applied$.pipe(
+        finalize(() => this.pendingTiers.update((count) => count - 1)),
+      );
+    });
+  }
+
+  /** El cajero escribió un precio o eligió otra tarifa en la línea desde `before`. */
+  private repricedSince(before: CartItem, now: CartItem): boolean {
+    const typedPrice =
+      now.isPriceOverridden === true &&
+      (before.isPriceOverridden !== true || now.finalPrice !== before.finalPrice);
+    return (
+      typedPrice ||
+      (now.applied_price_tier_id ?? null) !== (before.applied_price_tier_id ?? null)
     );
   }
 
