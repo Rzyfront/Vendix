@@ -331,6 +331,12 @@ jobs:
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
+          src/domains/auth/store-security-permission.spec.ts
+          src/domains/auth/strategies/jwt.strategy.spec.ts
+          src/domains/auth/auth.service.spec.ts
+          src/domains/auth/auth.controller.session-limit.spec.ts
+          src/domains/auth/services/concurrent-sessions.service.spec.ts
+          src/domains/store/security/store-security.service.spec.ts
           src/testing/permission-decorator-scan.spec.ts
           src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
           src/domains/auth/waiter-address-permissions.spec.ts
@@ -902,6 +908,7 @@ jobs:
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
           src/domains/store/payments/guards/payment-confirm.guard.spec.ts
+          src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
           src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
           src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
           src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
@@ -920,6 +927,7 @@ jobs:
           src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
           src/domains/store/invoicing/dian-config/dian-habilitation-scanner.service.spec.ts
           src/domains/store/expenses/expense-scan.processor.spec.ts
+          src/domains/store/expenses/expense-receipt.service.spec.ts
           src/domains/store/inventory/adjustments/inventory-count-scanner.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-sheet-scanner.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-flow.service.spec.ts
@@ -1077,6 +1085,7 @@ jobs:
           --include='**/invoice-sections/invoice-section-aiu.component.spec.ts'
           --include='**/invoice-sections/invoice-section-aiu.logic.spec.ts'
           --include='**/interceptors/auth.interceptor.spec.ts'
+          --include='**/store/settings/security/security-settings.component.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
           --include='**/core/services/environment-switch.service.spec.ts'
@@ -1152,12 +1161,16 @@ jobs:
           --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.resolve-refund.spec.ts'
           --include='**/orders/utils/order-settlement.util.spec.ts'
+          --include='**/orders/components/order-coupon-section/order-coupon-section.component.spec.ts'
+          --include='**/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'
           --include='**/orders/pages/order-details/cancel-order-default-disposition.spec.ts'
           --include='**/orders/pages/order-details/lodging-order-deposit.util.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.item-menu.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.cancel-pill.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.kitchen-live.spec.ts'
+          --include='**/orders/services/order-detail-sse.service.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.print-ticket.spec.ts'
           --include='**/shared/utils/booking-note.util.spec.ts'
           --include='**/orders/pages/order-details/order-item-row-summary.util.spec.ts'
@@ -1193,6 +1206,10 @@ jobs:
           --include='**/shared/components/selector/selector.remote-search.spec.ts'
           --include='**/shared/components/selector/selector.escape.spec.ts'
           --include='**/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts'
+          --include='**/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts'
+          --include='**/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts'
+          --include='**/shared/components/multi-selector/multi-selector.search.spec.ts'
+          --include='**/shared/components/date-range-filter/date-range-calendar.component.spec.ts'
           --include='**/shared/components/button/button.component.icon-slot.spec.ts'
           --include='**/workflows/editor/components/vex-flow-chat-panel.component.spec.ts'
           --include='**/service-stations/catalog-search.util.spec.ts'
@@ -1232,9 +1249,12 @@ jobs:
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.voice.spec.ts'
           --include='**/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
+          --include='**/payment-center/services/payment-actions.service.spec.ts'
           --include='**/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts'
           --include='**/payment-center/components/assistant-guide/assistant-guide.component.spec.ts'
           --include='**/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts'
+          --include='**/expenses/components/expense-receipt/expense-receipt.spec.ts'
+          --include='**/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts'
           --include='**/ecommerce/components/table-receipt-upload/table-receipt-upload.component.spec.ts'
           --include='**/ecommerce/services/table-context.service.payment.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.payment-receipt.spec.ts'
@@ -1388,6 +1408,8 @@ jobs:
           --include='**/store/vex/state/vex-reminders.util.spec.ts'
           --include='**/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts'
           --include='**/store/vex/state/vex-chat.store.spec.ts'
+          --include='**/core/services/vex-turn-activity.service.spec.ts'
+          --include='**/core/services/vexi-stream-transport.spec.ts'
           --include='**/store/vex/components/vex-batch-card/vex-batch-card.component.spec.ts'
           --include='**/store/vex/components/vex-composer/vex-composer.component.spec.ts'
           --include='**/store/apps/page-builder/vex-design-chat-panel.component.spec.ts'
@@ -1423,6 +1445,12 @@ jobs:
           --include='**/ecommerce/pages/account/order-detail/order-detail.component.spec.ts'
           --include='**/reports/services/reports-data.service.spec.ts'
           --include='**/reports/state/reports.effects.spec.ts'
+          --include='**/reports/config/report-registry-qui1284.spec.ts'
+          --include='**/shared/services/report-download.service.spec.ts'
+          --include='**/store/shared/services/date-range-sync.service.spec.ts'
+          --include='**/analytics/pages/sales/sales-by-product.component.spec.ts'
+          --include='**/analytics/pages/sales/sales-by-category.component.spec.ts'
+          --include='**/reports/pages/sales-by-dimension-report/sales-by-dimension-report.component.spec.ts'
           --include='**/reports/services/report-data-adapter.service.spec.ts'
           --include='**/reports/components/report-viewer/report-viewer.component.spec.ts'
           --include='**/reports/pages/support-documents/support-documents-report-page.component.spec.ts'
@@ -1524,6 +1552,9 @@ jobs:
           --include='**/core/interceptors/subscription-paywall.plan-sale.spec.ts'
           --include='**/private/layouts/store-admin/apps-menu.util.spec.ts'
           --include='**/private/layouts/store-admin/store-admin-menu-items.spec.ts'
+          --include='**/store/cash-registers/cash-registers.component.spec.ts'
+          --include='**/settings/center/**/*.spec.ts'
+          --include='**/private/layouts/store-admin/settings-menu.util.spec.ts'
           --include='**/public/app-page/app-page-view.component.spec.ts'
           --include='**/public/booking-page/booking-page-home.component.spec.ts'
           --include='**/public/product-page/product-page-layout.component.spec.ts'

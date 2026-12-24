@@ -276,7 +276,7 @@ export class BookingDepositDialogComponent {
         })
         .pipe(finalize(() => this.submitting.set(false)), takeUntilDestroyed(this.destroyRef))
         .subscribe({
-          next: () => this.finish('Reserva cancelada'),
+          next: (booking) => this.finish('Reserva cancelada', booking?.warnings),
           error: (err) => this.errorMessage.set(extractApiErrorMessage(err)),
         });
       return;
@@ -298,13 +298,15 @@ export class BookingDepositDialogComponent {
       .decideDeposit(booking.id, body)
       .pipe(finalize(() => this.submitting.set(false)), takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => this.finish('Decisión del anticipo registrada'),
+        next: (result) => this.finish('Decisión del anticipo registrada', result?.warnings),
         error: (err) => this.errorMessage.set(extractApiErrorMessage(err)),
       });
   }
 
-  private finish(message: string): void {
+  private finish(message: string, warnings: string[] = []): void {
     this.toastService.success(message);
+    // P. ej. la pasarela no devolvió el pago de la orden de la reserva.
+    for (const warning of warnings) this.toastService.warning(warning, undefined, 10000);
     this.done.emit();
   }
 }

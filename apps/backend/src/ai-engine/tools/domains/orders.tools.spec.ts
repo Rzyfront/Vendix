@@ -1524,6 +1524,16 @@ describe('orders.tools · contrato T4', () => {
       expect(deps.orderFlowService.cancelOrder).not.toHaveBeenCalled();
     });
 
+    it('si la pasarela no devolvió el dinero, lo dice en vez de callarlo', async () => {
+      const { deps, tools } = buildTools();
+      const aviso = 'La venta se canceló, pero la pasarela no devolvió $50.000.';
+      deps.ordersService.findOne.mockResolvedValue({ ...ORDER_ROW, state: 'processing' });
+      deps.orderFlowService.cancelOrder.mockResolvedValue({ id: 301, warnings: [aviso] });
+      const answer = await run(tools, 'cancel_order', { order_id: 301, reason: 'Ya no lo quiere' });
+      expect(answer.avisos).toEqual([aviso]);
+      expect(answer.next_step).toContain('no afirmes que el dinero ya se devolvió');
+    });
+
     it('(a) sad: ya cancelada → error', async () => {
       const { deps, tools } = buildTools();
       deps.ordersService.findOne.mockResolvedValue({

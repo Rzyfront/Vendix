@@ -733,7 +733,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       case 'error':
         return 'Sin conexión';
       case 'closed':
-        return 'Cerrado';
+        return 'Sin conexión';
     }
   });
 
@@ -759,7 +759,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    */
   readonly isManualMode = computed(() => this.mode() === 'manual');
 
-  readonly modeLabel = computed(() => this.isManualMode() ? 'Manual' : 'En vivo');
+  /** QUI-1368 — «En vivo» solo si de verdad está conectado. */
+  readonly modeLabel = computed(() => this.isManualMode() ? 'Manual' : this.connectionLabel());
 
   readonly modeIcon = computed(() => this.isManualMode() ? 'wifi-off' : 'radio');
 

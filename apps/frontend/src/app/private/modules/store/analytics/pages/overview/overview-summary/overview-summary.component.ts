@@ -65,15 +65,18 @@ import * as OverviewSelectors from '../state/overview-summary.selectors';
 
 import { EChartsOption } from 'echarts';
 import { formatChartPeriod, getDefaultStartDate, getDefaultEndDate } from '../../../../../../../shared/utils/date.util';
-import { queryParamsToDateRange } from '../../../../shared/utils/date-range-params.util';
 import { AnalyticsService } from '../../../services/analytics.service';
 import { AnalyticsRefreshService } from '../../../../shared/services/analytics-refresh.service';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../../components/export-button/export-button.component';
 
 @Component({
   selector: 'app-overview-summary',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     FormsModule,
     CardComponent,
@@ -90,6 +93,9 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
   templateUrl: './overview-summary.component.html',
   styleUrls: ['./overview-summary.component.scss'] })
 export class OverviewSummaryComponent implements OnInit, OnDestroy {
+  private readonly dateRangeSync = inject(DateRangeSyncService);
+  private readonly downloads = inject(ReportDownloadService);
+  readonly exporting = signal(false);
   private destroyRef = inject(DestroyRef);
   private store = inject(Store);
   private currencyService = inject(CurrencyFormatService);
@@ -225,15 +231,17 @@ export class OverviewSummaryComponent implements OnInit, OnDestroy {
     this.currencyService.loadCurrency();
 
     // Read date range from URL query params (e.g. when navigating from reports)
-    const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
+    const urlRange = this.dateRangeSync.initialRange(this.route.snapshot.queryParamMap);
     if (urlRange) {
       this.dateRange.set(urlRange);
       this.store.dispatch(OverviewActions.setDateRange({ dateRange: urlRange }));
     }
 
-    // Dispatch initial loads
-    this.store.dispatch(OverviewActions.loadOverviewSummary());
-    this.store.dispatch(OverviewActions.loadOverviewTrends());
+    // Cambiar el rango ya recarga todo; sin rango elegido se carga aquí.
+    if (!urlRange) {
+      this.store.dispatch(OverviewActions.loadOverviewSummary());
+      this.store.dispatch(OverviewActions.loadOverviewTrends());
+    }
 
     // Subscribe to summary so the signal stays hot for the template.
     this.summary$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
@@ -277,6 +285,11 @@ this.store.dispatch(OverviewActions.clearOverviewSummaryState());
   }
 
   exportReport(): void {
+    this.downloads.download(
+      this.analyticsService.exportReport('overview/summary', { date_range: this.dateRange() }),
+      { base: 'resumen_general', range: this.dateRange() },
+      this.exporting,
+    );
   }
 
   /**
@@ -288,18 +301,11 @@ this.store.dispatch(OverviewActions.clearOverviewSummaryState());
       label: 'Actualizar datos',
       icon: 'refresh-cw',
     },
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
   ]);
 
   onActionsDropdownClick(action: string): void {
     if (action === 'refresh') {
       this.onHeaderAction('refresh');
-    } else if (action === 'export-xlsx') {
-      this.exportReport();
     }
   }
 

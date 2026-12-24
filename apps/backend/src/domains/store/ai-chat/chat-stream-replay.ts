@@ -49,6 +49,8 @@ export function replayFailureFrame(
 export interface ChatReplayCursor {
   stream_id: string;
   sequence: number;
+  /** First sequence a merged frame covers (journal only); absent = itself. */
+  from?: number;
   objective_id?: string;
   checkpoint?: number;
 }
@@ -66,6 +68,21 @@ export interface ChatReplayScope {
   design_app_kind?: string;
 }
 type Frame = { type: string; replay?: ChatReplayCursor };
+/** How a turn relates to the connection that opened it. */
+export interface ChatReplayLifecycle<T> {
+  /**
+   * The turn outlives its connection: a disconnect only detaches the reader
+   * (and silences the voice). Without it a disconnect aborts the turn.
+   */
+  detach?: boolean;
+  /** The producer starts with no reader; the first GET attaches from zero. */
+  unattended?: boolean;
+  onFrame?: (frame: T) => void;
+  /** Awaited before the readers see the end of the turn. */
+  onFinish?: () => Promise<void>;
+}
+/** A page reload or a short signal loss must not silence a spoken answer. */
+const SPEECH_GRACE_MS = 3_000;
 type Session<T extends Frame> = {
   scope: string;
   frames: Array<{ frame: T; bytes: number }>;
@@ -74,13 +91,19 @@ type Session<T extends Frame> = {
   finished: boolean;
   touched: number;
   abort: AbortController;
+  /** Aborted when nobody is listening anymore: speech only, never the turn. */
+  speech: AbortController;
+  speechTimer?: ReturnType<typeof setTimeout>;
+  /** Started without a reader: the first plain GET may attach to it. */
+  unattended: boolean;
   wake: Set<() => void>;
   readers: Set<{ sequence: number }>;
   checkpoint?: () => { objective_id: string; checkpoint: number };
 };
 
 /** Transport only: never starts/resumes an objective, authorizes a tool, or stores a prompt.
- * A worker restart/window miss fails closed and requires reading D1/transcript state.
+ * A worker restart/window miss fails closed here; `ChatTurnJournalService` serves
+ * the readers this process cannot (other process, older cursor).
  */
 export class ChatStreamReplay<T extends Frame> {
   private readonly logger = new Logger('ChatStreamReplay');
@@ -121,6 +144,26 @@ export class ChatStreamReplay<T extends Frame> {
     return evicted;
   }
 
+  has(streamId: string): boolean {
+    return this.sessions.has(streamId);
+  }
+
+  /** True when this process can serve every frame after `sequence`. */
+  covers(streamId: string, sequence: number): boolean {
+    const session = this.sessions.get(streamId);
+    if (!session) return false;
+    const first = session.frames[0]?.frame.replay?.sequence;
+    return sequence >= (first ?? session.sequence + 1) - 1;
+  }
+
+  /** «Detener» on the process that runs the turn, only within its conversation. */
+  stop(streamId: string, conversationId: number): void {
+    const session = this.sessions.get(streamId);
+    if (!session) return;
+    const scope = JSON.parse(session.scope) as ChatReplayScope;
+    if (scope.conversation_id === conversationId) session.abort.abort();
+  }
+
   async *open(
     streamId: string,
     scope: ChatReplayScope,
@@ -128,8 +171,10 @@ export class ChatStreamReplay<T extends Frame> {
     run: (
       signal: AbortSignal,
       checkpoint: (read: NonNullable<Session<T>['checkpoint']>) => void,
+      speech: AbortSignal,
     ) => AsyncGenerator<T>,
     disconnected?: AbortSignal,
+    lifecycle: ChatReplayLifecycle<T> = {},
   ): AsyncGenerator<T> {
     const owner = JSON.stringify(scope);
     for (const [id, value] of this.sessions) {
@@ -161,7 +206,13 @@ export class ChatStreamReplay<T extends Frame> {
         throw new BadRequestException('AI_STREAM_INVALID_CHECKPOINT');
     } else {
       // A duplicate GET without an explicit cursor must NEVER re-consume the intent.
-      if (session) throw new BadRequestException('AI_STREAM_CURSOR_REQUIRED');
+      // One exception, still without consuming it: the turn started on its own
+      // because its first reader was late, and this is that reader.
+      if (session && !session.unattended)
+        throw new BadRequestException('AI_STREAM_CURSOR_REQUIRED');
+    }
+    if (session) session.unattended = false;
+    else {
       if (this.sessions.size >= this.limits.sessions) {
         const oldest = [...this.sessions].find(([, value]) => value.finished);
         if (oldest) this.sessions.delete(oldest[0]);
@@ -175,6 +226,8 @@ export class ChatStreamReplay<T extends Frame> {
         finished: false,
         touched: this.now(),
         abort: new AbortController(),
+        speech: new AbortController(),
+        unattended: lifecycle.unattended === true,
         wake: new Set(),
         readers: new Set(),
       };
@@ -183,37 +236,54 @@ export class ChatStreamReplay<T extends Frame> {
       // One producer owns this intent. All reconnects only read its frames.
       void (async () => {
         try {
-          this.append(streamId, created, { type: 'progress' } as T);
-          for await (const frame of run(created.abort.signal, (read) => {
-            created.checkpoint = read;
-          }))
-            this.append(streamId, created, frame);
+          this.append(
+            streamId,
+            created,
+            { type: 'progress' } as T,
+            lifecycle.onFrame,
+          );
+          for await (const frame of run(
+            created.abort.signal,
+            (read) => {
+              created.checkpoint = read;
+            },
+            AbortSignal.any([created.abort.signal, created.speech.signal]),
+          ))
+            this.append(streamId, created, frame, lifecycle.onFrame);
         } catch (error) {
           this.append(
             streamId,
             created,
             replayFailureFrame(error, this.logger) as unknown as T,
+            lifecycle.onFrame,
           );
         } finally {
+          await lifecycle.onFinish?.().catch(() => undefined);
           created.finished = true;
           created.touched = this.now();
           this.wake(created);
         }
       })();
     }
-    const active = session!;
-    const abort = () => active.abort.abort();
-    if (disconnected?.aborted) abort();
-    else disconnected?.addEventListener('abort', abort, { once: true });
+    const active = session;
+    const leave = () => {
+      if (lifecycle.detach) this.wake(active);
+      else active.abort.abort();
+    };
+    if (disconnected?.aborted) leave();
+    else disconnected?.addEventListener('abort', leave, { once: true });
+    if (active.speechTimer) clearTimeout(active.speechTimer);
+    active.speechTimer = undefined;
     const reader = { sequence: request.after_sequence ?? 0 };
     active.readers.add(reader);
     try {
-      while (true) {
+      while (!(lifecycle.detach && disconnected?.aborted)) {
         const first =
           active.frames[0]?.frame.replay?.sequence ?? active.sequence + 1;
         if (reader.sequence < first - 1)
           throw new BadRequestException('AI_STREAM_RECONCILE_REQUIRED');
         for (const { frame } of active.frames.slice()) {
+          if (lifecycle.detach && disconnected?.aborted) return;
           if (frame.replay!.sequence > reader.sequence) {
             reader.sequence = frame.replay!.sequence;
             active.touched = this.now();
@@ -223,16 +293,30 @@ export class ChatStreamReplay<T extends Frame> {
         }
         if (active.finished && reader.sequence >= active.sequence) return;
         if (active.sequence > reader.sequence) continue;
+        // They left while the last frame was being delivered: nothing to wait for.
+        if (lifecycle.detach && disconnected?.aborted) return;
         await new Promise<void>((resolve) => active.wake.add(resolve));
       }
     } finally {
       active.readers.delete(reader);
       this.trim(active);
-      disconnected?.removeEventListener('abort', abort);
+      disconnected?.removeEventListener('abort', leave);
+      if (active.readers.size === 0 && !active.finished) {
+        active.speechTimer = setTimeout(
+          () => active.speech.abort(),
+          SPEECH_GRACE_MS,
+        );
+        active.speechTimer.unref?.();
+      }
     }
   }
 
-  private append(streamId: string, session: Session<T>, raw: T): void {
+  private append(
+    streamId: string,
+    session: Session<T>,
+    raw: T,
+    onFrame?: (frame: T) => void,
+  ): void {
     const frame = {
       ...raw,
       replay: {
@@ -241,6 +325,7 @@ export class ChatStreamReplay<T extends Frame> {
         ...session.checkpoint?.(),
       },
     } as T;
+    onFrame?.(frame);
     const bytes = Buffer.byteLength(JSON.stringify(frame));
     session.frames.push({ frame, bytes });
     session.bytes += bytes;

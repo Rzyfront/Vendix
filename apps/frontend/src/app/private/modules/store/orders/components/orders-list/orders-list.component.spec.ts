@@ -140,6 +140,13 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes');
     expect(component.loadOrders).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledTimes(1);
   });
+  it('antes de cancelar dice cuánto se le pedirá a Wompi, solo si se pagó por Wompi', async () => {
+    dialog.confirm.and.resolveTo(false);
+    await component.cancelOrder({ ...order(), wompi_money: 60000 });
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('Le pediremos a Wompi que devuelva $ 60000');
+    await component.cancelOrder(order());
+    expect(dialog.confirm.calls.mostRecent().args[0].message).not.toContain('Wompi');
+  });
   it('QUI-1151: a cancellation from the list shows each backend notice, and none when there is nothing to warn', async () => {
     const notice = 'La reserva BKG-7 tiene un anticipo: cancélala desde Reservas.';
     service.updateOrderStatus.and.returnValue(of({ success: true, data: { id: 12, state: 'cancelled', warnings: [notice] } }));

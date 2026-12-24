@@ -51,10 +51,12 @@
       <vendix-date-range-filter
         class="order-last w-full md:order-none md:w-auto md:max-w-md"
         [value]="state().date_range"
+        [calendar]="true"
+        [withTime]="true"
         (valueChange)="onDateRangeChange($event)"
       ></vendix-date-range-filter>
       <app-options-dropdown
-        [panelFit]="true"
+        [adaptive]="true"
         class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
         [filters]="filterConfigs()"
         [filterValues]="filterValues()"
@@ -65,6 +67,7 @@
         (clearAllFilters)="onClearAll()"
         (actionClick)="onActionClick($event)"
       ></app-options-dropdown>
+      <vendix-export-button [loading]="exporting()" [disabled]="loading()" (export)="exportReport()" />
     </app-list-search-bar>
 
     <div class="px-2 pb-2 pt-3 md:p-4">

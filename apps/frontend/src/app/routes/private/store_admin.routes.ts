@@ -908,6 +908,15 @@ export const storeAdminRoutes: Routes = [
           },
         ],
       },
+      {
+        // QUI-1228: the new Configuración. It exists by address only; the menu
+        // still opens the screens under `settings`.
+        path: 'configuracion',
+        loadChildren: () =>
+          import('../../private/modules/store/settings/center/settings-center.routes').then(
+            (m) => m.SETTINGS_CENTER_ROUTES,
+          ),
+      },
       // Settings Routes
       {
         path: 'settings',
@@ -979,11 +988,10 @@ export const storeAdminRoutes: Routes = [
             ],
           },
           {
+            // QUI-1228: la marca (logo y colores) vive en Negocio.
             path: 'appearance',
-            loadComponent: () =>
-              import('../../private/modules/store/settings/appearance/appearance-settings.component').then(
-                (c) => c.AppearanceSettingsComponent,
-              ),
+            pathMatch: 'full',
+            redirectTo: '/admin/settings/general/negocio',
           },
           {
             path: 'security',

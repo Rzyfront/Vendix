@@ -126,6 +126,27 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
     expect(component.selectedItems()).toHaveSize(0);
   });
 
+  it('QUI-1368: releer la misma orden con la ventana abierta conserva productos, motivo, notas y paso', () => {
+    const component = open(2);
+    component.toggleSelectAll();
+    component.reason.set('Plato frío');
+    component.notes = 'Avisar al cliente';
+    component.currentStep.set(1);
+    component.isProcessing.set(true);
+    fixture.componentRef.setInput('order', { ...component.order()! });
+    fixture.detectChanges();
+    expect(component.selectedItems()).toHaveSize(2);
+    expect(component.reason()).toBe('Plato frío');
+    expect(component.notes).toBe('Avisar al cliente');
+    expect(component.currentStep()).toBe(1);
+    expect(component.isProcessing()).toBeTrue();
+
+    fixture.componentRef.setInput('order', { ...component.order()!, id: 43 });
+    fixture.detectChanges();
+    expect(component.reason()).toBe('');
+    expect(component.currentStep()).toBe(0);
+  });
+
   describe('QUI-1300 — propina completa, otro valor o ninguna', () => {
     it('con propina, «Devolver completa» viene elegida por defecto y envía tip_mode=full', () => {
       const component = open(1, { tip_amount: '11300.00' } as Partial<Order>);

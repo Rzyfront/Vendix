@@ -176,6 +176,7 @@ describe('AuthController — tope de sesiones (QUI-1093)', () => {
   describe('POST /auth/refresh', () => {
     it.each([
       ['AUTH_SESSION_CLOSED_001', HttpStatus.UNAUTHORIZED],
+      ['AUTH_SESSION_CLOSED_002', HttpStatus.UNAUTHORIZED],
       ['AUTH_SESSION_LIMIT_001', HttpStatus.FORBIDDEN],
       ['AUTH_STORE_INACTIVE_001', ErrorCodes.AUTH_STORE_INACTIVE_001.httpStatus],
     ])('%s sale con su código y status', async (code, status) => {

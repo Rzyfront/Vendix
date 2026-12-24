@@ -61,3 +61,4 @@ interface SelectorOption {
 - Implementa `ControlValueAccessor` para integracion con Reactive Forms
 - Usa `ChangeDetectionStrategy.OnPush`
 - Alturas unificadas con Button, Input e InputButtons (mobile-first)
+- La búsqueda ignora tildes y mayúsculas. Las listas largas se pintan de a 100 opciones y crecen al desplazarse.

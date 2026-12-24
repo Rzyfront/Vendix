@@ -11,6 +11,7 @@ import { LodgingFonturService } from './fontur.service';
 import { LodgingFonturQueryDto } from './fontur.dto';
 import { IndustryModuleGuard } from '../../../../../common/guards/industry-module.guard';
 import { IndustryModule } from '../../../../../common/decorators/industry-module.decorator';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 
 const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 
@@ -44,6 +45,10 @@ export class LodgingFonturController {
   @Permissions('store:lodging:reports:read')
   async export(@Query() query: LodgingFonturQueryDto, @Res() res: Response): Promise<void> {
     const report = await this.fontur.get(query);
+    // Same rule as every report: without data there is nothing to download.
+    if (!report.totals.documents && !report.totals.base) {
+      throw new VendixHttpException(ErrorCodes.REPORT_EXPORT_EMPTY);
+    }
     const tz = report.timezone;
     const columns: ReportColumn[] = [
       { key: 'label', header: 'Línea', type: 'text', width: 36 },
