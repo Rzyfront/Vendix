@@ -1391,8 +1391,8 @@ export class PosComponent {
       !this.isEditMode() &&
       this.saleReplacement.isUnread(this.cartService.cartState()),
   );
-  /** Vuelve a leer la venta de `?replaceOrder=` (la usa «Reintentar»). */
-  private readRequestedSale?: () => void;
+  /** Lee la venta por reemplazar: al entrar, al volver y con «Reintentar». */
+  private readRequestedSale?: (orderId: number) => void;
   private barcodeService = inject(PosBarcodeService);
   private productService = inject(PosProductService);
 
@@ -4812,17 +4812,19 @@ export class PosComponent {
       if (remembered == null || requested() || this.isQuotationMode() || this.isLayawayMode()) return;
       untracked(() => {
         requested.set(true);
-        this.resumeSaleReplacement(remembered);
+        this.readRequestedSale?.(remembered);
       });
     });
 
-    if (!fromParam) return;
-    this.readRequestedSale = () => this.loadRequestedSale(orderId, () => requested.set(false));
-    this.readRequestedSale();
+    // Entrar con el parámetro y volver por el menú se leen igual: eligen al cliente
+    // si el carrito está vacío y siguen frenados si hay productos sin cliente.
+    this.readRequestedSale = (id) => this.loadRequestedSale(id, () => requested.set(false));
+    if (fromParam) this.readRequestedSale(orderId);
   }
 
   /**
-   * Lee la venta de `?replaceOrder=` y elige a su cliente. Hasta lograrlo no se
+   * Lee la venta por reemplazar (la de `?replaceOrder=` o la que recuerda el
+   * carrito) y elige a su cliente. Hasta lograrlo no se
    * cobra; si falla, queda pedida para «Reintentar» o «Quitar».
    */
   private loadRequestedSale(orderId: number, settled: () => void): void {
@@ -4907,50 +4909,11 @@ export class PosComponent {
       });
   }
 
-  /** De vuelta en el POS con el carrito que reemplazaba una venta: la relee y sigue. */
-  private resumeSaleReplacement(orderId: number): void {
-    this.saleReplacement.reading.set(true);
-    this.ordersService
-      .getOrderById(String(orderId))
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (order) => {
-          this.saleReplacement.reading.set(false);
-          const cart = this.cartService.getCurrentState();
-          // Mientras respondía, el carrito pasó a otra venta.
-          if (cart.replacesOrderId !== orderId) return;
-          const replacement = toCreditSaleReplacement(order);
-          if (
-            replacement &&
-            resolveCustomerParamAction(cart, replacement.customer_id) === 'skip-same'
-          ) {
-            this.saleReplacement.start(replacement);
-            return;
-          }
-          this.cartService.setReplacedOrder(null);
-          if (!replacement) {
-            this.toastService.warning(ERROR_MESSAGES['ORD_REPLACE_NOT_AVAILABLE_001']);
-          }
-        },
-        // El carrito la sigue recordando: no se cobra hasta reintentar o quitarla.
-        error: () => {
-          if (!this.saleReplacement.reading()) return;
-          this.saleReplacement.reading.set(false);
-          this.toastService.error(
-            'No se pudo cargar la venta anterior que esta reemplaza. Usa «Reintentar» antes de cobrar.',
-          );
-        },
-      });
-  }
-
   retrySaleReplacement(): void {
-    if (this.saleReplacement.requested() != null) {
-      if (!this.saleReplacement.reading()) this.readRequestedSale?.();
-      return;
-    }
-    const orderId = this.cartService.getCurrentState().replacesOrderId;
-    if (orderId == null || this.saleReplacement.reading()) return;
-    this.resumeSaleReplacement(orderId);
+    if (this.saleReplacement.reading()) return;
+    const orderId =
+      this.saleReplacement.requested() ?? this.cartService.getCurrentState().replacesOrderId;
+    if (orderId != null) this.readRequestedSale?.(orderId);
   }
 
   /** «Quitar»: la venta sigue sin reemplazar a ninguna, se haya leído o no. */

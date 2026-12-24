@@ -433,6 +433,40 @@ describe('PosSaleReplacementService (QUI-1341)', () => {
           expect(service.active()?.id).toBe(10);
         });
 
+        it('si vuelve por el menú con el carrito vacío, elige al cliente y la retoma', async () => {
+          state.set({ ...cart(null) });
+          getOrderById.and.callFake(broken);
+          enter()();
+          expect(state().replacesOrderId).toBe(10);
+          getOrderById.and.returnValue(of(replaceable));
+          openPos();
+          expect(state().customer?.id).toBe(7);
+          expect(service.active()?.id).toBe(10);
+          expect(charge()).toBeTrue();
+          await sell();
+          expect(post.calls.mostRecent().args[1].replaces_order_id).toBe(10);
+        });
+
+        it('si vuelve por el menú con productos sin cliente, avisa y sigue frenado hasta elegirlo', async () => {
+          state.set({ ...cart(null), items: [{ id: 'a' }] });
+          getOrderById.and.callFake(broken);
+          enter()();
+          getOrderById.and.returnValue(of(replaceable));
+          openPos();
+          expect(toast.warning.calls.mostRecent().args[0]).toContain('cliente de la orden ORD-10');
+          expect(state().replacesOrderId).toBe(10);
+          expect(charge()).toBeFalse();
+          await expectAsync(sell()).toBeRejected();
+          expect(post).not.toHaveBeenCalled();
+
+          state.update((current) => ({ ...current, customer: { id: 7 } }));
+          currentPos.retrySaleReplacement();
+          TestBed.tick();
+          expect(charge()).toBeTrue();
+          await sell();
+          expect(post.calls.mostRecent().args[1].replaces_order_id).toBe(10);
+        });
+
         it('«Quitar» después de fallar deja cobrar sin reemplazar', async () => {
           getOrderById.and.callFake(broken);
           enter();
