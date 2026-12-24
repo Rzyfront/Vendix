@@ -172,7 +172,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           },
           category_id: {
             type: 'number',
-            description: 'ID de la categoría de gasto (sale de las filas de esta lista).',
+            description: 'ID de la categoría de gasto (sale de list_expense_categories).',
           },
           date_from: { type: 'string', description: 'Desde (YYYY-MM-DD).' },
           date_to: { type: 'string', description: 'Hasta (YYYY-MM-DD).' },
@@ -304,7 +304,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           category_id: {
             type: 'number',
             description:
-              'ID de la categoría (opcional; sale de las filas de list_expenses).',
+              'ID de la categoría (opcional; sale de list_expense_categories).',
           },
           currency: {
             type: 'string',

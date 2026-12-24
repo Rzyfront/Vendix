@@ -107,7 +107,7 @@ export const DOMAIN_NEXT_STEPS: Readonly<Record<string, string>> = {
   bulk_import:
     'Pide a la persona que vuelva a adjuntar el archivo y revísalo con list_attachments.',
   'cash-register':
-    'Mira la caja con get_active_cash_session o busca la sesión con list_cash_sessions.',
+    'Mira la caja con get_active_cash_session o busca la sesión con list_cash_sessions. Las cajas se ven con list_cash_registers.',
   customers:
     'Busca al cliente con find_customer y usa el id que devuelve. Los segmentos, etiquetas y tareas se ven con list_crm_segments, list_crm_tags y list_crm_tasks.',
   dispatch:
@@ -117,9 +117,9 @@ export const DOMAIN_NEXT_STEPS: Readonly<Record<string, string>> = {
   'ecommerce-support':
     'Confirma el cliente con find_customer o la orden con find_order.',
   expenses:
-    'Busca el gasto con list_expenses y revisa en qué estado va con get_expense.',
+    'Busca el gasto con list_expenses, revisa en qué estado va con get_expense y las categorías con list_expense_categories.',
   'finance-ops':
-    'Revisa los activos con list_fixed_assets o las conciliaciones con list_reconciliations.',
+    'Revisa los activos con list_fixed_assets, las conciliaciones con list_reconciliations o los presupuestos con list_budgets.',
   fiscal:
     'Mira qué falta con get_fiscal_overview y las obligaciones con list_fiscal_obligations.',
   inventory:
@@ -129,7 +129,7 @@ export const DOMAIN_NEXT_STEPS: Readonly<Record<string, string>> = {
   kitchen:
     'Mira las comandas con list_kitchen_tickets o la orden con get_order.',
   lodging:
-    'Consulta los alojamientos libres con quote_lodging_availability y la reserva con list_bookings.',
+    'Consulta los alojamientos libres con quote_lodging_availability, la reserva con list_bookings y las habitaciones y tarifas con list_rooms, list_room_types y list_lodging_rate_plans.',
   marketing:
     'Mira las promociones con list_promotions o los cupones con list_coupons.',
   memberships:

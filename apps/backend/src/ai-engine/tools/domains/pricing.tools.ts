@@ -924,7 +924,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
           },
           price_tier_id: {
             type: 'number',
-            description: 'ID de la tarifa a asignar o quitar.',
+            description: 'ID de la tarifa a asignar o quitar (sale de list_price_tiers).',
           },
           product_ids: {
             type: 'array',
@@ -1015,7 +1015,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
           },
           price_tier_id: {
             type: 'number',
-            description: 'ID de la tarifa a asignar o quitar.',
+            description: 'ID de la tarifa a asignar o quitar (sale de list_price_tiers).',
           },
           product_ids: {
             type: 'array',
@@ -1166,7 +1166,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
           price_tier_id: {
             type: 'number',
             description:
-              'ID de la tarifa. Obligatorio para update y deactivate.',
+              'ID de la tarifa (sale de list_price_tiers). Obligatorio para update y deactivate.',
           },
           name: {
             type: 'string',
@@ -1316,7 +1316,7 @@ export function createPricingTools(deps: PricingToolDeps): RegisteredTool[] {
           price_tier_id: {
             type: 'number',
             description:
-              'ID de la tarifa (míralo en get_product_pricing).',
+              'ID de la tarifa (sale de list_price_tiers).',
           },
           variant_id: {
             type: 'number',

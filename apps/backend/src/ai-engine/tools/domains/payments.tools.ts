@@ -256,7 +256,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
           },
           store_payment_method_id: {
             type: 'number',
-            description: 'Medio de pago de la tienda.',
+            description: 'Medio de pago de la tienda (sale de list_payment_methods).',
           },
           items: {
             type: 'array',

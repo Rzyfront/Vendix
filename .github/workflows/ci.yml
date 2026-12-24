@@ -918,6 +918,9 @@ jobs:
           src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
           src/ai-engine/tools/domains/writes.tools.spec.ts
           src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
+          src/ai-engine/tools/domains/store-list.factory.spec.ts
+          src/ai-engine/tools/domains/store-lists.tools.spec.ts
+          src/common/access/store-module-gate.service.spec.ts
           src/ai-engine/tools/parallel-reads.spec.ts
           src/ai-engine/tools/read-many.spec.ts
           src/ai-engine/ai-agent.parallel-reads.spec.ts

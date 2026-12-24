@@ -864,7 +864,7 @@ export function createReservationsTools(
           provider_id: {
             type: 'number',
             description:
-              'Proveedor que atiende. Opcional: en reserva libre puede quedar sin responsable.',
+              'Proveedor que atiende (sale de list_booking_providers). Opcional: en reserva libre puede quedar sin responsable.',
           },
           product_variant_id: {
             type: 'number',
@@ -1485,7 +1485,7 @@ export function createReservationsTools(
           request_id: {
             type: 'number',
             description:
-              'Solicitud pendiente a decidir (approve/reject).',
+              'Solicitud pendiente a decidir (approve/reject); sale de list_reschedule_requests.',
           },
           decision_reason: {
             type: 'string',
@@ -1968,7 +1968,7 @@ export function createReservationsTools(
           },
           provider_id: {
             type: 'number',
-            description: 'Proveedor objetivo (todo salvo create y set_business_hours).',
+            description: 'Proveedor objetivo, de list_booking_providers (todo salvo create y set_business_hours).',
           },
           user_id: {
             type: 'number',

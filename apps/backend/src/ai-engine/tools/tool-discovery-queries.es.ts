@@ -7,6 +7,7 @@ import { CRM_INSIGHTS_DISCOVERY_QUERIES_ES } from './domains/crm-insights.discov
 import { HELP_DISCOVERY_QUERIES_ES } from './domains/help.discovery.es';
 import { CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES } from './domains/crm-tasks-campaigns.discovery.es';
 import { BULK_IMPORT_DISCOVERY_QUERIES_ES } from './domains/bulk-import.discovery.es';
+import { STORE_LISTS_DISCOVERY_QUERIES_ES } from './domains/store-lists.discovery.es';
 
 /**
  * Consultas sintéticas versionadas (español colombiano) con las que un comerciante pide
@@ -3545,4 +3546,5 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
   ...CRM_INSIGHTS_DISCOVERY_QUERIES_ES,
   ...DOCUMENTS_DISCOVERY_QUERIES_ES,
   ...BULK_IMPORT_DISCOVERY_QUERIES_ES,
+  ...STORE_LISTS_DISCOVERY_QUERIES_ES,
 };

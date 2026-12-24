@@ -16,8 +16,10 @@ import {
 /**
  * Characters of every sheet plus its parameters. Growing more than 2 % fails:
  * trim other sheets first, or raise this number in the same PR saying why.
+ * 587_000: 25 lists that Vex could only ask the person for, and 19 tools that
+ * create and edit up to 100 entries of them in one approval.
  */
-const CATALOG_WEIGHT_BASE = 536_000;
+const CATALOG_WEIGHT_BASE = 587_000;
 const MAX_GROWTH = 0.02;
 
 /** Shared words (4+ letters) over all words of two sheets. */
