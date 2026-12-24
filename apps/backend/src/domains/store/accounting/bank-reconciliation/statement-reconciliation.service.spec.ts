@@ -301,6 +301,74 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       });
     });
 
+    describe('anular una anulación', () => {
+      const chain = (length: number, dates: string[]) => {
+        for (let i = 0; i < length; i++) {
+          world.entry(7 + i, dates[i], i % 2 === 0 ? 100 : -100, {
+            status: i === length - 1 ? 'posted' : 'voided',
+            ...(i > 0 && { source_type: 'reversal', source_id: 6 + i }),
+          });
+        }
+      };
+      const NOVEMBER = ['2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13'];
+
+      it('el asiento vuelve a valer: se muestra, se cruza y el mes cierra', async () => {
+        world.account();
+        world.reconciliation({ statement_balance: 100 });
+        world.line(1, '2026-11-10', 100);
+        chain(3, NOVEMBER);
+        expect(await findOne()).toMatchObject({
+          books: { balance: 100 },
+          supports: [
+            {
+              id: 9,
+              amount: 100,
+              type: 'credit',
+              description: 'Asiento 7',
+              selectable: true,
+              required: true,
+            },
+          ],
+        });
+        await world.matching.manualMatch(1, {
+          bank_transaction_id: 1,
+          accounting_entry_id: 9,
+        });
+        await expect(world.reconciliations.complete(1)).resolves.toMatchObject({
+          status: 'completed',
+        });
+      });
+
+      it('sin cruzarlo, el mes no cierra', async () => {
+        world.account();
+        world.reconciliation({ statement_balance: 100 });
+        chain(3, NOVEMBER);
+        expect(await findOne()).toMatchObject({ can_complete: false });
+      });
+
+      it('si se vuelve a anular, todo se compensa', async () => {
+        world.account();
+        world.reconciliation();
+        chain(4, NOVEMBER);
+        expect(await findOne()).toMatchObject({
+          supports: [],
+          books: { balance: 0 },
+          can_complete: true,
+        });
+      });
+
+      it('un asiento de otro mes, anulado y restituido en este, no deja pendientes', async () => {
+        world.account();
+        world.reconciliation({ opening_balance: 100, statement_balance: 100 });
+        chain(3, ['2026-10-10', '2026-11-11', '2026-11-12']);
+        expect(await findOne()).toMatchObject({
+          supports: [],
+          books: { balance: 100 },
+          can_complete: true,
+        });
+      });
+    });
+
     it('anulado aquí y reversado el mes siguiente: explica la diferencia y no se puede cruzar', async () => {
       world.account();
       world.reconciliation();
@@ -592,6 +660,25 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       await world.reconciliations.create(dto);
       expect(world.tables.bank_reconciliations).toHaveLength(4);
     });
+
+    it.each([
+      ['el mismo mes', '2026-11-01', '2026-11-30'],
+      ['un día de ese mes', '2026-11-30', '2026-12-31'],
+    ])(
+      'un mes cerrado con el método nuevo no se repite: %s',
+      async (_, period_start, period_end) => {
+        world.account();
+        world.reconciliation({ status: 'completed', closing_basis: 'ledger' });
+        await expect(
+          world.reconciliations.create({ ...dto, period_start, period_end }),
+        ).rejects.toMatchObject({
+          ...code(ErrorCodes.BANK_RECONCILIATION_PERIOD_CLOSED),
+          message: expect.stringContaining('01/11/2026 al 30/11/2026'),
+        });
+        expect(world.tables.bank_reconciliations).toHaveLength(1);
+        await expect(world.reconciliations.create(dto)).resolves.toBeDefined();
+      },
+    );
 
     it('rechaza un periodo al revés', async () => {
       world.account();

@@ -350,6 +350,28 @@ export class StatementReconciliationService {
         );
       }
 
+      // Lo cerrado contra libros o ventas no se repite: saldría vacío y
+      // quedarían dos cierres del mismo mes.
+      const closed = await tx.bank_reconciliations.findFirst({
+        where: {
+          bank_account_id: account.id,
+          status: 'completed',
+          closing_basis: { not: null },
+          period_start: { lte: period_end },
+          period_end: { gte: period_start },
+        },
+        orderBy: { period_end: 'desc' },
+        select: { period_start: true, period_end: true },
+      });
+      if (closed) {
+        const day = (date: Date) =>
+          toDayString(date).split('-').reverse().join('/');
+        throw new VendixHttpException(
+          ErrorCodes.BANK_RECONCILIATION_PERIOD_CLOSED,
+          `Esta cuenta ya está conciliada del ${day(closed.period_start)} al ${day(closed.period_end)}. Elige otras fechas.`,
+        );
+      }
+
       // El mes empieza donde terminó el último conciliado; si es el primero,
       // en el saldo inicial de la cuenta.
       let opening_balance = dto.opening_balance;
@@ -1043,20 +1065,28 @@ export class StatementReconciliationService {
         : [],
     );
 
-    // La reversión de un asiento de otro periodo sí mueve el saldo de este: se
-    // muestra para explicar la diferencia, sin poder cruzarla.
-    const period_ids = new Set(entries.map((entry) => entry.id));
+    // Cadena de anulaciones dentro del periodo: el asiento, su reversión, la
+    // reversión de esa reversión… De dos en dos se compensan; si sobra una,
+    // esa última es la que vale. Con una sola vuelta, todo se compensa.
+    const by_id = new Map(entries.map((entry) => [entry.id, entry]));
+    const chainOf = (entry: (typeof entries)[number]) => {
+      let root = entry;
+      let steps = 0;
+      while (root.source_type === 'reversal' && root.source_id !== null) {
+        const source = by_id.get(root.source_id);
+        if (!source || steps >= entries.length) break;
+        root = source;
+        steps++;
+      }
+      return { root, steps };
+    };
 
     return entries.flatMap((entry): ReconciliationSupport[] => {
-      const is_reversal = entry.source_type === 'reversal';
-      if (
-        reversed_ids.has(entry.id) ||
-        (is_reversal &&
-          entry.source_id !== null &&
-          period_ids.has(entry.source_id))
-      ) {
-        return [];
-      }
+      const { root, steps } = chainOf(entry);
+      if (reversed_ids.has(entry.id) || steps % 2 === 1) return [];
+      // La reversión de un asiento de otro periodo sí mueve el saldo de este:
+      // se muestra para explicar la diferencia, sin poder cruzarla.
+      const is_reversal = root.source_type === 'reversal';
       const cents = entry.accounting_entry_lines.reduce(
         (total, line) =>
           total + toCents(line.debit_amount) - toCents(line.credit_amount),
@@ -1070,7 +1100,7 @@ export class StatementReconciliationService {
           id: entry.id,
           date: toDayString(entry.entry_date),
           label: entry.entry_number,
-          description: entry.description ?? '',
+          description: root.description ?? '',
           amount: Math.abs(cents) / 100,
           type: cents > 0 ? 'credit' : 'debit',
           // Si no pasó por el banco lo dice la diferencia, no el pendiente.
