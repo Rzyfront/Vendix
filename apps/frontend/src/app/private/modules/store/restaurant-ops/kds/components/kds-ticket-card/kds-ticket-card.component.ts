@@ -23,6 +23,7 @@ import {
   byDeliveryTurn,
   canStationDeliver,
   canToggleDish,
+  ACTION_BUTTON_CLASSES,
   DELIVERY_BUTTON_CLASSES,
   deliveryTurn,
   dishProgress,
@@ -36,6 +37,7 @@ import {
   KitchenTicket,
   KitchenTicketItem,
 } from '../../interfaces';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 /**
  * Single KDS ticket card — shows the order id, optional table id,
@@ -55,6 +57,7 @@ import {
   selector: 'app-kds-ticket-card',
   standalone: true,
   imports: [
+    AppImageDirective,
     CommonModule,
     ButtonComponent,
     BadgeComponent,
@@ -380,6 +383,7 @@ export class KdsTicketCardComponent {
   /** Ya listo y con mesa abierta: falta que el mesero lo lleve. Va atenuado. */
   readonly waitsForWaiter = computed(() => ticketDeliveryRank(this.ticket()) === 2);
   readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
+  readonly actionButtonClasses = ACTION_BUTTON_CLASSES;
 
   deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
     return deliveryTurn(this.ticket(), item);

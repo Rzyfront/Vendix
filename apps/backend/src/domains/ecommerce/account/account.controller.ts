@@ -13,6 +13,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AccountService } from './account.service';
 import {
@@ -24,6 +25,7 @@ import {
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 @Controller('ecommerce/account')
+@UseInterceptors(ImageSizesInterceptor)
 @UseGuards(JwtAuthGuard)
 export class AccountController {
   constructor(private readonly account_service: AccountService) {}

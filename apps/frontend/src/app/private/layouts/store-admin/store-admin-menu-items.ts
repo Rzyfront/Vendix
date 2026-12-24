@@ -787,8 +787,8 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
   {
     // Finanzas (formerly "Fiscal"): money and fiscal obligations. No panel_ui
     // key, same as the old group: it shows when any child is visible.
-    // Gastos is always available and goes first, so opening the group lands
-    // on it.
+    // Cajas goes first (QUI-1228), then Gastos: opening the group lands on the
+    // first one the user sees.
     //
     // F3 (R1, R3): in a store that owns its fiscal scope every Finanzas module
     // shows and opens in any plan and any state of the fiscal wizard
@@ -802,6 +802,15 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     label: 'Finanzas',
     icon: 'landmark',
     children: [
+      {
+        // QUI-1228: moved from Configuración («Caja Registradora»). Same key
+        // and route; `panelUiSectionKey` keeps the closing it inherited there.
+        label: 'Cajas',
+        icon: 'monitor',
+        route: '/admin/cash-registers',
+        panelUiKey: 'settings_cash_registers',
+        panelUiSectionKey: 'settings',
+      },
       {
         label: 'Gastos',
         icon: 'wallet',
@@ -871,6 +880,21 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     ],
   },
   {
+    // Aplicaciones que se instalan en los equipos de la tienda. Solo para quien
+    // las configura: el resto del personal resuelve las fallas de impresión desde
+    // el aviso del panel (`app-print-issues-notice`).
+    label: 'Herramientas',
+    icon: 'wrench',
+    children: [
+      {
+        label: 'Vendix Print',
+        icon: 'printer',
+        route: '/admin/tools/vendix-print',
+        panelUiKey: 'tools_vendix_print',
+      },
+    ],
+  },
+  {
     label: 'Ayuda',
     icon: 'help-circle',
     children: [
@@ -929,11 +953,6 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/settings/roles',
       },
       {
-        label: 'Caja Registradora',
-        icon: 'circle',
-        route: '/admin/cash-registers',
-      },
-      {
         label: 'Métodos de Pago',
         icon: 'circle',
         route: '/admin/settings/payments',
@@ -959,11 +978,6 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'marketing_social_sales',
       },
       {
-        label: 'Apariencia',
-        icon: 'circle',
-        route: '/admin/settings/appearance',
-      },
-      {
         // QUI-1004: a leaf without a panel key is dropped by the filter's
         // defensive fallback (only groups with children survive), so it
         // reuses the general-settings key.
@@ -974,9 +988,12 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       // Importador universal: la entrada de menú llega en la entrega O5 (u5-01).
       {
+        // QUI-1228: sessions and audit of the staff; without the permission the
+        // screen has nothing to show, so the entry is not offered.
         label: 'Seguridad',
         icon: 'circle',
         route: '/admin/settings/security',
+        permissionAnyOf: ['store:security:read'],
       },
       {
         // apps-f4 S2: key `settings_ai_agents` (new, not offered in the

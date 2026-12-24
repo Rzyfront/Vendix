@@ -55,6 +55,7 @@ export class ReportsShellComponent {
     }
     const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
     if (urlRange) {
+      this.dateRangeSync.setDateRange(urlRange);
       this.store.dispatch(ReportsActions.setDateRange({ dateRange: urlRange }));
     } else {
       // Fallback: sync from analytics via shared service

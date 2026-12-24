@@ -1,5 +1,6 @@
 import {
   resolveSliderProfileLogo,
+  resolveStorefrontLogoSizes,
   resolveStorefrontLogoUrl,
 } from './slider-profile-logo.util';
 
@@ -33,6 +34,17 @@ describe('slider-profile-logo.util (QUI-1310)', () => {
         resolveSliderProfileLogo({ enabled: true, shape: 'star', position: 'top' }, 'l.png'),
       ).toEqual({ url: 'l.png', shape: 'circle', position: 'left' });
     });
+  });
+
+  it('los tamaños livianos son siempre los del logo elegido', () => {
+    const sizes = { base: 'https://img.invalid/img/a/', widths: [160], width: 160, height: 80 };
+    const config = {
+      store_logo_url: 'tienda.png',
+      customConfig: { ecommerce: { inicio: { logo_url: 'inicio.png', logo_url_sizes: sizes } } },
+    };
+    expect(resolveStorefrontLogoSizes('tienda.png', config)).toBeNull();
+    expect(resolveStorefrontLogoSizes('inicio.png', config)).toBe(sizes);
+    expect(resolveSliderProfileLogo({ enabled: true }, 'inicio.png', sizes)?.sizes).toBe(sizes);
   });
 
   describe('resolveStorefrontLogoUrl', () => {

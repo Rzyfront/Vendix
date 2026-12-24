@@ -205,3 +205,10 @@ export function validateToolArgs(
     next_step: expectedFieldsLine(toolName, properties, parameters.required),
   };
 }
+
+/** An argument the model really filled: `null`, `''` and `[]` are «did not come». */
+export function givenArg(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim() !== '';
+  if (Array.isArray(value)) return value.length > 0;
+  return value !== undefined && value !== null;
+}

@@ -50,7 +50,7 @@ Desde el menú lateral, haz clic en **Punto de Venta**. Se abrirá la interfaz d
     content: `## Métodos de Pago
 
 ### Acceder a la configuración
-Ve a **Configuración → Métodos de Pago** desde el menú lateral.
+Ve a **Configuración → Métodos de pago** desde el menú lateral.
 
 ### Métodos disponibles
 - **Efectivo**: Siempre disponible, permite calcular cambio automáticamente
@@ -172,12 +172,12 @@ Cuando recibes los productos, marca la orden como recibida y el inventario se ac
     content: `## Tu Tienda Online
 
 ### Activar E-commerce
-1. Ve a **Configuración → General**
+1. Ve a **Configuración → Negocio**
 2. Asegúrate de que tu tipo de tienda sea **Híbrida** u **Online**
-3. Configura tu dominio personalizado en **Configuración → Dominios**
+3. Configura tu dominio personalizado en **Configuración → Legal y dominios**
 
 ### Personalizar apariencia
-En **Configuración → Apariencia** puedes:
+En **Tienda en línea** puedes:
 - Subir tu logo y favicon
 - Elegir colores principales
 - Configurar el banner de inicio
@@ -189,7 +189,7 @@ Tus productos del catálogo estarán disponibles automáticamente en la tienda o
 - Imágenes y descripciones detalladas
 
 ### Métodos de envío
-Configura las opciones de entrega en **Configuración → Envíos**:
+Configura las opciones de entrega en **Configuración → Comercio electrónico → Envíos**:
 - Envío a domicilio
 - Recogida en tienda
 - Envío gratis por monto mínimo`,

@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, OnModuleInit } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { S3Module } from '@common/services/s3.module';
@@ -15,8 +15,13 @@ import { ManufacturingPlantsController } from './plants/manufacturing-plants.con
 import { ManufacturingPlantsService } from './plants/manufacturing-plants.service';
 import { ManufacturingReportsController } from './reports/manufacturing-reports.controller';
 import { ManufacturingReportsService } from './reports/manufacturing-reports.service';
+import { ReportFilterLabelsService } from '../analytics/services/report-filter-labels.service';
 import { ManufacturingSettingsController } from './settings/manufacturing-settings.controller';
 import { ManufacturingSettingsService } from './settings/manufacturing-settings.service';
+import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { createProductionPlantTools } from '../../../ai-engine/tools/domains/venue-lists.tools';
+import { StoreLookupsService } from '../../../ai-engine/store-lookups.service';
+import { StoreModuleGateService } from '../../../common/access/store-module-gate.service';
 
 /**
  * Módulo de Manufactura ("un motor, dos pieles"): reutiliza RecipesService y
@@ -47,7 +52,25 @@ import { ManufacturingSettingsService } from './settings/manufacturing-settings.
     OrderSequenceService,
     ManufacturingPlantsService,
     ManufacturingReportsService,
+    ReportFilterLabelsService,
   ],
   exports: [FormulasService, ManufacturingOrdersService],
 })
-export class ManufacturingModule {}
+export class ManufacturingModule implements OnModuleInit {
+  constructor(
+    private readonly toolRegistry: AIToolRegistry,
+    private readonly plantsService: ManufacturingPlantsService,
+    private readonly storeLookups: StoreLookupsService,
+    private readonly storeModuleGate: StoreModuleGateService,
+  ) {}
+
+  onModuleInit(): void {
+    this.toolRegistry.registerMany(
+      createProductionPlantTools({
+        plantsService: this.plantsService,
+        lookups: this.storeLookups,
+        moduleGate: this.storeModuleGate,
+      }),
+    );
+  }
+}

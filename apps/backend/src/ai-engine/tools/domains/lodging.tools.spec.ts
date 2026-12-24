@@ -224,8 +224,26 @@ describe('quote_lodging_availability (H9.1)', () => {
         CTX,
       )) as string,
     );
+    expect(result.total).toBe(0);
     expect(result.room_types).toEqual([]);
     expect(result.note).toContain('huéspedes');
+  });
+
+  it('caps the room types at 30 and reports the real total', async () => {
+    const { tool, bookingEngine } = setup();
+    bookingEngine.search.mockResolvedValue({
+      ...SEARCH_RESULT,
+      room_types: Array.from({ length: 35 }, () => SEARCH_RESULT.room_types[0]),
+    });
+    const result = JSON.parse(
+      (await tool.handler!(
+        { arrival_date: '2026-11-10', departure_date: '2026-11-13', adults: 2 },
+        CTX,
+      )) as string,
+    );
+    expect(result.room_types).toHaveLength(30);
+    expect(result.total).toBe(35);
+    expect(result.has_more).toBe(true);
   });
 
   it('rejects malformed stays without searching', async () => {

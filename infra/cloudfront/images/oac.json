@@ -1,0 +1,7 @@
+{
+  "Name": "vendix-public-images",
+  "Description": "Lectura firmada de public/img en el bucket de archivos",
+  "SigningProtocol": "sigv4",
+  "SigningBehavior": "always",
+  "OriginAccessControlOriginType": "s3"
+}

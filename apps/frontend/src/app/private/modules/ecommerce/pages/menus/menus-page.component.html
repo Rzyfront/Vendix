@@ -5,9 +5,20 @@
   </header>
 
   @if (isLoading()) {
-    <div class="state state--loading">
-      <div class="spinner"></div>
-      <p>Cargando carta…</p>
+    <!-- Misma geometría que la carta: al llegar los platos nada se corre. -->
+    <div class="menu-skeleton" role="status">
+      <span class="sr-only">Cargando carta…</span>
+      <div class="menu-skeleton__title"></div>
+      <div class="menu-skeleton__section"></div>
+      <div class="dishes-grid" aria-hidden="true">
+        @for (card of skeletonCards; track card) {
+          <div class="menu-skeleton__card">
+            <div class="menu-skeleton__image"></div>
+            <div class="menu-skeleton__line"></div>
+            <div class="menu-skeleton__line menu-skeleton__line--short"></div>
+          </div>
+        }
+      </div>
     </div>
   } @else if (!hasMenus()) {
     <div class="state state--empty">
@@ -17,7 +28,7 @@
       <a class="back-link" [routerLink]="['/']">Volver al inicio</a>
     </div>
   } @else {
-    @for (menu of renderMenus(); track menu.id) {
+    @for (menu of renderMenus(); track menu.id; let firstMenu = $first) {
       <section class="menu-block">
         <div class="menu-block__title">
           <h2>{{ menu.name }}</h2>
@@ -33,7 +44,7 @@
           }
         </div>
 
-        @for (section of menu.visibleSections; track section.id) {
+        @for (section of menu.visibleSections; track section.id; let firstSection = $first) {
           <div class="section-block">
             <div class="section-block__head">
               <h3>{{ section.name }}</h3>
@@ -48,7 +59,7 @@
             </div>
 
             <div class="dishes-grid">
-              @for (item of section.visibleItems; track item.id) {
+              @for (item of section.visibleItems; track item.id; let dishIndex = $index) {
                 <!-- Tocar la tarjeta abre el detalle; agregar es solo el botón. -->
                 <article
                   class="dish-card"
@@ -70,9 +81,12 @@
                   <div class="dish-image">
                     @if (item.product?.image_url) {
                       <img
-                        [src]="item.product?.image_url"
+                        [appImage]="item.product?.image_url"
+                        [imageSizes]="item.product?.image_url_sizes"
+                        [display]="cardDisplay"
+                        [coverRatio]="1"
+                        [priority]="firstMenu && firstSection && dishIndex < 2"
                         [alt]="item.product?.name"
-                        loading="lazy"
                       />
                     } @else {
                       <div class="dish-image__placeholder">🍽️</div>

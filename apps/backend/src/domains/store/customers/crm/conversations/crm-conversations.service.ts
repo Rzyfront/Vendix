@@ -45,9 +45,9 @@ import {
   emailNoticeLabel,
 } from '../../../../../email/outbound-log/email-notice-label';
 
-/** QUI-1218 · Business document a message carries (payment link, quotation). */
+/** QUI-1218 · Business document a message carries (payment link, quotation, order). */
 export interface CrmBusinessRef {
-  business_ref_type: 'payment_request' | 'quotation';
+  business_ref_type: 'payment_request' | 'quotation' | 'order';
   business_ref_id: number;
 }
 
@@ -1089,6 +1089,8 @@ export class CrmConversationsService {
       read_at: row.read_at,
       failed_at: row.failed_at,
       bounced_at: row.bounced_at,
+      // QUI-1312: the note of an order created from the chat links to it.
+      order_id: row.business_ref_type === 'order' ? row.business_ref_id : null,
     };
   }
 

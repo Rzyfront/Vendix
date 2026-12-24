@@ -1,8 +1,8 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { Store } from '@ngrx/store';
-import { NEVER, of } from 'rxjs';
+import { NEVER, Subject, of, throwError } from 'rxjs';
 import { DialogService, ToastService } from '../../../../shared/components';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { BrandsService } from '../products/services/brands.service';
@@ -20,6 +20,7 @@ import { selectUserStore } from '../../../../core/store/auth/auth.selectors';
  */
 describe('EcommerceComponent — logo del slider (QUI-1310)', () => {
   let updateSettings: jasmine.Spy<(settings: EcommerceSettings) => unknown>;
+  const uploadSliderImage = jasmine.createSpy('uploadSliderImage');
   /** Tienda de la sesión (su `logo_url` es el logo propio de la tienda). */
   const userStore = signal<{ logo_url?: string | null } | null>(null);
 
@@ -31,7 +32,7 @@ describe('EcommerceComponent — logo del slider (QUI-1310)', () => {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        { provide: EcommerceService, useValue: { getSettings, updateSettings } },
+        { provide: EcommerceService, useValue: { getSettings, updateSettings, uploadSliderImage } },
         { provide: ProductService, useValue: { getProducts: () => NEVER } },
         { provide: CategoriesService, useValue: { getAllCategories: () => NEVER } },
         { provide: BrandsService, useValue: { getAllBrands: () => NEVER } },
@@ -45,10 +46,11 @@ describe('EcommerceComponent — logo del slider (QUI-1310)', () => {
           },
         },
         { provide: Router, useValue: {} },
+        { provide: ActivatedRoute, useValue: { snapshot: { fragment: null } } },
         { provide: DialogService, useValue: {} },
         {
           provide: ToastService,
-          useValue: { success: () => undefined, warning: () => undefined, error: () => undefined },
+          useValue: { success: () => undefined, info: () => undefined, warning: () => undefined, error: () => undefined },
         },
       ],
     });
@@ -123,4 +125,55 @@ describe('EcommerceComponent — logo del slider (QUI-1310)', () => {
       'Derecha',
     ]);
   });
+
+  it('la foto del slider se ve al instante; si falla no se guarda y se puede reintentar', async () => {
+    const component = create();
+    const photo = 'data:image/png;base64,AAAA';
+    uploadSliderImage.and.returnValue(throwError(() => new Error('sin internet')));
+    component.onSliderImagesAdded([photo]);
+    expect(component.sliderImages()[0]).toEqual(jasmine.objectContaining({ url: photo, failed: true }));
+    expect((await savedSlider(component))?.photos).toEqual([]);
+
+    uploadSliderImage.and.returnValue(of({ key: 'k1', url: 'https://s3/k1' }));
+    component.uploadSliderPhoto(component.sliderImages()[0]);
+    expect(component.isUploadingImage()).toBeFalse();
+    expect((await savedSlider(component))?.photos?.map((image) => image.key)).toEqual(['k1']);
+  });
+
+  const saveButton = (component: EcommerceComponent) =>
+    component.ecommerceHeaderActions().find((action) => action.id === 'save');
+
+  const PHOTO = 'data:image/png;base64,AAAA';
+  const pickers: [string, (component: EcommerceComponent) => void, (settings: EcommerceSettings) => unknown][] = [
+    ['banner', (c) => c.onSliderImagesAdded([PHOTO]), (s) => s.slider?.photos?.[0]?.key],
+    ['logo', (c) => c.onLogoImageAdded([PHOTO]), (s) => s.inicio?.logo_url],
+    ['favicon', (c) => c.onFaviconImageAdded([PHOTO]), (s) => s.inicio?.favicon_url],
+  ];
+  for (const [name, pick, saved] of pickers) {
+    it(`${name}: no deja guardar mientras sube y luego viaja en el guardado`, async () => {
+      const component = create();
+      const upload = new Subject<{ key: string; url: string }>();
+      uploadSliderImage.and.returnValue(upload);
+      component.settingsForm.markAsDirty();
+      pick(component);
+      expect(saveButton(component)).toEqual(jasmine.objectContaining({ label: 'Subiendo imagen...', disabled: true }));
+      await component.onSubmit();
+      expect(updateSettings).not.toHaveBeenCalled();
+
+      upload.next({ key: 'k1', url: 'https://s3/k1' });
+      upload.complete();
+      expect(saveButton(component)?.disabled).toBeFalse();
+      await component.onSubmit();
+      expect(saved(updateSettings.calls.mostRecent().args[0])).toBe('k1');
+    });
+
+    it(`${name}: no empieza a subir mientras se guarda`, () => {
+      const component = create();
+      uploadSliderImage.calls.reset();
+      component.isSaving.set(true);
+      pick(component);
+      expect(uploadSliderImage).not.toHaveBeenCalled();
+      expect(component.sliderImages()).toEqual([]);
+    });
+  }
 });

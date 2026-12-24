@@ -153,7 +153,7 @@ export function createFollowupTools(deps: FollowupToolDeps): RegisteredTool[] {
       domain: 'followups',
       readOnly: true,
       description:
-        'Sugiere guardar un seguimiento SIN escribir nada: la persona decide en una ficha bajo tu respuesta. En CADA turno evalúa si la conversación trae un compromiso con fecha, un pendiente con un cliente o proveedor, un acuerdo, o una acción aplicada que conviene revisar después; si es así, llama esta herramienta UNA sola vez además de responder con normalidad. Nunca en charla trivial ni para preguntas puras. Si la persona lo pide explícito («recuérdame…»), usa create_reminder directo y no esta. kind=reminder exige remind_at; kind=log_entry es una nota sin fecha. Si responde suggested=false no insistas ni lo menciones.',
+        'Sugiere guardar un seguimiento sin escribir nada: la persona decide en una ficha bajo tu respuesta. Úsala cuando la conversación traiga un compromiso con fecha, un pendiente con un cliente o proveedor, un acuerdo o una acción aplicada que convenga revisar después. No la uses para lo que la persona pide explícito con «recuérdame» (create_reminder) ni para charla trivial o preguntas puras. Requiere un hilo de Vex de la persona. En cada turno evalúalo y, si aplica, llámala una sola vez además de responder con normalidad. kind=reminder exige remind_at; kind=log_entry es una nota sin fecha. Devuelve la ficha sugerida, o suggested=false con el motivo; en ese caso no insistas ni lo menciones.',
       parameters: {
         type: 'object',
         properties: {
@@ -191,7 +191,9 @@ export function createFollowupTools(deps: FollowupToolDeps): RegisteredTool[] {
           !Number.isInteger(conversationId) ||
           conversationId <= 0
         ) {
-          return invalid('Sin conversación, usuario o tienda en contexto.');
+          return invalid(
+            'Sin conversación, usuario o tienda en contexto. Para guardar algo que pida usa create_reminder.',
+          );
         }
 
         const kind = args.kind as FollowupKind;
@@ -256,7 +258,9 @@ export function createFollowupTools(deps: FollowupToolDeps): RegisteredTool[] {
 
         const state = await deps.conversations.getState(conversationId, userId);
         if (!state) {
-          return invalid('La conversación no es un hilo de Vex de esta persona.');
+          return invalid(
+            'La conversación no es un hilo de Vex de esta persona. Para guardar algo que pida usa create_reminder.',
+          );
         }
         if (state.muted) return reply({ suggested: false, reason: 'muted' });
 

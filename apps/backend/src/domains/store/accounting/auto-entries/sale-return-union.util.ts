@@ -13,6 +13,10 @@ export interface ReturnDocumentLine {
   product_variant_id: number | null;
   /** Identity of a line without product; empty = nobody knows what it is. */
   key?: string | null;
+  /** Units that came back; `undefined` = the document does not say. */
+  units?: number;
+  /** Set by `separateReturns`: only shares value with lines of the same return. */
+  return_key?: string;
   cents: bigint;
   components?: ValueComponents;
 }
@@ -266,10 +270,95 @@ function productKeyResolver(docs: readonly ReturnDocument[]) {
       .map((line) => line.product_id),
   );
   return (line: ReturnDocumentLine): string => {
-    if (line.product_id == null) return line.key ?? 'unknown';
+    const own = line.return_key ? `#${line.return_key}` : '';
+    if (line.product_id == null) return `${line.key ?? 'unknown'}${own}`;
     const variant = whole_product.has(line.product_id) ? '' : line.product_variant_id;
-    return `${line.product_id}:${variant}`;
+    return `${line.product_id}:${variant}${own}`;
   };
+}
+
+const UNITS_TOLERANCE = 1e-6;
+
+/** Some of these amounts add up to `target` exactly (up to 12 of them). */
+function addsUp(target: number, values: readonly number[], tolerance: number): boolean {
+  const reach = (index: number, left: number): boolean =>
+    Math.abs(left) <= tolerance ||
+    (index < values.length &&
+      (reach(index + 1, left - values[index]) || reach(index + 1, left)));
+  return target > tolerance && values.length <= 12 && reach(0, target);
+}
+
+/**
+ * QUI-1342 — an unlinked credit note that takes back MORE units of a product
+ * than its refunds returned, and does not add up to any of them, documents
+ * another return: both are subtracted. One with the same units or value, or
+ * with fewer (it may document a part), is still taken as the same return, so
+ * that a sale is never reversed twice. `sold`: units billed per product; if the
+ * two would go over them, they cannot be different returns either.
+ */
+export function separateReturns<Note extends ReturnDocument>(
+  notes: readonly Note[],
+  refunds: readonly ReturnDocument[],
+  sold: readonly ReturnDocumentLine[],
+): Note[] {
+  const linked = new Set(notes.map((note) => note.refund_id).filter((id) => id != null));
+  const free_refunds = refunds.filter((refund) => !linked.has(refund.id));
+  const keyOf = productKeyResolver([
+    ...notes,
+    ...refunds,
+    { id: 0, cents: 0n, lines: sold },
+  ]);
+  /** Units and value of one product in a document; `null` = not told. */
+  const amounts = (lines: readonly ReturnDocumentLine[], key: string) => {
+    const own = lines.filter((line) => line.cents > 0n && keyOf(line) === key);
+    return own.length && own.every((line) => line.units !== undefined)
+      ? {
+          units: own.reduce((total, line) => total + line.units!, 0),
+          cents: Number(sum(own.map((line) => line.cents))),
+        }
+      : null;
+  };
+  const total = (rows: readonly { units: number }[]) =>
+    rows.reduce((acc, row) => acc + row.units, 0);
+  /** Units already told apart, per product. */
+  const separated = new Map<string, number>();
+
+  return notes.map((note) => {
+    if (note.refund_id != null) return note;
+    const distinct = new Set<string>();
+    for (const key of new Set(note.lines.filter((line) => line.cents > 0n).map(keyOf))) {
+      const own = amounts(note.lines, key);
+      const billed = amounts(sold, key);
+      const same_product = free_refunds.filter((refund) =>
+        // A refund without lines does not say what came back.
+        !refund.lines.length || refund.lines.some((line) => line.cents > 0n && keyOf(line) === key),
+      );
+      const returned = same_product.map((refund) => amounts(refund.lines, key));
+      const known = returned.flatMap((row) => (row ? [row] : []));
+      if (!own || !billed || !known.length || known.length < returned.length) continue;
+      if (
+        own.units <= total(known) + UNITS_TOLERANCE ||
+        addsUp(own.units, known.map((row) => row.units), UNITS_TOLERANCE) ||
+        addsUp(own.cents, known.map((row) => row.cents), Number(RETURN_ROUNDING_CENTS))
+      ) {
+        continue;
+      }
+      const documented = notes
+        .filter((other) => other.refund_id != null)
+        .flatMap((other) => amounts(other.lines, key) ?? []);
+      const units = own.units + (separated.get(key) ?? 0);
+      if (units + total(known) + total(documented) > billed.units + UNITS_TOLERANCE) continue;
+      separated.set(key, units);
+      distinct.add(key);
+    }
+    if (!distinct.size) return note;
+    return {
+      ...note,
+      lines: note.lines.map((line) =>
+        distinct.has(keyOf(line)) ? { ...line, return_key: `note:${note.id}` } : line,
+      ),
+    };
+  });
 }
 
 export interface SoldLine {

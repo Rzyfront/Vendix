@@ -70,7 +70,7 @@
       }
       <div class="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
         <!-- FILA SUPERIOR 50/50: PREFERENCIAS DE ZONA (interruptor de disponibilidad a la mano) -->
-        <div class="self-stretch">
+        <div id="section-publication" class="self-stretch scroll-mt-20">
           <div
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm h-full"
           >
@@ -297,7 +297,7 @@
           </div>
         </div>
         <!-- SECCIONES DEL INICIO (ancho completo, editor drag & drop) -->
-        <div class="xl:col-span-2">
+        <div id="section-design" class="xl:col-span-2 scroll-mt-20">
           <div
             formGroupName="home_sections"
             class="bg-surface rounded-2xl border border-gray-200 p-4 md:p-6 shadow-sm"
@@ -410,13 +410,6 @@
                               "
                               formControlName="subtitle"
                             ></app-input>
-                          } @else {
-                            <div
-                              class="md:col-span-2 rounded-lg border border-dashed border-gray-200 bg-gray-50 p-3 text-xs text-gray-500"
-                            >
-                              El contenido del slider se configura en Slider
-                              Principal; aquí controlas visibilidad y orden.
-                            </div>
                           }
                           @if (section.hasLimit) {
                             <app-input
@@ -522,7 +515,20 @@
                         <label class="brand-label"
                           >Logo de la tienda online</label
                         >
-                        <span class="brand-help">PNG, JPG o SVG. Máx 2MB.</span>
+                        @if (failedLogo(); as failed) {
+                          <span class="brand-help" role="alert">
+                            No se pudo subir.
+                            <button
+                              type="button"
+                              class="font-semibold text-primary-600 underline"
+                              (click)="onLogoImageAdded([failed])"
+                            >
+                              Reintentar
+                            </button>
+                          </span>
+                        } @else {
+                          <span class="brand-help">PNG, JPG o SVG. Máx 2MB.</span>
+                        }
                       </div>
                       <div class="brand-actions">
                         <app-button
@@ -581,7 +587,20 @@
                     <div class="brand-content">
                       <div class="brand-copy">
                         <label class="brand-label">Favicon ecommerce</label>
-                        <span class="brand-help">PNG o ICO. Máx 1MB.</span>
+                        @if (failedFavicon(); as failed) {
+                          <span class="brand-help" role="alert">
+                            No se pudo subir.
+                            <button
+                              type="button"
+                              class="font-semibold text-primary-600 underline"
+                              (click)="onFaviconImageAdded([failed])"
+                            >
+                              Reintentar
+                            </button>
+                          </span>
+                        } @else {
+                          <span class="brand-help">PNG o ICO. Máx 1MB.</span>
+                        }
                       </div>
                       <div class="brand-actions">
                         <app-button
@@ -711,7 +730,8 @@
           </div>
           <!-- SECCIÓN 5: CARRITO Y CHECKOUT -->
           <div
-            class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
+            id="section-cart"
+            class="scroll-mt-20 bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -887,7 +907,8 @@
           </div>
           <!-- SECCIÓN 5.1: PEDIDOS (vista pública /pedido/:token) -->
           <div
-            class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
+            id="section-public-order"
+            class="scroll-mt-20 bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -921,7 +942,8 @@
         <div class="flex flex-col gap-6">
           <!-- SECCIÓN 4: CATÁLOGO -->
           <div
-            class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
+            id="section-catalog"
+            class="scroll-mt-20 bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -1063,7 +1085,7 @@
                       [class.border-primary-500]="activeImageIndex() === i"
                       [class.border-gray-200]="activeImageIndex() !== i"
                       [class.opacity-60]="img.uploading"
-                      (click)="!img.uploading && setActiveImage(i)"
+                      (click)="!img.upload_id && setActiveImage(i)"
                     >
                       <img
                         [src]="img.url || img.thumbnail"
@@ -1078,6 +1100,16 @@
                             class="loader-2 animate-spin text-xl text-primary-600"
                           ></div>
                         </div>
+                      }
+                      @if (img.failed) {
+                        <button
+                          type="button"
+                          class="absolute inset-x-0 bottom-0 bg-surface/90 py-1 text-[10px] font-semibold text-primary-600"
+                          aria-label="No se pudo subir la imagen. Reintentar"
+                          (click)="$event.stopPropagation(); uploadSliderPhoto(img)"
+                        >
+                          Reintentar
+                        </button>
                       }
                       @if (!img.uploading) {
                         <button
@@ -1106,7 +1138,7 @@
                 @if (
                   sliderImages().length > 0 &&
                   sliderImages()[activeImageIndex()] &&
-                  !sliderImages()[activeImageIndex()].uploading
+                  !sliderImages()[activeImageIndex()].upload_id
                 ) {
                   <div
                     class="p-4 bg-primary-50/50 border border-primary-100 rounded-xl shadow-sm animate-in fade-in slide-in-from-top-2 duration-300"

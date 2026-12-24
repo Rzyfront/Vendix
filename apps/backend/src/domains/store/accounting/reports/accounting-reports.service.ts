@@ -8,6 +8,7 @@ import {
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { rangeCalendarDay } from '../../../../common/utils/store-timezone.util';
 import { ReportQueryDto } from './dto/report-query.dto';
 import {
   AuxiliaryLedgerQueryDto,
@@ -499,7 +500,7 @@ export class AccountingReportsService {
             ? [
                 {
                   fiscal_period_id,
-                  entry_date: { lt: new Date(query.date_from) },
+                  entry_date: { lt: new Date(rangeCalendarDay(query.date_from)) },
                 },
               ]
             : []),
@@ -706,11 +707,11 @@ export class AccountingReportsService {
   private dateRangeFilter(
     query: ReportQueryDto,
   ): Prisma.accounting_entriesWhereInput {
-    if (!query.date_from) return {};
+    if (!query.date_from && !query.date_to) return {};
     return {
       entry_date: {
-        gte: new Date(query.date_from),
-        ...(query.date_to && { lte: new Date(query.date_to) }),
+        ...(query.date_from && { gte: new Date(rangeCalendarDay(query.date_from)) }),
+        ...(query.date_to && { lte: new Date(rangeCalendarDay(query.date_to)) }),
       },
     };
   }
@@ -797,8 +798,8 @@ export class AccountingReportsService {
 
     const inferred = await this.prisma.fiscal_periods.findMany({
       where: {
-        start_date: { lte: new Date(query.date_from) },
-        end_date: { gte: new Date(query.date_to) },
+        start_date: { lte: new Date(rangeCalendarDay(query.date_from)) },
+        end_date: { gte: new Date(rangeCalendarDay(query.date_to)) },
         status: 'open',
       },
       select: { id: true, name: true, start_date: true, end_date: true },
@@ -862,10 +863,12 @@ export class AccountingReportsService {
 
     const entry_where: Prisma.accounting_entriesWhereInput = {
       status: { in: REPORT_ENTRY_STATUSES },
-      ...(query.date_from && {
+      // Cada extremo vale por sí solo: «hasta el 30» sin fecha inicial también
+      // debe cortar.
+      ...((query.date_from || query.date_to) && {
         entry_date: {
-          gte: new Date(query.date_from),
-          ...(query.date_to && { lte: new Date(query.date_to) }),
+          ...(query.date_from && { gte: new Date(rangeCalendarDay(query.date_from)) }),
+          ...(query.date_to && { lte: new Date(rangeCalendarDay(query.date_to)) }),
         },
       }),
     };
@@ -1023,10 +1026,10 @@ export class AccountingReportsService {
   ) {
     const entry_where: Prisma.accounting_entriesWhereInput = {
       status: { in: REPORT_ENTRY_STATUSES },
-      ...(query.date_from && {
+      ...((query.date_from || query.date_to) && {
         entry_date: {
-          gte: new Date(query.date_from),
-          ...(query.date_to && { lte: new Date(query.date_to) }),
+          ...(query.date_from && { gte: new Date(rangeCalendarDay(query.date_from)) }),
+          ...(query.date_to && { lte: new Date(rangeCalendarDay(query.date_to)) }),
         },
       }),
     };
@@ -1172,8 +1175,8 @@ export class AccountingReportsService {
       account_ids = accounts.map((a) => a.id);
     }
 
-    const from = query.date_from ? new Date(query.date_from) : null;
-    const to = query.date_to ? nextDay(query.date_to) : null;
+    const from = query.date_from ? new Date(rangeCalendarDay(query.date_from)) : null;
+    const to = query.date_to ? nextDay(rangeCalendarDay(query.date_to)) : null;
 
     const entry_where = await this.visibleEntries({
       status: { in: REPORT_ENTRY_STATUSES },

@@ -22,7 +22,7 @@ import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { InputComponent } from '../../../../shared/components/input/input.component';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
-import { IconComponent } from '../../../../shared/components';
+import { IconComponent } from '../../../../shared/components/icon/icon.component';
 
 @Component({
   selector: 'app-forgot-owner-password',

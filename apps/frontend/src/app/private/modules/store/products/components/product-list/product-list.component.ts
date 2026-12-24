@@ -211,6 +211,7 @@ export class ProductListComponent {
   readonly bulkUpload = output<void>();
   readonly bulkImageUpload = output<void>();
   readonly bulkEdit = output<void>();
+  readonly taxExcel = output<void>();
   readonly downloadCurrentProducts = output<void>();
   readonly sort = output<{ column: string; direction: 'asc' | 'desc' | null }>();
   readonly pageChange = output<number>();
@@ -332,6 +333,7 @@ export class ProductListComponent {
       { label: 'Carga Masiva', icon: 'upload-cloud', action: 'bulk-upload' },
       { label: 'Carga de Imágenes', icon: 'image', action: 'bulk-image-upload' },
       { label: 'Edición masiva', icon: 'list-checks', action: 'bulk-edit' },
+      { label: 'Impuestos por Excel', icon: 'percent', action: 'tax-excel' },
       {
         label: 'Descargar Plantilla con Productos Actuales',
         icon: 'file-spreadsheet',
@@ -339,7 +341,9 @@ export class ProductListComponent {
       },
     ];
     return all.filter((a) => {
-      if (a.action === 'bulk-edit') return canBulkEdit;
+      if (a.action === 'bulk-edit' || a.action === 'tax-excel') {
+        return canBulkEdit;
+      }
       if (creationActions.has(a.action)) return canCreate;
       return true;
     });
@@ -753,6 +757,9 @@ export class ProductListComponent {
         break;
       case 'bulk-edit':
         this.bulkEdit.emit();
+        break;
+      case 'tax-excel':
+        this.taxExcel.emit();
         break;
       case 'download-current-products':
         this.downloadCurrentProducts.emit();

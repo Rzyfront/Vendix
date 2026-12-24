@@ -1,8 +1,7 @@
-import { ConflictException, HttpException } from '@nestjs/common';
+import { ConflictException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   CreateProductDto,
@@ -35,6 +34,8 @@ import {
   parseDurationAmount,
   shouldDerivePlanDays,
 } from '../../../common/utils/service-rules.util';
+import { toolErrorMessage } from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
 
 /**
  * Configuración de servicios reservables y del modo Plan de varios días desde
@@ -171,22 +172,6 @@ function toValidatedDto<T extends object>(
   };
 }
 
-function describeError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as { message?: unknown } | string;
-    if (typeof response === 'string') return response;
-    const raw = response?.message;
-    return Array.isArray(raw) ? raw.join('; ') : String(raw ?? error.message);
-  }
-  return (error as { message?: string })?.message ?? 'error desconocido';
-}
-
 const has = (value: unknown) => value !== undefined && value !== null;
 
 /**
@@ -209,6 +194,19 @@ function normalizeActivityOwner(fields: Record<string, unknown>): Record<string,
 function positiveInt(value: unknown): number | null {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed >= 1 ? parsed : null;
+}
+
+/** Campos por defecto de un evento y de una actividad en las respuestas. */
+const DEPARTURE_FIELDS = [
+  'id', 'departure_date', 'departure_time', 'capacity', 'seats_sold', 'seats_available', 'price_override', 'status',
+] as const;
+const ACTIVITY_READ_FIELDS = [
+  'id', 'day_number', 'start_time', 'title', 'provider_id', 'supplier_id', 'supplier_name', 'creates_task', 'is_public',
+] as const;
+
+function briefRow(row: unknown, fields: readonly string[]): Record<string, unknown> {
+  const source = (row ?? {}) as Record<string, unknown>;
+  return Object.fromEntries(fields.filter((field) => field in source).map((field) => [field, source[field]]));
 }
 
 function previewError(target: string, message: string): ToolPreview {
@@ -449,7 +447,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
     if (!productId) {
       return fail(
         `product_id inválido: "${rawId ?? ''}".`,
-        'Usa find_product para obtener el product_id del servicio.',
+        'Usa find_products para obtener el product_id del servicio.',
       );
     }
     let product: any;
@@ -458,7 +456,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
     } catch {
       return fail(
         `No existe un producto activo con id ${productId} en esta tienda.`,
-        'Usa find_product con el nombre del servicio para obtener su product_id.',
+        'Usa find_products con el nombre del servicio para obtener su product_id.',
       );
     }
     if (product?.product_type !== ProductType.SERVICE) {
@@ -773,7 +771,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         result.asignados.push(providerId);
       } catch (error) {
         if (error instanceof ConflictException) result.ya_asignados.push(providerId);
-        else result.fallidos.push({ provider_id: providerId, error: describeError(error) });
+        else result.fallidos.push({ provider_id: providerId, error: toolErrorMessage(error) });
       }
     }
     return result;
@@ -918,11 +916,11 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
               try {
                 creados.push(await servicePlansService.createDeparture(productId, dto));
               } catch (error) {
-                fallidos.push({ fecha: dto.departure_date, error: describeError(error) });
+                fallidos.push({ fecha: dto.departure_date, error: toolErrorMessage(error) });
               }
             }
             return {
-              eventos_creados: creados,
+              eventos_creados: creados.map((row) => briefRow(row, DEPARTURE_FIELDS)),
               ...(fallidos.length ? { eventos_fallidos: fallidos } : {}),
               servicio: name,
             };
@@ -1016,7 +1014,10 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
             ? { warning: 'El evento queda cancelado (no se borra) y deja de ofrecerse. Si ya tiene cupos vendidos se rechaza: cancela o mueve esas reservas primero.' }
             : {}),
           apply: async () => ({
-            evento: await servicePlansService.updateDeparture(productId, departureId, validated.dto),
+            evento: briefRow(
+              await servicePlansService.updateDeparture(productId, departureId, validated.dto),
+              DEPARTURE_FIELDS,
+            ),
             servicio: name,
           }),
         },
@@ -1059,7 +1060,10 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           target: `Responsable de la actividad #${activityId} de ${name}`,
           changes: [{ field: 'responsable', label: 'Responsable', from: 'actual', to: who }],
           apply: async () => ({
-            actividad: await servicePlansService.updateActivity(productId, activityId, validated.dto),
+            actividad: briefRow(
+              await servicePlansService.updateActivity(productId, activityId, validated.dto),
+              ACTIVITY_READ_FIELDS,
+            ),
             servicio: name,
           }),
         },
@@ -1166,16 +1170,20 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           for (const op of ops) {
             try {
               if (op.kind === 'create') {
-                aplicadas.push(await servicePlansService.createActivity(productId, op.dto));
+                aplicadas.push(
+                  briefRow(await servicePlansService.createActivity(productId, op.dto), ACTIVITY_READ_FIELDS),
+                );
               } else if (op.kind === 'update') {
-                aplicadas.push(await servicePlansService.updateActivity(productId, op.id, op.dto));
+                aplicadas.push(
+                  briefRow(await servicePlansService.updateActivity(productId, op.id, op.dto), ACTIVITY_READ_FIELDS),
+                );
               } else {
                 aplicadas.push({ eliminada: (await servicePlansService.deleteActivity(productId, op.id)).id });
               }
             } catch (error) {
               fallidas.push({
                 operacion: op.kind === 'create' ? `crear "${op.dto.title}"` : `${op.kind === 'update' ? 'editar' : 'eliminar'} #${op.id}`,
-                error: describeError(error),
+                error: toolErrorMessage(error),
               });
             }
           }
@@ -1197,12 +1205,12 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'reservations',
       description:
-        'Crea o edita un SERVICIO reservable (citas, tours, alquileres): precio, duración (minutos u horas/días), hora de llegada, modo de reserva (con prestador o libre), tipo de cobro, estación, recurrencia, consulta, instrucciones y prestadores asignados. El tipo de cobro decide el precio: per_hour cobra base_price × horas de la duración (base 50.000 y 3 h = 150.000); per_session cobra base_price tal cual; package cobra el precio del evento si lo tiene, si no base_price: por paquete completo (plan.price_mode per_group, igual de min_pax a max_pax) o por persona × personas (per_person). La vista previa y la respuesta traen el precio resultante (no lo calcules tú). Con `plan` activa en la misma llamada el modo Plan de varios días (noches, salidas fijas o fecha libre, grupo mín/máx, cómo se cobra: price_mode per_group|per_person); un paquete puede durar días, horas o minutos y los días salen de la duración del servicio. Semántica PATCH en update. Para leer el servicio usa get_service_plan; para salidas, itinerario y actividades, manage_service_plan; para productos que no son servicio, create_product/update_product.',
+        'Crea o edita un servicio reservable (citas, tours, alquileres): precio, duración, hora de llegada, modo de reserva, tipo de cobro, estación, recurrencia, consulta, instrucciones y prestadores. Úsala para «crea el servicio de corte a 30.000» o «cambia la duración del tour». No la uses para salidas o itinerario (manage_service_plan) ni para productos que no son servicio (create_product o update_product). Requiere permiso para crear y editar productos y editar reservas, aun para editar; al editar solo cambia lo que envíes. El tipo de cobro decide el precio: per_hour cobra base_price × horas de la duración (base 50.000 y 3 h = 150.000); per_session cobra base_price tal cual; package cobra el precio del evento si lo tiene, si no base_price, por paquete completo (plan.price_mode per_group, igual de min_pax a max_pax) o por persona × personas (per_person). Con plan en la misma llamada activas el modo Plan (noches, salidas fijas o fecha libre, grupo mínimo y máximo, cómo se cobra); un paquete puede durar días, horas o minutos y los días salen de la duración. Devuelve los campos cambiados, los prestadores asignados y el precio resultante (no lo calcules tú).',
       parameters: {
         type: 'object',
         properties: {
           action: { type: 'string', enum: SERVICE_ACTIONS, description: 'create = nuevo servicio; update = editar uno existente (requiere product_id).' },
-          product_id: { type: 'number', description: 'Servicio a editar (update). Obtenlo con find_product.' },
+          product_id: { type: 'number', description: 'Servicio a editar (update). Obtenlo con find_products.' },
           name: { type: 'string', description: 'Nombre del servicio (obligatorio en create).' },
           description: { type: 'string', description: 'Descripción.' },
           base_price: { type: 'number', description: 'Precio SIN impuestos (obligatorio en create; precio del paquete o por persona según plan.price_mode en un plan).' },
@@ -1246,7 +1254,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       requiresConfirmation: true,
       preview: async (args, context): Promise<ToolPreview> => {
         if (!context.store_id) {
-          return previewError('Configurar servicio', 'Sin tienda en contexto: los servicios están acotados por tienda.');
+          return previewError('Configurar servicio', 'No hay una tienda activa. Entra a la tienda en el panel para continuar.');
         }
         const resolved = await resolveServiceWrite(args);
         if (!resolved.ok) {
@@ -1267,7 +1275,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       },
       handler: async (args, context) => {
         if (!context.store_id) {
-          return toolError('Sin tienda en contexto: los servicios están acotados por tienda.');
+          return toolError('No hay una tienda activa. Entra a la tienda en el panel para continuar.');
         }
         // Re-verificación: el servicio o los prestadores pudieron cambiar.
         const resolved = await resolveServiceWrite(args);
@@ -1283,11 +1291,12 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           }
         } catch (error) {
           return toolError(
-            `No se pudo ${write.action === 'create' ? 'crear' : 'editar'} el servicio: ${describeError(error)}`,
+            `No se pudo ${write.action === 'create' ? 'crear' : 'editar'} el servicio: ${toolErrorMessage(error)}`,
+            'Revisa con find_products qué quedó guardado antes de proponerlo de nuevo.',
           );
         }
         if (!productId) {
-          return toolError('El servicio se creó pero no se obtuvo su id.', 'Búscalo con find_product.');
+          return toolError('El servicio se creó pero no se obtuvo su id.', 'Búscalo con find_products.');
         }
         const pending: string[] = [];
         const failedFields = new Set<string>();
@@ -1327,12 +1336,12 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'reservations',
       description:
-        'Modo Plan de un servicio (tours, paquetes por días, horas o minutos, retiros): set_plan (cómo se cobra price_mode per_group|per_person, noches si es de varios días, salidas fixed|on_demand|both, grupo mín/máx, incluye/no incluye/recomendaciones; los días salen de la duración del servicio y se cambian con manage_service), add_departure (fechas de hoy en adelante) (uno o varios eventos con fecha y cupo, hora de salida departure_time para paquetes por horas, precio propio opcional), update_departure, remove_departure (cancela el evento, no lo borra), set_itinerary (agrega/edita/elimina actividades por día con hora y responsable; creates_task genera la tarea del CRM al confirmar cada reserva) y assign_activity_provider. Lee antes con get_service_plan para tener ids.',
+        'Cambia el modo Plan de un servicio (tours, paquetes, retiros): cómo se cobra, noches, salidas y cupos, itinerario y responsables. Úsala para «agrega salidas todos los sábados» o «ponle actividades al día 2». No la uses para precio o duración del servicio (manage_service) ni para solo consultar el plan (get_service_plan). Requiere un servicio existente; salidas, itinerario y responsables exigen activar antes el modo Plan con set_plan, y el itinerario además duración o días definidos. Lee antes con get_service_plan para tener los ids. Acciones: set_plan (price_mode per_group o per_person, noches si es de varios días, salidas fixed, on_demand o both, grupo mínimo y máximo, qué incluye; los días salen de la duración y se cambian con manage_service), add_departure (fechas de hoy en adelante con cupo, hora para paquetes por horas y precio propio opcional), update_departure, remove_departure (cancela, no borra), set_itinerary (actividades por día; creates_task crea la tarea de seguimiento al confirmar cada reserva) y assign_activity_provider. Devuelve lo creado o cambiado y lo que falló.',
       parameters: {
         type: 'object',
         properties: {
           action: { type: 'string', enum: PLAN_ACTIONS, description: 'Qué cambiar del plan.' },
-          product_id: { type: 'number', description: 'Servicio del plan (find_product).' },
+          product_id: { type: 'number', description: 'Servicio del plan (find_products).' },
           plan: { type: 'object', description: 'set_plan: {price_mode? per_group|per_person, duration_days? (solo si el servicio no tiene duración y es de varios días), duration_nights? (≤ días), departure_mode? fixed|on_demand|both, min_pax?, max_pax?, includes?, excludes?, recommendations?}.' },
           departure_date: { type: 'string', description: 'add/update_departure: fecha YYYY-MM-DD (no pasada).' },
           departure_dates: { type: 'array', items: { type: 'string' }, description: `add_departure: varias fechas YYYY-MM-DD con el mismo cupo (máx ${MAX_DEPARTURES_PER_CALL}), p. ej. todos los sábados.` },
@@ -1361,7 +1370,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       requiresConfirmation: true,
       preview: async (args, context): Promise<ToolPreview> => {
         if (!context.store_id) {
-          return previewError('Plan del servicio', 'Sin tienda en contexto: los planes están acotados por tienda.');
+          return previewError('Plan del servicio', 'No hay una tienda activa. Entra a la tienda en el panel para continuar.');
         }
         const resolved = await resolvePlanAction(args);
         if (!resolved.ok) {
@@ -1380,7 +1389,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       },
       handler: async (args, context) => {
         if (!context.store_id) {
-          return toolError('Sin tienda en contexto: los planes están acotados por tienda.');
+          return toolError('No hay una tienda activa. Entra a la tienda en el panel para continuar.');
         }
         const resolved = await resolvePlanAction(args);
         if (!resolved.ok) return toolError(resolved.message, resolved.nextStep);
@@ -1388,8 +1397,8 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           return JSON.stringify(await resolved.value.apply());
         } catch (error) {
           return toolError(
-            `No se pudo aplicar el cambio al plan: ${describeError(error)}`,
-            'Lee el plan con get_service_plan, corrige y vuelve a proponer.',
+            `No se pudo aplicar el cambio al plan: ${toolErrorMessage(error)}`,
+            'Revisa con get_service_plan qué quedó guardado antes de proponer el cambio otra vez.',
           );
         }
       },
@@ -1402,12 +1411,14 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       domain: 'reservations',
       readOnly: true,
       description:
-        'Lee un servicio y su modo Plan. `servicio`: tipo de cobro, duración, hora de llegada, modo de reserva y `precio` con el total que se cobra (per_hour = base × horas; per_session = base): úsalo en vez de calcularlo. Plan: días (derivados de la duración)/noches, modo de salidas, grupo mín/máx, cómo se cobra (plan_price_mode), eventos (fecha, hora de salida, cupo, vendidos, disponibles, precio, estado) e itinerario (actividades por día con id, hora y responsable). Úsalo antes de manage_service o manage_service_plan.',
+        'Lee un servicio y su modo Plan. Úsala para «¿qué salidas tiene el tour?» o «¿cuánto cuesta ese paquete?», y antes de manage_service o manage_service_plan. No la uses para ver horarios libres de citas (check_booking_availability) ni para las reservas hechas (list_bookings). Requiere el product_id de un producto de tipo servicio (find_products). Devuelve el tipo de cobro, duración, hora de llegada, modo de reserva y el precio total que se cobra (úsalo en vez de calcularlo), más días, noches, grupo, eventos con cupo y vendidos, e itinerario; las listas largas van por páginas con su total, y con detail=true trae descripciones y contactos de terceros.',
       parameters: {
         type: 'object',
         properties: {
-          product_id: { type: 'number', description: 'Servicio del plan (find_product).' },
-          include_past: { type: 'boolean', description: 'Incluye eventos pasados (default false).' },
+          product_id: { type: 'number', description: 'Servicio del plan (find_products).' },
+          include_past: { type: 'boolean', description: 'Incluye eventos pasados (por defecto false).' },
+          detail: { type: 'boolean', description: 'Incluye descripción, contacto del tercero y demás campos de cada actividad y las notas de cada evento (por defecto false).' },
+          ...pageParameters(50),
         },
         required: ['product_id'],
       },
@@ -1415,26 +1426,42 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       requiredPermissions: ['store:products:read', 'store:reservations:read'],
       handler: async (args, context) => {
         if (!context.store_id) {
-          return toolError('Sin tienda en contexto: los planes están acotados por tienda.');
+          return toolError('No hay una tienda activa. Entra a la tienda en el panel para continuar.');
         }
         const productId = positiveInt(args.product_id);
         if (!productId) {
-          return toolError(`product_id inválido: "${args.product_id ?? ''}".`, 'Usa find_product para obtener el product_id del servicio.');
+          return toolError(`product_id inválido: "${args.product_id ?? ''}".`, 'Usa find_products para obtener el product_id del servicio.');
         }
         const loaded = await loadService(productId);
         if (!loaded.ok) return toolError(loaded.message, loaded.nextStep);
         const product = loaded.value;
         try {
           const { pax_prices: _retiredTiers, ...plan }: any = await servicePlansService.getPlan(productId, args.include_past === true);
+          const summary: Record<string, unknown> = {};
+          const lists: Record<string, unknown> = {};
+          for (const key of ['departures', 'activities'] as const) {
+            if (!Array.isArray(plan?.[key])) continue;
+            const { rows, page } = pageRows<Record<string, unknown>>(plan[key], args, 50);
+            lists[key] =
+              args.detail === true
+                ? rows
+                : rows.map((row) => briefRow(row, key === 'departures' ? DEPARTURE_FIELDS : ACTIVITY_READ_FIELDS));
+            summary[key] = page;
+          }
           return JSON.stringify({
             servicio: serviceReadModel(product),
             ...plan,
+            ...lists,
+            summary,
+            ...(args.detail === true
+              ? {}
+              : { con_detalle: 'detail=true trae notas de eventos y descripción, contacto y costo de actividades.' }),
             ...(plan?.is_plan
               ? {}
               : { nota: 'Este servicio no está en modo Plan: actívalo con manage_service_plan set_plan o manage_service con plan.' }),
           });
         } catch (error) {
-          return toolError(`No se pudo leer el plan: ${describeError(error)}`, 'Verifica el product_id con find_product.');
+          return toolError(`No se pudo leer el plan: ${toolErrorMessage(error)}`, 'Verifica el product_id con find_products.');
         }
       },
     },

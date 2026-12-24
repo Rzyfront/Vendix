@@ -48,7 +48,8 @@ interface PublicProgress {
   events: Array<{ type: string; text: string; created_at: string }>;
   proposal?: ServiceProposal | null;
 }
-import { ButtonComponent, IconComponent } from '../../../../shared/components';
+import { ButtonComponent } from '../../../../shared/components/button/button.component';
+import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { formatStoreDateTime } from '../../../../shared/utils/date.util';
 import {

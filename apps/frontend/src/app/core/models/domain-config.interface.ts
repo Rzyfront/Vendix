@@ -2,6 +2,7 @@
 export { DomainType, AppType, AppEnvironment } from './environment.enum';
 import { AppType as AppTypeImport } from './environment.enum';
 import { Currency } from '../../shared/pipes/currency/currency.pipe';
+import { ImageSizes } from '../../shared/utils/image-sizes.util';
 
 // ============================================================================
 // Domain Config (Frontend internal state)
@@ -17,6 +18,7 @@ export interface DomainConfig {
   store_id?: number;
   customConfig?: DomainCustomConfig;
   store_logo_url?: string;
+  store_logo_url_sizes?: ImageSizes | null;
   isVendixDomain: boolean;
   isMainVendixDomain: boolean;
   hostname: string;
@@ -264,5 +266,6 @@ export interface DomainResolution {
   store_slug?: string;
   store_name?: string;
   store_logo_url?: string;
+  store_logo_url_sizes?: ImageSizes | null;
   ownership?: string;
 }

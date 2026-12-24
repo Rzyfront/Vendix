@@ -59,6 +59,10 @@ export const SYSTEM_AI_APP_KEYS: ReadonlySet<string> = new Set([
   'workflow_insights_summary',
   'workflow_document_extract',
   'workflow_wa_agent',
+  // QUI-1312 — orden desde los mensajes seleccionados de la Bandeja.
+  'crm_chat_order_draft',
+  // QUI-1330 — causa de un movimiento del banco.
+  'bank_reconciliation_causes',
   // Marketing and product content.
   'marketing_ad_image_generator',
   'marketing_ad_prompt_specialist',

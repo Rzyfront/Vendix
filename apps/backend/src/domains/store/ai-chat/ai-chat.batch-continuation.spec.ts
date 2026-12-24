@@ -82,8 +82,8 @@ function buildHarness(opts: {
   agentText?: string;
   agentThrows?: boolean;
   /**
-   * Simulates the client disconnecting mid-turn: the controller aborts the
-   * signal and the loop returns `aborted` before (or after) any model text.
+   * Simulates a turn stopped mid-way («Detener»): the loop returns `aborted`
+   * before (or after) any model text.
    */
   agentAbort?: { controller: AbortController; afterText?: string };
 } = {}) {
@@ -545,7 +545,7 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
       });
     });
 
-    it('a continuation cut by the client (signal) before any model text stays unnarrated: lock released and reload offers it again', async () => {
+    it('a continuation stopped before any model text stays unnarrated: lock released and reload offers it again', async () => {
       const controller = new AbortController();
       const h = buildHarness({ agentAbort: { controller } });
       await h.runInCtx(async () => {
@@ -554,9 +554,7 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
           batch_id: BATCH_UUID,
           skip_user_message: true,
         });
-        const frames = await drain(
-          h.service.sendMessageStream(445, streamId, controller.signal),
-        );
+        const frames = await drain(h.service.sendMessageStream(445, streamId));
         expect(controller.signal.aborted).toBe(true);
         expect(frames[frames.length - 1].type).toBe('done');
         // The honest «se detuvo» notice is still saved…
@@ -603,7 +601,7 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
           batch_id: BATCH_UUID,
           skip_user_message: true,
         });
-        await drain(h.service.sendMessageStream(445, streamId, controller.signal));
+        await drain(h.service.sendMessageStream(445, streamId));
         const row = h.createdMessages.find((m) => m.role === 'assistant');
         expect(row.metadata.continuation_batch_id).toBe(BATCH_UUID);
         expect(

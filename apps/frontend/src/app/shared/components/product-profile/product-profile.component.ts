@@ -9,6 +9,7 @@ import {
   ProductProfileRecipe,
   ProductProfileVariant,
 } from './product-profile.interface';
+import { AppImageDirective } from '../../directives/app-image.directive';
 
 /**
  * Ficha de producto/receta: la "vista de perfil" que comparten recetas,
@@ -25,7 +26,7 @@ import {
 @Component({
   selector: 'app-product-profile',
   standalone: true,
-  imports: [IconComponent, BadgeComponent, CurrencyPipe],
+  imports: [AppImageDirective, IconComponent, BadgeComponent, CurrencyPipe],
   templateUrl: './product-profile.component.html',
 })
 export class ProductProfileComponent {

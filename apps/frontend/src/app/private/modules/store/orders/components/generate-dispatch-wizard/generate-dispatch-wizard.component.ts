@@ -8,6 +8,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -304,14 +305,31 @@ export class GenerateDispatchWizardComponent {
   readonly showVehicleModal = signal<boolean>(false);
   readonly savingVehicle = signal<boolean>(false);
 
+  /** Orden ya cargada en el asistente; `undefined` con la ventana cerrada. */
+  private loadedOrderId: number | null | undefined;
+
   constructor() {
-    // Reset + hydrate every time the wizard opens.
+    // Reset + hydrate when the wizard opens or the order changes. A live re-read
+    // of the same order keeps the step and form, but its lines and quantities
+    // follow the order so nothing extra is dispatched (QUI-1368).
     effect(() => {
-      if (this.isOpen()) {
-        this.resetWizard();
-        this.hydrateItems();
-        this.loadLocations();
+      const orderId = this.order()?.id ?? null;
+      if (!this.isOpen()) {
+        this.loadedOrderId = undefined;
+        return;
       }
+      // Lee la orden completa: también cambia cuando cambian sus líneas.
+      const rows = this.buildItemRows();
+      untracked(() => {
+        if (this.loadedOrderId === orderId) {
+          this.syncItems(rows);
+          return;
+        }
+        this.loadedOrderId = orderId;
+        this.resetWizard();
+        this.hydrateItems(rows);
+        this.loadLocations();
+      });
     });
   }
 
@@ -340,10 +358,10 @@ export class GenerateDispatchWizardComponent {
     });
   }
 
-  private hydrateItems(): void {
-    const order = this.order();
-    const rows: DispatchItemRow[] = (order?.order_items ?? [])
-      .filter((it: OrderItem) => Number(it.quantity) > 0)
+  private buildItemRows(): DispatchItemRow[] {
+    return (this.order()?.order_items ?? [])
+      // Una línea cancelada conserva su cantidad: se excluye por `cancelled_at`.
+      .filter((it: OrderItem) => !it.cancelled_at && Number(it.quantity) > 0)
       .map((it: OrderItem) => ({
         order_item_id: it.id,
         product_name: it.product_name,
@@ -352,11 +370,40 @@ export class GenerateDispatchWizardComponent {
         // precio del cliente (display-only; el DTO solo envía ids+cantidades).
         unit_price: Number(it.final_unit_price ?? it.unit_price) || 0,
       }));
+  }
+
+  private hydrateItems(rows: DispatchItemRow[]): void {
     this.itemRows.set(rows);
     // Default each line to its full pending quantity.
     const qty: Record<number, number> = {};
     for (const row of rows) qty[row.order_item_id] = row.pending_quantity;
     this.quantities.set(qty);
+  }
+
+  /**
+   * Pone las líneas al día sin perder lo escrito: una cantidad parcial solo baja
+   * si supera el nuevo máximo; una línea completa sigue completa.
+   */
+  private syncItems(rows: DispatchItemRow[]): void {
+    const typed = this.quantities();
+    const previousMax = new Map(
+      this.itemRows().map((row) => [row.order_item_id, row.pending_quantity]),
+    );
+    const qty: Record<number, number> = {};
+    for (const row of rows) {
+      const id = row.order_item_id;
+      const current = typed[id];
+      qty[id] =
+        current === undefined || current === previousMax.get(id)
+          ? row.pending_quantity
+          : Math.min(current, row.pending_quantity);
+    }
+    const ids = new Set([...Object.keys(typed), ...Object.keys(qty)].map(Number));
+    const changed = [...ids].some((id) => (typed[id] ?? 0) !== (qty[id] ?? 0));
+    this.itemRows.set(rows);
+    this.quantities.set(qty);
+    // Puede estar en un paso donde las cantidades no se ven.
+    if (changed) this.toast.warning('La orden cambió. Revisa las cantidades a despachar.');
   }
 
   private loadLocations(): void {

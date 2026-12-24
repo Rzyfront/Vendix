@@ -25,6 +25,14 @@ import { normalizePromotionDate } from './utils/promotion-date.util';
  */
 type PromotionRuleType = 'flat' | 'quantity_tiered';
 
+export interface PromotionDraftTargets {
+  /** Productos o categorías que sí entran, según el alcance. */
+  targets: Array<{ id: number; name: string }>;
+  /** Los que se apartan y por qué. */
+  skipped: Array<{ item: string; reason: string }>;
+  code_problem: string | null;
+}
+
 @Injectable()
 export class PromotionsService {
   constructor(private readonly prisma: StorePrismaService) {}
@@ -237,6 +245,85 @@ export class PromotionsService {
       (promo) =>
         isPromotionActiveOnWeekday(promo, clock.weekday) &&
         !(promo.usage_limit && promo.usage_count >= promo.usage_limit),
+    );
+  }
+
+  /**
+   * Lo que impediría o recortaría crear esta promoción, sin escribir nada: los
+   * productos o categorías del alcance por su nombre, los que se apartan y por
+   * qué, y si el código ya está en uso. Solo mira la tienda actual.
+   */
+  async resolveDraftTargets(dto: {
+    scope?: string;
+    product_ids?: number[];
+    category_ids?: number[];
+    code?: string | null;
+  }): Promise<PromotionDraftTargets> {
+    let code_problem: string | null = null;
+    try {
+      await this.assertCodeAvailable(dto.code);
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      code_problem = `El código «${String(dto.code).trim()}» ya lo usa otra promoción o un cupón de la tienda.`;
+    }
+
+    const byProduct = dto.scope === 'product';
+    if (!byProduct && dto.scope !== 'category') {
+      return { targets: [], skipped: [], code_problem };
+    }
+    const ids = this.sanitizeIds(byProduct ? dto.product_ids : dto.category_ids);
+    const query = {
+      where: { id: { in: ids } },
+      select: { id: true, name: true, state: true },
+    };
+    const rows: Array<{ id: number; name: string; state: string }> = !ids.length
+      ? []
+      : byProduct
+        ? await this.prisma.products.findMany(query)
+        : await this.prisma.categories.findMany(query);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+
+    const targets: PromotionDraftTargets['targets'] = [];
+    const skipped: PromotionDraftTargets['skipped'] = [];
+    const noun = byProduct ? 'producto' : 'categoría';
+    for (const id of ids) {
+      const row = byId.get(id);
+      if (!row) {
+        skipped.push({ item: `${noun} #${id}`, reason: 'no existe en esta tienda' });
+      } else if (row.state === 'archived') {
+        skipped.push({
+          item: row.name,
+          reason: byProduct ? 'está archivado' : 'está archivada',
+        });
+      } else {
+        targets.push({ id: row.id, name: row.name });
+      }
+    }
+    return { targets, skipped, code_problem };
+  }
+
+  /**
+   * En qué quedaría una promoción con estas fechas si se activara ya: `active`,
+   * `scheduled` (empieza después) o `expired` (ya terminó). No escribe nada.
+   */
+  async previewActivation(dto: {
+    start_date: string;
+    end_date?: string;
+  }): Promise<string> {
+    const clock = await this.getStoreClock();
+    return this.effectiveState(
+      {
+        state: 'active',
+        start_date: normalizePromotionDate(
+          dto.start_date,
+          'start',
+          clock.timezone,
+        ),
+        end_date: dto.end_date
+          ? normalizePromotionDate(dto.end_date, 'end', clock.timezone)
+          : null,
+      },
+      clock,
     );
   }
 

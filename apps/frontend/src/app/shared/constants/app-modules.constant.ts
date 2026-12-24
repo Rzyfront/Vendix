@@ -3,6 +3,8 @@ export interface AppModule {
   label: string;
   description?: string;
   isParent?: boolean;
+  /** Pantalla retirada: el editor no la ofrece, pero conserva su valor. */
+  retired?: boolean;
   children?: AppModule[];
 }
 
@@ -924,6 +926,7 @@ export const APP_MODULES: {
         // de módulos llega en la entrega O5 (u5-01).
         {
           key: 'settings_appearance',
+          retired: true,
           label: 'Apariencia',
           description: 'Personalizaci\u00f3n visual',
         },
@@ -955,10 +958,19 @@ export const APP_MODULES: {
         },
         {
           key: 'settings_cash_registers',
-          label: 'Caja Registradora',
-          description: 'Gesti\u00f3n de cajas, sesiones y movimientos',
+          // En el menú vive en Finanzas (QUI-1228); aquí sigue bajo
+          // Configuración porque apagarla también la cierra.
+          label: 'Cajas',
+          description: 'Cajas, sesiones y cierres',
         },
       ],
+    },
+    // Herramientas: en el menú es un grupo; aquí basta su única entrada.
+    {
+      key: 'tools_vendix_print',
+      label: 'Vendix Print',
+      description:
+        'Imprimir comandas, tickets y facturas directo en cada impresora, sin el cuadro del navegador',
     },
     // Ayuda (padre con hijos)
     {

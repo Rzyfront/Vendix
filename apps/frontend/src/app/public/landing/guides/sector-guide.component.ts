@@ -18,6 +18,7 @@ import {
   isPublishedSectorGuide,
 } from './sector-guides.config';
 import { applyMarketingPageMetadata, marketingOrigin } from '../../marketing-page-metadata';
+import { vendixDemoUrl } from '../../vendix-whatsapp';
 import { GUIDE_JSON_LD_ID, buildGuideJsonLd } from './sector-guide-json-ld';
 
 /** Enlaces del bloque «Sigue preparando tu operación», en este orden. */
@@ -55,6 +56,10 @@ export class SectorGuideComponent {
   });
   private readonly guideKey = computed(() => String(this.data()['guideKey'] ?? ''));
   readonly guide = computed(() => SECTOR_GUIDES[this.guideKey()] ?? null);
+  /** «Pedir una demo» por WhatsApp; la guía de restaurantes lo dice en el mensaje. */
+  readonly demoUrl = computed(() =>
+    vendixDemoUrl(this.guideKey() === 'comandas-restaurantes' ? 'para mi restaurante' : undefined),
+  );
   /** SEO-OPS-36: guía aprobada y servida en producción (indexable, sin rótulo de borrador). */
   readonly published = computed(() => isPublishedSectorGuide(this.guideKey()));
   /** La sección de guías de la portada solo existe en vista previa. */

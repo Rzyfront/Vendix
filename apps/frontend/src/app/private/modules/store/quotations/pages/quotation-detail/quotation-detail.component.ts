@@ -25,6 +25,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ContractsService } from '../../../contracts/services/contracts.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 const STATUS_LABELS: Record<QuotationStatus, string> = {
   draft: 'Borrador',
@@ -57,6 +58,7 @@ interface ContractEconomicLineDisplay {
   selector: 'app-quotation-detail',
   standalone: true,
   imports: [
+    AppImageDirective,
     DatePipe,
     RouterLink,
     StickyHeaderComponent,
@@ -224,7 +226,7 @@ interface ContractEconomicLineDisplay {
                       <!-- Product Image -->
                       <div class="w-11 h-11 sm:w-14 sm:h-14 bg-surface rounded-lg flex-shrink-0 flex items-center justify-center border border-border overflow-hidden">
                         @if (item.product?.image_url) {
-                          <img [src]="item.product.image_url" class="w-full h-full object-cover" />
+                          <img [appImage]="item.product.image_url" display="112px" class="w-full h-full object-cover" />
                         } @else {
                           <app-icon name="image" size="20" class="text-gray-300 sm:[--icon-size:24px]"></app-icon>
                         }

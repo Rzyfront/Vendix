@@ -20,6 +20,7 @@ import { OrgWithholdingTaxService } from './org-withholding-tax.service';
 import {
   CreateWithholdingConceptDto,
   CreateUvtValueDto,
+  FollowOfficialConceptDto,
   UpdateWithholdingConceptDto,
   CalculateWithholdingDto,
   CalculationsQueryDto,
@@ -132,6 +133,46 @@ export class OrgWithholdingTaxController {
       result,
       'Withholding concept deactivated successfully',
     );
+  }
+
+  // ===== Tabla oficial (QUI-1208) =====
+
+  @Get('official-concepts')
+  @Permissions('organization:withholding:read')
+  async findOfficialConcepts(@Query('store_id') storeIdRaw?: string) {
+    const store_id = resolveOptionalStoreId(storeIdRaw);
+    const result = await this.withholdingTax.findOfficialConcepts(store_id);
+    return this.responseService.success(result);
+  }
+
+  @Post('official-concepts/:code/follow')
+  @Permissions('organization:withholding:write')
+  async followOfficialConcept(
+    @Param('code') code: string,
+    @Body() dto: FollowOfficialConceptDto,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = resolveOptionalStoreId(storeIdRaw);
+    const result = await this.withholdingTax.followOfficialConcept(
+      code,
+      dto.concept_id,
+      store_id,
+    );
+    return this.responseService.success(result);
+  }
+
+  @Delete('concepts/:id/official')
+  @Permissions('organization:withholding:write')
+  async unfollowOfficialConcept(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = resolveOptionalStoreId(storeIdRaw);
+    const result = await this.withholdingTax.unfollowOfficialConcept(
+      id,
+      store_id,
+    );
+    return this.responseService.success(result);
   }
 
   // ===== UVT Values =====

@@ -7,6 +7,7 @@ import { CRM_INSIGHTS_DISCOVERY_QUERIES_ES } from './domains/crm-insights.discov
 import { HELP_DISCOVERY_QUERIES_ES } from './domains/help.discovery.es';
 import { CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES } from './domains/crm-tasks-campaigns.discovery.es';
 import { BULK_IMPORT_DISCOVERY_QUERIES_ES } from './domains/bulk-import.discovery.es';
+import { STORE_LISTS_DISCOVERY_QUERIES_ES } from './domains/store-lists.discovery.es';
 
 /**
  * Consultas sintéticas versionadas (español colombiano) con las que un comerciante pide
@@ -50,13 +51,13 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
   ],
   adjust_stock: [
     'Oe, el conteo no cuadra, corrige las existencias',
-    'Cuádrame el stock, quedaron 15 unidades reales en bodega',
-    'Ajusta las unidades finales de ese producto',
-    'Se averió mercancía, déjame las existencias correctas',
-    'Corrige el inventario porque se perdieron unidades',
-    'Deja el stock en la cantidad que quedó de verdad',
-    'Necesito cuadrar las existencias físicas de esa bodega',
-    'Ajusta el inventario al conteo real, no edites el producto',
+    'Te dicto el conteo de las bebidas para que lo cargues',
+    'Ponle stock a estos productos',
+    'Carga las existencias iniciales de estos productos',
+    'Se me dañó mercancía, registra la merma',
+    'Me robaron unas unidades, hay que cuadrar el stock',
+    'Necesito dar de baja unas unidades vencidas',
+    'Enciéndele el control de inventario y ponle la cantidad',
   ],
   ai_extract_document: [
     'te mando la factura del proveedor, sácame los datos',
@@ -197,6 +198,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Elimine ese artículo definitivo, ya no se vende',
     'Borre el producto ese y dé de baja todo el inventario',
     'Oe, saque ese producto del sistema del todo',
+  ],
+  assign_product_taxes: [
+    'Ponle el impuesto correcto a los lácteos',
+    'Asígnales IVA a los productos que no tienen',
+    'Marca las verduras como excluidas de IVA',
+    'Corrige el impuesto de estos productos',
+    'Aplica los impuestos que me sugeriste',
+    'El queso debe ir exento, cámbialo',
+    'Ponle impuesto al consumo a los platos del menú',
+    'Cambia el IVA de las gaseosas al 19',
   ],
   assign_products_to_brand: [
     'Asigna la marca Postobón a varios productos',
@@ -498,6 +509,7 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'agregame un producto nuevo con su código de barras',
   ],
   create_promotion: [
+    'Deja lista y activa una promo del 15 % en bebidas para el fin de semana',
     'Crea una promoción de descuento del 10% para la próxima semana.',
     'Quiero armar una promo de monto fijo, por ejemplo 5000 pesos de rebaja.',
     'Registra una promoción que empiece el 1 de julio y termine el 31.',
@@ -517,6 +529,26 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Quiero crear la cuenta del PUC y que reciba movimientos',
     'Monte una cuenta nueva con su papá, que sea hija de la 4135',
   ],
+  create_purchase_orders: [
+    'Pide lo que se está agotando a cada proveedor',
+    'Hazme los pedidos de la semana',
+    'Arma las órdenes de compra de lo que está por acabarse',
+    'Qué me falta y pídeselo a los proveedores',
+    'Prepárame el surtido de lo que está en el mínimo',
+    'Te dicto una lista para comprar, sepárala por proveedor',
+    'Crea las órdenes en borrador para varios proveedores',
+    'Repón todo lo que tiene poco stock',
+  ],
+  create_recipes: [
+    'Móntame las recetas de estos platos',
+    'Te paso cinco recetas con sus ingredientes, créalas',
+    'Agrega las recetas del menú nuevo de una vez',
+    'Cada hamburguesa lleva 150 gramos de carne y un pan, y el perro lleva',
+    'Crea varias recetas con cantidades en kilos y litros',
+    'Pon los ingredientes de todos los jugos',
+    'Quiero que al vender estos platos se descuenten los insumos',
+    'Carga las recetas que tengo en esta lista',
+  ],
   create_quotation: [
     'Hágame una cotización para un cliente con esos productos.',
     'Oe, créeme una cotización con tres ítems y el IVA del 19%.',
@@ -526,16 +558,6 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Necesito una cotización para ese cliente con esas cantidades y precios.',
     'Hágame la cotización con las notas y el vencimiento.',
     'Ármeme una cotización con esos productos y precios unitarios.',
-  ],
-  create_stock_adjustment: [
-    'Se me dañó mercancía, registra la merma',
-    'Oe, se perdió un bulto en bodega, ajusta el inventario',
-    'Registra un ajuste por vencimiento de ese producto',
-    'Me robaron unas unidades, hay que cuadrar el stock',
-    'El conteo no cuadró, hay que hacer el ajuste',
-    'Registra que se dañó parte del inventario en la bodega',
-    'Necesito dar de baja unas unidades vencidas',
-    'Hazme la corrección de conteo porque faltan unidades en esa sede',
   ],
   create_stock_transfer: [
     'Pásame 10 cargadores, 5 audífonos y 3 forros de la bodega principal a la tienda',
@@ -646,6 +668,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Parce, no encuentro una orden, búscala por el apellido',
     'Ubícame la orden de la venta de esta mañana',
     '¿Cuál era el número de esa orden? Búscala por el nombre',
+  ],
+  find_products: [
+    'Cruza esta lista con mi catálogo',
+    'Te paso una lista de productos, búscalos todos',
+    'Encuentra estos 34 productos de una vez',
+    'Mira cuáles de estos nombres existen en la tienda',
+    'Busca varios productos a la vez',
+    'Identifica los productos de este conteo',
+    '¿Cuáles de esta lista manejan inventario?',
+    'Ubica en el catálogo todo lo que te dicté',
   ],
   find_product: [
     'Busque la coca cola de litro a ver qué precio tiene',
@@ -966,6 +998,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'muéstrame la fecha y el monto de ese gasto',
     'necesito ver ese gasto completo antes de aprobarlo',
   ],
+  get_official_tax_table: [
+    '¿Qué IVA lleva el queso?',
+    '¿Cuál es la diferencia entre excluido y exento?',
+    'Muéstrame la tabla oficial de impuestos',
+    '¿El arroz paga IVA?',
+    '¿Qué productos van al 5 %?',
+    '¿Cuánto es el impuesto al consumo de un restaurante?',
+    '¿Qué norma dice que la leche es exenta?',
+    '¿Los huevos tienen IVA?',
+  ],
   // FV4 · TV4 — Vex en cartera (sin cupo de crédito).
   get_receivables_aging: [
     'cómo está la cartera por edades',
@@ -989,6 +1031,32 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'pásame en Excel la cartera vencida',
     'exporta la cartera de ese cliente',
     'quiero el archivo de antigüedad de cartera',
+  ],
+  list_product_tax_changes: [
+    '¿Quién le cambió el IVA a este producto?',
+    'Muéstrame los últimos cambios de impuestos',
+    '¿Qué impuesto tenía antes el queso?',
+    'Historial de impuestos de mis productos',
+    '¿Cuándo se cambió el impuesto de las gaseosas?',
+    '¿Qué cambió el último Excel de impuestos?',
+  ],
+  revert_product_tax_changes: [
+    'Deshaz el último cambio de impuestos',
+    'Devuelve los impuestos como estaban',
+    'Me equivoqué con el IVA, déjalo como antes',
+    'Revierte el cambio de impuestos del Excel',
+    'Quita los impuestos que se aplicaron ayer en bloque',
+    'Vuelve al impuesto anterior de esos productos',
+  ],
+  review_product_taxes: [
+    'Revisa los impuestos de todo el catálogo',
+    '¿Qué productos están sin impuesto?',
+    'Mira si los lácteos tienen bien el IVA',
+    '¿Tengo productos con el impuesto mal puesto?',
+    'Analiza los impuestos de mis productos sin cambiar nada',
+    '¿Está bien el IVA de este producto?',
+    'Revisa cuáles confunden excluido con exento',
+    '¿Si corrijo el impuesto me cambia el precio?',
   ],
   update_customer_collection_profile: [
     'cambia el correo de cobro de ese cliente',
@@ -2752,6 +2820,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Mande la coti al correo del cliente',
     'Envía la cotización guardada',
   ],
+  set_prices: [
+    'Súbele 8 % a todo lo de aseo y redondea a cientos',
+    'Cambia los precios de estos productos',
+    'Te paso la lista de precios nuevos',
+    'Baja quinientos pesos a todas las gaseosas',
+    'Sube los precios de la categoría bebidas',
+    'Actualiza varios precios a la vez',
+    'Pon en oferta con 15 % de descuento estos productos',
+    'El proveedor subió, ajústame todos los precios un 5 por ciento',
+  ],
   set_product_promotions: [
     'oe, meteme ese producto en la promo de navidad',
     'quitale la promoción al shampoo ese, ya no va más',
@@ -3545,4 +3623,5 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
   ...CRM_INSIGHTS_DISCOVERY_QUERIES_ES,
   ...DOCUMENTS_DISCOVERY_QUERIES_ES,
   ...BULK_IMPORT_DISCOVERY_QUERIES_ES,
+  ...STORE_LISTS_DISCOVERY_QUERIES_ES,
 };

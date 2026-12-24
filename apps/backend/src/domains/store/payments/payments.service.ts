@@ -1,6 +1,7 @@
 import {
   readSellerCodePolicy,
   ORDER_SELLER_SELECT,
+  inheritedSellerId,
   type OrderSellerRef,
   chargeSavedOrderWithSeller,
   resolvePosSellerUserId,
@@ -12,13 +13,16 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  Inject,
   Logger,
   NotFoundException,
   Optional,
+  forwardRef,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
 import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
+import { CreditSaleReplacementService } from '../orders/order-flow/services/credit-sale-replacement.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
@@ -162,7 +166,10 @@ import {
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
 import {
-  creditUnappliedAmount,
+  CREDIT_SURPLUS_RESOLVED_EVENT,
+  creditPendingSurplus,
+  surplusReturnedWithPayment,
+  toCents,
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
 } from './utils/credit-payment-legs.util';
@@ -201,6 +208,7 @@ import {
   type PosManualShippingAudit,
 } from '../orders/order-history/shipping-override-audit.util';
 import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
+import { claimChatOrder, recordChatOrder } from '../orders/order-history/chat-order-origin.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
@@ -377,6 +385,11 @@ export class PaymentsService {
     // QUI-1089 — reservas de las líneas agendadas en el carrito, creadas dentro
     // de la transacción de la venta. Mismo `@Optional()`.
     @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
+    // QUI-1341 — reemplazo de una venta a crédito sin productos. `forwardRef`:
+    // OrderFlowModule ya importa este módulo.
+    @Optional()
+    @Inject(forwardRef(() => CreditSaleReplacementService))
+    private readonly creditSaleReplacement?: CreditSaleReplacementService,
   ) {}
 
   async processPayment(createPaymentDto: CreatePaymentDto, user: any) {
@@ -614,6 +627,94 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * Por dónde vuelve el dinero de un pago: por su pasarela (`refundPayment`) o
+   * por la caja de la tienda (flujo de devolución de la orden). Solo lectura.
+   */
+  async getRefundChannel(paymentId: string, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { transaction_id: paymentId },
+      select: {
+        id: true,
+        order_id: true,
+        orders: { select: { order_number: true, store_id: true } },
+        store_payment_method: {
+          select: { system_payment_method: { select: { type: true } } },
+        },
+      },
+    });
+    if (!payment) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    await this.validateUserAccess(user, payment.orders.store_id);
+    const method_type =
+      payment.store_payment_method?.system_payment_method?.type ?? null;
+    return {
+      payment_row_id: payment.id,
+      order_id: payment.order_id,
+      order_number: payment.orders.order_number,
+      method_type,
+      channel: this.isCounterRefund(method_type)
+        ? ('order_flow' as const)
+        : ('gateway' as const),
+    };
+  }
+
+  /**
+   * Última devolución GUARDADA de un pago. No le pregunta a la pasarela, que
+   * responde «failed» si no contesta y «cancelled» cuando sí devolvió. Se busca
+   * por la fila del pago: devolver puede cambiarle el `transaction_id`.
+   */
+  async getSavedRefund(paymentRowId: number, user: any) {
+    const refund = await this.prisma.refunds.findFirst({
+      where: { payment_id: paymentRowId },
+      orderBy: { id: 'desc' },
+      select: {
+        id: true,
+        state: true,
+        amount: true,
+        withholding_reversed: true,
+        orders: { select: { order_number: true, store_id: true } },
+      },
+    });
+    if (!refund) return null;
+    await this.validateUserAccess(user, refund.orders.store_id);
+    return {
+      id: refund.id,
+      state: refund.state,
+      // El dinero que salió: `amount` incluye la retención que solo se reversó.
+      amount:
+        Math.round(
+          (Number(refund.amount) - Number(refund.withholding_reversed ?? 0)) * 100,
+        ) / 100,
+      order_number: refund.orders.order_number,
+    };
+  }
+
+  /** Pago GUARDADO por su `transaction_id`, sin preguntarle a la pasarela. */
+  async getSavedPayment(paymentId: string, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { transaction_id: paymentId },
+      select: {
+        state: true,
+        amount: true,
+        order_id: true,
+        orders: { select: { order_number: true, store_id: true } },
+      },
+    });
+    if (!payment) return null;
+    await this.validateUserAccess(user, payment.orders.store_id);
+    return {
+      state: payment.state,
+      amount: Number(payment.amount),
+      order_id: payment.order_id,
+      order_number: payment.orders.order_number,
+    };
+  }
+
+  /** B05: efectivo, transferencia y tarjeta manual se devuelven por la caja. */
+  private isCounterRefund(methodType?: string | null): boolean {
+    return !!methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType);
+  }
+
   async refundPayment(
     paymentId: string,
     refundPaymentDto: RefundPaymentDto,
@@ -644,7 +745,7 @@ export class PaymentsService {
       // pasarelas (el dinero vuelve por el proveedor, no por el cajón).
       const methodType = (payment as any).store_payment_method
         ?.system_payment_method?.type as string | undefined;
-      if (methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType)) {
+      if (this.isCounterRefund(methodType)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_REFUND_USE_ORDER_FLOW,
           'Este pago es de mostrador: reembólsalo desde la orden (POST /store/orders/:id/flow/refund).',
@@ -687,6 +788,7 @@ export class PaymentsService {
           result.message ? `${base} Motivo: ${result.message}` : base,
         );
       }
+      this.emitSurplusReturnedByGateway(payment, refundPaymentDto.amount, user?.id);
       return {
         success: true,
         data: result,
@@ -699,6 +801,29 @@ export class PaymentsService {
       }
       throw error;
     }
+  }
+
+  /**
+   * QUI-1360 — la pasarela devolvió el pago completo, con lo que el cliente pagó
+   * de más: ese sobrante también sale de su saldo a favor (2805) en los libros. Si
+   * ya se hubiera devuelto o abonado, la pasarela no habría aceptado la devolución.
+   */
+  private emitSurplusReturnedByGateway(
+    payment: Prisma.paymentsGetPayload<{ include: { orders: { include: { stores: true } } } }>,
+    refunded_amount: number | undefined,
+    user_id: number,
+  ): void {
+    const { orders: order } = payment;
+    const whole = refunded_amount == null || toCents(refunded_amount) === toCents(payment.amount);
+    if (!whole) return;
+    const event = surplusReturnedWithPayment(
+      { ...order, organization_id: order.stores?.organization_id },
+      payment,
+      'original_payment',
+      user_id,
+    );
+    if (!event) return;
+    this.eventEmitter.emit(CREDIT_SURPLUS_RESOLVED_EVENT, event);
   }
 
   async getPaymentStatus(paymentId: string, user: any) {
@@ -813,7 +938,7 @@ export class PaymentsService {
                 ?.provider_response,
             )
           : null,
-      unapplied_amount: creditUnappliedAmount(payment),
+      unapplied_amount: creditPendingSurplus(payment),
     };
   }
 
@@ -1493,6 +1618,15 @@ export class PaymentsService {
       // QUI-1284 — vendedor de la venta. Siempre lo resuelve el servidor desde
       // el código: `seller_user_id` del navegador no atribuye nada.
       const sellerPolicy = readSellerCodePolicy(settings);
+      const existingSellerOrder = sellerPolicy.enabled
+        ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
+        : null;
+      const replacedSellerId = await inheritedSellerId(this.prisma, {
+        storeId: ctxStoreId,
+        policy: sellerPolicy,
+        replaced: await this.loadReplacedSale(createPosPaymentDto, ctxStoreId, user),
+        existingOrder: existingSellerOrder,
+      });
       createPosPaymentDto.resolved_seller_user_id = await resolvePosSellerUserId(
         this.prisma,
         {
@@ -1503,17 +1637,18 @@ export class PaymentsService {
             ...sellerPolicy,
             required:
               sellerPolicy.required &&
+              replacedSellerId == null &&
               (createPosPaymentDto.order_id == null ||
                 createPosPaymentDto.table_session_id != null ||
                 createPosPaymentDto.table_id != null),
           },
           sellerCode: createPosPaymentDto.seller_code,
-          existingOrder: sellerPolicy.enabled
-            ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
-            : null,
+          existingOrder: existingSellerOrder,
           isDraft: createPosPaymentDto.is_draft === true,
         },
       );
+      createPosPaymentDto.resolved_seller_user_id =
+        replacedSellerId ?? createPosPaymentDto.resolved_seller_user_id;
 
       // ----------------------------------------------------------------
       // CP-POS-CREAR-EDITAR-COBRAR-001 — B.2 draft/payment invariant.
@@ -1652,6 +1787,8 @@ export class PaymentsService {
         }
       }
 
+      // QUI-1341 — venta a crédito que esta reemplaza, ya bloqueada en la transacción.
+      let replacedSale: Awaited<ReturnType<CreditSaleReplacementService['lockInTx']>> | null = null;
       let emitSessionPaidAfterCommit: (() => void) | undefined;
       // QUI-540: `credit_sale.created` debe emitirse DESPUÉS del commit. El
       // listener de CxC (y el de asientos) leen la orden en otra conexión y
@@ -1668,6 +1805,16 @@ export class PaymentsService {
       // sale: no `order.paid`, no fiscal emission (both happen when it settles).
       let committedPartialSale = false;
       const result = await this.prisma.$transaction(async (tx) => {
+        if (createPosPaymentDto.replaces_order_id != null) {
+          replacedSale = await this.creditSaleReplacement!.lockInTx(tx, {
+            orderId: createPosPaymentDto.replaces_order_id,
+            storeId: ctxStoreId,
+            customerId: createPosPaymentDto.customer_id,
+          });
+        }
+        // QUI-1312 — orden desde una conversación: candado y repetidas.
+        const chatOrigin = createPosPaymentDto.chat_origin;
+        if (chatOrigin) await claimChatOrder(tx, ctxStoreId, chatOrigin);
         // 1. Create or update order. Backend recalculates promotions/coupon
         // server-side and returns the persistence-ready snapshots so this
         // function can write `order_promotions` + `coupon_uses` consistently.
@@ -1678,6 +1825,9 @@ export class PaymentsService {
           lineDepositEvents,
         ))!;
         const order = orderCreation.order;
+        if (replacedSale) {
+          await this.creditSaleReplacement!.linkInTx(tx, replacedSale, order);
+        }
         createdLineBookingIds =
           ('lineBookingIds' in orderCreation ? orderCreation.lineBookingIds : undefined) ?? [];
         // Flujos P1.3: a POS sale whose discount a flow governs is not saved
@@ -1697,6 +1847,19 @@ export class PaymentsService {
           origin: 'pos',
           items: order.order_items,
         });
+        if (chatOrigin) {
+          if (!this.orderHistory) throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_004);
+          await recordChatOrder(
+            this.orderHistory,
+            tx,
+            {
+              id: order.id,
+              store_id: order.store_id,
+              organization_id: order.stores?.organization_id ?? null,
+            },
+            chatOrigin,
+          );
+        }
         // Pedido programado: toma el cupo bajo el bloqueo de la tienda en la
         // misma transacción; franja llena o sin anticipación revierte la venta.
         if (createPosPaymentDto.schedule && !createPosPaymentDto.is_draft) {
@@ -1796,6 +1959,12 @@ export class PaymentsService {
               chargeDto,
               partialPlan ? partialPlan.paid : directPayable,
             );
+        // QUI-1341 — un cobro en línea puede no entrar nunca, y la venta anterior ya
+        // estaría cancelada. Contra entrega sí se acepta: la venta nueva queda en
+        // firme y su saldo se cobra al entregar.
+        if (replacedSale && paymentRoute.isDigitalPayment) {
+          throw new VendixHttpException(ErrorCodes.ORD_REPLACE_SALE_001);
+        }
         if (immediateSerialized) {
           if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery) {
             throw new VendixHttpException(
@@ -3834,7 +4003,46 @@ export class PaymentsService {
         (result as any).shipping_cost_adjusted = shippingAdjusted;
       }
 
+      // QUI-1341 — con la venta nueva en firme se cancela la que reemplaza.
+      if (replacedSale && result.success) {
+        (result as any).replaced_order = await this.creditSaleReplacement!.cancelReplaced(
+          replacedSale,
+          result.order,
+        );
+      }
+
       return result;
+  }
+
+  /**
+   * QUI-1341 — condiciones de una venta que reemplaza otra a crédito, revisadas
+   * antes de abrir la transacción. Devuelve la anterior con lo que dice quién la
+   * vendió, o `null` si la venta no reemplaza a ninguna.
+   */
+  private async loadReplacedSale(
+    dto: CreatePosPaymentDto,
+    storeId: number,
+    user: any,
+  ): Promise<OrderSellerRef | null> {
+    if (dto.replaces_order_id == null) return null;
+    if (!this.creditSaleReplacement) {
+      throw new VendixHttpException(ErrorCodes.ORD_REPLACE_NOT_AVAILABLE_001);
+    }
+    // Un borrador no confirma nada: cancelar la anterior sería perderla.
+    if (dto.is_draft === true) {
+      throw new VendixHttpException(ErrorCodes.ORD_REPLACE_SALE_001);
+    }
+    // Reemplazar cancela la venta anterior: pide el mismo permiso que «Cancelar».
+    if (!this.hasActivePermission(user, 'store:orders:order_flow:create')) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para cancelar la venta a crédito que esta reemplaza.',
+      );
+    }
+    return this.prisma.orders.findFirst({
+      where: { id: dto.replaces_order_id, store_id: storeId },
+      select: ORDER_SELLER_SELECT,
+    });
   }
 
   /**

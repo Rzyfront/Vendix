@@ -10,7 +10,7 @@
  */
 
 /** Reason shown when a compliance step needs the RNT and the store has none. */
-export const RNT_MISSING_REASON = 'La tienda no tiene RNT: regístralo en Configuración → Hotelería';
+export const RNT_MISSING_REASON = 'La tienda no tiene RNT: regístralo en Configuración → Industria → Hotelería';
 
 /** The RNT is renewed every year until March 31; the reminder runs that month. */
 export const RNT_RENEWAL_MONTH = 3;

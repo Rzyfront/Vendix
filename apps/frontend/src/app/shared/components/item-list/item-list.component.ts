@@ -18,6 +18,7 @@ import {
   RowSelectionState,
   TableAction,
 } from './item-list.interfaces';
+import { AppImageDirective } from '../../directives/app-image.directive';
 
 export type ItemListActionsDisplay = 'buttons' | 'dropdown';
 
@@ -25,7 +26,7 @@ export type ItemListActionsDisplay = 'buttons' | 'dropdown';
   selector: 'app-item-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NgClass, NgStyle, IconComponent, TooltipComponent],
+  imports: [AppImageDirective, NgClass, NgStyle, IconComponent, TooltipComponent],
   templateUrl: './item-list.component.html',
   styleUrl: './item-list.component.scss',
 })

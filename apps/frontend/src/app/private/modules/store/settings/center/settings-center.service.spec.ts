@@ -1,0 +1,358 @@
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { ActivatedRouteSnapshot, Router, RouterStateSnapshot, UrlTree, convertToParamMap, provideRouter } from '@angular/router';
+import { firstValueFrom, of } from 'rxjs';
+
+import { AccessGateService } from '../../../../../core/services/access-gate.service';
+import { MenuFilterService } from '../../../../../core/services/menu-filter.service';
+import { SubscriptionAccessService } from '../../../../../core/services/subscription-access.service';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import type { MenuItem } from '../../../../../shared/components/sidebar/sidebar.component';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { STORE_ADMIN_MENU_ITEMS } from '../../../../layouts/store-admin/store-admin-menu-items';
+import { SETTINGS_ENTRIES, SETTINGS_SECTIONS } from './settings-catalog';
+import { settingsCenterGuard } from './settings-center.guard';
+import { type SettingsAccess, SettingsCenterService } from './settings-center.service';
+import { settingsTabOf, settingsTabRoute } from './settings-link';
+import { movedSettingsUrl } from './settings-moved.guard';
+
+/**
+ * QUI-1228 · Access by role, over the real sidebar tree and the real filter.
+ *
+ * The panels are hand copies of `ROLE_DEFAULT_PANEL_UI_KEYS.STORE_ADMIN`
+ * (apps/backend/src/common/utils/role-panel-defaults.util.ts), narrowed to the
+ * keys Configuración reads.
+ */
+interface Person {
+  role: string;
+  panel?: Record<string, boolean>;
+  permissions?: string[];
+  industries?: string[];
+  storePanel?: Record<string, boolean>;
+}
+
+const on = (...keys: string[]): Record<string, boolean> =>
+  Object.fromEntries(keys.map((key) => [key, true]));
+
+const MANAGER = on(
+  'products', 'settings_price_tiers', 'ecommerce', 'orders', 'orders_reservations', 'payments', 'dispatch',
+  'settings_shipping', 'inventory', 'inventory_locations', 'inventory_suppliers', 'customers', 'marketing',
+  'marketing_email_templates', 'marketing_social_sales', 'settings', 'settings_general', 'settings_payments',
+  'settings_appearance', 'settings_security', 'settings_domains', 'settings_cash_registers',
+  'settings_print_formats', 'settings_templates', 'restaurant_ops', 'restaurant_ops_kds', 'manufacturing',
+  'manufacturing_settings', 'memberships', 'memberships_access',
+);
+const ADMIN: Record<string, boolean> = {
+  ...MANAGER,
+  ...on('settings_roles', 'settings_users', 'settings_legal_documents', 'invoicing', 'accounting', 'payroll', 'taxes'),
+};
+const CASHIER = on('pos', 'orders', 'orders_sales', 'orders_reservations', 'dispatch', 'products', 'customers');
+const SUPERVISOR = on(
+  'products', 'settings_price_tiers', 'orders', 'orders_reservations', 'dispatch', 'inventory', 'inventory_locations',
+  'customers', 'restaurant_ops', 'restaurant_ops_kds',
+);
+const ACCOUNTANT = on('invoicing', 'accounting', 'taxes', 'payroll', 'reports');
+
+function setUp(person: Person): { center: SettingsCenterService; menuFilter: MenuFilterService } {
+  const { role, panel = {}, permissions = [], industries = ['retail'], storePanel = {} } = person;
+  const isOwner = role === 'owner';
+  const settings = { general: { industries }, panel_ui: { STORE_ADMIN: storePanel } };
+  const areas = ['invoicing', 'accounting', 'payroll'];
+  const visible = Object.keys(isOwner ? ADMIN : panel).filter((key) => isOwner || panel[key]);
+  TestBed.resetTestingModule();
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      {
+        provide: AuthFacade,
+        useValue: {
+          getVisibleModules$: () => of(visible.filter((key) => storePanel[key] !== false)),
+          userStoreType$: of('hybrid'),
+          userIndustries$: of(industries),
+          storeSettings$: of(settings),
+          userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }),
+          activeFiscalAreas$: of(areas),
+          currentAppPanelUi$: of(panel),
+          userPermissions$: of(permissions),
+          fiscalScope: signal('STORE'),
+          operatingScope: signal('STORE'),
+          activeFiscalAreas: signal(areas),
+          fiscalStatus: signal(null),
+          storeSettings: signal(settings),
+          userIndustries: signal(industries),
+          userStoreType: signal('hybrid'),
+          currentAppPanelUi: signal(panel),
+          selectedAppType: signal('STORE_ADMIN'),
+          hasPermission: (permission: string) => permissions.includes(permission),
+          isModuleVisible: (key: string) => visible.includes(key),
+          hasAnyRole: (list: string[]) => list.includes(role),
+          hasAnyPermission: (list: string[]) => list.some((permission) => permissions.includes(permission)),
+          isOwner: () => isOwner,
+          isAdmin: () => role === 'admin',
+          isRestaurant: () => industries.includes('restaurant'),
+          isHospitality: () => industries.includes('hospitality'),
+          isGym: () => industries.includes('gym'),
+        },
+      },
+      {
+        provide: AccessGateService,
+        useValue: {
+          mode: signal('audit'),
+          industries: signal(null),
+          orgPanelUi: signal(null),
+          currentPlan: signal(null),
+          report: () => undefined,
+          currentApp: () => 'STORE_ADMIN',
+          ensureLoaded: () => Promise.resolve(),
+        },
+      },
+      { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
+      { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['info']) },
+    ],
+  });
+  return { center: TestBed.inject(SettingsCenterService), menuFilter: TestBed.inject(MenuFilterService) };
+}
+
+const accessOf = (person: Person): Promise<SettingsAccess> => setUp(person).center.loadAccess();
+const sectionIds = (access: SettingsAccess): string[] => access.sections.map((section) => section.id);
+const entryIds = (access: SettingsAccess): string[] => access.entries.map((entry) => entry.id);
+const groupIds = (access: SettingsAccess): string[] =>
+  access.sections.flatMap((section) => section.groups.map((group) => group.id));
+const routes = (items: readonly MenuItem[]): string[] =>
+  items.flatMap((item) => [...(item.route ? [item.route] : []), ...routes(item.children ?? [])]);
+
+const PEOPLE: Record<string, Person> = {
+  dueño: { role: 'owner', panel: {}, industries: ['restaurant', 'hospitality'] },
+  administrador: { role: 'admin', panel: ADMIN, permissions: ['invoicing:read', 'store:payments:view', 'store:templates:read'] },
+  'administrador sin panel de configuración': { role: 'admin', panel: { ...ADMIN, settings: false } },
+  gerente: { role: 'manager', panel: MANAGER, permissions: ['store:payments:view'], industries: ['restaurant'] },
+  supervisor: { role: 'supervisor', panel: SUPERVISOR, industries: ['restaurant'] },
+  cajero: { role: 'cashier', panel: CASHIER },
+  contador: { role: 'accountant', panel: ACCOUNTANT, permissions: ['invoicing:read'] },
+  'solo usuarios': { role: 'employee', panel: on('settings', 'settings_users'), permissions: ['store:users:update'] },
+};
+
+describe('Lista única de ajustes', () => {
+  it('ningún ajuste, grupo ni sección se repite', () => {
+    const ids = SETTINGS_ENTRIES.map((entry) => entry.id);
+    expect(ids.length).toBe(new Set(ids).size);
+    const names = SETTINGS_ENTRIES.map((entry) => entry.name);
+    expect(names.length).toBe(new Set(names).size);
+    const groups = SETTINGS_SECTIONS.flatMap((section) => section.groups.map((group) => group.id));
+    expect(groups.length).toBe(new Set(groups).size);
+    const sections = SETTINGS_SECTIONS.map((section) => section.id);
+    expect(sections.length).toBe(new Set(sections).size);
+  });
+
+  it('cada ajuste tiene dirección y una entrada real del menú que decide su acceso', () => {
+    const menu = new Set(routes(STORE_ADMIN_MENU_ITEMS));
+    for (const { id, group } of SETTINGS_ENTRIES) {
+      expect(menu.has(group.menu)).withContext(`${id} → ${group.menu}`).toBeTrue();
+      expect(group.route.startsWith('/admin/')).withContext(id).toBeTrue();
+    }
+  });
+
+  it('cubre todas las opciones de Configuración de hoy; Apariencia se retira (P6)', () => {
+    const today = routes(STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Configuración')!.children!);
+    const covered = new Set(SETTINGS_ENTRIES.map((entry) => entry.group.menu));
+    expect(today.filter((route) => !covered.has(route) && route !== '/admin/settings/appearance')).toEqual([]);
+  });
+});
+
+describe('Acceso a Configuración por rol', () => {
+  for (const [name, person] of Object.entries(PEOPLE)) {
+    it(`${name}: nada de lo que ve está fuera de su menú, y no pierde ninguna opción`, async () => {
+      const { center, menuFilter } = setUp(person);
+      const access = await center.loadAccess();
+      const menu = await firstValueFrom(menuFilter.filterMenuItems([...STORE_ADMIN_MENU_ITEMS]));
+      const visible = new Set(routes(menu));
+      for (const { id, group } of access.entries) {
+        expect(visible.has(group.menu)).withContext(id).toBeTrue();
+        expect(menuFilter.canOpenFiscalRoute(group.route, 'store')).withContext(id).toBeTrue();
+      }
+      const own = routes(menu.find((item) => item.label === 'Configuración')?.children ?? []);
+      const shown = new Set(access.entries.map((entry) => entry.group.menu));
+      const lost = own.filter(
+        (route) =>
+          route !== '/admin/settings/appearance' &&
+          !shown.has(route) &&
+          menuFilter.canOpenFiscalRoute(route, 'store'),
+      );
+      expect(lost).toEqual([]);
+    });
+  }
+
+  it('una dirección vieja nunca lleva a nadie a un lugar que no puede abrir', async () => {
+    for (const [name, person] of Object.entries(PEOPLE)) {
+      const { sections } = await accessOf(person);
+      const router = TestBed.inject(Router);
+      const pages = new Set(
+        sections.flatMap((section) => section.groups.map((group) => settingsTabRoute(section.id, settingsTabOf(group).id))),
+      );
+      for (const { group } of SETTINGS_ENTRIES.filter((entry) => entry.group.route.startsWith('/admin/settings/'))) {
+        const url = movedSettingsUrl(router.createUrlTree([group.route], { fragment: group.fragment }), sections, router);
+        const path = url && router.serializeUrl(url).split(/[?#]/)[0];
+        expect(!path || pages.has(path) || (path === '/admin/configuracion' && sections.length > 0))
+          .withContext(`${name}: ${group.id} → ${path}`)
+          .toBeTrue();
+      }
+    }
+  });
+
+  it('el dueño conserva Datos, Usuarios y Módulos aunque los hayan apagado', async () => {
+    const access = await accessOf({
+      role: 'owner',
+      panel: { settings: false, settings_general: false, settings_users: false },
+      storePanel: { settings: false, settings_general: false, settings_users: false },
+    });
+    expect(groupIds(access)).toEqual(jasmine.arrayContaining(['datos', 'usuarios', 'modulos', 'modulo-apps']));
+  });
+
+  it('el administrador no ve lo exclusivo del dueño', async () => {
+    const access = await accessOf(PEOPLE['administrador']);
+    expect(groupIds(access)).toContain('modulos');
+    expect(groupIds(access)).toContain('agentes');
+    expect(groupIds(access)).not.toContain('modulo-apps');
+  });
+
+  it('el gerente ve lo suyo, sin Usuarios, Roles ni Inteligencia artificial', async () => {
+    const access = await accessOf(PEOPLE['gerente']);
+    expect(sectionIds(access)).toEqual(jasmine.arrayContaining(['negocio', 'ventas', 'caja', 'pagos', 'industria']));
+    expect(sectionIds(access)).not.toContain('ia');
+    for (const hidden of ['usuarios', 'roles', 'dian', 'documentos-legales']) {
+      expect(groupIds(access)).withContext(hidden).not.toContain(hidden);
+    }
+  });
+
+  it('cajero, supervisor, contador y quien la tiene apagada no ven nada, ni enlaces a sus módulos', async () => {
+    for (const name of ['cajero', 'supervisor', 'contador', 'administrador sin panel de configuración']) {
+      const access = await accessOf(PEOPLE[name]);
+      expect(access.sections).withContext(name).toEqual([]);
+      expect(access.entries).withContext(name).toEqual([]);
+    }
+  });
+
+  // «Métodos de Pago» opens today with the Configuración key alone.
+  it('quien tiene Usuarios ve solo eso y Métodos de pago, como en el menú de hoy', async () => {
+    const access = await accessOf(PEOPLE['solo usuarios']);
+    expect(groupIds(access)).toEqual(['usuarios', 'metodos-pago']);
+    expect(entryIds(access)).toEqual(['usuarios', 'metodos-pago']);
+  });
+
+  it('Cajas se encuentra en el buscador, pero no es una sección (P5)', async () => {
+    const access = await accessOf({ role: 'employee', panel: on('settings', 'settings_cash_registers') });
+    expect(entryIds(access)).toContain('cajas');
+    expect(groupIds(access)).toEqual(['metodos-pago']);
+  });
+
+  it('una opción apagada para toda la tienda desaparece para el administrador', async () => {
+    const person = PEOPLE['administrador'];
+    const access = await accessOf({ ...person, storePanel: { settings_users: false } });
+    expect(groupIds(await accessOf(person))).toContain('usuarios');
+    expect(groupIds(access)).not.toContain('usuarios');
+  });
+
+  it('cada tienda ve solo los ajustes de sus industrias', async () => {
+    const industry = async (...industries: string[]) => groupIds(await accessOf({ role: 'owner', industries }));
+    const retail = await industry('retail');
+    for (const hidden of [
+      'restaurante', 'cocina', 'tiempos-cocina', 'hoteleria', 'gimnasio', 'manufactura', 'servicios-exentos',
+      'pedidos-programados', 'adiciones', 'reservas', 'equipo-servicio',
+    ]) {
+      expect(retail).withContext(hidden).not.toContain(hidden);
+    }
+    // It also sets the promised time of any order, so it is not of one industry.
+    expect(retail).toContain('tiempos-pedido');
+    const both = await industry('restaurant', 'hospitality');
+    expect(both).toEqual(jasmine.arrayContaining(['restaurante', 'cocina', 'tiempos-cocina', 'hoteleria', 'correos-huesped']));
+    expect(both).not.toContain('gimnasio');
+    expect(await industry('gym')).toContain('gimnasio');
+    expect(both).toEqual(jasmine.arrayContaining(['servicios-exentos', 'pedidos-programados', 'adiciones']));
+    expect(await industry('manufacturing')).toContain('pedidos-programados');
+
+    expect(retail).toEqual(jasmine.arrayContaining(['despachos', 'reparto']));
+    for (const hidden of ['reservas', 'equipo-servicio', 'despachos', 'reparto']) {
+      expect(both).withContext(hidden).not.toContain(hidden);
+    }
+    const service = await industry('service');
+    expect(service).toEqual(jasmine.arrayContaining(['reservas', 'equipo-servicio']));
+    expect(service).not.toContain('despachos');
+    expect(await industry('restaurant', 'retail')).toContain('despachos');
+  });
+
+  it('la tarjeta de Industria nombra las industrias activas', async () => {
+    const hint = async (...industries: string[]) =>
+      (await accessOf({ role: 'owner', industries })).sections.find((section) => section.id === 'industria')?.hint;
+    expect(await hint('restaurant', 'hospitality')).toBe('Restaurante · Hotelería');
+    expect(await hint('gym')).toBe('Gimnasio');
+    expect(await hint('retail')).toBe('Lo propio de tu negocio');
+  });
+
+  it('la validación automática y el correo piden el permiso de su pantalla', async () => {
+    const panel = { ...ADMIN, customers_inbox: true };
+    const without = groupIds(await accessOf({ role: 'admin', panel }));
+    expect(without).not.toContain('validacion-pagos');
+    expect(without).not.toContain('correo');
+    const permissions = ['store:payments:view', 'store:settings:update'];
+    expect(groupIds(await accessOf({ role: 'admin', panel, permissions }))).toContain('validacion-pagos');
+  });
+
+  it('datos fiscales y perfiles de cotización piden su módulo y el permiso de su pantalla', async () => {
+    const panel = { ...ADMIN, orders_quotations: true, fiscal_operations: true };
+    const permissions = ['store:settings:fiscal_data:read', 'store:quotations:read'];
+    const both = ['datos-fiscales', 'cotizaciones'];
+    expect(groupIds(await accessOf({ role: 'admin', panel, permissions }))).toEqual(jasmine.arrayContaining(both));
+    for (const person of [{ panel }, { panel: ADMIN, permissions }]) {
+      const access = groupIds(await accessOf({ role: 'admin', ...person }));
+      for (const id of both) expect(access).withContext(id).not.toContain(id);
+    }
+  });
+
+  it('la recepción de documentos pide el permiso de su buzón', async () => {
+    const received = async (permissions: string[]) =>
+      entryIds(await accessOf({ role: 'admin', panel: ADMIN, permissions })).includes('recepcion-documentos');
+    expect(await received(['invoicing:read'])).toBeFalse();
+    expect(await received(['invoicing:received:read'])).toBeTrue();
+  });
+
+  it('consultar el acceso no cambia el árbol del menú que leen los guards', async () => {
+    const { center, menuFilter } = setUp(PEOPLE['administrador']);
+    const sidebar: MenuItem[] = [{ label: 'Apps', icon: 'app-window', children: [] }];
+    menuFilter.registerMenuTree(sidebar);
+    await center.loadAccess();
+    TestBed.tick();
+    expect(menuFilter.currentMenuTree()).toBe(sidebar);
+  });
+
+  it('las señales llegan a lo mismo que la carga para los guards', async () => {
+    const { center } = setUp(PEOPLE['gerente']);
+    const loaded = await center.loadAccess();
+    TestBed.tick();
+    expect(center.sections()).toEqual(loaded.sections);
+    expect(center.entries()).toEqual(loaded.entries);
+  });
+});
+
+describe('settingsCenterGuard', () => {
+  const open = async (person: Person, section?: string): Promise<string | true> => {
+    setUp(person);
+    const route = { paramMap: convertToParamMap(section ? { section } : {}), data: {} } as unknown as ActivatedRouteSnapshot;
+    const result = await TestBed.runInInjectionContext(() => settingsCenterGuard(route, {} as RouterStateSnapshot));
+    return result === true ? true : TestBed.inject(Router).serializeUrl(result as UrlTree);
+  };
+
+  it('abre la portada y las secciones de quien las tiene', async () => {
+    expect(await open(PEOPLE['administrador'])).toBeTrue();
+    expect(await open(PEOPLE['administrador'], 'ventas')).toBeTrue();
+  });
+
+  it('por enlace directo, una sección ajena o inexistente vuelve a la portada', async () => {
+    expect(await open(PEOPLE['solo usuarios'], 'ventas')).toBe('/admin/configuracion');
+    expect(await open(PEOPLE['administrador'], 'no-existe')).toBe('/admin/configuracion');
+  });
+
+  it('sin Configuración, sale a su primer módulo con un aviso', async () => {
+    expect(await open(PEOPLE['cajero'], 'ventas')).toBe('/admin/pos');
+    expect(TestBed.inject(ToastService).info).toHaveBeenCalled();
+  });
+});

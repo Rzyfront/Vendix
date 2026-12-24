@@ -17,6 +17,8 @@ import {
 } from '../guest-checkout-data-modal/guest-checkout-data-modal.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { ImageSizes, LOGO_WIDTH } from '../../../../../shared/utils/image-sizes.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 
@@ -51,7 +53,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 @Component({
   selector: 'app-table-welcome-wizard',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, GuestCheckoutDataModalComponent],
+  imports: [AppImageDirective, ButtonComponent, IconComponent, GuestCheckoutDataModalComponent],
   template: `
     <div
       class="tw-overlay fixed inset-0 z-[9990] overflow-y-auto"
@@ -73,7 +75,10 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
           <!-- Logo / branded fallback -->
           @if (storeLogo(); as logo) {
             <img
-              [src]="logo"
+              [appImage]="logo"
+              [imageSizes]="storeLogoSizes()"
+              [fixedWidth]="logoWidth"
+              [eager]="true"
               [alt]="storeName()"
               class="mx-auto mb-6 h-16 w-auto max-w-[70%] rounded-xl object-contain drop-shadow"
             />
@@ -404,6 +409,8 @@ export class TableWelcomeWizardComponent {
 
   // ── Inputs (from the layout) ────────────────────────────────────
   readonly storeLogo = input<string | null>(null);
+  readonly storeLogoSizes = input<ImageSizes | null>(null);
+  protected readonly logoWidth = LOGO_WIDTH;
   readonly storeName = input<string>('');
   /** Whether a customer is already logged in (the layout owns the authFacade). */
   readonly isAuthenticated = input<boolean>(false);

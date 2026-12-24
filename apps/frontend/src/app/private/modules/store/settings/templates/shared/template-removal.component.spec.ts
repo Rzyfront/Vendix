@@ -3,6 +3,7 @@ import { provideRouter } from '@angular/router';
 import { Subject, of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { TemplatesApiService } from './templates-api.service';
+import type { TemplateUse, TemplateUseKind } from './templates.model';
 import { TemplateRemovalComponent, type TemplateRemovalTarget } from './template-removal.component';
 
 /** QUI-1199 r11 H14 · a double click never sends the usage query or the DELETE twice. */
@@ -57,5 +58,22 @@ describe('TemplateRemovalComponent', () => {
     expect(api.remove).toHaveBeenCalledTimes(1);
     expect(toast.success).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('«Ir a cambiarlo» opens Avisos a clientes for the notices, and keeps the other links', async () => {
+    setup();
+    const use = (kind: TemplateUseKind): TemplateUse => ({ kind, ref: kind, label: kind, active: true });
+    const kinds: TemplateUseKind[] = ['order_event', 'automatic_email', 'product', 'print_format'];
+    api.usage.and.returnValue(of({ in_use: true, uses: kinds.map(use) }) as never);
+    const fixture = TestBed.createComponent(TemplateRemovalComponent);
+    await fixture.componentInstance.start(target);
+    await fixture.whenStable();
+
+    const links = Array.from(document.querySelectorAll('[data-testid="template-in-use"] a'));
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/admin/settings/general/notificaciones?seccion=clientes',
+      '/admin/settings/general/notificaciones?seccion=clientes',
+      '/admin/products',
+    ]);
   });
 });

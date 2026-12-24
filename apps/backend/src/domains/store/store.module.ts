@@ -5,6 +5,7 @@ import { CategoriesModule } from './categories/categories.module';
 import { ProductsModule } from './products/products.module';
 import { RefundsModule } from './refunds/refunds.module';
 import { TaxesModule } from './taxes/taxes.module';
+import { StoreOfficialFiscalModule } from './official-fiscal/official-fiscal.module';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { AddressesModule } from './addresses/addresses.module';
@@ -12,6 +13,7 @@ import { StoresModule } from './stores/stores.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { PurchaseOrdersModule } from './orders/purchase-orders/purchase-orders.module';
 import { StoreUsersModule } from './store-users/store-users.module';
+import { StoreSecurityModule } from './security/store-security.module';
 import { SettingsModule } from './settings/settings.module';
 import { StoreAIAgentsModule } from './ai-agents/ai-agents.module';
 import { CustomersModule } from './customers/customers.module';
@@ -102,6 +104,7 @@ import { BulkImportModule } from './bulk-import/bulk-import.module';
 import { ImportsModule } from './imports/imports.module';
 import { WeeklyReportModule } from './weekly-report/weekly-report.module';
 import { PrintFormatsModule } from './print-formats/print-formats.module';
+import { VendixPrintModule } from './vendix-print/vendix-print.module';
 import { PrintTemplateDesignModule } from './print-formats/vex-design/print-template-design.module';
 import { TemplatesModule } from './templates/templates.module';
 import { CrmModule } from './crm/crm.module';
@@ -122,6 +125,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ProductsModule,
     RefundsModule,
     TaxesModule,
+    StoreOfficialFiscalModule,
     PurchaseOrdersModule,
     OrdersModule,
     PaymentsModule,
@@ -129,6 +133,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     StoresModule,
     InventoryModule,
     StoreUsersModule,
+    StoreSecurityModule,
     SettingsModule,
     CustomersModule,
     CrmInboxModule,
@@ -220,6 +225,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ImportsModule,
     WeeklyReportModule,
     PrintFormatsModule,
+    VendixPrintModule,
     PrintTemplateDesignModule,
     TemplatesModule,
     CrmModule,

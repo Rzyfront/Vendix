@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import { createHash } from 'node:crypto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
@@ -13,6 +14,8 @@ import {
   FireOrderItemsDto,
   ResendOrderItemsDto,
 } from '../../../domains/store/kitchen-fire/dto/fire-order-items.dto';
+import { describeToolError } from '../tool-error-guide';
+import { pageInfo } from '../tool-page';
 
 export interface KitchenToolDeps {
   kitchenFireService: KitchenFireService;
@@ -53,19 +56,6 @@ function noStore(what: string): string {
   );
 }
 
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
-}
-
 function toPositiveInt(value: unknown): number | null {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed <= 0) return null;
@@ -78,6 +68,10 @@ function toIdList(value: unknown): number[] | null {
   if (ids.some((id) => !Number.isInteger(id) || id <= 0)) return null;
   return ids;
 }
+
+/** La salida real de un plato sin receta: cocina no lo entrega desde pendiente. */
+const NO_RECIPE_WAY_OUT =
+  'Adjunta la receta con manage_recipe y repite start; si el plato ya está hecho, márcalo ready y después delivered.';
 
 /**
  * K-1/K-2/K-3/K-4/K-5 — Cocina y KDS (paso 8 P0 + paso 13 K-3).
@@ -165,7 +159,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           { allowIngredientOveruse },
         );
       } catch (error) {
-        const info = describeError(error);
+        const info = describeToolError(error);
         if (info.code === 'INV_STOCK_INSUFFICIENT_LINES') {
           const details = (
             error as VendixHttpException
@@ -229,6 +223,25 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
       .join('; ');
   }
 
+  /** Platos del ticket sin receta activa; lo «Por entregar» no la necesita. */
+  async function dishesWithoutRecipe(
+    ticketId: number,
+    ticket: any,
+  ): Promise<string[]> {
+    const deliveryOnly = new Set(
+      (ticket.items ?? [])
+        .filter((item: any) => item.is_delivery_only === true)
+        .map((item: any) => item.order_item_id),
+    );
+    const verification = await kitchenFireService.getTicketVerification(ticketId);
+    return (verification.items ?? [])
+      .filter(
+        (item) =>
+          !item.has_active_recipe && !deliveryOnly.has(item.order_item_id),
+      )
+      .map((item) => item.product_name);
+  }
+
   return [
     // ─── K-1: preview_kitchen_fire (READ) ──────────────────────────
     {
@@ -237,13 +250,13 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
       domain: 'kitchen',
       readOnly: true,
       description:
-        'Simula el envío de renglones de una orden a la cocina: explota el BOM por plato, agrega el consumo por insumo compartido y valida stock de insumos. Paso OBLIGATORIO antes de fire_kitchen_order: ese write exige el preview_hash que esta lectura devuelve. Respeta la política de la tienda (si permite sobre-uso, los faltantes son advertencia, no bloqueo).',
+        'Simula el envío de platos de una orden a la cocina y revisa si alcanzan los insumos, sin enviar nada. Úsala para «manda la orden 45 a cocina» o «¿alcanzan los ingredientes?»: es obligatoria antes de fire_kitchen_order, que exige el preview_hash que esta devuelve. No la uses para ver lo ya enviado (list_kitchen_tickets) ni para revisar existencias de un producto (get_stock_levels). Requiere una orden con platos preparados pendientes de cocina. Devuelve cada plato con sus insumos, el consumo sumado, los faltantes (bloquean solo si la tienda no permite usar de más) y los platos sin receta.',
       parameters: {
         type: 'object',
         properties: {
           order_id: {
             type: 'number',
-            description: 'ID de la orden con los platos a enviar.',
+            description: 'Número interno de la orden con los platos a enviar.',
           },
           order_item_ids: {
             type: 'array',
@@ -262,7 +275,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
         if (!orderId || !orderItemIds) {
           return guidedError(
             'order_id y order_item_ids (al menos 1, enteros positivos) son obligatorios.',
-            'Lee la orden para obtener sus renglones y reintenta.',
+            'Lee la orden con get_order para obtener sus renglones.',
           );
         }
 
@@ -275,7 +288,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           if (!result.items.length) {
             return guidedError(
               'Ninguno de esos renglones se puede enviar: ya fueron disparados o no son platos preparados.',
-              'Revisa el estado de la orden y elige renglones pendientes de cocina.',
+              'Revisa la orden con get_order y elige renglones pendientes de cocina.',
             );
           }
           const recipeLess = result.items.filter(
@@ -306,10 +319,10 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               'Pasa order_id, order_item_ids y este preview_hash tal cual a fire_kitchen_order para pedir la confirmación.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude simular el envío: ${info.message}`,
-            'Verifica que la orden exista y tenga renglones preparados pendientes.',
+            'Revisa con get_order que la orden exista y tenga platos pendientes.',
           );
         }
       },
@@ -321,13 +334,13 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'kitchen',
       description:
-        'Envía renglones de una orden a la cocina: consume insumos (BOM), reconoce COGS y crea el ticket del KDS. EXIGE haber llamado preview_kitchen_fire primero: pasa su preview_hash tal cual y el handler lo re-verifica (si el stock o la receta se movieron, te pide repetir el preview). Los platos sin receta activa igual se disparan pero sin consumo ni COGS.',
+        'Envía platos de una orden a la cocina: descuenta los insumos, registra su costo y crea la comanda en la pantalla de cocina. Úsala para «mándalo a cocina», después de preview_kitchen_fire y pasando su preview_hash tal cual. No la uses para repetir algo ya enviado (resend_kitchen_items) ni para avanzar una comanda (transition_kitchen_ticket). Requiere una tienda de restaurante con pantalla de cocina por defecto activa, una orden no terminada y que nada haya cambiado desde la vista previa. Los platos sin receta se envían sin consumo ni costo. Devuelve la comanda creada, los platos enviados y los avisos de inventario.',
       parameters: {
         type: 'object',
         properties: {
           order_id: {
             type: 'number',
-            description: 'ID de la orden con los platos a enviar.',
+            description: 'Número interno de la orden con los platos a enviar.',
           },
           order_item_ids: {
             type: 'array',
@@ -362,7 +375,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
         if (!orderId || !orderItemIds) {
           return previewError(
             'Envío a cocina',
-            'order_id y order_item_ids (al menos 1, enteros positivos) son obligatorios.',
+            'order_id y order_item_ids (al menos 1, enteros positivos) son obligatorios. Consíguelos con get_order.',
           );
         }
         const previewHash = String(args.preview_hash ?? '').trim();
@@ -416,8 +429,11 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             domain: 'kitchen',
           };
         } catch (error) {
-          const info = describeError(error);
-          return previewError('Envío a cocina', info.message);
+          const info = describeToolError(error);
+          return previewError(
+            'Envío a cocina',
+            `${info.message} Revisa la orden con get_order y las comandas con list_kitchen_tickets.`,
+          );
         }
       },
       handler: async (args, context) => {
@@ -465,6 +481,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               .join('; ');
             return guidedError(
               `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
+              'Revisa los renglones de la orden con get_order.',
             );
           }
 
@@ -484,10 +501,10 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude enviar a cocina: ${info.message}`,
-            'Repite preview_kitchen_fire para ver el estado actual y reintenta.',
+            'Revisa con list_kitchen_tickets qué quedó enviado antes de repetir nada.',
           );
         }
       },
@@ -499,13 +516,13 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'kitchen',
       description:
-        'Reenvía a cocina renglones YA disparados: lost_command (se perdió la comanda: cancela los tickets viejos y dispara de nuevo) o remake_dish (rehacer el plato). EXIGE haber llamado list_kitchen_tickets primero para ver el estado actual de los tickets de la orden. El handler re-verifica que los renglones sigan en un ticket activo antes de reenviar.',
+        'Reenvía a cocina platos YA enviados. Úsala para «se perdió la comanda» (reason=lost_command: cancela las comandas viejas y envía de nuevo) o «hay que rehacer el ajiaco» (reason=remake_dish). No la uses para platos todavía no enviados (fire_kitchen_order) ni para cambiar el estado de una comanda (transition_kitchen_ticket). Requiere llamar antes list_kitchen_tickets, que los platos sigan en una comanda activa y una tienda de restaurante con pantalla de cocina por defecto. Devuelve la comanda nueva, los platos reenviados y las comandas canceladas.',
       parameters: {
         type: 'object',
         properties: {
           order_id: {
             type: 'number',
-            description: 'ID de la orden con los renglones a reenviar.',
+            description: 'Número interno de la orden con los renglones a reenviar.',
           },
           order_item_ids: {
             type: 'array',
@@ -537,7 +554,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
         if (!orderId || !orderItemIds) {
           return previewError(
             'Reenvío a cocina',
-            'order_id y order_item_ids (al menos 1, enteros positivos) son obligatorios.',
+            'order_id y order_item_ids (al menos 1, enteros positivos) son obligatorios. Consíguelos con list_kitchen_tickets.',
           );
         }
         if (!['lost_command', 'remake_dish'].includes(reason)) {
@@ -589,8 +606,11 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             domain: 'kitchen',
           };
         } catch (error) {
-          const info = describeError(error);
-          return previewError('Reenvío a cocina', info.message);
+          const info = describeToolError(error);
+          return previewError(
+            'Reenvío a cocina',
+            `${info.message} Mira las comandas con list_kitchen_tickets.`,
+          );
         }
       },
       handler: async (args, context) => {
@@ -645,6 +665,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               .join('; ');
             return guidedError(
               `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
+              'Mira las comandas con list_kitchen_tickets.',
             );
           }
 
@@ -658,10 +679,10 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             cancelled_ticket_ids: resent.cancelledTicketIds,
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude reenviar a cocina: ${info.message}`,
-            'Repite list_kitchen_tickets para ver el estado actual y reintenta.',
+            'Revisa con list_kitchen_tickets qué quedó reenviado antes de repetir nada.',
           );
         }
       },
@@ -674,7 +695,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
       domain: 'kitchen',
       readOnly: true,
       description:
-        'Lee los tickets activos del KDS (tablero de cocina): estado por ticket y por plato, orden y mesa. Si pasas ticket_id, devuelve además la verificación de recetas de ese ticket (insumos por plato y qué va excluido). Es el paso OBLIGATORIO antes de transition_kitchen_ticket: ese write exige el estado que esta lectura devuelve. El stream SSE del KDS no es una tool: esta lectura es la foto.',
+        'Muestra las comandas de la cocina con el estado de cada una y de cada plato. Úsala para «¿cómo va la cocina?» o «¿ya está la orden de la mesa 4?»; también es obligatoria antes de transition_kitchen_ticket, que exige el estado que aquí ves. No la uses para mover una comanda (transition_kitchen_ticket) ni para ver la cuenta de la mesa (get_table_bill). No tiene requisitos. Devuelve comandas con orden, mesa y platos (50 por defecto, máximo 200) y el total; con ticket_id, el detalle y la revisión de recetas. Es una foto del momento, no se actualiza sola.',
       parameters: {
         type: 'object',
         properties: {
@@ -696,7 +717,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           },
           limit: {
             type: 'number',
-            description: 'Tope de tickets (por defecto 50, máximo 200).',
+            description: 'Cuántas comandas traer (por defecto 50, máximo 200).',
           },
           ticket_id: {
             type: 'number',
@@ -745,6 +766,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           if (status && !allowed.includes(status)) {
             return guidedError(
               `status "${status}" inválido. Usa uno de: ${allowed.join(', ')}.`,
+              'Repite sin status para ver todas las comandas.',
             );
           }
           const limit = Math.min(
@@ -770,15 +792,20 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               notes: item.notes ?? null,
             })),
           }));
+          const total = Number(result.total ?? tickets.length);
           return JSON.stringify({
             tickets,
-            total: result.total,
+            ...pageInfo({
+              shown: tickets.length,
+              total,
+              next: 'un limit mayor (máximo 200) o filtra por status u order_id',
+            }),
             next_step: tickets.length
               ? 'Para mover un ticket pasa su ticket_id y el estado que ves aquí (ticket_status_seen) a transition_kitchen_ticket.'
               : 'No hay tickets con ese filtro.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'KITCHEN_TICKET_NOT_FOUND') {
             return guidedError(
               `El ticket #${args.ticket_id} no existe en esta tienda.`,
@@ -799,19 +826,19 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'kitchen',
       description:
-        'Mueve un ticket del KDS: start (a en preparación), ready (lista para entregar), delivered (entregada) o revert (devuelve al estado anterior). EXIGE haber llamado list_kitchen_tickets primero: pasa el estado que viste (ticket_status_seen) tal cual y el handler lo re-verifica. Pasar a en preparación sin receta activa se rechaza con KITCHEN_TICKET_NO_RECIPE (adjunta la receta o marca delivered directo). Anular no está disponible por agente: se hace desde el KDS.',
+        'Avanza o devuelve una comanda de cocina. Úsala para «la comanda 77 ya está lista» (start: en preparación; ready: lista; delivered: entregada; revert: estado anterior). No la uses para enviar platos (fire_kitchen_order) ni para anular una comanda, que se hace desde la pantalla de cocina. Requiere llamar antes list_kitchen_tickets y pasar en ticket_status_seen el estado que viste. Un plato sin receta no puede pasar a en preparación: adjúntala con manage_recipe o, si ya está hecho, usa ready y después delivered. Devuelve el estado anterior, la acción y el estado que quedó.',
       parameters: {
         type: 'object',
         properties: {
           ticket_id: {
             type: 'number',
-            description: 'ID del ticket del KDS.',
+            description: 'Número de la comanda.',
           },
           action: {
             type: 'string',
             enum: ['start', 'ready', 'delivered', 'revert'],
             description:
-              'start: pendiente → en preparación. ready: en preparación → lista. delivered: lista → entregada. revert: devuelve al estado anterior.',
+              'start: pendiente → en preparación. ready: en preparación → lista (también desde pendiente si el plato no tiene receta). delivered: lista → entregada. revert: devuelve al estado anterior.',
           },
           ticket_status_seen: {
             type: 'string',
@@ -842,7 +869,10 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
         const action = String(args.action ?? '');
         const seen = String(args.ticket_status_seen ?? '').trim();
         if (!ticketId) {
-          return previewError('Transición de ticket', 'ticket_id inválido.');
+          return previewError(
+            'Transición de ticket',
+            'ticket_id inválido. Consíguelo con list_kitchen_tickets.',
+          );
         }
         if (!['start', 'ready', 'delivered', 'revert'].includes(action)) {
           return previewError(
@@ -866,30 +896,31 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               `El ticket cambió desde que lo leíste (viste ${seen}, ahora está ${ticket.status}). Repite list_kitchen_tickets y usa el estado nuevo.`,
             );
           }
+          // Sin receta el plato no puede pasar por «en preparación»: de pendiente
+          // va directo a «listo», igual que en el tablero de cocina.
+          const withoutRecipe =
+            ticket.status === 'pending' && ['start', 'ready'].includes(action)
+              ? await dishesWithoutRecipe(ticketId, ticket)
+              : [];
           const allowedFrom: Record<string, string[]> = {
             start: ['pending'],
-            ready: ['in_preparation'],
+            ready: withoutRecipe.length
+              ? ['pending', 'in_preparation']
+              : ['in_preparation'],
             delivered: ['ready'],
             revert: ['in_preparation', 'ready'],
           };
           if (!allowedFrom[action].includes(ticket.status)) {
             return previewError(
               `Ticket #${ticketId}`,
-              `No se puede aplicar ${action} sobre un ticket en ${ticket.status}.`,
+              `No se puede aplicar ${action} sobre un ticket en ${ticket.status}. Mira su estado con list_kitchen_tickets.`,
             );
           }
-          if (action === 'start') {
-            const verification =
-              await kitchenFireService.getTicketVerification(ticketId);
-            const withoutRecipe = (verification.items ?? [])
-              .filter((item: any) => !item.has_active_recipe)
-              .map((item: any) => item.product_name);
-            if (withoutRecipe.length) {
-              return previewError(
-                `Ticket #${ticketId}`,
-                `KITCHEN_TICKET_NO_RECIPE: estos platos no tienen receta activa: ${withoutRecipe.join('; ')}. Adjunta la receta primero o marca delivered directo.`,
-              );
-            }
+          if (action === 'start' && withoutRecipe.length) {
+            return previewError(
+              `Ticket #${ticketId}`,
+              `KITCHEN_TICKET_NO_RECIPE: estos platos no tienen receta activa: ${withoutRecipe.join('; ')}. ${NO_RECIPE_WAY_OUT}`,
+            );
           }
           const dishNames = ((ticket as any).items ?? [])
             .map(
@@ -917,14 +948,17 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             domain: 'kitchen',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'KITCHEN_TICKET_NOT_FOUND') {
             return previewError(
               'Transición de ticket',
-              `El ticket #${ticketId} no existe en esta tienda.`,
+              `El ticket #${ticketId} no existe en esta tienda. Elige uno con list_kitchen_tickets.`,
             );
           }
-          return previewError('Transición de ticket', info.message);
+          return previewError(
+            'Transición de ticket',
+            `${info.message} Mira la comanda con list_kitchen_tickets.`,
+          );
         }
       },
       handler: async (args, context) => {
@@ -961,6 +995,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           } else {
             return guidedError(
               `action "${action}" inválida. Usa start, ready, delivered o revert.`,
+              'Elige una de esas acciones según el estado de la comanda.',
             );
           }
           return JSON.stringify({
@@ -968,9 +1003,14 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             ticket_id: ticketId,
             from: seen,
             action,
+            ...(await readBack(
+              () => kitchenFireService.findTicketById(ticketId),
+              (fresh) => ({ estado: fresh.status }),
+              'list_kitchen_tickets',
+            )),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === 'KITCHEN_TICKET_NOT_FOUND') {
             return guidedError(
               `El ticket #${ticketId} no existe en esta tienda.`,
@@ -980,12 +1020,12 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           if (info.code === 'KITCHEN_TICKET_NO_RECIPE') {
             return guidedError(
               `KITCHEN_TICKET_NO_RECIPE: ${info.message}`,
-              'Adjunta la receta activa a los platos del ticket o marca delivered directo.',
+              NO_RECIPE_WAY_OUT,
             );
           }
           return guidedError(
             `No pude mover el ticket: ${info.message}`,
-            'Repite list_kitchen_tickets para ver el estado actual y reintenta.',
+            'Revisa con list_kitchen_tickets en qué estado quedó antes de repetir nada.',
           );
         }
       },

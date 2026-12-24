@@ -6,6 +6,7 @@ import {
   MenuFilterService,
   DEFAULT_ON_PANEL_KEYS,
   ADMINISTRATION_PERMISSION_ROUTES,
+  PANEL_UI_NO_ACCESS_ROUTE,
 } from './menu-filter.service';
 import { AuthFacade } from '../store/auth/auth.facade';
 import { SubscriptionAccessService } from './subscription-access.service';
@@ -184,7 +185,9 @@ describe('MenuFilterService.diagnose', () => {
       panel_ui: { STORE_ADMIN: { inventory: false } },
     });
     authFacade.isModuleVisible.and.returnValue(false);
-    expect(service.diagnose(item()).blockedBy).toBe('store_panel_ui');
+    const result = service.diagnose(item());
+    expect(result.blockedBy).toBe('store_panel_ui');
+    expect(result.fixPath).toBe('/admin/settings/general/negocio?ajuste=modulos-tienda');
   });
 
   it('detecta el bloqueo por store_type', () => {
@@ -2207,7 +2210,11 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     settings_security: false,
   };
 
+  let userPermissions$: BehaviorSubject<string[]>;
+
   beforeEach(() => {
+    // Permissions of a store admin (seed).
+    userPermissions$ = new BehaviorSubject(['store:analytics:read', 'store:security:read']);
     visibleModules$ = new BehaviorSubject<string[]>([]);
     panelUi$ = new BehaviorSubject<Record<string, boolean>>({});
     settings$ = new BehaviorSubject<Record<string, any>>({ general: { store_type: 'hybrid' } });
@@ -2220,8 +2227,8 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
       userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }), activeFiscalAreas$: of([]),
       // A store admin holds store:analytics:read (seed), so the Analíticas
       // children's `permissionAnyOf` (C5 r2 H5) never decides here.
-      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: of(['store:analytics:read']),
-      fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
+      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: userPermissions$.asObservable(),
+      fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]), fiscalStatus: signal(null),
       storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('hybrid'),
       currentAppPanelUi: panelUiState,
       selectedAppType: signal<string | null>('STORE_ADMIN'),
@@ -2254,6 +2261,14 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
   it('Configuración bloqueada al usuario: no aparece en el menú', async () => {
     setUserPanel(settingsBlocked);
     expect(await labels()).toEqual(['Analíticas']);
+  });
+
+  it('Seguridad (QUI-1228): sin su permiso no se ofrece; lo demás sigue igual', async () => {
+    setUserPanel(allowed);
+    const before = await childLabels('Configuración');
+    userPermissions$.next(['store:analytics:read']);
+    expect(before).toContain('Seguridad');
+    expect(await childLabels('Configuración')).toEqual(before.filter((label) => label !== 'Seguridad'));
   });
 
   it('Configuración permitida: sigue visible con sus hijos activos', async () => {
@@ -2314,5 +2329,88 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     setUserPanel(settingsBlocked);
     const configFirst = [realEntry('Configuración'), realEntry('Analíticas')];
     expect(service.firstActiveModuleRoute(configFirst)).toBe('/admin/analytics/overview');
+  });
+
+  describe('QUI-1228: Cajas pasa de Configuración a Finanzas sin cambiar quién la ve', () => {
+    const ROUTE = '/admin/cash-registers';
+    /** The entry as it was before the move: a plain child of Configuración. */
+    const treeBefore = (): MenuItem[] => {
+      const settings = realEntry('Configuración');
+      const finanzas = realEntry('Finanzas');
+      return [
+        { ...finanzas, children: finanzas.children!.filter((child) => child.route !== ROUTE) },
+        {
+          ...settings,
+          children: [
+            ...settings.children!,
+            { label: 'Caja Registradora', icon: 'circle', route: ROUTE },
+          ],
+        },
+      ];
+    };
+    const treeNow = (): MenuItem[] => [realEntry('Finanzas'), realEntry('Configuración')];
+    const verdict = async (items: MenuItem[]) => {
+      const groups = await firstValueFrom(service.filterMenuItems(items).pipe(take(1)));
+      return {
+        inMenu: groups.some((group) => group.children?.some((child) => child.route === ROUTE)),
+        // Same steps as `panelUiGuard` for the panel layers.
+        opensByUrl:
+          owner ||
+          (!service.closedByOptOutPanel(ROUTE, items) &&
+            service.diagnoseModule('settings_cash_registers', items).visible),
+      };
+    };
+    const panel = (settings?: boolean, cash?: boolean): Record<string, boolean> => ({
+      ...(settings === undefined ? {} : { settings }),
+      ...(cash === undefined ? {} : { settings_cash_registers: cash }),
+    });
+
+    it('menú y enlace directo dan lo mismo que antes en todas las combinaciones', async () => {
+      const values = [undefined, true, false];
+      let shown = 0;
+      let hidden = 0;
+      for (const isOwner of [false, true])
+        for (const storeType of ['hybrid', 'online'])
+          for (const userSettings of values)
+            for (const userCash of values)
+              for (const storeSettings of values)
+                for (const storeCash of values) {
+                  owner = isOwner;
+                  setUserPanel(panel(userSettings, userCash));
+                  const store = {
+                    general: { store_type: storeType },
+                    panel_ui: { STORE_ADMIN: panel(storeSettings, storeCash) },
+                  };
+                  settings$.next(store);
+                  settingsState.set(store);
+                  const before = await verdict(treeBefore());
+                  const now = await verdict(treeNow());
+                  expect(now)
+                    .withContext(JSON.stringify({ isOwner, storeType, userSettings, userCash, storeSettings, storeCash }))
+                    .toEqual(before);
+                  if (now.inMenu) shown++;
+                  else hidden++;
+                }
+      expect(shown).toBeGreaterThan(0);
+      expect(hidden).toBeGreaterThan(0);
+    });
+
+    it('Vexi encuentra el módulo por su nombre nuevo y por el viejo', () => {
+      expect(resolveStoreModule('Cajas')?.key).toBe('settings_cash_registers');
+      expect(resolveStoreModule('Caja Registradora')?.key).toBe('settings_cash_registers');
+      expect(resolveStoreModule('caja')?.key).toBe('settings_cash_registers');
+    });
+
+    it('quien solo tiene Cajas la ve en Finanzas, sin ningún otro módulo del grupo', async () => {
+      setUserPanel({ settings: true, settings_cash_registers: true });
+      const groups = await firstValueFrom(service.filterMenuItems([realEntry('Finanzas')]).pipe(take(1)));
+      expect(groups.map((group) => group.children?.map((child) => child.label))).toEqual([['Cajas']]);
+    });
+
+    it('con Configuración apagada no aparece, no abre por enlace y no es el primer módulo', async () => {
+      setUserPanel({ settings: false, settings_cash_registers: true });
+      expect(await verdict(treeNow())).toEqual({ inMenu: false, opensByUrl: false });
+      expect(service.firstActiveModuleRoute(treeNow())).toBe(PANEL_UI_NO_ACCESS_ROUTE);
+    });
   });
 });

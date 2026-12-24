@@ -84,6 +84,8 @@ export type AssistantConnectionStatus =
 export interface AssistantGmailCode {
   available: boolean;
   code: string | null;
+  /** Google confirmation link, only when the Gmail mail brought no code. */
+  link?: string | null;
   expires_at: string | null;
 }
 

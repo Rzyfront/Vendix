@@ -7,6 +7,7 @@ import { VexFiscalAuditService } from '../../../domains/store/vex/services/vex-f
 import { AI_FISCAL_WRITE_APPLIED } from '../../../domains/store/vex/services/vex-fiscal-audit.labels';
 import { AIToolRegistry } from '../ai-tool-registry';
 import { FISCAL_WRITE_APPLIED_EVENT } from '../fiscal-write-applied.event';
+import { createFiscalTools } from './fiscal.tools';
 import { createFiscalVexTools } from './fiscal-vex.tools';
 
 /**
@@ -179,6 +180,10 @@ function build(over: { gate?: any; obligation?: any } = {}) {
   };
   const registry = new AIToolRegistry(confirmations as any, events);
   registry.registerMany(createFiscalVexTools(deps as any));
+  // The read that shows the pending items today.
+  registry.registerMany(
+    createFiscalTools({} as any).filter((t) => t.name === 'get_fiscal_overview'),
+  );
   return { deps, registry, confirmations, audit: created };
 }
 
@@ -232,6 +237,16 @@ describe('get_fiscal_wizard_pending_items · «¿qué me falta para facturar?»'
       expect(answer.summary).toBe('Te faltan 1 paso(s) para poder facturar: Certificado digital.');
     }));
 
+  it('corta la lista de pendientes y dice el total real', () =>
+    scope(async () => {
+      const { registry } = build();
+      const answer = await read(registry, 'get_fiscal_wizard_pending_items', { limit: 1 });
+      expect(answer.areas.flatMap((a: any) => a.items)).toHaveLength(1);
+      expect(answer.total).toBe(WIZARD_LIST.invoicing.length + WIZARD_LIST.accounting.length);
+      expect(answer.has_more).toBe(true);
+      expect(answer.aviso).toMatch(/offset=1/);
+    }));
+
   it('no escribe, no pide confirmación y no muestra ids ni claves internas', () =>
     scope(async () => {
       const { deps, registry, confirmations, audit } = build();
@@ -252,6 +267,8 @@ describe('get_fiscal_wizard_pending_items · «¿qué me falta para facturar?»'
         can_invoice: true,
         summary: 'Nada bloquea la facturación electrónica según el asistente.',
         areas: [],
+        total: 0,
+        has_more: false,
       });
     }));
 
@@ -268,7 +285,14 @@ describe('get_fiscal_wizard_pending_items · «¿qué me falta para facturar?»'
         { organization_id: 2, store_id: 7 },
         expect.objectContaining({ document: 'invoice' }),
       );
-      expect(answer).toEqual({ can_invoice: false, plan_notice: notice, summary: notice, areas: [] });
+      expect(answer).toEqual({
+        can_invoice: false,
+        plan_notice: notice,
+        summary: notice,
+        areas: [],
+        total: 0,
+        has_more: false,
+      });
       expect(answer.summary).not.toMatch(/Nada bloquea/);
       expect(writeCalls(deps)).toBe(0);
       expect(confirmations.issue).not.toHaveBeenCalled();
@@ -394,6 +418,107 @@ describe('configure_withholding_and_ica · vista previa, confirmación y plan', 
         irreversible: false,
       });
     }));
+
+  describe('concepto que sigue la tabla oficial (QUI-1208)', () => {
+    // Propio 2,5 % desde 27 UVT; oficial 3 % desde 10.
+    const FOLLOWER = {
+      ...CONCEPT,
+      code: 'RF-COMPRAS',
+      name: 'Compras',
+      rate: '0.02500',
+      min_uvt_threshold: '27.00',
+      withholding_type: 'retefuente',
+      applies_to: 'purchase',
+      official_code: 'COMPRAS',
+      official: { name: 'Compras', rate: 0.03, min_uvt_threshold: 10 },
+    };
+    const TOOL = 'configure_withholding_and_ica';
+    const setup = (concept: Record<string, unknown> = FOLLOWER) => {
+      const built = build();
+      built.deps.withholdingTaxService.findAllConcepts.mockResolvedValue([concept] as any);
+      built.deps.withholdingTaxService.updateConcept.mockImplementation(
+        async (_id: number, dto: any) => ({ ...concept, official: undefined, ...dto }),
+      );
+      return built;
+    };
+
+    it.each([
+      [2.5, '2.5 %', 0.025],
+      [4, '4 %', 0.04],
+    ])('«ponla en %s %%» parte de la oficial, avisa y deja de seguirla', (rate_percent, to, rate) =>
+      scope(async () => {
+        const { deps, registry } = setup();
+        const args = { concept_code: 'RF-COMPRAS', rate_percent };
+        const { preview } = await proposal(registry, TOOL, args);
+        expect(preview.changes).toEqual([
+          { field: 'rate', label: 'Tarifa', from: '3 %', to },
+          // No se pidió, pero al soltar la tabla vuelve la base propia.
+          { field: 'min_uvt_threshold', label: 'Base mínima (UVT)', from: 10, to: 27 },
+        ]);
+        expect(preview.message).toContain('deja de seguirla');
+
+        const answer = await apply(registry, TOOL, args);
+        expect(deps.withholdingTaxService.updateConcept).toHaveBeenCalledWith(
+          41,
+          { rate },
+          { unfollow_official: true },
+        );
+        expect(answer.concept).toMatchObject({ rate: to, min_uvt_threshold: 27 });
+      }),
+    );
+
+    it('pedir la tarifa oficial que ya rige no cambia nada', () =>
+      scope(async () => {
+        const { registry } = setup();
+        const { preview } = await proposal(registry, TOOL, {
+          concept_code: 'RF-COMPRAS',
+          rate_percent: 3,
+        });
+        expect(preview.status).toBe('error');
+        expect(preview.message).toContain('ya tiene esos valores');
+      }));
+
+    it('cambiar el nombre repitiendo la tarifa vigente sigue la tabla', () =>
+      scope(async () => {
+        const { deps, registry } = setup();
+        const args = { concept_code: 'RF-COMPRAS', name: 'Compras 2027', rate_percent: 3 };
+        const { preview } = await proposal(registry, TOOL, args);
+        expect(preview.message).not.toContain('tabla oficial');
+        const answer = await apply(registry, TOOL, args);
+        expect(deps.withholdingTaxService.updateConcept).toHaveBeenCalledWith(41, {
+          name: 'Compras 2027',
+        });
+        expect(answer.concept).toMatchObject({ rate: '3 %', min_uvt_threshold: 10 });
+      }));
+
+    it('al soltarla guarda también lo pedido que coincide con el oficial', () =>
+      scope(async () => {
+        const { deps, registry } = setup();
+        await apply(registry, TOOL, {
+          concept_code: 'RF-COMPRAS',
+          rate_percent: 4,
+          min_uvt_threshold: 10,
+        });
+        expect(deps.withholdingTaxService.updateConcept).toHaveBeenCalledWith(
+          41,
+          { rate: 0.04, min_uvt_threshold: 10 },
+          { unfollow_official: true },
+        );
+      }));
+
+    it('si el valor oficial ya no rige, compara con el propio y también avisa', () =>
+      scope(async () => {
+        const { registry } = setup({ ...FOLLOWER, official: null });
+        const { preview } = await proposal(registry, TOOL, {
+          concept_code: 'RF-COMPRAS',
+          rate_percent: 4,
+        });
+        expect(preview.changes).toEqual([
+          { field: 'rate', label: 'Tarifa', from: '2.5 %', to: '4 %' },
+        ]);
+        expect(preview.message).toContain('deja de seguirla');
+      }));
+  });
 
   it('un código nuevo con sus datos se crea; sin datos, se explica qué falta y no escribe', () =>
     scope(async () => {
@@ -567,7 +692,7 @@ describe('record_fiscal_payment_or_evidence · período y obligación reales', (
         ...PAYMENT,
         paid_at: '2999-01-01',
       });
-      expect(future.preview.message).toBe('La fecha del pago no puede ser futura.');
+      expect(future.preview.message).toMatch(/^La fecha del pago no puede ser futura\./);
       const before = await proposal(registry, 'record_fiscal_payment_or_evidence', {
         ...PAYMENT,
         paid_at: '2026-08-31',

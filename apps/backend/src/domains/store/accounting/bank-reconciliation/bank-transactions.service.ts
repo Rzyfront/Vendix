@@ -6,6 +6,8 @@ import { QueryBankTransactionDto } from './dto/query-bank-transaction.dto';
 import { BankAccountsService } from './bank-accounts.service';
 import { StatementParserFactory } from './parsers/statement-parser.factory';
 import { Prisma } from '@prisma/client';
+import { BankReconciliationAccessService } from './bank-reconciliation-access.service';
+import { BankStatementsService, StatementOptions } from './bank-statements.service';
 
 @Injectable()
 export class BankTransactionsService {
@@ -15,6 +17,9 @@ export class BankTransactionsService {
     private readonly prisma: StorePrismaService,
     private readonly bank_accounts_service: BankAccountsService,
     private readonly statement_parser_factory: StatementParserFactory,
+    // QUI-1330: flujo nuevo, detrás del interruptor por tienda.
+    private readonly access: BankReconciliationAccessService,
+    private readonly statements: BankStatementsService,
   ) {}
 
   async findAll(query: QueryBankTransactionDto) {
@@ -30,7 +35,8 @@ export class BankTransactionsService {
     } = query;
 
     // QUI-1061 — valida visibilidad de la cuenta bancaria en el contexto actual.
-    await this.bank_accounts_service.findOne(bank_account_id);
+    const account = await this.bank_accounts_service.findOne(bank_account_id);
+    const own_lines = await this.ownLinesFilter(account);
 
     const skip = ((page || 1) - 1) * (limit || 50);
     const take = limit || 50;
@@ -56,6 +62,7 @@ export class BankTransactionsService {
           { counterparty: { contains: search, mode: 'insensitive' as const } },
         ],
       }),
+      ...(own_lines && { AND: [own_lines] }),
     };
 
     const [data, total] = await Promise.all([
@@ -98,10 +105,21 @@ export class BankTransactionsService {
     bank_account_id: number,
     file: Buffer,
     filename: string,
+    raw_column_mapping?: string,
+    options?: StatementOptions,
   ) {
     const account = await this.bank_accounts_service.findOne(bank_account_id);
     if (account.can_edit === false) {
       throw new VendixHttpException(ErrorCodes.BANK_ACCOUNT_ORG_MANAGED);
+    }
+    if (await this.access.isEnabled()) {
+      return this.statements.import(
+        account,
+        file,
+        filename,
+        raw_column_mapping,
+        options,
+      );
     }
 
     let column_mapping: any = undefined;
@@ -166,8 +184,34 @@ export class BankTransactionsService {
     };
   }
 
-  async previewImport(bank_account_id: number, file: Buffer, filename: string) {
+  /** QUI-1330: pide a la IA la lectura de un formato que no reconocemos. */
+  async startAiReading(
+    bank_account_id: number,
+    file: Buffer,
+    filename: string,
+    options?: StatementOptions,
+  ) {
     const account = await this.bank_accounts_service.findOne(bank_account_id);
+    return this.statements.startAiReading(account, file, filename, options);
+  }
+
+  async previewImport(
+    bank_account_id: number,
+    file: Buffer,
+    filename: string,
+    raw_column_mapping?: string,
+    options?: StatementOptions,
+  ) {
+    const account = await this.bank_accounts_service.findOne(bank_account_id);
+    if (await this.access.isEnabled()) {
+      return this.statements.preview(
+        account,
+        file,
+        filename,
+        raw_column_mapping,
+        options,
+      );
+    }
 
     let column_mapping: any = undefined;
     if (account.column_mapping) {
@@ -214,6 +258,41 @@ export class BankTransactionsService {
     };
   }
 
+  // ─── QUI-1330 · detrás del interruptor por tienda ──────────────────
+
+  private async ownLinesFilter(
+    account: Awaited<ReturnType<BankAccountsService['findOne']>>,
+  ): Promise<Prisma.bank_transactionsWhereInput | null> {
+    if (!(await this.access.isEnabled())) return null;
+    const policy = await this.access.policy();
+    return (await this.access.isResponsible(account, policy))
+      ? null
+      : this.access.ownLinesWhere(policy.store_id);
+  }
+
+  /** Con el bloqueo de la conciliación: no borra lo que otra persona cruza. */
+  private async removeUnmatched(
+    id: number,
+    bank_account_id: number,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.$queryRaw`SELECT id FROM bank_accounts WHERE id = ${bank_account_id} FOR NO KEY UPDATE`;
+      const { count } = await tx.bank_transactions.deleteMany({
+        where: {
+          id,
+          bank_account_id,
+          is_reconciled: false,
+          bank_reconciliation_matches: { none: {} },
+        },
+      });
+      if (count === 0) {
+        throw new VendixHttpException(
+          ErrorCodes.BANK_TRANSACTION_ALREADY_RECONCILED,
+        );
+      }
+    });
+  }
+
   async remove(id: number) {
     const transaction = await this.prisma.bank_transactions.findFirst({
       where: { id },
@@ -226,7 +305,12 @@ export class BankTransactionsService {
     const account = await this.bank_accounts_service.findOne(
       transaction.bank_account_id,
     );
-    if (account.can_edit === false) {
+    const enabled = await this.access.isEnabled();
+    if (
+      account.can_edit === false ||
+      (enabled &&
+        !(await this.access.isResponsible(account, await this.access.policy())))
+    ) {
       throw new VendixHttpException(ErrorCodes.BANK_ACCOUNT_ORG_MANAGED);
     }
 
@@ -238,9 +322,13 @@ export class BankTransactionsService {
 
     const bank_account_id = transaction.bank_account_id;
 
-    await this.prisma.bank_transactions.delete({
-      where: { id },
-    });
+    if (enabled) {
+      await this.removeUnmatched(id, bank_account_id);
+    } else {
+      await this.prisma.bank_transactions.delete({
+        where: { id },
+      });
+    }
 
     // Recalculate balance
     await this.bank_accounts_service.updateBalance(bank_account_id);

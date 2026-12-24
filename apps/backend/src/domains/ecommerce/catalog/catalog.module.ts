@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { CatalogController } from './catalog.controller';
 import { CatalogService } from './catalog.service';
+import { CatalogCopyService } from './catalog-copy.service';
 import { ServicePlanPublicService } from './service-plan-public.service';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { ProductsModule } from '../../store/products/products.module';
@@ -25,7 +26,7 @@ import { BusinessHoursService } from '../../store/reservations/business-hours/bu
   controllers: [CatalogController],
   // BusinessHoursService only needs the store Prisma (global): the store hours the
   // public plan quote checks (SERVICE_PLAN_028), same as the scheduling module.
-  providers: [CatalogService, ServicePlanPublicService, BusinessHoursService],
+  providers: [CatalogService, CatalogCopyService, ServicePlanPublicService, BusinessHoursService],
   exports: [CatalogService],
 })
 export class CatalogModule {}

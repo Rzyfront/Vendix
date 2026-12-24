@@ -357,10 +357,10 @@ export function remaindersByPayment(
 }
 
 /** Reembolsos cuyo dinero ya salió. */
-export function returnedRefunds(order: {
+export function returnedRefunds<R extends Omit<EmptiedRefund, 'refund_items'>>(order: {
   payments?: ReadonlyArray<EmptiedPayment> | null;
-  refunds?: ReadonlyArray<EmptiedRefund> | null;
-}): EmptiedRefund[] {
+  refunds?: ReadonlyArray<R> | null;
+}): R[] {
   return (order.refunds ?? []).filter(
     (r) => RETURNED_REFUND_STATES.has(r.state ?? '') && !isRefundOfVoidedPayment(r, order.payments),
   );
@@ -378,7 +378,7 @@ export function retainedMoney(order: {
   total_paid?: Money;
   cartera_abonos?: Money;
   payments?: ReadonlyArray<EmptiedPayment> | null;
-  refunds?: ReadonlyArray<EmptiedRefund> | null;
+  refunds?: ReadonlyArray<Omit<EmptiedRefund, 'refund_items'>> | null;
 }): Prisma.Decimal {
   const settled = (order.payments ?? [])
     .filter((p) => SETTLED_STATES.has(p.state))

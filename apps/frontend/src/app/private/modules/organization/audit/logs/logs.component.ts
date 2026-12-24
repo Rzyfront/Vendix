@@ -154,16 +154,14 @@ export class LogsComponent implements OnInit {
       options: [{ value: '', label: 'Todas las acciones' }, ...this.actions],
     },
     {
-      key: 'from_date',
-      label: 'Desde',
-      type: 'date',
-      helpText: 'Fecha inicial del evento',
-    },
-    {
-      key: 'to_date',
-      label: 'Hasta',
-      type: 'date',
-      helpText: 'Fecha final del evento',
+      key: 'event_date',
+      label: 'Fecha del evento',
+      type: 'date-range',
+      startKey: 'from_date',
+      endKey: 'to_date',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
   ];
 

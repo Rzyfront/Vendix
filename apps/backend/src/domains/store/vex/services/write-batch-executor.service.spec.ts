@@ -10,6 +10,7 @@ import {
   AI_WRITE_BATCH_EXECUTED,
   BATCH_STEP_MESSAGES,
 } from './write-batch-executor.service';
+import { toolPreviewHash } from '../../../../ai-engine/tools/ai-tool-registry';
 import { writeBatchArgsHash } from './write-batch.service';
 
 describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () => {
@@ -55,9 +56,13 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
   function build(
     opts: {
       steps?: any[];
+      createdAt?: Date;
+      previewForConsent?: jest.Mock;
       claimCount?: number;
       behaviors?: Record<string, Behavior>;
       compensate?: Record<string, any>;
+      /** Tools that set aside their own stale rows. */
+      revalidatesRows?: string[];
       persistThrowsOnRunning?: boolean;
       auditThrows?: boolean;
       /** The handler (registry `executeTool`) throws this for the tool. */
@@ -80,6 +85,7 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       goal: 'Subir precios',
       status: 'proposed',
       steps,
+      created_at: opts.createdAt ?? new Date(),
     };
     let claimed = false;
     let threw = false;
@@ -121,8 +127,13 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     });
     const registry = {
       canonicalName: (n: string) => n,
-      get: jest.fn((n: string) => ({ name: n, compensate: opts.compensate?.[n] })),
+      get: jest.fn((n: string) => ({
+        name: n,
+        compensate: opts.compensate?.[n],
+        revalidatesRows: opts.revalidatesRows?.includes(n),
+      })),
       executeTool,
+      previewForConsent: opts.previewForConsent ?? jest.fn(),
     } as any;
     const confirmations = { issue: jest.fn().mockResolvedValue('tok') } as any;
     const planState = {
@@ -160,6 +171,7 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
         : jest.fn().mockResolvedValue(undefined),
     } as any;
     const access = { consumeAIQuota: jest.fn().mockResolvedValue(undefined) } as any;
+    const events = { emit: jest.fn() } as any;
     const service = new WriteBatchExecutorService(
       prisma,
       batches,
@@ -169,9 +181,11 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       activity,
       audit,
       access,
+      events,
     );
     return {
       service,
+      events,
       updateMany,
       batches,
       executeTool,
@@ -202,6 +216,106 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
   };
   const statuses = (h: ReturnType<typeof build>) =>
     finalWrite(h).data.steps.map((s: any) => s.status);
+
+  describe('the chat goes on after the decision', () => {
+    const announced = [
+      ['ai.vex.batch_decided', { batch_id: 'b1', conversation_id: 9 }],
+    ];
+
+    it('announces an approval once, before the first change runs', async () => {
+      const h = build();
+      h.executeTool.mockImplementation(async () => {
+        expect(h.events.emit.mock.calls).toEqual(announced);
+        return '{"summary":"Listo"}';
+      });
+      await approve(h);
+      expect(h.executeTool).toHaveBeenCalledTimes(3);
+      expect(h.events.emit.mock.calls).toEqual(announced);
+    });
+
+    it('announces a cancellation, and nothing for a repeated click', async () => {
+      const h = build();
+      await run(() => h.service.reject({ batchId: 'b1', userId: USER }));
+      expect(h.events.emit.mock.calls).toEqual(announced);
+      const late = build({ claimCount: 0 });
+      await approve(late);
+      await run(() => late.service.reject({ batchId: 'b1', userId: USER }));
+      expect(late.events.emit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a card that waited while the person was away', () => {
+    const OLD = new Date(Date.now() - 5 * 60 * 60 * 1000);
+    const preview = { status: 'ok', target: 't', changes: [] };
+    const steps = () =>
+      [1, 2].map((n) => mkStep(n, { preview_hash: toolPreviewHash(preview) }));
+
+    it('runs when every selected step still shows what is being approved', async () => {
+      const previewForConsent = jest.fn().mockResolvedValue({ preview });
+      const h = build({ steps: steps(), createdAt: OLD, previewForConsent });
+      await approve(h, ['s1']);
+      expect(previewForConsent).toHaveBeenCalledTimes(1);
+      expect(h.executeTool).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      [
+        'the data changed',
+        jest.fn().mockResolvedValue({ preview: { ...preview, target: 'otro' } }),
+      ],
+      [
+        'the change is no longer allowed',
+        jest
+          .fn()
+          .mockRejectedValue(new VendixHttpException(ErrorCodes.AI_AGENT_004)),
+      ],
+    ])('applies nothing and expires when %s', async (_case, previewForConsent) => {
+      const h = build({ steps: steps(), createdAt: OLD, previewForConsent });
+      const res = await approve(h);
+      expect(res.replayed).toBe(true);
+      expect(h.executeTool).not.toHaveBeenCalled();
+      expect(h.updateMany).toHaveBeenCalledTimes(1);
+      expect(h.updateMany.mock.calls[0][0]).toMatchObject({
+        where: { id: 'b1', status: 'proposed' },
+        data: {
+          status: 'expired',
+          summary: { applied: 0, message: BATCH_STEP_MESSAGES.stale },
+        },
+      });
+    });
+
+    it('una lista que aparta sola lo que cambió no vence completa; lo demás sí se compara', async () => {
+      const previewForConsent = jest
+        .fn()
+        .mockResolvedValue({ preview: { ...preview, target: 'otro' } });
+      const opts = { createdAt: OLD, previewForConsent, revalidatesRows: ['tool1'] };
+      const list = build({ ...opts, steps: steps() });
+      await approve(list, ['s1']);
+      expect(list.executeTool).toHaveBeenCalledTimes(1);
+      expect(previewForConsent).not.toHaveBeenCalled();
+
+      const mixed = build({ ...opts, steps: steps() });
+      await approve(mixed);
+      expect(previewForConsent).toHaveBeenCalledTimes(1);
+      expect(mixed.executeTool).not.toHaveBeenCalled();
+    });
+
+    it('keeps the card when the check itself could not run', async () => {
+      const h = build({
+        steps: steps(),
+        createdAt: OLD,
+        previewForConsent: jest.fn().mockRejectedValue(new Error('db down')),
+      });
+      await expect(approve(h)).rejects.toThrow('db down');
+      expect(h.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('a recent card is not checked again', async () => {
+      const h = build();
+      await approve(h);
+      expect(h.executeTool).toHaveBeenCalledTimes(3);
+    });
+  });
 
   it('approves 3 steps in order and says "Se aplicaron los 3 cambios."', async () => {
     const h = build();
@@ -553,6 +667,45 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       h.access.consumeAIQuota.mockRejectedValue(new Error('redis down'));
       await expect(approve(h)).resolves.toMatchObject({ replayed: false });
       expect(h.audit.log).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('nothing could be saved', () => {
+    const failedWith = async (output: string) => {
+      const h = build();
+      h.executeTool.mockResolvedValue(output);
+      h.planState.applyDurableEffect.mockImplementation(
+        async (_input: any, dispatch: () => Promise<string>) => ({
+          output: await dispatch(),
+          result: { status: 'recoverable_error', effect_status: 'not_applied' },
+        }),
+      );
+      await approve(h, ['s1']);
+      const [step] = finalWrite(h).data.steps;
+      expect(step.status).toBe('failed');
+      return step.error as string;
+    };
+    const refused = (error: string) =>
+      JSON.stringify({ error, error_code: 'NOT_APPLIED' });
+
+    it('tells the reason the tool gave', async () => {
+      const reason = 'No se guardó nada. 105: La 105 tiene reservas asignadas.';
+      expect(await failedWith(refused(reason))).toBe(reason);
+    });
+
+    it('cuts a very long reason', async () => {
+      const shown = await failedWith(refused('x'.repeat(5000)));
+      expect(shown).toHaveLength(600);
+      expect(shown.endsWith('…')).toBe(true);
+    });
+
+    it.each([
+      JSON.stringify({ error: 'column "x" does not exist', error_code: 'SYS_1' }),
+      refused(' '),
+      'null',
+      'texto suelto',
+    ])('keeps the generic line for anything else: %s', async (output) => {
+      expect(await failedWith(output)).toBe(USER_NOTICES.apply_failed);
     });
   });
 

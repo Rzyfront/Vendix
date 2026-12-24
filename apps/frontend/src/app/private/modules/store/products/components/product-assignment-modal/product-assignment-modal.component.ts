@@ -36,6 +36,7 @@ import {
   MAX_ASSIGN_PRODUCT_IDS,
   ProductAssignmentAction,
 } from './product-assignment.types';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 export type ProductAssignmentMode = 'category' | 'brand';
 
@@ -59,6 +60,7 @@ function escapeHtml(value: string): string {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    AppImageDirective,
     FormsModule,
     ModalComponent,
     ButtonComponent,
@@ -169,7 +171,8 @@ function escapeHtml(value: string): string {
                 >
                   @if (imageOf(product); as url) {
                     <img
-                      [src]="url"
+                      [appImage]="url"
+                      display="112px"
                       [alt]="product.name"
                       class="w-full h-full object-cover"
                       style="max-width: 100%;"

@@ -52,6 +52,7 @@ import {
   TableSessionAddItem,
   SellableProductOption,
 } from '../../interfaces';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 /**
  * CP-POLLO-ARABE-727 C.4 (QUI-736) — producto del picker con la variante.
@@ -359,6 +360,7 @@ export function estimatePromotionDiscounts(
   selector: 'app-add-items-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     FormsModule,
     ModalComponent,
     ButtonComponent,
@@ -399,6 +401,8 @@ export class AddItemsModalComponent {
    * (la flecha atrás de la cabecera vuelve a la lista de categorías).
    */
   readonly searchByCategories = input(false);
+  /** QUI-1224 (36A): con el POS en tabla, los productos van en filas con código y sin fotos. */
+  readonly tableLayout = input(false);
   readonly internalLoading = signal(false);
   readonly loading = computed(() => this.loadingInput() || this.internalLoading());
 

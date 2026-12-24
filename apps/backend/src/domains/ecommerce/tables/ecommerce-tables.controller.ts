@@ -15,6 +15,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Request } from 'express';
 import { randomUUID } from 'crypto';
@@ -74,6 +75,7 @@ const DINER_KDS_MAP: Record<string, string> = {
  * `DomainResolverMiddleware` and populated in `RequestContextService`.
  */
 @Controller('ecommerce/tables')
+@UseInterceptors(ImageSizesInterceptor)
 @UseGuards(JwtAuthGuard)
 export class EcommerceTablesController {
   private readonly logger = new Logger(EcommerceTablesController.name);

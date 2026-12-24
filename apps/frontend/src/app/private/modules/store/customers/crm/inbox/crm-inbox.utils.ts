@@ -1,3 +1,5 @@
+import type { AddressPayload } from '../../../../../../shared/components';
+import type { CustomerAddressPayload } from '../../services/customers.service';
 import type {
   BadgeVariant,
   StickyHeaderTab,
@@ -324,6 +326,27 @@ export function contactPrefill(
         : { phone: conversation.contact_address }),
     ...(username ? { whatsapp_username: username } : {}),
     ...splitProfileName(conversation.contact_name),
+  };
+}
+
+/** Address typed next to a new customer, as the address book saves it. */
+export function newCustomerAddress(
+  customerId: number,
+  address: AddressPayload,
+): CustomerAddressPayload {
+  return {
+    address_line_1: address.address_line1 ?? '',
+    address_line_2: address.address_line2 ?? undefined,
+    city: address.city ?? '',
+    state: address.state_province ?? '',
+    country: address.country_code ?? '',
+    postal_code: address.postal_code ?? undefined,
+    type: 'shipping',
+    is_primary: true,
+    customer_id: customerId,
+    latitude: address.latitude != null ? String(address.latitude) : undefined,
+    longitude: address.longitude != null ? String(address.longitude) : undefined,
+    municipality_code: address.municipality_code || undefined,
   };
 }
 

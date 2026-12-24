@@ -4,6 +4,7 @@ import {
   PaymentToolDeps,
 } from './payments.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { normalizeToolResult } from '../tool-result.normalizer';
 
 /**
  * Track B paso 5 — contrato O-30 / O-31 / O-32 (POS y pagos).
@@ -15,13 +16,23 @@ import { RegisteredTool } from '../interfaces/tool.interface';
 describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / O-32 refund_payment', () => {
   const CONTEXT = { store_id: 7, organization_id: 3, user_id: 11, roles: [] };
 
-  function buildTools(overrides: {
-    paymentsService?: Record<string, any>;
-    storePaymentMethodsService?: Record<string, any>;
-  } = {}) {
+  function buildTools(
+    overrides: {
+      paymentsService?: Record<string, any>;
+      storePaymentMethodsService?: Record<string, any>;
+      sessionsService?: Record<string, any>;
+    } = {},
+  ) {
     const deps = {
       paymentsService: {
         getPaymentStatus: jest.fn(),
+        getRefundChannel: jest.fn().mockResolvedValue({
+          payment_row_id: 9,
+          order_id: 40,
+          order_number: 'ORD-40',
+          method_type: 'wompi',
+          channel: 'gateway',
+        }),
         processPayment: jest.fn(),
         processPaymentWithOrder: jest.fn(),
         refundPayment: jest.fn(),
@@ -30,6 +41,10 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       storePaymentMethodsService: {
         findOne: jest.fn(),
         ...overrides.storePaymentMethodsService,
+      } as any,
+      sessionsService: {
+        assertSessionForSales: jest.fn().mockResolvedValue(undefined),
+        ...overrides.sessionsService,
       } as any,
     } satisfies PaymentToolDeps;
     return { deps, tools: createPaymentTools(deps) };
@@ -268,6 +283,45 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       );
     });
 
+    it.each([
+      ['pending', /PENDIENTE/],
+      ['succeeded', /aplicado a la orden/],
+    ])('un cobro «%s» se dice como tal', async (status, text) => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({
+            data: { success: true, status, transactionId: 'TX-1' },
+          }),
+          getSavedPayment: jest
+            .fn()
+            .mockResolvedValue({ state: status, amount: 85000, order_id: 412, order_number: 'ORD-412' }),
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT),
+      );
+      expect(answer.resumen).toMatch(text);
+      expect(answer.quedo).toMatchObject({ estado: status, monto: 85000 });
+    });
+
+    it('un cobro rechazado por el medio no se presenta como aplicado', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({
+            success: true,
+            data: { success: false, status: 'failed', message: 'Fondos insuficientes' },
+          }),
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT),
+      );
+      expect(answer.error).toMatch(/no entró: Fondos insuficientes/);
+      expect(answer.resumen).toBeUndefined();
+    });
+
     it('handler new_order crea+cobra vía processPaymentWithOrder', async () => {
       const { tools, deps } = buildTools({
         paymentsService: {
@@ -314,6 +368,130 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       );
     });
 
+    it('sin caja abierta: lo dice en español y propone abrirla', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest
+            .fn()
+            .mockRejectedValue(
+              new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001),
+            ),
+        },
+        storePaymentMethodsService: {
+          findOne: jest.fn().mockResolvedValue(CASH_METHOD),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'create_pos_payment').handler!(
+          EXISTING_ARGS,
+          CONTEXT,
+        ),
+      );
+
+      expect(answer.error).toMatch(/caja/i);
+      expect(answer.next_step).toMatch(/¿La abro con qué base\?/);
+      expect(answer.next_step).toMatch(/open_cash_session/);
+      expect(answer.code).toBe('CASH_SESSION_REQUIRED_001');
+    });
+
+    const NEW_ORDER_ARGS = {
+      mode: 'new_order',
+      amount: 12000,
+      store_payment_method_id: 5,
+      customer_email: 'luis@correo.co',
+      customer_name: 'Luis Pérez',
+      items: [
+        {
+          product_id: 9,
+          product_name: 'Café',
+          quantity: 2,
+          unit_price: 6000,
+          total_price: 12000,
+        },
+      ],
+    };
+
+    it.each([
+      ['existing_order', EXISTING_ARGS],
+      ['new_order', NEW_ORDER_ARGS],
+    ])(
+      'preview %s: con la caja cerrada no sale tarjeta',
+      async (_mode, args) => {
+        const assertSessionForSales = jest
+          .fn()
+          .mockRejectedValueOnce(
+            new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001),
+          )
+          .mockResolvedValue(undefined);
+        const { tools } = buildTools({
+          storePaymentMethodsService: {
+            findOne: jest.fn().mockResolvedValue(CASH_METHOD),
+          },
+          sessionsService: { assertSessionForSales },
+        });
+        const { preview } = getTool(tools, 'create_pos_payment');
+
+        const closed = await preview!(args, CONTEXT);
+        expect(closed.status).toBe('error');
+        expect(closed.errorCode).toBe('CASH_SESSION_REQUIRED_001');
+        expect(closed.message).toMatch(/abre tu caja/i);
+        expect(assertSessionForSales).toHaveBeenCalledWith(11);
+
+        expect((await preview!(args, CONTEXT)).status).toBe('warning');
+      },
+    );
+
+    it.each([
+      [
+        'rechazo antes de crear la venta',
+        NEW_ORDER_ARGS,
+        ErrorCodes.CASH_SESSION_REQUIRED_001,
+        'not_applied',
+      ],
+      [
+        'pago rechazado con la orden quizá creada',
+        NEW_ORDER_ARGS,
+        ErrorCodes.PAY_VALIDATE_001,
+        'unknown',
+      ],
+      [
+        'pago rechazado de una orden que ya existía',
+        EXISTING_ARGS,
+        ErrorCodes.PAY_VALIDATE_001,
+        'not_applied',
+      ],
+      [
+        'falla de la pasarela',
+        EXISTING_ARGS,
+        ErrorCodes.PAY_PROCESSOR_001,
+        'unknown',
+      ],
+    ])(
+      '%s: dice si el cobro quedó aplicado',
+      async (_case, args, entry, effect) => {
+        const reject = jest
+          .fn()
+          .mockRejectedValue(new VendixHttpException(entry));
+        const { tools } = buildTools({
+          paymentsService: {
+            processPayment: reject,
+            processPaymentWithOrder: reject,
+          },
+          storePaymentMethodsService: {
+            findOne: jest.fn().mockResolvedValue(CASH_METHOD),
+          },
+        });
+        const answer = await getTool(tools, 'create_pos_payment').handler!(
+          args,
+          CONTEXT,
+        );
+        expect(reject).toHaveBeenCalled();
+        expect(normalizeToolResult(answer, { write: true }).effect_status).toBe(
+          effect,
+        );
+      },
+    );
+
     it('handler re-verifica el medio: si se deshabilitó, no cobra', async () => {
       const { tools, deps } = buildTools({
         storePaymentMethodsService: {
@@ -351,6 +529,28 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
   });
 
   describe('refund_payment (O-32)', () => {
+    it('no devuelve la respuesta cruda de la pasarela', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          getPaymentStatus: jest.fn().mockResolvedValue({
+            data: { status: 'succeeded' },
+          }),
+          refundPayment: jest.fn().mockResolvedValue({
+            data: { status: 'pending', gatewayResponse: { token: 'secreto' } },
+          }),
+          getRefundChannel: jest
+            .fn()
+            .mockResolvedValue({ channel: 'gateway', payment_row_id: 1 }),
+        },
+      });
+      const raw = await getTool(tools, 'refund_payment').handler!(
+        { payment_id: 'TX-100' },
+        CONTEXT,
+      );
+
+      expect(raw).not.toContain('secreto');
+    });
+
     const STATUS = {
       success: true,
       data: { status: 'succeeded', transactionId: 'TX-100', amount: 85000 },
@@ -373,6 +573,28 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       );
 
       expect(answer.error_code ?? answer.code).toBe('PAY_REFUND_USE_ORDER_FLOW');
+    });
+
+    it('D6: un pago de mostrador no llega a la tarjeta y se manda a su orden', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          getPaymentStatus: jest.fn().mockResolvedValue(STATUS),
+          getRefundChannel: jest.fn().mockResolvedValue({
+            order_id: 40,
+            order_number: 'ORD-40',
+            method_type: 'cash',
+            channel: 'order_flow',
+          }),
+        },
+      });
+      const preview = await getTool(tools, 'refund_payment').preview!(
+        { payment_id: 'TX-100' },
+        CONTEXT,
+      );
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain('ORD-40');
+      expect(preview.message).toContain('order_id 40');
+      expect(preview.message).toContain('refund_order');
     });
 
     it('preview cita cobertura y destino (total vs parcial)', async () => {
@@ -481,6 +703,42 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
         }),
         expect.objectContaining({ id: 11 }),
       );
+    });
+
+    describe('la relectura sale de la devolución guardada, no de la pasarela', () => {
+      // Wompi responde «failed» si no contesta y «cancelled» cuando sí devolvió.
+      const run = async (gatewayAfter: string, saved: unknown) => {
+        const { tools } = buildTools({
+          paymentsService: {
+            getPaymentStatus: jest
+              .fn()
+              .mockResolvedValueOnce(STATUS)
+              .mockResolvedValue({ data: { status: gatewayAfter } }),
+            refundPayment: jest.fn().mockResolvedValue({ data: { status: 'succeeded' } }),
+            getSavedRefund: jest.fn().mockResolvedValue(saved),
+          },
+        });
+        return JSON.parse(
+          await getTool(tools, 'refund_payment').handler!({ payment_id: 'TX-100' }, CONTEXT),
+        );
+      };
+
+      it.each(['failed', 'cancelled'])('pasarela en «%s»: confirma la devolución', async (after) => {
+        const answer = await run(after, { state: 'completed', amount: 85000 });
+        expect(answer.verificado).toBe(true);
+        expect(answer.quedo).toEqual({ devolucion: 'completada', monto_devuelto: 85000 });
+        expect(JSON.stringify(answer)).not.toMatch(/failed|cancelled/);
+      });
+
+      it.each([
+        ['sin fila', null],
+        ['en otro estado', { state: 'processing', amount: 85000 }],
+      ])('%s: queda sin comprobar, nunca como fallida', async (_name, saved) => {
+        const answer = await run('failed', saved);
+        expect(answer.error).toBeUndefined();
+        expect(answer.verificado).toBe(false);
+        expect(answer.nota).toMatch(/No lo repitas.*historial de reembolsos/);
+      });
     });
 
     describe('QUI-1359: solo dice «reembolsado» si la pasarela confirmó', () => {

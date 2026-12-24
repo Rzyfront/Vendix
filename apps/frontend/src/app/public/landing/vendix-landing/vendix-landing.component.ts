@@ -38,6 +38,7 @@ import { CommercialConsentService } from './commercial-consent/commercial-consen
 import { CommercialConsentBannerComponent } from './commercial-consent/commercial-consent-banner.component';
 import { SectorGuidesComponent } from '../guides/sector-guides.component';
 import { PUBLISHED_SECTOR_GUIDES, SECTOR_GUIDES_ENABLED } from '../guides/sector-guides.config';
+import { vendixDemoUrl, vendixWhatsappUrl } from '../../vendix-whatsapp';
 import { SECTOR_PAGES_ENABLED } from '../../sectors/sector-pages.config';
 import { IMPLEMENTATION_PAGE_ENABLED } from '../../implementation/implementation-page.config';
 import { COMPARISON_PAGE_ENABLED, COMPARISON_PAGE_PATH } from '../../comparisons/comparison-page.config';
@@ -192,7 +193,7 @@ const VEXI_EXAMPLES: VexiDemoExample[] = [
 
 /** Traza que aparece cuando se aprueba el registro de la factura. */
 const VEXI_OCR_APPLIED_STEPS: ToolStep[] = [
-  { id: '3c', name: 'create_stock_adjustment', status: 'done', summary: '+120 unidades · Bodega principal' },
+  { id: '3c', name: 'adjust_stock', status: 'done', summary: '+120 unidades · Bodega principal' },
 ];
 
 // Mínimo comercial publicado: sólo se usa si la API de planes no respondió.
@@ -456,12 +457,14 @@ export class VendixLandingComponent implements OnInit {
     },
   ]);
 
+  /** «Pedir una demo»: enlace real, sirve también en la portada prerenderizada. */
+  readonly demoUrl = vendixDemoUrl();
+
   // Real Social Links & Official Channels
   readonly socialLinks = {
     instagram: 'https://www.instagram.com/vendix.online/',
     tiktok: 'https://www.tiktok.com/@vendix.online',
     facebook: 'https://www.facebook.com/people/Vendix-App-Multitienda/61587350788405/',
-    whatsapp: 'https://wa.me/573234668500',
     email: 'soporte@vendix.online',
     domain: 'vendix.online',
   };
@@ -1293,11 +1296,7 @@ export class VendixLandingComponent implements OnInit {
   }
 
   openWhatsApp(customText?: string): void {
-    const text =
-      customText ||
-      'Hola, quiero conocer más de Vendix y solicitar una demostración para mi negocio.';
-    const url = `${this.socialLinks.whatsapp}?text=${encodeURIComponent(text)}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    window.open(customText ? vendixWhatsappUrl(customText) : this.demoUrl, '_blank', 'noopener,noreferrer');
   }
 
   scrollToSection(sectionId: string): void {

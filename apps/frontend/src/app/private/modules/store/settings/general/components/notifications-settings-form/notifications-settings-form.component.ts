@@ -121,7 +121,7 @@ const SUBSCRIPTION_META: Readonly<Record<string, SubscriptionMeta>> = {
   credit_installment_reminder: {
     label: 'Cuota de crédito por vencer',
     trigger:
-      'Cuando una cuota de una venta a crédito entra en un recordatorio de Configuración → Venta → Ventas a crédito.',
+      'Cuando una cuota de una venta a crédito entra en un recordatorio de Configuración → Ventas y POS → Ventas a crédito.',
     icon: 'calendar-clock',
   },
   ap_installment_due_soon: {
@@ -167,9 +167,8 @@ export class NotificationsSettingsForm implements OnInit {
   private destroyRef = inject(DestroyRef);
   readonly settings = input.required<NotificationsSettings>();
   /**
-   * The page shows «Notificaciones administrativas» right below: the hint
-   * links to it. Elsewhere (the organization store modal) there is no such
-   * section, so the hint names where to find it instead.
+   * The page shows «Notificaciones administrativas» right below, so the form
+   * links to it. Elsewhere (the organization store modal) there is no link.
    */
   readonly teamNoticesOnPage = input(true);
   /**

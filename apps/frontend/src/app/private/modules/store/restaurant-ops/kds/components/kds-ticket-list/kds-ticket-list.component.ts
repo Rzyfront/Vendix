@@ -313,7 +313,7 @@ function estimateHeight(ticket: KitchenTicket): number {
       (item.variant_label ? 16 : 0) +
       (item.notes ? 38 : 0) +
       (item.addons?.length ?? 0) * 28,
-    ticket.order?.notes?.trim() ? 172 : 118,
+    ticket.order?.notes?.trim() ? 188 : 134,
   );
 }
 

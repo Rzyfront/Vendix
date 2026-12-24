@@ -38,6 +38,7 @@ import {
   byDeliveryTurn,
   canStationDeliver,
   canToggleDish,
+  ACTION_BUTTON_CLASSES,
   DELIVERY_BUTTON_CLASSES,
   deliveryTurn,
   dishProgress,
@@ -52,6 +53,7 @@ import {
   ProductProfileProduct,
   ProductProfileRecipe,
 } from '../../../../../../../shared/components/product-profile/index';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 interface RecipeLoadState {
   status: 'idle' | 'loading' | 'ok' | 'missing' | 'error';
@@ -83,6 +85,7 @@ interface RecipeLoadState {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    AppImageDirective,
     CommonModule,
     ModalComponent,
     ButtonComponent,
@@ -354,6 +357,7 @@ export class KdsTicketDetailModalComponent {
     return ticket ? byDeliveryTurn(ticket) : [];
   });
   readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
+  readonly actionButtonClasses = ACTION_BUTTON_CLASSES;
 
   deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
     return deliveryTurn(this.ticketDisplay(), item);

@@ -46,6 +46,9 @@ import {
 import { hasTheme, onColor, themeMarkers, themeStyle } from './app-page-theme';
 import { AppPageFacts, blockConditionsMet } from './app-page-conditions';
 import { AppStayFacts, StayDetailPart, stayDetailParts } from './app-page-stay';
+import { BackgroundImageDirective } from '../../shared/directives/background-image.directive';
+import { AppImageDirective } from '../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../shared/utils/image-sizes.util';
 
 interface PlaceholderView {
   id: string;
@@ -86,7 +89,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
 @Component({
   selector: 'app-app-page-view',
   standalone: true,
-  imports: [NgTemplateOutlet, IconComponent, AppPageProductsViewComponent],
+  imports: [AppImageDirective, BackgroundImageDirective, NgTemplateOutlet, IconComponent, AppPageProductsViewComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '[class.ap-themed]': 'themed()',
@@ -422,7 +425,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
         [class.ap-hero--compact]="h.height === 'compact'"
         [class.ap-hero--auto]="h.height === 'auto'"
         [class.ap-hero--full]="h.height === 'full'"
-        [style.background-image]="heroBgCss()"
+        [appBackgroundImage]="heroBgCss()"
 
         [style.background-size]="'cover'"
         [style.background-position]="'center'"
@@ -486,7 +489,8 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
           </div>
           @if (heroShowForegroundImage() && h.image_url) {
             <img
-              [src]="h.image_url"
+              [appImage]="h.image_url"
+              display="(max-width: 799px) 94vw, 768px"
               [alt]="h.title || 'Imagen principal'"
               loading="lazy"
               class="ap-img-hero w-full rounded-2xl object-cover shadow-sm md:max-h-96"
@@ -521,7 +525,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
             [class.text-center]="blockAlign(item.block) === 'center'"
             [class.text-right]="blockAlign(item.block) === 'right'"
             [style.background-color]="blockBgColor(item.block)"
-            [style.background-image]="blockBgImage(item.block)"
+            [appBackgroundImage]="blockBgImage(item.block)"
             [style.background-size]="blockBgImage(item.block) ? 'cover' : null"
             [style.background-position]="blockBgImage(item.block) ? 'center' : null"
             [attr.data-block]="item.block.type"
@@ -584,7 +588,9 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                         @for (imgUrl of images(item.block); track $index) {
                           <div class="shrink-0 snap-start" [class]="galleryCarouselSlideClass(item.block)">
                             <img
-                              [src]="imgUrl"
+                              [appImage]="imgUrl"
+                              display="(max-width: 639px) 85vw, 50vw"
+                              [coverRatio]="galleryRatio(item.block)"
                               [alt]="titleOf(item.block) || 'Imagen de la galería'"
                               loading="lazy"
                               class="ap-img w-full rounded-xl object-cover"
@@ -624,7 +630,9 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                     >
                       @for (imgUrl of images(item.block); track $index; let first = $first) {
                         <img
-                          [src]="imgUrl"
+                          [appImage]="imgUrl"
+                          [display]="first ? '(max-width: 1119px) 94vw, 560px' : '(max-width: 1119px) 50vw, 280px'"
+                          [coverRatio]="first ? 1 : galleryRatio(item.block)"
                           [alt]="titleOf(item.block) || 'Imagen de la galería'"
                           loading="lazy"
                           class="ap-img w-full rounded-xl object-cover"
@@ -641,7 +649,9 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                     >
                       @for (imgUrl of images(item.block); track $index) {
                         <img
-                          [src]="imgUrl"
+                          [appImage]="imgUrl"
+                          display="(max-width: 1119px) 50vw, 560px"
+                          [coverRatio]="galleryRatio(item.block)"
                           [alt]="titleOf(item.block) || 'Imagen de la galería'"
                           loading="lazy"
                           class="ap-img w-full rounded-xl object-cover"
@@ -771,7 +781,8 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                     </div>
                     @if (url(text(item.block, 'image_url')); as ctaImg) {
                       <img
-                        [src]="ctaImg"
+                        [appImage]="ctaImg"
+                        [display]="IMAGE_DISPLAY.detail"
                         [alt]="titleOf(item.block) || 'Imagen de llamado a la acción'"
                         loading="lazy"
                         class="ap-img max-h-64 w-full rounded-2xl object-cover"
@@ -786,7 +797,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                     @for (m of items(item.block); track $index) {
                       <article class="ap-round flex gap-4 rounded-2xl border border-border bg-surface p-4">
                         @if (url(m['photo_url']); as photo) {
-                          <img [src]="photo" [alt]="m['name']" loading="lazy" class="h-16 w-16 shrink-0 rounded-full object-cover" />
+                          <img [appImage]="photo" display="112px" [alt]="m['name']" loading="lazy" class="h-16 w-16 shrink-0 rounded-full object-cover" />
                         }
                         <div class="min-w-0">
                           <h3 class="ap-heading text-base font-semibold text-text-primary">{{ m['name'] }}</h3>
@@ -931,7 +942,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
             @for (card of items(b); track $index) {
               <article class="ap-card ap-highlight-accent-left flex items-start gap-4 rounded-2xl border border-border bg-surface p-5">
                 @if (url(card['image_url']); as img) {
-                  <img [src]="img" [alt]="card['title'] || 'Destacado'" loading="lazy" class="ap-img h-16 w-16 shrink-0 rounded-xl object-cover" data-testid="highlight-image" />
+                  <img [appImage]="img" display="112px" [alt]="card['title'] || 'Destacado'" loading="lazy" class="ap-img h-16 w-16 shrink-0 rounded-xl object-cover" data-testid="highlight-image" />
                 } @else if (highlightIcon(card['icon']); as ic) {
                   <span class="ap-highlight-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" data-testid="highlight-icon">
                     <app-icon [name]="ic" [size]="18" />
@@ -952,7 +963,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
               @for (card of items(b); track $index) {
                 <article class="flex items-start gap-3 text-left">
                   @if (url(card['image_url']); as img) {
-                    <img [src]="img" [alt]="card['title'] || 'Destacado'" loading="lazy" class="ap-img h-12 w-12 shrink-0 rounded-xl object-cover" data-testid="highlight-image" />
+                    <img [appImage]="img" display="112px" [alt]="card['title'] || 'Destacado'" loading="lazy" class="ap-img h-12 w-12 shrink-0 rounded-xl object-cover" data-testid="highlight-image" />
                   } @else if (highlightIcon(card['icon']); as ic) {
                     <span class="ap-highlight-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" data-testid="highlight-icon">
                       <app-icon [name]="ic" [size]="18" />
@@ -980,7 +991,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                 [class.ap-highlight-accent-top]="!!blockAccent(b)"
               >
                 @if (url(card['image_url']); as img) {
-                  <img [src]="img" [alt]="card['title'] || 'Destacado'" loading="lazy" class="ap-img mb-3 aspect-[16/10] w-full rounded-xl object-cover" data-testid="highlight-image" />
+                  <img [appImage]="img" display="(max-width: 639px) 94vw, 400px" [coverRatio]="1.6" [alt]="card['title'] || 'Destacado'" loading="lazy" class="ap-img mb-3 aspect-[16/10] w-full rounded-xl object-cover" data-testid="highlight-image" />
                 }
                 @if (highlightIcon(card['icon']); as ic) {
                   <span class="ap-highlight-icon mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl" data-testid="highlight-icon">
@@ -1006,6 +1017,8 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
   `,
 })
 export class AppPageViewComponent {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   private readonly vexiPresence = inject(VexiPublicPresenceService);
   private readonly document = inject(DOCUMENT);
   private readonly sanitizer = inject(DomSanitizer);
@@ -1324,6 +1337,13 @@ export class AppPageViewComponent {
     if (ratio === '4:3') return 'aspect-[4/3]';
     if (ratio === '16:9') return 'aspect-video';
     return 'aspect-square';
+  }
+
+  /** Ancho ÷ alto del marco de `galleryAspectClass`. */
+  galleryRatio(block: AppPageBlock): number {
+    const ratio = blockEnum(block.props, 'aspect_ratio', GALLERY_ASPECTS);
+    if (ratio === '4:3') return 4 / 3;
+    return ratio === '16:9' ? 16 / 9 : 1;
   }
 
   scrollCarousel(track: HTMLElement, direction: -1 | 1): void {

@@ -35,6 +35,7 @@ import { PriceResolverService } from '../products/services/price-resolver.servic
 import { PromotionsModule } from '../promotions/promotions.module';
 import { CouponsModule } from '../coupons/coupons.module';
 import { CashRegistersModule } from '../cash-registers/cash-registers.module';
+import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import {
   CashPaymentModule,
   CashOnDeliveryPaymentModule,
@@ -64,6 +65,7 @@ import { OrderHistoryModule } from '../orders/order-history/order-history.module
 import { ScheduledOrdersModule } from '../scheduled-orders/scheduled-orders.module';
 import { ProductOptionsModule } from '../product-options/product-options.module';
 import { ServiceAllocationModule } from '../reservations/service-allocation.module';
+import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
 @Module({
   imports: [
     ResponseModule,
@@ -177,6 +179,7 @@ export class PaymentsModule implements OnModuleInit {
     private bankTransferProcessor: BankTransferProcessor,
     private wompiProcessor: WompiProcessor,
     private walletProcessor: WalletPaymentProcessor,
+    private sessionsService: SessionsService,
   ) {}
 
   onModuleInit() {
@@ -201,6 +204,12 @@ export class PaymentsModule implements OnModuleInit {
     this.toolRegistry.registerMany(
       createPaymentTools({
         paymentsService: this.paymentsService,
+        storePaymentMethodsService: this.storePaymentMethodsService,
+        sessionsService: this.sessionsService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createPaymentMethodListTools({
         storePaymentMethodsService: this.storePaymentMethodsService,
       }),
     );

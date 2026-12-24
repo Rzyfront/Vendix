@@ -20,6 +20,7 @@ import { startWith } from 'rxjs/operators';
 import {
   ButtonComponent,
   CardComponent,
+  DateRangePickerComponent,
   EmptyStateComponent,
   IconComponent,
   InputComponent,
@@ -96,6 +97,7 @@ const SOURCE_TYPE_OPTIONS: SelectorOption[] = [
     CurrencyPipe,
     ButtonComponent,
     CardComponent,
+    DateRangePickerComponent,
     EmptyStateComponent,
     IconComponent,
     InputComponent,

@@ -5,6 +5,7 @@ import { AIToolRegistry } from '../tools/ai-tool-registry';
 import { createCashRegisterTools } from '../tools/domains/cash-register.tools';
 import { createReceivablesPayablesTools } from '../tools/domains/receivables-payables.tools';
 import { createExpenseTools } from '../tools/domains/expenses.tools';
+import { createJournalVexTools } from '../tools/domains/journal-vex.tools';
 import { createAiToolboxTools } from '../tools/domains/ai-toolbox.tools';
 import type { CatalogEntry } from '../tools/bridge/api-catalog.service';
 import {
@@ -79,6 +80,7 @@ function realRegistry(): AIToolRegistry {
     createCashRegisterTools,
     createReceivablesPayablesTools,
     createExpenseTools,
+    createJournalVexTools,
     createAiToolboxTools,
   ])
     registry.registerMany(factory(deps));
@@ -160,7 +162,7 @@ describe('release playbook contract against real factories (no business executio
           gap.code === 'WRITE_PREFLIGHT_MISSING' &&
           gap.playbook_id === 'crear-producto-inventario',
       ),
-    ).toBe(true);
+    ).toBe(false);
     for (const doc of result.playbooks) {
       expect(doc.metadata.verifier_ids).toEqual([`${doc.id}:v1`]);
       expect(doc.contract.examples.map((e) => e.kind).sort()).toEqual([
@@ -233,7 +235,7 @@ describe('release playbook contract against real factories (no business executio
     expect(
       parsePlaybookMarkdown(
         editFrontmatter((f) => {
-          f.metadata.version = '1.0.1';
+          f.metadata.version = '9.9.9';
         }),
         'reponer-inventario.md',
       ).hash,

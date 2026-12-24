@@ -70,7 +70,7 @@ export interface WorkflowsToolDeps {
 
 const DOMAIN = 'workflows';
 const NOT_ADMINISTRATION =
-  'El módulo de Flujos solo está disponible para tiendas con la industria Administración.';
+  'El módulo de Flujos solo está disponible para tiendas con la industria Administración. La industria de la tienda se cambia en Configuración.';
 const MAX_LIST = 50;
 const MIN_DAYS = 7;
 const MAX_DAYS = 365;
@@ -648,7 +648,7 @@ export function createWorkflowsTools(
     context: ToolExecutionContext,
   ): Promise<string | null> {
     if (!context.store_id) {
-      return 'Sin tienda en contexto: los flujos siempre viven dentro de una tienda.';
+      return 'Sin tienda en contexto: los flujos siempre viven dentro de una tienda. Abre una tienda en el panel y vuelve a pedirlo.';
     }
     const industries = await deps.storeIndustries(context.store_id);
     return industryAllowsKey('flows', industries) ? null : NOT_ADMINISTRATION;
@@ -818,7 +818,7 @@ export function createWorkflowsTools(
       const task = detail.tasks.find((t) => t.id === taskId);
       if (!task) return NOT_FOUND_REQUEST;
       if (!PENDING_TASK.includes(task.status)) {
-        return { ok: false, error: 'Esa tarea ya fue atendida.' };
+        return { ok: false, error: 'Esa tarea ya fue atendida.', next_step: 'Mira cómo quedó con workflows_explain_instance.' };
       }
       return { ok: true, value: { detail, task } };
     }
@@ -826,6 +826,7 @@ export function createWorkflowsTools(
       return {
         ok: false,
         error: `La solicitud ${detail.reference} ya no está en curso.`,
+        next_step: 'Mira cómo terminó con workflows_explain_instance.',
       };
     }
     const wanted =
@@ -846,6 +847,7 @@ export function createWorkflowsTools(
       return {
         ok: false,
         error: `La solicitud ${detail.reference} no tiene una tarea pendiente${wanted ? ' en esa etapa' : ''}.`,
+        next_step: 'Mira la etapa actual y quién tiene la tarea con workflows_explain_instance.',
       };
     }
     if (candidates.length > 1) {
@@ -888,7 +890,7 @@ export function createWorkflowsTools(
     if (!found.ok) return found;
     const def = found.value;
     if (def.status === 'archived') {
-      return { ok: false, error: `El flujo «${def.name}» está archivado; desarchívalo antes de editarlo.` };
+      return { ok: false, error: `El flujo «${def.name}» está archivado; desarchívalo antes de editarlo.`, next_step: 'Se desarchiva en la pantalla de Flujos.' };
     }
     const draft = await deps.definitions.getDraft(def.id);
     // QUI-1258: a proposal without `entry` must not switch «No repetir» off in silence.
@@ -933,11 +935,11 @@ export function createWorkflowsTools(
     if (!found.ok) return found;
     const def = found.value;
     if (def.status === 'archived') {
-      return { ok: false, error: `El flujo «${def.name}» está archivado; desarchívalo antes de publicar.` };
+      return { ok: false, error: `El flujo «${def.name}» está archivado; desarchívalo antes de publicar.`, next_step: 'Se desarchiva en la pantalla de Flujos.' };
     }
     const draft = await deps.definitions.getDraft(def.id);
     if (!draft.definition) {
-      return { ok: false, error: `El flujo «${def.name}» no tiene borrador para publicar.` };
+      return { ok: false, error: `El flujo «${def.name}» no tiene borrador para publicar.`, next_step: 'Crea los cambios con workflows_update_draft y vuelve a pedir la publicación.' };
     }
     const result = await deps.definitions.validate(def.id);
     if (!result.valid) {
@@ -979,20 +981,20 @@ export function createWorkflowsTools(
       };
     }
     if (!def.is_enabled) {
-      return { ok: false, error: `El flujo «${def.name}» está apagado.` };
+      return { ok: false, error: `El flujo «${def.name}» está apagado.`, next_step: 'La persona lo enciende en la pantalla de Flujos.' };
     }
     const title = typeof args.title === 'string' ? args.title.trim() : '';
     if (title.length > 200) {
-      return { ok: false, error: 'El título admite máximo 200 caracteres.' };
+      return { ok: false, error: 'El título admite máximo 200 caracteres.', next_step: 'Acorta el título y vuelve a proponer la solicitud.' };
     }
     if (args.data !== undefined && args.data !== null && !isObj(args.data)) {
-      return { ok: false, error: 'data debe ser un objeto { clave_de_campo: valor }.' };
+      return { ok: false, error: 'data debe ser un objeto { clave_de_campo: valor }.', next_step: 'Las claves de los campos salen de workflows_validate_definition con el definition_id.' };
     }
     let subject: { type: string; id: number } | null = null;
     if (args.subject !== undefined && args.subject !== null) {
       const sid = isObj(args.subject) ? toPositiveInt(args.subject.id) : null;
       if (!isObj(args.subject) || typeof args.subject.type !== 'string' || sid === null) {
-        return { ok: false, error: 'subject debe ser { type, id }.' };
+        return { ok: false, error: 'subject debe ser { type, id }.', next_step: 'Envía type e id del registro, o quita subject.' };
       }
       subject = { type: args.subject.type, id: sid };
     }
@@ -1000,7 +1002,7 @@ export function createWorkflowsTools(
     if (args.location_id !== undefined && args.location_id !== null) {
       locationId = toPositiveInt(args.location_id);
       if (locationId === null) {
-        return { ok: false, error: 'location_id debe ser un número entero positivo.' };
+        return { ok: false, error: 'location_id debe ser un número entero positivo.', next_step: 'Consulta las sedes con get_inventory_locations.' };
       }
     }
     const labels = new Map<string, string>();
@@ -1039,17 +1041,17 @@ export function createWorkflowsTools(
   > {
     const outcome = typeof args.outcome === 'string' ? args.outcome.trim() : '';
     if (!outcome) {
-      return { ok: false, error: 'Falta la decisión (outcome): approve, reject, submit o return.' };
+      return { ok: false, error: 'Falta la decisión (outcome): approve, reject, submit o return.', next_step: 'Pregunta a la persona qué decide; las opciones de la etapa salen de workflows_explain_instance.' };
     }
     const comment =
       typeof args.comment === 'string' && args.comment.trim()
         ? args.comment.trim()
         : null;
     if (comment && comment.length > 2000) {
-      return { ok: false, error: 'El comentario admite máximo 2000 caracteres.' };
+      return { ok: false, error: 'El comentario admite máximo 2000 caracteres.', next_step: 'Acorta el comentario y vuelve a proponer.' };
     }
     if (args.values !== undefined && args.values !== null && !isObj(args.values)) {
-      return { ok: false, error: 'values debe ser un objeto { clave_de_campo: valor }.' };
+      return { ok: false, error: 'values debe ser un objeto { clave_de_campo: valor }.', next_step: 'Mira la solicitud con workflows_explain_instance y envía los campos por clave.' };
     }
     const found = await resolveTask(args);
     if (!found.ok) return found;
@@ -1116,7 +1118,7 @@ export function createWorkflowsTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Flujos de trabajo de la tienda: hasta 50 definiciones con su estado (draft, active, archived) y la versión publicada. Úsala para encontrar el definition_id antes de validar o analizar cuellos de botella.',
+        'Lista los flujos de trabajo de la tienda. Úsala para «¿qué flujos tengo activos?» y para encontrar el definition_id antes de validar, publicar, iniciar o analizar un flujo. No la uses para el estado de una solicitud concreta (workflows_explain_instance) ni para los cuellos de botella (workflows_bottlenecks). Requiere una tienda con industria Administración. Devuelve hasta 50 flujos con estado (draft, active, archived), versión publicada y si tienen borrador, más el total.',
       parameters: {
         type: 'object',
         properties: {
@@ -1175,7 +1177,7 @@ export function createWorkflowsTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Resumen compacto del esquema vendix.workflow/v1 + las reglas que aplica el validador + un ejemplo completo + los role_keys y group_keys REALES de la tienda. Léela SIEMPRE antes de workflows_draft_from_description: solo se pueden usar esos roles y grupos.',
+        'Muestra cómo se arma un flujo: resumen del esquema vendix.workflow/v1, reglas del validador, un ejemplo completo y los roles y grupos REALES de la tienda. Úsala para «quiero un flujo de aprobación de compras», SIEMPRE antes de workflows_draft_from_description: solo se pueden usar esos roles y grupos. No la uses para ver flujos ya creados (workflows_list) ni para validar uno (workflows_validate_definition). Requiere una tienda con industria Administración. Devuelve el esquema, las reglas, el ejemplo y los role_keys y group_keys.',
       parameters: { type: 'object', properties: {} },
       requiredPermissions: ['store:workflows:design'],
       discovery: {
@@ -1197,7 +1199,7 @@ export function createWorkflowsTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Valida un flujo con el validador determinista y el contexto real de la tienda (roles, grupos, usuarios). Recibe definition_id (el borrador guardado) o definition (JSON vendix.workflow/v1). Devuelve valid, errors, warnings y la lista `messages` en español: explícalos sin cambiar el veredicto. Con definition_id también devuelve `definition` (el borrador guardado completo) y `draft_updated_at`: es la base que se edita con workflows_update_draft. Tú NUNCA decides si un flujo es válido.',
+        'Valida un flujo con los roles, grupos y usuarios reales de la tienda; recibe definition_id (el borrador guardado) o definition, solo uno. Úsala para «¿por qué no puedo publicar este flujo?» y para leer el borrador completo antes de workflows_update_draft. No la uses para listar flujos (workflows_list) ni para guardar cambios (workflows_update_draft). Requiere una tienda con industria Administración. Devuelve valid, errores, avisos y mensajes en español; con definition_id también el borrador completo (definition) y draft_updated_at. Explica los mensajes sin cambiar el veredicto: tú NUNCA decides si un flujo es válido.',
       parameters: {
         type: 'object',
         properties: {
@@ -1240,6 +1242,7 @@ export function createWorkflowsTools(
         ) {
           return guidedError(
             'Indica definition_id (número) o definition (objeto), solo uno de los dos.',
+            'El definition_id sale de workflows_list.',
           );
         }
         const result: WorkflowValidationResult = hasId
@@ -1273,7 +1276,7 @@ export function createWorkflowsTools(
       version: '1',
       domain: DOMAIN,
       description:
-        'Crea un flujo NUEVO como BORRADOR (nunca lo publica) a partir de la definición vendix.workflow/v1 que TÚ propones. Antes de llamarla lee workflows_schema_reference (roles y grupos reales, reglas y ejemplo). La herramienta valida con el contexto de la tienda: si hay errores devuelve la lista y NO propone nada; corrige y reintenta UNA sola vez. Si es válida, la persona ve las etapas, responsables, campos y avisos y confirma; el resultado trae edit_url. Publicar es siempre un clic humano en el editor.',
+        'Crea un flujo NUEVO como borrador a partir de la definición vendix.workflow/v1 que tú propones; nunca lo publica. Úsala para «créame un flujo para aprobar gastos», después de leer workflows_schema_reference (roles y grupos reales). No la uses para cambiar uno existente (workflows_update_draft) ni para publicar (workflows_publish_definition). Requiere una tienda con industria Administración y una definición que pase el validador: si hay errores devuelve la lista y no propone nada; corrige y reintenta UNA sola vez. La persona ve etapas, responsables, campos y avisos y confirma. Devuelve el id, los avisos y edit_url.',
       parameters: {
         type: 'object',
         properties: {
@@ -1352,7 +1355,7 @@ export function createWorkflowsTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Resumen determinista de una solicitud de flujo: etapa actual, quién tiene la tarea, tiempo en la etapa, vencimiento, requisitos pendientes, últimos 20 eventos con fecha en la zona de la tienda y cantidad de comentarios. Recibe instance_id o reference ("FLU-000123"). Solo ve lo que la persona puede ver. Tú redactas la explicación citando los eventos por fecha.',
+        'Explica en qué va una solicitud de un flujo. Úsala para «¿en qué va la solicitud FLU-000123?» o «¿quién tiene la tarea?». No la uses para atender la tarea (workflows_complete_task) ni para tiempos de todo un flujo (workflows_bottlenecks). Requiere una tienda con industria Administración y solo muestra lo que la persona puede ver. Devuelve etapa actual, responsable, tiempo en la etapa, vencimiento, requisitos pendientes, decisiones posibles, los últimos 20 eventos con fecha de la tienda y cuántos comentarios hay; tú redactas la explicación citando las fechas.',
       parameters: {
         type: 'object',
         properties: {
@@ -1484,7 +1487,7 @@ export function createWorkflowsTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Cuellos de botella de un flujo con métricas calculadas en el servidor a partir de los eventos: por etapa, solicitudes en curso (wip), entradas, salidas, horas promedio y p90, vencidas ahora, y la etapa cuello (mayor p90 × wip). Con menos de 20 solicitudes completadas en la ventana responde insufficient_data=true y NO hay cuello: di "Datos insuficientes". Los números salen de aquí, nunca los calcules ni los inventes; tú aportas la narrativa y sugerencias.',
+        'Calcula dónde se atascan las solicitudes de un flujo. Úsala para «¿dónde se atasca el flujo de compras?». No la uses para una sola solicitud (workflows_explain_instance) ni para listar flujos (workflows_list). Requiere una tienda con industria Administración; para señalar un cuello necesita al menos 20 solicitudes completadas en la ventana, y si no responde insufficient_data=true: di «Datos insuficientes». Devuelve por etapa en curso, entradas, salidas, horas promedio y p90, vencidas y la etapa cuello. Los números salen de aquí, nunca los calcules ni los inventes; tú aportas la narrativa y las sugerencias.',
       parameters: {
         type: 'object',
         properties: {
@@ -1529,6 +1532,7 @@ export function createWorkflowsTools(
           if (!Number.isInteger(d) || d < MIN_DAYS || d > MAX_DAYS) {
             return guidedError(
               `La ventana debe ser un número entero de días entre ${MIN_DAYS} y ${MAX_DAYS}.`,
+              `Repite workflows_bottlenecks con días en ese rango o sin days (${DEFAULT_DAYS}).`,
             );
           }
           days = d;
@@ -1572,7 +1576,7 @@ export function createWorkflowsTools(
       version: '1',
       domain: DOMAIN,
       description:
-        'Reemplaza el BORRADOR de un flujo existente por la definición vendix.workflow/v1 COMPLETA que TÚ propones (no publica). Recibe definition_id o definition_key + definition. Antes lee el borrador actual con workflows_validate_definition (definition_id): devuelve `definition` completa y `draft_updated_at`; modifica esa definición y envíala entera. Los roles y grupos reales salen de workflows_schema_reference. Si la definición no es válida no propone nada: devuelve los errores para corregir. La persona ve en la tarjeta qué etapas se agregan, quitan, renombran o cambian de tipo y los campos nuevos o retirados, y confirma. Si el borrador cambió mientras tanto, falla sin sobrescribir.',
+        'Reemplaza el borrador de un flujo existente por la definición vendix.workflow/v1 COMPLETA que envías; no publica. Úsala para «agrega una etapa de revisión al flujo de compras». No la uses para crear uno nuevo (workflows_draft_from_description) ni para publicar (workflows_publish_definition). Requiere una tienda con industria Administración, un flujo no archivado y una definición válida. Lee antes el borrador con workflows_validate_definition (definition_id), modifícalo y envíalo entero; roles y grupos salen de workflows_schema_reference. La persona ve qué etapas y campos cambian y confirma; si el borrador cambió mientras tanto, no sobrescribe. Devuelve edit_url; si no es válida, los errores.',
       parameters: {
         type: 'object',
         properties: {
@@ -1676,7 +1680,7 @@ export function createWorkflowsTools(
       version: '1',
       domain: DOMAIN,
       description:
-        'Publica el borrador de un flujo como una nueva versión (el mismo botón Publicar del editor). Recibe definition_id o definition_key. Valida con el contexto real de la tienda y se niega si el borrador no es válido. La persona ve «Publicar «Nombre» como versión N» y confirma. Sin publicar no se pueden iniciar solicitudes.',
+        'Publica el borrador de un flujo como una versión nueva, igual que el botón Publicar del editor. Úsala para «publica el flujo de compras». No la uses para cambiar el borrador (workflows_update_draft) ni para iniciar solicitudes (workflows_start_instance). Requiere una tienda con industria Administración, un flujo no archivado y un borrador válido. La persona ve «Publicar «Nombre» como versión N» y confirma. Sin publicar no se pueden iniciar solicitudes. Devuelve la versión y los avisos.',
       parameters: {
         type: 'object',
         properties: {
@@ -1752,7 +1756,7 @@ export function createWorkflowsTools(
       version: '1',
       domain: DOMAIN,
       description:
-        'Inicia una solicitud nueva de un flujo PUBLICADO (mismo servicio que el botón Nueva solicitud). Recibe definition_id o definition_key, title opcional y data con los valores de los campos del formulario inicial (usa las claves de los campos). La persona ve el flujo, el título y los datos con sus etiquetas y confirma; el resultado trae la referencia (FLU-…) y el enlace a la solicitud.',
+        'Inicia una solicitud nueva de un flujo publicado, igual que el botón Nueva solicitud. Úsala para «radica una solicitud de compra por 3 portátiles». No la uses para atender una solicitud que ya existe (workflows_complete_task) ni para crear el flujo (workflows_draft_from_description). Requiere una tienda con industria Administración y un flujo publicado y encendido. data lleva los valores del formulario inicial por clave de campo. La persona ve el flujo, el título y los datos y confirma. Devuelve la referencia (FLU-…) y el enlace.',
       parameters: {
         type: 'object',
         properties: {
@@ -1831,7 +1835,7 @@ export function createWorkflowsTools(
       version: '1',
       domain: DOMAIN,
       description:
-        'Atiende la tarea pendiente de una solicitud con una decisión (mismo servicio que el botón de la bandeja). Recibe task_id, o la referencia de la solicitud (reference, por ejemplo FLU-000123) y opcionalmente stage. outcome: approve, reject, submit o return; comment y values son opcionales: values solo admite las claves de los campos que pide la etapa (otra clave se rechaza); el formulario parte de los datos actuales de la solicitud, como en pantalla, y values los reemplaza. Solo puede hacerlo quien es responsable de la tarea; si no, se niega igual que en pantalla. La persona ve la solicitud, la etapa, la decisión, el comentario y cada campo que cambia con su valor actual y el nuevo, y confirma.',
+        'Atiende la tarea pendiente de una solicitud con una decisión: approve, reject, submit o return. Úsala para «aprueba la solicitud FLU-000123». No la uses para solo consultar (workflows_explain_instance) ni para radicar una nueva (workflows_start_instance). Requiere una tienda con industria Administración, una tarea pendiente, una decisión permitida en esa etapa y que la persona sea la responsable. Pasa task_id o reference (con stage si hay varias). values solo admite los campos que pide la etapa (otra clave se rechaza) y reemplaza los datos actuales. La persona ve decisión, comentario y cada cambio y confirma. Devuelve el nuevo estado y el enlace.',
       parameters: {
         type: 'object',
         properties: {
@@ -1917,7 +1921,10 @@ export function createWorkflowsTools(
           ? null
           : Number(args.expected_row_version);
         if (explicit !== null && (!Number.isInteger(explicit) || explicit < 0)) {
-          return guidedError('expected_row_version debe ser un entero mayor o igual a 0.');
+          return guidedError(
+            'expected_row_version debe ser un entero mayor o igual a 0.',
+            'Omítelo, o mira la solicitud con workflows_explain_instance.',
+          );
         }
         const seen = recall(proposalKey('workflows_complete_task', context, args));
         const expectedRowVersion =

@@ -8,6 +8,7 @@ import { fiscalManagementGuard } from '../../core/guards/fiscal-management.guard
 import { onboardingGuard } from '../../core/guards/onboarding.guard';
 import { MY_PROFILE_QUERY_PARAM } from '../../shared/components/my-profile/my-profile-sections';
 import { subscriptionManagementGuard } from '../../core/guards/subscription-management.guard';
+import { settingsMovedGuard } from '../../private/modules/store/settings/center/settings-moved.guard';
 import { manageUsersGuard } from '../../core/guards/manage-users.guard';
 import { aiAgentsSettingsGuard } from '../../core/guards/vexi-settings.guard';
 import { vexAccessGuard } from '../../core/guards/vex-access.guard';
@@ -908,9 +909,20 @@ export const storeAdminRoutes: Routes = [
           },
         ],
       },
+      {
+        // QUI-1228: Configuración, the one the menu opens.
+        path: 'configuracion',
+        loadChildren: () =>
+          import('../../private/modules/store/settings/center/settings-center.routes').then(
+            (m) => m.SETTINGS_CENTER_ROUTES,
+          ),
+      },
       // Settings Routes
+      // QUI-1228: the addresses of always. The guard takes whoever can open the new
+      // Configuración to the same setting there; the rest keep these screens.
       {
         path: 'settings',
+        canActivateChild: [settingsMovedGuard],
         children: [
           {
             path: '',
@@ -979,11 +991,10 @@ export const storeAdminRoutes: Routes = [
             ],
           },
           {
+            // QUI-1228: la marca (logo y colores) vive en Negocio.
             path: 'appearance',
-            loadComponent: () =>
-              import('../../private/modules/store/settings/appearance/appearance-settings.component').then(
-                (c) => c.AppearanceSettingsComponent,
-              ),
+            pathMatch: 'full',
+            redirectTo: '/admin/settings/general/negocio#section-branding',
           },
           {
             path: 'security',
@@ -1078,6 +1089,20 @@ export const storeAdminRoutes: Routes = [
           inject(Router).createUrlTree(['/admin'], {
             queryParams: { [MY_PROFILE_QUERY_PARAM]: 'notificaciones' },
           }),
+      },
+      // Tools Routes (apps installed on the store's computers)
+      {
+        path: 'tools',
+        children: [
+          { path: '', pathMatch: 'full', redirectTo: 'vendix-print' },
+          {
+            path: 'vendix-print',
+            loadComponent: () =>
+              import('../../private/modules/store/tools/vendix-print/vendix-print.page').then(
+                (c) => c.VendixPrintPage,
+              ),
+          },
+        ],
       },
       // Help Routes
       {

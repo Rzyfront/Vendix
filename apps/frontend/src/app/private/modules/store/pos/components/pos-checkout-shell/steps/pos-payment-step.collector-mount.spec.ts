@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { signal } from '@angular/core';
@@ -165,5 +166,38 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
     expect(last.kind).toBe('reserve');
     expect(last.label).toContain('Reservar y cobrar');
     expect(last.label).toContain('25.000');
+  });
+
+  it('QUI-1224: volver a «Se elige al cobrar» propone Efectivo; lo que el cajero escogió en el cobro se respeta', () => {
+    const card: PaymentMethod = { ...cash, id: '3', type: PaymentMethodType.CARD, name: 'Datáfono' };
+    const transfer: PaymentMethod = {
+      ...cash, id: '4', type: PaymentMethodType.BANK_TRANSFER, name: 'Transferencia',
+    };
+    const fixture = TestBed.createComponent(PosPaymentStepComponent);
+    const prefer = (id: string | null) => {
+      fixture.componentRef.setInput('preferredMethodId', id);
+      fixture.detectChanges();
+      fixture.detectChanges();
+    };
+    const selected = () => fixture.componentInstance.selectedMethodName();
+    fixture.componentRef.setInput('paymentMethods', [cash, card, transfer]);
+    fixture.componentRef.setInput('isAnonymous', true);
+    fixture.componentRef.setInput('cartState', {
+      items: [{ itemType: 'service', product: { id: 1, name: 'Corte' }, quantity: 1 }],
+      summary: { subtotal: 25000, taxAmount: 0, discountAmount: 0, total: 25000 },
+      customer: null,
+    } as never);
+
+    prefer('3');
+    expect(selected()).toBe('Datáfono');
+    prefer(null);
+    expect(selected()).toBe('Efectivo');
+
+    prefer('3');
+    fixture.debugElement
+      .query(By.directive(PaymentCollectorComponent))
+      .componentInstance.selectMethod(transfer, { advance: false });
+    prefer(null);
+    expect(selected()).toBe('Transferencia');
   });
 });

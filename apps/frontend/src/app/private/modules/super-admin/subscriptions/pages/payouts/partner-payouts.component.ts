@@ -119,6 +119,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.p
               [showOptions]="false"
             >
               <app-options-dropdown
+                [adaptive]="true"
                 [filters]="paymentFilters()"
                 [filterValues]="paymentFilterValues()"
                 [showActions]="false"

@@ -183,6 +183,8 @@ export interface BillItemView {
    * are passed through untouched to avoid double-signing.
    */
   image_url: string | null;
+  /** Miniatura firmada de `image_url` (aditivo). Puede no existir en S3. */
+  thumbnail_url: string | null;
   /** Adiciones de la línea (nombre y nota). Su valor ya está en el precio. */
   addons: string[];
   /**
@@ -1208,6 +1210,7 @@ export class EcommerceTablesService {
           tax_amount: Math.max(Math.round((lineTotalGross - netTotal) * 100) / 100, 0),
           cancelled_at: it.cancelled_at ?? null,
           image_url: signedImageUrl,
+          thumbnail_url: await this.s3Service.signThumbnailUrl(rawImageUrl),
           addons: orderItemAddonLabels(it.order_item_options),
           // QUI-1152: the diner sees only the text a person wrote, never the
           // schedule marker (`[BOOKING:{...}]`).

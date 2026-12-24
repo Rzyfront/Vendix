@@ -139,6 +139,7 @@ const REFRESH_DEBOUNCE_MS = 400;
               [canReply]="canReply()"
               [canAssign]="canAssign()"
               [canCreateCustomer]="canCreateCustomer()"
+              [canCreateOrder]="canCreateOrder()"
               [busy]="busy()"
               [condensed]="keyboardOpen()"
               (back)="deselect()"
@@ -148,6 +149,7 @@ const REFRESH_DEBOUNCE_MS = 400;
               (sent)="onSent($event)"
               (agentChanged)="onAgentChanged()"
               (customerChanged)="onCustomerChanged($event)"
+              (orderCreated)="onAgentChanged()"
               (openEmail)="openEmail($event)"
             ></app-crm-conversation-thread>
           } @else if (selectedId() !== null && detailError()) {
@@ -272,6 +274,14 @@ export class InboxComponent {
     () =>
       this.canReply() &&
       (this.auth.hasPermission('store:customers:create') || this.auth.isOwner()),
+  );
+  /** QUI-1312 · «Crear orden» from the chat needs what the API asks for. */
+  protected readonly canCreateOrder = computed(
+    () =>
+      this.auth.isOwner() ||
+      (this.canReply() &&
+        this.auth.hasPermission('store:pos:access') &&
+        this.auth.hasPermission('store:orders:create')),
   );
   protected readonly showThread = computed(() => this.selectedId() !== null);
   /** The reply-to-inbox switch is a store setting (D45). */

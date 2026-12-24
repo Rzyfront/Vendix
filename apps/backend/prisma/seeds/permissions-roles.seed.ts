@@ -9,6 +9,9 @@ import {
 } from '../../src/common/constants/lodging-roles.constant';
 import { IMPORT_PERMISSIONS } from '../../src/domains/store/imports/contracts/imports-contract';
 
+/** Vendix Print: enviar a imprimir y resolver una falla. */
+const VENDIX_PRINT_PRINT = 'store:vendix_print:print';
+
 /**
  * permisos-roles F2 (12-dic-2026): permisos de LECTURA u operación que cada
  * rol base ya debía tener por su propósito y por los módulos que su panel por
@@ -206,6 +209,7 @@ export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
   'store:accounting:fiscal_periods:update',
   'store:accounting:bank_reconciliation:create',
   'store:accounting:bank_reconciliation:update',
+  'store:accounting:bank_reconciliation:reopen',
   'store:accounting:budgets:create',
   'store:accounting:budgets:update',
   // Activos fijos: el seed solo tiene `:write` (crea y edita; borrar es `:delete`).
@@ -3608,6 +3612,28 @@ export async function seedPermissionsAndRoles(
       method: 'GET',
     },
 
+    // Vendix Print: configurar es de dueño/admin/gerente; `print` lo llevan los
+    // roles que ya imprimen; ticket y factura piden además poder abrirlos, así que
+    // cocina solo maneja comandas (migración 20270427091000_vendix_print_permissions).
+    {
+      name: 'store:vendix_print:read',
+      description: 'Ver equipos, impresoras y reglas de Vendix Print',
+      path: '/api/store/vendix-print/agents',
+      method: 'GET',
+    },
+    {
+      name: 'store:vendix_print:manage',
+      description: 'Vincular equipos y configurar impresoras y reglas de Vendix Print',
+      path: '/api/store/vendix-print/pairing-codes',
+      method: 'POST',
+    },
+    {
+      name: 'store:vendix_print:print',
+      description: 'Enviar a imprimir con Vendix Print y resolver fallas de impresión',
+      path: '/api/store/vendix-print/jobs',
+      method: 'POST',
+    },
+
     // Nómina - Empleados
     {
       name: 'store:payroll:employees:create',
@@ -4101,6 +4127,12 @@ export async function seedPermissionsAndRoles(
       description: 'Eliminar cuentas bancarias, transacciones y conciliaciones',
       path: '/api/store/accounting/bank-reconciliation/accounts/:id',
       method: 'DELETE',
+    },
+    {
+      name: 'store:accounting:bank_reconciliation:reopen',
+      description: 'Reabrir una conciliación bancaria cerrada',
+      path: '/api/store/accounting/bank-reconciliation/reconciliations/:id/reopen',
+      method: 'POST',
     },
 
     // ──── Presupuestos ────
@@ -5282,6 +5314,20 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/users/management',
       method: 'PATCH',
     },
+    // QUI-1228: Configuración → Seguridad (store/security — solo owner/admin)
+    {
+      name: 'store:security:read',
+      description:
+        'Ver sesiones, intentos de acceso y auditoría de la tienda',
+      path: '/api/store/security/*',
+      method: 'GET',
+    },
+    {
+      name: 'store:security:sessions:close',
+      description: 'Cerrar sesiones del personal de la tienda',
+      path: '/api/store/security/sessions/*',
+      method: 'DELETE',
+    },
 
     // PQR (Peticiones, Quejas, Reclamos) — canal público/privado
     {
@@ -5840,8 +5886,12 @@ export async function seedPermissionsAndRoles(
       // Gestión de usuarios de tienda (incl. su panel_ui) es exclusiva de
       // owner/admin por decisión de negocio: manager NO administra usuarios.
       !p.name.startsWith('store:users:') &&
+      // QUI-1228: sesiones y auditoría del personal siguen la misma regla.
+      !p.name.startsWith('store:security:') &&
       // QUI-1284: corregir el vendedor sigue a la gestión de usuarios.
       p.name !== 'store:orders:seller:update' &&
+      // QUI-1330 (P11): reabrir lo conciliado es del dueño, el administrador o el contador.
+      p.name !== 'store:accounting:bank_reconciliation:reopen' &&
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
       // (PLAN-CRM §4.1).
       p.name !== 'store:crm_campaigns:send' &&
@@ -6010,7 +6060,10 @@ export async function seedPermissionsAndRoles(
       // store:pos:access (incluye reembolsos), store:price-tiers:read (sin
       // apply_pricing_tier rompe el cobro) ni store:settings:read (abre pagos
       // y cuentas bancarias): «Para decidir».
-      SUPERVISOR_READ_GAPS_F2.includes(p.name),
+      SUPERVISOR_READ_GAPS_F2.includes(p.name) ||
+      // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+      p.name === VENDIX_PRINT_PRINT,
+
   );
 
   const supervisorSync = await syncRolePermissions(
@@ -6071,7 +6124,10 @@ export async function seedPermissionsAndRoles(
       // remisiones (mueven inventario), store:customers:create (abre la carga
       // masiva y la importación con IA de clientes) ni store:settings:read
       // (abre pagos y cuentas bancarias): «Para decidir».
-      EMPLOYEE_OPERATION_GAPS_F2.includes(p.name),
+      EMPLOYEE_OPERATION_GAPS_F2.includes(p.name) ||
+      // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+      p.name === VENDIX_PRINT_PRINT,
+
   );
 
   const employeeSync = await syncRolePermissions(
@@ -6262,6 +6318,8 @@ export async function seedPermissionsAndRoles(
       // listado respondía 403. Solo leer: crear, editar y convertir llevan
       // precios y quedan «Para decidir».
       CASHIER_READ_GAPS_F2.includes(p.name) ||
+      // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+      p.name === VENDIX_PRINT_PRINT ||
       // NO store:layaway:create (r1 H2): LayawayService.create acepta
       // unit_price/discount_amount del cliente sin exigir
       // store:pos:price_override, y sin store:layaway:read el POS cae en una
@@ -6445,6 +6503,8 @@ export async function seedPermissionsAndRoles(
     // promociones y KDS). Solo leer: abrir/cerrar turno de KDS,
     // cupones, listas de precios y crear/editar reservas quedan «Para decidir».
     ...WAITER_READ_GAPS_F2,
+    // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+    VENDIX_PRINT_PRINT,
   ];
 
   const waiterPermissions = allPermissions.filter((p) =>
@@ -6536,6 +6596,9 @@ export async function seedPermissionsAndRoles(
     'store:production_orders:read',
     'store:production_orders:create',
     'store:production_orders:update',
+    // Vendix Print: solo comandas. Ticket y factura llevan dinero y piden además
+    // un permiso que cocina no tiene (POS_DOCUMENT_PERMISSIONS, ADR-10).
+    VENDIX_PRINT_PRINT,
   ];
 
   const kitchenPermissions = allPermissions.filter((p) =>

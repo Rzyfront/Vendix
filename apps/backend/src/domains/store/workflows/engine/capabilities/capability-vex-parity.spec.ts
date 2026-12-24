@@ -5,6 +5,7 @@ import { createCrmTagTools } from '../../../../../ai-engine/tools/domains/crm-ta
 import { createPayrollVexTools } from '../../../../../ai-engine/tools/domains/payroll-vex.tools';
 import { createCrmTaskCampaignTools } from '../../../../../ai-engine/tools/domains/crm-tasks-campaigns.tools';
 import { createInventoryTools } from '../../../../../ai-engine/tools/domains/inventory.tools';
+import { createInventoryWriteTools } from '../../../../../ai-engine/tools/domains/stock-adjust.tools';
 import { createInventoryTransferTools } from '../../../../../ai-engine/tools/domains/inventory-transfers.tools';
 import { createOrdersTools } from '../../../../../ai-engine/tools/domains/orders.tools';
 import { createPurchasingTools } from '../../../../../ai-engine/tools/domains/purchasing.tools';
@@ -27,6 +28,7 @@ const VEX_TOOLS: RegisteredTool[] = [
   ...createPayrollVexTools(none),
   ...createCrmTaskCampaignTools(none),
   ...createInventoryTools(none),
+  ...createInventoryWriteTools(none),
   ...createInventoryTransferTools(none),
   ...createOrdersTools(none),
   ...createPurchasingTools(none),

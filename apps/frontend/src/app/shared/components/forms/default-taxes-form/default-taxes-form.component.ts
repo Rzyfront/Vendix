@@ -107,7 +107,7 @@ const DEFAULT_TAXES: TaxRow[] = [
               Defaults colombianos
             </div>
             <div class="text-xs text-text-secondary mt-0.5">
-              Se crean según tu RUT: IVA si eres responsable de IVA, Impoconsumo si eres responsable de INC. Las retenciones y el ICA se configuran en Contabilidad → Retenciones y declaraciones.
+              Se crean según tu RUT: IVA si eres responsable de IVA, Impoconsumo si eres responsable de INC.
             </div>
           </div>
         </label>

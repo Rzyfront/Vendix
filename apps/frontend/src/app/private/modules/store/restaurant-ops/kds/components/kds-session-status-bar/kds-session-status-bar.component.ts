@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import type { KdsSession, KdsStation } from '../../interfaces';
+import { ACTION_BUTTON_CLASSES } from '../../utils/kds-item-progress.util';
 
 /**
  * Barra de estado del turno de KDS — QUI-651.
@@ -42,7 +43,7 @@ import type { KdsSession, KdsStation } from '../../interfaces';
         </span>
 
         <!-- QUI-XXX: lock de estación. Cuando la sesión la abrió otro operador
-             el badge cambia de "desde HH:MM" a "Reclamada por X" y se pinta
+             aparece "Estación reclamada por X — sólo lectura" y se pinta
              la barra en ámbar. El board hace la mutación de tickets en modo
              SOLO LECTURA para este caller hasta que el dueño cierre, expire
              por inactividad (5min) o un admin tome el control. -->
@@ -51,11 +52,6 @@ import type { KdsSession, KdsStation } from '../../interfaces';
           <span class="kds-bar__group kds-bar__group--warn">
             <app-icon name="lock" [size]="12" />
             Estación reclamada por {{ operatorName() }} — sólo lectura
-          </span>
-        } @else {
-          <span class="kds-bar__sep">·</span>
-          <span class="kds-bar__muted">
-            desde {{ s.opened_at | date: 'shortTime' }}
           </span>
         }
 
@@ -181,6 +177,7 @@ import type { KdsSession, KdsStation } from '../../interfaces';
         <app-button
           variant="primary"
           size="sm"
+          [customClasses]="actionButtonClasses"
           [disabled]="!canStartSession()"
           [loading]="startingSession()"
           [showTextWhileLoading]="true"
@@ -241,7 +238,7 @@ import type { KdsSession, KdsStation } from '../../interfaces';
            que los botones NO deriven su alto del contenido: uno con texto lo saca
            del line-height (19.2px) y uno de solo icono lo saca del icono (12px), y
            quedaban desalineados 7px en la misma fila. */
-        --kds-bar-btn-h: 1.625rem;
+        --kds-bar-btn-h: 2.75rem;
 
         display: flex;
         align-items: center;
@@ -366,6 +363,7 @@ import type { KdsSession, KdsStation } from '../../interfaces';
   ],
 })
 export class KdsSessionStatusBarComponent {
+  protected readonly actionButtonClasses = ACTION_BUTTON_CLASSES;
   readonly session = input<KdsSession | null>(null);
   /** Estación seleccionada, para nombrarla incluso sin turno abierto. */
   readonly station = input<KdsStation | null>(null);

@@ -226,7 +226,7 @@ describe('Recall léxico sobre el catálogo real (top-8)', () => {
     ],
     [
       'kuanto stok tengo de cocacola',
-      ['get_stock_levels', 'find_product', 'check_stock_availability'],
+      ['get_stock_levels', 'find_products'],
     ],
     [
       'facturas rechazadas por la DIAN',
@@ -234,9 +234,9 @@ describe('Recall léxico sobre el catálogo real (top-8)', () => {
     ],
     [
       '¿Cuánto hay en caja?',
-      ['get_active_cash_session', 'get_cash_session_status'],
+      ['get_cash_session_status'],
     ],
-    ['¿qué productos tienen poco stock?', ['get_low_stock_alerts']],
+    ['¿qué productos tienen poco stock?', ['get_stock_levels']],
     ['muéstrame las últimas facturas', ['list_invoices']],
     ['Crea el cliente Juan Pérez', ['upsert_customer']],
     ['cámbiale la dirección a Cra 10 #20-30', ['upsert_customer']],
@@ -245,7 +245,7 @@ describe('Recall léxico sobre el catálogo real (top-8)', () => {
     ['Crea un producto Prueba E2E a 5000', ['create_product']],
     [
       'Ajusta el stock de Coca-Cola a 0',
-      ['adjust_stock', 'create_stock_adjustment'],
+      ['adjust_stock'],
     ],
     ['Llévame a las órdenes pendientes', ['ui_navigate', 'list_orders']],
     ['¿Cuántos empleados tengo en nómina?', ['list_employees']],

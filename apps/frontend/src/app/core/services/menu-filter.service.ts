@@ -83,6 +83,9 @@ import {
  */
 export const PANEL_UI_TERMINAL_ROUTE = '/admin/settings/general';
 
+/** Where the modules of the whole store are turned on and off. */
+const STORE_MODULES_ROUTE = '/admin/settings/general/negocio?ajuste=modulos-tienda';
+
 /**
  * Pantalla a la que se envía a un usuario SIN módulos activos. Se diferencia
  * del terminal (`PANEL_UI_TERMINAL_ROUTE`) porque el dueño siempre cae al
@@ -141,6 +144,9 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
   // QUI-1199 (D4): Configuración → Plantillas, opt-out. Each tab also keeps
   // the verdict of the entry it replaces (`openTemplatesChannels`).
   TEMPLATES_PANEL_KEY,
+  // Herramientas → Vendix Print, opt-out: un panel guardado antes de la clave la
+  // muestra a quien tenga el permiso (`ADMINISTRATION_PERMISSION_ROUTES`).
+  'tools_vendix_print',
 ];
 
 /**
@@ -177,6 +183,8 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/reservations/payment-requests': ['store:payment_requests:read'],
   // QUI-1197: módulo Pagos; su API exige `store:payments:view`.
   '/admin/payments': ['store:payments:view'],
+  // Vendix Print: equipos, impresoras y reglas. Quien solo imprime no la ve.
+  '/admin/tools/vendix-print': ['store:vendix_print:read'],
 };
 
 /** Route of the Apps catalog page (apps-module T6). */
@@ -426,7 +434,8 @@ export class MenuFilterService {
     // STORE_ADMIN - Reportes
     Reportes: 'reports',
 
-    // Caja Registradora (submodule of Configuración)
+    // Cajas (Finanzas, QUI-1228). The old label stays mapped for Vexi.
+    Cajas: 'settings_cash_registers',
     'Caja Registradora': 'settings_cash_registers',
 
     // Gastos
@@ -533,6 +542,9 @@ export class MenuFilterService {
     'Métodos de Envío': 'settings_shipping',
     'Documentos Legales': 'settings_legal_documents',
 
+    // Herramientas
+    'Vendix Print': 'tools_vendix_print',
+
     // Ayuda (padre + submódulos)
     Ayuda: 'help',
     Soporte: ['help_support', 'settings_support', 'help_pqrs'],
@@ -579,6 +591,14 @@ export class MenuFilterService {
     // Register the tree so `currentMenuTree()`/`firstActiveModuleRoute()`
     // reflect the real sidebar (with audit-only items/badges) once mounted.
     this.menuTree = menuItems;
+    return this.filteredTree$(menuItems);
+  }
+
+  /**
+   * Same verdict as `filterMenuItems`, for a screen that only asks what the
+   * person can open: it does not replace the sidebar tree the guards read.
+   */
+  filteredTree$(menuItems: MenuItem[]): Observable<MenuItem[]> {
     return combineLatest([
       this.authFacade.getVisibleModules$(),
       this.authFacade.userStoreType$,
@@ -1129,6 +1149,9 @@ export class MenuFilterService {
       if (!this.passesAuthorizationGates(item)) {
         return filtered;
       }
+      if (!this.sectionAllows(item)) {
+        return filtered;
+      }
       if (!this.canSeeFiscalSetup(item, (permission) => userPermissions.includes(permission))) {
         return filtered;
       }
@@ -1406,7 +1429,7 @@ export class MenuFilterService {
           user_panel_ui: 'Activa Facturación en la configuración personal del panel para ver la bandeja.',
           subscription: '', permission: '', empty: '',
         };
-        return { visible: false, blockedBy: panelBlock, detail: detail[panelBlock], fixPath: panelBlock === 'store_panel_ui' || panelBlock === 'user_panel_ui' ? '/admin/settings/general' : null };
+        return { visible: false, blockedBy: panelBlock, detail: detail[panelBlock], fixPath: panelBlock === 'store_panel_ui' ? STORE_MODULES_ROUTE : panelBlock === 'user_panel_ui' ? '/admin/settings/general' : null };
       }
       if (this.resolveScopeOutcome(menuItem, this.authFacade.operatingScope()) === 'hide') {
         return { visible: false, blockedBy: 'operating_scope', detail: 'Este módulo no corresponde al modo de operación de la organización.', fixPath: '/admin/settings/general' };
@@ -1548,7 +1571,7 @@ export class MenuFilterService {
           blockedBy: 'store_panel_ui',
           detail:
             'El módulo está desactivado para toda la tienda en la configuración de módulos del panel. El propietario o un administrador puede volver a activarlo.',
-          fixPath: '/admin/settings/general',
+          fixPath: STORE_MODULES_ROUTE,
         };
       }
 
@@ -1558,7 +1581,7 @@ export class MenuFilterService {
           visible: false,
           blockedBy: 'store_panel_ui',
           detail:
-            'La tienda usa cocina física (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede cambiar a cocina virtual o híbrida en Configuración > Mesas > Cocina.',
+            'La tienda usa cocina física (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede cambiar a cocina virtual o híbrida en Configuración → Industria → Restaurante.',
           fixPath: '/admin/settings/general/mesas',
         };
       }
@@ -1574,6 +1597,17 @@ export class MenuFilterService {
           blockedBy: 'store_type',
           detail: `La tienda está configurada como "${storeType}", y en esa modalidad este módulo no se usa.`,
           fixPath: '/admin/settings/general',
+        };
+      }
+
+      // QUI-1228: the entry also closes with the section it belongs to.
+      if (!this.sectionAllows(menuItem)) {
+        return {
+          visible: false,
+          blockedBy: 'user_panel_ui',
+          detail:
+            'Configuración está apagada para tu usuario o para la tienda, y este módulo depende de ella. Pídele a un administrador que la active.',
+          fixPath: null,
         };
       }
 
@@ -1660,7 +1694,7 @@ export class MenuFilterService {
         blockedBy: 'permission',
         detail: this.appsCatalogEnabled()
           ? 'Necesitas el permiso de lectura de Apps para ver el catálogo de aplicaciones.'
-          : 'El módulo Apps está apagado en esta tienda. El propietario lo enciende en Configuración > General > Negocio.',
+          : 'El módulo Apps está apagado en esta tienda. El propietario lo enciende en Configuración → Equipo y acceso → Módulo Apps.',
         fixPath: null,
       };
     }
@@ -2233,6 +2267,14 @@ export class MenuFilterService {
 
   private firstVisibleRoute(items: MenuItem[]): string | null {
     for (const item of items) {
+      // Vendix Print encendida solo por defecto no es página de llegada: un panel
+      // con todo apagado sigue terminando en «sin acceso».
+      if (
+        item.panelUiKey === 'tools_vendix_print' &&
+        !this.authFacade.isModuleVisible(item.panelUiKey)
+      ) {
+        continue;
+      }
       if (
         item.fiscalReadFallback &&
         (!this.matchesFiscalScope(item, this.authFacade.fiscalScope()) ||
@@ -2379,9 +2421,24 @@ export class MenuFilterService {
   }
 
   /**
+   * QUI-1228: verdict of `panelUiSectionKey`, the same opt-out rule the entry
+   * inherited as a child of Configuración (owner always passes).
+   */
+  private sectionAllows(item: MenuItem): boolean {
+    if (!item.panelUiSectionKey) return true;
+    return this.optOutPanelAllows({
+      label: '',
+      icon: '',
+      panelUiKey: item.panelUiSectionKey,
+      ownerAlwaysVisible: true,
+    });
+  }
+
+  /**
    * QUI-1213: true when the sidebar entry that owns `url` (longest route
    * prefix in `tree`), or one of its ancestors, is an opt-out entry
-   * (`panelUiOptOut`) switched off for this user. E.g. «Configuración»
+   * (`panelUiOptOut`) switched off for this user, or hangs from a switched
+   * off section (`panelUiSectionKey`). E.g. «Configuración»
    * blocked closes `/admin/settings/users`. The URL guards apply it to
    * non-owners so a link opens exactly what the sidebar shows.
    */
@@ -2406,7 +2463,9 @@ export class MenuFilterService {
     };
     walk(tree, []);
     return best.chain.some(
-      (item) => !!item.panelUiOptOut && !this.optOutPanelAllows(item),
+      (item) =>
+        (!!item.panelUiOptOut && !this.optOutPanelAllows(item)) ||
+        !this.sectionAllows(item),
     );
   }
 

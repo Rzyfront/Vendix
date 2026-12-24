@@ -85,6 +85,29 @@ describe('catalog-taxonomy.tools · categorías', () => {
     expect(out.has_more).toBe(false);
   });
 
+  it('list_categories pagina y avisa que hay más', async () => {
+    const { service, tools } = build({
+      findAll: jest.fn().mockResolvedValue({
+        data: [{ id: 3, name: 'Snacks', state: 'active', product_count: 1 }],
+        meta: { total: 5 },
+      }),
+    });
+    const out = json(
+      await byName(tools, 'list_categories').handler!(
+        { limit: 1, page: 2 },
+        CTX,
+      ),
+    );
+    expect(service.findAll).toHaveBeenCalledWith({
+      page: 2,
+      limit: 1,
+      state: 'active',
+    });
+    expect(out.total).toBe(5);
+    expect(out.has_more).toBe(true);
+    expect(out.aviso).toContain('page=3');
+  });
+
   it('list_categories con include_inactive no filtra estado y usa límite por defecto', async () => {
     const { service, tools } = build();
     await byName(tools, 'list_categories').handler!(

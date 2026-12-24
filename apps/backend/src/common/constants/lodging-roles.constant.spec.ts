@@ -48,6 +48,7 @@ describe('Hotel default roles (H0.5)', () => {
           'store:products:read:store',
           'store:promotions:read',
           'store:taxes:read',
+          'store:vendix_print:print',
         ],
       );
     });

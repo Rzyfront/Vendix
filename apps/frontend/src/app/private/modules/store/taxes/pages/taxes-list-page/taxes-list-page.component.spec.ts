@@ -17,6 +17,7 @@ import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { FiscalActivationWizardService } from '../../../../../../core/services/fiscal-activation-wizard.service';
 import { FiscalPendingService } from '../../../../../../core/services/fiscal-pending.service';
+import { StoreOfficialFiscalService } from '../../../../../../shared/official-fiscal/store-official-fiscal.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { OrganizationStoresService } from '../../../../organization/stores/services/organization-stores.service';
 
@@ -73,6 +74,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: TaxesService, useValue: service },
+        { provide: StoreOfficialFiscalService, useValue: { getDocuments: () => of([]) } },
         ...(config ? [{ provide: TAXES_API_CONFIG, useValue: config }] : []),
         { provide: AuthFacade, useValue: {
             fiscalScope,

@@ -60,3 +60,10 @@ getTestBed().initTestEnvironment(
     errorOnUnknownProperties: true,
   },
 );
+
+// Los specs que miden anchos y altos necesitan la letra real desde el inicio.
+beforeAll(async () => {
+  await Promise.all(
+    [400, 500, 600, 700].map((weight) => document.fonts.load(`${weight} 14px Inter`)),
+  );
+});

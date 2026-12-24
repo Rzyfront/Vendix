@@ -213,6 +213,11 @@ function createSmoke(opts = {}) {
     }
     const unknown = await get(base + UNKNOWN);
     add('status', 'ruta desconocida responde 404', unknown.status === 404 ? 'OK' : 'FALLA', String(unknown.status), { rec: unknown.rec });
+    // SEO-TECH-04 (resto): las guías salen prerenderizadas por prefijo; una guía inexistente es 404, no la shell en 200.
+    if (host === APEX_HOST) {
+      const guide = await get(base + '/guias/no-existe-seo-smoke');
+      add('status', 'guía inexistente responde 404', guide.status === 404 ? 'OK' : 'FALLA', String(guide.status), { id: 'guia-404', rec: guide.rec });
+    }
   }
 
   // (d) robots.txt y sitemap.xml

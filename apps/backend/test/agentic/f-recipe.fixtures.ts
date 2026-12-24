@@ -25,7 +25,7 @@ export function fixture() {
   const registry = new AIToolRegistry({} as never);
   registry.registerMany([
     {
-      name: 'lookup_customer',
+      name: 'find_customer',
       domain: 'customers',
       readOnly: true,
       version: '1',
@@ -65,7 +65,7 @@ export function fixture() {
       industry: ['all'],
       workflow_key: 'crear-cliente',
       tool_contracts: [
-        { name: 'lookup_customer', version: '1' },
+        { name: 'find_customer', version: '1' },
         { name: 'upsert_customer', version: '1' },
       ],
       required_permissions: context.permissions,
@@ -87,7 +87,7 @@ export function fixture() {
         {
           id: 'read',
           section: 'steps',
-          tool: 'lookup_customer',
+          tool: 'find_customer',
           arguments: { documento: '${inputs.documento}' },
           instruction: 'Lee documento nuevo',
           depends_on: [],

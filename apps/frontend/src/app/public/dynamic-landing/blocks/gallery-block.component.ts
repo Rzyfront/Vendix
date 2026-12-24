@@ -7,6 +7,7 @@ import {
 import { CommonModule } from '@angular/common';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { blockEnum } from '../../app-page/app-page-view.util';
+import { AppImageDirective } from '../../../shared/directives/app-image.directive';
 
 const GALLERY_VARIANTS = ['grid', 'carousel', 'mosaic'] as const;
 type GalleryVariant = (typeof GALLERY_VARIANTS)[number];
@@ -49,7 +50,7 @@ const DEFAULT_GALLERY_FALLBACKS: GalleryItem[] = [
   selector: 'app-gallery-block',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, IconComponent],
+  imports: [AppImageDirective, CommonModule, IconComponent],
   template: `
     <section class="gallery-container max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
       <div class="text-center max-w-3xl mx-auto mb-10 sm:mb-14">
@@ -76,7 +77,9 @@ const DEFAULT_GALLERY_FALLBACKS: GalleryItem[] = [
         @for (item of items(); track item.url + $index) {
           <div [class]="cardClass($index)">
             <img
-              [src]="item.url"
+              [appImage]="item.url"
+              display="(max-width: 767px) 94vw, 50vw"
+              [coverRatio]="1"
               [alt]="item.title || 'Foto de la tienda'"
               loading="lazy"
               class="w-full h-full object-cover group-hover:scale-108 transition-transform duration-500"

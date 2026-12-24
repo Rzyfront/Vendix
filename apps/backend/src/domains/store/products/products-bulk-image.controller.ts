@@ -18,7 +18,7 @@ import { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ProductsBulkImageService } from './products-bulk-image.service';
 import { BulkUploadLogsService } from '../bulk-uploads/bulk-upload-logs.service';
-import { BulkImageUploadSessionDto } from './dto/bulk-image-upload.dto';
+import { BulkImageAnalyzeDto, BulkImageUploadSessionDto } from './dto/bulk-image-upload.dto';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -96,6 +96,7 @@ export class ProductsBulkImageController {
       }),
     )
     file: any,
+    @Body() body: BulkImageAnalyzeDto,
   ) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
@@ -113,6 +114,7 @@ export class ProductsBulkImageController {
       'product_images',
       file.buffer,
       file.originalname,
+      body?.source_hash,
     );
 
     return this.responseService.success(
@@ -145,13 +147,17 @@ export class ProductsBulkImageController {
     const result = await this.bulkImageService.processImageZipFromSession(
       body.session_id,
       storeId,
+      body.limit ? { offset: body.offset ?? 0, limit: body.limit } : undefined,
     );
-    await this.bulkUploadLogs.trackSessionPage(
-      'product_images',
-      body.session_id,
-      body,
-      { ...result, total: result.total_skus_processed },
-    );
+    // Una parte repetida ya se sumó al historial de cargas.
+    if (!result.already_processed) {
+      await this.bulkUploadLogs.trackSessionPage(
+        'product_images',
+        body.session_id,
+        body,
+        { ...result, total: result.total_skus },
+      );
+    }
 
     if (result.failed > 0) {
       return this.responseService.created(

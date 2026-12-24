@@ -2,9 +2,11 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { merge } from 'rxjs';
@@ -23,7 +25,9 @@ import { StoreSettingsFacade } from '../../../../../../../../core/store/store-se
 import { InputComponent } from '../../../../../../../../shared/components/input/input.component';
 import { InputButtonsComponent } from '../../../../../../../../shared/components/input-buttons/input-buttons.component';
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
+import { toLocalDateString } from '../../../../../../../../shared/utils/date.util';
 import { PopCartState } from '../../../interfaces/pop-cart.interface';
+import { creditDueDate } from '../../../utils/payment-terms.util';
 // F-225 (ADR-16): mismo kernel de dinero que `pos-cart.service.ts` — ver
 // `apps/frontend/tsconfig.app.json` (`paths`). `Math.abs(a - b) <= 0.01`
 // tolera EXACTAMENTE 1 centavo; la traducción fiel es
@@ -143,6 +147,14 @@ export class PopPaymentStepComponent {
     }).format(instant);
   }
 
+  /** Vencimiento según las «Condiciones de pago» de la compra (15, 30, 60 o 90 días). */
+  private readonly termsDueDate = computed<string | null>(() => {
+    const state = this.cartState();
+    const today = this.todayISO();
+    const orderDate = state?.orderDate ? toLocalDateString(state.orderDate) : today;
+    return creditDueDate(state?.paymentTerms, orderDate, today);
+  });
+
   // ── Estado derivado (reactive vía formTick) ──────────────────────────────
   readonly installmentGroups = computed<FormGroup[]>(() => {
     this.formTick();
@@ -191,7 +203,12 @@ export class PopPaymentStepComponent {
       // no lleva pago de hoy (un abono residual de otro modo duplicaría el pago).
       down_payment_amount:
         paymentMode === 'partial' ? this.downPaymentAmount() : 0,
-      payment_due_date: this.form.controls.dueDate.value || undefined,
+      // Solo vence lo que queda debiendo en una fecha: el pago inmediato no
+      // deja saldo y con cuotas mandan sus fechas.
+      payment_due_date:
+        paymentMode === 'deferred' || paymentMode === 'partial'
+          ? this.form.controls.dueDate.value || undefined
+          : undefined,
       payment_installments:
         paymentMode === 'installments'
           ? this.installmentGroups().map((g) => ({
@@ -229,6 +246,18 @@ export class PopPaymentStepComponent {
   constructor() {
     // La moneda debe estar cargada para el | currency del template.
     this.currencyService.loadCurrency();
+
+    // QUI-1224 — una compra a crédito abre en «Pago diferido» con su fecha. Es
+    // una propuesta: lo que el operador ya tocó en este paso no se cambia.
+    effect(() => {
+      const dueDate = this.termsDueDate();
+      if (!dueDate) return;
+      untracked(() => {
+        if (this.form.dirty) return;
+        this.form.controls.dueDate.setValue(dueDate);
+        this.onModeChange('deferred');
+      });
+    });
   }
 
   /** Cambio de modo desde app-input-buttons (CVA ya escribió el control). */

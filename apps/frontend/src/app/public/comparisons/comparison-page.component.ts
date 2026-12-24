@@ -3,6 +3,7 @@ import { DOCUMENT } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { Meta, Title } from '@angular/platform-browser';
 import { applyMarketingPageMetadata } from '../marketing-page-metadata';
+import { vendixDemoUrl } from '../vendix-whatsapp';
 import {
   COMPARISON_PAGE_INDEXABLE,
   COMPARISON_PAGE_PATH,
@@ -63,4 +64,5 @@ export class ComparisonPageComponent {
   readonly rows = COMPARISON_ROWS;
   readonly method = COMPARISON_METHOD;
   readonly caveats = COMPARISON_CAVEATS;
+  readonly demoUrl = vendixDemoUrl();
 }

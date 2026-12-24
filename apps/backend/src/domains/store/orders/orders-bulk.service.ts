@@ -4,6 +4,7 @@ import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { OrderFlowService } from './order-flow/order-flow.service';
+import { ORDER_STATE_LABELS } from './utils/order-labels.util';
 import { OrdersService } from './orders.service';
 import { PRINTABLE_ORDER_INVOICE_WHERE } from '../print-formats/lib/printable-order-invoice';
 import { DispatchNotesService } from '../dispatch-notes/dispatch-notes.service';
@@ -85,12 +86,6 @@ interface CashPreviewRequestOrder {
 }
 
 /**
- * Etiquetas en español de los estados de orden, para los mensajes del dry-run.
- * Duplica a propósito el mapa que el frontend tiene en `formatStatus`: el
- * backend redacta el motivo completo (el modal solo lo pinta), así que no puede
- * depender de que el cliente sepa traducir el enum.
- */
-/**
  * Formas de fila de los dos dry-runs.
  *
  * Los delegates de `StorePrismaService` no propagan la inferencia de `select`
@@ -132,18 +127,6 @@ const NON_PRINTABLE_ORDER_STATES: ReadonlySet<order_state_enum> = new Set([
   order_state_enum.cancelled,
   order_state_enum.refunded,
 ]);
-
-const STATE_LABELS: Record<string, string> = {
-  draft: 'Borrador',
-  created: 'Creada',
-  pending_payment: 'Pago Pendiente',
-  processing: 'Procesando',
-  shipped: 'Enviada',
-  delivered: 'Entregada',
-  cancelled: 'Cancelada',
-  refunded: 'Reembolsada',
-  finished: 'Finalizada',
-};
 
 /**
  * Orquestación de operaciones masivas sobre órdenes (QUI-599).
@@ -643,7 +626,7 @@ export class OrdersBulkService {
           ...base,
           status: 'skipped' as const,
           code: 'ORD_BULK_ALREADY_IN_STATE',
-          message: `Ya está en ${STATE_LABELS[dto.targetState] ?? dto.targetState}`,
+          message: `Ya está en ${ORDER_STATE_LABELS[dto.targetState] ?? dto.targetState}`,
         };
       }
 
@@ -660,7 +643,7 @@ export class OrdersBulkService {
         return {
           ...base,
           status: 'ok' as const,
-          message: `${STATE_LABELS[from] ?? from} → ${STATE_LABELS[dto.targetState] ?? dto.targetState}`,
+          message: `${ORDER_STATE_LABELS[from] ?? from} → ${ORDER_STATE_LABELS[dto.targetState] ?? dto.targetState}`,
         };
       }
 
@@ -672,7 +655,7 @@ export class OrdersBulkService {
         ...base,
         status: 'warning' as const,
         code: 'ORD_BULK_FORCED_TRANSITION',
-        message: `Transición forzada: ${STATE_LABELS[from] ?? from} → ${STATE_LABELS[dto.targetState] ?? dto.targetState} no es un paso válido y quedará auditada como forzada`,
+        message: `Transición forzada: ${ORDER_STATE_LABELS[from] ?? from} → ${ORDER_STATE_LABELS[dto.targetState] ?? dto.targetState} no es un paso válido y quedará auditada como forzada`,
       };
     });
 
@@ -763,7 +746,7 @@ export class OrdersBulkService {
           ...base,
           status: 'error' as const,
           code: 'DSP_ORDER_STATE_001',
-          message: `Solo se remiten órdenes en Procesando o Pago Pendiente (está en ${STATE_LABELS[order.state] ?? order.state})`,
+          message: `Solo se remiten órdenes en Procesando o Pago Pendiente (está en ${ORDER_STATE_LABELS[order.state] ?? order.state})`,
         };
       }
 
@@ -1238,7 +1221,7 @@ export class OrdersBulkService {
           id,
           order_number: order.order_number,
           reason: 'non_printable_state',
-          message: `${order.order_number}: ${STATE_LABELS[order.state] ?? order.state} — no se imprime`,
+          message: `${order.order_number}: ${ORDER_STATE_LABELS[order.state] ?? order.state} — no se imprime`,
         });
         continue;
       }

@@ -45,6 +45,9 @@ import { getViewsByCategory, AnalyticsView } from '../../config/analytics-regist
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
 import { SuppliersService } from '../../../inventory/services/suppliers.service';
 import { BrandsService } from '../../../products/services/brands.service';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 type DetailView = Exclude<SalesDimensionView, 'dimension'>;
 
@@ -82,6 +85,7 @@ function uniqueLabels(labels: string[]): string[] {
   selector: 'vendix-sales-by-dimension',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     RouterModule,
     CardComponent,
     ChartComponent,
@@ -158,7 +162,9 @@ function uniqueLabels(labels: string[]): string[] {
             </span>
           </div>
           <div class="flex items-end gap-2 flex-wrap shrink-0">
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
             <app-options-dropdown
+              [adaptive]="true"
               class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
               [filters]="filterConfigs()"
               [filterValues]="dropdownFilterValues()"
@@ -248,6 +254,8 @@ function uniqueLabels(labels: string[]): string[] {
   `,
 })
 export class SalesByDimensionComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
+  readonly exporting = signal(false);
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
   private readonly toastService = inject(ToastService);
@@ -292,11 +300,8 @@ export class SalesByDimensionComponent implements OnInit {
 
   readonly view = signal<DetailView>('product');
   readonly selectedIds = signal<string[]>([]);
-  readonly dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth',
-  });
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
   private readonly entityOptions = signal<{ value: string; label: string }[]>([]);
 
   readonly salesViews = computed<AnalyticsView[]>(() =>
@@ -313,7 +318,7 @@ export class SalesByDimensionComponent implements OnInit {
   readonly filterConfigs = computed<FilterConfig[]>(() => {
     const noneLabel = this.dimension() === 'supplier' ? 'Sin proveedor' : 'Sin marca';
     return [
-      { key: 'date_range', type: 'date-range', label: 'Período' },
+      { key: 'date_range', type: 'date-range', calendar: true, withTime: true, label: 'Período' },
       {
         key: 'ids',
         type: 'multi-select',
@@ -384,11 +389,7 @@ export class SalesByDimensionComponent implements OnInit {
 
     const qp = this.route.snapshot.queryParamMap;
     const urlRange = queryParamsToDateRange(qp);
-    const range: DateRangeFilter = urlRange ?? {
-      start_date: getDefaultStartDate(),
-      end_date: getDefaultEndDate(),
-      preset: 'thisMonth',
-    };
+    const range: DateRangeFilter = urlRange ?? this.dateRange();
     this.dateRange.set(range);
 
     const urlView = qp.get('view') as DetailView | null;
@@ -546,6 +547,23 @@ export class SalesByDimensionComponent implements OnInit {
       this.analyticsService.requestInvalidation();
       this.loadData();
     }
+  }
+
+  /** Mismos filtros que la vista: proveedores o marcas elegidos y período. */
+  exportReport(): void {
+    const ids = this.selectedIds();
+    this.downloads.download(
+      this.analyticsService.exportReport('sales/by-dimension', {
+        dimension: this.dimension(),
+        ids: ids.length ? ids.join(',') : undefined,
+        date_range: this.dateRange(),
+      }),
+      {
+        base: this.dimension() === 'supplier' ? 'ventas_por_proveedor' : 'ventas_por_marca',
+        range: this.dateRange(),
+      },
+      this.exporting,
+    );
   }
 
   private persistQueryParams(): void {

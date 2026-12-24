@@ -22,6 +22,7 @@ import {
   PURCHASE_COMMITTED_STATES,
   CASH_INCOME_PAYMENT_STATES,
   REFUND_CASH_OUT_STATES,
+  SURPLUS_RETURNED_ROWS_SQL,
   REFUND_PENDING_STATES,
   EXPENSE_CASH_OUT_STATES,
   PASSTHROUGH_TAX_TYPES,
@@ -889,7 +890,8 @@ export class FinancialAnalyticsService {
   /**
    * Bug 5/11 — Invalida todas las entradas del cache `profit-loss:v7:*` para
    * un store. Usado por `FinancialAnalyticsCacheInvalidationListener` cuando
-   * llega `expense.state_changed`, `payment.received` o `refund.completed`.
+   * llega `expense.state_changed`, `payment.received`, `refund.completed` o
+   * `credit.surplus_resolved`.
    *
    * Implementación defensiva: el store real es Redis vía `cache-manager-ioredis-yet`.
    * Esa librería expone `store.keys(pattern)` (NO `store.keys()` sin arg — eso
@@ -1080,9 +1082,17 @@ export class FinancialAnalyticsService {
         -- ingreso reconoce lo saldado (el 1355 es un anticipo de impuesto, no
         -- una venta perdida). Movimientos de caja y recaudo por medio de pago
         -- siguen sumando sólo amount.
-        SELECT p.order_id, SUM(p.amount + p.withheld_amount) AS paid_in_window
+        --
+        -- QUI-1360: el sobrante que se le devolvió al cliente entró (suma en
+        -- paid_in_window) pero no pagó la venta: no trae impuesto ni costo.
+        SELECT p.order_id, SUM(p.amount + p.withheld_amount) AS paid_in_window,
+          SUM(sp.returned) AS surplus_returned
         FROM payments p
         INNER JOIN orders o ON o.id = p.order_id
+        CROSS JOIN LATERAL (
+          SELECT COALESCE(SUM(surplus.amount), 0) AS returned
+          FROM ${SURPLUS_RETURNED_ROWS_SQL} surplus
+        ) sp
         WHERE o.store_id = ${storeId}
           AND p.state IN (${paymentStates})
           ${lowerBound}
@@ -1135,7 +1145,7 @@ export class FinancialAnalyticsService {
       recognized AS (
         SELECT
           ppo.paid_in_window,
-          COALESCE(LEAST(ppo.paid_in_window / NULLIF(o.grand_total + COALESCE(cr.amount, 0), 0), 1), 0) AS pay_ratio,
+          COALESCE(LEAST((ppo.paid_in_window - ppo.surplus_returned) / NULLIF(o.grand_total + COALESCE(cr.amount, 0), 0), 1), 0) AS pay_ratio,
           -- The freight tax (IVA/INC of a taxed shipping rate) lives on the
           -- order, not in order_item_taxes: it is passthrough money too.
           COALESCE(ot.passthrough_tax, 0)
@@ -1185,6 +1195,10 @@ export class FinancialAnalyticsService {
    * `processed_at` is the real disbursement, and `approved` refunds may not have
    * it yet. States come from {@link REFUND_CASH_OUT_STATES}.
    *
+   * QUI-1360 — the surplus of an online payment handed back to the customer has
+   * no `refunds` row ({@link SURPLUS_RETURNED_ROWS_SQL}). It was never part of a
+   * sale, so it adds to `amount` only: no tax, no freight.
+   *
    * `startDate = null` removes the lower bound (accumulated position).
    */
   private async aggregateRefundCashOut(
@@ -1202,6 +1216,9 @@ export class FinancialAnalyticsService {
     const lowerBound = startDate
       ? Prisma.sql`AND COALESCE(r.processed_at, r.requested_at, r.created_at) >= ${startDate}`
       : Prisma.empty;
+    const surplusLowerBound = startDate
+      ? Prisma.sql`AND surplus.returned_at >= ${startDate}`
+      : Prisma.empty;
 
     const rows = await (this.prisma.withoutScope() as any).$queryRaw<
       Array<{
@@ -1213,17 +1230,28 @@ export class FinancialAnalyticsService {
       }>
     >`
       SELECT
-        COALESCE(SUM(r.amount), 0) AS amount,
-        COALESCE(SUM(r.subtotal_refund), 0) AS subtotal_refund,
-        COALESCE(SUM(r.tax_refund), 0) AS tax_refund,
-        COALESCE(SUM(r.shipping_refund), 0) AS shipping_refund,
+        COALESCE(SUM(cash_out.amount), 0) AS amount,
+        COALESCE(SUM(cash_out.subtotal_refund), 0) AS subtotal_refund,
+        COALESCE(SUM(cash_out.tax_refund), 0) AS tax_refund,
+        COALESCE(SUM(cash_out.shipping_refund), 0) AS shipping_refund,
         COUNT(*) AS refund_count
-      FROM refunds r
-      INNER JOIN orders o ON o.id = r.order_id
-      WHERE o.store_id = ${storeId}
-        AND r.state IN (${states})
-        ${lowerBound}
-        AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${endDate}
+      FROM (
+        SELECT r.amount, r.subtotal_refund, r.tax_refund, r.shipping_refund
+        FROM refunds r
+        INNER JOIN orders o ON o.id = r.order_id
+        WHERE o.store_id = ${storeId}
+          AND r.state IN (${states})
+          ${lowerBound}
+          AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${endDate}
+        UNION ALL
+        SELECT surplus.amount, 0, 0, 0
+        FROM payments p
+        INNER JOIN orders o ON o.id = p.order_id
+        CROSS JOIN LATERAL ${SURPLUS_RETURNED_ROWS_SQL} surplus
+        WHERE o.store_id = ${storeId}
+          ${surplusLowerBound}
+          AND surplus.returned_at <= ${endDate}
+      ) cash_out
     `;
 
     const row = rows[0];

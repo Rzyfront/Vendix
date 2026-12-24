@@ -1,6 +1,6 @@
+import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   createCustomerWriteTools,
-  createInventoryWriteTools,
   createOrderWriteTools,
   createProductWriteTools,
 } from './writes.tools';
@@ -155,149 +155,6 @@ describe('writes.tools · upsert_customer documento por tienda (QUI-1265)', () =
     it('cliente de esta tienda: lo nombra', async () => {
       expect(await previewWith({ user_roles: [{ id: 1 }], store_users: [{ store_id: 2 }] })).toContain('Ana Pérez');
     });
-  });
-});
-
-describe('writes.tools · adjust_stock pre-verificación guiada del conteo', () => {
-  const PRODUCT = {
-    id: 9,
-    name: 'Café molido',
-    sku: 'CAF-1',
-    state: 'active',
-    track_inventory: true,
-    product_variants: [],
-  };
-  const LEVEL = {
-    location_id: 4,
-    quantity_on_hand: 20,
-    quantity_reserved: 0,
-    inventory_locations: { name: 'Bodega central' },
-  };
-
-  function build() {
-    const adjustmentsService = {
-      findProductForStockAdjustmentForAgent: jest.fn(async () => PRODUCT),
-      findStockLevelsForAdjustmentForAgent: jest.fn(async () => [LEVEL]),
-      createAdjustment: jest.fn(async (dto: any) => ({
-        id: 77,
-        product_id: dto.product_id,
-        product_variant_id: null,
-        location_id: dto.location_id,
-        adjustment_type: dto.type,
-        quantity_before: 20,
-        quantity_after: dto.quantity_after,
-        quantity_change: dto.quantity_after - 20,
-      })),
-    } as any;
-    const [tool] = createInventoryWriteTools({ adjustmentsService });
-    return { tool, adjustmentsService };
-  }
-
-  const ctx = { store_id: 10, organization_id: 6, user_id: 3 } as any;
-
-  it('conteo con diferencia: preview en error con la señal y handler no ajusta', async () => {
-    const { tool, adjustmentsService } = build();
-    const args = {
-      product_id: 9,
-      quantity_after: 17,
-      adjustment_type: 'count_variance',
-    };
-    const preview = await tool.preview!(args, ctx);
-    expect(preview.status).toBe('error');
-    expect(preview.discrepancy).toEqual(
-      expect.objectContaining({
-        process: 'inventory_count',
-        unit: 'unidades',
-        expected: 20,
-        actual: 17,
-        difference: -3,
-        direction: 'shortage',
-        tolerance: 0,
-      }),
-    );
-    expect(preview.discrepancy!.reads_to_run).toEqual([
-      'get_stock_movements',
-      'get_stock_levels',
-      'list_purchase_orders',
-      'list_orders',
-    ]);
-    const out = JSON.parse(await tool.handler!(args, ctx));
-    expect(out.discrepancy.direction).toBe('shortage');
-    expect(adjustmentsService.createAdjustment).not.toHaveBeenCalled();
-  });
-
-  it('sin tipo (corrección manual por defecto) también se guía; sobrante = surplus', async () => {
-    const { tool } = build();
-    const preview = await tool.preview!(
-      { product_id: 9, quantity_after: 25 },
-      ctx,
-    );
-    expect(preview.status).toBe('error');
-    expect(preview.discrepancy!.direction).toBe('surplus');
-  });
-
-  it('avería no dispara la compuerta: la persona ya dio el motivo', async () => {
-    const { tool, adjustmentsService } = build();
-    const args = { product_id: 9, quantity_after: 17, adjustment_type: 'damage' };
-    const preview = await tool.preview!(args, ctx);
-    expect(preview.status).toBe('warning');
-    expect(preview.discrepancy).toBeUndefined();
-    await tool.handler!(args, ctx);
-    expect(adjustmentsService.createAdjustment).toHaveBeenCalled();
-  });
-
-  it('revisada sin motivo: pide el motivo', async () => {
-    const { tool } = build();
-    const preview = await tool.preview!(
-      {
-        product_id: 9,
-        quantity_after: 17,
-        adjustment_type: 'count_variance',
-        discrepancy_reviewed: true,
-      },
-      ctx,
-    );
-    expect(preview.status).toBe('error');
-    expect(preview.message).toContain('discrepancy_reason');
-  });
-
-  it('revisada con motivo: propone y deja el motivo en la traza del ajuste', async () => {
-    const { tool, adjustmentsService } = build();
-    const args = {
-      product_id: 9,
-      quantity_after: 17,
-      adjustment_type: 'count_variance',
-      reason: 'Conteo del lunes',
-      discrepancy_reviewed: true,
-      discrepancy_reason: 'Tres bolsas se vendieron sin registrar',
-    };
-    const preview = await tool.preview!(args, ctx);
-    expect(preview.status).toBe('warning');
-    expect(preview.changes).toContainEqual({
-      field: 'discrepancy_reason',
-      label: 'Motivo de la diferencia',
-      from: null,
-      to: 'Tres bolsas se vendieron sin registrar',
-    });
-    const out = JSON.parse(await tool.handler!(args, ctx));
-    expect(out.error).toBeUndefined();
-    expect(adjustmentsService.createAdjustment).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'count_variance',
-        quantity_after: 17,
-        description:
-          'Conteo del lunes — Motivo de la diferencia: Tres bolsas se vendieron sin registrar',
-      }),
-    );
-  });
-
-  it('expone los parámetros de reconocimiento sin volverlos obligatorios', () => {
-    const { tool } = build();
-    expect(tool.parameters.properties.discrepancy_reviewed.type).toBe(
-      'boolean',
-    );
-    expect(tool.parameters.properties.discrepancy_reason.type).toBe('string');
-    expect(tool.parameters.required).toEqual(['product_id', 'quantity_after']);
   });
 });
 
@@ -658,5 +515,82 @@ describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1
     expect((await tool.preview!(args, ctx)).status).toBe('ok');
     await tool.handler!(args, ctx);
     expect(orderFlowService.forceOrderState).toHaveBeenCalledWith(7, 'processing', expect.anything());
+  });
+});
+
+describe('writes.tools · update_product_price con impuesto', () => {
+  const ctx = { store_id: 10, organization_id: 6, user_id: 1 } as any;
+  const build = (is_inclusive: boolean | null, category: boolean | null = null) => {
+    const productsService = {
+      findProductForPriceChangeForAgent: jest.fn(async () => ({
+        id: 5,
+        name: 'Café',
+        sku: null,
+        state: 'active',
+        base_price: 10000,
+        product_tax_assignments: [
+          {
+            is_inclusive,
+            tax_categories: {
+              is_inclusive: category,
+              tax_rates: [{ rate: 0.19, is_inclusive: null }],
+            },
+          },
+        ],
+        product_variants: [],
+      })),
+      hasActiveStockReservationsForAgent: jest.fn(async () => false),
+      update: jest.fn(async () => ({})),
+    } as any;
+    return createProductWriteTools({ productsService }).find(
+      (t) => t.name === 'update_product_price',
+    )!;
+  };
+  const args = { product_id: 5, new_price: 11900 };
+
+  it.each([
+    ['en el producto', true, null],
+    ['en la categoría', null, true],
+  ])('si ya va incluido (%s) no lo suma otra vez', async (_name, own, category) => {
+    const tool = build(own, category);
+    const card = await tool.preview!(args, ctx);
+    expect(card.changes[0].label).toBe('Precio base (impuestos incluidos)');
+    expect(card.message).toContain('Precio al público con impuestos: 11900.');
+    expect(card.message).not.toContain('14161');
+    const out = JSON.parse(await tool.handler!(args, ctx));
+    expect(out.data.public_price_with_tax).toBe(11900);
+    expect(out.summary).toContain('impuestos incluidos');
+  });
+
+  it('si se suma aparte, el precio al público sí lo trae encima', async () => {
+    const tool = build(false);
+    const card = await tool.preview!(args, ctx);
+    expect(card.changes[0].label).toBe('Precio base (sin impuestos)');
+    expect(card.message).toContain('Precio al público con impuestos: 14161.');
+    const out = JSON.parse(await tool.handler!(args, ctx));
+    expect(out.data.public_price_with_tax).toBe(14161);
+  });
+
+  it('la ficha no pide quitarle el impuesto a un precio que lo incluye', () => {
+    const tool = build(true);
+    expect(tool.description).toContain('NO se le quita el impuesto');
+    expect(JSON.stringify(tool.parameters)).not.toContain('SIN impuestos');
+  });
+
+  it('la lectura trae si el impuesto va incluido, en los tres niveles', async () => {
+    const findFirst = jest.fn(async (_query: any) => null);
+    await ProductsService.prototype.findProductForPriceChangeForAgent.call(
+      { prisma: { products: { findFirst } } } as any,
+      5,
+    );
+    expect(findFirst.mock.calls[0][0].select.product_tax_assignments.select).toEqual({
+      is_inclusive: true,
+      tax_categories: {
+        select: {
+          is_inclusive: true,
+          tax_rates: { select: { rate: true, is_inclusive: true } },
+        },
+      },
+    });
   });
 });

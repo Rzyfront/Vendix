@@ -10,6 +10,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Approval gate (flujos P1.3)
   WORKFLOW_APPROVAL_PENDING: 'Pendiente de aprobación: esta operación espera la decisión de su solicitud.',
+  WORKFLOW_APPROVAL_USED: 'Esta aprobación ya se usó. Vuelve a intentar la operación para pedir otra.',
   WORKFLOW_APPROVAL_REJECTED: 'La solicitud de aprobación de esta operación fue rechazada.',
   WORKFLOW_APPROVAL_REQUIRED: 'Esta operación necesita aprobación y no puede hacerse por esta ruta.',
 
@@ -98,6 +99,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   UPLOAD_TYPE_001: 'El tipo de archivo no está soportado en esta sección.',
   UPLOAD_FORBIDDEN_001: 'No tiene permisos para acceder a este archivo.',
   UPLOAD_FAILED_001: 'No se pudo subir el archivo. Intente de nuevo.',
+  UPLOAD_IMAGE_UNREADABLE_001:
+    'No pudimos leer esta foto. Guárdala como JPG o PNG y vuelve a intentarlo.',
+  BULK_IMG_IN_PROGRESS:
+    'Esta parte todavía se está cargando. Espera un momento y continúa.',
   UPLOAD_REMOTE_URL_001: 'La URL de la imagen no es valida.',
   UPLOAD_REMOTE_FORBIDDEN_001:
     'No se puede usar esa imagen remota por seguridad.',
@@ -123,6 +128,16 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El abono inicial debe ser menor que el total de la venta a crédito.',
   PAY_MULTI_TENDER_WALLET_INSUFFICIENT:
     'El saldo Wallet no cubre los tramos asignados. No se cobró ningún método.',
+  // QUI-1360 — sobrante «Por conciliar» de un pago en línea a crédito.
+  PAY_SURPLUS_NOT_FOUND_001: 'Este pago ya no tiene dinero por conciliar.',
+  PAY_SURPLUS_CHANGED_001:
+    'El dinero por conciliar o la deuda cambiaron. Revisa los valores e inténtalo de nuevo.',
+  PAY_SURPLUS_RESOLVED_001:
+    'El dinero de más de este pago ya se devolvió o se abonó a una venta: Wompi no puede devolver el pago completo.',
+  PAY_SURPLUS_BLOCKED_001:
+    'Este pago tiene una devolución en curso o Wompi ya lo devolvió. Revísalo antes de usar este dinero.',
+  PAY_SURPLUS_TARGET_001:
+    'Este dinero solo se puede abonar a una venta a crédito del mismo cliente que todavía deba.',
   PAY_PERM_001: 'No tiene permisos para acceder a este recurso de pago.',
 
   // Authentication
@@ -152,6 +167,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ya existe una cuenta de la organización con ese número, pero no está asignada a esta tienda. Asígnala desde Contabilidad → Bancos.',
   BANK_ACCOUNT_INVALID_ASSIGNMENT:
     'Selecciona al menos una tienda valida para asignar esta cuenta bancaria.',
+  EXP_FIND_001: 'El gasto ya no existe.',
+  EXP_RECEIPT_NOT_FOUND_001: 'El archivo del comprobante ya no está disponible.',
+  EXP_RECEIPT_UNAVAILABLE_001:
+    'No pudimos cargar el comprobante. Intenta de nuevo en un momento.',
+  EXP_RECEIPT_PREVIEW_001:
+    'Este PDF no se puede previsualizar aquí. Descárgalo para verlo.',
   PAYMENT_NOT_OWNED: 'No puedes operar este pago: pertenece a otra persona.',
   PRODUCT_VARIANT_MISMATCH: 'La variante seleccionada no corresponde al producto.',
   AUTH_TOKEN_001: 'Token inválido o expirado.',
@@ -166,6 +187,13 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ya hay una sesión activa y alcanzaste el límite de tu plan. Cierra una sesión para entrar.',
   AUTH_SESSION_CLOSED_001:
     'El dueño de la tienda cerró tu sesión para entrar. Inicia sesión de nuevo cuando haya un cupo libre.',
+  AUTH_SESSION_CLOSED_002:
+    'Cerraron tu sesión desde Seguridad. Inicia sesión de nuevo.',
+  STORE_SECURITY_SESSION_NOT_FOUND_001: 'Esta sesión ya no está abierta.',
+  STORE_SECURITY_CURRENT_SESSION_001:
+    'Esta es tu sesión actual. Para salir usa «Cerrar sesión».',
+  STORE_SECURITY_RANK_001:
+    'No puedes cerrar la sesión de alguien con un rol superior al tuyo.',
   AUTH_CREDENTIALS_001: 'Email o contraseña incorrectos.',
   AUTH_PASSWORD_001: 'La contraseña es incorrecta.',
   AUTH_ROLE_001: 'Rol no encontrado.',
@@ -346,6 +374,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Orders
   ORD_FIND_001: 'Orden no encontrada.',
+  ORD_EXPORT_TOO_LARGE:
+    'Hay demasiadas órdenes para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
   ORD_CREATE_001: 'Error al crear la orden.',
   ORD_VALIDATE_001: 'La validación de la orden falló.',
   ORD_PERM_001: 'No tiene permisos para acceder a esta orden.',
@@ -361,7 +391,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:
-    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda; anular la orden no devuelve el dinero de la pasarela.',
+    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda.',
   ORD_CANCEL_OPEN_TABLE_001:
     'Esta cuenta pertenece a una mesa abierta. Cierra o cobra la cuenta desde Mesas antes de cancelar la orden.',
   ORD_EMPTIED_REFUND_PENDING_001:
@@ -383,7 +413,17 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_EMPTIED_SERVICE_SESSION_001:
     'Esta orden tiene una atención de estación abierta. Ciérrala en Estaciones de Servicio antes de agregarle productos, o cancela la orden.',
   ORD_EMPTIED_CREDIT_001:
-    'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
+    'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Usa «Hacer venta nueva para este cliente» en el detalle de la orden.',
+  ORD_REPLACE_NOT_AVAILABLE_001:
+    'La venta a crédito anterior cambió y ya no se puede reemplazar. Ábrela para revisarla.',
+  ORD_REPLACE_INVOICE_001:
+    'Esta orden tiene un documento POS o una factura rechazada por la DIAN, que no se corrigen con nota crédito. Usa «Cancelar Orden» para anular la deuda y registra la venta nueva aparte.',
+  ORD_REACTIVATE_REPLACED_001:
+    'Otra venta reemplazó esta orden y su deuda quedó anulada, así que no se puede reactivar. Abre el enlace del detalle para ver la orden nueva.',
+  ORD_REPLACE_CUSTOMER_001:
+    'La venta nueva debe ser para el mismo cliente de la venta a crédito que reemplaza.',
+  ORD_REPLACE_SALE_001:
+    'Esta venta reemplaza una venta a crédito y debe quedar confirmada en el momento: regístrala a crédito o cóbrala con un medio que no sea en línea ni saldo a favor. No se puede guardar como borrador.',
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001:
     'Esta orden tiene una factura electrónica aceptada por la DIAN. Emite primero la nota crédito correspondiente y luego cancela la orden.',
   ORD_FISCAL_NOTE_IN_PROGRESS_001:
@@ -436,6 +476,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No encontramos este pago en la pasarela, así que no se le puede pedir la devolución. Elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_REJECTED_001:
     'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
+  REFUND_CANCELLED_REJECTED_001:
+    'La pasarela no devolvió el dinero de esta venta cancelada. Puedes pedírselo otra vez, o devolvérselo al cliente por otro medio y usar «Resolver manualmente».',
+  REFUND_CANCELLED_UNRETURNED_001:
+    'Esta venta está cancelada y su dinero sigue sin devolverse, así que no se puede marcar como «Fallido». Devuélveselo al cliente y márcalo como «Completado».',
   REFUND_GATEWAY_IN_PROGRESS_001:
     'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
   ORD_CANCEL_GATEWAY_REFUND_001:
@@ -547,6 +591,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No hay stock suficiente para uno o más productos o insumos. Quítalos de la orden o desactiva «Maneja inventario» en el producto.',
   INV_LOC_001: 'Ubicación no encontrada.',
   INV_ADJ_001: 'Ajuste no encontrado.',
+  INV_ADJ_CONTROL_OFF_001:
+    'Este producto no maneja inventario. Enciende el control de inventario para ajustar sus existencias.',
+  INV_ADJ_STOCK_CHANGED_001:
+    'Las existencias cambiaron después de aprobar. Confirma la cantidad antes de ajustar.',
+  INV_ADJ_CONTROL_NOT_ALLOWED_001:
+    'Este producto no puede manejar existencias propias.',
   INV_BULK_001: 'El archivo está vacío o no contiene datos válidos.',
   INV_BULK_002: 'Se excedió el límite máximo de 10.000 items por carga.',
 
@@ -654,6 +704,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AI_CHAT_002: 'This conversation has been archived.',
   AI_CHAT_003: 'You do not have access to this conversation.',
   AI_CHAT_004: 'Please enter a message.',
+  AI_CHAT_008:
+    'Vex todavía está trabajando en esta conversación. Espera a que termine o toca «Detener».',
+  AI_CHAT_009:
+    'Vex se interrumpió antes de terminar. No se aplicó ningún cambio sin tu aprobación.',
 
   // AI Agent
   AI_AGENT_001:
@@ -689,6 +743,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
   OFFICIAL_UVT_NOT_FOUND: 'La UVT de ese año no está registrada.',
   OFFICIAL_UVT_YEAR_INVALID:
     'Solo se puede registrar la UVT hasta el año siguiente.',
+  OFFICIAL_FISCAL_NOT_FOUND:
+    'Ese dato de la tabla oficial no existe o no está vigente.',
+  OFFICIAL_FISCAL_EXISTS:
+    'Ya hay una versión de ese código con la misma fecha de inicio.',
+  OFFICIAL_FISCAL_LOCKED:
+    'Esa versión ya está vigente: crea una versión nueva para cambiarla.',
+  OFFICIAL_DOCUMENT_NOT_FOUND:
+    'Ese documento no existe o ya no está publicado.',
+  OFFICIAL_DOCUMENT_FILE_INVALID:
+    'Sube un PDF, Excel (.xlsx o .xls) o CSV de máximo 20 MB.',
+  PROD_IVA_EXCLUDED_001:
+    'Un producto excluido no lleva IVA. Quita el IVA o desmarca «Excluido de IVA».',
+  PROD_FISCAL_CATEGORY_001:
+    'Esa categoría fiscal no está vigente en la tabla oficial.',
   WHT_CONCEPT_DUPLICATE: 'Ya existe un concepto con ese código.',
   WHT_CALCULATION_ERROR: 'Error al calcular la retención.',
   WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING:
@@ -763,6 +831,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
   CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
   CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
+  CRM_CHAT_ORDER_001: 'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',
+  CRM_CHAT_ORDER_002: 'Estos mensajes ya generaron una orden.',
+  CRM_CHAT_ORDER_003: 'La forma de pago elegida ya no está disponible en la tienda. Elige otra.',
+  CRM_CHAT_ORDER_004: 'No se pudo crear la orden. Intenta de nuevo.',
+  CRM_CHAT_ORDER_005: 'El punto de venta está fuera del horario de atención.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.
@@ -791,7 +864,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   STATION_012: 'Este servicio se reserva con una estación: elige un horario con estación disponible.',
   STATION_013: 'La atención incluye campos que no pertenecen al formulario de recepción del servicio.',
   STATION_009: 'La duración o el horario elegido no es válido para esta estación (o ya pasó). Revisa la hora de inicio y de fin.',
-  STATION_014: 'Para usar el QR público, configura y activa un dominio en Configuración > Dominios.',
+  STATION_014: 'Para usar el QR público, configura y activa un dominio en Configuración → Legal y dominios.',
   STATION_016: 'Ese horario está fuera del horario de atención. Elige un horario dentro de la jornada de la estación.',
   STATION_017: 'La duración del servicio debe ser múltiplo del bloque de reserva de la estación.',
   STATION_018: 'La estación asignada a este profesional no puede atender esta reserva. Elige otra estación.',
@@ -939,7 +1012,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // consecutivo duplicado se rechaza para siempre. Por eso el texto dice qué
   // cuesta ignorarlo, no solo que hay un duplicado.
   DIAN_TEST_SET_008:
-    'Hay dos resoluciones activas con el mismo número y rango, y no se puede saber cuál numera. Desactiva la duplicada en Facturación → Resoluciones antes de emitir: si ambas siguen activas, la que quede atrás repetirá consecutivos ya enviados y la DIAN rechazará todo lo que emita con ellos.',
+    'Hay dos resoluciones activas con el mismo número y rango, y no se puede saber cuál numera. Desactiva la duplicada en Facturación → Impuestos y numeración (en la organización, Resoluciones) antes de emitir: si ambas siguen activas, la que quede atrás repetirá consecutivos ya enviados y la DIAN rechazará todo lo que emita con ellos.',
 
   // Eventos RADIAN (Res. 000085/2022)
   DIAN_EVENT_001:
@@ -994,9 +1067,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   FISCAL_ACCOUNTING_BLOCKED:
     'La contabilidad fiscal está bloqueada hasta que exista aceptación DIAN.',
   FISCAL_RESOLUTION_MISSING:
-    'Este documento se numera contra una Autorización de Numeración de la DIAN y no hay ninguna vigente. Regístrala en Facturación > Resoluciones.',
+    'Este documento se numera contra una Autorización de Numeración de la DIAN y no hay ninguna vigente. Regístrala en Facturación → Impuestos y numeración (en la organización, Resoluciones).',
   FISCAL_RESOLUTION_EXHAUSTED:
-    'Se acabaron los consecutivos del rango que autorizó la DIAN. Registra un rango nuevo en Facturación > Resoluciones.',
+    'Se acabaron los consecutivos del rango que autorizó la DIAN. Registra un rango nuevo en Facturación → Impuestos y numeración (en la organización, Resoluciones).',
   FISCAL_DOCUMENT_UNSUPPORTED:
     'Este tipo de documento fiscal aún no está implementado para DIAN propio.',
   FISCAL_PERIOD_CLOSED:
@@ -1089,7 +1162,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_REJECTED_CORRECTION_001:
     'La DIAN rechazó esta factura: antes de reenviarla con el mismo número solo puedes corregir el cliente, los códigos y las descripciones. Si necesitas cambiar cantidades, precios, descuentos o impuestos, anula la factura y vuelve a facturar.',
   INVOICING_RESOLUTION_001:
-    'No hay una resolución activa para numerar facturas. Configura una en Resoluciones.',
+    'No hay una resolución activa para numerar facturas. Configura una en Facturación → Impuestos y numeración (en la organización, Resoluciones).',
   INVOICING_RESOLUTION_002:
     'La resolución se agotó. Crea una nueva resolución para seguir facturando.',
   // Una resolución que ya numeró documentos es evidencia fiscal: se desactiva,
@@ -1317,7 +1390,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_PREVALIDATION_001:
     'Las cuentas del documento no cuadran y la DIAN lo rechazaría. Revisa los descuadres señalados: normalmente basta con volver a guardar el documento para que se recalculen los totales.',
   INVOICING_PREVALIDATION_002:
-    'La resolución de numeración no respalda este documento: revisa su vigencia, su rango y que el prefijo coincida con el número emitido. Se corrige en Facturación → Resoluciones.',
+    'La resolución de numeración no respalda este documento: revisa su vigencia, su rango y que el prefijo coincida con el número emitido. Se corrige en Facturación → Impuestos y numeración (en la organización, Resoluciones).',
   // El caso real: una clave técnica de 38 caracteres hizo rechazar una factura y
   // quemó el consecutivo. El texto dice DÓNDE conseguirla porque quien captura
   // una resolución no tiene por qué saber que son 40 o 64 caracteres.
@@ -1350,9 +1423,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
    * llegar a donde se elige el suyo.
    */
   INVOICING_AIU_001:
-    'La base gravable del AIU es menor al 10% del valor del contrato, que es el mínimo legal para los servicios del artículo 462-1 (aseo y cafetería, vigilancia y servicios temporales de empleo). Sube el AIU o, si tu contrato es de construcción de bien inmueble, cambia el régimen en Configuración → Facturación → AIU.',
+    'La base gravable del AIU es menor al 10% del valor del contrato, que es el mínimo legal para los servicios del artículo 462-1 (aseo y cafetería, vigilancia y servicios temporales de empleo). Sube el AIU o, si tu contrato es de construcción de bien inmueble, cambia el régimen en Configuración → Facturación e impuestos → Perfiles de factura.',
   INVOICING_AIU_002:
-    'Falta el objeto del contrato AIU, o no tiene la longitud que exige la DIAN (entre 20 y 5.000 caracteres). Descríbelo en Configuración → Facturación → AIU: viaja en la línea de Administración y sin él la DIAN rechaza el documento.',
+    'Falta el objeto del contrato AIU, o no tiene la longitud que exige la DIAN (entre 20 y 5.000 caracteres). Descríbelo en Configuración → Facturación e impuestos → Perfiles de factura: viaja en la línea de Administración y sin él la DIAN rechaza el documento.',
   INVOICING_AIU_003:
     'Una línea está marcada como componente AIU (Administración, Imprevistos o Utilidad) pero el documento no es un contrato AIU. Cambia el tipo de operación a AIU o quita la marca de la línea: como está, el componente se ignora y la línea se factura como una venta normal.',
 
@@ -1575,7 +1648,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Caja registradora — transiciones de configuración (QUI-560)
   CASH_REGISTER_DISABLE_001:
-    'No se puede deshabilitar la caja registradora: hay sesiones de caja abiertas. Ciérralas desde Caja Registradora antes de continuar.',
+    'No se puede deshabilitar la caja registradora: hay sesiones de caja abiertas. Ciérralas en Finanzas › Cajas antes de continuar.',
 
   // Caja registradora — cierre contra un esperado rancio (QUI-572)
   CASH_SESSION_EXPECTED_STALE_001:
@@ -1903,6 +1976,59 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No se puede completar la conciliación: todavía hay una diferencia. Concilia los movimientos pendientes hasta que la diferencia sea cero.',
   BANK_RECONCILIATION_CASH_METHOD_REJECTED:
     'Este medio de pago no se liquida por una cuenta bancaria (por ejemplo, efectivo), por eso no se le puede asignar una.',
+  BANK_RECONCILIATION_INVALID_PERIOD:
+    'La fecha final debe ser igual o posterior a la inicial.',
+  BANK_RECONCILIATION_PERIOD_OPEN:
+    'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
+  BANK_RECONCILIATION_PERIOD_CLOSED:
+    'Esas fechas ya están conciliadas en esta cuenta. Elige otras.',
+  BANK_STATEMENT_PASSWORD_REQUIRED:
+    'El PDF tiene clave. Escríbela para leerlo; no la guardamos.',
+  BANK_STATEMENT_PASSWORD_INCORRECT:
+    'La clave no abre este PDF. Revísala e inténtalo otra vez.',
+  BANK_STATEMENT_NOT_RECOGNIZED:
+    'No reconocimos los movimientos de este extracto.',
+  BANK_STATEMENT_NOT_CONFIRMED:
+    'El extracto no se puede cargar todavía. Revisa la cuenta, las fechas y los saldos.',
+  BANK_STATEMENT_NOT_FOUND: 'No encontramos ese extracto.',
+  BANK_STATEMENT_AI_UNAVAILABLE:
+    'La lectura con IA no está disponible para este archivo.',
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_REQUIRED:
+    'Esta cuenta bancaria no tiene cuenta contable. Asígnala en Contabilidad → Bancos para poder conciliar.',
+  BANK_RECONCILIATION_LEDGER_ACCOUNT_SHARED:
+    'Otra cuenta bancaria usa la misma cuenta contable. Asigna una distinta a cada banco para poder comparar los saldos.',
+  BANK_RECONCILIATION_SUPPORT_REQUIRED:
+    'Elige con qué registro de Vendix se cruza este movimiento.',
+  BANK_RECONCILIATION_SUPPORT_NOT_AVAILABLE:
+    'Ese registro no se puede cruzar: ya se usó, se anuló o no es de esta cuenta y periodo.',
+  BANK_RECONCILIATION_AMOUNT_MISMATCH:
+    'El valor del banco y el de Vendix no coinciden.',
+  BANK_RECONCILIATION_GROUP_INVALID:
+    'Cruza un movimiento con uno o varios registros, o varios movimientos con un solo registro.',
+  BANK_RECONCILIATION_BALANCE_MISMATCH:
+    'Todo está cruzado, pero los saldos no coinciden. Revisa los saldos del extracto.',
+  BANK_RECONCILIATION_PENDING_ITEMS: 'Todavía hay movimientos sin cruzar.',
+  BANK_RECONCILIATION_INVALID_MATCHES:
+    'Hay cruces que ya no sirven porque el registro cambió. Deshazlos y vuelve a intentar.',
+  BANK_RECONCILIATION_REOPEN_NOT_ALLOWED:
+    'Esta conciliación no se puede reabrir: hay un periodo posterior cerrado o la tienda no lo permite.',
+  BANK_RECONCILIATION_HAS_HISTORY:
+    'No se puede eliminar: ya se cerró alguna vez o tiene un ajuste sin anular.',
+  BANK_RECONCILIATION_REPORT_NOT_FOUND:
+    'Esta conciliación no tiene informe de cierre.',
+  BANK_RECONCILIATION_ADJUSTMENT_CHANGED:
+    'Este ajuste cambió o ya se aprobó. Revisa la lista antes de continuar.',
+  BANK_RECONCILIATION_ADJUSTMENT_ACCOUNT:
+    'Elige una cuenta contable activa que acepte movimientos y que no sea la del banco.',
+  BANK_RECONCILIATION_ADJUSTMENT_PARTS:
+    'Reparte el descuento en comisión, IVA y retenciones según el soporte. La suma debe ser exacta.',
+  BANK_RECONCILIATION_ADJUSTMENT_POSTED:
+    'Este movimiento tiene un ajuste contabilizado. Anula primero el asiento en Contabilidad → Asientos.',
+  BANK_RECONCILIATION_ADJUSTMENT_NOT_ALLOWED:
+    'Los ajustes solo se registran en tiendas con contabilidad activa.',
+  BANK_RECONCILIATION_AI_UNAVAILABLE: 'La ayuda con IA no está disponible.',
+  ACC_ENTRY_RECONCILED:
+    'Este asiento hace parte de una conciliación bancaria completada y no se puede anular.',
   BANK_TRANSACTION_NOT_FOUND:
     'No encontramos el movimiento bancario. Puede que se haya eliminado.',
   BANK_TRANSACTION_ALREADY_RECONCILED:

@@ -494,6 +494,12 @@ export class BreadcrumbService {
       icon: 'calculator',
     },
     {
+      path: '/super-admin/fiscal/official-table',
+      title: 'Tabla oficial fiscal',
+      parent: 'Super Admin',
+      icon: 'landmark',
+    },
+    {
       path: '/super-admin/system/payroll-defaults',
       title: 'Parámetros de Nómina',
       parent: 'Super Admin',
@@ -1571,8 +1577,27 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/invoicing/resolutions',
-      title: 'Resoluciones',
+      title: 'Impuestos y numeración',
       parent: 'Facturación',
+      icon: 'hash',
+    },
+    // Its tabs (QUI-1228, `TAX_SETUP_TABS`).
+    {
+      path: '/admin/invoicing/resolutions/impuestos',
+      title: 'Impuestos',
+      parent: 'Impuestos y numeración',
+      icon: 'hash',
+    },
+    {
+      path: '/admin/invoicing/resolutions/retenciones',
+      title: 'Retenciones',
+      parent: 'Impuestos y numeración',
+      icon: 'hash',
+    },
+    {
+      path: '/admin/invoicing/resolutions/ica',
+      title: 'ICA',
+      parent: 'Impuestos y numeración',
       icon: 'hash',
     },
     {
@@ -1812,6 +1837,12 @@ export class BreadcrumbService {
       icon: 'ticket',
     },
     {
+      path: '/admin/tools/vendix-print',
+      title: 'Vendix Print',
+      parent: 'Herramientas',
+      icon: 'printer',
+    },
+    {
       path: '/admin/help/center',
       title: 'Centro de Ayuda',
       parent: 'Ayuda',
@@ -1976,6 +2007,12 @@ export class BreadcrumbService {
       icon: 'rotate-ccw',
     },
     {
+      path: '/admin/analytics/financial/reversals',
+      title: 'Devoluciones y cancelaciones',
+      parent: 'Financiero',
+      icon: 'undo-2',
+    },
+    {
       path: '/admin/analytics/sales/by-product',
       title: 'Por Producto',
       parent: 'Ventas',
@@ -2083,6 +2120,13 @@ export class BreadcrumbService {
       parent: 'Reseñas',
       icon: 'star',
     },
+
+    { path: '/admin/cash-registers', title: 'Cajas', parent: 'Finanzas', icon: 'monitor' },
+
+    // Configuración (QUI-1228): the section name is in the page header.
+    { path: '/admin/configuracion', title: 'Configuración', icon: 'settings' },
+    { path: '/admin/configuracion/:section', title: 'Configuración', icon: 'settings' },
+    { path: '/admin/configuracion/:section/:page', title: 'Configuración', icon: 'settings' },
 
     // Settings
     {
@@ -2197,12 +2241,6 @@ export class BreadcrumbService {
       title: 'Plantilla de WhatsApp',
       parent: 'Plantillas de WhatsApp',
       icon: 'pencil',
-    },
-    {
-      path: '/admin/settings/appearance',
-      title: 'Apariencia',
-      parent: 'Configuración',
-      icon: 'palette',
     },
     {
       path: '/admin/settings/security',

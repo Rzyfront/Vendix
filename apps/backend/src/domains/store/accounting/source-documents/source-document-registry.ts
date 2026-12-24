@@ -191,6 +191,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'lodging.folio_payment': doc('Pago de hospedaje', 'payment'),
   installment_payment: doc('Abono a cuota', 'payment'),
   'installment_payment.unapplied': doc('Saldo a favor por pago en línea', 'payment'),
+  // Su source_id es el pago (devuelto) o el abono de cartera (aplicado).
+  'credit_surplus.returned': doc('Sobrante de pago en línea devuelto', 'payment'),
+  'credit_surplus.applied': doc('Sobrante de pago en línea aplicado', null),
   installment_withholding: doc('Retención en abono', 'payment'),
   commission: doc('Comisión de pago', 'payment'),
   // Devoluciones
@@ -270,6 +273,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   vat_declaration_correction: doc('Corrección de IVA', null),
   vat_declaration_reversal: doc('Reversión de IVA', null),
   manual_journal_entry: doc('Manual', null),
+  // Conciliación bancaria (QUI-1330)
+  bank_reconciliation: doc('Ajuste de conciliación bancaria', null),
+  'bank_reconciliation.rounding': doc('Redondeo de conciliación bancaria', null),
 };
 
 /** `source_type` de las reversiones genéricas: `source_id` = asiento original. */

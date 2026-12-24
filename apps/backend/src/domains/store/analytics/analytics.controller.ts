@@ -40,14 +40,21 @@ import {
 import { InventoryBySupplierQueryDto } from './dto/inventory-by-supplier-query.dto';
 import { PayableAgingQueryDto } from './dto/payable-aging-query.dto';
 import { ResponseService } from '../../../common/responses/response.service';
+import { formatCellDate } from '@common/reports/report-builder';
 import {
-  buildReportBuffer,
-  formatCellDate,
-} from '@common/reports/report-builder';
+  emitReportExport,
+  type ReportExportContext,
+  type ReportRangeQuery,
+} from '@common/reports/report-export';
 import {
-  sendXlsxReport,
-  buildReportFilename,
-} from '@common/reports/report-response.util';
+  ReportFilterLabelsService,
+  type ReportFilterKey,
+} from './services/report-filter-labels.service';
+import {
+  kpiSheet,
+  sumTotals,
+  truncationNotice,
+} from './utils/report-export.helpers';
 import type {
   ReportColumn,
   ReportSheet,
@@ -61,6 +68,62 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 
 /** QUI-1086: warning shown (screen and XLSX) for stock without a recorded cost. */
 const STOCK_WITHOUT_COST_WARNING = 'Sin costo registrado';
+
+/** Upper bound of the screen exports that walk a paginated service. */
+const SCREEN_EXPORT_ROWS_CAP = 10_000;
+
+const ACQUISITION_CHANNEL_LABELS: Record<string, string> = {
+  pos: 'POS',
+  ecommerce: 'Tienda online',
+  agent: 'Agente IA',
+  whatsapp: 'WhatsApp',
+  marketplace: 'Marketplace',
+  no_purchase: 'Sin compra',
+};
+
+const MOVEMENT_TYPE_LABELS: Record<string, string> = {
+  stock_in: 'Entrada',
+  stock_out: 'Salida',
+  sale: 'Venta',
+  return: 'Devolución',
+  transfer: 'Transferencia',
+  adjustment: 'Ajuste',
+  damage: 'Daño',
+  expiration: 'Expiración',
+};
+
+/** Same names the dispatch screens show for who took the route. */
+const CARRIER_TYPE_LABELS: Record<string, string> = {
+  conductor_interno: 'Conductor interno',
+  conductor_externo: 'Conductor externo',
+  auxiliar: 'Auxiliar',
+  domiciliario: 'Domiciliario',
+  registrado_por: 'Registrado por',
+};
+
+const DISPATCH_ROUTE_STATUS_LABELS: Record<string, string> = {
+  draft: 'Borrador',
+  dispatched: 'Despachada',
+  in_transit: 'En tránsito',
+  closed: 'Cerrada',
+  voided: 'Anulada',
+};
+
+const PURCHASE_ORDER_STATUS_LABELS: Record<string, string> = {
+  approved: 'Aprobada',
+  partial: 'Recepción parcial',
+  received: 'Recibida',
+};
+
+const REFUND_STATE_LABELS: Record<string, string> = {
+  requested: 'Solicitado',
+  pending_approval: 'Pendiente de aprobación',
+  approved: 'Aprobado',
+  processing: 'En proceso',
+  completed: 'Completado',
+  failed: 'Fallido',
+  cancelled: 'Cancelado',
+};
 
 @Controller('store/analytics')
 @UseGuards(PermissionsGuard)
@@ -80,6 +143,7 @@ export class AnalyticsController {
     private readonly prisma: StorePrismaService,
     private readonly reservation_fees_analytics_service: ReservationFeesAnalyticsService,
     private readonly kds_deliveries_analytics_service: KdsDeliveriesAnalyticsService,
+    private readonly report_filter_labels_service: ReportFilterLabelsService,
   ) {}
 
   // ==================== REPORT EMISSION HELPERS ====================
@@ -115,15 +179,46 @@ export class AnalyticsController {
     };
   }
 
+  /** Report context shown in the file name and in «Filtros aplicados». */
+  private async context(
+    title: string,
+    tz: string,
+    query: object,
+    options: {
+      keys?: ReportFilterKey[];
+      period?: boolean;
+      dayOnly?: boolean;
+      /** Rows in the file when a cap left others out. */
+      truncated?: number;
+    } = {},
+  ): Promise<ReportExportContext> {
+    const filters = await this.report_filter_labels_service.describe(
+      query,
+      options.keys ?? [],
+      tz,
+    );
+    if (options.truncated !== undefined) {
+      filters.push(truncationNotice(options.truncated));
+    }
+    return {
+      title,
+      tz,
+      ...(options.period === false
+        ? {}
+        : { range: query as ReportRangeQuery }),
+      ...(options.dayOnly ? { dayOnly: true } : {}),
+      filters,
+    };
+  }
+
   /** Renders the sheets to xlsx and streams the download response. */
   private async emitReport(
     res: Response,
     base: string,
-    tz: string,
+    ctx: ReportExportContext,
     sheets: ReportSheet[],
   ): Promise<void> {
-    const buffer = await buildReportBuffer({ sheets });
-    sendXlsxReport(res, buffer, buildReportFilename(base, { tz }));
+    await emitReportExport(res, base, sheets, ctx);
   }
 
   // ==================== OVERVIEW ANALYTICS ====================
@@ -264,7 +359,7 @@ export class AnalyticsController {
       { key: 'refunded', header: 'Devuelto', type: 'currency' },
     ];
 
-    await this.emitReport(res, 'gastos_de_reserva_retenidos', tz, [
+    await this.emitReport(res, 'gastos_de_reserva_retenidos', await this.context('Gastos de reserva', tz, query), [
       this.toSheet('Gastos de reserva', columns, report.rows, tz, {
         total_retained: report.summary.total_retained,
         tax: report.summary.tax,
@@ -297,7 +392,7 @@ export class AnalyticsController {
       { key: 'kds_name', header: 'Estación', type: 'text' },
       { key: 'delivered_by_name', header: 'Entregó', type: 'text' },
     ];
-    await this.emitReport(res, 'entregas_por_kds', tz, [
+    await this.emitReport(res, 'entregas_por_kds', await this.context('Entregas por KDS', tz, query), [
       this.toSheet('Entregas por KDS', columns, report.rows, tz, {
         quantity: report.summary.units,
       }),
@@ -336,7 +431,7 @@ export class AnalyticsController {
       { key: 'percentage', header: '% Participación', type: 'number' },
     ];
 
-    await this.emitReport(res, 'ventas_por_canal', tz, [
+    await this.emitReport(res, 'ventas_por_canal', await this.context('Ventas por canal', tz, query, { keys: ['channel'] }), [
       this.toSheet('Por canal', channelColumns, result, tz),
     ]);
   }
@@ -390,9 +485,22 @@ export class AnalyticsController {
       { key: 'line_total', header: 'Total Línea', type: 'currency' },
     ];
 
-    await this.emitReport(res, 'ventas', tz, [
+    const summary = await this.sales_analytics_service.getSalesSummary(query);
+
+    await this.emitReport(res, 'ventas', await this.context('Resumen de Ventas', tz, query, { keys: ['category_id', 'brand_id', 'channel', 'payment_method'], truncated: result.truncated ? result.orders.length : undefined }), [
       this.toSheet('Órdenes', orderColumns, result.orders, tz),
       this.toSheet('Detalle', itemColumns, result.items, tz),
+      kpiSheet('Resumen', [
+        ['Ventas Totales', summary.total_revenue],
+        ['Total Pedidos', summary.total_orders],
+        ['Ticket Promedio', summary.average_order_value],
+        ['Productos Vendidos', summary.total_units_sold],
+        ['Clientes', summary.total_customers],
+        ['Impuestos', summary.total_taxes],
+        ['Propinas', summary.total_tips],
+        ['Crecimiento', summary.revenue_growth],
+        ['Crec. Ordenes', summary.orders_growth],
+      ], tz, { informative: true }),
     ]);
   }
 
@@ -449,7 +557,7 @@ export class AnalyticsController {
       { key: 'grand_total', header: 'Total Vendido', type: 'currency' },
     ];
 
-    await this.emitReport(res, 'ventas_por_vendedor', tz, [
+    await this.emitReport(res, 'ventas_por_vendedor', await this.context('Ventas por vendedor', tz, query, { keys: ['seller_user_id', 'collected_by_user_id'], truncated: result.truncated ? result.summary.length : undefined }), [
       this.toSheet('Resumen por vendedor', summaryColumns, result.summary, tz),
       this.toSheet('Por vendedor × marca', brandColumns, result.byBrand, tz),
       this.toSheet('Por vendedor × proveedor', supplierColumns, result.bySupplier, tz),
@@ -530,7 +638,10 @@ export class AnalyticsController {
       query.dimension === 'supplier'
         ? 'ventas_por_proveedor'
         : 'ventas_por_marca',
-      tz,
+      await this.context(`Ventas por ${dimensionHeader.toLowerCase()}`, tz, query, {
+        keys: ['dimension', 'ids'],
+        truncated: result.truncated ? result.by_product.length : undefined,
+      }),
       [
         this.toSheet('Resumen', summaryColumns, result.dimension_rows, tz),
         this.toSheet('Por producto', productColumns, result.by_product, tz),
@@ -574,7 +685,7 @@ export class AnalyticsController {
       { key: 'last_tip_date', header: 'Última propina', type: 'date', tz },
     ];
 
-    await this.emitReport(res, 'propinas_por_mesero', tz, [
+    await this.emitReport(res, 'propinas_por_mesero', await this.context('Propinas por mesero', tz, query, { truncated: result.truncated ? result.summary.length : undefined }), [
       this.toSheet('Propinas por mesero', summaryColumns, result.summary, tz),
     ]);
   }
@@ -646,8 +757,19 @@ export class AnalyticsController {
       { key: 'profit_margin', header: 'Margen (%)', type: 'number' },
     ];
 
-    await this.emitReport(res, 'productos', tz, [
+    const summary = await this.products_analytics_service.getProductsSummary(query);
+
+    await this.emitReport(res, 'productos', await this.context('Productos', tz, query, { keys: ['category_id', 'brand_id'] }), [
       this.toSheet('Productos', columns, rows, tz),
+      kpiSheet('Resumen', [
+        ['Total Productos', summary.total_products],
+        ['Productos Activos', summary.active_products],
+        ['Ingresos', summary.total_revenue],
+        ['Unidades Vendidas', summary.total_units_sold],
+        ['Ingreso Promedio por Producto', summary.avg_revenue_per_product],
+        ['Crec. Ingresos', summary.revenue_growth],
+        ['Crec. Unidades', summary.units_growth],
+      ], tz, { informative: true }),
     ]);
   }
 
@@ -713,7 +835,7 @@ export class AnalyticsController {
       { key: 'Órdenes', header: 'Órdenes', type: 'number' },
     ];
 
-    await this.emitReport(res, 'rendimiento_productos', tz, [
+    await this.emitReport(res, 'rendimiento_productos', await this.context('Rendimiento', tz, query, { keys: ['category_id', 'brand_id', 'search'] }), [
       this.toSheet('Rendimiento', columns, rows, tz),
     ]);
   }
@@ -754,7 +876,7 @@ export class AnalyticsController {
       { key: 'Markup (%)', header: 'Markup (%)', type: 'number' },
     ];
 
-    await this.emitReport(res, 'rentabilidad_productos', tz, [
+    await this.emitReport(res, 'rentabilidad_productos', await this.context('Rentabilidad', tz, query, { keys: ['category_id', 'brand_id', 'search'] }), [
       this.toSheet('Rentabilidad', columns, rows, tz),
     ]);
   }
@@ -828,7 +950,7 @@ export class AnalyticsController {
       status: row.status === 'out_of_stock' ? 'Agotado' : 'Stock bajo',
       cost_warning: row.has_cost ? null : STOCK_WITHOUT_COST_WARNING,
     }));
-    await this.emitReport(res, 'stock_bajo', tz, [
+    await this.emitReport(res, 'stock_bajo', await this.context('Stock bajo', tz, query, { keys: ['location_id', 'category_id'], period: false }), [
       this.toSheet('Stock Bajo', columns, displayRows, tz, {
         product_name: 'TOTAL',
         ...calculateLowStockTotals(rows),
@@ -940,7 +1062,7 @@ export class AnalyticsController {
       { key: 'reference_id', header: 'Referencia', type: 'text' },
     ];
 
-    await this.emitReport(res, 'movimientos_inventario', tz, [
+    await this.emitReport(res, 'movimientos_inventario', await this.context('Movimientos', tz, query, { keys: ['movement_type', 'location_id'] }), [
       this.toSheet(
         'Movimientos',
         columns,
@@ -1042,7 +1164,7 @@ export class AnalyticsController {
       },
     ];
 
-    await this.emitReport(res, 'consumo_insumos', tz, [
+    await this.emitReport(res, 'consumo_insumos', await this.context('Consumo de Insumos', tz, query, { keys: ['group_by'] }), [
       this.toSheet('Consolidado Insumos', summaryColumns, summaryRows, tz),
       this.toSheet('Detalle por Plato', detailColumns, detailRows, tz),
     ]);
@@ -1081,8 +1203,18 @@ export class AnalyticsController {
       cost_warning: row.has_cost ? null : STOCK_WITHOUT_COST_WARNING,
     }));
 
-    await this.emitReport(res, 'inventario', tz, [
+    const summary = await this.inventory_analytics_service.getInventorySummary(query);
+
+    await this.emitReport(res, 'inventario', await this.context('Info de Stock', tz, query, { keys: ['location_id', 'category_id', 'status'], period: false }), [
       this.toSheet('Inventario', columns, displayRows, tz),
+      kpiSheet('Resumen', [
+        ['Valor en Stock', summary.total_stock_value],
+        ['Unidades en Mano', summary.total_quantity_on_hand],
+        ['Bajo Stock', summary.low_stock_count],
+        ['Sin Stock', summary.out_of_stock_count],
+        ['SKU', summary.total_sku_count],
+        ['SKU sin costo registrado', summary.skus_without_cost_layer],
+      ], tz, { informative: true }),
     ]);
   }
 
@@ -1145,7 +1277,7 @@ export class AnalyticsController {
       },
     );
 
-    await this.emitReport(res, 'inventario_por_proveedor', tz, [sheet]);
+    await this.emitReport(res, 'inventario_por_proveedor', await this.context('Inventario por Proveedor', tz, query, { keys: ['supplier_id', 'search', 'as_of'], period: false }), [sheet]);
   }
 
   // ==================== LOW STOCK BY SUPPLIER (CP-low-stock-by-supplier) ====================
@@ -1221,7 +1353,7 @@ export class AnalyticsController {
       },
     ];
 
-    await this.emitReport(res, 'stock_bajo_por_proveedor', tz, [
+    await this.emitReport(res, 'stock_bajo_por_proveedor', await this.context('Stock bajo por proveedor', tz, query, { keys: ['supplier_id', 'without_supplier', 'category_id', 'status', 'location_id'], period: false }), [
       this.toSheet('Stock Bajo por Proveedor', columns, rows, tz),
     ]);
   }
@@ -1315,7 +1447,7 @@ export class AnalyticsController {
       { key: 'last_order_date', header: 'Última Orden', type: 'date' },
     ];
 
-    await this.emitReport(res, 'top_clientes', tz, [
+    await this.emitReport(res, 'top_clientes', await this.context('Mejores clientes', tz, query), [
       this.toSheet('Top Clientes', columns, rows, tz),
     ]);
   }
@@ -1343,8 +1475,18 @@ export class AnalyticsController {
       { key: 'state', header: 'Estado', type: 'text' },
     ];
 
-    await this.emitReport(res, 'clientes', tz, [
+    const summary = await this.customers_analytics_service.getCustomersSummary(query);
+
+    await this.emitReport(res, 'clientes', await this.context('Clientes', tz, query), [
       this.toSheet('Clientes', columns, rows, tz),
+      kpiSheet('Resumen', [
+        ['Total Clientes', summary.total_customers],
+        ['Clientes Activos', summary.active_customers],
+        ['Clientes Nuevos', summary.new_customers],
+        ['Clientes Inactivos', summary.inactive_customers],
+        ['Gasto Promedio', summary.average_spend],
+        ['Crecimiento Nuevos', summary.new_customers_growth],
+      ], tz, { informative: true }),
     ]);
   }
 
@@ -1412,7 +1554,7 @@ export class AnalyticsController {
       { key: 'status_label', header: 'Estado', type: 'text' },
     ];
 
-    await this.emitReport(res, 'cuentas_por_cobrar', tz, [
+    await this.emitReport(res, 'cuentas_por_cobrar', await this.context('Cuentas por cobrar', tz, query, { period: false }), [
       this.toSheet('Cuentas por Cobrar', columns, rows, tz),
     ]);
   }
@@ -1470,8 +1612,19 @@ export class AnalyticsController {
       { key: 'abandoned_at', header: 'Abandonado el', type: 'date' },
     ];
 
-    await this.emitReport(res, 'carritos_abandonados', tz, [
+    const summary = await this.customers_analytics_service.getAbandonedCartsSummary(query);
+
+    await this.emitReport(res, 'carritos_abandonados', await this.context('Carritos Abandonados', tz, query), [
       this.toSheet('Carritos Abandonados', columns, rows, tz),
+      kpiSheet('Resumen', [
+        ['Carritos Abandonados', summary.total_abandoned_carts],
+        ['Valor Abandonado', summary.total_abandoned_value],
+        ['Tasa de Abandono', summary.abandonment_rate],
+        ['Carritos Recuperados', summary.recovered_carts],
+        ['Valor Recuperado', summary.recovered_value],
+        ['Tasa Recuperación', summary.recovery_rate],
+        ['Valor Promedio por Carrito', summary.average_cart_value],
+      ], tz, { informative: true }),
     ]);
   }
 
@@ -1520,7 +1673,7 @@ export class AnalyticsController {
       { key: 'last_order_date', header: 'Última Orden', type: 'date' },
     ];
 
-    await this.emitReport(res, 'compras', tz, [
+    await this.emitReport(res, 'compras', await this.context('Compras por proveedor', tz, query, { keys: ['include_zero'] }), [
       this.toSheet('Compras', columns, rows, tz),
     ]);
   }
@@ -1567,7 +1720,7 @@ export class AnalyticsController {
       { key: 'items_received', header: 'Unidades Recibidas', type: 'number' },
     ];
 
-    await this.emitReport(res, 'tendencias_compra', tz, [
+    await this.emitReport(res, 'tendencias_compra', await this.context('Tendencias de Compra', tz, query, { keys: ['supplier_id', 'search', 'granularity'] }), [
       this.toSheet('Tendencias de Compra', columns, rows, tz),
     ]);
   }
@@ -1637,7 +1790,7 @@ export class AnalyticsController {
       },
     );
 
-    await this.emitReport(res, 'cuentas_por_pagar_aging', tz, [sheet]);
+    await this.emitReport(res, 'cuentas_por_pagar_aging', await this.context('Cuentas por pagar por antigüedad', tz, query, { keys: ['supplier_id', 'search', 'as_of'], period: false }), [sheet]);
   }
 
   // ==================== REVIEWS ANALYTICS ====================
@@ -1699,7 +1852,7 @@ export class AnalyticsController {
       { key: 'percent', header: '%', type: 'percent' },
     ];
 
-    await this.emitReport(res, 'resenas-tendencia', tz, [
+    await this.emitReport(res, 'resenas-tendencia', await this.context('Tendencia de reseñas', tz, query, { keys: ['granularity'] }), [
       this.toSheet('Tendencia', trendColumns, trendRows, tz),
       this.toSheet('Experiencias', experienceColumns, experienceRows, tz),
       this.toSheet('Etiquetas', tagColumns, tagRows, tz),
@@ -1748,7 +1901,7 @@ export class AnalyticsController {
       { key: 'last_review_date', header: 'Última Reseña', type: 'date' },
     ];
 
-    await this.emitReport(res, 'resenas_por_producto', tz, [
+    await this.emitReport(res, 'resenas_por_producto', await this.context('Reseñas por producto', tz, query), [
       this.toSheet('Reseñas por Producto', columns, rows, tz),
     ]);
   }
@@ -1779,8 +1932,16 @@ export class AnalyticsController {
       { key: 'Votos Útiles', header: 'Votos Útiles', type: 'number' },
     ];
 
-    await this.emitReport(res, 'resenas', tz, [
+    const summary = await this.reviews_analytics_service.getReviewsSummary(query);
+
+    await this.emitReport(res, 'resenas', await this.context('Reseñas', tz, query), [
       this.toSheet('Reseñas', columns, rows, tz),
+      kpiSheet('Resumen', [
+        ['Calificación Promedio', summary.average_rating],
+        ['Total Reseñas', summary.total_reviews],
+        ['Aprobadas', summary.approved_reviews],
+        ['Votos Útiles', summary.total_helpful_votes],
+      ], tz, { informative: true }),
     ]);
   }
 
@@ -1897,7 +2058,7 @@ export class AnalyticsController {
       { key: 'value', header: 'Valor', type: 'text', align: 'right' },
     ];
 
-    await this.emitReport(res, 'financiero', tz, [
+    await this.emitReport(res, 'financiero', await this.context('Estado de Resultados', tz, query), [
       this.toSheet('Financiero', columns, rows, tz),
     ]);
   }
@@ -1935,7 +2096,7 @@ export class AnalyticsController {
       { key: 'is_compound', header: 'Compuesto', type: 'text' },
     ];
 
-    await this.emitReport(res, 'impuestos_operativos', tz, [
+    await this.emitReport(res, 'impuestos_operativos', await this.context('Resumen de Impuestos', tz, query), [
       this.toSheet('Impuestos operativos', columns, rows, tz),
     ]);
   }
@@ -1987,7 +2148,7 @@ export class AnalyticsController {
       { key: 'method_total', header: 'Total método', type: 'currency' },
     ];
 
-    await this.emitReport(res, 'sesiones_caja', tz, [
+    await this.emitReport(res, 'sesiones_caja', await this.context('Sesiones de caja', tz, query, { truncated: truncated ? sessions.length : undefined }), [
       this.toSheet('Sesiones', sessionColumns, sessions, tz, {
         register_name: totalLabel,
         opening_amount: totals.opening_amount,
@@ -2036,7 +2197,7 @@ export class AnalyticsController {
       { key: 'last_expense_date', header: 'Último Gasto', type: 'date' },
     ];
 
-    await this.emitReport(res, 'resumen_gastos', tz, [
+    await this.emitReport(res, 'resumen_gastos', await this.context('Resumen de gastos', tz, query, { dayOnly: true }), [
       this.toSheet('Resumen de Gastos', columns, rows, tz),
     ]);
   }
@@ -2066,7 +2227,7 @@ export class AnalyticsController {
     @Res() res: Response,
   ): Promise<void> {
     const tz = await this.resolveReportTz();
-    const { rows } =
+    const { rows, truncated } =
       await this.dispatch_analytics_service.getRemisionesForExport(query);
 
     const columns: ReportColumn[] = [
@@ -2093,7 +2254,7 @@ export class AnalyticsController {
       is_prepaid: r.is_prepaid ? 'Sí' : 'No',
     }));
 
-    await this.emitReport(res, 'remisiones_despacho', tz, [
+    await this.emitReport(res, 'remisiones_despacho', await this.context('Remisiones de despacho', tz, query, { keys: ['status', 'subtype', 'search'], truncated: truncated ? rows.length : undefined }), [
       this.toSheet('Remisiones', columns, sheetRows, tz),
     ]);
   }
@@ -2118,7 +2279,7 @@ export class AnalyticsController {
     @Res() res: Response,
   ): Promise<void> {
     const tz = await this.resolveReportTz();
-    const { rows } =
+    const { rows, truncated } =
       await this.dispatch_analytics_service.getPlanillasForExport(query);
 
     const columns: ReportColumn[] = [
@@ -2145,7 +2306,7 @@ export class AnalyticsController {
       { key: 'closed_at', header: 'Cierre', type: 'date' },
     ];
 
-    await this.emitReport(res, 'rutas_despacho', tz, [
+    await this.emitReport(res, 'rutas_despacho', await this.context('Rutas de despacho', tz, query, { keys: ['status', 'search'], truncated: truncated ? rows.length : undefined }), [
       this.toSheet('Rutas', columns, rows, tz),
     ]);
   }
@@ -2191,7 +2352,7 @@ export class AnalyticsController {
       is_active: r.is_active ? 'Sí' : 'No',
     }));
 
-    await this.emitReport(res, 'vehiculos_despacho', tz, [
+    await this.emitReport(res, 'vehiculos_despacho', await this.context('Vehículos de despacho', tz, query, { keys: ['is_active', 'search'], period: false }), [
       this.toSheet('Vehículos', columns, sheetRows, tz),
     ]);
   }
@@ -2230,6 +2391,679 @@ export class AnalyticsController {
     const result =
       await this.dispatch_analytics_service.getDispatchCollections(query);
     return this.response_service.success(result);
+  }
+
+  // ==================== SCREEN EXPORTS (QUI-1353) ====================
+  // Each route calls the same service method as its screen, with the same
+  // query and without pagination, and writes the columns the screen shows.
+
+  @Get('overview/summary/export')
+  @Permissions('store:analytics:read')
+  async exportOverviewSummary(
+    @Query() query: AnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const d = await this.overview_analytics_service.getOverviewSummary(query);
+    await this.emitReport(res, 'resumen-general', await this.context('Resumen General', tz, query), [
+      kpiSheet('Resumen General', [
+        ['Ingresos Totales', d.total_income],
+        ['Gastos Totales', d.total_expenses],
+        ['Ganancia Neta', d.net_profit],
+        ['Punto de Equilibrio', d.breakeven_ratio],
+        ['Impuestos', d.total_taxes],
+        ['Crec. Ingresos', d.income_growth],
+        ['Crec. Gastos', d.expenses_growth],
+        ['Crec. Ganancia', d.net_profit_growth],
+        ['Crec. Impuestos', d.taxes_growth],
+      ], tz),
+    ]);
+  }
+
+  @Get('overview/trends/export')
+  @Permissions('store:analytics:read')
+  async exportOverviewTrends(
+    @Query() query: AnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const rows = await this.overview_analytics_service.getOverviewTrends(query);
+    const measures: ReportColumn[] = [
+      { key: 'sales', header: 'Ventas', type: 'currency' },
+      { key: 'expenses', header: 'Gastos', type: 'currency' },
+      { key: 'taxes', header: 'Impuestos', type: 'currency' },
+      { key: 'cost_of_goods', header: 'Costo de ventas', type: 'currency' },
+      { key: 'gross_profit', header: 'Utilidad Bruta', type: 'currency' },
+      { key: 'net_profit', header: 'Ganancia Neta', type: 'currency' },
+    ];
+    await this.emitReport(res, 'tendencia-general', await this.context('Tendencia del Resumen General', tz, query, { keys: ['granularity'] }), [
+      this.toSheet(
+        'Tendencia',
+        [{ key: 'period', header: 'Fecha', type: 'text' }, ...measures],
+        rows,
+        tz,
+        sumTotals('period', rows, measures.map((c) => c.key)),
+      ),
+    ]);
+  }
+
+  /** Most important export: same rows and totals as «Por Producto». */
+  @Get('sales/by-product/export')
+  @Permissions('store:analytics:read')
+  async exportSalesByProduct(
+    @Query() query: SalesAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const result = await this.sales_analytics_service.getSalesByProduct({
+      ...query,
+      page: 1,
+      limit: SCREEN_EXPORT_ROWS_CAP,
+    });
+    const rows = Array.isArray(result) ? result : result.data;
+    const truncated =
+      !Array.isArray(result) && result.meta.pagination.total > rows.length;
+    // With a session selected the period does not cut the figures.
+    const bySession = query.cash_session_id != null;
+    const byCash = bySession || query.cash_register_id != null;
+
+    const columns: ReportColumn[] = [
+      { key: 'product_name', header: 'Producto', type: 'text' },
+      { key: 'units_sold', header: 'Cantidad Vendida', type: 'number' },
+      { key: 'units_returned', header: 'Devuelto', type: 'number' },
+      { key: 'units_net', header: 'Neto', type: 'number' },
+      { key: 'revenue', header: 'Ingreso Total', type: 'currency' },
+      { key: 'net_amount', header: 'Monto Neto', type: 'currency' },
+      { key: 'average_price', header: 'Precio Promedio', type: 'currency' },
+      { key: 'profit_margin', header: 'Margen', type: 'number' },
+    ];
+    await this.emitReport(
+      res,
+      'sales_by_product',
+      await this.context('Por Producto', tz, query, {
+        keys: byCash
+          ? ['cash_register_id', 'cash_session_id', 'seller_user_id']
+          : ['category_id', 'channel'],
+        period: !bySession,
+        truncated: truncated ? rows.length : undefined,
+      }),
+      [
+        this.toSheet(
+          'Por Producto',
+          columns,
+          rows,
+          tz,
+          sumTotals(
+            'product_name',
+            rows,
+            byCash
+              ? ['units_sold', 'units_returned', 'units_net', 'revenue', 'net_amount']
+              : ['units_sold', 'revenue'],
+          ),
+        ),
+      ],
+    );
+  }
+
+  @Get('sales/by-category/export')
+  @Permissions('store:analytics:read')
+  async exportSalesByCategory(
+    @Query() query: SalesAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const result = await this.sales_analytics_service.getSalesByCategory({
+      ...query,
+      page: undefined,
+      limit: undefined,
+    });
+    const rows = Array.isArray(result) ? result : result.data;
+    await this.emitReport(res, 'sales_by_category', await this.context('Por Categoría', tz, query, { keys: ['channel'] }), [
+      this.toSheet(
+        'Por Categoría',
+        [
+          { key: 'category_name', header: 'Categoría', type: 'text' },
+          { key: 'units_sold', header: 'Unidades Vendidas', type: 'number' },
+          { key: 'revenue', header: 'Total Ventas', type: 'currency' },
+          { key: 'percentage_of_total', header: 'Participación', type: 'number' },
+        ],
+        rows,
+        tz,
+        sumTotals('category_name', rows, ['units_sold', 'revenue']),
+      ),
+    ]);
+  }
+
+  @Get('sales/by-customer/export')
+  @Permissions('store:analytics:read')
+  async exportSalesByCustomer(
+    @Query() query: SalesAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const result = await this.sales_analytics_service.getSalesByCustomer({
+      ...query,
+      page: 1,
+      limit: SCREEN_EXPORT_ROWS_CAP,
+    });
+    const rows = Array.isArray(result) ? result : result.data;
+    const truncated =
+      !Array.isArray(result) && result.meta.pagination.total > rows.length;
+    await this.emitReport(res, 'sales_by_customer', await this.context('Por Cliente', tz, query, { truncated: truncated ? rows.length : undefined }), [
+      this.toSheet(
+        'Por Cliente',
+        [
+          { key: 'customer_name', header: 'Cliente', type: 'text' },
+          { key: 'total_spent', header: 'Total Compras', type: 'currency' },
+          { key: 'total_orders', header: 'Cantidad Ordenes', type: 'number' },
+          { key: 'average_order_value', header: 'Ticket Promedio', type: 'currency' },
+          { key: 'last_order_date', header: 'Última Compra', type: 'date' },
+        ],
+        rows,
+        tz,
+        sumTotals('customer_name', rows, ['total_spent', 'total_orders']),
+      ),
+    ]);
+  }
+
+  @Get('sales/by-payment-method/export')
+  @Permissions('store:analytics:read')
+  async exportSalesByPaymentMethod(
+    @Query() query: SalesAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const result = await this.sales_analytics_service.getSalesByPaymentMethod({
+      ...query,
+      page: undefined,
+      limit: undefined,
+    });
+    const rows = Array.isArray(result) ? result : result.data;
+    await this.emitReport(res, 'sales_by_payment', await this.context('Por Método de Pago', tz, query), [
+      this.toSheet(
+        'Por Método de Pago',
+        [
+          { key: 'payment_method', header: 'Método de Pago', type: 'text' },
+          { key: 'display_name', header: 'Nombre', type: 'text' },
+          { key: 'total_amount', header: 'Monto Total', type: 'currency' },
+          { key: 'transaction_count', header: 'Transacciones', type: 'number' },
+          { key: 'percentage', header: 'Participación', type: 'number' },
+        ],
+        rows,
+        tz,
+        sumTotals('payment_method', rows, ['total_amount', 'transaction_count']),
+      ),
+    ]);
+  }
+
+  @Get('sales/trends/export')
+  @Permissions('store:analytics:read')
+  async exportSalesTrends(
+    @Query() query: SalesAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const trends = await this.sales_analytics_service.getSalesTrends(query);
+    const rows = trends.map((t) => ({
+      date: t.period,
+      total_sales: t.revenue,
+      order_count: t.orders,
+      avg_ticket: t.average_order_value,
+    }));
+    await this.emitReport(res, 'sales_trends', await this.context('Tendencias', tz, query, { keys: ['channel', 'granularity'] }), [
+      this.toSheet(
+        'Tendencias',
+        [
+          { key: 'date', header: 'Fecha', type: 'text' },
+          { key: 'total_sales', header: 'Total Ventas', type: 'currency' },
+          { key: 'order_count', header: 'Cantidad Ordenes', type: 'number' },
+          { key: 'avg_ticket', header: 'Ticket Promedio', type: 'currency' },
+        ],
+        rows,
+        tz,
+        sumTotals('date', rows, ['total_sales', 'order_count']),
+      ),
+    ]);
+  }
+
+  @Get('products/top-sellers/export')
+  @Permissions('store:analytics:read')
+  async exportTopSellingProducts(
+    @Query() query: ProductsAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    // Same top N as the screen: the service default applies without `limit`.
+    const rows =
+      await this.products_analytics_service.getTopSellingProducts(query);
+    await this.emitReport(res, 'product_top_sellers', await this.context('Más Vendidos', tz, query, { keys: ['category_id'] }), [
+      this.toSheet(
+        'Más Vendidos',
+        [
+          { key: 'product_name', header: 'Producto', type: 'text' },
+          { key: 'units_sold', header: 'Unidades Vendidas', type: 'number' },
+          { key: 'revenue', header: 'Ingreso Total', type: 'currency' },
+          { key: 'average_price', header: 'Precio Promedio', type: 'currency' },
+          { key: 'profit_margin', header: 'Margen', type: 'number' },
+        ],
+        rows,
+        tz,
+        sumTotals('product_name', rows, ['units_sold', 'revenue']),
+      ),
+    ]);
+  }
+
+  @Get('inventory/summary/export')
+  @Permissions('store:analytics:read')
+  async exportInventorySummary(
+    @Query() query: InventoryAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const d = await this.inventory_analytics_service.getInventorySummary(query);
+    await this.emitReport(res, 'resumen-inventario', await this.context('Resumen de Inventario', tz, query, { keys: ['location_id'], period: false }), [
+      kpiSheet('Resumen de Inventario', [
+        ['Valor en Stock', d.total_stock_value],
+        ['Unidades en Mano', d.total_quantity_on_hand],
+        ['Bajo Stock', d.low_stock_count],
+        ['Sin Stock', d.out_of_stock_count],
+        ['SKU', d.total_sku_count],
+        ['SKU sin costo registrado', d.skus_without_cost_layer],
+      ], tz),
+    ]);
+  }
+
+  @Get('inventory/valuation/export')
+  @Permissions('store:analytics:read')
+  async exportInventoryValuation(
+    @Query() query: InventoryAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const result =
+      await this.inventory_analytics_service.getInventoryValuation(query);
+    await this.emitReport(res, 'inventory_valuation', await this.context('Valoración', tz, query, { keys: ['location_id', 'as_of'], period: false }), [
+      this.toSheet(
+        'Valoración',
+        [
+          { key: 'location_name', header: 'Ubicación', type: 'text' },
+          { key: 'total_quantity', header: 'Cantidad Total', type: 'number' },
+          { key: 'average_cost', header: 'Costo Promedio', type: 'currency' },
+          { key: 'total_value', header: 'Valor Total', type: 'currency' },
+          { key: 'percentage_of_total', header: 'Participación', type: 'number' },
+        ],
+        result.rows,
+        tz,
+        {
+          location_name: 'Total',
+          total_quantity: result.totals.total_quantity,
+          average_cost: result.totals.average_cost,
+          total_value: result.totals.total_value,
+        },
+      ),
+    ]);
+  }
+
+  @Get('inventory/movement-summary/export')
+  @Permissions('store:analytics:read')
+  async exportMovementSummary(
+    @Query() query: InventoryAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const summary =
+      await this.inventory_analytics_service.getMovementSummary(query);
+    const rows = summary.map((r) => ({
+      movement_type: MOVEMENT_TYPE_LABELS[r.movement_type] ?? r.movement_type,
+      total_quantity: r.total_quantity,
+      transaction_count: r.count,
+      percentage: r.percentage,
+    }));
+    await this.emitReport(res, 'inventory_movement_analysis', await this.context('Análisis de Movimientos', tz, query, { keys: ['location_id'] }), [
+      this.toSheet(
+        'Análisis de Movimientos',
+        [
+          { key: 'movement_type', header: 'Tipo de Movimiento', type: 'text' },
+          { key: 'total_quantity', header: 'Cantidad Total', type: 'number' },
+          { key: 'transaction_count', header: 'Transacciones', type: 'number' },
+          { key: 'percentage', header: 'Participación', type: 'number' },
+        ],
+        rows,
+        tz,
+        sumTotals('movement_type', rows, ['total_quantity', 'transaction_count']),
+      ),
+    ]);
+  }
+
+  @Get('customers/channels/export')
+  @Permissions('store:analytics:read')
+  async exportCustomersChannels(
+    @Query() query: AnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const result =
+      await this.customers_analytics_service.getCustomersChannels(query);
+    const rows = result.channels.map((c) => ({
+      ...c,
+      channel:
+        ACQUISITION_CHANNEL_LABELS[c.channel] ?? (c.channel || 'Sin canal'),
+    }));
+    await this.emitReport(res, 'adquisicion-clientes', await this.context('Adquisición', tz, query), [
+      this.toSheet(
+        'Adquisición',
+        [
+          { key: 'channel', header: 'Canal', type: 'text' },
+          { key: 'customers', header: 'Clientes', type: 'number' },
+          { key: 'customers_percentage', header: '% clientes', type: 'number' },
+          { key: 'orders', header: 'Órdenes', type: 'number' },
+          { key: 'orders_percentage', header: '% órdenes', type: 'number' },
+          { key: 'revenue', header: 'Ingreso', type: 'currency' },
+          { key: 'revenue_percentage', header: '% ingreso', type: 'number' },
+        ],
+        rows,
+        tz,
+        sumTotals('channel', rows, ['customers', 'orders', 'revenue']),
+      ),
+    ]);
+  }
+
+  @Get('purchases/summary/export')
+  @Permissions('store:analytics:read')
+  async exportPurchasesSummary(
+    @Query() query: AnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const d = await this.purchases_analytics_service.getPurchasesSummary(query);
+    const rows = d.orders.map((o) => ({
+      ...o,
+      status: PURCHASE_ORDER_STATUS_LABELS[o.status] ?? o.status,
+    }));
+    await this.emitReport(
+      res,
+      'resumen-compras',
+      await this.context('Resumen de Compras', tz, query, {
+        truncated: d.orders_truncated ? rows.length : undefined,
+      }),
+      [
+        this.toSheet(
+          'Órdenes de compra',
+          [
+            { key: 'order_number', header: 'N° Orden', type: 'text' },
+            { key: 'supplier_name', header: 'Proveedor', type: 'text' },
+            { key: 'created_by_name', header: 'Creada por', type: 'text' },
+            { key: 'order_day', header: 'Fecha', type: 'text' },
+            { key: 'status', header: 'Estado', type: 'text' },
+            { key: 'net_amount', header: 'Total sin IVA', type: 'currency' },
+            { key: 'iva_amount', header: 'Total IVA', type: 'currency' },
+            { key: 'total_with_iva', header: 'Total con IVA', type: 'currency' },
+          ],
+          rows,
+          tz,
+          sumTotals('order_number', rows, ['net_amount', 'iva_amount', 'total_with_iva']),
+        ),
+        kpiSheet('Resumen', [
+          ['Total Compras', d.total_spent],
+          ['Ordenes', d.total_orders],
+          ['Completadas', d.completed_orders],
+          ['Ticket Promedio', d.average_order_value],
+        ], tz, { informative: true }),
+      ],
+    );
+  }
+
+  @Get('purchases/by-supplier/export')
+  @Permissions('store:analytics:read')
+  async exportPurchasesBySupplier(
+    @Query() query: PurchasesBySupplierQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const result = await this.purchases_analytics_service.getPurchasesBySupplier(
+      { ...query, page: undefined, limit: undefined },
+    );
+    const rows = Array.isArray(result) ? result : result.data;
+    await this.emitReport(res, 'compras-por-proveedor', await this.context('Por Proveedor', tz, query, { keys: ['include_zero'] }), [
+      this.toSheet(
+        'Por Proveedor',
+        [
+          { key: 'supplier_name', header: 'Proveedor', type: 'text' },
+          { key: 'order_count', header: 'Ordenes', type: 'number' },
+          { key: 'total_spent', header: 'Total Comprado', type: 'currency' },
+          { key: 'pending_orders', header: 'Pendientes', type: 'number' },
+          { key: 'last_order_date', header: 'Última Orden', type: 'date' },
+        ],
+        rows,
+        tz,
+        sumTotals('supplier_name', rows, ['order_count', 'total_spent']),
+      ),
+    ]);
+  }
+
+  @Get('financial/refunds/export')
+  @Permissions('store:analytics:read')
+  async exportRefunds(
+    @Query() query: AnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    // Same paginated read as the screen list, walked to the end.
+    const readPage = (page: number) =>
+      this.financial_analytics_service.getRefundsList({
+        ...query,
+        page,
+        limit: 100,
+      });
+    let current = await readPage(1);
+    const total = current.total;
+    const list = [...current.data];
+    for (let page = 2; list.length < Math.min(total, SCREEN_EXPORT_ROWS_CAP); page++) {
+      current = await readPage(page);
+      if (!current.data.length) break;
+      list.push(...current.data);
+    }
+    const rows = list.map((r) => ({
+      order_id: r.order_number ?? String(r.order_id),
+      customer_name: r.customer_name,
+      amount: r.amount,
+      reason: r.reason,
+      status: REFUND_STATE_LABELS[r.state] ?? r.state,
+      created_at: r.created_at,
+    }));
+    const summary =
+      await this.financial_analytics_service.getRefundsSummary(query);
+    await this.emitReport(
+      res,
+      'reembolsos',
+      await this.context('Reembolsos', tz, query, {
+        truncated: total > rows.length ? rows.length : undefined,
+      }),
+      [
+        this.toSheet(
+          'Reembolsos',
+          [
+            { key: 'order_id', header: 'Orden', type: 'text' },
+            { key: 'customer_name', header: 'Cliente', type: 'text' },
+            { key: 'amount', header: 'Monto', type: 'currency' },
+            { key: 'reason', header: 'Motivo', type: 'text' },
+            { key: 'status', header: 'Estado', type: 'text' },
+            { key: 'created_at', header: 'Fecha', type: 'date' },
+          ],
+          rows,
+          tz,
+          sumTotals('order_id', rows, ['amount']),
+        ),
+        kpiSheet('Resumen', [
+          ['Total Reembolsos', summary.total_refunds],
+          ['Subtotal', summary.subtotal_refunds],
+          ['Impuestos', summary.tax_refunds],
+          ['Envíos', summary.shipping_refunds],
+        ], tz, { informative: true }),
+      ],
+    );
+  }
+
+  @Get('financial/profit-loss/export')
+  @Permissions('store:analytics:read')
+  async exportProfitLoss(
+    @Query() query: AnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const d =
+      await this.financial_analytics_service.getProfitLossSummary(query);
+    // Same lines, order and signs as the screen.
+    const lines: { concept: string; amount: number; percentage?: number | null }[] = [
+      { concept: 'Ingresos Brutos', amount: d.revenue.gross_revenue },
+      { concept: 'Descuentos', amount: -d.revenue.discounts },
+      { concept: 'Envios', amount: d.revenue.shipping_revenue },
+      { concept: 'Ingresos Netos', amount: d.revenue.net_revenue },
+      { concept: 'Costo de Mercancía Vendida', amount: d.costs.cost_of_goods_sold },
+      { concept: 'Utilidad Bruta', amount: d.costs.gross_profit, percentage: d.costs.gross_margin },
+      ...(d.refunds.total_refunds > 0
+        ? [{ concept: 'Total Devoluciones', amount: -d.refunds.total_refunds }]
+        : []),
+      { concept: 'Gastos Operativos', amount: d.operating_expenses },
+      { concept: 'Utilidad Neta', amount: d.bottom_line.net_profit, percentage: d.bottom_line.net_margin },
+    ];
+    const hasData = lines.some((l) => Number(l.amount || 0) !== 0);
+    await this.emitReport(res, 'profit_loss', await this.context('Estado de Resultados', tz, query), [
+      this.toSheet(
+        'Estado de Resultados',
+        [
+          { key: 'concept', header: 'Concepto', type: 'text' },
+          { key: 'amount', header: 'Monto', type: 'currency' },
+          { key: 'percentage', header: '%', type: 'number' },
+        ],
+        hasData ? lines : [],
+        tz,
+      ),
+    ]);
+  }
+
+  @Get('dispatch/summary/export')
+  @Permissions('store:analytics:read')
+  async exportDispatchSummary(
+    @Query() query: DispatchAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const d = await this.dispatch_analytics_service.getDispatchSummary(query);
+    await this.emitReport(res, 'resumen_despacho', await this.context('Resumen de despacho', tz, query, { keys: ['route_type'] }), [
+      kpiSheet('Resumen de despacho', [
+        ['Remisiones', d.total_dispatch_notes],
+        ['Entregas', d.total_deliveries],
+        ['Rechazadas', d.total_rejected],
+        ['Liberadas', d.total_released],
+        ['Cumplimiento (%)', d.fulfillment_rate],
+        ['Rutas', d.total_routes],
+        ['Rutas activas', d.active_routes],
+        ['Rutas cerradas', d.closed_routes],
+        ['Paradas promedio por ruta', d.avg_stops_per_route],
+        ['Horas de ciclo promedio', d.avg_cycle_hours],
+        ['Valor entregado', d.delivered_value],
+        ['Recaudo en caja', d.cash_collected],
+        ['Retenciones', d.total_withholdings],
+        ['Diferencia de caja', d.cash_variance],
+      ], tz),
+    ]);
+  }
+
+  @Get('dispatch/fulfillment/export')
+  @Permissions('store:analytics:read')
+  async exportDispatchFulfillment(
+    @Query() query: DispatchAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const d =
+      await this.dispatch_analytics_service.getDispatchFulfillment(query);
+    await this.emitReport(
+      res,
+      'cumplimiento_despacho',
+      await this.context('Cumplimiento de despacho', tz, query, {
+        keys: ['route_type'],
+        truncated: d.truncated ? d.carriers.length : undefined,
+      }),
+      [
+        this.toSheet(
+          'Cumplimiento',
+          [
+            { key: 'portador_nombre', header: 'Conductor / Transportadora', type: 'text' },
+            { key: 'portador_tipo', header: 'Tipo', type: 'text' },
+            { key: 'routes', header: 'Rutas', type: 'number' },
+            { key: 'total_notes', header: 'Remisiones', type: 'number' },
+            { key: 'deliveries', header: 'Entregas', type: 'number' },
+            { key: 'rejected', header: 'Rechazadas', type: 'number' },
+            { key: 'released', header: 'Liberadas', type: 'number' },
+            { key: 'fulfillment_rate', header: 'Cumplimiento (%)', type: 'number' },
+            { key: 'delivered_value', header: 'Valor entregado', type: 'currency' },
+            { key: 'cash_collected', header: 'Recaudo', type: 'currency' },
+          ],
+          d.carriers.map((c) => ({
+            ...c,
+            portador_tipo: c.portador_tipo
+              ? (CARRIER_TYPE_LABELS[c.portador_tipo] ?? c.portador_tipo)
+              : 'Sin tipo',
+          })),
+          tz,
+          { portador_nombre: 'Total', ...d.totals },
+        ),
+      ],
+    );
+  }
+
+  @Get('dispatch/collections/export')
+  @Permissions('store:analytics:read')
+  async exportDispatchCollections(
+    @Query() query: DispatchAnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const d =
+      await this.dispatch_analytics_service.getDispatchCollections(query);
+    const rows = d.routes.map((r) => ({
+      ...r,
+      status: DISPATCH_ROUTE_STATUS_LABELS[r.status] ?? r.status,
+      route_type: r.is_carrier_route ? 'Repartidor' : 'DSD',
+      retefuente: r.withholding_breakdown.retefuente,
+      reteiva: r.withholding_breakdown.reteiva,
+      reteica: r.withholding_breakdown.reteica,
+    }));
+    await this.emitReport(
+      res,
+      'recaudo_despacho',
+      await this.context('Recaudo de despacho', tz, query, {
+        keys: ['route_type'],
+        truncated: d.truncated ? rows.length : undefined,
+      }),
+      [
+        this.toSheet(
+          'Recaudo',
+          [
+            { key: 'route_number', header: 'Ruta', type: 'text' },
+            { key: 'status', header: 'Estado', type: 'text' },
+            { key: 'planned_date', header: 'Fecha planeada', type: 'date-only' },
+            { key: 'conductor_nombre', header: 'Conductor', type: 'text' },
+            { key: 'placa_vehiculo', header: 'Placa', type: 'text' },
+            { key: 'route_type', header: 'Tipo de ruta', type: 'text' },
+            { key: 'delivered_value', header: 'Valor entregado', type: 'currency' },
+            { key: 'cash_collected', header: 'Recaudo en caja', type: 'currency' },
+            { key: 'total_prepaid', header: 'Prepagado', type: 'currency' },
+            { key: 'total_withholdings', header: 'Retenciones', type: 'currency' },
+            { key: 'retefuente', header: 'Retefuente', type: 'currency' },
+            { key: 'reteiva', header: 'ReteIVA', type: 'currency' },
+            { key: 'reteica', header: 'ReteICA', type: 'currency' },
+            { key: 'declared_cash', header: 'Efectivo declarado', type: 'currency' },
+            { key: 'cash_variance', header: 'Diferencia', type: 'currency' },
+          ],
+          rows,
+          tz,
+          { route_number: 'Total', ...d.totals },
+        ),
+      ],
+    );
   }
 }
 

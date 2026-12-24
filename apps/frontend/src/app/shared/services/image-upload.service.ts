@@ -3,6 +3,21 @@ import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { environment } from '../../../environments/environment';
+import { type ImageUse, uploadCompressed } from '../utils/compress-image';
+
+/**
+ * Qué se aligera antes de subir. Lo que no está aquí viaja intacto: los correos
+ * necesitan su formato y la imagen de una cuenta bancaria puede ser un QR.
+ */
+const COMPRESSED_ENTITIES: Readonly<Record<string, ImageUse>> = {
+  products: 'photo',
+  categories: 'photo',
+  brands: 'logo',
+  logos: 'logo',
+  organization_logos: 'logo',
+  store_logos: 'logo',
+  store_favicons: 'logo',
+};
 
 /**
  * Resultado del endpoint genérico de upload (`POST {apiUrl}/upload`).
@@ -66,8 +81,19 @@ export class ImageUploadService {
     );
   }
 
+  /** Convierte en el servidor una foto que este navegador no puede leer. */
+  getImagePreview(file: File): Observable<RemoteImagePreview> {
+    const formData = new FormData();
+    formData.append('file', file);
+    return this.http.post<RemoteImagePreview>(
+      `${this.apiUrl}/upload/image-preview`,
+      formData,
+    );
+  }
+
   /**
-   * Sube un archivo al endpoint genérico de upload.
+   * Sube un archivo al endpoint genérico de upload. Las fotos y logos se
+   * aligeran antes en el navegador (ver `COMPRESSED_ENTITIES`).
    *
    * Adjunta siempre `file` y `entityType`. Los campos `entityId` e
    * `isMainImage` solo se incluyen cuando vienen en `opts`; `isMainImage` se
@@ -77,6 +103,17 @@ export class ImageUploadService {
    * normaliza con `response.data ?? response`.
    */
   uploadFile(
+    file: File,
+    entityType: string,
+    opts?: UploadFileOptions,
+  ): Observable<UploadResult> {
+    const use = COMPRESSED_ENTITIES[entityType];
+    return use
+      ? uploadCompressed(file, use, (light) => this.send(light, entityType, opts))
+      : this.send(file, entityType, opts);
+  }
+
+  private send(
     file: File,
     entityType: string,
     opts?: UploadFileOptions,

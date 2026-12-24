@@ -347,6 +347,12 @@
   }
 }
 
+// Envoltorio de los filtros: sin caja propia salvo en el panel `adaptive`, así
+// el panel de siempre conserva la columna y separación de `.filters-body`.
+.filters-grid {
+  display: contents;
+}
+
 .filter-section {
   display: flex;
   flex-direction: column;
@@ -650,4 +656,173 @@
     right: -4px;
     margin-left: 0;
   }
+}
+
+// QUI-1353 — opt-in `adaptive`: panel en la capa superior, con columnas según
+// los filtros y pantalla completa en celular. Posición y tamaño los calcula el
+// componente (`panelBox`). Va al final y con la clase doble para ganar a las
+// reglas de anclaje por ancho de pantalla, que usan `!important`.
+.options-dropdown-content.filters-dropdown.adaptive {
+  position: fixed;
+  right: auto !important;
+  bottom: auto;
+  display: flex;
+  flex-direction: column;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  color: var(--color-text-primary);
+
+  // El anclaje de tableta fija `left: 0 !important` y le ganaría a un estilo en
+  // línea: la posición calculada llega como variable y se aplica aquí.
+  &:not(.adaptive-full) {
+    left: var(--panel-left, 0) !important;
+    transform: none !important;
+  }
+
+  &[popover]:not(:popover-open) {
+    display: none;
+  }
+
+  .dropdown-header {
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+  }
+
+  .filters-body {
+    flex: 1;
+    max-height: none;
+    min-height: 0;
+    padding: 1rem;
+    overflow: visible;
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+  }
+
+  &.adaptive-scrolls .filters-body {
+    overflow-y: auto;
+  }
+
+  .filters-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--filter-columns, 1), minmax(0, 1fr));
+    gap: 1rem;
+    align-items: start;
+  }
+
+  .filter-section {
+    min-width: 0;
+  }
+
+  .filter-section-wide {
+    grid-column: 1 / -1;
+  }
+
+  &.adaptive-full {
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: 100dvh;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+
+    .filters-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .dropdown-header,
+    .filters-body {
+      border-radius: 0;
+    }
+  }
+}
+
+.panel-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: max(2rem, var(--ui-touch-min, 0px));
+  height: max(2rem, var(--ui-touch-min, 0px));
+  color: var(--color-text-secondary);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--color-text-primary);
+    background-color: rgba(var(--color-primary-rgb), 0.1);
+  }
+}
+
+.active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.75rem 1rem 0;
+  list-style: none;
+}
+
+.active-filter {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 2rem;
+  padding: 0 0.75rem;
+  font-size: var(--fs-xs);
+  color: var(--color-primary-on-tint);
+  background-color: rgba(var(--color-primary-rgb), 0.1);
+  border: 1px solid rgba(var(--color-primary-rgb), 0.25);
+  border-radius: 9999px;
+}
+
+.active-filter-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-filter-remove {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: max(1.5rem, var(--ui-touch-min, 0px));
+  height: max(1.5rem, var(--ui-touch-min, 0px));
+  margin-right: -0.5rem;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: 9999px;
+  cursor: pointer;
+
+  &:hover {
+    background-color: rgba(var(--color-primary-rgb), 0.15);
+  }
+}
+
+.panel-close-btn:focus-visible,
+.active-filter-remove:focus-visible,
+.panel-done-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.panel-footer {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.panel-done-btn {
+  width: 100%;
+  height: 2.75rem;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-on-primary);
+  background-color: var(--color-primary);
+  border: none;
+  border-radius: 0.75rem;
+  cursor: pointer;
 }

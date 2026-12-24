@@ -6,6 +6,11 @@ import {
   DocumentTypeCode,
 } from '@common/constants/document-types';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { resolveLineTotals } from '../../../common/money-kernel/tax-inclusive-math';
+import {
+  extractTypedRates,
+  TypedTaxRate,
+} from '../../../domains/store/taxes/utils/final-price.util';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import {
   cleanString,
@@ -13,18 +18,6 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './tool-write-helpers';
-import {
-  buildDiscrepancySignal,
-  DISCREPANCY_ACK_PARAMETERS,
-  discrepancyPreviewMessage,
-  DiscrepancySignal,
-  readDiscrepancyAck,
-} from '../discrepancy-signal';
-import { InventoryAdjustmentsService } from '../../../domains/store/inventory/adjustments/inventory-adjustments.service';
-import {
-  AdjustmentType,
-  CreateAdjustmentDto,
-} from '../../../domains/store/inventory/adjustments/interfaces/inventory-adjustment.interface';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   CreateProductDto,
@@ -109,7 +102,8 @@ import { CreateFromOrderDto } from '../../../domains/store/dispatch-notes/dto/cr
  *
  * ## Reparto del registro (decisión)
  *
- * Este archivo exporta CUATRO fábricas en vez de una, y cada módulo de dominio
+ * Las escrituras curadas son CUATRO fábricas en vez de una (la de inventario
+ * vive en `stock-adjust.tools.ts`), y cada módulo de dominio
  * registra la suya desde su propio `onModuleInit`:
  *
  *  | Fábrica                     | Módulo que la registra | Servicios que inyecta            |
@@ -207,545 +201,6 @@ function fullName(user: {
   return [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
 }
 
-/**
- * Suma de todas las tarifas de todas las categorías de impuesto asignadas.
- * Idéntica a `ProductsService.calculateFinalPrice`: el precio que Vexi cita
- * tiene que ser el mismo que muestra el catálogo, no una segunda opinión.
- */
-function totalTaxRate(assignments: any[] | undefined | null): number {
-  let rate = 0;
-  for (const assignment of assignments ?? []) {
-    for (const tax of assignment?.tax_categories?.tax_rates ?? []) {
-      rate += Number(tax.rate ?? 0);
-    }
-  }
-  return rate;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 1. INVENTARIO — adjust_stock
-// ─────────────────────────────────────────────────────────────────────────────
-
-export interface InventoryWriteToolDeps {
-  adjustmentsService: InventoryAdjustmentsService;
-}
-
-const ADJUSTMENT_TYPES: readonly AdjustmentType[] = [
-  'damage',
-  'loss',
-  'theft',
-  'expiration',
-  'count_variance',
-  'manual_correction',
-  'initial_load',
-];
-
-interface StockTarget {
-  productId: number;
-  productName: string;
-  variantId: number | null;
-  variantLabel: string | null;
-  locationId: number;
-  locationName: string;
-  quantityBefore: number;
-  quantityReserved: number;
-  quantityAfter: number;
-  delta: number;
-  adjustmentType: AdjustmentType;
-  label: string;
-}
-
-/**
- * Tipos de ajuste que son un CONTEO que no cuadra: la persona aún no sabe por
- * qué. Avería, pérdida, robo o vencimiento ya traen el motivo y no se guían.
- */
-const COUNT_ADJUSTMENT_TYPES: readonly AdjustmentType[] = [
-  'count_variance',
-  'manual_correction',
-];
-
-const STOCK_SHORTAGE_CAUSES = [
-  'Ventas o despachos que no se registraron en el sistema.',
-  'Mercancía trasladada a otra bodega sin registrar el traslado.',
-  'Devoluciones a proveedor sin registrar.',
-  'Producto contado en otra variante, presentación o bodega.',
-  'Averías, pérdidas o consumo interno que no se reportaron.',
-  'Unidades apartadas para pedidos que no se contaron.',
-];
-
-const STOCK_SURPLUS_CAUSES = [
-  'Compras o recepciones de mercancía que no se registraron.',
-  'Devoluciones de clientes que no se registraron.',
-  'Traslados recibidos de otra bodega sin registrar.',
-  'Producto de otra variante o bodega contado aquí.',
-];
-
-const STOCK_SHORTAGE_QUESTIONS = [
-  '¿Sabes a qué se debe la diferencia?',
-  '¿Se vendió o despachó algo de este producto que no quedó registrado?',
-  '¿Se movió mercancía a otra bodega o se devolvió a un proveedor?',
-  '¿Pudo contarse junto con otra variante o presentación?',
-];
-
-const STOCK_SURPLUS_QUESTIONS = [
-  '¿Sabes a qué se debe la diferencia?',
-  '¿Llegó mercancía de una compra que todavía no se registró?',
-  '¿Algún cliente devolvió producto o llegó un traslado de otra bodega?',
-  '¿Pudo contarse aquí producto de otra variante o bodega?',
-];
-
-const STOCK_MISSING_REASON =
-  'Falta el motivo de la diferencia: pregúntale a la persona, con sus palabras, a qué se debe (o si decidió continuar sin saberlo) y pásalo en discrepancy_reason. No lo inventes.';
-
-/** Techo de `CreateAdjustmentDto.description` (@MaxLength(500)). */
-const ADJUSTMENT_DESCRIPTION_MAX = 500;
-
-/** Señal de conteo que no cuadra; null si el ajuste no es un conteo. */
-function stockDiscrepancy(target: StockTarget): DiscrepancySignal | null {
-  if (!COUNT_ADJUSTMENT_TYPES.includes(target.adjustmentType)) return null;
-  if (target.delta === 0) return null;
-  const shortage = target.delta < 0;
-  return buildDiscrepancySignal({
-    process: 'inventory_count',
-    unit: 'unidades',
-    expected: target.quantityBefore,
-    actual: target.quantityAfter,
-    tolerance: 0,
-    subject: `${target.label} en ${target.locationName}`,
-    causes_to_check: shortage ? STOCK_SHORTAGE_CAUSES : STOCK_SURPLUS_CAUSES,
-    reads_to_run: [
-      'get_stock_movements',
-      'get_stock_levels',
-      'list_purchase_orders',
-      'list_orders',
-    ],
-    guide_questions: shortage
-      ? STOCK_SHORTAGE_QUESTIONS
-      : STOCK_SURPLUS_QUESTIONS,
-  });
-}
-
-export function createInventoryWriteTools(
-  deps: InventoryWriteToolDeps,
-): RegisteredTool[] {
-  const { adjustmentsService } = deps;
-
-  /**
-   * Resuelve producto + variante + bodega + cantidades contra la base.
-   *
-   * La corre el `preview` para proponer y la vuelve a correr el `handler` para
-   * aplicar: son dos lecturas distintas del mundo, a propósito.
-   */
-  async function resolveStockTarget(
-    args: Record<string, any>,
-    storeId: number | undefined,
-  ): Promise<Resolution<StockTarget>> {
-    const label = 'Ajuste de inventario';
-
-    if (!storeId) {
-      return failure(
-        label,
-        'Sin tienda en contexto: el inventario se ajusta siempre dentro de una tienda.',
-      );
-    }
-
-    const productId = toPositiveInt(args.product_id);
-    if (!productId) {
-      return failure(
-        label,
-        'product_id inválido.',
-        'Usa find_product para obtener el product_id antes de ajustar existencias.',
-      );
-    }
-
-    const quantityAfter = toNumberOrNull(args.quantity_after);
-    if (
-      quantityAfter === null ||
-      !Number.isInteger(quantityAfter) ||
-      quantityAfter < 0
-    ) {
-      return failure(
-        label,
-        'quantity_after debe ser un número entero mayor o igual a cero: es el total físico que queda en la bodega después del ajuste, no la diferencia.',
-      );
-    }
-
-    const rawType = cleanString(args.adjustment_type) ?? 'manual_correction';
-    if (!ADJUSTMENT_TYPES.includes(rawType as AdjustmentType)) {
-      return failure(
-        label,
-        `adjustment_type "${rawType}" no existe. Valores válidos: ${ADJUSTMENT_TYPES.join(', ')}.`,
-      );
-    }
-    const adjustmentType = rawType as AdjustmentType;
-
-    const product: any =
-      await adjustmentsService.findProductForStockAdjustmentForAgent(
-        productId,
-      );
-
-    if (!product) {
-      return failure(
-        label,
-        `No existe un producto con id ${productId} en esta tienda.`,
-        'Usa find_product con el nombre, el SKU o el código de barras.',
-      );
-    }
-
-    const productLabel = product.sku
-      ? `${product.name} (${product.sku})`
-      : String(product.name);
-
-    if (product.state === 'archived') {
-      return failure(
-        productLabel,
-        'El producto fue eliminado: no se le puede ajustar el inventario.',
-        'Un producto eliminado no se reactiva; si se necesita, créalo de nuevo.',
-      );
-    }
-
-    if (product.track_inventory !== true) {
-      return failure(
-        productLabel,
-        'Este producto no lleva control de inventario, así que no tiene existencias que ajustar.',
-        'Actívale el control de inventario desde el módulo de productos si quieres llevarle stock.',
-      );
-    }
-
-    const variants: any[] = product.product_variants ?? [];
-    const requestedVariantId = args.product_variant_id
-      ? toPositiveInt(args.product_variant_id)
-      : null;
-
-    if (args.product_variant_id && !requestedVariantId) {
-      return failure(productLabel, 'product_variant_id inválido.');
-    }
-
-    // QUI-486: escribir stock con `variant_id` nulo en un producto CON
-    // variantes crea una fila base huérfana que nadie puede vender y que el
-    // siguiente `enforceStockLevelsMode()` destruye. Se rechaza antes de
-    // llegar al manager, que no puede distinguir el caso accidental.
-    if (variants.length > 0 && !requestedVariantId) {
-      const options = variants
-        .slice(0, 10)
-        .map(
-          (variant) =>
-            `${variant.name ?? variant.sku ?? variant.id} (id ${variant.id})`,
-        )
-        .join('; ');
-      return failure(
-        productLabel,
-        `"${product.name}" maneja ${variants.length} variante(s): el ajuste va sobre una variante concreta, no sobre el producto. Opciones: ${options}.`,
-        'Pregunta al usuario cuál variante y repite el ajuste con su product_variant_id.',
-      );
-    }
-
-    const variant =
-      requestedVariantId != null
-        ? variants.find((row) => row.id === requestedVariantId)
-        : undefined;
-
-    if (requestedVariantId != null && !variant) {
-      return failure(
-        productLabel,
-        `La variante ${requestedVariantId} no pertenece a "${product.name}".`,
-        'Llama a get_product para ver las variantes válidas y sus product_variant_id.',
-      );
-    }
-
-    const variantLabel = variant
-      ? String(variant.name ?? variant.sku ?? `variante ${variant.id}`)
-      : null;
-    const targetLabel = variantLabel
-      ? `${productLabel} — ${variantLabel}`
-      : productLabel;
-
-    const requestedLocationId = args.location_id
-      ? toPositiveInt(args.location_id)
-      : null;
-    if (args.location_id && !requestedLocationId) {
-      return failure(targetLabel, 'location_id inválido.');
-    }
-
-    const levels: any[] =
-      await adjustmentsService.findStockLevelsForAdjustmentForAgent({
-        productId,
-        variantId: variant ? variant.id : null,
-        locationId: requestedLocationId,
-      });
-
-    if (!levels.length) {
-      return failure(
-        targetLabel,
-        requestedLocationId
-          ? `"${targetLabel}" no tiene una ficha de existencias en la bodega ${requestedLocationId}: no hay nada que ajustar ahí.`
-          : `"${targetLabel}" no tiene ninguna ficha de existencias registrada.`,
-        'Usa get_inventory_locations para ver las bodegas y get_stock_levels para ver dónde sí tiene existencias. Si el producto nunca ha entrado a bodega, la primera entrada se hace por compra o recepción, no por ajuste.',
-      );
-    }
-
-    if (levels.length > 1) {
-      const options = levels
-        .map(
-          (level) =>
-            `${level.inventory_locations?.name ?? 'bodega'} (id ${level.location_id}, ${level.quantity_on_hand} u.)`,
-        )
-        .join('; ');
-      return failure(
-        targetLabel,
-        `"${targetLabel}" tiene existencias en ${levels.length} bodegas: ${options}.`,
-        'Pregunta al usuario en cuál bodega es el ajuste y repite la llamada con ese location_id.',
-      );
-    }
-
-    const level = levels[0];
-    const quantityBefore = Number(level.quantity_on_hand ?? 0);
-    const delta = quantityAfter - quantityBefore;
-
-    if (delta === 0) {
-      return failure(
-        targetLabel,
-        `"${targetLabel}" ya tiene ${quantityBefore} unidades en ${level.inventory_locations?.name ?? 'la bodega'}: el ajuste no cambiaría nada.`,
-        'Confirma con el usuario cuál es la cantidad física real que contó.',
-      );
-    }
-
-    return {
-      ok: true,
-      value: {
-        productId,
-        productName: String(product.name),
-        variantId: variant ? variant.id : null,
-        variantLabel,
-        locationId: Number(level.location_id),
-        locationName: String(level.inventory_locations?.name ?? 'bodega'),
-        quantityBefore,
-        quantityReserved: Number(level.quantity_reserved ?? 0),
-        quantityAfter,
-        delta,
-        adjustmentType,
-        label: targetLabel,
-      },
-    };
-  }
-
-  return [
-    {
-      name: 'adjust_stock',
-      version: '1',
-      domain: 'inventory',
-      requiresConfirmation: true,
-      description:
-        'Corrige las existencias físicas de un producto en una bodega: conteo que no cuadra, mercancía averiada, perdida, robada o vencida. Se le pasa la cantidad FINAL que quedó en la bodega, no la diferencia. Deja traza de auditoría, recalcula el costo del inventario y genera el asiento contable, así que es la única forma correcta de cuadrar stock — nunca edites el producto para "corregir" existencias. Requiere product_id: obtenlo con find_product. Si el producto maneja variantes hay que indicar la variante, y si tiene existencias en varias bodegas hay que indicar la bodega (get_inventory_locations las lista). Para la primera entrada de mercancía nueva NO sirve: eso es una compra o una recepción. Si es un conteo que no cuadra (count_variance o manual_correction), el ajuste no se propone hasta guiar a la persona a revisar la diferencia; después se reintenta con discrepancy_reviewed=true y el motivo en discrepancy_reason.',
-      parameters: {
-        type: 'object',
-        properties: {
-          product_id: {
-            type: 'number',
-            description: 'ID del producto, obtenido con find_product.',
-          },
-          quantity_after: {
-            type: 'number',
-            description:
-              'Unidades que quedan físicamente en la bodega DESPUÉS del ajuste (el conteo real), no la diferencia. Entero, mayor o igual a cero.',
-          },
-          location_id: {
-            type: 'number',
-            description:
-              'Bodega donde está la mercancía. Se puede omitir si el producto solo tiene existencias en una; si tiene en varias, es obligatorio.',
-          },
-          product_variant_id: {
-            type: 'number',
-            description:
-              'Variante a ajustar. Obligatorio cuando el producto maneja variantes.',
-          },
-          adjustment_type: {
-            type: 'string',
-            enum: ADJUSTMENT_TYPES,
-            description:
-              'Motivo del ajuste: damage (avería), loss (pérdida), theft (robo), expiration (vencimiento), count_variance (diferencia de conteo), manual_correction (corrección manual, por defecto).',
-          },
-          reason: {
-            type: 'string',
-            description:
-              'Descripción libre para la traza de auditoría. Recomendado: quién contó, cuándo, qué pasó.',
-          },
-          ...DISCREPANCY_ACK_PARAMETERS,
-        },
-        required: ['product_id', 'quantity_after'],
-      },
-      requiredPermissions: ['store:inventory:adjustments:create'],
-      preview: async (args, context) => {
-        const resolved = await resolveStockTarget(args, context.store_id);
-        if (!resolved.ok) {
-          return previewError(
-            resolved.label,
-            [resolved.message, resolved.nextStep].filter(Boolean).join(' '),
-            'inventory',
-          );
-        }
-
-        const target = resolved.value;
-        const discrepancy = stockDiscrepancy(target);
-        const ack = readDiscrepancyAck(args);
-        if (discrepancy && !ack.reviewed) {
-          return {
-            ...previewError(
-              target.label,
-              discrepancyPreviewMessage(discrepancy),
-              'inventory',
-            ),
-            discrepancy,
-          };
-        }
-        if (discrepancy && !ack.reason) {
-          return {
-            ...previewError(target.label, STOCK_MISSING_REASON, 'inventory'),
-            discrepancy,
-          };
-        }
-        const signo = target.delta > 0 ? '+' : '';
-        const warnings: string[] = [];
-
-        if (target.quantityAfter < target.quantityReserved) {
-          warnings.push(
-            `Quedarían ${target.quantityReserved} unidades reservadas para pedidos con solo ${target.quantityAfter} en físico: algún pedido no se va a poder despachar.`,
-          );
-        }
-        if (target.delta < 0) {
-          warnings.push(
-            `Se dan de baja ${Math.abs(target.delta)} unidades; el costo de esa mercancía se lleva a resultados en el asiento contable.`,
-          );
-        }
-
-        return {
-          status: warnings.length ? 'warning' : 'ok',
-          target: target.label,
-          changes: [
-            {
-              field: 'quantity_on_hand',
-              label: `Existencias en ${target.locationName}`,
-              from: target.quantityBefore,
-              to: target.quantityAfter,
-            },
-            ...(discrepancy && ack.reason
-              ? [
-                  {
-                    field: 'discrepancy_reason',
-                    label: 'Motivo de la diferencia',
-                    from: null,
-                    to: ack.reason,
-                  },
-                ]
-              : []),
-          ],
-          message: [
-            `Ajuste de tipo "${target.adjustmentType}" en ${target.locationName}: ${signo}${target.delta} unidades.`,
-            ...warnings,
-          ].join(' '),
-          domain: 'inventory',
-        };
-      },
-      handler: async (args, context) => {
-        try {
-          const organizationId = context.organization_id;
-          const userId = context.user_id;
-          if (!organizationId || !userId) {
-            return toolError(
-              'Falta el contexto de organización o de usuario: un ajuste de inventario tiene que quedar firmado por quien lo hace.',
-            );
-          }
-
-          // Re-verificación completa contra la base: entre la propuesta y esta
-          // llamada pudo venderse, entrar mercancía o moverse la bodega.
-          const resolved = await resolveStockTarget(args, context.store_id);
-          if (!resolved.ok) {
-            return toolError(resolved.message, resolved.nextStep);
-          }
-          const target = resolved.value;
-
-          // Misma compuerta que el preview: el mundo pudo moverse entre ambos.
-          const discrepancy = stockDiscrepancy(target);
-          const ack = readDiscrepancyAck(args);
-          if (discrepancy && !ack.reviewed) {
-            return JSON.stringify({
-              error: discrepancyPreviewMessage(discrepancy),
-              discrepancy,
-              next_step:
-                'Acompaña a la persona a revisar la diferencia y reintenta con discrepancy_reviewed=true y el motivo en discrepancy_reason.',
-            });
-          }
-          if (discrepancy && !ack.reason) {
-            return JSON.stringify({
-              error: STOCK_MISSING_REASON,
-              discrepancy,
-              next_step:
-                'Reintenta con discrepancy_reviewed=true y el motivo en discrepancy_reason.',
-            });
-          }
-          const baseReason = cleanString(args.reason);
-          const description =
-            discrepancy && ack.reason
-              ? baseReason
-                ? `${baseReason} — Motivo de la diferencia: ${ack.reason}`
-                : ack.reason
-              : (baseReason ?? 'Ajuste registrado por el asistente IA');
-
-          // `organization_id` y `created_by_user_id` los resuelve el servicio del
-          // contexto de la petición; ya no se aceptan en el DTO.
-          const dto: CreateAdjustmentDto = {
-            product_id: target.productId,
-            ...(target.variantId
-              ? { product_variant_id: target.variantId }
-              : {}),
-            location_id: target.locationId,
-            type: target.adjustmentType,
-            quantity_after: target.quantityAfter,
-            description: description.slice(0, ADJUSTMENT_DESCRIPTION_MAX),
-          };
-
-          const checked = toValidatedDto(
-            CreateAdjustmentDto,
-            dto as unknown as Record<string, unknown>,
-          );
-          if (!checked.ok) {
-            return toolError(
-              checked.message,
-              'Verifica con get_stock_levels que la bodega y la variante sean las correctas.',
-            );
-          }
-
-          const adjustment = await adjustmentsService.createAdjustment(
-            checked.dto,
-          );
-
-          return JSON.stringify({
-            summary: `${target.label}: ${adjustment.quantity_before} → ${adjustment.quantity_after} unidades en ${target.locationName}.`,
-            data: {
-              adjustment_id: adjustment.id,
-              product_id: adjustment.product_id,
-              product_variant_id: adjustment.product_variant_id,
-              location_id: adjustment.location_id,
-              location: target.locationName,
-              type: adjustment.adjustment_type,
-              quantity_before: adjustment.quantity_before,
-              quantity_after: adjustment.quantity_after,
-              quantity_change: adjustment.quantity_change,
-            },
-            note: 'El ajuste quedó registrado con traza de auditoría y generó el movimiento contable correspondiente.',
-          });
-        } catch (error) {
-          const { code, message } = describeError(error);
-          return toolError(
-            `No se pudo registrar el ajuste${code ? ` (${code})` : ''}: ${message}`,
-            'Verifica con get_stock_levels que la bodega y la variante sean las correctas.',
-          );
-        }
-      },
-    },
-  ];
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // 2 y 5. PRODUCTOS — update_product_price, create_product
 // ─────────────────────────────────────────────────────────────────────────────
@@ -766,7 +221,7 @@ interface PriceTarget {
   newPrice: number;
   basePrice: number;
   activatesSale: boolean;
-  taxRate: number;
+  rates: TypedTaxRate[];
 }
 
 /** State kept by `update_product_price.compensate.capture`. */
@@ -779,10 +234,28 @@ interface PriceUndoSnapshot {
 }
 
 const PRICE_FIELD_LABELS: Record<PriceField, string> = {
-  base_price: 'Precio base (sin impuestos)',
-  sale_price: 'Precio de oferta (sin impuestos)',
-  price_override: 'Precio de la variante (sin impuestos)',
+  base_price: 'Precio base',
+  sale_price: 'Precio de oferta',
+  price_override: 'Precio de la variante',
 };
+
+/** El rótulo dice si el precio guardado ya trae el impuesto adentro. */
+function priceLabel(target: PriceTarget): string {
+  const charged = target.rates.filter((row) => Number(row.rate) > 0);
+  const included = charged.filter((row) => row.is_inclusive).length;
+  const taxes =
+    included === 0
+      ? 'sin impuestos'
+      : included === charged.length
+        ? 'impuestos incluidos'
+        : 'una parte del impuesto ya va incluida';
+  return `${PRICE_FIELD_LABELS[target.field]} (${taxes})`;
+}
+
+/** Lo que paga el cliente: la misma cuenta del catálogo y de la caja. */
+function publicPriceOf(target: PriceTarget): number {
+  return round2(resolveLineTotals(target.newPrice, target.rates).total);
+}
 
 export function createProductWriteTools(
   deps: ProductWriteToolDeps,
@@ -822,7 +295,7 @@ export function createProductWriteTools(
       return failure(
         label,
         'product_id inválido.',
-        'Usa find_product para obtener el product_id antes de cambiar un precio.',
+        'Usa find_products para obtener el product_id antes de cambiar un precio.',
       );
     }
 
@@ -866,7 +339,7 @@ export function createProductWriteTools(
       return failure(
         label,
         `No existe un producto con id ${productId} en esta tienda.`,
-        'Usa find_product para obtener el product_id correcto.',
+        'Usa find_products para obtener el product_id correcto.',
       );
     }
 
@@ -1004,7 +477,7 @@ export function createProductWriteTools(
         newPrice,
         basePrice: referenceBase,
         activatesSale: applyTo === 'sale' && !isOnSale,
-        taxRate: totalTaxRate(product.product_tax_assignments),
+        rates: extractTypedRates(product),
       },
     };
   }
@@ -1130,6 +603,20 @@ export function createProductWriteTools(
         'initial_stock debe ser un entero mayor o igual a cero.',
       );
     }
+    if (initialStock > 0 && productType === ProductType.SERVICE) {
+      return failure(
+        name,
+        'Un servicio no lleva existencias: no se le puede cargar una cantidad inicial.',
+        'Quita initial_stock, o usa product_type "physical" si en realidad es un producto.',
+      );
+    }
+    if (initialStock > 0 && args.track_inventory === false) {
+      return failure(
+        name,
+        'Pide cargar existencias con el control de inventario apagado: esas unidades no quedarían guardadas.',
+        'Quita track_inventory para que maneje inventario, o quita initial_stock si no se van a llevar existencias.',
+      );
+    }
 
     const sku = cleanString(args.sku);
     const barcode = cleanString(args.barcode);
@@ -1247,13 +734,13 @@ export function createProductWriteTools(
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Cambia el precio de venta de un producto o de una variante. Acepta el precio exacto (new_price) o un porcentaje (percent_change: 10 sube 10%, -15 baja 15%). Con apply_to = "sale" cambia el precio de oferta y deja el producto en promoción; por defecto cambia el precio normal. Los precios se manejan SIN impuestos: el precio al público se calcula sumando las tarifas asignadas. Requiere product_id: obtenlo con find_product, que también te dice si el producto maneja variantes. No sirve para tarifas por volumen o por empaque (esas se editan en el módulo de productos).',
+        'Cambia el precio de venta de un producto o de una variante. Úsala para «sube el café a 4.500» o «bájale 15 % a las camisetas talla M». No la uses para descuentos por promoción (create_promotion) ni para precios por volumen o empaque (manage_product_price_tiers). Requiere el product_id (de find_products); si una variante tiene precio propio hay que indicar cuál; no puede haber stock apartado por pedidos en curso; la oferta debe ser menor que el precio normal. Acepta precio exacto (new_price) o porcentaje (percent_change); apply_to "sale" cambia la oferta y activa la promoción. El precio va como se guarda: si el producto tiene el impuesto incluido, es el precio al público y NO se le quita el impuesto; si el impuesto se suma, va sin impuestos. Devuelve el precio anterior, el nuevo y el precio al público. Ejemplo: product_id 12, percent_change 5.',
       parameters: {
         type: 'object',
         properties: {
           product_id: {
             type: 'number',
-            description: 'ID del producto, obtenido con find_product.',
+            description: 'ID del producto, obtenido con find_products.',
           },
           product_variant_id: {
             type: 'number',
@@ -1263,7 +750,7 @@ export function createProductWriteTools(
           new_price: {
             type: 'number',
             description:
-              'Precio exacto SIN impuestos. Excluyente con percent_change.',
+              'Precio exacto, como se guarda: con impuesto incluido es lo que paga el cliente. Excluyente con percent_change.',
           },
           percent_change: {
             type: 'number',
@@ -1294,7 +781,7 @@ export function createProductWriteTools(
         const changes: ToolPreview['changes'] = [
           {
             field: target.field,
-            label: PRICE_FIELD_LABELS[target.field],
+            label: priceLabel(target),
             from: target.currentPrice,
             to: target.newPrice,
           },
@@ -1316,7 +803,6 @@ export function createProductWriteTools(
                   100,
               )
             : null;
-        const publicPrice = round2(target.newPrice * (1 + target.taxRate));
 
         const notes: string[] = [];
         if (variationPct !== null) {
@@ -1325,8 +811,8 @@ export function createProductWriteTools(
           );
         }
         notes.push(
-          target.taxRate > 0
-            ? `Precio al público con impuestos: ${publicPrice}.`
+          target.rates.some((row) => Number(row.rate) > 0)
+            ? `Precio al público con impuestos: ${publicPriceOf(target)}.`
             : 'El producto no tiene impuestos asignados: el precio al público es el mismo.',
         );
 
@@ -1386,23 +872,22 @@ export function createProductWriteTools(
           }
 
           return JSON.stringify({
-            summary: `${target.label}: ${PRICE_FIELD_LABELS[target.field]} ${target.currentPrice} → ${target.newPrice}.`,
+            summary: `${target.label}: ${priceLabel(target)} ${target.currentPrice} → ${target.newPrice}.`,
             data: {
               product_id: target.productId,
               product_variant_id: target.variantId,
               field: target.field,
               previous_price: target.currentPrice,
               new_price: target.newPrice,
-              public_price_with_tax: round2(
-                target.newPrice * (1 + target.taxRate),
-              ),
+              public_price_with_tax: publicPriceOf(target),
             },
             note: 'El precio se aplicó sobre el valor vigente en el momento de confirmar.',
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo cambiar el precio${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo cambiar el precio: ${message}`,
+            'Mira cómo quedó el precio con get_product_pricing antes de proponer otro cambio.',
           );
         }
       },
@@ -1485,7 +970,7 @@ export function createProductWriteTools(
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Da de alta un producto o servicio nuevo en el catálogo de la tienda. Pide siempre al usuario el nombre y el precio de venta SIN impuestos; el resto (costo, SKU, código de barras, categoría, marca) es opcional. Si creas un insumo para una receta de restaurante (no se vende al público), márcalo siempre con is_ingredient: true, is_sellable: false, base_price: 0 y su unidad de medida en stock_unit (p. ej. "g", "kg", "ml", "L", "unit", "lb"). Puede cargar unas existencias iniciales en la bodega por defecto con initial_stock. Antes de crear, usa find_product para asegurarte de que no exista ya con otro nombre — un catálogo con duplicados rompe los informes. No crea variantes ni asigna impuestos: eso se hace después en el módulo de productos.',
+        'Crea un producto, artículo o servicio nuevo en el catálogo, con stock inicial si quieres. Úsala para «crea la hamburguesa especial a 18.000». No la uses para sumar cantidad a uno que ya existe (adjust_stock) ni para cambiarle el precio (update_product_price). Requiere nombre y precio de venta SIN impuestos (pídelos siempre) y que no haya otro con un nombre equivalente: búscalo antes con find_products, porque los duplicados rompen los informes. Lo demás es opcional. Un insumo de receta va con is_ingredient true, is_sellable false, base_price 0 y su unidad en stock_unit (g, kg, ml, L, unit, lb). initial_stock carga existencias en la bodega principal. No crea variantes ni asigna impuestos. Devuelve el producto creado. Ejemplo: name "Gaseosa 400 ml", base_price 3000, initial_stock 24.',
       parameters: {
         type: 'object',
         properties: {
@@ -1708,14 +1193,19 @@ export function createProductWriteTools(
               stock_unit:
                 resolved.value.stockUom?.code ?? created?.stock_unit ?? null,
               initial_stock: resolved.value.initialStock,
+              manages_inventory:
+                created?.track_inventory ??
+                (resolved.value.dto.product_type !== ProductType.SERVICE &&
+                  resolved.value.dto.track_inventory !== false),
             },
             next_step:
               'Si el producto lleva impuestos, variantes o tarifas por empaque, configúralos en el módulo de productos. Para ajustar existencias más adelante usa adjust_stock.',
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo crear el producto${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo crear el producto: ${message}`,
+            'Comprueba con find_products si quedó creado antes de proponerlo otra vez.',
           );
         }
       },
@@ -2133,7 +1623,7 @@ export function createCustomerWriteTools(
       domain: 'customers',
       requiresConfirmation: true,
       description:
-        'Crea un cliente nuevo o corrige los datos de uno existente. Sin customer_id crea: persona natural con nombres y apellidos, empresa (JURIDICA) con razón social (legal_name) sin nombres. Con customer_id edita solo los campos que le pases. Antes de crear, busca siempre con find_customer: si el cliente ya existe hay que editarlo, porque un cliente duplicado parte su historial de compras y su cartera en dos. El documento (tipo + número) es lo que permite facturarle y no se puede repetir en la tienda. No borra clientes ni cambia contraseñas.',
+        'Crea un cliente nuevo o corrige los datos de uno existente. Úsala para «registra a Ana Ruiz con cédula 123» o «cambia el correo de ese cliente». No la uses para buscar clientes (find_customer) ni para crear usuarios del equipo (invite_store_user). Requiere: sin customer_id, persona natural con nombres y apellidos, o empresa (JURIDICA) con razón social (legal_name) sin nombres; busca antes con find_customer, porque un duplicado parte su historial y su cartera. El documento (tipo y número) permite facturarle y no se repite en la tienda. Con customer_id cambia solo lo que envíes. No borra clientes ni cambia contraseñas. Devuelve el id del cliente y qué cambió.',
       parameters: {
         type: 'object',
         properties: {
@@ -2283,9 +1773,10 @@ export function createCustomerWriteTools(
             },
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo guardar el cliente${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo guardar el cliente: ${message}`,
+            'Comprueba con find_customer cómo quedó antes de proponerlo otra vez.',
           );
         }
       },
@@ -2594,7 +2085,7 @@ export function createOrderWriteTools(
       domain: 'orders',
       requiresConfirmation: true,
       description:
-        'Cambia el estado de una orden: marcarla en preparación, enviada, entregada, finalizada o cancelada. Ejecuta los efectos reales de cada transición (liberar o descontar las unidades apartadas, sellar fechas, avisar a los procesos que dependen del envío), por eso es la única forma correcta de mover una orden. Requiere order_id: obtenlo con find_order. Los reembolsos NO se hacen aquí — mueven dinero y van por el detalle de la orden.',
+        'Cambia a mano el estado de una orden, con sus efectos reales (apartar o descontar unidades, fechas). Úsala para «pásala a preparación» o «finaliza la orden 88». No la uses para cancelar (cancel_order), despachar (ship_order), entregar (deliver_order_items), mover varias (bulk_transition_orders) ni devolver dinero (refund_order). Requiere el order_id (de find_order); una venta a crédito cancelada no se reactiva y no se finaliza con saldo por cobrar ni con platos de cocina sin entregar. Devuelve la orden, el estado anterior y el nuevo, y si fue un cambio forzado. Ejemplo: order_id 88, new_state "processing".',
       parameters: {
         type: 'object',
         properties: {
@@ -2691,9 +2182,9 @@ export function createOrderWriteTools(
             note: STATE_EFFECTS[transition.to],
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo cambiar el estado de la orden${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo cambiar el estado de la orden: ${message}`,
             'Consulta get_order para ver en qué estado quedó realmente.',
           );
         }
@@ -2707,7 +2198,7 @@ export function createOrderWriteTools(
       domain: 'orders',
       requiresConfirmation: true,
       description:
-        'Genera la remisión (nota de despacho) de una orden con TODAS las unidades que le falten por despachar. Es el documento que acompaña la mercancía y el que permite armar rutas de reparto y cobrar contra entrega. Solo aplica a órdenes en preparación o con cobro contra entrega, que tengan dirección de entrega (o sean recogida en tienda) y que no estén ya totalmente remisionadas. Nace en borrador salvo que pidas confirmarla. Requiere order_id: obtenlo con find_order, y revisa antes get_dispatch_status para saber qué falta.',
+        'Genera la remisión de una orden con todas las unidades que falten por despachar. Úsala para «hazle la remisión al pedido 412». No la uses para confirmar, anular o editar remisiones que ya existen (manage_dispatch_notes) ni para solo ver cómo va (get_dispatch_status). Requiere la orden en processing o pending_payment con cobro contra entrega, con dirección (o recogida en tienda), sin estar ya totalmente remisionada, sin platos pendientes de cocina y, si la entrega está por definir, con método de envío. Nace en borrador salvo que pidas confirmarla. Devuelve número, estado y unidades. Ejemplo: order_id 412, target_status "draft".',
       parameters: {
         type: 'object',
         properties: {
@@ -2828,10 +2319,10 @@ export function createOrderWriteTools(
               'Usa get_dispatch_status para ver cómo quedó el cumplimiento de la orden. La asignación a una ruta de reparto se hace desde el módulo de despachos.',
           });
         } catch (error) {
-          const { code, message } = describeError(error);
+          const { message } = describeError(error);
           return toolError(
-            `No se pudo crear la remisión${code ? ` (${code})` : ''}: ${message}`,
-            'Consulta get_dispatch_status para ver el estado real del despacho de esa orden.',
+            `No se pudo crear la remisión: ${message}`,
+            'Consulta get_dispatch_status para ver el estado real del despacho de esa orden. Si falta el método de envío, la persona lo asigna en el detalle de la orden.',
           );
         }
       },

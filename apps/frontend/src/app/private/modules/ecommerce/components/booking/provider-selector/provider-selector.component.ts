@@ -11,11 +11,9 @@ import { CommonModule } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
-import {
-  EmptyStateComponent,
-  IconComponent,
-  SpinnerComponent,
-} from '../../../../../../shared/components';
+import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
+import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { SpinnerComponent } from '../../../../../../shared/components/spinner/spinner.component';
 
 export interface BookingProvider {
   id: number;

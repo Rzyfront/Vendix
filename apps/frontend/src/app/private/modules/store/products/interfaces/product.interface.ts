@@ -186,6 +186,10 @@ export interface Product {
   categories?: ProductCategory[];
   product_categories?: ProductSubCategory[]; // Updated
   product_tax_assignments?: ProductTaxAssignment[]; // Updated
+  /** QUI-1208 — categoría fiscal oficial (informativa: propone el impuesto). */
+  fiscal_category_code?: string | null;
+  /** QUI-1208 — excluido de IVA; distinto de exento (IVA 0 %). */
+  iva_excluded?: boolean;
   product_images?: ProductImage[]; // Added
   product_variants?: ProductVariant[]; // Added
   /** List flag (GET /store/products): the product sells variants. */
@@ -523,6 +527,8 @@ export interface CreateProductDto {
    * Claves string por JSON. Requiere deploy backend-primero (whitelist 400).
    */
   tax_inclusive_map?: Record<string, boolean>;
+  fiscal_category_code?: string | null;
+  iva_excluded?: boolean;
   images?: CreateProductImageDto[];
   variants?: CreateProductVariantDto[];
   stock_by_location?: StockByLocationDto[];
@@ -621,6 +627,8 @@ export interface UpdateProductDto {
    * Claves string por JSON. Requiere deploy backend-primero (whitelist 400).
    */
   tax_inclusive_map?: Record<string, boolean>;
+  fiscal_category_code?: string | null;
+  iva_excluded?: boolean;
   images?: CreateProductImageDto[];
   variants?: CreateProductVariantDto[];
   stock_by_location?: StockByLocationDto[];

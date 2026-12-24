@@ -11,11 +11,13 @@ import {
 import { EcommerceProduct } from '../../services/catalog.service';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 @Component({
   selector: 'app-product-carousel',
   standalone: true,
-  imports: [IconComponent,
+  imports: [AppImageDirective, IconComponent,
     CurrencyPipe,
   ],
   template: `
@@ -38,7 +40,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
             <div class="carousel-item" (click)="onQuickView(product)">
               <div class="product-mini-card">
                 <div class="image-wrapper">
-                  <img [src]="product.image_url" [alt]="product.name" loading="lazy" />
+                  <img [appImage]="product.image_url" [imageSizes]="product.image_url_sizes" [display]="cardDisplay" [coverRatio]="1" [alt]="product.name" />
                   @if (product.is_on_sale) {
                     <span class="sale-badge">Oferta</span>
                   }
@@ -247,6 +249,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
   `],
 })
 export class ProductCarouselComponent implements AfterViewInit {
+  protected readonly cardDisplay = IMAGE_DISPLAY.card;
   readonly title = input<string>('Productos sugeridos');
   readonly products = input<EcommerceProduct[]>([]);
   readonly quick_view = output<EcommerceProduct>();

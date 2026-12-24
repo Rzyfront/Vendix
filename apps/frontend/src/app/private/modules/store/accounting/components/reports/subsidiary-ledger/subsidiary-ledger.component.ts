@@ -6,11 +6,14 @@ import { environment } from '../../../../../../../../environments/environment';
 import {
   ButtonComponent,
   CardComponent,
+  DateRangePickerComponent,
   IconComponent,
   InputComponent,
   ResponsiveDataViewComponent,
 } from '../../../../../../../shared/components/index';
 import type { ItemListCardConfig, TableColumn } from '../../../../../../../shared/components/index';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../../analytics/components/export-button/export-button.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import { AuxiliaryLedgerLine, AuxiliaryLedgerReport } from '../../../interfaces/accounting.interface';
@@ -38,8 +41,10 @@ interface ApiResponse<T> {
   selector: 'vendix-subsidiary-ledger',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     ButtonComponent,
     CardComponent,
+    DateRangePickerComponent,
     IconComponent,
     InputComponent,
     ResponsiveDataViewComponent,
@@ -59,9 +64,12 @@ interface ApiResponse<T> {
               <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
                 {{ labels.title }}
               </h2>
-              <app-button variant="outline" size="sm" [disabled]="!canQuery()" (clicked)="loadReport()">
-                <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
-              </app-button>
+              <div class="flex items-center gap-2">
+                <vendix-export-button [loading]="exporting()" [disabled]="!report()" (export)="exportReport()" />
+                <app-button variant="outline" size="sm" [disabled]="!canQuery()" (clicked)="loadReport()">
+                  <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
+                </app-button>
+              </div>
             </div>
             <p class="text-xs text-text-secondary">{{ labels.hint }}</p>
 
@@ -85,16 +93,14 @@ interface ApiResponse<T> {
                 [value]="costCenter()"
                 (valueChange)="costCenter.set($event)"
               ></vendix-cost-center-filter>
-              <app-input
-                type="date"
-                [label]="filterLabels.date_from"
-                (inputChange)="dateFrom.set($event || null)"
-              ></app-input>
-              <app-input
-                type="date"
-                [label]="filterLabels.date_to"
-                (inputChange)="dateTo.set($event || null)"
-              ></app-input>
+              <app-date-range-picker
+                class="md:col-span-2"
+                [label]="filterLabels.date_range"
+                [block]="true"
+                [initialFrom]="dateFrom()"
+                [initialTo]="dateTo()"
+                (dateRangeChange)="dateFrom.set($event.from); dateTo.set($event.to)"
+              ></app-date-range-picker>
             </div>
             <div class="flex justify-end">
               <app-button
@@ -214,6 +220,7 @@ interface ApiResponse<T> {
 })
 export class SubsidiaryLedgerComponent {
   private readonly http = inject(HttpClient);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly currencyFormat = inject(CurrencyFormatService);
 
   protected readonly labels = AUXILIARY_LEDGER_LABELS;
@@ -229,6 +236,9 @@ export class SubsidiaryLedgerComponent {
   readonly dateTo = signal<string | null>(null);
 
   readonly loading = signal(false);
+  readonly exporting = signal(false);
+  /** Filtros de lo que está en pantalla: el Excel usa estos, no los que se estén editando. */
+  private readonly appliedParams = signal(new HttpParams());
   readonly errorMessage = signal<string | null>(null);
   readonly report = signal<AuxiliaryLedgerReport | null>(null);
 
@@ -274,6 +284,20 @@ export class SubsidiaryLedgerComponent {
     this.labels.truncated(String(this.report()?.line_limit ?? '').replace(/\B(?=(\d{3})+(?!\d))/g, '.')),
   );
 
+  exportReport(): void {
+    const params = this.appliedParams();
+    const from = params.get('date_from');
+    const to = params.get('date_to');
+    this.downloads.download(
+      this.http.get(`${environment.apiUrl}/store/accounting/reports/auxiliary-ledger/export`, {
+        params,
+        responseType: 'blob',
+      }),
+      { base: 'libro_auxiliar', range: from && to ? { start_date: from, end_date: to } : null },
+      this.exporting,
+    );
+  }
+
   money(value: number): string {
     return this.currencyFormat.format(Number(value) || 0);
   }
@@ -311,6 +335,7 @@ export class SubsidiaryLedgerComponent {
         ),
       );
       this.report.set(response.data);
+      this.appliedParams.set(params);
     } catch (err: any) {
       this.report.set(null);
       this.errorMessage.set(err?.error?.message || this.labels.error);

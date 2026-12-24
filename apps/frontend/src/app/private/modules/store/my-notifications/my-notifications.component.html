@@ -7,7 +7,7 @@
   @if (!storeEmailEnabled()) {
     <app-alert-banner variant="warning" icon="mail">
       El correo de avisos está apagado para esta tienda. Pídele al
-      administrador que lo active en Configuración → Notificaciones.
+      administrador que lo active en Configuración → Notificaciones → Preferencias.
     </app-alert-banner>
   }
   @if (userEmail() === null && !loading()) {

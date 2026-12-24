@@ -33,11 +33,13 @@ import {
 
 import { Recipe, RecipeProductVariant, RecipeStats } from '../../interfaces';
 import { RecipesService, RecipeMutationError } from '../../services';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 @Component({
   selector: 'app-recipes-list-page',
   standalone: true,
   imports: [
+    AppImageDirective,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,

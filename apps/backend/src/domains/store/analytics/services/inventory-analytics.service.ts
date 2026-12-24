@@ -33,6 +33,7 @@ import {
   DEFAULT_STORE_TIMEZONE,
   resolveStoreTimezone,
   localPeriodSql,
+  isInvertedRange,
 } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { ResponseService } from '@common/responses/response.service';
@@ -2244,10 +2245,7 @@ export class InventoryAnalyticsService {
     // Uses the inherited `date_from` / `date_to` from BaseReportQueryDto
     // (see LowStockBySupplierAnalyticsQueryDto JSDoc).
     if (query.date_from && query.date_to) {
-      if (
-        new Date(query.date_from).getTime() >
-        new Date(query.date_to).getTime()
-      ) {
+      if (isInvertedRange(query.date_from, query.date_to)) {
         throw new VendixHttpException(ErrorCodes.ANALYTICS_DATE_RANGE_001);
       }
     }

@@ -43,6 +43,26 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.api_v1_payroll_documents;
   }
 
+  // Vendix Print: the agent guard resolves a token BEFORE any tenant context
+  // exists (lookup by token_hash only); the sweep job visits every store.
+  get print_agents() {
+    return this.baseClient.print_agents;
+  }
+
+  get print_jobs() {
+    return this.baseClient.print_jobs;
+  }
+
+  /** Copias públicas de imágenes: se consultan por ruta de S3, sin tienda. */
+  get public_image_sizes() {
+    return this.baseClient.public_image_sizes;
+  }
+
+  /** Fotos subidas y aún sin guardar: la limpieza nocturna las revisa. */
+  get unsaved_image_uploads() {
+    return this.baseClient.unsaved_image_uploads;
+  }
+
   get suppliers() {
     return this.baseClient.suppliers;
   }
@@ -648,6 +668,16 @@ export class GlobalPrismaService extends BasePrismaService {
   // QUI-1207: UVT oficial de la plataforma (global, sin alcance de tienda)
   get official_uvt_values() {
     return this.baseClient.official_uvt_values;
+  }
+
+  // QUI-1208: biblioteca oficial de documentos (global, sin alcance)
+  get official_reference_documents() {
+    return this.baseClient.official_reference_documents;
+  }
+
+  // QUI-1208: tabla oficial fiscal de la plataforma (global, sin alcance)
+  get official_fiscal_versions() {
+    return this.baseClient.official_fiscal_versions;
   }
 
   get fiscal_status_audit_log() {

@@ -5,7 +5,9 @@ import {
 } from '@angular/core';
 
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
-import { IconComponent, InputComponent, TextareaComponent } from '../../index';
+import { IconComponent } from '../../icon/icon.component';
+import { InputComponent } from '../../input/input.component';
+import { TextareaComponent } from '../../textarea/textarea.component';
 import { ExpandableCardComponent } from '../../expandable-card/expandable-card.component';
 import {
   OnboardingFiscalSectionComponent,

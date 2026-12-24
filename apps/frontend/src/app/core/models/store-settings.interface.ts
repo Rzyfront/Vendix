@@ -73,6 +73,8 @@ export interface StoreSettings {
   credit_reminders?: CreditRemindersSettings;
   /** Bandeja de clientes (QUI-1198). Ausente = respuestas al correo de la tienda. */
   crm?: CrmSettings;
+  /** Conciliación bancaria nueva (QUI-1330). */
+  bank_reconciliation?: { enabled?: boolean; allow_reopen?: boolean };
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
   home_panel?: HomePanelSettings;
   /**
@@ -469,6 +471,9 @@ export type InventoryScope = 'main_location' | 'all_locations';
 /** POS-only scope: `register_location` = "Bodega de la caja" (stock of the open register's warehouse). */
 export type PosStockScope = InventoryScope | 'register_location';
 
+/** QUI-1224 — catálogo con fotos (`graphic`) o documento con tabla (`table`). */
+export type LayoutMode = 'graphic' | 'table';
+
 export interface InventorySettings {
   low_stock_threshold: number;
   out_of_stock_action: 'hide' | 'show' | 'disable' | 'allow_backorder';
@@ -496,6 +501,8 @@ export interface InventorySettings {
    * Default: `main_location`.
    */
   low_stock_alerts_scope: InventoryScope;
+  /** QUI-1224 — «Diseño del punto de compra». Ausente = `table`. */
+  purchase_layout_mode?: LayoutMode;
 }
 
 export interface OperationsSettings {
@@ -929,6 +936,8 @@ export interface PosSettings {
   schedule_mode?: 'continuous' | 'custom';
   enable_schedule_validation: boolean;
   show_onscreen_keypad: boolean;
+  /** QUI-1224 — «Diseño del punto de venta». Ausente = `graphic`. */
+  layout_mode?: LayoutMode;
   auto_print_receipt: boolean;
   allow_price_edit: boolean;
   allow_discount: boolean;

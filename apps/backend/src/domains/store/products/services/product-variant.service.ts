@@ -21,6 +21,11 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { operationIsGoverned } from '../../workflows/gates/approval-gate';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import { assertBarcodeUnique } from './barcode-uniqueness.util';
+import {
+  assertOptimisticPriceGuard,
+  assertOptimisticVariantPriceGuard,
+  type OptimisticExpectedValues,
+} from './optimistic-price-guard';
 
 @Injectable()
 export class ProductVariantService {
@@ -368,6 +373,10 @@ export class ProductVariantService {
     variantId: number,
     updateVariantDto: UpdateProductVariantDto,
     tx?: Prisma.TransactionClient,
+    /** Values the caller based its write on; any change ⇒ 409, no write. */
+    expectedValues?: OptimisticExpectedValues,
+    /** Same, for the product: a variant without own price charges its price. */
+    expectedProductValues?: OptimisticExpectedValues,
   ) {
     const context = RequestContextService.getContext();
     const user_id = context?.user_id;
@@ -444,7 +453,27 @@ export class ProductVariantService {
         existingVariant.account_code,
       );
 
+      const assertExpected = async (client: Prisma.TransactionClient) => {
+        // Product first, like the product editor, so the two never deadlock.
+        if (expectedProductValues) {
+          await assertOptimisticPriceGuard(
+            client,
+            existingVariant.product_id,
+            existingVariant.products.store_id,
+            expectedProductValues,
+          );
+        }
+        if (expectedValues) {
+          await assertOptimisticVariantPriceGuard(
+            client,
+            variantId,
+            expectedValues,
+          );
+        }
+      };
+
       if (tx) {
+        await assertExpected(tx);
         return this.executeUpdateVariant(
           tx,
           variantId,
@@ -455,6 +484,7 @@ export class ProductVariantService {
       }
 
       return await this.prisma.$transaction(async (p) => {
+        await assertExpected(p);
         return this.executeUpdateVariant(
           p,
           variantId,

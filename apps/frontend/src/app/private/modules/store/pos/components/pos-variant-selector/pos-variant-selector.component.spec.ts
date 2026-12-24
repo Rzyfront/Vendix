@@ -1,6 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { rememberImageSizes } from '../../../../../../shared/utils/image-sizes.util';
 import { PosCartService } from '../../services/pos-cart.service';
 import { PosProductVariant, Product } from '../../services/pos-product.service';
 import { PosVariantSelectorComponent } from './pos-variant-selector.component';
@@ -366,6 +367,20 @@ describe('PosVariantSelectorComponent — rediseño QUI-1211', () => {
     expect(press(false).defaultPrevented).toBeTrue();
     expect(document.activeElement).toBe(close);
     fixture.nativeElement.remove();
+  });
+
+  it('con dos columnas la foto pide al menos el ancho de su tarjeta', async () => {
+    const image_url = 'https://img.invalid/variante.webp';
+    rememberImageSizes({
+      [image_url]: { base: `${image_url}/`, widths: [160, 480, 800], width: 1200, height: 900 },
+    });
+    const fixture = await render([variant(1, ['M'], 8, { image_url })]);
+    const image = el(fixture).querySelector('[data-testid="variant-option-thumb"] img')!;
+
+    // Tarjeta: ~287 px con dos columnas (768 a 1023 px) y ~210 px con tres.
+    expect(image.getAttribute('sizes')).toBe(
+      '(max-width: 767px) 112px, (max-width: 1023px) 300px, 240px',
+    );
   });
 
   it('al cerrarse devuelve el foco a quien lo abrió (no al body)', async () => {

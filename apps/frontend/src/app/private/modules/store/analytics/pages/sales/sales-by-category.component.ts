@@ -22,7 +22,6 @@ import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util'
 import {
   OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
@@ -32,6 +31,9 @@ import {
 import { EChartsOption } from 'echarts';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 /**
  * Validated categorical palette (dataviz/palette.md), same as the payments
@@ -44,6 +46,7 @@ const OTHERS_COLOR = '#9ca3af';
   selector: 'vendix-sales-by-category',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     RouterModule,
     CardComponent,
     ChartComponent,
@@ -109,19 +112,17 @@ const OTHERS_COLOR = '#9ca3af';
           <span class="results-header__title text-base md:text-lg font-bold text-[var(--color-text-primary)] leading-tight whitespace-nowrap">Ventas por Categoría</span>
         </div>
         <div class="flex items-end gap-2 flex-wrap shrink-0">
+        <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
         <app-options-dropdown
+                    [adaptive]="true"
                     class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
                     [filters]="filterConfigs()"
                     [filterValues]="dropdownFilterValues()"
-                    [actions]="dropdownActions()"
-                    [showActions]="true"
-                    triggerLabel="Acciones"
-                    triggerIcon="plus"
+                    triggerLabel="Filtros"
+                    triggerIcon="filter"
                     [debounceMs]="350"
-                    [isLoading]="exporting()"
                     (filterChange)="onFiltersDropdownChange($event)"
                     (clearAllFilters)="onClearAllFilters()"
-                    (actionClick)="onActionsDropdownClick($event)"
                   ></app-options-dropdown>
         </div>
       </div>
@@ -223,6 +224,7 @@ const OTHERS_COLOR = '#9ca3af';
 
 `})
 export class SalesByCategoryComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
@@ -233,10 +235,8 @@ export class SalesByCategoryComponent implements OnInit {
   chartData = signal<SalesByCategory[]>([]);
   chartOptions = signal<EChartsOption>({});
   private chartQueryKey = signal<string | null>(null);
-  dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth'});
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   readonly salesViews: AnalyticsView[] = getViewsByCategory('sales').filter(
     (v) => v.key !== 'sales_by_category'
@@ -274,11 +274,7 @@ export class SalesByCategoryComponent implements OnInit {
 
     // Read date range from URL query params (e.g. when navigating from Reports)
     const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
-    const initial: DateRangeFilter = urlRange ?? {
-      start_date: getDefaultStartDate(),
-      end_date: getDefaultEndDate(),
-      preset: 'thisMonth',
-    };
+    const initial: DateRangeFilter = urlRange ?? this.dateRange();
     this.dateRange.set(initial);
     this.dropdownFilterValues.set({
       date_range_start: initial.start_date,
@@ -295,7 +291,7 @@ export class SalesByCategoryComponent implements OnInit {
    * Always starts with `date-range` (Período) and grows from there.
    */
   readonly filterConfigs = computed<FilterConfig[]>(() => [
-    { key: 'date_range', type: 'date-range', label: 'Período' },
+    { key: 'date_range', type: 'date-range', calendar: true, withTime: true, label: 'Período' },
   ]);
 
   /**
@@ -458,38 +454,13 @@ export class SalesByCategoryComponent implements OnInit {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportSalesAnalytics({ date_range: this.dateRange() })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `ventas_categoria_${new Date().toISOString().split('T')[0]}.csv`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.toastService.error('Error al exportar');
-          this.exporting.set(false);
-        }});
+    this.downloads.download(
+      this.analyticsService.exportReport('sales/by-category', { date_range: this.dateRange() }),
+      { base: 'ventas_por_categoria', range: this.dateRange() },
+      this.exporting,
+    );
   }
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 
 
   formatCurrency(value: number): string {

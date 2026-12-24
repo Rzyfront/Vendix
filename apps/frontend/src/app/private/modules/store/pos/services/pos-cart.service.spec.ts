@@ -7,6 +7,7 @@ import { switchMap } from 'rxjs/operators';
 
 import {
   OPTIONS_ON_SAVED_ORDER_MESSAGE,
+  POS_CART_ISOLATED,
   PosCartService,
   keepStationOfBookings,
 } from './pos-cart.service';
@@ -3879,5 +3880,39 @@ describe('PosCartService — retención al editar el mismo cliente (QUI-1255)', 
     await waitDebounce();
 
     expect(preview).not.toHaveBeenCalled();
+  });
+});
+
+/** QUI-1312: the cart of an order made from a chat never touches the open sale. */
+describe('PosCartService — carrito aparte (QUI-1312)', () => {
+  const KEY = 'vendix_pos_cart_1';
+
+  afterEach(() => localStorage.removeItem(KEY));
+
+  it('does not restore, overwrite nor delete the sale of the register', () => {
+    const saved = JSON.stringify({ venta: 'en curso' });
+    localStorage.setItem(KEY, saved);
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        { provide: POS_CART_ISOLATED, useValue: true },
+        { provide: PosProductService, useValue: {} },
+        { provide: PosApiService, useValue: {} },
+        { provide: PosSaleUnitService, useValue: {} },
+        { provide: PriceResolverService, useValue: {} },
+        { provide: PriceTierCacheService, useValue: {} },
+        { provide: WithholdingTaxService, useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) } },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    const cart = TestBed.inject(PosCartService);
+    TestBed.tick();
+    expect(cart.cartState().items).toEqual([]);
+    cart.clearCart().subscribe();
+    TestBed.tick();
+    expect(localStorage.getItem(KEY)).toBe(saved);
   });
 });

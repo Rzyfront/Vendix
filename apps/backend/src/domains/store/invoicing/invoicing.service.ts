@@ -68,10 +68,12 @@ import {
 import { TrmService } from './services/trm.service';
 import {
   DEFAULT_STORE_TIMEZONE,
+  fiscalDayFilter,
   fiscalIssueDate,
   localDateString,
   resolveOrganizationTimezone,
   resolveStoreTimezone,
+  resolveStoreTimezoneOrDefault,
 } from '../../../common/utils/store-timezone.util';
 import { resolveUneceUnitCode } from '../products/services/uom-uncefact.util';
 import {
@@ -145,6 +147,7 @@ import {
 import {
   buildInvoiceItemCreateInput as buildInvoiceItemCreateInputPersistence,
   buildInvoiceTaxCreateInput as buildInvoiceTaxCreateInputPersistence,
+  mixesExemptAndExcludedLines,
   needsPersistedLineTaxes as needsPersistedLineTaxesPersistence,
 } from './utils/invoice-calculation-persistence.util';
 // Impuesto TOTAL de una línea de orden, con su prioridad canónica
@@ -410,8 +413,23 @@ export interface CreateFromOrderOptions {
 export function needsOrderLineTaxSplit(
   distinctGroupCount: number,
   orderLineTaxes: DocumentLineTaxes,
+  /** Por posición: ¿el producto de la línea está marcado «Excluido de IVA»? */
+  excludedLines: readonly boolean[] = [],
 ): boolean {
   if (distinctGroupCount >= 2) return true;
+  // Exento (IVA 0 %) junto a un producto excluido: sin desglose el excluido
+  // heredaría el 0 % y saldría declarado exento.
+  if (
+    mixesExemptAndExcludedLines(
+      orderLineTaxes.flat(),
+      orderLineTaxes.map((taxes, index) => ({
+        taxes,
+        iva_excluded: excludedLines[index] === true,
+      })),
+    )
+  ) {
+    return true;
+  }
   return orderLineTaxes.some((line) =>
     line.some((t) => t.is_inclusive === true),
   );
@@ -1428,6 +1446,14 @@ export class InvoicingService {
     value: Date,
     context: { store_id?: number | bigint | null; organization_id?: number | bigint | null },
   ): Promise<number> {
+    return Number((await this.resolveCivilDate(value, context)).slice(0, 4));
+  }
+
+  /** Fecha civil ('YYYY-MM-DD') del documento, misma regla que el año. */
+  private async resolveCivilDate(
+    value: Date,
+    context: { store_id?: number | bigint | null; organization_id?: number | bigint | null },
+  ): Promise<string> {
     try {
       const timezone =
         context.store_id != null
@@ -1438,9 +1464,9 @@ export class InvoicingService {
                 Number(context.organization_id),
               )
             : DEFAULT_STORE_TIMEZONE;
-      return Number(fiscalIssueDate(value, timezone).slice(0, 4));
+      return fiscalIssueDate(value, timezone);
     } catch {
-      return value.getUTCFullYear();
+      return value.toISOString().slice(0, 10);
     }
   }
 
@@ -1865,6 +1891,18 @@ export class InvoicingService {
     // que el usuario quiere. Un CUDS inexistente devuelve 200 con `data:[]`.
     const trimmed_cuds = cuds?.trim();
 
+    const issued_on =
+      date_from || date_to
+        ? fiscalDayFilter(
+            date_from,
+            date_to,
+            await resolveStoreTimezoneOrDefault(
+              this.prisma,
+              RequestContextService.getContext()?.store_id,
+            ),
+          )
+        : undefined;
+
     const where: Prisma.invoicesWhereInput = {
       ...(search && {
         OR: [
@@ -1889,12 +1927,8 @@ export class InvoicingService {
       ...(purchase_order_id && { purchase_order_id }),
       ...(trimmed_cuds && { cufe: trimmed_cuds }),
       // `date_to` solo también filtra (antes se ignoraba sin `date_from`).
-      ...((date_from || date_to) && {
-        issue_date: {
-          ...(date_from && { gte: new Date(date_from) }),
-          ...(date_to && { lte: new Date(date_to) }),
-        },
-      }),
+      // En AND: la búsqueda ya ocupa el `OR` de arriba.
+      ...(issued_on && { AND: [issued_on] }),
     };
 
     const [data, total] = await Promise.all([
@@ -2334,6 +2368,7 @@ export class InvoicingService {
     const split_line_taxes = this.needsPersistedLineTaxes(
       calculated.header_taxes,
       calculated.lines,
+      line_snapshots,
     );
     // Same client type as `prisma` above (the caller's tx or the scoped one).
     const insertInvoice = async (db: typeof prisma) => {
@@ -2844,6 +2879,7 @@ export class InvoicingService {
     const split_line_taxes = this.needsPersistedLineTaxes(
       calculated.header_taxes,
       calculated.lines,
+      line_snapshots,
     );
     // Las MISMAS filas que se escribirían, por los mismos dos caminos que
     // `create()` + `persistLineTaxes`. `invoice_item_id` no se proyecta: el
@@ -3801,6 +3837,11 @@ export class InvoicingService {
         tax_amount: new Prisma.Decimal(tax),
         total_amount: new Prisma.Decimal(total_amount),
         is_inclusive: false,
+        // Se congela al facturar: excluido no es lo mismo que exento (QUI-1208).
+        // Si se vendió con tributo (IVA 0 %), manda lo vendido.
+        ...(item.products?.iva_excluded && !item.order_item_taxes?.length
+          ? { iva_excluded: true }
+          : {}),
         // `order_items.price_unit_quantity` (snapshot de `products.price_unit_quantity`
         // al vender, ver el schema): a cuántas unidades de stock corresponde
         // `unit_price`. Sin copiarlo, el prevalidador (`fiscal-document.validator.ts`
@@ -4167,7 +4208,11 @@ export class InvoicingService {
     // (`settleToTarget`), que el prevalidador tolera por fila pero no sumado
     // con los truncados de otras líneas en una fila de cabecera.
     const split_order_line_taxes =
-      needsOrderLineTaxSplit(taxGroups.size, orderLineTaxes) ||
+      needsOrderLineTaxSplit(
+        taxGroups.size,
+        orderLineTaxes,
+        items.map((item) => 'iva_excluded' in item && item.iva_excluded === true),
+      ) ||
       shippingTax.applies ||
       projectedLines.some((line) => line.reason !== 'unchanged');
     // Forma base (ver arriba): el split ya se decidió con la inclusividad de
@@ -4414,7 +4459,13 @@ export class InvoicingService {
         // de la orden igual que el asiento de la cuenta.
         split: { include: { source_order: true, accounts: { orderBy: { ordinal: 'asc' }, select: { id: true, shipping_cost: true } } } },
         customer: true,
-        lines: { orderBy: { id: 'asc' }, include: { taxes: { orderBy: { id: 'asc' } } } },
+        lines: {
+          orderBy: { id: 'asc' },
+          include: {
+            taxes: { orderBy: { id: 'asc' } },
+            source_order_item: { select: { products: { select: { iva_excluded: true } } } },
+          },
+        },
         payments: ORDER_PAYMENT_MEANS_INCLUDE,
       },
     });
@@ -4725,6 +4776,7 @@ export class InvoicingService {
     const split_line_taxes = this.needsPersistedLineTaxes(
       calculated.header_taxes,
       calculated.lines,
+      line_snapshots,
     );
     const preferred_resolution_id = await this.resolvePreferredContractResolution(
       config.dian.resolution_id,
@@ -5912,7 +5964,11 @@ export class InvoicingService {
       // ligada a la línea: se fuerza el desglose, igual que `createFromOrder`.
       recalculated_line_taxes =
         pinned_quotas > 0 ||
-        this.needsPersistedLineTaxes(calculated.header_taxes, calculated.lines)
+        this.needsPersistedLineTaxes(
+          calculated.header_taxes,
+          calculated.lines,
+          line_snapshots,
+        )
         ? calculated.lines.map((line) => line.taxes)
         : [];
 
@@ -6320,8 +6376,15 @@ export class InvoicingService {
   private needsPersistedLineTaxes(
     header_taxes: CalculatedTax[],
     lines: CalculatedLine[],
+    snapshots: readonly InvoiceLinePricingSnapshot[],
   ): boolean {
-    return needsPersistedLineTaxesPersistence(header_taxes, lines);
+    return needsPersistedLineTaxesPersistence(
+      header_taxes,
+      lines.map((line, index) => ({
+        ...line,
+        iva_excluded: snapshots[index]?.iva_excluded,
+      })),
+    );
   }
 
   /**
@@ -7505,10 +7568,11 @@ export class InvoicingService {
     try {
       const base = Number(params.base);
       // Step 8 — año civil de emisión en la zona de la tienda.
-      const year = await this.resolveCivilYear(params.issue_date, {
+      const on_date = await this.resolveCivilDate(params.issue_date, {
         store_id: params.store_id ?? null,
         organization_id: params.organization_id ?? null,
       });
+      const year = Number(on_date.slice(0, 4));
 
       const [suffered, self] = await Promise.all([
         this.withholdingFlow.resolveSufferedByOperation({
@@ -7517,12 +7581,14 @@ export class InvoicingService {
           customer_id: params.customer_id ?? null,
           items: params.items,
           year,
+          on_date,
         }),
         this.withholdingFlow.resolveSelf({
           organization_id: params.organization_id,
           store_id: params.store_id ?? null,
           base,
           year,
+          on_date,
         }),
       ]);
 
@@ -8281,6 +8347,7 @@ export class InvoicingService {
             // para clasificar bienes vs servicios en
             // `resolveWithholdingAmount`.
             product_type: true,
+            iva_excluded: true,
           },
         })
       : [];
@@ -8295,6 +8362,7 @@ export class InvoicingService {
         }>;
         stock_uom: { code: string } | null;
         product_type: string | null;
+        iva_excluded: boolean;
       }
     >(products.map((p) => [p.id, p]));
 
@@ -8387,6 +8455,7 @@ export class InvoicingService {
         // (ítem libre/manual): `resolveWithholdingAmount` lo trata igual que
         // `physical`/`prepared` — cuenta como bien, nunca como servicio.
         product_type: product?.product_type ?? null,
+        iva_excluded: product?.iva_excluded === true,
       };
     });
   }
@@ -8409,6 +8478,8 @@ interface InvoiceLinePricingSnapshot {
    * (`WithholdingFlowService.resolveSufferedByOperation`).
    */
   product_type?: string | null;
+  /** Producto marcado «Excluido de IVA» (QUI-1208). */
+  iva_excluded?: boolean;
 }
 
 /**

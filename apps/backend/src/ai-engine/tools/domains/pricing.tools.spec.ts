@@ -394,6 +394,8 @@ describe('pricing.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error: 'No existe una tarifa con id 999 en esta tienda.',
+        next_step:
+          'Mira los ids con get_product_pricing sobre un producto que la use, o en la pantalla Precios y Tarifas.',
       });
       expect(deps.priceTiersService.update).not.toHaveBeenCalled();
     });
@@ -449,6 +451,8 @@ describe('pricing.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error:
           'No se pudo gestionar la tarifa: Ya existe una tarifa con ese nombre',
+        next_step:
+          'Revisa la tarifa en la pantalla Precios y Tarifas antes de proponer otro cambio.',
       });
     });
   });
@@ -732,6 +736,8 @@ describe('pricing.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error: 'No existe una tarifa con id 999 en esta tienda.',
+        next_step:
+          'Mira los ids con get_product_pricing sobre un producto que la use, o en la pantalla Precios y Tarifas.',
       });
       expect(
         deps.priceTiersService.upsertProductOverride,
@@ -753,6 +759,8 @@ describe('pricing.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error: 'No se pudo guardar el precio por tarifa: conflicto de unicidad',
+        next_step:
+          'Revisa el precio con get_product_pricing antes de proponer otro cambio.',
       });
     });
   });
@@ -1034,6 +1042,8 @@ describe('pricing.tools · contrato canónico T4', () => {
       });
       expect(out).toEqual({
         error: 'Tarifa "Manaure": 0 aplicados, 1 fallidos. Producto 20: Archivado',
+        next_step:
+          'Revisa esos productos con get_product antes de proponer el cambio otra vez.',
       });
     });
 
@@ -1045,7 +1055,11 @@ describe('pricing.tools · contrato canónico T4', () => {
         price_tier_id: 21,
         product_ids: [20],
       });
-      expect(out).toEqual({ error: 'No se pudo aplicar la tarifa: db caída' });
+      expect(out).toEqual({
+        error: 'No se pudo aplicar la tarifa: db caída',
+        next_step:
+          'Revisa cómo quedaron con get_product_pricing antes de proponer otro cambio.',
+      });
     });
   });
 });

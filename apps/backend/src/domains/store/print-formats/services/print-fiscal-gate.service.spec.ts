@@ -99,7 +99,7 @@ describe('PrintFiscalGateService.isOrderPaymentPending — pre-cuenta', () => {
     expect(args.select.payments.where).toEqual({
       state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
     });
-    expect(args.select.refunds).toEqual({ select: { state: true, amount: true } });
+    expect(args.select.refunds.select).toMatchObject({ state: true, amount: true });
   });
 
   it('is pending while a partial payment leaves balance', async () => {
@@ -128,6 +128,22 @@ describe('PrintFiscalGateService.isOrderPaymentPending — pre-cuenta', () => {
       }),
     );
     await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(false);
+  });
+
+  it('QUI-1360: is pending when a charge was voided and the refunded product already left the total', async () => {
+    const { service, findFirst } = build(
+      openOrder([{ state: 'partially_refunded', amount: '60000', withheld_amount: '0' }], {
+        grand_total: '50000',
+        refunds: [{
+          state: 'completed', amount: '50000',
+          refund_items: [{ refund_amount: '50000', tax_amount: '0', order_items: { cancelled_at: new Date() } }],
+        }],
+      }),
+    );
+    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(true);
+    expect(findFirst.mock.calls[0][0].select.refunds.select.refund_items.select).toMatchObject({
+      refund_amount: true, order_items: { select: { cancelled_at: true } },
+    });
   });
 
   it('stays pending when the refund that would close the balance is not completed', async () => {

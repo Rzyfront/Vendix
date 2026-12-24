@@ -135,6 +135,9 @@ export class OrdersListPageComponent implements OnInit {
       key: 'due',
       label: 'Fecha de creación',
       type: 'date-range',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
       showPresets: true,
     },
   ]);

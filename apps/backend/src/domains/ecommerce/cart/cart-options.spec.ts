@@ -36,7 +36,7 @@ describe('CartService — adiciones (QUI-1277)', () => {
     };
     const service: any = new CartService(
       prisma,
-      { signUrl: jest.fn().mockResolvedValue(null) } as never,
+      { signUrl: jest.fn().mockResolvedValue(null), signThumbnailUrl: jest.fn().mockResolvedValue(null) } as never,
       { getSettings: jest.fn().mockResolvedValue({}) } as never,
       { resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowOversell: false }) } as never,
       new StorefrontPriceService({} as never),

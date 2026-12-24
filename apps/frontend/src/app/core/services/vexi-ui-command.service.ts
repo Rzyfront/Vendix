@@ -4,9 +4,9 @@ import { Store } from '@ngrx/store';
 import { Actions, ofType } from '@ngrx/effects';
 import { firstValueFrom, map, race, timer } from 'rxjs';
 import { MenuFilterService } from './menu-filter.service';
+import { arrivedAt } from '../../private/modules/store/settings/center/settings-center.constant';
 import { ReportsActions } from '../../private/modules/store/reports/state/reports.actions';
 import { selectSelectedReport } from '../../private/modules/store/reports/state/reports.selectors';
-import { getReportById } from '../../private/modules/store/reports/config/report-registry';
 import { DialogService } from '../../shared/components/dialog/dialog.service';
 import {
   VexiPosBridgeService,
@@ -304,7 +304,7 @@ export class VexiUiCommandService {
       });
     }
 
-    if (!landedOn.startsWith(entry.route)) {
+    if (!arrivedAt(entry.route, landedOn)) {
       return JSON.stringify({
         status: 'redirected',
         target: entry.label,
@@ -716,12 +716,22 @@ export class VexiUiCommandService {
     return await this.exportViaHost();
   }
 
+  /** El catálogo de reportes pesa y solo se usa al exportar: baja bajo demanda. */
+  private async findReport(id: string) {
+    const { getReportById } = await import(
+      '../../private/modules/store/reports/config/report-registry'
+    );
+    return getReportById(id);
+  }
+
   private async exportReportById(args: {
     reportId?: string;
     dateFrom?: string;
     dateTo?: string;
   }): Promise<string> {
-    const definition = args.reportId ? getReportById(args.reportId) : undefined;
+    const definition = args.reportId
+      ? await this.findReport(args.reportId)
+      : undefined;
 
     if (!definition) {
       return JSON.stringify({
@@ -754,7 +764,7 @@ export class VexiUiCommandService {
     reportId: string,
     args: { dateFrom?: string; dateTo?: string },
   ): Promise<string> {
-    const definition = getReportById(reportId);
+    const definition = await this.findReport(reportId);
 
     if (!definition?.exportEndpoint) {
       return this.noExport(

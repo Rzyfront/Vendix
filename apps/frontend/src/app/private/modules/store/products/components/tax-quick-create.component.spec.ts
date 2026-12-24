@@ -75,9 +75,8 @@ describe('TaxQuickCreateComponent — sin retenciones (A3/A5)', () => {
     const notice = document.querySelector('[data-testid="withholdings-notice"]') as HTMLElement;
     expect(notice).withContext('aviso visible').not.toBeNull();
     expect(notice.textContent!.replace(/\s+/g, ' ').trim()).toBe(
-      'Las retenciones se configuran en Contabilidad → Retenciones y declaraciones',
+      'Configurar retenciones',
     );
-    expect(notice.querySelector('app-icon')).not.toBeNull();
     const link = notice.querySelector('a') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/admin/accounting/taxes');
     expect(link.getAttribute('target')).toBe('_blank');
