@@ -35,8 +35,14 @@ import {
   AgentRecoveryState,
   RecoveryDecision,
 } from './tasks/agent-recovery.service';
-import { ToolSchedulerService } from './tools/tool-scheduler.service';
+import {
+  type ScheduledToolCall,
+  type ScheduledToolResult,
+  ToolSchedulerError,
+  ToolSchedulerService,
+} from './tools/tool-scheduler.service';
 import { validateToolArgs } from './tools/tool-args.validator';
+import { isReadManyCall } from './tools/read-many';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { randomUUID } from 'crypto';
@@ -1930,6 +1936,44 @@ export class AIAgentService {
     );
   }
 
+  /** The `tool_call` frame: the browser shows the step and runs UI commands off it. */
+  private toolCallFrame(
+    id: string,
+    toolName: string,
+    toolArgs: Record<string, any>,
+  ): AIStreamChunk {
+    // T5: el deprecado se ejecuta igual (el sunset aún no vence) pero el
+    // frame lo dice en voz alta, para que la traza visible y el modelo
+    // migren a `replacedBy` antes de que el nombre desaparezca.
+    const deprecation = this.toolRegistry.getDeprecation(toolName);
+    const deprecatedWarning = deprecation
+      ? `La herramienta "${toolName}" está deprecada desde v${deprecation.since}` +
+        (deprecation.sunset ? ` y se retira en ${deprecation.sunset}` : '') +
+        (deprecation.replacedBy
+          ? `. Usa "${deprecation.replacedBy}" en su lugar.`
+          : '.')
+      : undefined;
+    return {
+      type: 'tool_call',
+      tool: {
+        id,
+        name: toolName,
+        arguments: publicSandboxArgs(toolName, toolArgs),
+        ...(this.toolRegistry.isClientSide(toolName)
+          ? {
+              execution: toolReceipt(
+                normalizeToolResult(
+                  { result_unknown: true },
+                  { clientSide: true },
+                ),
+              ),
+            }
+          : {}),
+        ...(deprecatedWarning ? { deprecated_warning: deprecatedWarning } : {}),
+      },
+    };
+  }
+
   private async *runAgentLoop(
     params: AgentRunParams,
     observeOutcome: (outcome: AgentOutcome) => void = () => undefined,
@@ -3364,11 +3408,16 @@ export class AIAgentService {
         });
 
         // D2 validates the COMPLETE batch before any registry, plan or UI dispatch.
-        // Only an entirely independent audited read batch is pre-executed; mixed
-        // UI/plan/write/dependent batches retain the existing serial circuit.
+        // The calls then run in the order the model asked for. A run of
+        // CONSECUTIVE audited reads goes out together when its turn comes;
+        // writes, UI, plan and discovery calls stay one at a time, so a read
+        // asked for after a write still sees what that write left.
         const parallelResults = new Map<string, string>();
         const parallelArtifacts = new Map<string, string>();
         const parallelAudited = new Set<string>();
+        // Parallel reads whose `tool_call` frame already left.
+        const announcedCalls = new Set<string>();
+        let validCalls: ScheduledToolCall[] = [];
         // Calls whose arguments failed validation: each is answered on its
         // own (INVALID_ARGS) by the serial circuit and never takes its valid
         // siblings down with it. Value = schema guidance for the model.
@@ -3559,51 +3608,70 @@ export class AIAgentService {
             grantFreeDiscoveryRound();
             continue;
           }
-          const validCalls = calls.filter(
+          validCalls = calls.filter(
             (call) => !invalidArgCalls.has(call.call_id),
           );
-          const safeBatch =
-            validCalls.length > 1 &&
-            validCalls.every((call) => {
-              const tool = this.toolRegistry.get(call.tool_name);
-              return (
-                tool?.readOnly === true &&
-                !tool.clientSide &&
-                !tool.requiresConfirmation &&
-                tool.scheduling?.parallelSafe === true &&
-                tool.scheduling?.idempotent_read === true &&
-                !tool.scheduling.depends_on?.length &&
-                !isAgentPlanTool(tool.name) &&
-                !/^(ui_|vex_|search_|load_playbook|load_recipe)/.test(
-                  tool.name,
-                ) &&
-                !(
-                  recoveryState?.failures.some((f) => !f.resolved) ||
-                  recoveryState?.unknown_effect ||
-                  recoveryState?.exhausted
-                )
-              );
+        }
+
+        const isParallelRead = (call: ScheduledToolCall): boolean => {
+          const tool = this.toolRegistry.get(call.tool_name);
+          return (
+            tool?.readOnly === true &&
+            !tool.clientSide &&
+            !tool.requiresConfirmation &&
+            tool.scheduling?.parallelSafe === true &&
+            tool.scheduling?.idempotent_read === true &&
+            !tool.scheduling.depends_on?.length &&
+            !isAgentPlanTool(tool.name) &&
+            !/^(ui_|vex_|search_|load_playbook|load_recipe)/.test(tool.name) &&
+            !isReversalToolCall(tool.name, JSON.stringify(call.arguments)) &&
+            // Its own list takes the slots of the objective.
+            !isReadManyCall(tool.name, call.arguments)
+          );
+        };
+        /**
+         * The audited reads that start at this call and can go out together.
+         * Fewer than two, or a failure still open in the recovery policy, and
+         * the serial circuit keeps deciding call by call.
+         */
+        const parallelRunFrom = (callId: string): ScheduledToolCall[] => {
+          if (
+            parallelResults.has(callId) ||
+            announcedCalls.has(callId) ||
+            recoveryState?.failures.some((f) => !f.resolved) ||
+            recoveryState?.unknown_effect ||
+            recoveryState?.exhausted
+          )
+            return [];
+          const start = validCalls.findIndex((c) => c.call_id === callId);
+          if (start < 0) return [];
+          const rest = validCalls.slice(start);
+          const end = rest.findIndex((call) => !isParallelRead(call));
+          const run = end < 0 ? rest : rest.slice(0, end);
+          return run.length > 1 ? run : [];
+        };
+        const runParallelReads = async (run: ScheduledToolCall[]) => {
+          let checkpoints = Promise.resolve();
+          let checkpointError: unknown;
+          const failedRead = (reason: unknown) =>
+            JSON.stringify({
+              error: 'La lectura del lote no pudo completarse.',
+              error_code:
+                (reason as { code?: string })?.code ??
+                'AI_TOOL_INFRASTRUCTURE_ERROR',
+              next_step:
+                'Conserva las otras lecturas y consulta este registro de forma acotada.',
             });
-          if (safeBatch) {
-            let checkpoints = Promise.resolve();
-            let checkpointError: unknown;
-            const failedRead = (reason: unknown) =>
-              JSON.stringify({
-                error: 'La lectura del lote no pudo completarse.',
-                error_code:
-                  (reason as { code?: string })?.code ??
-                  'AI_TOOL_INFRASTRUCTURE_ERROR',
-                next_step:
-                  'Conserva las otras lecturas y consulta este registro de forma acotada.',
-              });
-            // Keep the deadline ALS and cooperative signal, but do NOT race away
-            // from allSettled: already completed siblings must reach durable storage.
-            const results = await agentDeadlineContext.run(deadline!, () =>
+          // Keep the deadline ALS and cooperative signal, but do NOT race away
+          // from allSettled: already completed siblings must reach durable storage.
+          let results: ScheduledToolResult<string>[];
+          try {
+            results = await agentDeadlineContext.run(deadline!, () =>
               this.scheduler.executeBatch({
                 objective_id: params.durable!.objective_id,
                 context: RequestContextService.asyncLocalStorage.getStore()!,
-                calls: validCalls,
-                offered_tools: validCalls.map(
+                calls: run,
+                offered_tools: run.map(
                   (c) => this.toolRegistry.get(c.tool_name)!,
                 ),
                 signal: deadline?.signal,
@@ -3626,6 +3694,9 @@ export class AIAgentService {
                       call.arguments,
                       {
                         evidenceRef: `tool_call:${call.call_id}`,
+                        ...(params.conversation_id
+                          ? { conversationId: params.conversation_id }
+                          : {}),
                         ...(hasClosedToolCatalog(params.agent_key)
                           ? { agentKey: params.agent_key }
                           : {}),
@@ -3634,7 +3705,7 @@ export class AIAgentService {
                   );
                 },
                 onLateResult: async (item) => {
-                  const call = calls.find((c) => c.call_id === item.call_id)!;
+                  const call = run.find((c) => c.call_id === item.call_id)!;
                   const normalized = normalizeToolResult(item.value, {
                     evidenceRef: `tool_call:${call.call_id}`,
                   });
@@ -3650,7 +3721,7 @@ export class AIAgentService {
                   );
                 },
                 onSettled: (item) => {
-                  const call = calls.find((c) => c.call_id === item.call_id)!;
+                  const call = run.find((c) => c.call_id === item.call_id)!;
                   const tool = this.toolRegistry.get(call.tool_name)!;
                   checkpoints = checkpoints
                     .then(async () => {
@@ -3717,24 +3788,31 @@ export class AIAgentService {
                 },
               }),
             );
-            await checkpoints;
-            // Every available result has been checkpointed/audited before surfacing
-            // the first persistence failure, preventing a partial Promise.all loss.
-            if (checkpointError) throw checkpointError;
-            for (const item of results)
-              parallelResults.set(
-                item.call_id,
-                item.status === 'fulfilled' &&
-                  !parallelAudited.has(item.call_id)
-                  ? item.value
-                  : failedRead(
-                      item.status === 'rejected'
-                        ? item.reason
-                        : { code: 'SCHEDULER_STALE_RESULT' },
-                    ),
-              );
+          } catch (error) {
+            // The scheduler only throws BEFORE dispatching anything: the
+            // serial circuit takes the same calls, one at a time.
+            if (!(error instanceof ToolSchedulerError)) throw error;
+            this.logger.warn(
+              `Parallel reads fell back to serial: ${error.code}`,
+            );
+            return;
           }
-        }
+          await checkpoints;
+          // Every available result has been checkpointed/audited before surfacing
+          // the first persistence failure, preventing a partial Promise.all loss.
+          if (checkpointError) throw checkpointError;
+          for (const item of results)
+            parallelResults.set(
+              item.call_id,
+              item.status === 'fulfilled' && !parallelAudited.has(item.call_id)
+                ? item.value
+                : failedRead(
+                    item.status === 'rejected'
+                      ? item.reason
+                      : { code: 'SCHEDULER_STALE_RESULT' },
+                  ),
+            );
+        };
 
         // Valid calls first: a sibling with invalid arguments is answered
         // last, so its recovery decision can never halt the valid ones.
@@ -3789,6 +3867,25 @@ export class AIAgentService {
               },
             };
             continue;
+          }
+          const parallelRun = parallelRunFrom(toolCall.id);
+          if (parallelRun.length) {
+            await params.durable!.assertBudget();
+            // The person sees every query start at once, before the wait.
+            if (streaming)
+              yield {
+                type: 'progress',
+                content: 'Voy a consultar los datos autorizados.',
+              };
+            for (const call of parallelRun) {
+              announcedCalls.add(call.call_id);
+              yield this.toolCallFrame(
+                call.call_id,
+                call.tool_name,
+                call.arguments,
+              );
+            }
+            await runParallelReads(parallelRun);
           }
           let toolArgs: Record<string, any>;
           const toolSpan = activeTrace?.startSpan('tool', {
@@ -4292,55 +4389,23 @@ export class AIAgentService {
               store_id: context?.store_id,
             });
 
-            // T5: el deprecado se ejecuta igual (el sunset aún no vence) pero el
-            // frame lo dice en voz alta, para que la traza visible y el modelo
-            // migren a `replacedBy` antes de que el nombre desaparezca.
-            const deprecation = this.toolRegistry.getDeprecation(toolName);
-            const deprecatedWarning = deprecation
-              ? `La herramienta "${toolName}" está deprecada desde v${deprecation.since}` +
-                (deprecation.sunset
-                  ? ` y se retira en ${deprecation.sunset}`
-                  : '') +
-                (deprecation.replacedBy
-                  ? `. Usa "${deprecation.replacedBy}" en su lugar.`
-                  : '.')
-              : undefined;
-
-            if (
-              streaming &&
-              this.toolRegistry.isReadOnly(toolName) &&
-              !isAgentPlanTool(toolName)
-            )
-              yield {
-                type: 'progress',
-                // The bridge exposes no per-round progress, so a script gets one
-                // generic notice instead of «paso k de n».
-                content:
-                  toolName === CODE_TOOL
-                    ? 'Consultando datos con un script…'
-                    : 'Voy a consultar los datos autorizados.',
-              };
-            yield {
-              type: 'tool_call',
-              tool: {
-                id: toolCall.id,
-                name: toolName,
-                arguments: publicSandboxArgs(toolName, toolArgs),
-                ...(this.toolRegistry.isClientSide(toolName)
-                  ? {
-                      execution: toolReceipt(
-                        normalizeToolResult(
-                          { result_unknown: true },
-                          { clientSide: true },
-                        ),
-                      ),
-                    }
-                  : {}),
-                ...(deprecatedWarning
-                  ? { deprecated_warning: deprecatedWarning }
-                  : {}),
-              },
-            };
+            if (!announcedCalls.has(toolCall.id)) {
+              if (
+                streaming &&
+                this.toolRegistry.isReadOnly(toolName) &&
+                !isAgentPlanTool(toolName)
+              )
+                yield {
+                  type: 'progress',
+                  // The bridge exposes no per-round progress, so a script gets one
+                  // generic notice instead of «paso k de n».
+                  content:
+                    toolName === CODE_TOOL
+                      ? 'Consultando datos con un script…'
+                      : 'Voy a consultar los datos autorizados.',
+                };
+              yield this.toolCallFrame(toolCall.id, toolName, toolArgs);
+            }
 
             // A UI command is dispatched by the browser off the `tool_call`
             // frame just emitted; there is no router or cart in this process to

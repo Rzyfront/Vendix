@@ -16,6 +16,7 @@ import {
   moneyTolerance,
   readDiscrepancyAck,
 } from '../discrepancy-signal';
+import { withReadMany } from '../read-many';
 
 /**
  * Familia cash-register de Vex (paso 8 del plan vex-agent).
@@ -339,7 +340,7 @@ export function createCashRegisterTools(
     return null;
   }
 
-  return [
+  return withReadMany([
     // ─── get_active_cash_session (READ) ──────────────────────────
     {
       name: 'get_active_cash_session',
@@ -1171,5 +1172,5 @@ export function createCashRegisterTools(
         };
       }),
     },
-  ];
+  ]);
 }

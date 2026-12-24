@@ -217,7 +217,11 @@ describe('SandboxPolicyService: release audit and fresh tenant authority', () =>
       },
     ])
       expect(service.eligible({ ...tool, ...patch })).toBe(false);
-    expect(service.eligible(tool, true)).toBe(false);
+    // Without the audited contract it is never parallel, readOnly or not.
+    expect(service.eligible({ ...tool, scheduling: undefined }, true)).toBe(
+      false,
+    );
+    expect(service.eligible(tool, true)).toBe(true);
     expect(
       service.eligible(
         {

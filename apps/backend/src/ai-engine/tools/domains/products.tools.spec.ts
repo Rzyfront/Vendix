@@ -359,9 +359,11 @@ describe('products.tools · contrato canónico T4', () => {
       expect(
         byName.get('list_products')!.parameters.required ?? [],
       ).toEqual([]);
-      expect(byName.get('get_product_pricing')!.parameters.required).toEqual([
-        'product_id',
-      ]);
+      // Uno (product_id) o varios (product_ids): el handler exige que llegue alguno.
+      expect(byName.get('get_product_pricing')!.parameters.required).toEqual([]);
+      expect(
+        Object.keys(byName.get('get_product_pricing')!.parameters.properties),
+      ).toEqual(expect.arrayContaining(['product_id', 'product_ids']));
       expect(byName.get('update_product')!.parameters.required).toEqual([
         'product_id',
       ]);
