@@ -879,6 +879,7 @@ jobs:
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
+          src/domains/store/analytics/services/payments-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
           src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts

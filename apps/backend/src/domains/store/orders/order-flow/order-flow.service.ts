@@ -2762,12 +2762,11 @@ export class OrderFlowService {
     // payments AFTER it, before draft reservation or any new payment row.
     // m3 invariant (CP-REFUND-FLOW-REDESIGN step 2): `getOrder` carries no
     // `refunds`, so `isOrderFullyPaid` discounts zero here. QUI-1210: a
-    // pre-delivery state can now hold a completed refund, but only of a fully
-    // paid order, and that refund cancels its undelivered lines and lowers
-    // `grand_total` by the same amount — the gross settled amount still
-    // covers the new total, so the order correctly stays "already paid".
-    // QUI-1360 — with a voided charge next to a partial refund the order is no
-    // longer fully paid: what that refund gave back does not pay the rest.
+    // pre-delivery refund cancels its undelivered lines and lowers
+    // `grand_total` by the same amount, so the gross settled amount still covers
+    // the new total and the order stays "already paid". QUI-1360: unless a charge
+    // was voided afterwards; then what that refund gave back does not pay the
+    // rest, and it is subtracted here.
     const settledAmount = getSettledOrderAmount(order)
       .plus(heldDepositToApply)
       .minus(await this.refundedWithVoidedCharge(this.prisma, order));
