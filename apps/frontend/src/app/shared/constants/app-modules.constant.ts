@@ -3,6 +3,8 @@ export interface AppModule {
   label: string;
   description?: string;
   isParent?: boolean;
+  /** Pantalla retirada: el editor no la ofrece, pero conserva su valor. */
+  retired?: boolean;
   children?: AppModule[];
 }
 
@@ -924,6 +926,7 @@ export const APP_MODULES: {
         // de módulos llega en la entrega O5 (u5-01).
         {
           key: 'settings_appearance',
+          retired: true,
           label: 'Apariencia',
           description: 'Personalizaci\u00f3n visual',
         },

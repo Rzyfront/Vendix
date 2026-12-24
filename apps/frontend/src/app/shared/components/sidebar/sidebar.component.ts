@@ -10,7 +10,9 @@ import {
   ElementRef,
   AfterViewInit,
 } from '@angular/core';
-import { RouterModule, Router } from '@angular/router';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { NavigationEnd, RouterModule, Router } from '@angular/router';
+import { filter, map } from 'rxjs';
 import { IconComponent } from '../icon/icon.component';
 import { BadgeComponent } from '../badge/badge.component';
 import { ToastService } from '../toast/toast.service';
@@ -30,6 +32,13 @@ export interface MenuItem {
   route?: string;
   queryParams?: Record<string, string>;
   children?: MenuItem[];
+  /**
+   * Third form of an entry, besides direct link and dropdown: it opens a modal
+   * with its sections (`sectionsRequested`) instead of unfolding its children.
+   * The value is the page with those same sections, which is where it goes on
+   * a phone.
+   */
+  sectionsRoute?: string;
   badge?: string;
   action?: (item: MenuItem) => void;
   /**
@@ -276,6 +285,22 @@ export interface MenuItem {
                     {{ item.lockedBadge || defaultLockedBadge }}
                   </app-badge>
                 </button>
+              } @else if (item.sectionsRoute) {
+                <button
+                  type="button"
+                  class="menu-item"
+                  [class.active]="isSectionsActive(item)"
+                  [attr.aria-haspopup]="isMobile() ? null : 'dialog'"
+                  (click)="onSectionsItemClick(item)"
+                >
+                  <app-icon
+                    [name]="item.icon"
+                    [size]="item.iconSize || 18"
+                    class="flex-shrink-0"
+                  ></app-icon>
+                  <span class="menu-text">{{ item.label }}</span>
+                  <app-icon name="layout-grid" [size]="14" class="chevron"></app-icon>
+                </button>
               } @else if (!item.children) {
                 <a
                   [routerLink]="item.route"
@@ -414,6 +439,8 @@ export class SidebarComponent implements AfterViewInit {
 
   // --- Outputs ---
   readonly expandSidebar = output<void>();
+  /** An entry with `sectionsRoute` was chosen: the layout opens its modal. */
+  readonly sectionsRequested = output<MenuItem>();
 
   // --- Dependencies ---
   private readonly renderer = inject(Renderer2);
@@ -432,6 +459,13 @@ export class SidebarComponent implements AfterViewInit {
   protected readonly defaultLockedTooltip = DEFAULT_LOCKED_TOOLTIP;
 
   // --- Private state ---
+  private readonly currentPath = toSignal(
+    this.router.events.pipe(
+      filter((event) => event instanceof NavigationEnd),
+      map((event) => event.urlAfterRedirects.split(/[?#]/)[0]),
+    ),
+    { initialValue: this.router.url.split(/[?#]/)[0] },
+  );
   private readonly openSubmenus = signal<Set<string>>(new Set());
   private resizeListener: () => void;
   private documentClickListener?: () => void;
@@ -671,6 +705,24 @@ export class SidebarComponent implements AfterViewInit {
         this.closeMobileSidebar();
       }, 150); // Small delay to allow navigation to start
     }
+  }
+
+  /** On a phone the sections are a full page; elsewhere, a modal. */
+  onSectionsItemClick(item: MenuItem): void {
+    if (this.isMobile()) {
+      void this.router.navigateByUrl(item.sectionsRoute!);
+      this.onMenuItemClick(item);
+      return;
+    }
+    this.sectionsRequested.emit(item);
+  }
+
+  /** Lit on its sections page and on the screens of its children. */
+  isSectionsActive(item: MenuItem): boolean {
+    const path = this.currentPath();
+    return [item.sectionsRoute, ...(item.children ?? []).map((child) => child.route)].some(
+      (route) => !!route && (path === route || path.startsWith(`${route}/`)),
+    );
   }
 
   onLockedItemClick(item?: MenuItem): void {

@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, signal, inject } from '@angular/core';
+import { Component, DestroyRef, computed, effect, signal, inject } from '@angular/core';
 
 import {
   AbstractControl,
@@ -24,7 +24,7 @@ import {
   firstValueFrom,
 } from 'rxjs';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import {
   selectStoreSettings,
@@ -578,8 +578,23 @@ export class EcommerceComponent {
     this.loadSliderTargetOptions();
     this.currencyService.loadCurrency();
     this.checkShippingStatus();
+    this.landOnLinkedBlock(inject(ActivatedRoute).snapshot.fragment);
 
     this.destroyRef.onDestroy(() => {});
+  }
+
+  /**
+   * A link to a block (`/admin/ecommerce#section-cart`) lands on it, once: saving
+   * reloads the form and must not move the screen. The form renders after the
+   * loading state leaves, hence the timer.
+   */
+  private landOnLinkedBlock(fragment: string | null): void {
+    let pending = !!fragment;
+    effect(() => {
+      if (this.isLoading() || !pending) return;
+      pending = false;
+      setTimeout(() => document.getElementById(fragment!)?.scrollIntoView({ block: 'start' }));
+    });
   }
 
   /**
