@@ -378,16 +378,25 @@ export class UsersService {
     }
 
     // Check if user has important data that shouldn't be deleted
-    const [ordersCount, auditLogsCount] = await Promise.all([
+    const [ordersCount, auditLogsCount, ...attendanceCounts] = await Promise.all([
       this.prisma.orders.count({
         where: { customer_id: id },
       }),
       this.prisma.audit_logs.count({
         where: { user_id: id },
       }),
+      // QUI-1375: el historial de asistencia nunca se borra.
+      this.prisma.attendance_records.count({ where: { user_id: id } }),
+      this.prisma.attendance_marks.count({ where: { actor_user_id: id } }),
+      this.prisma.attendance_exclusions.count({ where: { user_id: id } }),
+      this.prisma.attendance_consents.count({ where: { user_id: id } }),
     ]);
 
-    if (ordersCount > 0 || auditLogsCount > 0) {
+    if (
+      ordersCount > 0 ||
+      auditLogsCount > 0 ||
+      attendanceCounts.some((count) => count > 0)
+    ) {
       // Instead of deleting, deactivate the user
       return this.deactivateUser(id);
     }
