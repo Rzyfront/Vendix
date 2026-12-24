@@ -225,6 +225,18 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
                       {{ threadCopy.retry }}
                     </app-button>
                   }
+                  @if (message.can_continue && $last) {
+                    <app-button
+                      class="self-start"
+                      variant="outline"
+                      size="sm"
+                      [disabled]="store.is_agent_typing()"
+                      (clicked)="store.continuePending(message.id)"
+                    >
+                      <app-icon slot="icon" name="play" [size]="14"></app-icon>
+                      {{ threadCopy.pending_continue }}
+                    </app-button>
+                  }
                   @if (message.restart_suggested) {
                     <app-button
                       class="self-start"

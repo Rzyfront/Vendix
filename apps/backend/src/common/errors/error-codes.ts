@@ -3385,6 +3385,16 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Follow-up suggestion was already dismissed',
   },
+  AI_CHAT_008: {
+    code: 'AI_CHAT_008',
+    httpStatus: 409,
+    devMessage: 'Another turn is still running in this conversation',
+  },
+  AI_CHAT_009: {
+    code: 'AI_CHAT_009',
+    httpStatus: 409,
+    devMessage: 'The turn was interrupted before finishing (process restart)',
+  },
 
   // Vex store memory (F4 T31)
   AI_MEMORY_LIMIT_001: {
