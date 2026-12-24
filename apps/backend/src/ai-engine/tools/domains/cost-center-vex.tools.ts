@@ -70,7 +70,7 @@ const PERM_SETTINGS_WRITE = 'store:payroll:settings:write';
 const LINK_TTL_SECONDS = 15 * 60;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const DELIVERY_NOTE =
-  'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
+  'Muestra el archivo con vex_render_file pasando s3_key y filename, que es el file_name de aquí (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
 const LIST_NOTE =
   'Los centros de costo se administran en Nómina > Configuración y se asignan a cada empleado en Nómina > Empleados. Para crear uno usa create_cost_center; para renombrarlo, cambiar su grupo o desactivarlo, update_cost_center. Un centro no se borra: se desactiva.';
 const REPORT_NOTE =

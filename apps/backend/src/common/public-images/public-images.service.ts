@@ -111,7 +111,7 @@ export class PublicImagesService {
 
     let source: Buffer;
     try {
-      // Las fotos nuevas tienen un original de mejor calidad; las demás, no.
+      // Si la foto tiene una copia privada de mejor calidad, se parte de ella.
       const original = originalImageKey(key);
       source = await this.s3.downloadFile((await this.s3.objectExists(original)) ? original : key);
     } catch (error) {

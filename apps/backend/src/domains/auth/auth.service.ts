@@ -2355,6 +2355,9 @@ export class AuthService {
       active_store_settings = mergeStoreSettingsWithDefaults(
         storeUser.store.store_settings?.settings,
       );
+      active_store_settings.attendance = {
+        enabled: !!storeUser.store.attendance_enabled,
+      };
       login_context = `store:${effective_store_slug}`;
     }
 
@@ -2610,6 +2613,7 @@ export class AuthService {
     refresh_token: string;
     token_type: string;
     expires_in: number;
+    attendance_enabled: boolean;
   }> {
     const { refresh_token } = refreshTokenDto;
 
@@ -2706,11 +2710,13 @@ export class AuthService {
       // (obliga a iniciar sesión de nuevo y caer en una tienda activa), salvo
       // para owner/admin: ellos pueden abrirla a propósito desde el panel de
       // la organización para revisarla o reactivarla.
+      let attendance_enabled = false;
       if (payload.store_id) {
         const scopedStore = await this.prismaService.stores.findUnique({
           where: { id: Number(payload.store_id) },
-          select: { is_active: true },
+          select: { is_active: true, attendance_enabled: true },
         });
+        attendance_enabled = !!scopedStore?.attendance_enabled;
         const isHighPrivilege = (user.user_roles ?? []).some((ur: any) =>
           ['owner', 'admin', 'super_admin'].includes(ur.roles?.name),
         );
@@ -2795,6 +2801,8 @@ export class AuthService {
           user_roles: refreshed_user_roles,
         }),
         permissions: this.getPermissionsFromRoles(refreshed_user_roles),
+        // QUI-1375: interruptor de Asistencia al día, sin otra consulta.
+        attendance_enabled,
         ...tokens,
       };
     } catch (error) {

@@ -88,6 +88,9 @@ export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   INV_MOVEMENT_LOCATION_001: LOCATION_NEXT_STEP,
   INV_TRANSFER_VALIDATE_001: LOCATION_NEXT_STEP,
 
+  WORKFLOW_APPROVAL_PENDING:
+    'La solicitud de aprobación ya quedó enviada: no la propongas otra vez ni la des por hecha. Dile a la persona que falta que la aprueben y, cuando lo hagan, comprueba el registro antes de seguir.',
+
   ROLE_SCOPE_001:
     'Los roles de sistema o de la organización no se editan desde la tienda. Crea uno propio con create_store_role y dale ahí los permisos.',
 

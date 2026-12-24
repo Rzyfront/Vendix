@@ -1,12 +1,16 @@
-import { Injectable, inject, DestroyRef } from '@angular/core';
-import { Router, Routes } from '@angular/router';
+import { Injectable, inject, DestroyRef, PLATFORM_ID } from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+import { Title } from '@angular/platform-browser';
+import { GuardsCheckEnd, Router, Routes } from '@angular/router';
 import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { tap } from 'rxjs/operators';
+import { filter, tap } from 'rxjs/operators';
 import { ReplaySubject } from 'rxjs';
 import { AppConfig } from './app-config.service';
 import * as ConfigActions from '../store/config/config.actions';
+import { AppType } from '../models/environment.enum';
+import { syncGenericDocumentTitle } from '../utils/vendix-document-title.util';
 import { LandingOnlyGuard } from '../guards/landing-only.guard';
 import { withWhatsappSignupBridge } from '../../public/whatsapp-signup-bridge/whatsapp-signup-bridge.routes';
 
@@ -18,6 +22,11 @@ export class RouteManagerService {
   private actions$ = inject(Actions);
   private store = inject(Store);
   private destroyRef = inject(DestroyRef);
+  private title = inject(Title);
+  private isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
+
+  /** Entorno de las rutas montadas; `null` mientras el dominio no se resuelva. */
+  private environment: AppType | null = null;
 
   private routesConfigured = new ReplaySubject<boolean>(1);
   public routesConfigured$ = this.routesConfigured.asObservable();
@@ -67,6 +76,23 @@ export class RouteManagerService {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe();
+
+    // Antes de activar la pantalla: las que ponen su propio título guardan el
+    // anterior para restaurarlo al salir, y ese ya debe ser el correcto. Solo en
+    // el navegador: el HTML del prerender conserva el título de su plantilla.
+    if (this.isBrowser) {
+      this.router.events
+        .pipe(
+          filter(
+            (event): event is GuardsCheckEnd =>
+              event instanceof GuardsCheckEnd && event.shouldActivate,
+          ),
+          takeUntilDestroyed(this.destroyRef),
+        )
+        .subscribe((event) =>
+          syncGenericDocumentTitle(this.title, this.environment, event.urlAfterRedirects),
+        );
+    }
   }
 
   /**
@@ -81,6 +107,7 @@ export class RouteManagerService {
       return;
     }
 
+    this.environment = appConfig.environment;
     const finalRoutes = this.buildFinalRoutes(appConfig);
 
     // Si es la inicialización (la app no está lista), hacerlo síncrono
@@ -115,6 +142,7 @@ export class RouteManagerService {
    * calling /organization/* with a STORE_ADMIN token → 403).
    */
   public replaceRoutes(appConfig: AppConfig): void {
+    this.environment = appConfig?.environment ?? null;
     this.router.resetConfig(
       appConfig?.routes
         ? this.buildFinalRoutes(appConfig)
