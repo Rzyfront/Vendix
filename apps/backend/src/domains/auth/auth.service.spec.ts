@@ -629,7 +629,7 @@ describe('AuthService Login Flow', () => {
       ).rejects.toMatchObject({ errorCode: 'AUTH_STORE_INACTIVE_001' });
       expect(mockPrismaService.stores.findUnique).toHaveBeenCalledWith({
         where: { id: 2 },
-        select: { is_active: true },
+        select: { is_active: true, attendance_enabled: true },
       });
       expect(generate).not.toHaveBeenCalled();
       security.mockRestore();
