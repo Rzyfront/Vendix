@@ -541,6 +541,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/organization/users/users.controller.ts#UsersController.updateConfiguration':
     SINGLE_RECORD,
+  'domains/store/attendance/attendance.controller.ts#AttendanceController.saveSettings':
+    SINGLE_RECORD,
   'domains/store/accounting/bank-reconciliation/bank-accounts.controller.ts#BankAccountsController.create':
     SINGLE_RECORD,
   'domains/store/accounting/bank-reconciliation/bank-accounts.controller.ts#BankAccountsController.update':
