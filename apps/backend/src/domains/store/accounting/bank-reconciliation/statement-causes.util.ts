@@ -306,6 +306,8 @@ export interface RecordedCost extends ReconciliationSupport {
   origin:
     | 'paid'
     | 'unpaid'
+    /** Gasto por aprobar: todavía no está en los libros, solo se avisa. */
+    | 'pending'
     /** Dice que salió de otro banco propio. */
     | 'other_bank'
     /** Lo registró la organización: esta tienda no puede corregirlo. */
@@ -507,7 +509,9 @@ export function explainLines(input: CauseInput): {
     return cost ? [{ ...line, cost }] : [];
   });
   const outside = (input.outside ?? []).filter((line) => conceptOf(line));
-  const records = input.recorded ?? [];
+  const all_records = input.recorded ?? [];
+  const pending = all_records.filter(({ origin }) => origin === 'pending');
+  const records = all_records.filter(({ origin }) => origin !== 'pending');
   const recorded = assignRecorded(
     costs,
     outside,
@@ -519,13 +523,21 @@ export function explainLines(input: CauseInput): {
     outside.filter(unexplained),
     records.filter((record) => !record.bank_cost),
   );
+  // Aparte: otro gasto del mismo valor no puede tapar el que falta aprobar.
+  const to_approve = assignRecorded(
+    costs.filter(unexplained),
+    outside.filter(unexplained),
+    pending,
+  );
   // Puede incluir uno de estos cobros con una suma que no se reconoce.
-  const explained = new Set([...recorded.values()].flat());
-  const unrelated = records.filter(
+  const explained = new Set(
+    [...recorded.values(), ...to_approve.values()].flat(),
+  );
+  const unrelated = all_records.filter(
     (record) =>
       record.bank_cost &&
       record.type === 'debit' &&
-      ['paid', 'unpaid', 'organization'].includes(record.origin) &&
+      ['paid', 'unpaid', 'pending', 'organization'].includes(record.origin) &&
       !explained.has(record),
   );
   const monthOf = (line: StatementLine): string =>
@@ -631,9 +643,10 @@ export function explainLines(input: CauseInput): {
           solution: 'registra el ajuste contra «Comisiones por pagar»',
         });
       }
-      const alike = (similar.get(line.id) ?? []).filter((item) =>
-        isNear(line, item),
-      );
+      const alike = [
+        ...(to_approve.get(line.id) ?? []),
+        ...(similar.get(line.id) ?? []),
+      ].filter((item) => isNear(line, item));
       // Si ya dijo que no era un gasto registrado, no se le insiste.
       const loose =
         draft.cents < 0 && !input.discarded.has(`recorded_expense|${line.id}`)
@@ -837,7 +850,7 @@ const isNear = (line: StatementLine, record: RecordedCost): boolean =>
 
 /** `Gasto #12 · Taxi (06/11/2026) y 2 más`. */
 const recordName = (record: RecordedCost, total: number): string =>
-  `${[record.label, record.description].filter(Boolean).join(' · ')} (${shortDate(record.date)})${total > 1 ? ` y ${total - 1} más` : ''}`;
+  `${[record.label, record.description].filter(Boolean).join(' · ')} (${shortDate(record.date)}${record.origin === 'pending' ? ', por aprobar' : ''})${total > 1 ? ` y ${total - 1} más` : ''}`;
 
 /** Aviso de los gastos que podrían ser este cobro; decide la persona. */
 export function draftNotice({

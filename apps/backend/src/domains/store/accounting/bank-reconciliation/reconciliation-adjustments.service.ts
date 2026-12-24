@@ -113,6 +113,22 @@ interface EntryPart {
   };
 }
 
+/** El nombre del gasto o su categoría dicen que es un costo del banco. */
+const isBankExpense = (
+  expense:
+    | {
+        description: string | null;
+        expense_categories: {
+          name: string;
+          account_code: string | null;
+        } | null;
+      }
+    | undefined,
+): boolean =>
+  namesBankCost(expense?.description) ||
+  namesBankCost(expense?.expense_categories?.name) ||
+  !!expense?.expense_categories?.account_code?.startsWith('5305');
+
 const signed = (line: Pick<StatementLine, 'type' | 'amount'>): number =>
   (line.type === 'credit' ? 1 : -1) * toCents(line.amount);
 
@@ -754,9 +770,10 @@ export class ReconciliationAdjustmentsService {
       ...lines.map((line) => Date.parse(line.date)),
     );
     const from = new Date(first - NEIGHBOR_DAYS * DAY_MS);
-    const [on_bank, elsewhere, outside] = await Promise.all([
+    const [on_bank, elsewhere, pending, outside] = await Promise.all([
       this.unseenEntries(reconciliation, policy, state, from),
       this.costsPaidElsewhere(reconciliation, policy, from, db),
+      this.expensesToApprove(reconciliation, policy, from),
       db.bank_transactions.findMany({
         where: {
           bank_account_id,
@@ -771,7 +788,7 @@ export class ReconciliationAdjustmentsService {
       }),
     ]);
     return {
-      recorded: [...on_bank, ...elsewhere].filter(
+      recorded: [...on_bank, ...elsewhere, ...pending].filter(
         (item) => item.date >= toDayString(from),
       ),
       outside: outside.map((line) => this.statement.toStatementLine(line)),
@@ -1061,10 +1078,7 @@ export class ReconciliationAdjustmentsService {
             label: `Gasto #${expense_id}`,
             description: expense?.description ?? null,
             date: expense?.expense_date ?? entry.entry_date,
-            bank_cost:
-              namesBankCost(expense?.description) ||
-              namesBankCost(expense?.expense_categories?.name) ||
-              !!expense?.expense_categories?.account_code?.startsWith('5305'),
+            bank_cost: isBankExpense(expense),
           },
         );
       }),
@@ -1094,6 +1108,47 @@ export class ReconciliationAdjustmentsService {
           ),
         ),
     ];
+  }
+
+  /**
+   * Gastos por aprobar: su asiento nace al aprobarlos. Si ya se ajustó ese
+   * cobro, aprobarlos después lo dejaría dos veces.
+   */
+  private async expensesToApprove(
+    reconciliation: ReconciliationRow,
+    policy: BankAccountPolicy,
+    from: Date,
+  ): Promise<RecordedCost[]> {
+    const store_id = this.statement.recordsStoreId(reconciliation, policy);
+    const expenses = await this.prisma.withoutScope().expenses.findMany({
+      where: {
+        organization_id: policy.organization_id,
+        state: 'pending',
+        expense_date: { gte: from },
+        ...(store_id !== null && { store_id }),
+      },
+      select: {
+        id: true,
+        store_id: true,
+        amount: true,
+        description: true,
+        expense_date: true,
+        expense_categories: { select: { name: true, account_code: true } },
+      },
+    });
+    return expenses.map((expense) =>
+      this.recordedCost({
+        id: expense.id,
+        date: expense.expense_date,
+        label: `Gasto #${expense.id}`,
+        description: expense.description,
+        cents: -toCents(expense.amount),
+        origin: 'pending',
+        account_id: null,
+        store_id: expense.store_id,
+        bank_cost: isBankExpense(expense),
+      }),
+    );
   }
 
   /**

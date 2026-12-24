@@ -959,6 +959,58 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       });
     });
 
+    describe('un gasto por aprobar, que todavía no tiene asiento', () => {
+      const pending = (over: Row = {}, amount = 15_000) =>
+        world.expense(12, '2026-11-06', amount, {
+          state: 'pending',
+          description: 'Cuota de manejo',
+          expense_categories: null,
+          ...over,
+        });
+      const notice = async () => {
+        const { proposals } = await overview();
+        expect(proposals).toMatchObject([
+          { key: 'bank_fee:debit:2026-11', amount: -15_000 },
+        ]);
+        return proposals[0].notice;
+      };
+      beforeEach(() => {
+        world.reconciliation({ statement_balance: -15_000 });
+        fee(1, '2026-11-05', 15_000);
+      });
+
+      it('se avisa junto a la comisión, para no dejarla dos veces', async () => {
+        pending();
+        expect(await notice()).toContain(
+          'Mismo valor que Gasto #12 · Cuota de manejo (06/11/2026, por aprobar)',
+        );
+      });
+
+      it('se avisa aunque haya otro gasto cualquiera más cercano', async () => {
+        pending();
+        expense(13, '2026-11-05', 15_000, { description: 'Taxi' });
+        expect(await notice()).toContain('Gasto #12');
+      });
+
+      it('con otro valor, avisa si se llama como un costo del banco', async () => {
+        pending({}, 17_850);
+        expect(await notice()).toContain(
+          'por aprobar) no coincide con ningún movimiento',
+        );
+        world.tables.expenses[0].description = 'Taxi';
+        expect(await notice()).toBeUndefined();
+      });
+
+      it.each([
+        ['rechazado', { state: 'rejected' }],
+        ['de otra tienda', { store_id: SISTER_STORE }],
+        ['de otra fecha', { expense_date: new Date('2027-02-06') }],
+      ])('%s: no avisa', async (_, over) => {
+        pending(over);
+        expect(await notice()).toBeUndefined();
+      });
+    });
+
     it('cancelado, de otro valor o de otra tienda no frena la comisión', async () => {
       world.reconciliation({ statement_balance: -15_000 });
       fee(1, '2026-11-05', 15_000);
