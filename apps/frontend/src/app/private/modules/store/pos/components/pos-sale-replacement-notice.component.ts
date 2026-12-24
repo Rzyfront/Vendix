@@ -43,6 +43,8 @@ import { PosSaleReplacementService } from '../services/pos-sale-replacement.serv
         <span>
           @if (replacement.reading()) {
             Cargando la venta a crédito que esta reemplaza…
+          } @else if (replacement.customerPendingOf(); as orderNumber) {
+            Elige al cliente de la orden {{ orderNumber }} para reemplazarla y toca «Reintentar»
           } @else {
             No se pudo cargar la venta a crédito que esta reemplaza
           }

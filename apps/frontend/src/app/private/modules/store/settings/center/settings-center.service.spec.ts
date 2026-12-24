@@ -232,6 +232,57 @@ describe('Acceso a Configuración por rol', () => {
     }
   });
 
+  describe('Impresoras (Vendix Print)', () => {
+    const read = ['store:vendix_print:read'];
+    const withPrinters = (name: string, extra: Partial<Person> = {}): Person => {
+      const person = PEOPLE[name];
+      return { ...person, ...extra, permissions: [...(person.permissions ?? []), ...read] };
+    };
+
+    it('dueño, administrador y gerente la ven en Plantillas, junto a lo de siempre', async () => {
+      for (const name of ['dueño', 'administrador', 'gerente']) {
+        const before = groupIds(await accessOf(PEOPLE[name])).filter((id) => id !== 'impresoras');
+        const after = groupIds(await accessOf(withPrinters(name)));
+        expect(after).withContext(name).toContain('impresoras');
+        expect(after.filter((id) => id !== 'impresoras')).withContext(name).toEqual(before);
+      }
+    });
+
+    it('va justo después de Impresión', async () => {
+      const { sections } = await accessOf(PEOPLE['dueño']);
+      expect(sections.find(({ id }) => id === 'plantillas')?.groups.map(({ label }) => label)).toEqual([
+        'Impresión', 'Impresoras', 'Correo', 'WhatsApp',
+      ]);
+    });
+
+    it('sin Configuración o sin Plantillas la conserva, sin abrirle nada más', async () => {
+      const only = await accessOf(withPrinters('administrador sin panel de configuración'));
+      expect(groupIds(only)).toEqual(['impresoras']);
+      expect(entryIds(only)).toEqual(['impresoras']);
+      const store = await accessOf(withPrinters('gerente', { storePanel: { settings: false } }));
+      expect(entryIds(store)).toEqual(['impresoras']);
+
+      const panel = { ...ADMIN, settings_templates: false };
+      const { sections } = await accessOf(withPrinters('administrador', { panel }));
+      expect(sections.find(({ id }) => id === 'plantillas')?.groups.map(({ id }) => id)).toEqual(['impresoras']);
+    });
+
+    it('quien solo imprime no la ve', async () => {
+      for (const name of ['administrador', 'gerente', 'cajero', 'supervisor']) {
+        const person = { ...PEOPLE[name], permissions: ['store:vendix_print:print'] };
+        expect(entryIds(await accessOf(person))).withContext(name).not.toContain('impresoras');
+      }
+    });
+
+    it('la clave vieja de un panel guardado no cambia nada', async () => {
+      for (const saved of [true, false]) {
+        const panel = { ...ADMIN, tools_vendix_print: saved };
+        expect(groupIds(await accessOf(withPrinters('administrador', { panel })))).toContain('impresoras');
+        expect(groupIds(await accessOf({ ...PEOPLE['administrador'], panel }))).not.toContain('impresoras');
+      }
+    });
+  });
+
   // «Métodos de Pago» opens today with the Configuración key alone.
   it('quien tiene Usuarios ve solo eso y Métodos de pago, como en el menú de hoy', async () => {
     const access = await accessOf(PEOPLE['solo usuarios']);
@@ -344,6 +395,12 @@ describe('settingsCenterGuard', () => {
   it('abre la portada y las secciones de quien las tiene', async () => {
     expect(await open(PEOPLE['administrador'])).toBeTrue();
     expect(await open(PEOPLE['administrador'], 'ventas')).toBeTrue();
+  });
+
+  it('quien solo tiene Impresoras entra a Plantillas y a ninguna otra sección', async () => {
+    const person = { ...PEOPLE['administrador sin panel de configuración'], permissions: ['store:vendix_print:read'] };
+    expect(await open(person, 'plantillas')).toBeTrue();
+    expect(await open(person, 'ventas')).toBe('/admin/configuracion');
   });
 
   it('por enlace directo, una sección ajena o inexistente vuelve a la portada', async () => {

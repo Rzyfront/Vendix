@@ -1112,7 +1112,10 @@ export class PopCartService {
       summary: this.calculateSummary(updatedItems),
       // La factura escaneada pertenece a las líneas que trajo: sin líneas no
       // hay orden a la que adjuntarla (igual que `clearCart`).
-      ...(updatedItems.length === 0 ? { scan_attachment: undefined } : {}),
+      // Igual el «no lleva IVA»: era de esas líneas, no de la compra siguiente.
+      ...(updatedItems.length === 0
+        ? { scan_attachment: undefined, vat_declared: false }
+        : {}),
       updatedAt: new Date(),
     };
   }
@@ -1199,13 +1202,17 @@ export class PopCartService {
    */
   setHasVat(value: boolean): void {
     const current = this.currentState;
-    if (current.has_vat === value) return;
+    if (current.has_vat === value) {
+      // Decir «no lleva» con el maestro ya apagado también es responder.
+      if (!current.vat_declared) this.updateState({ vat_declared: true });
+      return;
+    }
     const items = current.items.map((item) => {
       const clone = { ...item };
       this.recalculateItemTotals(clone, current.prices_include_tax, value);
       return clone;
     });
-    this.updateState({ has_vat: value, items });
+    this.updateState({ has_vat: value, vat_declared: true, items });
   }
 
   /**
@@ -1458,6 +1465,12 @@ export class PopCartService {
         rawItems.some(
           (it: any) => Number(it.tax_rate) > 0 || Number(it.tax_amount) > 0,
         ));
+    // Misma regla del servidor (`hasUnconfirmedTax`). Solo borradores: una
+    // orden ya aprobada o recibida se muestra como quedó.
+    const isUnconfirmed = (it: any): boolean =>
+      order.status === 'draft' &&
+      it.tax_rate == null &&
+      !(it.purchase_order_item_taxes?.length > 0);
     const items: PopCartItem[] = rawItems.map(item => {
       const product = item.products || item.product;
       const popProduct: PopProduct = {
@@ -1549,7 +1562,9 @@ export class PopCartService {
           Number((item as any).discount_amount) > 0
             ? Number((item as any).discount_amount)
             : undefined,
-        tax_rate: item.tax_rate || 0,
+        // Un borrador sin confirmar vuelve sin confirmar, no como «0 %».
+        tax_rate: isUnconfirmed(item) ? null : item.tax_rate || 0,
+        ...(isUnconfirmed(item) ? { tax_needs_review: true } : {}),
         // IVA cycle (F1): restore tax classification and per-line override.
         tax_type: (item as any).tax_type ?? 'iva',
         prices_include_tax: (item as any).prices_include_tax ?? undefined,
@@ -1574,6 +1589,7 @@ export class PopCartService {
       orderId: order.id,
       prices_include_tax: headerInclude,
       has_vat: hasVat,
+      vat_declared: !rawItems.some(isUnconfirmed),
       items: items,
       supplierId: order.supplier_id,
       locationId: order.location_id,
