@@ -149,7 +149,8 @@ const record = (value: unknown): Record<string, unknown> | null =>
  *    chain after SIGTERM, a deploy, a busy queue) is alive until its own
  *    `deadline_at`; past it a delivery writes nothing, so it (a worker killed without warning: `maxStalledCount: 0` never
  *    redelivers it). In the same pass: `partial` (`interrupted`) when some
- *    table has `pages_done > 0` or the run is a continuation
+ *    table has `pages_done > 0` or a page its writer started and never
+ *    committed (`page_mark`, u6-26), or the run is a continuation
  *    (`completed_at IS NOT NULL`); otherwise `ready` without `completed_at`
  *    nor `undo_until` (the frozen revision and the original stay; loading
  *    again charges nothing), or `cancelled` when nothing was applied and the

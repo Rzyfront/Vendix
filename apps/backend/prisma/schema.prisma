@@ -3107,6 +3107,10 @@ model import_tables {
   row_ledger         Json?
   apply_order        Int?
   apply_cursor       Json?
+  // Página que un escritor confirma fuera de la transacción del runner: se
+  // guarda antes de escribirla y se quita en su commit. { last_row_id, at:
+  // [hora], missing: [id de fila], keyless: [id de fila] }, sin valores (§13.4).
+  page_mark          Json?
   created_at         DateTime              @default(now()) @db.Timestamptz(6)
   updated_at         DateTime              @default(now()) @updatedAt @db.Timestamptz(6)
   run                import_runs           @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)

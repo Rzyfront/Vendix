@@ -54,6 +54,7 @@ import {
   type ExistingRawClient,
   type ExistingReadScope,
 } from '../match/import-existing.reader';
+import type { AdoptedRows, ImportAdoptionHook, InterruptedRows } from '../match/import-interrupted';
 import {
   isLeftOutRow,
   type ImportExistingDetail,
@@ -1470,9 +1471,29 @@ async function readVariants(
   );
 }
 
+/** Current cost of the products and of their variants (not a tracked column). */
+async function readCosts(db: Db, storeId: number, productIds: number[]): Promise<Record<'products' | 'variants', Map<number, unknown>>> {
+  const ids = [...new Set(productIds)];
+  const products = await db.products.findMany({ where: { id: { in: ids }, store_id: storeId }, select: { id: true, cost_price: true } });
+  const variants = await db.product_variants.findMany({
+    where: { product_id: { in: ids }, products: { store_id: storeId } },
+    select: { id: true, cost_price: true },
+  });
+  const byId = (list: { id: number; cost_price: unknown }[]) => new Map(list.map((record) => [record.id, record.cost_price]));
+  return { products: byId(products), variants: byId(variants) };
+}
+
+/** What a column has is what the writer was given; nothing given, nothing to compare. */
+const savedText = (saved: unknown, sent: unknown): boolean => sent === undefined || nameKey(saved) === nameKey(sent);
+/** The same, but for the cents the column rounds. */
+const savedNumber = (saved: unknown, sent: unknown): boolean =>
+  sent === undefined || (saved !== null && saved !== undefined && Math.abs(Number(saved) - Number(sent)) <= 0.0051);
+/** The page that commits loads the stock and, with it, the cost the writer did not save. */
+const savedCost = (saved: unknown, sent: unknown): boolean => saved === null || savedNumber(saved, sent);
+
 // ─── Adapter ─────────────────────────────────────────────────────────────────
 
-export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportExistingHooks {
+export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportExistingHooks, ImportAdoptionHook {
   readonly derivedFields = ['sku'] as const;
 
   private readonly validator: ProductsRowValidator;
@@ -1969,6 +1990,114 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler, ImportE
           status: 'error',
           error: { code: 'not_in_group', message: 'La fila no quedó en ningún producto del archivo.' },
         },
+    );
+  }
+
+  /**
+   * Products and variants an interrupted page left (§13.4), answered like
+   * {@link applyPage}: the item of the product and of each variant, and the
+   * SKU that receives the «Cantidad», which was not loaded. Variants added to
+   * a product an earlier page of the run created have no product of their
+   * own: they are looked for in that one.
+   */
+  async adoptCreated({ matched, unmatched, createdByPage }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const out: AdoptedRows = new Map();
+    this.assertTenant(ctx);
+    const storeId = ctx.snapshot.store_id;
+    const loadable = [...matched.map(({ row }) => row), ...unmatched];
+    if (loadable.length === 0) return out;
+    const recordOf = new Map(matched.map(({ row, record_id }) => [row.id, record_id]));
+    const rowById = new Map<number, ImportStagingRow>(loadable.map((row) => [row.id, row]));
+    const { groups } = await this.pageTree(loadable, ctx);
+    const owned = groups.flatMap((group) => {
+      const productId = recordOf.get(group.head_row_id) ?? group.node.store_parent_id;
+      return productId ? [{ group, productId }] : [];
+    });
+    const variants = await readVariants(ctx.tx, storeId, { productIds: [...new Set(owned.map((o) => o.productId))] });
+    const fresh = await createdByPage(PROBE_VARIANT_ENTITY, [...variants.keys()]);
+    const heads = await readProducts(ctx.tx, storeId, owned.filter(({ group }) => !group.node.store_parent_id).map((o) => o.productId));
+    const costs = await readCosts(ctx.tx, storeId, owned.map((o) => o.productId));
+    for (const { group, productId } of owned) {
+      const added = group.node.store_parent_id !== undefined;
+      const stored = new Map([...variants].filter(([, v]) => v.product_id === productId).map(([id, v]) => [keyValue(v.sku), id]));
+      const idsOf = (list: readonly { sku?: unknown }[]) => list.flatMap((v) => (keyValue(v.sku) ? [stored.get(keyValue(v.sku))] : []));
+      const variantWhole = (sent: ProductsPreviewGroup['node']['variants'][number]): boolean => {
+        const id = stored.get(keyValue(sent.sku));
+        const saved = id === undefined ? undefined : variants.get(id);
+        if (!saved) return !keyValue(sent.sku);
+        return (
+          savedText(saved.barcode, sent.barcode) &&
+          savedNumber(saved.price_override, sent.price_override) &&
+          savedNumber(saved.sale_price, sent.sale_price) &&
+          (sent.is_on_sale === undefined || saved.is_on_sale === sent.is_on_sale) &&
+          savedCost(costs.variants.get(id as number), sent.cost_price)
+        );
+      };
+      const results = await this.groupResults(
+        group,
+        productId,
+        added ? productId : null,
+        rowById,
+        new Map(),
+        new Map(added ? [...variants].filter(([id]) => !fresh.has(id)) : []),
+        'create',
+        ctx,
+      );
+      if (!added) {
+        const all = idsOf(group.node.variants);
+        const complete =
+          all.every((id) => id !== undefined && fresh.has(id)) &&
+          new Set(all).size === stored.size &&
+          group.node.variants.every(variantWhole) &&
+          (await this.productWhole(group, rowById.get(group.head_row_id) as ImportStagingRow, heads.get(productId), costs.products.get(productId), ctx));
+        for (const id of group.row_ids) out.set(id, complete ? (results.get(id) ?? null) : null);
+        continue;
+      }
+      for (const id of group.row_ids) {
+        const own = idsOf(variantsOfRow(group, id));
+        // Not written yet: the writer adds it to the product.
+        if (own.every((variant) => variant === undefined)) continue;
+        const complete = own.every((variant) => variant !== undefined && fresh.has(variant)) && variantsOfRow(group, id).every(variantWhole);
+        out.set(id, complete ? (results.get(id) ?? null) : null);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The product has everything the writer was given for it. It is compared
+   * with the payload, never with the cells: the writer finds a category by its
+   * slug and a tax without its «%», keeps each one once, takes a weight of 0 as
+   * none, and a service has neither weight nor stock.
+   */
+  private async productWhole(
+    group: ProductsPreviewGroup,
+    head: ImportStagingRow,
+    saved: Record<string, unknown> | undefined,
+    cost: unknown,
+    ctx: ApplyCtx,
+  ): Promise<boolean> {
+    const { payload } = await this.payloadOf(group, head, 'create', undefined, ctx);
+    if (!saved || !payload) return false;
+    const type = parseProductTypeCell(payload.product_type);
+    const service = saved.product_type === 'service';
+    const sameIds = (ids: unknown, sent: unknown): boolean =>
+      sent === undefined || [...(ids as number[])].sort((a, b) => a - b).join() === [...(sent as number[])].sort((a, b) => a - b).join();
+    return (
+      savedText(saved.sku, payload.sku) &&
+      savedText(saved.name, payload.name) &&
+      savedText(saved.barcode, payload.barcode) &&
+      savedText(saved.description, payload.description) &&
+      savedNumber(saved.base_price, payload.base_price) &&
+      savedNumber(saved.sale_price, payload.sale_price) &&
+      savedCost(cost, payload.cost_price) &&
+      (payload.is_on_sale === undefined || saved.is_on_sale === payload.is_on_sale) &&
+      (!type || saved.product_type === type) &&
+      (service || payload.track_inventory === undefined || saved.track_inventory === payload.track_inventory) &&
+      (service || !payload.weight || savedNumber(saved.weight, payload.weight)) &&
+      (payload.brand_id === undefined || saved.brand_id === payload.brand_id) &&
+      sameIds(saved[CATEGORY_LIST_KEY], payload.category_ids) &&
+      sameIds((saved[TAX_LIST_KEY] as { tax_category_id: number }[]).map((t) => t.tax_category_id), payload.tax_category_ids)
     );
   }
 

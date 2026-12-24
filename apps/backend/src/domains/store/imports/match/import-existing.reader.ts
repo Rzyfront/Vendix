@@ -63,7 +63,7 @@ export const documentSql = (value: Prisma.Sql, forms: readonly string[]): Prisma
     OR regexp_replace(regexp_replace(lower(coalesce(${value}, '')), '-\\s*[0-9]\\s*$', ''), '[^0-9a-z]', '', 'g') = ANY(${[...forms]}::text[]))`;
 
 /** `<column>` has the letters and digits of one of `names` (`nameKey` decides afterwards). */
-function sameLetters(columns: readonly string[], names: readonly string[]): Prisma.Sql {
+export function sameLetters(columns: readonly string[], names: readonly string[]): Prisma.Sql {
   const coarse = unique(names.map((name) => coarseNameKey(name)));
   const clauses = columns.flatMap((column) => [
     Prisma.sql`regexp_replace(lower(normalize(${Prisma.raw(column)}, NFD)), '[^a-z0-9]', '', 'g') = ANY(${coarse}::text[])`,
@@ -74,7 +74,7 @@ function sameLetters(columns: readonly string[], names: readonly string[]): Pris
 }
 
 /** Not created by the run that is loading (`import_run_items`). */
-function notOfRun(scope: ExistingReadScope, entity: string, id: string): Prisma.Sql {
+export function notOfRun(scope: ExistingReadScope, entity: string, id: string): Prisma.Sql {
   if (scope.ignore_run_id === undefined) return Prisma.empty;
   return Prisma.sql`AND NOT EXISTS (SELECT 1 FROM "import_run_items" own
     WHERE own."run_id" = ${scope.ignore_run_id} AND ${tenantSql({ store_id: scope.store_id }, 'own')}
@@ -250,8 +250,10 @@ export function customerLabel(row: { first_name: string | null; last_name: strin
 // ─── Suppliers (the ones the store sees) ────────────────────────────────────
 
 /** Suppliers of the organization with no store, or of this one. */
-export const visibleSupplierSql = (scope: ExistingReadScope): Prisma.Sql =>
-  Prisma.sql`(s."store_id" IS NULL OR s."store_id" = ${scope.store_id})`;
+export const visibleSupplierSql = (scope: ExistingReadScope, alias: 's' | 'r' = 's'): Prisma.Sql => {
+  const store = Prisma.raw(`${alias}."store_id"`);
+  return Prisma.sql`(${store} IS NULL OR ${store} = ${scope.store_id})`;
+};
 
 export interface ExistingSuppliers {
   code: CandidatesByKey;
