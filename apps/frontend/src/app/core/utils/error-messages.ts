@@ -444,6 +444,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta parada ya fue liquidada con otro resultado.',
   DISPATCH_ROUTE_COLLECTION_MISMATCH:
     'El recaudo no cuadra con el saldo pendiente de la orden.',
+  DISPATCH_ROUTE_QUICK_CLOSE_STALE:
+    'La ruta cambió mientras la revisabas. No se guardó nada: revisa la tabla y vuelve a cerrar.',
+  DISPATCH_ROUTE_QUICK_CLOSE_DIFFERENCE:
+    'El recaudo recibido no coincide con el esperado. Escribe el motivo de la diferencia.',
+  DISPATCH_ROUTE_QUICK_CLOSE_FAILED:
+    'Una remisión no se pudo guardar. La ruta no se cerró y no quedó nada a medias.',
   DISPATCH_ROUTE_BATCH_INVALID:
     'No se liquidó ninguna parada: una o más no pasaron la validación. Revisa el detalle y vuelve a confirmar.',
   ORDERS_BULK_LOCKED_001:

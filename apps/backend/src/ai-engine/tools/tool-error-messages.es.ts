@@ -1100,6 +1100,12 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   DISPATCH_ROUTE_CASH_SESSION_INVALID:
     'La caja elegida no está abierta o no es de esta tienda.',
   DISPATCH_ROUTE_ALREADY_CLOSED: 'La ruta ya está cerrada.',
+  DISPATCH_ROUTE_QUICK_CLOSE_STALE:
+    'La ruta cambió mientras se revisaba; no se guardó nada. Revísala de nuevo.',
+  DISPATCH_ROUTE_QUICK_CLOSE_DIFFERENCE:
+    'El recaudo recibido no coincide con el esperado: falta el motivo o el faltante supera el efectivo.',
+  DISPATCH_ROUTE_QUICK_CLOSE_FAILED:
+    'Una remisión no se pudo guardar, así que la ruta no se cerró ni quedó a medias.',
   DISPATCH_NOTE_INVALID_SUBTYPE_FOR_DIRECTION:
     'Ese tipo de remisión no corresponde a una entrada o salida como la pedida.',
   DISPATCH_NOTE_CROSS_STORE_TRANSFER_BLOCKED:

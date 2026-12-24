@@ -1,0 +1,222 @@
+import { createHash } from 'crypto';
+import { computeCashCollected } from '../../analytics/analytics-metrics.contract';
+import type { QuickCloseAction } from '../dto/quick-close.dto';
+
+/**
+ * QUI-1376 — pure rules of the quick close (no Prisma, no writes). The settle
+ * rules stay in `RouteFlowService.prepareSettle`; here live only the value of
+ * what was not delivered, the row/summary shapes and the preview token.
+ */
+
+export const QUICK_CLOSE_RELEASE_REASON =
+  'Cierre rápido: no se entregó, queda para otra ruta';
+export const QUICK_CLOSE_REJECT_REASON = 'Cierre rápido: el cliente la rechazó';
+
+export const toCents = (value: unknown): number =>
+  Math.round((Number(value) || 0) * 100);
+export const fromCents = (cents: number): number => cents / 100;
+
+export interface ReturnableLine {
+  dispatched_quantity: number;
+  unit_price?: unknown;
+  discount_amount?: unknown;
+  tax_amount?: unknown;
+  total_price?: unknown;
+}
+
+/** Total of a remisión line (legacy rows without `total_price` are derived). */
+export function noteLineTotal(line: ReturnableLine): number {
+  if (line.total_price != null) return Number(line.total_price);
+  return (
+    Number(line.unit_price ?? 0) * Number(line.dispatched_quantity) -
+    Number(line.discount_amount ?? 0) +
+    Number(line.tax_amount ?? 0)
+  );
+}
+
+/**
+ * Value of `quantity` undelivered units of a line, in cents. Integer-cents
+ * formula shared with the partial-delivery editor
+ * (`round(cents(total) × qty / dispatched)`): any other operation order
+ * diverges at half-cent boundaries and the exact-collection check 400s.
+ */
+export function undeliveredLineCents(
+  line: ReturnableLine,
+  quantity: number,
+): number {
+  const dispatched = Number(line.dispatched_quantity);
+  if (!(dispatched > 0) || !(quantity > 0)) return 0;
+  return Math.round((toCents(noteLineTotal(line)) * quantity) / dispatched);
+}
+
+/** Balance of an order after one more stop of the same route is collected. */
+export function nextOrderBalance(
+  balance: number,
+  settle: {
+    /** Value written off because it was not delivered (already capped). */
+    written_off: number;
+    collected: number;
+    withholding: number;
+    /** Only a credit sale applies the withholding to the balance. */
+    is_credit: boolean;
+  },
+): number {
+  const cents =
+    toCents(balance) -
+    toCents(settle.written_off) -
+    toCents(settle.collected) -
+    (settle.is_credit ? toCents(settle.withholding) : 0);
+  return fromCents(Math.max(cents, 0));
+}
+
+export interface QuickCloseItemRow {
+  id: number;
+  name: string;
+  sku: string | null;
+  dispatched_quantity: number;
+  undelivered_quantity: number;
+  delivered_quantity: number;
+  /** Line value, and the part of it that comes back. */
+  total: number;
+  undelivered_amount: number;
+}
+
+export interface QuickCloseRow {
+  stop_id: number;
+  stop_sequence: number;
+  /** `registered`: settled before by the detailed path; read-only here. */
+  source: 'registered' | 'quick';
+  action: QuickCloseAction;
+  dispatch_note_id: number;
+  dispatch_number: string;
+  order_number: string | null;
+  customer_name: string;
+  grand_total: number;
+  /** Value of what was delivered. */
+  delivered_amount: number;
+  undelivered_amount: number;
+  /** Paid before the route (advance or whole order). */
+  already_paid: number;
+  /** Money collected by the driver on this stop. */
+  collected_amount: number;
+  /** Installments credit: the most that can be collected. */
+  max_collected: number;
+  withholding_amount: number;
+  payment_method: string;
+  is_prepaid: boolean;
+  is_installments: boolean;
+  needs_withholding: boolean;
+  /** Datáfono payment pending on the order; not a route collection. */
+  card_due_amount: number;
+  /** Money to give back: the customer had paid more than what was delivered. */
+  refund_due: number;
+  /** Credit sale with undelivered items: the receivable keeps the whole debt. */
+  credit_keeps_debt: boolean;
+  items: QuickCloseItemRow[];
+  /** Why this remisión cannot be closed as chosen. */
+  error: string | null;
+}
+
+export interface QuickCloseSummary {
+  stops_count: number;
+  delivered_count: number;
+  removed_count: number;
+  items_delivered: number;
+  items_returned: number;
+  delivered_amount: number;
+  already_paid: number;
+  withholding_total: number;
+  refund_due_total: number;
+  expected_total: number;
+  expected_cash: number;
+  by_method: Array<{ method: string; amount: number; stops: number }>;
+  errors_count: number;
+}
+
+const isCollectable = (row: QuickCloseRow) =>
+  row.action === 'deliver' && !row.is_prepaid;
+
+export function summarizeQuickClose(rows: QuickCloseRow[]): QuickCloseSummary {
+  const delivered = rows.filter((r) => r.action === 'deliver');
+  const sum = (list: QuickCloseRow[], pick: (r: QuickCloseRow) => number) =>
+    fromCents(list.reduce((acc, r) => acc + toCents(pick(r)), 0));
+  const units = (pick: (i: QuickCloseItemRow) => number, list = rows) =>
+    list.reduce((a, r) => a + r.items.reduce((b, i) => b + pick(i), 0), 0);
+
+  const methods = new Map<string, { cents: number; stops: number }>();
+  for (const row of rows.filter(isCollectable)) {
+    if (toCents(row.collected_amount) <= 0) continue;
+    const cur = methods.get(row.payment_method) ?? { cents: 0, stops: 0 };
+    cur.cents += toCents(row.collected_amount);
+    cur.stops += 1;
+    methods.set(row.payment_method, cur);
+  }
+
+  return {
+    stops_count: rows.length,
+    delivered_count: delivered.length,
+    removed_count: rows.length - delivered.length,
+    items_delivered: units((i) => i.delivered_quantity, delivered),
+    items_returned:
+      units((i) => i.undelivered_quantity, delivered) +
+      units(
+        (i) => i.dispatched_quantity,
+        rows.filter((r) => r.action !== 'deliver'),
+      ),
+    delivered_amount: sum(delivered, (r) => r.delivered_amount),
+    already_paid: sum(delivered, (r) => r.already_paid),
+    withholding_total: sum(delivered, (r) => r.withholding_amount),
+    refund_due_total: sum(delivered, (r) => r.refund_due),
+    expected_total: sum(rows.filter(isCollectable), (r) => r.collected_amount),
+    // Same function `close()` uses for `cash_variance`.
+    expected_cash: fromCents(
+      toCents(
+        computeCashCollected(
+          rows.filter(isCollectable).map((r) => ({
+            is_prepaid: false,
+            payment_method: r.payment_method,
+            collected_amount: r.collected_amount,
+          })),
+        ),
+      ),
+    ),
+    by_method: [...methods.entries()].map(([method, m]) => ({
+      method,
+      amount: fromCents(m.cents),
+      stops: m.stops,
+    })),
+    errors_count: rows.filter((r) => r.error).length,
+  };
+}
+
+/**
+ * Fingerprint of everything the user saw. Confirming recomputes it: any change
+ * in between (a stop settled on another device, an online payment, a new stop)
+ * gives another token and nothing is written.
+ */
+export function quickCloseToken(
+  route: { id: number; status: string },
+  rows: QuickCloseRow[],
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify([route.id, route.status, rows]))
+    .digest('hex');
+}
+
+/**
+ * Cash the driver hands in, given the TOTAL received. Transfers and cards are
+ * not in the drawer, so any difference is a cash difference (what
+ * `cash_variance` measures). `null`: the shortage exceeds the expected cash.
+ */
+export function declaredCashFromReceived(
+  received_total: number,
+  summary: Pick<QuickCloseSummary, 'expected_total' | 'expected_cash'>,
+): { declared_cash: number; difference: number } | null {
+  const difference = toCents(received_total) - toCents(summary.expected_total);
+  const declared = toCents(summary.expected_cash) + difference;
+  if (declared < 0) return null;
+  return {
+    declared_cash: fromCents(declared),
+    difference: fromCents(difference),
+  };
+}

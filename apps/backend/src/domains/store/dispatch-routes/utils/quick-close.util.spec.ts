@@ -1,0 +1,114 @@
+import {
+  declaredCashFromReceived,
+  nextOrderBalance,
+  quickCloseToken,
+  QuickCloseRow,
+  summarizeQuickClose,
+  undeliveredLineCents,
+} from './quick-close.util';
+
+const row = (over: Partial<QuickCloseRow> = {}): QuickCloseRow => ({
+  stop_id: 1,
+  stop_sequence: 1,
+  source: 'quick',
+  action: 'deliver',
+  dispatch_note_id: 1,
+  dispatch_number: 'RM-1',
+  order_number: 'OV-1',
+  customer_name: 'Cliente',
+  grand_total: 10_000,
+  delivered_amount: 10_000,
+  undelivered_amount: 0,
+  already_paid: 0,
+  collected_amount: 10_000,
+  max_collected: 10_000,
+  withholding_amount: 0,
+  payment_method: 'cash',
+  is_prepaid: false,
+  is_installments: false,
+  needs_withholding: false,
+  card_due_amount: 0,
+  refund_due: 0,
+  credit_keeps_debt: false,
+  items: [
+    {
+      id: 1,
+      name: 'Arroz',
+      sku: null,
+      dispatched_quantity: 5,
+      undelivered_quantity: 0,
+      delivered_quantity: 5,
+      total: 10_000,
+      undelivered_amount: 0,
+    },
+  ],
+  error: null,
+  ...over,
+});
+
+describe('Cierre rápido: reglas de cálculo (QUI-1376)', () => {
+  it('valora lo que volvió en centavos, sin importar el orden de la cuenta', () => {
+    const line = { dispatched_quantity: 3, total_price: 100 };
+    expect(undeliveredLineCents(line, 1)).toBe(3_333);
+    expect(undeliveredLineCents(line, 2)).toBe(6_667);
+    expect(undeliveredLineCents(line, 3)).toBe(10_000);
+    expect(undeliveredLineCents(line, 0)).toBe(0);
+  });
+
+  it('deriva el total de una línea antigua sin total guardado', () => {
+    expect(
+      undeliveredLineCents(
+        { dispatched_quantity: 2, unit_price: 1_000, discount_amount: 200, tax_amount: 342 },
+        1,
+      ),
+    ).toBe(107_100);
+  });
+
+  it('el saldo de la orden baja parada a parada y nunca queda negativo', () => {
+    const settle = { written_off: 2_500, collected: 5_000, withholding: 500 };
+    expect(nextOrderBalance(20_000, { ...settle, is_credit: false })).toBe(12_500);
+    expect(nextOrderBalance(20_000, { ...settle, is_credit: true })).toBe(12_000);
+    expect(nextOrderBalance(1_000, { ...settle, is_credit: false })).toBe(0);
+  });
+
+  it('solo cuenta como recaudo lo entregado y no pagado antes, por medio de pago', () => {
+    const summary = summarizeQuickClose([
+      row(),
+      row({ payment_method: 'transfer', collected_amount: 7_000.5 }),
+      row({ is_prepaid: true, payment_method: 'prepaid', already_paid: 10_000, collected_amount: 0 }),
+      row({ action: 'release', collected_amount: 10_000 }),
+      row({ action: 'reject', collected_amount: 10_000 }),
+    ]);
+    expect(summary).toMatchObject({
+      stops_count: 5,
+      delivered_count: 3,
+      removed_count: 2,
+      items_delivered: 15,
+      items_returned: 10,
+      delivered_amount: 30_000,
+      already_paid: 10_000,
+      expected_total: 17_000.5,
+      expected_cash: 10_000,
+      by_method: [
+        { method: 'cash', amount: 10_000, stops: 1 },
+        { method: 'transfer', amount: 7_000.5, stops: 1 },
+      ],
+    });
+  });
+
+  it('la diferencia es de efectivo, y no puede superar el efectivo esperado', () => {
+    const summary = { expected_total: 100_000, expected_cash: 30_000 };
+    expect(declaredCashFromReceived(100_000, summary)).toEqual({ declared_cash: 30_000, difference: 0 });
+    expect(declaredCashFromReceived(95_000, summary)).toEqual({ declared_cash: 25_000, difference: -5_000 });
+    expect(declaredCashFromReceived(101_000, summary)).toEqual({ declared_cash: 31_000, difference: 1_000 });
+    expect(declaredCashFromReceived(60_000, summary)).toBeNull();
+  });
+
+  it('cualquier cambio en la tabla o en la ruta cambia la huella', () => {
+    const route = { id: 1, status: 'dispatched' };
+    const token = quickCloseToken(route, [row()]);
+    expect(quickCloseToken(route, [row()])).toBe(token);
+    expect(quickCloseToken(route, [row({ collected_amount: 9_999 })])).not.toBe(token);
+    expect(quickCloseToken({ ...route, status: 'in_transit' }, [row()])).not.toBe(token);
+  });
+});
