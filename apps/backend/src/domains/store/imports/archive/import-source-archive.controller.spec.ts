@@ -279,6 +279,13 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
 
+    it('una tabla escrita a mano no dice qué trae el archivo: se sigue pidiendo el permiso', async () => {
+      const { run, source } = await loaded();
+      table(run, source, { target_key: 'products', table_key: 'm1', is_manual: true });
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
     it('en un reintento se miran las tablas de todo el archivo, no solo las suyas', async () => {
       const { run, source } = await loaded();
       await analyze(run, source, [PRODUCTS, STAFF_BASIC]);

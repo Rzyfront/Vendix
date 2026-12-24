@@ -278,8 +278,8 @@ export class ImportSourceArchiveService {
     });
     const tables = (await this.prisma.import_tables.findMany({
       where: { store_id: run.store_id, source_id: { in: holders.map((h) => h.id) } },
-      select: { id: true, source_id: true, target_key: true, deferred_kind: true, unsupported_kind: true, is_payroll: true, column_map: true },
-    })) as (ImportArchiveTable & { id: bigint; source_id: number })[];
+      select: { id: true, source_id: true, target_key: true, deferred_kind: true, unsupported_kind: true, is_payroll: true, column_map: true, is_manual: true },
+    })) as (ImportArchiveTable & { id: bigint; source_id: number; is_manual: boolean })[];
     // Every card, obsolete too: a new analysis replaces them and never deletes them.
     const cards = (await this.prisma.import_decisions.findMany({
       where: { store_id: run.store_id, kind: 'target', table_id: { in: tables.map((t) => t.id) } },
@@ -287,7 +287,8 @@ export class ImportSourceArchiveService {
     })) as ImportArchiveTargetCard[];
     const granted = ctx.permissions ?? [];
     // Kept without reading a table (an unreadable file saved with others): what it holds is unknown.
-    const unread = holders.some((holder) => !tables.some((table) => table.source_id === holder.id));
+    // A table the person wrote by hand says nothing about the file.
+    const unread = holders.some((holder) => !tables.some((table) => table.source_id === holder.id && !table.is_manual));
     const missing = importArchivePayrollPermissions(tables, cards, { unread }).filter((permission) => !granted.includes(permission));
     if (missing.length === 0) return;
     throw new VendixHttpException(
