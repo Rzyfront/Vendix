@@ -67,6 +67,10 @@ export class CreditSurplusService {
     const surplus = this.pendingOf(payment);
     const pending =
       surplus > 0 && (await this.wasFullyReturned(this.prisma, payment)) ? 0 : surplus;
+    // Se avisa al abrir, no después de elegir y confirmar.
+    if (pending > 0 && (await this.hasOpenRefund(this.prisma, payment_id, payment.orders.id))) {
+      throw new VendixHttpException(ErrorCodes.PAY_SURPLUS_BLOCKED_001);
+    }
     return {
       payment_id,
       pending_amount: pending,
@@ -184,18 +188,10 @@ export class CreditSurplusService {
         if (!payment || pending <= 0) {
           throw new VendixHttpException(ErrorCodes.PAY_SURPLUS_NOT_FOUND_001);
         }
-        const open_refund = await tx.refunds.findFirst({
-          where: {
-            order_id: order.id,
-            state: { in: OPEN_GATEWAY_REFUND_STATES },
-            OR: [
-              { payment_id },
-              { payment_id: null, ar_payment_id: null, refund_method: 'original_payment' },
-            ],
-          },
-          select: { id: true },
-        });
-        if (open_refund || (await this.wasFullyReturned(tx, payment))) {
+        if (
+          (await this.hasOpenRefund(tx, payment_id, order.id)) ||
+          (await this.wasFullyReturned(tx, payment))
+        ) {
           throw new VendixHttpException(ErrorCodes.PAY_SURPLUS_BLOCKED_001);
         }
 
@@ -252,6 +248,26 @@ export class CreditSurplusService {
     });
     if (!payment) throw new NotFoundException(`Pago #${payment_id} no encontrado`);
     return payment;
+  }
+
+  /** Una devolución en curso puede llevarse también el sobrante de este pago. */
+  private async hasOpenRefund(
+    client: Prisma.TransactionClient | StorePrismaService,
+    payment_id: number,
+    order_id: number,
+  ): Promise<boolean> {
+    const open = await (client as Prisma.TransactionClient).refunds.findFirst({
+      where: {
+        order_id,
+        state: { in: OPEN_GATEWAY_REFUND_STATES },
+        OR: [
+          { payment_id },
+          { payment_id: null, ar_payment_id: null, refund_method: 'original_payment' },
+        ],
+      },
+      select: { id: true },
+    });
+    return !!open;
   }
 
   /** Ese dinero ya volvió al cliente con el pago completo: no puede salir otra vez. */

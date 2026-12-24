@@ -1733,6 +1733,8 @@ export interface RefundRecord {
     manual_payout_required?: boolean;
     /** Solo se devuelve una parte del pago: la pasarela nunca podrá hacerlo. */
     gateway_cannot_return?: boolean;
+    /** QUI-1360: se había abonado con saldo a favor y falta devolvérselo al cliente. */
+    customer_credit?: boolean;
     /** Por qué la pasarela no devolvió, si lo dijo. */
     message?: string | null;
     /** QUI-1359: se pidió la devolución y la pasarela aún no la confirma. */

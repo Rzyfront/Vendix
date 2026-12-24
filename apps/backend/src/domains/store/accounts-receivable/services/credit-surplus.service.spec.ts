@@ -262,6 +262,14 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
     expect(h.db().movements).toEqual([]);
   });
 
+  it('con una devolución en curso se avisa al abrir, antes de elegir', async () => {
+    const h = build();
+    h.db().refunds.push({ id: 1, order_id: 1, payment_id: 77, state: 'processing' });
+    expect(codeOf(await h.service.getOptions(77).catch((e) => e))).toBe('PAY_SURPLUS_BLOCKED_001');
+    h.db().refunds[0].state = 'failed';
+    await expect(h.service.getOptions(77)).resolves.toMatchObject({ pending_amount: 20000 });
+  });
+
   /** Reembolso ya cerrado de ese pago, que en la orden sigue `succeeded`. */
   const closed = (extra: Row): Row => ({
     id: 1, order_id: 1, payment_id: 77, state: 'completed', amount: 30000,

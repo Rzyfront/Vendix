@@ -204,7 +204,9 @@ export class OperationalNoticesListener {
         event.awaiting_gateway ? 'Devolución sin confirmar' : 'Falta devolver un pago',
         event.awaiting_gateway
           ? `Se canceló el pedido ${order}, pero la pasarela todavía no confirma la devolución de ${money(event.amount)}. No lo devuelvas aún por otro medio: revísalo en la orden.`
-          : `Se canceló el pedido ${order}, pero la pasarela no devolvió ${money(event.amount)}. Abre la orden para pedírselo otra vez o devolverlo por otro medio.`,
+          : event.customer_credit
+            ? `Se canceló el pedido ${order} y falta devolverle al cliente ${money(event.amount)} que se habían abonado con su saldo a favor. Devuélvelo y ciérralo en la orden.`
+            : `Se canceló el pedido ${order}, pero la pasarela no devolvió ${money(event.amount)}. Abre la orden para pedírselo otra vez o devolverlo por otro medio.`,
         {
           order_id: event.order_id,
           order_number: event.order_number,

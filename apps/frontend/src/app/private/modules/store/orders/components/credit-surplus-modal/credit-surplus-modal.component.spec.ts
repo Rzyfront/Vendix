@@ -98,6 +98,20 @@ describe('CreditSurplusModalComponent', () => {
     expect(events).toEqual(['resolved', 'closed']);
   });
 
+  it('al abrir dice por qué no se puede usar, si hay una devolución en curso', () => {
+    open();
+    orders.getCreditSurplus.and.returnValue(
+      throwError(() => Object.assign(new Error('Hay una devolución en curso'), { errorCode: 'PAY_SURPLUS_BLOCKED_001' })),
+    );
+    fixture.componentRef.setInput('paymentId', 78);
+    fixture.detectChanges();
+    expect(text()).toContain('Hay una devolución en curso');
+    orders.getCreditSurplus.and.returnValue(throwError(() => new Error('red')));
+    fixture.componentRef.setInput('paymentId', 79);
+    fixture.detectChanges();
+    expect(text()).toContain('No se pudo consultar el dinero por conciliar');
+  });
+
   it('un error de red deja el modal abierto para reintentar', () => {
     orders.returnCreditSurplus.and.returnValue(throwError(() => new Error('red')));
     open();

@@ -171,6 +171,8 @@ export interface CancellationUnreturnedEvent {
   amount: number;
   /** `true`: la pasarela todavía no confirma. `false`: no lo devolvió. */
   awaiting_gateway: boolean;
+  /** Se había abonado con saldo a favor del cliente: la pasarela no interviene. */
+  customer_credit?: boolean;
 }
 
 /** La pasarela avisó que devolvió un pago que Vendix no tenía cerrado como devuelto por ella. */

@@ -206,6 +206,8 @@ interface OpenGatewayRefund {
   manual_payout_required?: boolean;
   /** Only part of the payment is returned: the gateway can never do it. */
   gateway_cannot_return?: boolean;
+  /** Returns an abono made with the customer's credit: nobody has paid it out yet. */
+  customer_credit?: boolean;
   gateway_reversed?: boolean;
   stock_pending?: boolean;
   /** Why the stock could not move, when the refund was completed without it. */
@@ -269,12 +271,17 @@ export interface CancellationPendingLeg {
   /** La devolución se le pedirá a la pasarela tras el commit: el reembolso nace
    * reservado (`gatewayRefundClaim`), por si el proceso muere sin respuesta. */
   asks_gateway?: boolean;
+  /** QUI-1360 — abono hecho con saldo a favor (`SURPLUS_ABONO_REFERENCE`): no entró
+   * por ningún medio de esta venta, así que lo devuelve y lo cierra una persona. */
+  customer_credit?: boolean;
 }
 
 /** Lo que una cancelación dejó sin devolver (`completeCancellationNonCashRefunds`). */
 export interface CancellationRefundOutcome {
   /** La pasarela no lo devolvió: se reintenta o se devuelve por otro medio. */
   manual_payout_total: number;
+  /** Se había abonado con saldo a favor del cliente: falta devolvérselo. */
+  customer_credit_total?: number;
   /** La pasarela todavía no confirma: aún no se puede devolver por otro medio. */
   awaiting_gateway_total: number;
   /** Lo que respondió la pasarela, si explicó por qué no. */
@@ -880,6 +887,9 @@ export class RefundFlowService {
           gateway_response: {
             ...cancellationSnapshot(breakdown, leg),
             ...(leg.asks_gateway ? gatewayRefundClaim() : {}),
+            ...(leg.customer_credit
+              ? { manual_payout_required: true, gateway_cannot_return: true, customer_credit: true }
+              : {}),
           },
           state: 'processing',
           processed_by_user_id: RequestContextService.getUserId(),
@@ -1004,9 +1014,16 @@ export class RefundFlowService {
   ): Promise<CancellationRefundOutcome> {
     let manual = new Prisma.Decimal(0);
     let awaiting = new Prisma.Decimal(0);
+    let credit = new Prisma.Decimal(0);
     let message: string | undefined;
     for (const result of results) {
       const money = result.breakdown.cash ?? result.breakdown.amount;
+      // Already saved as pending: closing it here would say it was returned.
+      if (result.leg.customer_credit) {
+        credit = credit.plus(money);
+        this.announceCancellationUnreturned(order, result, 'manual_payout');
+        continue;
+      }
       try {
         const left = await this.completeCancellationNonCashLeg(order, result, options);
         if (!left) continue;
@@ -1041,6 +1058,7 @@ export class RefundFlowService {
     return {
       manual_payout_total: manual.toNumber(),
       awaiting_gateway_total: awaiting.toNumber(),
+      ...(credit.greaterThan(0) ? { customer_credit_total: credit.toNumber() } : {}),
       ...(message ? { gateway_message: message } : {}),
     };
   }
@@ -1058,6 +1076,7 @@ export class RefundFlowService {
       refund_id: result.refund.id,
       amount: Number(result.breakdown.cash ?? result.breakdown.amount),
       awaiting_gateway: status === 'awaiting_gateway',
+      ...(result.leg.customer_credit ? { customer_credit: true } : {}),
     };
     this.eventEmitter.emit(CANCELLATION_UNRETURNED_EVENT, event);
   }
@@ -4643,7 +4662,9 @@ export class RefundFlowService {
     const returnsEarlierCharge =
       order.state !== 'cancelled' &&
       isCancellationRefundPlaceholder(refund.refund_transaction_id) &&
-      order.payments.find((p) => p.id === refund.payment_id)?.state === 'cancelled';
+      // El de un abono de Cartera no enlaza ningún pago.
+      (refund.ar_payment_id != null ||
+        order.payments.find((p) => p.id === refund.payment_id)?.state === 'cancelled');
     // Valor pre-tx (lectura sin lock): se RECALCULA bajo el lock dentro de
     // la tx de abajo (release-853, paso 7) — un resolve concurrente puede
     // completar otro parcial entre ambas lecturas y dejarlo viejo.

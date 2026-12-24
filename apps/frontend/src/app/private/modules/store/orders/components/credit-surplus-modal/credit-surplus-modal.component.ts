@@ -65,8 +65,8 @@ const RECEIVABLE = 'ar:';
             }
           </div>
         }
-      } @else if (loadFailed()) {
-        <p class="text-sm text-text-secondary">No se pudo consultar el dinero por conciliar. Cierra e intenta de nuevo.</p>
+      } @else if (loadError(); as message) {
+        <p class="text-sm text-text-secondary" role="status">{{ message }}</p>
       } @else {
         <div class="flex justify-center py-6"><app-spinner size="md" /></div>
       }
@@ -101,7 +101,7 @@ export class CreditSurplusModalComponent {
   readonly resolved = output<void>();
 
   readonly options = signal<CreditSurplusOptions | null>(null);
-  readonly loadFailed = signal(false);
+  readonly loadError = signal<string | null>(null);
   /** `cash`, `bank_transfer` o `ar:<cuenta por cobrar>`. */
   readonly choice = signal<string | null>(null);
   readonly reference = new FormControl('', { nonNullable: true });
@@ -162,7 +162,7 @@ export class CreditSurplusModalComponent {
   private load(paymentId: number | null): void {
     this.loading?.unsubscribe();
     this.options.set(null);
-    this.loadFailed.set(false);
+    this.loadError.set(null);
     this.choice.set(null);
     this.reference.setValue('');
     this.confirming.set(false);
@@ -172,7 +172,11 @@ export class CreditSurplusModalComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (options) => this.options.set(options),
-        error: () => this.loadFailed.set(true),
+        error: (error: { errorCode?: string | null; message?: string }) =>
+          this.loadError.set(
+            (error?.errorCode?.startsWith('PAY_SURPLUS_') && error.message) ||
+              'No se pudo consultar el dinero por conciliar. Cierra e intenta de nuevo.',
+          ),
       });
   }
 

@@ -258,6 +258,7 @@ import {
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
   sumLegCents,
+  SURPLUS_ABONO_REFERENCE,
   toCents,
   type CreditLegMethod,
   type CreditOnlineLegMarker,
@@ -10887,6 +10888,12 @@ export class OrderFlowService {
           'En Historial de Reembolsos puedes pedírselo otra vez, o devolverlo por otro medio y cerrarlo ahí.',
       );
     }
+    if (gatewayLeft?.customer_credit_total) {
+      warnings.push(
+        `La venta se canceló y falta devolverle al cliente ${pesos(gatewayLeft.customer_credit_total)} que se habían abonado con su saldo a favor. ` +
+          'Devuélvelo y ciérralo en Historial de Reembolsos.',
+      );
+    }
     if (gatewayLeft && gatewayLeft.awaiting_gateway_total > 0) {
       warnings.push(
         `La venta se canceló, pero la pasarela todavía no confirma la devolución de ${pesos(gatewayLeft.awaiting_gateway_total)}. ` +
@@ -12025,6 +12032,9 @@ export class OrderFlowService {
           amount: new Prisma.Decimal(abono.amount as any),
           method_label: `abono CxC #${abono.id}${abono.payment_method ? ` (${abono.payment_method})` : ''}`,
           method_type: abono.payment_method ?? null,
+          ...(!abono.payment_method && abono.reference?.startsWith(SURPLUS_ABONO_REFERENCE)
+            ? { customer_credit: true }
+            : {}),
         });
       }
       if (ar.status === 'cancelled' || ar.status === 'written_off') {
