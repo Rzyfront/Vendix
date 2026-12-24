@@ -162,7 +162,13 @@ import {
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
 import {
+  CREDIT_SURPLUS_RESOLVED_EVENT,
   creditPendingSurplus,
+  CreditSurplusResolvedEvent,
+  creditUnappliedAmount,
+  isCreditOnlineMoney,
+  isLateUnappliedPayment,
+  toCents,
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
 } from './utils/credit-payment-legs.util';
@@ -687,6 +693,7 @@ export class PaymentsService {
           result.message ? `${base} Motivo: ${result.message}` : base,
         );
       }
+      this.emitSurplusReturnedByGateway(payment, refundPaymentDto.amount, user?.id);
       return {
         success: true,
         data: result,
@@ -699,6 +706,43 @@ export class PaymentsService {
       }
       throw error;
     }
+  }
+
+  /**
+   * QUI-1360 — la pasarela devolvió el pago completo, con lo que el cliente pagó
+   * de más: ese sobrante también sale de su saldo a favor (2805) en los libros. Si
+   * ya se hubiera devuelto o abonado, la pasarela no habría aceptado la devolución.
+   */
+  private emitSurplusReturnedByGateway(
+    payment: Prisma.paymentsGetPayload<{ include: { orders: { include: { stores: true } } } }>,
+    refunded_amount: number | undefined,
+    user_id: number,
+  ): void {
+    const { orders: order } = payment;
+    const whole = refunded_amount == null || toCents(refunded_amount) === toCents(payment.amount);
+    if (order.payment_form !== '2' || !whole) return;
+    if (!isCreditOnlineMoney(payment) && !isLateUnappliedPayment(payment)) return;
+    const amount = creditPendingSurplus(payment);
+    if (amount <= 0) return;
+    const event: CreditSurplusResolvedEvent = {
+      store_id: order.store_id,
+      organization_id: order.stores?.organization_id ?? null,
+      order_id: order.id,
+      order_number: order.order_number ?? null,
+      payment_id: payment.id,
+      store_payment_method_id: payment.store_payment_method_id ?? null,
+      customer_id: order.customer_id ?? null,
+      user_id,
+      surplus_amount: creditUnappliedAmount(payment),
+      resolution: {
+        kind: 'returned',
+        amount,
+        method: 'original_payment',
+        at: new Date().toISOString(),
+        user_id,
+      },
+    };
+    this.eventEmitter.emit(CREDIT_SURPLUS_RESOLVED_EVENT, event);
   }
 
   async getPaymentStatus(paymentId: string, user: any) {

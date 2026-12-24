@@ -16,6 +16,7 @@ import {
   isLateUnappliedPayment,
   pendingCreditOnlineCents,
   readSurplusResolutions,
+  SURPLUS_ABONO_REFERENCE,
   SURPLUS_RESOLUTIONS_KEY,
   SurplusResolution,
   toCents,
@@ -120,7 +121,10 @@ export class CreditSurplusService {
         if (!ar || !OWING.includes(ar.status)) {
           throw new VendixHttpException(ErrorCodes.PAY_SURPLUS_TARGET_001);
         }
-        const available = await this.availableCents(tx, ar);
+        const available = this.availableCents(
+          ar,
+          await this.reservingPayments(tx, [target.order_id]),
+        );
         const amount = fromCents(Math.min(toCents(pending), available));
         if (amount <= 0) throw new VendixHttpException(ErrorCodes.PAY_SURPLUS_TARGET_001);
         if (toCents(dto.amount) !== toCents(amount)) {
@@ -132,7 +136,7 @@ export class CreditSurplusService {
           {
             amount,
             already_received: true,
-            reference: `Saldo a favor · pago en línea #${payment_id}`,
+            reference: `${SURPLUS_ABONO_REFERENCE}${payment_id}`,
           },
           user_id,
         );
@@ -298,6 +302,7 @@ export class CreditSurplusService {
       where: { id: { in: ids }, state: { notIn: ['cancelled', 'refunded'] } },
       select: { id: true, order_number: true },
     });
+    const reserved = await this.reservingPayments(this.prisma, orders.map((row) => row.id));
     const rows: Array<{
       accounts_receivable_id: number;
       order_id: number;
@@ -308,7 +313,10 @@ export class CreditSurplusService {
     for (const row of receivables) {
       const target = orders.find((item) => item.id === row.source_id);
       if (!target) continue;
-      const available = await this.availableCents(this.prisma, row);
+      const available = this.availableCents(
+        row,
+        reserved.filter((payment) => payment.order_id === target.id),
+      );
       if (available <= 0) continue;
       rows.push({
         accounts_receivable_id: row.id,
@@ -321,15 +329,22 @@ export class CreditSurplusService {
     return rows.sort((a, b) => Number(b.same_order) - Number(a.same_order));
   }
 
-  /** Lo que la venta debe, sin lo apartado por pagos en línea sin confirmar. */
-  private async availableCents(
+  /** Pagos en línea sin confirmar: apartan parte de lo que debe su venta. */
+  private reservingPayments(
     client: Prisma.TransactionClient | StorePrismaService,
-    ar: { source_id: number | null; balance: unknown },
-  ): Promise<number> {
-    const payments = await (client as Prisma.TransactionClient).payments.findMany({
-      where: { order_id: ar.source_id ?? -1, state: { in: ['pending', 'authorized'] } },
-      select: { state: true, amount: true, gateway_response: true },
+    order_ids: number[],
+  ) {
+    return (client as Prisma.TransactionClient).payments.findMany({
+      where: { order_id: { in: order_ids }, state: { in: ['pending', 'authorized'] } },
+      select: { order_id: true, state: true, amount: true, gateway_response: true },
     });
+  }
+
+  /** Lo que la venta debe, sin lo apartado por sus pagos en línea sin confirmar. */
+  private availableCents(
+    ar: { balance: unknown },
+    payments: Parameters<typeof pendingCreditOnlineCents>[0],
+  ): number {
     return Math.max(toCents(ar.balance) - pendingCreditOnlineCents(payments), 0);
   }
 }

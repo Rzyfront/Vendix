@@ -84,6 +84,7 @@ import {
   canCorrectOrderSeller,
   orderCollectorNames,
   paymentCollectorLabel,
+  receivableCollectionLabel,
 } from './order-seller.util';
 import { StoreUserSelectComponent } from '../../../../../../shared/components/store-user-select/store-user-select.component';
 import { HttpClient } from '@angular/common/http';
@@ -7874,6 +7875,7 @@ export class OrderDetailsPageComponent {
   readonly sellerPickedId = signal<number | null>(null);
   readonly sellerSaving = signal(false);
   readonly paymentCollectorLabel = paymentCollectorLabel;
+  readonly receivableCollectionLabel = receivableCollectionLabel;
 
   openSellerModal(): void {
     this.sellerPickedId.set(this.order()?.seller?.user_id ?? null);

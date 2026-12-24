@@ -135,6 +135,19 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
     });
   });
 
+  it('lo apartado por un pago en línea sin confirmar solo descuenta a su propia venta', async () => {
+    const h = build();
+    Object.assign(h.order(1), { total_paid: 60000, remaining_balance: 40000 });
+    Object.assign(h.ar(1), { paid_amount: 60000, balance: 40000, status: 'partial' });
+    h.db().payments.push({
+      id: 78, order_id: 2, state: 'pending', amount: 15000, gateway_response: { credit_payment_leg: true },
+    });
+    const { receivables } = await h.service.getOptions(77);
+    expect(receivables.map((row) => [row.order_id, row.balance])).toEqual([[1, 40000], [2, 35000]]);
+    const reads = h.client.payments.findMany.mock.calls.length;
+    expect(reads).toBe(1);
+  });
+
   it('devolver en efectivo: sale de la caja una vez y no cambia ninguna deuda', async () => {
     const h = build();
     const before = structuredClone([h.db().orders, h.db().accounts_receivable, h.db().order_installments]);
@@ -310,6 +323,7 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
       'installment_payment.received.accounts_receivable': '130505',
       'refund.completed.cash': '110505',
       'refund.completed.bank_transfer': '111005',
+      'refund.completed.original_payment': '111005',
     };
     /** Contabiliza los avisos con el listener y el servicio de asientos reales. */
     const post = async (events: any[], failing?: string) => {
@@ -351,6 +365,16 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
       expect(books.types).toEqual(['installment_payment.unapplied', 'credit_surplus.returned']);
       expect(books.balance('280505')).toBe(0);
       expect(books.balance('110505')).toBe(-20000);
+    });
+
+    it('devuelto por la pasarela con el pago completo: saldo a favor y banco quedan en cero', async () => {
+      const h = build();
+      await h.service.returnToCustomer(77, { amount: 20000, method: 'cash' }, 33);
+      const [event] = h.events();
+      const books = await post([{ ...event, resolution: { ...event.resolution, method: 'original_payment' } }]);
+      expect(books.balance('280505')).toBe(0);
+      expect(books.balance('111005')).toBe(0);
+      expect(books.balance('110505')).toBe(0);
     });
 
     it.each([

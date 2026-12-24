@@ -856,6 +856,8 @@ export interface ReceivableCollection {
   payment_date: string;
   payment_method: string | null;
   collector: PaymentCollector;
+  /** QUI-1360 — se abonó con saldo a favor del cliente: nadie recibió dinero. */
+  from_customer_credit?: boolean;
 }
 
 export interface Payment {

@@ -2032,7 +2032,7 @@
                       <dt class="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Abonos en Cartera</dt>
                       @for (abono of order()?.receivable_collections ?? []; track abono.id) {
                         <dd class="text-gray-900" data-testid="order-receivable-collection">
-                          {{ abono.amount | currency }} · {{ paymentCollectorLabel(abono) }}
+                          {{ abono.amount | currency }} · {{ receivableCollectionLabel(abono) }}
                         </dd>
                       }
                     </div>

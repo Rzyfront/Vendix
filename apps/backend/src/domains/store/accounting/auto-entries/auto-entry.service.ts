@@ -11478,7 +11478,7 @@ export class AutoEntryService {
     organization_id: number;
     order_id: number;
     order_number?: string | null;
-    returned_by?: 'cash' | 'bank_transfer';
+    returned_by?: 'cash' | 'bank_transfer' | 'original_payment';
     applied_to?: { ar_payment_id: number; order_number: string | null };
     customer?: AutoEntryThirdParty;
     user_id?: number;
@@ -11501,9 +11501,7 @@ export class AutoEntryService {
         data.organization_id,
         data.applied_to
           ? 'installment_payment.received.accounts_receivable'
-          : data.returned_by === 'bank_transfer'
-            ? 'refund.completed.bank_transfer'
-            : 'refund.completed.cash',
+          : `refund.completed.${data.returned_by ?? 'cash'}`,
         description,
         0,
         data.amount,

@@ -8,6 +8,7 @@ import {
   personName,
   receivableCollector,
 } from '../sellers/order-people.util';
+import { SURPLUS_ABONO_REFERENCE } from '../payments/utils/credit-payment-legs.util';
 import { readSellerCodePolicy } from '../sellers/pos-seller.util';
 import { findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
@@ -8339,6 +8340,7 @@ export class OrdersService {
         amount: true,
         payment_date: true,
         payment_method: true,
+        reference: true,
         created_by: true,
       },
       orderBy: { id: 'asc' },
@@ -8363,6 +8365,9 @@ export class OrdersService {
       collector: receivableCollector(
         row.created_by ? byId.get(row.created_by) : null,
       ),
+      // QUI-1360 — se abonó con saldo a favor: esa persona no recibió dinero.
+      from_customer_credit:
+        !row.payment_method && !!row.reference?.startsWith(SURPLUS_ABONO_REFERENCE),
     }));
   }
 

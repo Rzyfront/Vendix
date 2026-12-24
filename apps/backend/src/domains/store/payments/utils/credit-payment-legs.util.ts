@@ -156,6 +156,9 @@ export function creditUnappliedAmount(
 /** Clave de `payments.gateway_response` con lo que ya se hizo con el sobrante. */
 export const SURPLUS_RESOLUTIONS_KEY = 'surplus_resolutions';
 
+/** Referencia del abono hecho con un sobrante: ahí nadie recibió dinero. */
+export const SURPLUS_ABONO_REFERENCE = 'Saldo a favor · pago en línea #';
+
 /** QUI-1360 — salida de una parte del sobrante «Por conciliar» de un pago. */
 export interface SurplusResolution {
   /** `returned`: se le devolvió al cliente. `applied`: abonó una venta a crédito. */
@@ -185,7 +188,10 @@ export interface CreditSurplusResolvedEvent {
   user_id: number;
   /** Todo lo que el pago dejó sin aplicar al entrar: su asiento de entrada. */
   surplus_amount: number;
-  resolution: SurplusResolution;
+  /** `original_payment`: la pasarela devolvió el pago completo, con su sobrante. */
+  resolution: Omit<SurplusResolution, 'method'> & {
+    method?: SurplusResolution['method'] | 'original_payment';
+  };
 }
 
 export function readSurplusResolutions(
