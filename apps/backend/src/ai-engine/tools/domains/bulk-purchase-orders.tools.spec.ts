@@ -422,6 +422,34 @@ describe('create_purchase_orders', () => {
     expect(orders).toHaveLength(2);
   });
 
+  it.each([
+    ['de unidad', { purchase_uom: { code: 'bulto' }, purchase_factor: 25000 }],
+    ['cuánto trae la misma unidad', { purchase_uom: { code: 'kg' }, purchase_factor: 500 }],
+    ['a comprarse sin unidad', { purchase_uom: null, purchase_factor: 1 }],
+  ])('si el producto cambió %s tras la tarjeta, se aparta y no se pide', async (_n, change) => {
+    const kilo = { purchase_uom: { code: 'kg' }, purchase_factor: 1000 };
+    context.products[0] = product(1, { ...kilo, cost_price: 4 });
+    const { preview, signed } = await propose({
+      items: [
+        { product_id: 1, quantity: 5, unit_price: 4000 },
+        { product_id: 3, quantity: 2 },
+      ],
+    });
+    expect(preview.changes[1].to).toContain('Pedir 5 kg × $4.000');
+    Object.assign(context.products[0], change);
+    const answer = await run(signed);
+    expect(orders).toHaveLength(1);
+    expect(orders[0].dto.items.map((row: any) => row.product_id)).toEqual([3]);
+    expect(answer.apartados).toContain('Producto 1: cambió su unidad de compra');
+  });
+
+  it('una tarjeta firmada antes de este cambio, sin la unidad, sigue sirviendo', async () => {
+    const { signed } = await propose({ items: [{ product_id: 1, quantity: 5 }] });
+    const state = signed[APPROVED_STATE_ARG];
+    state.lines = state.lines.map((row: any[]) => row.slice(0, 6));
+    expect((await run(signed)).purchase_order_ids).toEqual([100]);
+  });
+
   it('si un proveedor falla, las demás órdenes quedan', async () => {
     const { signed } = await propose({ from_low_stock: true });
     const save = service.create.getMockImplementation();

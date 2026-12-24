@@ -61,6 +61,8 @@ interface PurchaseLine {
   /** En unidad de compra, como la pide la orden. */
   quantity: number;
   unit: string | null;
+  /** Cuántas unidades de inventario trae cada una. */
+  factor: number;
   /** Costo por unidad de compra, sin impuestos. */
   price: number;
   /** Los que se suman al costo; `null` = nadie los ha confirmado. */
@@ -108,13 +110,25 @@ interface WantedLine {
   taxes?: LineTax[] | null;
   available: number | null;
   needed: number | null;
+  /** La unidad que mostró la tarjeta: cantidad y costo solo valen en ella. */
+  signed?: { unit: string | null; factor: number };
 }
 
 /** Lo firmado: exactamente lo que se va a pedir y lo ya pedido al proponerlo. */
 interface ApprovedPurchase {
   location_id: number;
   lines: Array<
-    [number, number | null, number, number, number, LineTax[] | null]
+    [
+      product: number,
+      variant: number | null,
+      supplier: number,
+      quantity: number,
+      price: number,
+      taxes: LineTax[] | null,
+      // Faltan en una tarjeta firmada antes de que se guardaran.
+      unit?: string | null,
+      factor?: number,
+    ]
   >;
   on_order: Record<string, number[]>;
   /** Ya escrito y con tope: lo apartado puede ser miles. */
@@ -380,6 +394,7 @@ function planLine(
       label,
       quantity,
       unit: product.purchase_uom?.code ?? null,
+      factor,
       price: round4(price),
       taxes,
       referenceCost: net === null && taxes?.length !== 0,
@@ -451,6 +466,8 @@ export function createBulkPurchaseOrderTools(
             quantity,
             price,
             taxes,
+            unit,
+            factor,
           ]) => ({
             product_id,
             product_variant_id,
@@ -460,6 +477,8 @@ export function createBulkPurchaseOrderTools(
             taxes,
             available: null,
             needed: null,
+            ...(unit !== undefined &&
+              factor !== undefined && { signed: { unit, factor } }),
           }),
         )
       : items.map((item) => ({
@@ -561,6 +580,15 @@ export function createBulkPurchaseOrderTools(
         continue;
       }
       const { line, supplierId } = outcome;
+      const { signed } = row;
+      if (signed && (signed.unit !== line.unit || signed.factor !== line.factor)) {
+        plan.aside.push({
+          label: line.label,
+          reason:
+            'cambió su unidad de compra después de la propuesta: la cantidad y el costo ya no significan lo mismo',
+        });
+        continue;
+      }
       if ((times.get(wantedKey(row)) ?? 0) > 1) {
         if (!plan.aside.some((entry) => entry.label === line.label)) {
           plan.aside.push({
@@ -720,6 +748,8 @@ export function createBulkPurchaseOrderTools(
             line.quantity,
             line.price,
             line.taxes,
+            line.unit,
+            line.factor,
           ]),
         ),
         on_order: Object.fromEntries(
