@@ -40,11 +40,16 @@ import { ProductsService } from '../../products/services/products.service';
 
 // Auth
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { resolvePurchaseLayout } from '../../../../../core/utils/layout-mode.util';
 
 // POP Components
 import { PopProductSelectionComponent } from './components/pop-product-selection.component';
 import { PopCartComponent } from './components/pop-cart.component';
 import { PopHeaderComponent } from './components/pop-header.component';
+import { PopDocumentComponent } from './components/pop-document.component';
+import { PopDocumentHeaderComponent } from './components/pop-document-header.component';
+import { PopDocumentSearchComponent } from './components/pop-document-search.component';
 import { PopSupplierQuickCreateComponent } from './components/pop-supplier-quick-create.component';
 import { PopWarehouseQuickCreateComponent } from './components/pop-warehouse-quick-create.component';
 import { PopLotModalComponent } from './components/pop-lot-modal.component';
@@ -160,6 +165,9 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
     PopProductSelectionComponent,
     PopCartComponent,
     PopHeaderComponent,
+    PopDocumentComponent,
+    PopDocumentHeaderComponent,
+    PopDocumentSearchComponent,
     PopSupplierQuickCreateComponent,
     PopWarehouseQuickCreateComponent,
     PopLotModalComponent,
@@ -180,6 +188,37 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
       <div
         class="flex-1 flex flex-col bg-surface rounded-card shadow-card border border-border min-h-0 overflow-hidden"
       >
+        @if (tableLayout()) {
+          <!-- QUI-1224: la compra como documento — datos, buscador e ítems en tabla. -->
+          <div
+            class="flex-1 min-h-0 flex flex-col overflow-y-auto lg:overflow-hidden"
+            data-testid="purchase-document"
+          >
+            <app-pop-document-header
+              class="flex-none"
+              (openSupplierModal)="supplierModalOpen.set(true)"
+              (openWarehouseModal)="warehouseModalOpen.set(true)"
+              (configDone)="onConfigDone()"
+            ></app-pop-document-header>
+            <app-pop-document-search
+              class="flex-none px-4 py-3"
+              (productAddedToCart)="onProductAdded($event)"
+              (requestManualAdd)="onManualAddRequested()"
+              (bulkDataLoaded)="onBulkDataReceived($event)"
+              (scanInvoice)="showInvoiceScanner.set(true)"
+            ></app-pop-document-search>
+            <app-pop-document
+              class="flex-1 lg:min-h-0"
+              [readOnly]="readOnlyOrder()"
+              (codeScanned)="documentSearch()?.readCode($event)"
+              (saveDraft)="onSaveAsDraft()"
+              (submitOrder)="onSubmitOrder()"
+              (createAndReceive)="onCreateAndReceive()"
+              (requestLotConfig)="openLotModal($event)"
+              (requestItemConfig)="openItemConfigModal($event)"
+            ></app-pop-document>
+          </div>
+        } @else {
         <!-- Header (Supplier, Location, Dates) -->
         <app-pop-header
           class="flex-none border-b border-border"
@@ -220,11 +259,12 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
             </div>
           </div>
         </div>
+        }
       </div>
     </div>
 
     <!-- Mobile Footer -->
-    @if (isMobile()) {
+    @if (usesMobileCart()) {
       <app-pop-mobile-footer
         [cartSummary]="cartSummary()"
         [itemCount]="cartItemCount()"
@@ -238,7 +278,7 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
 
     <!-- Mobile Cart Modal -->
     <app-pop-cart-modal
-      [isOpen]="showCartModal() && isMobile()"
+      [isOpen]="showCartModal() && usesMobileCart()"
       [cartState]="cartState()"
       [supplierName]="selectedSupplierName()"
       [locationName]="selectedLocationName()"
@@ -549,6 +589,15 @@ export class PopComponent implements OnInit, OnDestroy {
   readonly readOnlyOrder = signal(false);
 
   isMobile = signal(false);
+  private readonly storeSettingsFacade = inject(StoreSettingsFacade);
+  /** QUI-1224: la tienda elige cómo se ve la compra; sin elegir, en tabla. */
+  readonly tableLayout = computed(
+    () => resolvePurchaseLayout(this.storeSettingsFacade.settings()?.inventory) === 'table',
+  );
+  /** El pie y la ventana del carrito en celular son de la vista gráfica. */
+  readonly usesMobileCart = computed(() => this.isMobile() && !this.tableLayout());
+  private readonly documentView = viewChild(PopDocumentComponent);
+  protected readonly documentSearch = viewChild(PopDocumentSearchComponent);
   showCartModal = signal(false);
   isProcessingOrder = signal(false);
 
@@ -899,6 +948,32 @@ export class PopComponent implements OnInit, OnDestroy {
   @HostListener('window:resize')
   onResize(): void {
     this.checkMobile();
+  }
+
+  /** QUI-1224 — comprar sin mouse en la vista en tabla. Con una ventana abierta manda la ventana. */
+  @HostListener('document:keydown', ['$event'])
+  onDocumentKeydown(event: KeyboardEvent): void {
+    if (!this.tableLayout() || event.defaultPrevented) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (document.querySelector('[data-vendix-modal-wrapper], [role="dialog"]')) return;
+    if (event.key === 'F2') {
+      event.preventDefault();
+      this.documentSearch()?.openPicker();
+      return;
+    }
+    if (this.documentView()?.handleShortcut(event)) {
+      event.preventDefault();
+      return;
+    }
+    // Sin un campo enfocado, lo que se teclea o lee el escáner va al buscador.
+    const target = event.target as HTMLElement | null;
+    if (
+      event.key.length === 1 &&
+      /^[\p{L}\p{N}]$/u.test(event.key) &&
+      !target?.closest?.('input, textarea, select, [contenteditable="true"]')
+    ) {
+      this.documentSearch()?.focusSearch();
+    }
   }
 
   private checkMobile(): void {
@@ -2149,7 +2224,7 @@ export class PopComponent implements OnInit, OnDestroy {
     const state = this.popCartService.currentState;
 
     if (state.items.length === 0) {
-      if (this.isMobile()) {
+      if (this.usesMobileCart()) {
         this.showCartModal.set(true);
       }
       this.toastService.warning(
@@ -2168,7 +2243,7 @@ export class PopComponent implements OnInit, OnDestroy {
     const state = this.popCartService.currentState;
 
     if (state.items.length === 0) {
-      if (this.isMobile()) {
+      if (this.usesMobileCart()) {
         this.showCartModal.set(true);
       }
       this.toastService.warning(
@@ -2390,9 +2465,11 @@ export class PopComponent implements OnInit, OnDestroy {
   onNavigateToSettings(): void {
     this.showOrderConfirmModal.set(false);
     // QUI-859: la ruta `/store/settings/general` no existe en el admin y caía
-    // al catch-all (dashboard). La configuración logística real vive en
-    // `/admin/settings/general/logistica`.
-    this.router.navigate(['/admin/settings/general/logistica']);
+    // al catch-all (dashboard). El costeo comparte pantalla y fragmento con
+    // Existencias: `ajuste` lo distingue (QUI-1228).
+    this.router.navigate(['/admin/settings/general/logistica'], {
+      queryParams: { ajuste: 'costeo-inventario' },
+    });
   }
 
   /**

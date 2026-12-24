@@ -434,7 +434,70 @@ export class EcommerceService {
     // Apply default values and sanitize
     const processedDto = this.applyDefaultValues(ecommerceDto);
 
-    // 1. Get current store_settings
+    let draft = await this.mergeStoredEcommerce(store_id, processedDto);
+
+    // The online logo makes the icon of the online store only: the panel has
+    // its own (QUI-1228, P4). An icon uploaded by the merchant is kept.
+    const inicio = draft.ecommerce.inicio;
+    const logo = inicio?.logo_url;
+    const panelIcon = draft.settings.branding?.favicon_url;
+    const canReplaceIcon = (icon?: string | null) =>
+      !icon || icon === panelIcon || GENERATED_FAVICON.test(icon);
+    if (logo && logo !== draft.storedLogo && canReplaceIcon(inicio?.favicon_url)) {
+      const faviconKey = await this.generateOnlineFavicon(store_id, logo);
+      // Making the icon takes a while: read again, so what another screen
+      // saved meanwhile is not undone by the write below.
+      draft = await this.mergeStoredEcommerce(store_id, processedDto);
+      const latest = draft.ecommerce.inicio;
+      if (faviconKey && latest && canReplaceIcon(latest.favicon_url)) {
+        latest.favicon_url = faviconKey;
+      }
+    }
+    const preparedEcommerce = draft.ecommerce;
+
+    // Save to store_settings.settings.ecommerce (single source of truth)
+    const updatedSettings = {
+      ...draft.settings,
+      // Keep store branding unchanged (no sync from ecommerce)
+      ecommerce: preparedEcommerce,
+    };
+
+    await this.prisma.store_settings.upsert({
+      where: { store_id },
+      update: {
+        settings: updatedSettings as any,
+        updated_at: new Date(),
+      },
+      create: {
+        store_id,
+        settings: updatedSettings as any,
+      },
+    });
+
+    // Ensure ecommerce domain exists (for hostname only, no config duplication)
+    let domain = await this.prisma.domain_settings.findFirst({
+      where: { store_id, domain_type: 'ecommerce' },
+    });
+
+    if (!domain) {
+      domain = await this.createEcommerceDomain(store_id, appType);
+    } else {
+      // Update app_type if needed (no config update)
+      await this.prisma.domain_settings.updateMany({
+        where: { id: domain.id, store_id, domain_type: 'ecommerce' },
+        data: { app_type: appType, updated_at: new Date() },
+      });
+    }
+
+    return preparedEcommerce;
+  }
+
+  /** The stored settings, and their ecommerce block with the request applied. */
+  private async mergeStoredEcommerce(
+    store_id: number,
+    processedDto: ReturnType<EcommerceService['applyDefaultValues']>,
+  ) {
+    // Read now, not earlier: the whole row is written back.
     const storeSettings = await this.findStoreSettings(store_id);
     const currentSettings = mergeStoreSettingsWithDefaults(
       storeSettings?.settings,
@@ -447,7 +510,7 @@ export class EcommerceService {
       legacyEcommerce ||
       ({} as Partial<EcommerceSettings>);
 
-    // 2. Merge with existing ecommerce config
+    // Merge with existing ecommerce config
     const mergedEcommerce: EcommerceSettings = {
       ...existingEcommerce,
       ...processedDto,
@@ -478,64 +541,12 @@ export class EcommerceService {
       footer: processedDto.footer ?? existingEcommerce.footer,
     } as EcommerceSettings;
 
-    // 3. Sanitize URLs to S3 keys before storage
-    const preparedEcommerce = this.prepareEcommerceForStorage(mergedEcommerce);
-
-    // 4. Check if logo changed for favicon generation
-    const logoChanged =
-      preparedEcommerce.inicio?.logo_url &&
-      preparedEcommerce.inicio.logo_url !== existingEcommerce.inicio?.logo_url;
-
-    // The online logo makes the icon of the online store only: the panel has
-    // its own (QUI-1228, P4). An icon uploaded by the merchant is kept.
-    const currentFavicon = preparedEcommerce.inicio?.favicon_url;
-    if (
-      logoChanged &&
-      preparedEcommerce.inicio?.logo_url &&
-      (!currentFavicon || GENERATED_FAVICON.test(currentFavicon))
-    ) {
-      const faviconKey = await this.generateOnlineFavicon(
-        store_id,
-        preparedEcommerce.inicio.logo_url,
-      );
-      if (faviconKey) preparedEcommerce.inicio.favicon_url = faviconKey;
-    }
-
-    // 5. Save to store_settings.settings.ecommerce (single source of truth)
-    const updatedSettings = {
-      ...currentSettings,
-      // Keep store branding unchanged (no sync from ecommerce)
-      ecommerce: preparedEcommerce,
+    // Sanitize URLs to S3 keys before storage
+    return {
+      settings: currentSettings,
+      ecommerce: this.prepareEcommerceForStorage(mergedEcommerce),
+      storedLogo: existingEcommerce.inicio?.logo_url,
     };
-
-    await this.prisma.store_settings.upsert({
-      where: { store_id },
-      update: {
-        settings: updatedSettings as any,
-        updated_at: new Date(),
-      },
-      create: {
-        store_id,
-        settings: updatedSettings as any,
-      },
-    });
-
-    // 6. Ensure ecommerce domain exists (for hostname only, no config duplication)
-    let domain = await this.prisma.domain_settings.findFirst({
-      where: { store_id, domain_type: 'ecommerce' },
-    });
-
-    if (!domain) {
-      domain = await this.createEcommerceDomain(store_id, appType);
-    } else {
-      // Update app_type if needed (no config update)
-      await this.prisma.domain_settings.updateMany({
-        where: { id: domain.id, store_id, domain_type: 'ecommerce' },
-        data: { app_type: appType, updated_at: new Date() },
-      });
-    }
-
-    return preparedEcommerce;
   }
 
   /**

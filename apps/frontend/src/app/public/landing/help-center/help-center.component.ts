@@ -92,14 +92,14 @@ export const HELP_CENTER_FAQS: FaqItem[] = [
     category: 'online-store',
     question: '¿Puedo usar mi propio dominio?',
     answer:
-      'Sí. En Configuración → Dominios agrega tu dominio (ej. mitienda.com). Vendix te indica los registros DNS que debes crear en tu proveedor de dominio y el certificado SSL se emite automáticamente.',
+      'Sí. En Configuración → Legal y dominios agrega tu dominio (ej. mitienda.com). Vendix te indica los registros DNS que debes crear en tu proveedor de dominio y el certificado SSL se emite automáticamente.',
   },
   {
     id: 'store-3',
     category: 'online-store',
     question: '¿Qué métodos de pago aceptan?',
     answer:
-      'Con Wompi puedes recibir tarjetas débito y crédito, PSE, Nequi, Daviplata y Bancolombia. También puedes ofrecer efectivo, transferencia bancaria, datáfono y pago contra entrega. Actívalos en Configuración → Métodos de Pago; las pasarelas requieren tus credenciales.',
+      'Con Wompi puedes recibir tarjetas débito y crédito, PSE, Nequi, Daviplata y Bancolombia. También puedes ofrecer efectivo, transferencia bancaria, datáfono y pago contra entrega. Actívalos en Configuración → Métodos de pago; las pasarelas requieren tus credenciales.',
   },
   {
     id: 'store-4',
@@ -224,7 +224,7 @@ export const HELP_CENTER_FAQS: FaqItem[] = [
     category: 'users',
     question: '¿Cómo creo un usuario y asigno permisos?',
     answer:
-      'En Configuración → Usuarios crea el usuario con su nombre, correo, contraseña y rol. Los permisos del rol aplican de inmediato.',
+      'En Configuración → Equipo y acceso → Usuarios crea el usuario con su nombre, correo, contraseña y rol. Los permisos del rol aplican de inmediato.',
   },
   {
     id: 'usr-2',
@@ -238,7 +238,7 @@ export const HELP_CENTER_FAQS: FaqItem[] = [
     category: 'users',
     question: '¿Puedo crear roles personalizados?',
     answer:
-      'Sí. En Configuración → Roles crea un rol con su nombre y selecciona los permisos que tendrá. Útil para casos especiales como contador o auditor.',
+      'Sí. En Configuración → Equipo y acceso → Roles crea un rol con su nombre y selecciona los permisos que tendrá. Útil para casos especiales como contador o auditor.',
   },
   {
     id: 'usr-4',

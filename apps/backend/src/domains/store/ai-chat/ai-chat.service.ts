@@ -2827,7 +2827,7 @@ export class AIChatService {
       if (settings?.vex?.enabled !== true) {
         throw new VendixHttpException(
           ErrorCodes.AI_AGENT_004,
-          'Vex está desactivado para esta tienda. Un propietario o administrador puede volver a activarlo en Configuración → Agentes IA, pestaña Vex.',
+          'Vex está desactivado para esta tienda. Un propietario o administrador puede volver a activarlo en Configuración → Inteligencia artificial.',
         );
       }
     }

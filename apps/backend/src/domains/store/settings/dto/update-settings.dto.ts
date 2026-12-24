@@ -19,6 +19,7 @@ import {
   FontsSettingsDto,
   PublicationSettingsDto,
   OperationsSettingsDto,
+  CarrierSettingsDto,
   DispatchSettingsDto,
   RestaurantSettingsDto,
   HospitalitySettingsDto,
@@ -171,6 +172,12 @@ export class UpdateSettingsDto {
   @ValidateNested()
   @Type(() => DispatchSettingsDto)
   dispatch?: DispatchSettingsDto;
+
+  @ApiProperty({ type: CarrierSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CarrierSettingsDto)
+  carrier?: CarrierSettingsDto;
 
   @ApiProperty({ type: RestaurantSettingsDto, required: false })
   @IsOptional()

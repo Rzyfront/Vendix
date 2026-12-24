@@ -45,6 +45,14 @@ const TIMEZONES: readonly SettingChoiceOption[] = [
   'America/New_York', 'America/Chicago', 'America/Los_Angeles', 'Europe/Madrid', 'Europe/London',
 ].map((value) => ({ value, label: value }));
 
+/** What each type of store takes out of the menu (`MenuFilterService`). */
+const HIDDEN_BY_TYPE: Readonly<Record<string, string>> = {
+  online: 'Quita del menú Punto de venta y Cajas',
+  physical: 'Quita del menú Tienda en línea',
+  popup: 'Quita del menú Tienda en línea',
+  kiosko: 'Quita del menú Tienda en línea',
+};
+
 /** The options plus the saved value when it is none of them, so it never looks empty. */
 function withCurrent(options: readonly SettingChoiceOption[], current: string): readonly SettingChoiceOption[] {
   return !current || options.some(({ value }) => value === current)
@@ -123,6 +131,10 @@ export class StoreDataEditor {
         { value: 'popup', label: 'Tienda Pop-up' },
         { value: 'kiosko', label: 'Kiosco' },
       ],
+      warning: ({ value, saved }) => {
+        const hidden = HIDDEN_BY_TYPE[value('general.store_type', 'physical')] ?? '';
+        return hidden === HIDDEN_BY_TYPE[saved('general.store_type', 'physical')] ? '' : hidden;
+      },
     },
   ];
   private readonly currencies = signal(FALLBACK_CURRENCIES);

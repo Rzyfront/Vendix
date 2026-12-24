@@ -191,7 +191,7 @@ export function agentStatusReason(
     case 'off_by_plan':
       return `El plan de la tienda no incluye ${label}.`;
     case 'off_by_store':
-      return `La tienda apagó ${label} en Ajustes → Agentes IA.`;
+      return `La tienda apagó ${label} en Configuración → Inteligencia artificial.`;
     default:
       return null;
   }
@@ -625,7 +625,7 @@ export class AgentRuntimeConfigService {
         store_enabled,
         reason:
           agentKey === 'vexi' && state === 'off_by_store'
-            ? 'La tienda no ha publicado a Vexi en sus apps públicas (Ajustes → Agentes IA).'
+            ? 'La tienda no ha publicado a Vexi en sus apps públicas (Configuración → Inteligencia artificial).'
             : agentStatusReason(state, label, resolved.state),
       };
     });

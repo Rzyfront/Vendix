@@ -75,4 +75,33 @@ describe('Comercio electrónico · reglas', () => {
       'cart.cart_expiration_hours', 'catalog.products_per_page', 'checkout.cross_sell.max_items',
     ]);
   });
+
+  it('al encender WhatsApp, un número guardado sin +57 lo recibe y no pide confirmarlo', () => {
+    const stored = readRules({ checkout: { whatsapp_checkout: false, whatsapp_number: '3001234567' } });
+    const on = edit(stored, { 'checkout.whatsapp_checkout': true });
+    expect(ruleErrors(stored, on, '')).toEqual({});
+    expect(rulesPayload(stored, on)).toEqual({
+      checkout: { whatsapp_checkout: true, whatsapp_number: '+573001234567' },
+    });
+  });
+
+  it('las sugerencias piden de dónde salir, sin bloquear a quien ya las tenía vacías', () => {
+    const stored = readRules({});
+    const on = edit(stored, { 'checkout.cross_sell.enabled': true });
+    expect(ruleErrors(stored, on, '')['checkout.cross_sell.category_ids']).toBeTruthy();
+    expect(ruleErrors(stored, edit(on, { 'checkout.cross_sell.product_ids': [7] }), '')).toEqual({});
+    const old = readRules({ checkout: { cross_sell: { enabled: true } } });
+    expect(ruleErrors(old, edit(old, { 'catalog.show_variants': false }), '')).toEqual({});
+  });
+
+  it('las sugerencias respetan los topes del servidor', () => {
+    const stored = readRules({ checkout: { cross_sell: { enabled: true, category_ids: [1] } } });
+    const many = (count: number): number[] => Array.from({ length: count }, (_, index) => index + 1);
+    const errors = ruleErrors(
+      stored,
+      edit(stored, { 'checkout.cross_sell.category_ids': many(51), 'checkout.cross_sell.product_ids': many(101) }),
+      '',
+    );
+    expect(Object.keys(errors).sort()).toEqual(['checkout.cross_sell.category_ids', 'checkout.cross_sell.product_ids']);
+  });
 });
