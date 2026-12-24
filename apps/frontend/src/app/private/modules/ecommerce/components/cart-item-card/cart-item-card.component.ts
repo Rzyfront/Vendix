@@ -19,6 +19,8 @@ import {
 } from '../../../../../shared/pipes/currency';
 import { CartService } from '../../services/cart.service';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 /**
  * Shape of `cart.per_product_tier_ladder` as emitted by the backend from
@@ -69,6 +71,7 @@ type CartWithTierLadder = Cart & {
   selector: 'app-cart-item-card',
   standalone: true,
   imports: [
+    AppImageDirective,
     CommonModule,
     IconComponent,
     ButtonComponent,
@@ -87,9 +90,11 @@ type CartWithTierLadder = Cart & {
       <div class="ci-image">
         @if (item().product.image_url) {
           <img
-            [src]="item().product.image_url"
+            [appImage]="item().product.image_url"
+            [imageSizes]="item().product.image_url_sizes"
+            [display]="thumbDisplay"
+            [coverRatio]="1"
             [alt]="item().product.name"
-            loading="lazy"
           />
         } @else {
           <div class="no-image">
@@ -504,6 +509,7 @@ type CartWithTierLadder = Cart & {
   ],
 })
 export class CartItemCardComponent {
+  protected readonly thumbDisplay = IMAGE_DISPLAY.thumb;
   /** The cart line this card renders. */
   readonly item = input.required<CartItem>();
   /** When true, dims the card and blocks interaction during a pending update. */

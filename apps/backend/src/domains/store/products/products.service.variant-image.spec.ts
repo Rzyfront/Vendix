@@ -414,3 +414,26 @@ describe('ProductsService.removeImage — defensa en profundidad S3', () => {
     expect(service.s3Service.deleteFile).not.toHaveBeenCalled();
   });
 });
+
+describe('ProductsService — foto de variante ya subida desde el editor', () => {
+  const service = Object.create(ProductsService.prototype) as any;
+  const mine = `organizations/acme-1/stores/tienda-${STORE_ID}/products/1-roja.webp`;
+
+  it('acepta la clave de una foto de esta tienda sin volver a subirla', async () => {
+    service.s3Service = { uploadBase64: jest.fn() };
+    expect(await service.storeVariantImage(mine, 'camisa-variant-7', STORE_ID)).toBe(mine);
+    expect(service.s3Service.uploadBase64).not.toHaveBeenCalled();
+  });
+
+  it('conserva la actual con un enlace firmado, y rechaza otra tienda u otra carpeta', () => {
+    for (const value of [
+      undefined,
+      null,
+      `https://b.s3.amazonaws.com/${mine}?X-Amz-Signature=1`,
+      mine.replace(`tienda-${STORE_ID}`, 'otra-99'),
+      mine.replace('/products/', '/receipts/'),
+    ]) {
+      expect(service.isNewVariantImage(value, STORE_ID)).toBe(false);
+    }
+  });
+});

@@ -46,6 +46,8 @@ import {
 } from '@common/validators/bulk-validation.util';
 import { json, urlencoded } from 'express';
 import { requestIdMiddleware } from '@common/middleware/request-id.middleware';
+import { createHttpCompression } from '@common/middleware/http-compression.middleware';
+import { CORS_PREFLIGHT_MAX_AGE_SECONDS } from './common/cors/cors-preflight.constant';
 import { Server } from 'http';
 
 /**
@@ -220,6 +222,12 @@ async function bootstrapApi(role: VendixProcessRole) {
   // body-parser o de un guard — devuelva su propio `request_id` y la cabecera
   // `X-Request-Id` coincidente.
   app.use(requestIdMiddleware);
+
+  // Respuestas comprimidas (la carta baja de ~143 kB a ~15 kB). Va antes de los
+  // handlers para envolver su `res`; excluye SSE y se apaga con
+  // `HTTP_COMPRESSION=off`.
+  const httpCompression = createHttpCompression();
+  if (httpCompression) app.use(httpCompression);
 
   // Increase payload limit for base64 images
   // Public reception webhooks authenticate the exact raw byte sequence before
@@ -441,6 +449,7 @@ async function bootstrapApi(role: VendixProcessRole) {
         });
     },
     credentials: true,
+    maxAge: CORS_PREFLIGHT_MAX_AGE_SECONDS,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
       'Accept',

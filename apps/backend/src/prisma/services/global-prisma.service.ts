@@ -43,6 +43,16 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.api_v1_payroll_documents;
   }
 
+  /** Copias públicas de imágenes: se consultan por ruta de S3, sin tienda. */
+  get public_image_sizes() {
+    return this.baseClient.public_image_sizes;
+  }
+
+  /** Fotos subidas y aún sin guardar: la limpieza nocturna las revisa. */
+  get unsaved_image_uploads() {
+    return this.baseClient.unsaved_image_uploads;
+  }
+
   get suppliers() {
     return this.baseClient.suppliers;
   }

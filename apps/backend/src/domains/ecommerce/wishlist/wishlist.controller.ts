@@ -6,12 +6,15 @@ import {
   Body,
   Param,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { WishlistService } from './wishlist.service';
 import { AddToWishlistDto } from './dto/wishlist.dto';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 @Controller('ecommerce/wishlist')
+@UseInterceptors(ImageSizesInterceptor)
 @UseGuards(JwtAuthGuard)
 export class WishlistController {
   constructor(private readonly wishlist_service: WishlistService) {}

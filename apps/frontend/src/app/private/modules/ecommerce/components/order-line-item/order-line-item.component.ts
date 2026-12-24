@@ -17,10 +17,16 @@ import {
   CurrencyPipe,
   CurrencyFormatService,
 } from '../../../../../shared/pipes/currency';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY, ImageSizes } from '../../../../../shared/utils/image-sizes.util';
 
 /** Modelo neutro de una línea de pedido/carrito para presentación. */
 export interface OrderLineItemView {
   image?: string | null;
+  /** Tamaños livianos de `image`, si existen. */
+  imageSizes?: ImageSizes | null;
+  /** Miniatura de `image`; si falta o no carga, se ve la completa. */
+  thumbnail?: string | null;
   title: string;
   variantLabel?: string | null;
   sku?: string | null;
@@ -117,6 +123,8 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
 
   return {
     image: item.product.image_url,
+    imageSizes: item.product.image_url_sizes ?? null,
+    thumbnail: item.product.thumbnail_url ?? null,
     title: item.product.name,
     variantLabel,
     sku: item.variant?.sku || item.product.sku || null,
@@ -149,7 +157,7 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
 @Component({
   selector: 'app-order-line-item',
   standalone: true,
-  imports: [IconComponent, CurrencyPipe],
+  imports: [AppImageDirective, IconComponent, CurrencyPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block min-w-0' },
   template: `
@@ -174,9 +182,11 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
       >
         @if (item().image) {
           <img
-            [src]="item().image"
+            [appImage]="item().image"
+            [imageSizes]="item().imageSizes"
+            [thumbnail]="item().thumbnail"
+            [display]="thumbDisplay"
             [alt]="item().title"
-            loading="lazy"
             class="absolute inset-0 h-full w-full object-cover"
           />
         } @else {
@@ -388,6 +398,7 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
   `,
 })
 export class OrderLineItemComponent {
+  protected readonly thumbDisplay = IMAGE_DISPLAY.thumb;
   readonly item = input.required<OrderLineItemView>();
   readonly mode = input<'editable' | 'readonly'>('readonly');
   readonly updating = input<boolean>(false);

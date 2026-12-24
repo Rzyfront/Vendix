@@ -40,6 +40,16 @@ export function withoutStoreFolderSlugs(key: string): string {
 }
 
 /**
+ * Original privado de buena calidad que acompaña a una imagen pública (misma
+ * carpeta, como `thumb_`). De él salen los tamaños; nunca se entrega.
+ */
+export const ORIGINAL_IMAGE_PREFIX = 'original_';
+
+export function originalImageKey(key: string): string {
+  return key.replace(/[^/]+$/, `${ORIGINAL_IMAGE_PREFIX}$&`);
+}
+
+/**
  * Interface for organization data needed to build S3 paths
  */
 export interface S3OrgContext {

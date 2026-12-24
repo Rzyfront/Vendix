@@ -59,6 +59,7 @@ import {
   ProductState,
   ProductVariant,
 } from '../../../products/interfaces/product.interface';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /** Línea del borrador local. `existing` es la fila persistida (null si es nueva). */
 export interface OrderItemDraftLine {
@@ -168,6 +169,7 @@ function variantLabelOf(raw: unknown): string {
   selector: 'app-order-items-edit-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     FormsModule,
     ModalComponent,
     ButtonComponent,

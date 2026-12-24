@@ -5,6 +5,7 @@ import {
   IconComponent,
 } from '../../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 /** Estado de la línea: color y rótulo fijos, con ticket y tiempo si pasó por cocina. */
 export interface TableItemLineStatus {
@@ -76,7 +77,7 @@ export interface TableItemLineRemove {
 @Component({
   selector: 'app-table-item-line',
   standalone: true,
-  imports: [BadgeComponent, IconComponent, CurrencyPipe],
+  imports: [AppImageDirective, BadgeComponent, IconComponent, CurrencyPipe],
   templateUrl: './table-item-line.component.html',
   styleUrl: './table-item-line.component.scss',
   host: { 'data-ui-dense': '' },

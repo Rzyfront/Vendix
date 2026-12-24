@@ -12,6 +12,7 @@ import { FormsModule } from '@angular/forms';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import { QuantityControlComponent } from '../../../../../../shared/components/quantity-control/quantity-control.component';
@@ -116,6 +117,7 @@ function ownsCode(
   selector: 'app-pop-document-search',
   standalone: true,
   imports: [
+    AppImageDirective,
     ButtonComponent,
     CurrencyPipe,
     FormsModule,
@@ -274,7 +276,8 @@ function ownsCode(
                   <span class="picker__photo" role="cell">
                     @if (product.image_url) {
                       <img
-                        [src]="product.image_url"
+                        [appImage]="product.image_url"
+                        display="36px"
                         [alt]="product.name"
                         loading="lazy"
                         (error)="onImageError($event)"

@@ -493,6 +493,7 @@ export class BrandsService {
       const result = await this.s3Service.uploadImage(file, key, {
         generateThumbnail: true,
         context: ImageContext.LOGO,
+        unsaved: true,
       });
       const signedUrl = await this.s3Service.getPresignedUrl(result.key);
 

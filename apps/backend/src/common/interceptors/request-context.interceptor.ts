@@ -51,6 +51,7 @@ export class RequestContextInterceptor implements NestInterceptor {
         ? inboundRequestId
         : crypto.randomUUID());
     contextObj.request_id = requestId;
+    if (req.headers.authorization) contextObj.has_credentials = true;
     try {
       res.setHeader('X-Request-Id', requestId);
     } catch {

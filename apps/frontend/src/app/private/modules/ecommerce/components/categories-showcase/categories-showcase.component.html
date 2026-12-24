@@ -69,10 +69,12 @@
           >
             @if (category.image_url) {
               <img
-                [src]="category.image_url"
+                [appImage]="category.image_url"
+                [imageSizes]="category.image_url_sizes"
+                [display]="cardDisplay"
+                [coverRatio]="1"
                 [alt]="category.name"
                 class="category-image"
-                loading="lazy"
               />
             } @else {
               <div class="category-placeholder">

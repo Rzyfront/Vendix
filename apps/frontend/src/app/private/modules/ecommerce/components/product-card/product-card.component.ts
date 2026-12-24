@@ -38,11 +38,14 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ADD_TO_ORDER_LABEL } from '../../services/store-ui.service';
 import { ProductQuickViewModalComponent } from '../product-quick-view-modal/product-quick-view-modal.component';
 import { ViewFocusDirective } from '../../directives/view-focus.directive';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 @Component({
   selector: 'app-product-card',
   standalone: true,
   imports: [
+    AppImageDirective,
     RouterModule,
     IconComponent,
     CurrencyPipe,
@@ -68,7 +71,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       ></button>
       <div class="product-image">
         @if (product().image_url) {
-          <img [src]="product().image_url" [alt]="product().name" loading="lazy">
+          <img [appImage]="product().image_url" [imageSizes]="product().image_url_sizes" [display]="cardDisplay" [alt]="product().name">
         } @else {
           <div class="no-image">
             <app-icon name="image" [size]="24" class="text-muted"></app-icon>
@@ -841,6 +844,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
   `],
 })
 export class ProductCardComponent {
+  protected readonly cardDisplay = IMAGE_DISPLAY.card;
   readonly product = input.required<EcommerceProduct>();
   /** Service duration in its unit: "45 min", "4 horas", "1 día". */
   readonly durationLabel = computed(() =>

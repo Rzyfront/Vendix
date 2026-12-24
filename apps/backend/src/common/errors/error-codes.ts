@@ -584,6 +584,11 @@ export const ErrorCodes = {
     httpStatus: 502,
     devMessage: 'File upload failed',
   },
+  UPLOAD_IMAGE_UNREADABLE_001: {
+    code: 'UPLOAD_IMAGE_UNREADABLE_001',
+    httpStatus: 422,
+    devMessage: 'Image is damaged or its format cannot be read',
+  },
   UPLOAD_REMOTE_URL_001: {
     code: 'UPLOAD_REMOTE_URL_001',
     httpStatus: 400,
@@ -7163,6 +7168,11 @@ export const ErrorCodes = {
     code: 'BULK_IMG_SESSION_EXPIRED',
     httpStatus: 404,
     devMessage: 'Analysis session not found or expired',
+  },
+  BULK_IMG_IN_PROGRESS: {
+    code: 'BULK_IMG_IN_PROGRESS',
+    httpStatus: 409,
+    devMessage: 'Another part of this image upload session is still running',
   },
   BULK_IMG_FORMAT_INVALID: {
     code: 'BULK_IMG_FORMAT_INVALID',

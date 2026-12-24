@@ -44,6 +44,7 @@ import {
   FormulaStatus,
 } from '../../../interfaces';
 import { ManufacturingFormulasService } from '../../../services';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 type StatusFilter = 'all' | FormulaStatus;
 
@@ -58,6 +59,7 @@ interface FormulaRow extends Formula {
   selector: 'app-formulas-list-page',
   standalone: true,
   imports: [
+    AppImageDirective,
     StickyHeaderComponent,
     CardComponent,
     IconComponent,

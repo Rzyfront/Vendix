@@ -12,7 +12,10 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Meta } from '@angular/platform-browser';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { BadgeComponent, ButtonComponent, IconComponent, StationDepositLegendComponent } from '../../shared/components';
+import { BadgeComponent } from '../../shared/components/badge/badge.component';
+import { ButtonComponent } from '../../shared/components/button/button.component';
+import { IconComponent } from '../../shared/components/icon/icon.component';
+import { StationDepositLegendComponent } from '../../shared/components/station-deposit-legend/station-deposit-legend.component';
 import { CurrencyFormatService } from '../../shared/pipes/currency';
 import { formatStoreDateTime } from '../../shared/utils/date.util';
 import { stationDepositLegend } from '../../shared/utils/station-deposit-legend.util';

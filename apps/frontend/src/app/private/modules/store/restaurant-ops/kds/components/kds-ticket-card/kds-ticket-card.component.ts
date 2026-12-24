@@ -37,6 +37,7 @@ import {
   KitchenTicket,
   KitchenTicketItem,
 } from '../../interfaces';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 /**
  * Single KDS ticket card — shows the order id, optional table id,
@@ -56,6 +57,7 @@ import {
   selector: 'app-kds-ticket-card',
   standalone: true,
   imports: [
+    AppImageDirective,
     CommonModule,
     ButtonComponent,
     BadgeComponent,

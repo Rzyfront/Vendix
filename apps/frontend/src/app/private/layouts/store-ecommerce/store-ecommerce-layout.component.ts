@@ -64,6 +64,9 @@ import {
   sellsOnlineProductOptions,
 } from '../../modules/ecommerce/utils/online-product-options.util';
 import { EcommerceProductOptionsService } from '../../modules/ecommerce/services/ecommerce-product-options.service';
+import { AppImageDirective } from '../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY, ImageSizes, LOGO_WIDTH } from '../../../shared/utils/image-sizes.util';
+import { resolveStorefrontLogoSizes } from '../../modules/ecommerce/utils/slider-profile-logo.util';
 
 // Footer types (matching backend interfaces)
 interface FooterStoreInfo {
@@ -114,6 +117,7 @@ interface FooterSettings {
   selector: 'app-store-ecommerce-layout',
   standalone: true,
   imports: [
+    AppImageDirective,
     RouterModule,
     SearchAutocompleteComponent,
     TableWelcomeWizardComponent,
@@ -150,6 +154,9 @@ export class StoreEcommerceLayoutComponent {
     this.capitalizeFirst(this.store_name()),
   );
   readonly store_logo = signal<string | null>(null);
+  readonly store_logo_sizes = signal<ImageSizes | null>(null);
+  protected readonly logoWidth = LOGO_WIDTH;
+  protected readonly thumbDisplay = IMAGE_DISPLAY.thumb;
   readonly show_user_menu = signal(false);
   readonly show_mobile_menu = signal(false);
   readonly is_auth_modal_open = signal(false);
@@ -449,6 +456,9 @@ export class StoreEcommerceLayoutComponent {
 
         const customConfig = domainConfig.customConfig || {};
         const ecommerceConfig = customConfig.ecommerce || {};
+        // La barra de filtros ocupa su lugar desde el primer pintado; la
+        // configuración pública la confirma o la apaga al llegar.
+        if (quickFiltersEnabled(customConfig)) this.quick_filters_enabled.set(true);
         const tenantConfig =
           this.domain_service.getCurrentTenantConfig() || ({} as any);
 
@@ -475,6 +485,9 @@ export class StoreEcommerceLayoutComponent {
 
         this.store_logo.set(
           storeLogo || inicioLogo || brandingLogo || tenantLogo || 'vlogomono.png',
+        );
+        this.store_logo_sizes.set(
+          resolveStorefrontLogoSizes(this.store_logo(), domainConfig),
         );
 
         if (ecommerceConfig.footer) {

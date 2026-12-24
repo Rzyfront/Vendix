@@ -4,7 +4,9 @@
   <header class="flex items-start gap-3">
     @if (mainImage(); as image) {
       <img
-        [src]="image"
+        [appImage]="image"
+        display="112px"
+        [coverRatio]="1"
         [alt]="'Foto de ' + product().name"
         class="h-24 w-24 sm:h-28 sm:w-28 shrink-0 rounded-2xl object-cover border border-border bg-surface-secondary"
         loading="lazy"
@@ -62,7 +64,8 @@
     <div class="flex items-center gap-1.5 overflow-x-auto">
       @for (image of gallery(); track image.image_url) {
         <img
-          [src]="image.image_url"
+          [appImage]="image.image_url"
+          display="112px"
           [alt]="image.alt_text || ('Foto adicional de ' + product().name)"
           class="h-12 w-12 shrink-0 rounded-xl object-cover border border-border bg-surface-secondary"
           loading="lazy"
@@ -101,7 +104,8 @@
             <li class="flex items-center gap-2 px-2 py-1.5 bg-surface">
               @if (item.image) {
                 <img
-                  [src]="item.image"
+                  [appImage]="item.image"
+                  display="112px"
                   [alt]="'Foto de ' + item.name"
                   class="h-7 w-7 shrink-0 rounded-md object-cover border border-border bg-surface-secondary"
                   loading="lazy"

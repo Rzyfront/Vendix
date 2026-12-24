@@ -10,6 +10,8 @@ import { AppPageViewComponent } from '../app-page/app-page-view.component';
 import { AppPageFacts, blockConditionsMet } from '../app-page/app-page-conditions';
 import type { AppStayFacts } from '../app-page/app-page-stay';
 import { ProductComplementsComponent } from '../product-page/components/product-complements.component';
+import { AppImageDirective } from '../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../shared/utils/image-sizes.util';
 
 /** A room type the editor's preview lists in place of the PMS engine. */
 export interface BookingPreviewRoom {
@@ -36,7 +38,7 @@ export interface BookingPreviewRoom {
 @Component({
   selector: 'app-booking-page-home-view',
   standalone: true,
-  imports: [HotelSearchComponent, IconComponent, ProductComplementsComponent, AppPageViewComponent],
+  imports: [AppImageDirective, HotelSearchComponent, IconComponent, ProductComplementsComponent, AppPageViewComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -62,7 +64,7 @@ export interface BookingPreviewRoom {
               <article class="overflow-hidden rounded-xl border border-border bg-surface">
                 <div class="aspect-video bg-surface-secondary">
                   @if (room.image_url) {
-                    <img [src]="room.image_url" [alt]="room.name" class="h-full w-full object-cover" />
+                    <img [appImage]="room.image_url" [display]="IMAGE_DISPLAY.card" [coverRatio]="16 / 9" [alt]="room.name" class="h-full w-full object-cover" />
                   }
                 </div>
                 <div class="p-3">
@@ -112,7 +114,7 @@ export interface BookingPreviewRoom {
                 <article class="overflow-hidden rounded-xl border border-border bg-surface">
                   <div class="aspect-square bg-surface-secondary">
                     @if (item.image_url) {
-                      <img [src]="item.image_url" [alt]="item.name" class="h-full w-full object-cover" />
+                      <img [appImage]="item.image_url" [display]="IMAGE_DISPLAY.card" [coverRatio]="1" [alt]="item.name" class="h-full w-full object-cover" />
                     }
                   </div>
                   <p class="truncate px-3 py-2 text-sm font-medium text-text-primary">{{ item.name }}</p>
@@ -128,6 +130,8 @@ export interface BookingPreviewRoom {
   `,
 })
 export class BookingPageHomeViewComponent {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   readonly productIds = input<number[]>([]);
   /** The owner's own page; `null` keeps the page exactly as it was (apps-f2 S5). */
   readonly page = input<AppPageDocument | null>(null);

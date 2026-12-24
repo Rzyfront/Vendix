@@ -33,6 +33,7 @@ import { DispatchNoteWizardService } from '../../services/dispatch-note-wizard.s
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { WizardStepSectionComponent } from './wizard-step-section.component';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /**
  * Fused "Ítems y bodega" step for the customer_delivery flow (step index 2).
@@ -62,6 +63,7 @@ import { WizardStepSectionComponent } from './wizard-step-section.component';
   selector: 'app-dispatch-wizard-order-items-step',
   standalone: true,
   imports: [
+    AppImageDirective,
     CurrencyPipe,
     EmptyStateComponent,
     FormsModule,
@@ -127,7 +129,8 @@ import { WizardStepSectionComponent } from './wizard-step-section.component';
                 >
                   @if (item.product_image_url) {
                     <img
-                      [src]="item.product_image_url"
+                      [appImage]="item.product_image_url"
+                      display="112px"
                       [alt]="item.product_name"
                       class="w-full h-full object-cover"
                     />

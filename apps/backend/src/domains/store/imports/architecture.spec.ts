@@ -821,6 +821,9 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/support/tickets/tickets.controller.ts#TicketsController.update':
     SINGLE_RECORD,
+  // Convierte una sola foto para verla; no guarda nada.
+  'upload/upload.controller.ts#UploadController.getImagePreview':
+    MEDIA_OR_ATTACHMENT,
   'upload/upload.controller.ts#UploadController.uploadFile':
     MEDIA_OR_ATTACHMENT,
 };

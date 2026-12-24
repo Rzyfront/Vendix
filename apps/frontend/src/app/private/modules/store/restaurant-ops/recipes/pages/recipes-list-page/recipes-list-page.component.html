@@ -139,7 +139,8 @@
   <span class="recipe-product-cell">
     @if (productImage(item); as image) {
       <img
-        [src]="image"
+        [appImage]="image"
+        display="112px"
         [alt]="'Foto de ' + (item.product?.name ?? 'receta')"
         class="recipe-product-thumb"
         loading="lazy"

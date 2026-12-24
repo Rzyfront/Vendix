@@ -170,7 +170,8 @@
                         <span class="mb-item__thumb">
                           @if (itemImage(item); as img) {
                             <img
-                              [src]="img"
+                              [appImage]="img"
+                              display="112px"
                               [alt]="item.product?.name ?? ''"
                               class="mb-item__thumb-img"
                               loading="lazy"
