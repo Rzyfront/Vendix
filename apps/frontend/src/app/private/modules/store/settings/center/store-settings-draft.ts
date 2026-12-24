@@ -185,7 +185,7 @@ export class StoreSettingsDraft {
   /** `latest`: before saving, an old copy would undo what the module saved meanwhile. */
   private async read({ latest = false } = {}): Promise<StoreSettings> {
     const { data } = await firstValueFrom(
-      this.api.getSettings({ forceRefresh: true, allowCachedOnError: !latest }),
+      this.api.getSettings({ forceRefresh: true, allowStale: !latest }),
     );
     if (!data) throw new Error('Store settings came back empty');
     return data;

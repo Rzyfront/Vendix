@@ -77,7 +77,7 @@ describe('StoreSettingsDraft', () => {
     const draft = await open();
     draft.update('membership', { max_capacity: 50 });
     api.getSettings.and.callFake((options) =>
-      options?.allowCachedOnError === false ? throwError(() => new Error('sin conexión')) : of(answer()),
+      options?.allowStale === false ? throwError(() => new Error('sin conexión')) : of(answer()),
     );
     expect(await draft.save()).toBeFalse();
     expect(api.saveSettingsNow).not.toHaveBeenCalled();

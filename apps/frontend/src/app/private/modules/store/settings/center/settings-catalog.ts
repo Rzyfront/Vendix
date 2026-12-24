@@ -127,6 +127,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'datos',
         label: 'Datos de la tienda',
+        hosted: true,
         menu: GENERAL,
         route: NEGOCIO,
         fragment: 'section-identity',
@@ -142,6 +143,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           },
           { id: 'zona-horaria', name: 'Zona horaria', hint: 'Para fechas y cierres', keywords: 'hora' },
           {
+            id: 'servicio-domicilio', name: 'Servicio a domicilio', hint: 'Atiendes donde está el cliente', keywords: 'entrega casa',
+            labels: ['¿Ofrece servicio a domicilio?'],
+          },
+          {
             id: 'direccion-local', name: 'Dirección del local', hint: 'Ciudad, dirección y código postal', keywords: 'ubicación sede departamento',
             labels: [
               'Dirección de la Sede y Retiro en Tienda', 'Detalles adicionales (Barrio, Edificio, Local)', 'Ciudad',
@@ -153,6 +158,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'horarios',
         label: 'Horarios',
+        hosted: true,
         menu: GENERAL,
         route: VENTA,
         fragment: 'section-hours',
@@ -167,6 +173,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'marca',
         label: 'Marca',
+        hosted: true,
         menu: GENERAL,
         route: NEGOCIO,
         fragment: 'section-branding',
@@ -186,6 +193,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'panel-principal',
         label: 'Panel principal',
+        hosted: true,
         menu: GENERAL,
         route: NEGOCIO,
         fragment: 'panel-principal',
@@ -228,6 +236,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'modulos',
         label: 'Módulos visibles',
+        hosted: true,
         menu: GENERAL,
         route: NEGOCIO,
         fragment: 'section-identity',
@@ -239,6 +248,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'modulo-apps',
         label: 'Módulo Apps',
+        hosted: true,
         menu: GENERAL,
         route: NEGOCIO,
         fragment: 'section-apps',
@@ -277,6 +287,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'avisos-equipo',
         label: 'Avisos al equipo',
+        hosted: true,
         menu: GENERAL,
         route: NOTIFICACIONES,
         fragment: 'avisos-administrativos',
@@ -291,6 +302,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'avisos-clientes',
         label: 'Avisos a clientes',
+        hosted: true,
         menu: GENERAL,
         route: NOTIFICACIONES,
         fragment: 'avisos-a-clientes',
@@ -306,6 +318,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'preferencias-avisos',
         label: 'Preferencias',
+        hosted: true,
         menu: GENERAL,
         route: NOTIFICACIONES,
         fragment: 'section-notifications',
@@ -319,7 +332,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             id: 'sonido-avisos', name: 'Sonido y volumen', hint: 'Cómo suenan los avisos', keywords: 'silenciar',
             labels: [
               'Sonido de notificaciones', 'Silenciar sonidos', 'Sonido por defecto',
-              'Volumen del sonido de notificaciones',
+              'Volumen del sonido de notificaciones', 'Escuchar previsualización',
             ],
           },
           {
@@ -339,6 +352,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'punto-venta',
         label: 'Punto de venta',
+        hosted: true,
         menu: GENERAL,
         route: VENTA,
         fragment: 'section-pos',
@@ -358,7 +372,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             labels: [
               'Habilitar Ventas por Peso', 'Entrada Manual de Peso', 'Configuración de Báscula', 'Unidad de peso',
               'Velocidad (Baud Rate)', 'Protocolo', 'Etiquetas de balanza (código de barras de peso variable)',
-              'Formatos de etiqueta de balanza',
+              'Formatos de etiqueta de balanza', 'Prefijos (separados por coma)', 'Largo del prefijo',
+              'Código: desde posición', 'Código: dígitos', 'Peso: desde posición', 'Peso: dígitos', 'Peso: decimales',
             ],
           },
         ],
@@ -366,6 +381,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'propinas',
         label: 'Propinas',
+        hosted: true,
         menu: GENERAL,
         route: VENTA,
         fragment: 'section-tips',
@@ -381,6 +397,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'cola-virtual',
         label: 'Cola virtual',
+        hosted: true,
         menu: GENERAL,
         route: VENTA,
         fragment: 'section-queue',
@@ -398,6 +415,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'promociones',
         label: 'Promociones',
+        hosted: true,
         menu: GENERAL,
         route: VENTA,
         fragment: 'section-promotions',
@@ -421,6 +439,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'credito',
         label: 'Ventas a crédito',
+        hosted: true,
         menu: GENERAL,
         route: VENTA,
         fragment: 'section-credit-reminders',
@@ -435,6 +454,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'pedidos-programados',
         label: 'Pedidos programados',
+        hosted: true,
         menu: GENERAL,
         route: VENTA,
         fragment: 'section-scheduled-orders',
@@ -445,18 +465,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             id: 'pedidos-programados', name: 'Pedidos programados', hint: 'El cliente elige día y hora', keywords: 'anticipación franja encargos anticipo',
             labels: [
               'Anticipación mínima (horas)', 'Anticipación máxima (días)', 'Duración de la franja (minutos)',
-              'Pedidos por franja', 'Pedidos por día', 'Fechas especiales', 'Día cerrado (no se reciben pedidos)',
+              'Pedidos por franja', 'Pedidos por día', 'Pedidos por día (opcional)', 'Fechas especiales', 'Día cerrado (no se reciben pedidos)',
               'Recordatorios', 'Política de cancelación', 'Al cancelar un pedido con anticipo',
               'Porcentaje que se retiene (%)', 'Valor que se retiene', 'Lo que no se retiene',
               'Retener solo si cancela con menos de (horas)', 'Impuesto de los gastos de reserva',
-              'Texto para el cliente',
+              'Texto para el cliente', 'Texto para el cliente (opcional)',
             ],
+          },
+          {
+            id: 'usar-adiciones', name: 'Adiciones', hint: 'Extras que el cliente elige', keywords: 'toppings personalizar',
           },
         ],
       },
       {
         id: 'recibos',
         label: 'Recibos',
+        hosted: true,
         menu: GENERAL,
         route: VENTA,
         fragment: 'section-receipts',
@@ -497,6 +521,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'tiempos-pedido',
         label: 'Tiempos',
+        hosted: true,
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-operations',
@@ -519,6 +544,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'reglas-caja',
         label: 'Reglas de caja',
+        hosted: true,
         menu: GENERAL,
         route: VENTA,
         fragment: 'section-cash',
@@ -578,7 +604,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         menu: '/admin/settings/payments',
         route: '/admin/settings/payments',
         settings: [
-          { id: 'metodos-pago', name: 'Métodos de pago', hint: 'Cómo te pagan', keywords: 'efectivo tarjeta transferencia nequi wompi datáfono' },
+          { id: 'metodos-pago', name: 'Métodos de pago', hint: 'Cómo te pagan', keywords: 'efectivo tarjeta transferencia nequi wompi datáfono', labels: ['Pagos'] },
         ],
       },
       {
@@ -604,6 +630,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'emision',
         label: 'Emisión',
+        hosted: true,
         menu: GENERAL,
         route: FACTURACION,
         fragment: 'section-pos-invoicing',
@@ -711,6 +738,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'servicios-exentos',
         label: 'Servicios exentos',
+        hosted: true,
         menu: GENERAL,
         route: FACTURACION,
         fragment: 'section-vat-exempt',
@@ -763,6 +791,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'existencias',
         label: 'Existencias',
+        hosted: true,
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-inventory',
@@ -780,7 +809,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             id: 'sin-stock', name: 'Sin stock', hint: 'Qué pasa al agotarse', keywords: 'agotado acción',
             labels: ['Acción sin stock', 'Comportamiento sin stock'],
           },
-          { id: 'sobreventa', name: 'Sobreventa', hint: 'Vender más de lo que hay', keywords: 'negativo', labels: ['Permitir sobreventa'] },
+          { id: 'sobreventa', name: 'Sobreventa', hint: 'Vender más de lo que hay', keywords: 'negativo', labels: ['Permitir sobreventa', 'Sobreventa y sobre-uso de insumos'] },
           {
             id: 'sobreuso-insumos', name: 'Sobreuso de insumos', hint: 'Producir sin insumos completos', keywords: 'receta',
             labels: ['Permitir sobre-uso de insumos'],
@@ -790,6 +819,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       {
         id: 'costeo',
         label: 'Costeo',
+        hosted: true,
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-inventory',
@@ -1050,7 +1080,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         settings: [
           {
             id: 'cierre-tickets', name: 'Cierre de tickets', hint: 'Hora en que se cierran solos', keywords: 'comandas',
-            labels: ['Hora de cierre de tickets', 'Cierre del tablero de tickets'],
+            labels: ['Hora de cierre de tickets', 'Hora de cierre de tickets (0–23)', 'Cierre del tablero de tickets'],
           },
         ],
       },

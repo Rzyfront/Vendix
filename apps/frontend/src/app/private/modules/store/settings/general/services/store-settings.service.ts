@@ -38,8 +38,8 @@ export interface StoreFiscalDataRequestOptions {
 
 export interface StoreSettingsRequestOptions {
   forceRefresh?: boolean;
-  /** `false`: a failed read is an error, never the cached copy. Default `true`. */
-  allowCachedOnError?: boolean;
+  /** `false`: a failed read is an error, never the cached copy. For reads that are saved back. */
+  allowStale?: boolean;
 }
 
 @Injectable({
@@ -71,7 +71,7 @@ export class StoreSettingsService {
       return this.settings_request$;
     }
 
-    const request$ = this.http
+    const fresh$ = this.http
       .get<ApiResponse<StoreSettings>>(`${this.api_base_url}/settings`)
       .pipe(
         map((response) => response || { success: true, data: null }),
@@ -79,21 +79,23 @@ export class StoreSettingsService {
           this.cacheSettingsResponse(response);
           this.publishStoreSettings(response);
         }),
-        catchError((error) =>
-          options.allowCachedOnError === false
-            ? this.handleError(error)
-            : this.handleSettingsReadError(error),
-        ),
-        finalize(() => {
-          if (this.settings_request$ === request$) {
-            this.settings_request$ = undefined;
-          }
-        }),
-        shareReplay({ bufferSize: 1, refCount: false }),
       );
+    // Not shared: who accepts the cached copy must not get this error.
+    if (options.allowStale === false) {
+      return fresh$.pipe(catchError(this.handleError));
+    }
 
-    // Others may join a shared request, and they do expect the cached copy.
-    if (options.allowCachedOnError !== false) this.settings_request$ = request$;
+    const request$ = fresh$.pipe(
+      catchError((error) => this.handleSettingsReadError(error)),
+      finalize(() => {
+        if (this.settings_request$ === request$) {
+          this.settings_request$ = undefined;
+        }
+      }),
+      shareReplay({ bufferSize: 1, refCount: false }),
+    );
+
+    this.settings_request$ = request$;
     return request$;
   }
 
