@@ -20,12 +20,30 @@ Como administrador de una tienda, quiero conciliar el extracto del banco contra 
 - Un movimiento del banco sin cruzar se puede eliminar desde la revisión de una conciliación abierta.
 - El contenido del extracto no va a los registros técnicos.
 
+### Subir el extracto en PDF o Excel (E1)
+
+Como responsable de la cuenta del banco, quiero subir el extracto tal como lo entrega el banco para no pasar los movimientos a mano.
+
+Pasos: Contabilidad → Bancos → Importar → elegir la cuenta → subir el archivo → Siguiente → revisar → «Cargar N movimientos».
+
+- Acepta PDF, Excel, CSV, OFX, MT940 y un ZIP con un solo extracto, hasta 10 MB. Con el interruptor apagado, los mismos archivos de antes.
+- Si el PDF tiene clave, la pide. La clave no se guarda ni se registra.
+- Antes de cargar muestra banco, cuenta, periodo, movimientos y saldos. Nada entra si la cuenta es otra o si saldo inicial + entradas − salidas ≠ saldo final. Si el archivo no trae los saldos, la persona los escribe.
+- Lo que se parece a algo ya cargado (mismo día, valor y sentido, otra descripción) queda fuera salvo que la persona marque que es distinto.
+- La IA se ofrece solo si el formato es desconocido y la tienda tiene saldo de IA; la persona la pide y después revisa lo leído. Usa la aplicación `import_document_extract`, que nace apagada.
+- El original queda privado: solo lo ve, baja o borra el responsable de la cuenta. Borrarlo no borra movimientos ni conciliaciones.
+- Una fecha sin año, con año corto o que no existe se rechaza con su motivo (también con el interruptor apagado).
+- Anular una anulación deja el asiento original a la vista. No se repite un periodo ya cerrado con el método nuevo. Quien no es responsable de una cuenta compartida no recibe sus saldos.
+- Solo se declara «probado» un banco leído con un extracto real: hoy, Nequi.
+
 Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`statement-reconciliation.service.ts` es el flujo nuevo) y `apps/frontend/.../accounting/components/bank-reconciliation/`.
 
 ## Tasks
 
 - [x] E0 · T0–T2: H1–H17 reproducidos; H1–H8, H12, H13 y H16 corregidos.
-- [ ] Leer PDF y Excel (H14).
+- [x] E1 · T5–T7: leer PDF y Excel (H14), con confirmación, prueba de saldos, original privado y lectura con IA.
+- [ ] Probar con extractos reales los demás bancos y encender la aplicación de IA.
+- [ ] Permiso de S3 para borrar todas las versiones de un extracto (`*/bank-statements/*`).
 - [ ] Cruce de uno a varios, días vecinos y empates (H9, H10, H11).
 - [ ] Guardar quién completó, junto con el cierre con nota.
 - [ ] Ajustes, cuenta puente de recaudos, cierre con nota, reapertura e informe (H15, H17).
@@ -37,3 +55,4 @@ Código: `apps/backend/src/domains/store/accounting/bank-reconciliation/` (`stat
 - 2026-12-23 · Corrección 1: traslados entre bancos propios, uso simultáneo en dos bancos, reversiones de otro mes, asientos de la organización, aviso de cifras del extracto y opciones guardadas de la cuenta.
 - 2026-12-23 · Corrección 2: un depósito ya no concilia dos ventas, periodos abiertos sin solaparse, lo cerrado no cambia si se activa o apaga la contabilidad, gastos devueltos, borrar con bloqueo y aviso de registros no sumados al completar y después.
 - 2026-12-24 · Corrección 3: corregir saldos, asientos de un periodo ya conciliado a la vista, $0 sin exigir cruce, lo cerrado sin pendientes nuevos, eliminar movimientos y separador decimal según todo el archivo.
+- 2026-12-24 · E1. Los extractos se leen con reglas; la IA es el último recurso. Un PDF con año corto en las fechas no se completa con el periodo: se rechaza con motivo.
