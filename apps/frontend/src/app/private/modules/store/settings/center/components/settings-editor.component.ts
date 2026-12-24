@@ -17,7 +17,8 @@ import { SettingsGroupComponent } from './settings-group.component';
   selector: 'app-settings-editor',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block' },
+  // While it saves nothing can change: it would be lost when the saved values come back.
+  host: { class: 'block', '[inert]': 'store.saving()' },
   imports: [NgTemplateOutlet, ButtonComponent, SettingsGroupComponent],
   template: `
     <app-settings-group [label]="label()" [titled]="false">

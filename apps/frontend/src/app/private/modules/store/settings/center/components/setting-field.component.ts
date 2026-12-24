@@ -217,6 +217,7 @@ export class SettingFieldComponent {
 export function settingContext(store: SettingsEditorStore, auth: AuthFacade): FieldContext {
   return {
     value: <T>(path: string, fallback?: T) => store.value<T>(path, fallback),
+    saved: <T>(path: string, fallback?: T) => (store.savedValue(path) ?? fallback) as T,
     get restaurant() {
       return auth.isRestaurant();
     },

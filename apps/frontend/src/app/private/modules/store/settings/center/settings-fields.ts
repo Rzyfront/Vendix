@@ -3,6 +3,8 @@ import type { SettingChoiceOption } from './components/setting-choice.component'
 /** What a field asks about the rest: other values, and the kind of store. */
 export interface FieldContext {
   value<T>(path: string, fallback?: T): T;
+  /** The one in the server, whatever is on screen. */
+  saved<T>(path: string, fallback?: T): T;
   readonly restaurant: boolean;
 }
 
@@ -50,6 +52,7 @@ const CASH = `${POS}.cash_register`;
 const TIPS = `${POS}.tips`;
 const QUEUE = `${POS}.customer_queue`;
 const SCALE = `${POS}.scale`;
+const COSTING = 'inventory.costing_method';
 
 const cashOn = ({ value }: FieldContext): boolean => value(`${CASH}.enabled`, false);
 const cashOff = (context: FieldContext): boolean => !cashOn(context);
@@ -256,11 +259,15 @@ export const SETTINGS_FIELDS = {
   ],
   costeo: [
     {
-      kind: 'choice', setting: 'costeo-inventario', path: 'inventory.costing_method', fallback: 'cpp',
+      kind: 'choice', setting: 'costeo-inventario', path: COSTING, fallback: 'cpp',
       options: [
         { value: 'cpp', label: 'Costo promedio' },
         { value: 'fifo', label: 'Primero en entrar' },
       ],
+      warning: ({ value, saved }) =>
+        value(COSTING, 'cpp') === saved(COSTING, 'cpp')
+          ? ''
+          : 'Cambia tu contabilidad y no recalcula lo anterior. Consulta a tu contador',
     },
   ],
 } as const satisfies Record<string, readonly SettingField[]>;

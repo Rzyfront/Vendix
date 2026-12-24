@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
 import type { StoreSettings } from '../../../../../core/models/store-settings.interface';
@@ -10,8 +10,11 @@ import { SettingsDraftService } from './settings-draft.service';
 
 type Tree = Readonly<Record<string, unknown>>;
 
-/** Blocks the server merges key by key: only what changed is sent. The others are replaced whole. */
-const MERGED_BY_SERVER: ReadonlySet<string> = new Set(['apps', 'invoicing', 'notifications']);
+/**
+ * Blocks the server merges key by key: only what changed is sent. The others are replaced whole.
+ * `app` carries a name of its own that can be older than the store's: sending it back renames the store.
+ */
+const MERGED_BY_SERVER: ReadonlySet<string> = new Set(['app', 'apps', 'invoicing', 'notifications']);
 
 /**
  * What a block needs next to the changed value when the store never saved it:
@@ -111,9 +114,12 @@ export class SettingsEditorStore {
     });
   }
 
-  /** A field with a value that cannot be saved keeps the bar on and blocked. */
+  /**
+   * A field with a value that cannot be saved keeps the bar on and blocked.
+   * Each control needs its own `field`. Effects can call it without depending on the others.
+   */
   setValid(field: string, valid: boolean): void {
-    if (this.invalid().has(field) !== valid) return;
+    if (untracked(this.invalid).has(field) !== valid) return;
     this.invalid.update((fields) => {
       const next = new Set(fields);
       if (valid) next.delete(field);
@@ -147,14 +153,13 @@ export class SettingsEditorStore {
     this.saving.set(true);
     try {
       const changes = await this.withUploadedImages(this.changes());
-      const { data } = await firstValueFrom(
-        this.api.saveSettingsNow(this.payload(await this.read(), changes)),
-      );
+      const current = await this.read({ allowStale: false });
+      // It also tells the person «Ajustes guardados».
+      const { data } = await firstValueFrom(this.api.saveSettingsNow(this.payload(current, changes)));
       this.changes.set(new Map());
       this.images.set(new Map());
       // The canonical values, with the image links already signed.
       this.show(await this.read().catch(() => data));
-      this.toast.success('Cambios guardados');
       return true;
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
@@ -179,8 +184,8 @@ export class SettingsEditorStore {
     if (settings.store_slug) this.auth.updateStoreSlug(settings.store_slug);
   }
 
-  private async read(): Promise<StoreSettings> {
-    const { data } = await firstValueFrom(this.api.getSettings({ forceRefresh: true }));
+  private async read(options: { allowStale?: boolean } = {}): Promise<StoreSettings> {
+    const { data } = await firstValueFrom(this.api.getSettings({ forceRefresh: true, ...options }));
     if (!data) throw new Error('Store settings came back empty');
     return data;
   }

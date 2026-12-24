@@ -3,7 +3,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { type Type, provideZonelessChangeDetection, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, provideRouter } from '@angular/router';
-import { type Observable, of, throwError } from 'rxjs';
+import { type Observable, Subject, of, throwError } from 'rxjs';
 
 import type { StoreSettings } from '../../../../../core/models/store-settings.interface';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -48,7 +48,8 @@ describe('Configuración · editores de General', () => {
     server = {
       store_slug: 'tienda-central',
       general: { name: 'Tienda Central', logo_url: 'https://cdn/panel.png', timezone: 'America/Lima', currency: 'USD' },
-      app: { primary_color: '#112233', logo_url: 'https://cdn/panel.png', favicon_url: null },
+      // As in the server: the name of the brand can be older than the one of the store.
+      app: { name: 'Vendix', primary_color: '#112233', logo_url: 'https://cdn/panel.png', favicon_url: null },
       ecommerce: { branding: { logo_url: 'https://cdn/linea.png' } },
       invoicing: { pos: { auto_emit: true, on_failure: 'queue' }, resolution: 'secreta' },
       pos: {
@@ -71,6 +72,7 @@ describe('Configuración · editores de General', () => {
       return response() as ReturnType<StoreSettingsService['saveSettingsNow']>;
     });
     api.uploadStoreLogo.and.returnValue(of({ key: 'stores/1/logo.jpg', url: 'https://cdn/nuevo.png' }));
+    api.uploadStoreFavicon.and.returnValue(of({ key: 'stores/1/icono.jpg', url: 'https://cdn/icono.png' }));
     api.checkSlugAvailability.and.returnValue(of({ available: true }));
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     TestBed.configureTestingModule({
@@ -213,16 +215,19 @@ describe('Configuración · editores de General', () => {
     expect(await store.save()).toBeTrue();
     expect(sent.length).toBe(1);
     expect(Object.keys(sent[0]).sort()).toEqual(['app', 'general']);
-    expect((sent[0]['app'] as { logo_url: string }).logo_url).toBe('stores/1/logo.jpg');
-    expect((sent[0]['general'] as { logo_url: string }).logo_url).toBe('stores/1/logo.jpg');
+    expect(sent[0]['app']).toEqual({ logo_url: 'stores/1/logo.jpg' });
+    expect(sent[0]['general']).toEqual(jasmine.objectContaining({ name: 'Tienda Central', logo_url: 'stores/1/logo.jpg' }));
   });
 
-  it('cambiar un color no toca los logos ni los datos de la tienda', async () => {
+  it('cambiar un color o el ícono no toca el nombre de la tienda ni los logos', async () => {
     const { store } = await open(BrandEditor);
     store.set('app.primary_color', '#445566');
     await store.save();
+    store.setImage('favicon', { file: new File(['x'], 'icono.jpg'), preview: 'data:image/png;base64,eA==' });
+    await store.save();
     expect(sent).toEqual([
-      { app: { primary_color: '#445566', logo_url: 'https://cdn/panel.png', favicon_url: null } },
+      { app: { primary_color: '#445566' } },
+      { app: { favicon_url: 'stores/1/icono.jpg' } },
     ]);
   });
 
@@ -275,6 +280,70 @@ describe('Configuración · editores de General', () => {
     editor.days.set(week);
     await settle(fixture);
     expect(store.dirty()).toBeFalse();
+  });
+
+  it('una semana inválida bloquea el guardado y avisa al salir, aunque cambie otra fila', async () => {
+    const { fixture, store, el } = await open(HoursEditor);
+    const editor = fixture.debugElement.query((item) => item.componentInstance instanceof WeeklyHoursEditorComponent)
+      .componentInstance as WeeklyHoursEditorComponent;
+    const week = structuredClone(editor.days());
+    editor.days.set(week.map((day) => ({ ...day, blocks: day.blocks.map((block) => ({ ...block, end_time: block.start_time })) })));
+    await settle(fixture);
+    expect(drafts().dirty()).toBeTrue();
+    expect(drafts().canSave()).toBeFalse();
+
+    row(el, 'Vender solo en horario').querySelector('button')!.click();
+    await settle(fixture);
+    expect(drafts().canSave()).toBeFalse();
+    expect(await drafts().save()).toBeFalse();
+    expect(sent).toEqual([]);
+
+    store.discard();
+    await settle(fixture);
+    expect(drafts().dirty()).toBeFalse();
+    expect(editor.days()).toEqual(week);
+  });
+
+  it('si no puede releer los ajustes, no guarda y conserva el cambio', async () => {
+    const { store } = await open(FieldsEditor);
+    store.set('pos.tips.enabled', false);
+    api.getSettings.and.callFake((options) => {
+      expect(options).toEqual({ forceRefresh: true, allowStale: false });
+      return throwError(() => new Error('sin conexión'));
+    });
+    expect(await store.save()).toBeFalse();
+    expect(sent).toEqual([]);
+    expect(store.value<boolean>('pos.tips.enabled')).toBeFalse();
+    expect(store.dirty()).toBeTrue();
+  });
+
+  it('mientras guarda no se puede cambiar nada, y el aviso de éxito sale una sola vez', async () => {
+    const { store, el, fixture } = await open(FieldsEditor);
+    const card = el.querySelector<HTMLElement>('app-settings-editor')!;
+    const answer = new Subject<{ success: boolean; data: StoreSettings; message: string }>();
+    api.saveSettingsNow.and.returnValue(answer as unknown as ReturnType<StoreSettingsService['saveSettingsNow']>);
+    store.set('pos.tips.enabled', false);
+    const saved = store.save();
+    await settle(fixture);
+    expect(card.inert).toBeTrue();
+    answer.next({ success: true, data: server as unknown as StoreSettings, message: '' });
+    expect(await saved).toBeTrue();
+    await settle(fixture);
+    expect(card.inert).toBeFalse();
+    // «Ajustes guardados» comes with the save itself, as in General.
+    expect(TestBed.inject(ToastService).success).not.toHaveBeenCalled();
+  });
+
+  it('cambiar el costeo advierte de la contabilidad; volver al guardado quita el aviso', async () => {
+    TestBed.inject(ActivatedRoute).snapshot.data = { fields: 'costeo' };
+    const { store, el, fixture } = await open(FieldsEditor);
+    expect(el.textContent).not.toContain('contador');
+    store.set('inventory.costing_method', 'fifo', 'cpp');
+    await settle(fixture);
+    expect(el.textContent).toContain('Consulta a tu contador');
+    store.set('inventory.costing_method', 'cpp', 'cpp');
+    await settle(fixture);
+    expect(el.textContent).not.toContain('contador');
   });
 
   it('con una caja abierta no deja apagar las cajas y ofrece ir a cerrarla', async () => {

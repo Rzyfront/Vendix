@@ -61,7 +61,7 @@ export class HoursEditor {
   protected onWeek(week: WeekHoursDay[]): void {
     this.week.set(week);
     const valid = validateWeek(week).count === 0;
-    this.store.setValid('horario-atencion', valid);
+    this.store.setValid('horario-semana', valid);
     if (!valid) return;
     const { hours, mode } = this.saved();
     // Back to the saved week: nothing to save, whatever way it was written.
