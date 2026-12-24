@@ -43,6 +43,8 @@ import {
   ItemChangesDto,
   ItemChangesPreview,
   ItemChangesApplyResult,
+  CreditSurplusOptions,
+  CreditSurplusResult,
 } from '../interfaces/order.interface';
 
 /**
@@ -670,6 +672,39 @@ export class StoreOrdersService {
         map((response: any) => response.data || response),
         catchError((error) => throwError(() => this.buildApiError(error))),
       );
+  }
+
+  /** QUI-1360 — sobrante de un pago en línea y las ventas a las que se puede abonar. */
+  getCreditSurplus(paymentId: number): Observable<CreditSurplusOptions> {
+    return this.http.get<any>(this.surplusUrl(paymentId)).pipe(
+      map((response: any) => response.data || response),
+      catchError((error) => throwError(() => this.buildApiError(error))),
+    );
+  }
+
+  returnCreditSurplus(
+    paymentId: number,
+    dto: { amount: number; method: 'cash' | 'bank_transfer'; reference?: string },
+  ): Observable<CreditSurplusResult> {
+    return this.postSurplus(`${this.surplusUrl(paymentId)}/return`, dto);
+  }
+
+  applyCreditSurplus(
+    paymentId: number,
+    dto: { amount: number; accounts_receivable_id: number },
+  ): Observable<CreditSurplusResult> {
+    return this.postSurplus(`${this.surplusUrl(paymentId)}/apply`, dto);
+  }
+
+  private surplusUrl(paymentId: number): string {
+    return `${this.apiUrl}/store/accounts-receivable/surplus/${paymentId}`;
+  }
+
+  private postSurplus(url: string, dto: object): Observable<CreditSurplusResult> {
+    return this.http.post<any>(url, dto).pipe(
+      map((response: any) => response.data || response),
+      catchError((error) => throwError(() => this.buildApiError(error))),
+    );
   }
 
   flowForgiveInstallment(orderId: string, installmentId: number): Observable<any> {

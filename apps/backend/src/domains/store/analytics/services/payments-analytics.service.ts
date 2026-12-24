@@ -18,6 +18,7 @@ import { PaymentsAnalyticsQueryDto } from '../dto/payments-analytics-query.dto';
 import {
   CASH_INCOME_PAYMENT_STATES,
   REFUND_CASH_OUT_STATES,
+  SURPLUS_RETURNED_ROWS_SQL,
   computeGrowth,
   round2,
   sqlStateList,
@@ -30,6 +31,19 @@ import {
   type CollectorKind,
   type PaymentCollector,
 } from '../../sellers/order-people.util';
+
+/** Lo que se le devolvió al cliente de cada pago: reembolsos y sobrante (QUI-1360). */
+const REFUNDED_JOIN_SQL = Prisma.sql`LEFT JOIN LATERAL (
+  SELECT
+    COALESCE((
+      SELECT SUM(r.amount - r.withholding_reversed)
+      FROM refunds r
+      WHERE r.payment_id = p.id
+        AND r.state IN (${sqlStateList([...REFUND_CASH_OUT_STATES])})
+    ), 0) + COALESCE((
+      SELECT SUM(surplus.amount) FROM ${SURPLUS_RETURNED_ROWS_SQL} surplus
+    ), 0) AS refunded
+) rf ON TRUE`;
 
 /** Tope documentado del dataset de export (skill vendix-report-xlsx, regla 4). */
 export const PAYMENTS_EXPORT_LIMIT = 10000;
@@ -142,7 +156,7 @@ const toIso = (v: unknown): string | null =>
  * cliente con scope). Fecha efectiva = `COALESCE(paid_at, created_at)` (INSTANTE
  * en TZ de tienda vía `parseDateRange`): el 64 % de los `succeeded` en prod no
  * tiene `paid_at`. "Recaudado" = `CASH_INCOME_PAYMENT_STATES`; reembolsado =
- * refunds en `REFUND_CASH_OUT_STATES`; neto = monto − reembolsado.
+ * refunds en `REFUND_CASH_OUT_STATES` + sobrante devuelto; neto = monto − reembolsado.
  * QUI-576: el reembolsado es el DINERO que salió (`refunds.amount −
  * refunds.withholding_reversed`); `payments.amount` ya es el neto cobrado y la
  * retención sufrida reversada nunca fue dinero del pago.
@@ -413,7 +427,6 @@ export class PaymentsAnalyticsService {
     const sortExpr = SORT_SQL[query.sort_by ?? 'effective_date'] ?? SORT_SQL.effective_date;
     const direction = query.sort_order === 'asc' ? 'ASC' : 'DESC';
     const orderBy = Prisma.raw(`${sortExpr} ${direction}, p.id ${direction}`);
-    const refundStates = sqlStateList([...REFUND_CASH_OUT_STATES]);
 
     const rows: any[] = await this.raw.$queryRaw`
       SELECT
@@ -454,11 +467,7 @@ export class PaymentsAnalyticsService {
         ${COLLECTOR_KIND_SQL} AS collector_kind
       ${this.baseJoins(storeId)}
       LEFT JOIN bank_accounts ba ON ba.id = p.bank_account_id
-      LEFT JOIN LATERAL (
-        SELECT SUM(r.amount - r.withholding_reversed) AS refunded
-        FROM refunds r
-        WHERE r.payment_id = p.id AND r.state IN (${refundStates})
-      ) rf ON TRUE
+      ${REFUNDED_JOIN_SQL}
       LEFT JOIN LATERAL (
         SELECT m.session_id
         FROM cash_register_movements m
@@ -579,7 +588,6 @@ export class PaymentsAnalyticsService {
       query,
     );
     const collected = sqlStateList([...CASH_INCOME_PAYMENT_STATES]);
-    const refundStates = sqlStateList([...REFUND_CASH_OUT_STATES]);
     const pending = sqlStateList([...PENDING_PAYMENT_STATES]);
 
     const [totalsRows, previousRows, methodRows, stateRows] = await Promise.all([
@@ -593,11 +601,7 @@ export class PaymentsAnalyticsService {
           COUNT(*) FILTER (WHERE p.state = 'failed') AS failed_count,
           COALESCE(SUM(rf.refunded), 0) AS total_refunded
         ${this.baseJoins(storeId)}
-        LEFT JOIN LATERAL (
-          SELECT SUM(r.amount - r.withholding_reversed) AS refunded
-          FROM refunds r
-          WHERE r.payment_id = p.id AND r.state IN (${refundStates})
-        ) rf ON TRUE
+        ${REFUNDED_JOIN_SQL}
         WHERE ${where}
       `,
       this.raw.$queryRaw`

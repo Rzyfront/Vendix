@@ -240,6 +240,19 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
     });
   });
 
+  it('QUI-1360: si su sobrante ya se devolvió o se abonó, la pasarela no devuelve el pago', async () => {
+    const { prisma, service } = build(refunds_state_enum.completed, { paymentForm: '2' });
+    prisma.payments.findMany.mockResolvedValue([{
+      id: PAYMENT_ID, state: 'succeeded', amount: 30000, withheld_amount: 0,
+      gateway_response: { applied_amount: 10000, surplus_resolutions: [{ kind: 'returned', amount: 20000 }] },
+    }]);
+    await expect(service.refundPayment('tx-1', 30000, 'cliente')).rejects.toMatchObject({
+      errorCode: 'PAY_SURPLUS_RESOLVED_001',
+    });
+    expect(service.reversePaymentWithProcessor).not.toHaveBeenCalled();
+    expect(prisma.refunds.create).not.toHaveBeenCalled();
+  });
+
   it('orden ya refunded: no re-escribe ni duplica state_changed', async () => {
     const { prisma, orderHistory, service } = build(refunds_state_enum.completed, {
       refundAmount: 30000,

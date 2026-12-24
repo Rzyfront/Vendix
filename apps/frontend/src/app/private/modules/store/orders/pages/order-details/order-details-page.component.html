@@ -2032,7 +2032,7 @@
                       <dt class="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Abonos en Cartera</dt>
                       @for (abono of order()?.receivable_collections ?? []; track abono.id) {
                         <dd class="text-gray-900" data-testid="order-receivable-collection">
-                          {{ abono.amount | currency }} · {{ paymentCollectorLabel(abono) }}
+                          {{ abono.amount | currency }} · {{ receivableCollectionLabel(abono) }}
                         </dd>
                       }
                     </div>
@@ -2911,7 +2911,11 @@
                         role="status"
                         data-testid="refund-manual-payout"
                       >
-                        La pasarela no devolvió este dinero{{ refund.gateway_response?.message ? " (" + refund.gateway_response?.message + ")" : "" }}. {{ canRetryGatewayRefund(refund) ? "Pídeselo otra vez, o devuélvelo" : "Devuélvelo" }} a mano al cliente y luego pulsa «Resolver manualmente».
+                        @if (refund.gateway_response?.customer_credit) {
+                          Este dinero se había abonado con el saldo a favor del cliente. Devuélveselo y luego pulsa «Resolver manualmente».
+                        } @else {
+                          La pasarela no devolvió este dinero{{ refund.gateway_response?.message ? " (" + refund.gateway_response?.message + ")" : "" }}. {{ canRetryGatewayRefund(refund) ? "Pídeselo otra vez, o devuélvelo" : "Devuélvelo" }} a mano al cliente y luego pulsa «Resolver manualmente».
+                        }
                       </p>
                     }
                     @if (refund.state === "processing" && refund.gateway_response?.awaiting_gateway) {
@@ -3967,7 +3971,12 @@
                         </div>
                       </div>
                     }
-                    @if (onlineAbonoUnapplied(payment); as unapplied) {
+                    @for (done of surplusResolutions(payment); track $index) {
+                      <p class="mt-1 text-[11px] text-text-secondary" data-testid="online-surplus-resolved">
+                        {{ surplusResolutionText(done) }}
+                      </p>
+                    }
+                    @if (pendingOnlineSurplus(payment, isCreditOrder(), order()?.refunds); as unapplied) {
                       <p
                         class="mt-1 text-[11px] font-semibold text-warning"
                         role="status"
@@ -3975,6 +3984,16 @@
                       >
                         Por conciliar: {{ unapplied | currency }} de este pago no se aplicó al saldo.
                       </p>
+                      @if (isCreditOrder() && (canReturnSurplus() || canApplySurplus())) {
+                        <app-button
+                          class="mt-1 inline-block"
+                          variant="outline"
+                          size="xsm"
+                          (clicked)="surplusPaymentId.set(+payment.id)"
+                        >
+                          {{ surplusActionLabel() }}
+                        </app-button>
+                      }
                     }
                     <!-- QUI-1351 — la misma confirmación de la mesa, desde la orden -->
                     @if (isTablePaymentToConfirm(payment)) {
@@ -4422,6 +4441,15 @@
       (useFinalConsumer)="onHolderUseFinalConsumer()"
       (assignCustomer)="onAssignCustomerForInvoice()"
     ></app-customer-holder-completion-modal>
+
+    <!-- QUI-1360 — devolver o abonar lo que el cliente pagó de más en línea -->
+    <app-credit-surplus-modal
+      [paymentId]="surplusPaymentId()"
+      [canReturn]="canReturnSurplus()"
+      [canApply]="canApplySurplus()"
+      (resolved)="loadData()"
+      (closed)="surplusPaymentId.set(null)"
+    />
 
     <!-- COURIER NAME (despacho rápido: "Entrega completa" pide el domiciliario) -->
     <app-courier-name-modal

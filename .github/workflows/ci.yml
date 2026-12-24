@@ -867,6 +867,8 @@ jobs:
           src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
+          src/domains/store/orders/order-flow/order-flow.controller.spec.ts
+          src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
           src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
@@ -878,7 +880,9 @@ jobs:
           src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
+          src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
+          src/domains/store/analytics/services/payments-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
           src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
@@ -941,6 +945,9 @@ jobs:
           src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
           src/domains/store/payments/payments.service.spec.ts
+          src/domains/store/payments/payment-validator.service.spec.ts
+          src/domains/store/orders/orders.service.seller.spec.ts
+          src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
           src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
           src/domains/store/payments/payments.service.table-promo.spec.ts
           src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
@@ -1170,7 +1177,10 @@ jobs:
           --include='**/shared/services/account-mapping-defaults.service.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
+          --include='**/orders/pages/order-details/order-seller.util.spec.ts'
+          --include='**/orders/services/order-ticket.service.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.resolve-refund.spec.ts'
+          --include='**/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts'
           --include='**/orders/utils/order-settlement.util.spec.ts'
           --include='**/orders/components/order-coupon-section/order-coupon-section.component.spec.ts'
           --include='**/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts'
