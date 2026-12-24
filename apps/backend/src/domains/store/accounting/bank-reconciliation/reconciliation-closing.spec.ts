@@ -1426,6 +1426,208 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect(entries()[1].status).toBe('voided');
     });
 
+    describe('la comisión que Vendix ya registró al cobrar no se repite', () => {
+      const PAYABLE = 233520;
+      type Row = Record<string, any>;
+      const balance = (account_id: number) =>
+        entries()
+          .filter((entry) => entry.status === 'posted')
+          .flatMap((entry) => entry.accounting_entry_lines)
+          .filter((line: Row) => line.account_id === account_id)
+          .reduce(
+            (total: number, line: Row) =>
+              total + Number(line.debit_amount) - Number(line.credit_amount),
+            0,
+          );
+      /** Venta con tarjeta: el cobro entero al banco y su comisión aparte. */
+      const sale = (
+        payment_id: number,
+        date: string,
+        amount: number,
+        commission: number,
+        method = 'card',
+      ) => {
+        world.payment(payment_id, `${date}T15:00:00.000Z`, amount, {
+          store_payment_method: {
+            display_name: 'Pago',
+            system_payment_method: { type: method },
+          },
+        });
+        world.entry(payment_id * 10, date, amount, {
+          source_type: 'payment.received',
+          source_id: payment_id,
+        });
+        world.entry(payment_id * 10 + 1, date, 0, {
+          source_type: 'commission',
+          source_id: payment_id,
+          accounting_entry_lines: [
+            { account_id: FEES, debit_amount: commission, credit_amount: 0 },
+            { account_id: PAYABLE, debit_amount: 0, credit_amount: commission },
+          ],
+        });
+      };
+      const deposit = (amount: number) =>
+        world.line(1, '2026-11-10', amount, 'credit', {
+          description: 'ABONO REDEBAN',
+        });
+      const cause = async () =>
+        (await overview()).causes.find(
+          (item) => item.bank_transaction_id === 1,
+        );
+
+      beforeEach(() => {
+        world.chartAccount(PAYABLE, '233520', 'Comisiones por Pagar');
+      });
+
+      it('si es lo que descontó el banco, se paga la cuenta por pagar', async () => {
+        world.reconciliation({ statement_balance: 97_000 });
+        deposit(97_000);
+        sale(1, '2026-11-09', 60_000, 1_800);
+        sale(2, '2026-11-09', 40_000, 1_200);
+        const { proposals } = await overview();
+        expect(proposals).toMatchObject([
+          {
+            concept: 'recorded_expense',
+            amount: -3_000,
+            account: { id: PAYABLE },
+            account_fixed: true,
+            recorded: [{ amount: 1_800 }, { amount: 1_200 }],
+          },
+        ]);
+        await world.adjustments.approve(1, [await choose(proposals[0].key)]);
+        expect(balance(FEES)).toBe(3_000);
+        expect(balance(PAYABLE)).toBe(0);
+        expect(balance(BANK_LEDGER_ACCOUNT)).toBe(97_000);
+        expect((await findOne()).can_complete).toBe(true);
+      });
+
+      it('si el banco descontó otro valor, avisa y no propone', async () => {
+        world.reconciliation({ statement_balance: 96_430 });
+        deposit(96_430);
+        sale(1, '2026-11-09', 100_000, 3_000);
+        expect((await overview()).proposals).toEqual([]);
+        expect(await cause()).toMatchObject({
+          kind: 'already_recorded',
+          reason: expect.stringContaining(
+            'ya registró $3.000 de comisión por estas ventas y el banco cobró $3.570',
+          ),
+        });
+        // Lo que quedó en una pantalla vieja tampoco repite el gasto.
+        await expect(
+          world.adjustments.approve(1, [
+            {
+              ...cardFee,
+              amount: -3_570,
+              parts: [{ concept: 'card_fee', account_id: FEES, amount: 3_570 }],
+            },
+          ]),
+        ).rejects.toMatchObject(
+          code(ErrorCodes.BANK_RECONCILIATION_ADJUSTMENT_CHANGED),
+        );
+
+        // Como dice el aviso: el asiento en Contabilidad y se cruza aquí.
+        world.entry(90, '2026-11-10', -3_570, {
+          accounting_entry_lines: [
+            { account_id: PAYABLE, debit_amount: 3_000, credit_amount: 0 },
+            { account_id: 240804, debit_amount: 570, credit_amount: 0 },
+            {
+              account_id: BANK_LEDGER_ACCOUNT,
+              debit_amount: 0,
+              credit_amount: 3_570,
+            },
+          ],
+        });
+        await world.statement.matchGroup(1, {
+          bank_transaction_ids: [1],
+          supports: [
+            { kind: 'entry', id: 10 },
+            { kind: 'entry', id: 90 },
+          ],
+        });
+        expect((await findOne()).can_complete).toBe(true);
+        expect(balance(FEES)).toBe(3_000);
+        expect(balance(PAYABLE)).toBe(0);
+      });
+
+      it('anulada, la comisión se vuelve a proponer', async () => {
+        world.reconciliation({ statement_balance: 97_000 });
+        deposit(97_000);
+        sale(1, '2026-11-09', 100_000, 3_000);
+        entries()[1].status = 'voided';
+        expect((await overview()).proposals).toMatchObject([
+          { concept: 'card_fee', amount: -3_000 },
+        ]);
+      });
+
+      it('«No es eso» vuelve a la comisión, con aviso', async () => {
+        world.reconciliation({ statement_balance: 97_000 });
+        deposit(97_000);
+        sale(1, '2026-11-09', 100_000, 3_000);
+        const [{ key, bank_transaction_ids }] = (await overview()).proposals;
+        await world.adjustments.discard(1, { key, bank_transaction_ids });
+        expect((await overview()).proposals).toMatchObject([
+          {
+            concept: 'card_fee',
+            notice: expect.stringContaining('AE-11'),
+          },
+        ]);
+      });
+
+      describe('cobrada aparte del abono', () => {
+        beforeEach(() => {
+          world.reconciliation({ statement_balance: 97_000 });
+          world.line(1, '2026-11-20', 3_000, 'debit', {
+            description: 'COMISION DATAFONO REDEBAN',
+          });
+        });
+
+        it('el total del mes se paga contra la cuenta por pagar', async () => {
+          sale(1, '2026-11-09', 60_000, 1_800);
+          sale(2, '2026-11-12', 40_000, 1_200);
+          const { proposals } = await overview();
+          expect(proposals).toMatchObject([
+            { concept: 'recorded_expense', account: { id: PAYABLE } },
+          ]);
+          await world.adjustments.approve(1, [await choose(proposals[0].key)]);
+          expect(balance(FEES)).toBe(3_000);
+          expect(balance(PAYABLE)).toBe(0);
+        });
+
+        it('dos cobros iguales: lo registrado paga uno solo', async () => {
+          sale(1, '2026-11-09', 100_000, 3_000);
+          world.line(2, '2026-11-25', 3_000, 'debit', {
+            description: 'COMISION DATAFONO REDEBAN',
+          });
+          expect((await overview()).proposals).toMatchObject([
+            { concept: 'recorded_expense', bank_transaction_ids: [1] },
+            { concept: 'bank_fee', bank_transaction_ids: [2] },
+          ]);
+        });
+
+        it('otro valor: avisa y no propone', async () => {
+          sale(1, '2026-11-09', 60_000, 1_800);
+          expect((await overview()).proposals).toEqual([]);
+          expect(await cause()).toMatchObject({ kind: 'already_recorded' });
+        });
+
+        it('la comisión de una venta en efectivo no es del datáfono', async () => {
+          sale(1, '2026-11-09', 60_000, 1_800, 'cash');
+          expect((await overview()).proposals).toMatchObject([
+            { concept: 'bank_fee', amount: -3_000 },
+          ]);
+        });
+
+        it('una comisión que no es de tarjetas se propone como siempre', async () => {
+          sale(1, '2026-11-09', 60_000, 1_800);
+          world.tables.bank_transactions[0].description =
+            'COMISION TRANSFERENCIA';
+          expect((await overview()).proposals).toMatchObject([
+            { concept: 'bank_fee', amount: -3_000 },
+          ]);
+        });
+      });
+    });
+
     const twoBanks = () => {
       world.account({ id: 101, name: 'Davivienda', chart_account_id: 1120 });
       world.chartAccount(1120, '111006', 'Davivienda');

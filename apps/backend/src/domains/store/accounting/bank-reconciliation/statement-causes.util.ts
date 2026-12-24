@@ -255,6 +255,13 @@ const ACQUIRER =
 export const isAcquirer = (line: StatementLine): boolean =>
   line.type === 'credit' && ACQUIRER.test(normalize(line.description));
 
+/** Comisión cobrada aparte del abono: «Comisión datáfono Redeban». */
+export const isAcquirerFee = (line: PendingLine): boolean =>
+  line.type === 'debit' &&
+  (conceptOf(line) ?? aiConceptOf(line)) === 'bank_fee' &&
+  /comis/.test(normalize(line.description)) &&
+  ACQUIRER.test(normalize(line.description));
+
 const TRANSFER = /transf|traslado|envio|abono|consign|recarga|entre cuentas/;
 
 // ─── Propuestas ──────────────────────────────────────────────────────
@@ -353,6 +360,13 @@ export interface CauseInput {
   recorded?: RecordedCost[];
   /** Pendientes de otros periodos: pueden ser los dueños de esos costos. */
   outside?: StatementLine[];
+  /** Comisiones que Vendix registró sola y siguen por pagar. */
+  commissions?: {
+    /** De cada venta, por la clave de su registro. */
+    by_sale: ReadonlyMap<string, RecordedCost[]>;
+    /** Las de ventas con tarjeta o pasarela de estas fechas. */
+    card: RecordedCost[];
+  };
   /** Registros sin pago del mismo valor que un abono, por movimiento. */
   unrecorded: ReadonlySet<number>;
   /** Conceptos que la persona descartó, como `concepto|movimiento`. */
@@ -452,9 +466,15 @@ export function explainLines(input: CauseInput): {
   const drafts = new Map<string, AdjustmentDraft>();
   const claims = claimsOf(input.lines, input.supports.filter(usable));
   const recorded_fees = recordedFees(input.lines, claims.card, input.supports);
+  const commissionsOf = (sales: ReconciliationSupport[]): RecordedCost[] =>
+    sales.flatMap(
+      ({ kind, id }) =>
+        input.commissions?.by_sale.get(supportKey(kind, id)) ?? [],
+    );
   const costs = input.lines.flatMap((line): CostLine[] => {
     if (input.discarded.has(`recorded_expense|${line.id}`)) return [];
     const sales = claims.card.get(line.id);
+    if (sales && commissionsOf(sales).length > 0) return [];
     if (sales) {
       const amount = feeOf(line, sales) / 100;
       return [{ ...line, type: 'debit', amount, cost: 'card_fee' }];
@@ -520,10 +540,73 @@ export function explainLines(input: CauseInput): {
     } else drafts.set(draft.key, draft);
   };
 
+  // Las que ya explican un abono neto no son un cobro aparte, y cada una se
+  // paga una sola vez.
+  const settled = new Set(
+    [...claims.card.values()].flatMap(commissionsOf).map(({ id }) => id),
+  );
+  /**
+   * Vendix ya registró esa comisión contra «Comisiones por pagar»: si es lo
+   * que cobró el banco, se paga; si no, se avisa. Otro gasto lo doblaría.
+   */
+  const settleCommission = (
+    line: StatementLine,
+    draft: AdjustmentDraft,
+    found: RecordedCost[],
+    text: { sales: string; solution: string },
+  ) => {
+    const total = found.reduce((sum, item) => sum + toCents(item.amount), 0);
+    const accounts = new Set(found.map((item) => item.account_id));
+    const [account_id] = accounts;
+    const registered = `Vendix ya registró ${money(total)} de comisión por ${text.sales}`;
+    if (
+      total !== Math.abs(draft.cents) ||
+      accounts.size !== 1 ||
+      account_id === null
+    ) {
+      return explain(
+        line,
+        'already_recorded',
+        'Comisión ya registrada',
+        `${registered} y el banco cobró ${money(Math.abs(draft.cents))}. No repitas el gasto: ${text.solution}`,
+      );
+    }
+    if (input.discarded.has(`recorded_expense|${line.id}`)) {
+      return propose(line, { ...draft, similar: found });
+    }
+    found.forEach(({ id }) => settled.add(id));
+    propose(line, {
+      line_ids: draft.line_ids,
+      supports: draft.supports,
+      cents: draft.cents,
+      key: `expense:${found
+        .slice(0, 4)
+        .map((item) => item.id)
+        .join('-')}:${line.id}`,
+      concept: 'recorded_expense',
+      source: 'rules',
+      confidence: 0.8,
+      reason: `${registered}. Se paga desde el banco, sin repetir el gasto`,
+      fixed_account_id: account_id,
+      recorded: found,
+    });
+  };
+
   /** Propone el ajuste, o lo que corresponda si el costo ya está registrado. */
   const proposeCost = (line: StatementLine, draft: AdjustmentDraft) => {
     const found = recorded.get(line.id);
     if (!found) {
+      const commissions = isAcquirerFee(line)
+        ? (input.commissions?.card ?? []).filter(
+            (item) => !settled.has(item.id) && isNear(line, item),
+          )
+        : [];
+      if (commissions.length > 0) {
+        return settleCommission(line, draft, commissions, {
+          sales: 'las ventas con tarjeta de estas fechas',
+          solution: 'registra el ajuste contra «Comisiones por pagar»',
+        });
+      }
       const alike = (similar.get(line.id) ?? []).filter((item) =>
         isNear(line, item),
       );
@@ -651,7 +734,7 @@ export function explainLines(input: CauseInput): {
         );
       } else if (sales) {
         const total = sales.reduce((sum, item) => sum + signed(item), 0);
-        proposeCost(line, {
+        const draft: AdjustmentDraft = {
           key: `card_fee:${line.id}`,
           concept: 'card_fee',
           line_ids: [line.id],
@@ -660,7 +743,15 @@ export function explainLines(input: CauseInput): {
           source: 'rules',
           confidence: 0.7,
           reason: `${sales.length === 1 ? 'Una venta suma' : `${sales.length} ventas suman`} ${money(total)}; el banco abonó ${money(cents)}`,
-        });
+        };
+        const commissions = commissionsOf(sales);
+        if (commissions.length > 0) {
+          settleCommission(line, draft, commissions, {
+            sales: 'estas ventas',
+            solution:
+              'registra en Contabilidad la salida del banco contra «Comisiones por pagar», con la diferencia en su cuenta, y crúzala aquí con las ventas',
+          });
+        } else proposeCost(line, draft);
       } else {
         explain(
           line,
