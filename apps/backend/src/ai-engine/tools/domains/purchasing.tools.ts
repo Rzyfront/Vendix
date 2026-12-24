@@ -146,6 +146,10 @@ function compactPurchaseOrder(o: any) {
     payment_status: o.payment_status ?? null,
     subtotal: o.subtotal_amount !== undefined ? Number(o.subtotal_amount) : null,
     tax: o.tax_amount !== undefined ? Number(o.tax_amount) : null,
+    // Ya va repartido dentro del descuento de cada línea: no se resta otra vez.
+    ...(Number(o.discount_amount ?? 0) > 0
+      ? { general_discount_included_in_lines: Number(o.discount_amount) }
+      : {}),
     total: o.total_amount !== undefined ? Number(o.total_amount) : null,
     order_date: o.order_date ?? null,
     expected_date: o.expected_date ?? null,
@@ -772,6 +776,16 @@ export function createPurchasingTools(
                 from: describeDraftLine(line.before, line.after),
                 to: describeDraftLine(line.after, line.before) ?? 'Se quita de la orden',
               })),
+              ...(plan.general_discount
+                ? [
+                    {
+                      field: 'general_discount',
+                      label: 'Descuento general',
+                      from: pesos(plan.general_discount),
+                      to: `${pesos(plan.general_discount)}, repartido entre todos los productos`,
+                    },
+                  ]
+                : []),
               ...(plan.lines.length
                 ? [
                     {

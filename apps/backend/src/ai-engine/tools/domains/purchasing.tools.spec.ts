@@ -506,6 +506,22 @@ describe('purchasing.tools · O-33..O-36 compras', () => {
         ]);
       });
 
+      it('la tarjeta dice que el descuento general se conserva', async () => {
+        const { tools } = buildTools({
+          purchaseOrdersService: {
+            findOne: jest.fn().mockResolvedValue(DRAFT),
+            planDraftEdit: jest.fn().mockResolvedValue({ ...PLAN, general_discount: 5000 }),
+          },
+        });
+        const preview = await getTool(tools, 'manage_purchase_orders').preview!(ARGS, CONTEXT);
+        expect(preview.changes).toContainEqual({
+          field: 'general_discount',
+          label: 'Descuento general',
+          from: '$5.000',
+          to: '$5.000, repartido entre todos los productos',
+        });
+      });
+
       it('la relectura trae descuento, impuestos y nota de cada línea', async () => {
         const saved = {
           ...DRAFT,

@@ -63,7 +63,7 @@ describe('savedLinePricing y repriceLine', () => {
     expect(pricing).toMatchObject({ net: 900, list: 1000, exact_percentage: 10 });
   });
 
-  it('un descuento en plata se conserva por unidad, y no puede superar el costo', () => {
+  it('un descuento en pesos es de toda la línea, y no puede superar su valor', () => {
     const pricing = savedLinePricing({
       quantity_ordered: 10,
       unit_price_net: 850,
@@ -72,11 +72,11 @@ describe('savedLinePricing y repriceLine', () => {
     });
     expect(repriceLine(pricing, { unit_price: 2000 }, 20)).toMatchObject({
       unit_price: 2000,
-      discount_amount: 3000,
+      discount_amount: 1500,
     });
     expect(repriceLine(pricing, { unit_price: 100 }, 10)).toMatchObject({
       ok: false,
-      reason: expect.stringMatching(/supera el nuevo costo/),
+      reason: expect.stringMatching(/supera el nuevo valor/),
     });
   });
 });

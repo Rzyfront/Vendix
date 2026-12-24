@@ -34,15 +34,16 @@ import {
   DraftHeaderChange,
   DraftLineChange,
   describeTax,
+  discountExceeds,
   keptRounding,
   matchDraftLines,
   repriceLine,
   retaxLine,
-  savedLineEntry,
   savedLineNetTotal,
   savedLinePricing,
   savedLineSnapshot,
   savedLineTaxes,
+  splitGeneralDiscount,
 } from './purchase-order-draft-edit.util';
 import { RequestedAllocation } from './purchase-order-schedule-allocation';
 import {
@@ -4263,6 +4264,79 @@ export class PurchaseOrdersService {
         },
       ]),
     );
+    // El descuento general de la orden va repartido dentro de las líneas: se
+    // separa del propio para conservar su valor y repartirlo entre las finales.
+    const generalDiscount = Number(order.discount_amount ?? 0);
+    const prorate = this.prorateHeaderDiscount.bind(this);
+    const entries = splitGeneralDiscount(existing, generalDiscount, prorate);
+    const INSEPARABLE =
+      'la orden tiene un descuento general que no se puede separar del de sus productos: haz el cambio en la orden';
+    type LineItem = Parameters<PurchaseOrdersService['resolveLineTaxes']>[0] & {
+      unit_price: number;
+      quantity: number;
+    };
+    type Derived = ReturnType<PurchaseOrdersService['resolveLineTaxes']>;
+    /** Líneas por calcular; esperan a que el lote final diga cuánto les toca. */
+    const pending = new Map<
+      number | string,
+      { item: LineItem; finish: (derived: Derived, share: number) => void }
+    >();
+    const taxInputs = (rows: any[], over: (t: any) => Record<string, unknown> = () => ({})) =>
+      rows.map((t) => ({
+        tax_rate_id: t.tax_rate_id,
+        tax_name: t.tax_name,
+        tax_type: t.tax_type,
+        tax_rate: t.tax_rate == null ? null : Number(t.tax_rate),
+        calc_mode: t.calc_mode,
+        fixed_amount_per_unit:
+          t.fixed_amount_per_unit == null ? null : Number(t.fixed_amount_per_unit),
+        base_mode: t.base_mode,
+        sequence: t.sequence,
+        is_inclusive: t.is_inclusive === true,
+        add_to_cost: t.add_to_cost,
+        amount_override: t.amount_override == null ? null : Number(t.amount_override),
+        ...over(t),
+      }));
+    /** La línea guardada tal como se digitó, con su descuento propio. */
+    const savedItem = (line: any): LineItem => ({
+      unit_price: entries!.get(line.id)!.unit_price,
+      ...entries!.get(line.id)!.discount,
+      quantity: Number(line.quantity_ordered ?? 0),
+      prices_include_tax: false,
+      tax_rate: 0,
+      tax_type: line.tax_type,
+      taxes: taxInputs(savedLineTaxes(line)),
+    });
+    /** La línea como quedaría sin su parte del descuento general. */
+    const withoutShare = (line: any) => {
+      if (!(entries!.get(line.id)!.share > 0)) return line;
+      const own = this.resolveLineTaxes(savedItem(line), { prices_include_tax: false });
+      return {
+        ...line,
+        unit_cost: own.unit_price_net,
+        unit_price_net: own.unit_price_net,
+        tax_amount: own.tax_amount,
+        discount_amount: own.discount_total,
+        purchase_order_item_taxes: own.taxes.map((t) => ({ ...t, tax_rate: t.rate })),
+      };
+    };
+    const discountShown = (
+      derived: Derived,
+      list_cost: number,
+      percentage: number | null | undefined,
+      share: number,
+    ) =>
+      derived.discount_total > 0 && list_cost > 0
+        ? {
+            discount: {
+              list_cost,
+              percentage:
+                share === 0 && percentage
+                  ? percentage
+                  : round2((1 - derived.unit_price_net / list_cost) * 100),
+            },
+          }
+        : {};
     const lineName = (product?: string | null, variant?: string | null, ref?: number) =>
       [product ?? `producto #${ref ?? '?'}`, variant].filter(Boolean).join(' — ');
 
@@ -4270,10 +4344,6 @@ export class PurchaseOrdersService {
       if (m.kind === 'existing') {
         const line = m.line;
         const oldQty = Number(line.quantity_ordered ?? 0);
-        const unitNet =
-          oldQty > 0
-            ? savedLineNetTotal(line) / oldQty
-            : Number(line.unit_price_net ?? line.unit_cost ?? 0);
         const change: DraftLineChange = {
           kind: 'update',
           line_id: line.id,
@@ -4283,14 +4353,24 @@ export class PurchaseOrdersService {
           after: null,
         };
         if (m.input.quantity === 0) {
+          if (!entries) {
+            plan.skipped.push({ item: change.name, reason: INSEPARABLE });
+            continue;
+          }
           plan.lines.push({ ...change, kind: 'remove' });
           writes.push({ kind: 'remove', line_id: line.id });
           resulting.delete(line.id);
           continue;
         }
         const quantity = m.input.quantity ?? oldQty;
-        const pricing = savedLinePricing(line);
-        const price = repriceLine(pricing, m.input, quantity);
+        const own = entries ? withoutShare(line) : line;
+        const pricing = savedLinePricing(own);
+        const price = repriceLine(
+          pricing,
+          m.input,
+          quantity,
+          own === line ? pricing : savedLinePricing(line),
+        );
         if (price.ok === false) {
           plan.skipped.push({ item: change.name, reason: price.reason });
           continue;
@@ -4320,6 +4400,10 @@ export class PurchaseOrdersService {
           });
           continue;
         }
+        if (!entries) {
+          plan.skipped.push({ item: change.name, reason: INSEPARABLE });
+          continue;
+        }
         // Los impuestos no nombrados se conservan. Los porcentuales se vuelven a
         // calcular sobre el nuevo neto; los fijos por unidad que solo guardan el
         // valor impreso de la línea escalan con la cantidad.
@@ -4330,100 +4414,93 @@ export class PurchaseOrdersService {
         const restated =
           (price.changed && price.unit_price !== pricing.list) ||
           (retaxed.changed && savedTaxes.some((t) => t.is_inclusive === true));
-        const entry = restated ? null : savedLineEntry(line);
-        const entryDiscount = entry?.discountFor(quantity);
-        const derived = this.resolveLineTaxes(
-          {
-            unit_price: entry?.unit_price ?? (price.changed ? price.unit_price : unitNet),
+        const entry = entries.get(line.id)!;
+        let cost: Pick<LineItem, 'unit_price' | 'discount_percentage' | 'discount_amount'>;
+        if (price.changed) {
+          cost = {
+            unit_price: restated ? price.unit_price : entry.unit_price,
+            discount_percentage: price.discount_percentage,
+            discount_amount: price.discount_amount,
+          };
+        } else if (restated) {
+          // Cambió el IVA de un precio que lo traía incluido: se parte del costo
+          // sin impuestos, con el descuento propio aparte.
+          const discount = pricing.discount_total;
+          cost = {
+            unit_price:
+              oldQty > 0 ? (savedLineNetTotal(own) + discount) / oldQty : pricing.list,
+            discount_amount:
+              pricing.exact_percentage !== null && oldQty > 0
+                ? round2((discount * quantity) / oldQty)
+                : discount,
+          };
+        } else {
+          cost = { unit_price: entry.unit_price, ...entry.discount };
+        }
+        const ownAmount = Number(cost.discount_amount ?? 0);
+        if (ownAmount > cost.unit_price * quantity + 0.005) {
+          plan.skipped.push({ item: change.name, reason: discountExceeds(ownAmount) });
+          continue;
+        }
+        const write: DraftWrite = { kind: 'update', line_id: line.id, data: {}, taxes: [] };
+        writes.push(write);
+        plan.lines.push(change);
+        if (changesNotes) change.before!.notes = line.notes ?? null;
+        pending.set(line.id, {
+          item: {
+            ...cost,
             quantity,
             prices_include_tax: false,
-            discount_percentage: price.changed
-              ? price.discount_percentage
-              : entryDiscount?.discount_percentage,
-            discount_amount: price.changed
-              ? price.discount_amount
-              : entryDiscount?.discount_amount,
             tax_rate: 0,
             tax_type: line.tax_type,
-            taxes: taxRows.map((t) => ({
-              tax_rate_id: t.tax_rate_id,
-              tax_name: t.tax_name,
-              tax_type: t.tax_type,
-              tax_rate: t.tax_rate == null ? null : Number(t.tax_rate),
-              calc_mode: t.calc_mode,
-              fixed_amount_per_unit:
-                t.fixed_amount_per_unit == null ? null : Number(t.fixed_amount_per_unit),
-              base_mode: t.base_mode,
-              sequence: t.sequence,
+            taxes: taxInputs(taxRows, (t) => ({
               is_inclusive: !restated && t.is_inclusive === true,
-              add_to_cost: t.add_to_cost,
               amount_override:
                 t.calc_mode === 'fixed_per_unit' && t.amount_override != null && oldQty > 0
                   ? round2((Number(t.amount_override) * quantity) / oldQty)
                   : null,
             })),
           },
-          { prices_include_tax: false },
-        );
-        writes.push({
-          kind: 'update',
-          line_id: line.id,
-          data: {
-            quantity_ordered: quantity,
-            unit_cost: derived.unit_price_net,
-            unit_price_net: derived.unit_price_net,
-            tax_amount: derived.tax_amount,
-            tax_rate: derived.legacy_tax_rate,
-            tax_type: derived.legacy_tax_type,
-            ...(price.changed
-              ? {
-                  discount_amount: derived.discount_total,
-                  discount_percentage: price.discount_percentage,
-                }
-              : {
-                  discount_amount: restated
-                    ? round2(pricing.discount_per_unit * quantity)
-                    : derived.discount_total,
-                }),
-            ...(restated ? { prices_include_tax: false } : {}),
-            ...(changesNotes ? { notes: m.input.notes } : {}),
+          finish: (derived, share) => {
+            write.data = {
+              quantity_ordered: quantity,
+              unit_cost: derived.unit_price_net,
+              unit_price_net: derived.unit_price_net,
+              tax_amount: derived.tax_amount,
+              tax_rate: derived.legacy_tax_rate,
+              tax_type: derived.legacy_tax_type,
+              discount_amount: derived.discount_total,
+              ...(price.changed ? { discount_percentage: price.discount_percentage } : {}),
+              ...(restated ? { prices_include_tax: false } : {}),
+              ...(changesNotes ? { notes: m.input.notes } : {}),
+            };
+            write.taxes = this.buildItemTaxRows(derived)?.create ?? [];
+            change.after = {
+              quantity,
+              unit_cost: derived.unit_price_net,
+              ...discountShown(
+                derived,
+                price.changed ? price.unit_price : pricing.list,
+                price.changed ? price.discount_percentage : pricing.exact_percentage,
+                share,
+              ),
+              taxes: derived.taxes.map((t) => describeTax({ ...t, tax_rate: t.rate }, quantity)),
+              ...(changesNotes ? { notes: m.input.notes } : {}),
+            };
           },
-          taxes: this.buildItemTaxRows(derived)?.create ?? [],
-        });
-        const discountAfter = price.changed
-          ? derived.discount_total > 0
-            ? {
-                list_cost: price.unit_price,
-                percentage:
-                  price.discount_percentage ||
-                  round2((derived.discount_total / (price.unit_price * quantity)) * 100),
-              }
-            : undefined
-          : change.before?.discount;
-        plan.lines.push({
-          ...change,
-          before: {
-            ...change.before!,
-            ...(changesNotes ? { notes: line.notes ?? null } : {}),
-          },
-          after: {
-            quantity,
-            unit_cost: derived.unit_price_net,
-            ...(discountAfter ? { discount: discountAfter } : {}),
-            taxes: derived.taxes.map((t) => describeTax({ ...t, tax_rate: t.rate }, quantity)),
-            ...(changesNotes ? { notes: m.input.notes } : {}),
-          },
-        });
-        resulting.set(line.id, {
-          net: derived.net_total,
-          quantity,
-          tax: derived.tax_amount,
         });
         continue;
       }
 
       const { input: wanted } = m;
       const product = productById.get(wanted.product_id);
+      if (!entries) {
+        plan.skipped.push({
+          item: product?.name ?? `producto #${wanted.product_id}`,
+          reason: INSEPARABLE,
+        });
+        continue;
+      }
       if (!product || product.state === 'archived') {
         plan.skipped.push({
           item: product?.name ?? `producto #${wanted.product_id}`,
@@ -4450,64 +4527,57 @@ export class PurchaseOrdersService {
         });
         continue;
       }
-      const derived = this.resolveLineTaxes(
-        {
+      const isIngredient = order.order_type === 'ingredient';
+      const write: DraftWrite = { kind: 'add', data: {}, taxes: [] };
+      writes.push(write);
+      const change: DraftLineChange = {
+        kind: 'add',
+        line_id: null,
+        product_id: product.id,
+        name: lineName(product.name, variant?.name),
+        before: null,
+        after: null,
+      };
+      plan.lines.push(change);
+      const key = `new:${writes.length - 1}`;
+      // Reserva su lugar en el orden de las líneas; los valores llegan al calcular.
+      resulting.set(key, { net: 0, quantity: wanted.quantity, tax: 0 });
+      pending.set(key, {
+        item: {
           unit_price: wanted.unit_price,
           quantity: wanted.quantity,
           prices_include_tax: false,
           discount_percentage: wanted.discount_percentage,
           tax_rate: wanted.tax_rate,
         },
-        { prices_include_tax: false },
-      );
-      const isIngredient = order.order_type === 'ingredient';
-      writes.push({
-        kind: 'add',
-        data: {
-          product_id: product.id,
-          product_variant_id: variant?.id ?? null,
-          quantity_ordered: wanted.quantity,
-          unit_cost: derived.unit_price_net,
-          unit_price_net: derived.unit_price_net,
-          discount_amount: derived.discount_total,
-          discount_percentage: wanted.discount_percentage ?? 0,
-          tax_rate: derived.legacy_tax_rate,
-          tax_type: derived.legacy_tax_type,
-          tax_amount: derived.tax_amount,
-          prices_include_tax: false,
-          notes: wanted.notes ?? null,
-          purchase_uom_id: isIngredient ? (product.purchase_uom_id ?? null) : null,
-          stock_uom_id: isIngredient ? (product.stock_uom_id ?? null) : null,
+        finish: (derived, share) => {
+          write.data = {
+            product_id: product.id,
+            product_variant_id: variant?.id ?? null,
+            quantity_ordered: wanted.quantity,
+            unit_cost: derived.unit_price_net,
+            unit_price_net: derived.unit_price_net,
+            discount_amount: derived.discount_total,
+            discount_percentage: wanted.discount_percentage ?? 0,
+            tax_rate: derived.legacy_tax_rate,
+            tax_type: derived.legacy_tax_type,
+            tax_amount: derived.tax_amount,
+            prices_include_tax: false,
+            notes: wanted.notes ?? null,
+            purchase_uom_id: isIngredient ? (product.purchase_uom_id ?? null) : null,
+            stock_uom_id: isIngredient ? (product.stock_uom_id ?? null) : null,
+          };
+          write.taxes = this.buildItemTaxRows(derived)?.create ?? [];
+          change.after = {
+            quantity: wanted.quantity,
+            unit_cost: derived.unit_price_net,
+            ...discountShown(derived, wanted.unit_price, wanted.discount_percentage, share),
+            taxes: derived.taxes.map((t) =>
+              describeTax({ ...t, tax_rate: t.rate }, wanted.quantity),
+            ),
+            ...(wanted.notes ? { notes: wanted.notes } : {}),
+          };
         },
-        taxes: this.buildItemTaxRows(derived)?.create ?? [],
-      });
-      plan.lines.push({
-        kind: 'add',
-        line_id: null,
-        product_id: product.id,
-        name: lineName(product.name, variant?.name),
-        before: null,
-        after: {
-          quantity: wanted.quantity,
-          unit_cost: derived.unit_price_net,
-          ...(derived.discount_total > 0
-            ? {
-                discount: {
-                  list_cost: wanted.unit_price,
-                  percentage: wanted.discount_percentage ?? 0,
-                },
-              }
-            : {}),
-          taxes: derived.taxes.map((t) =>
-            describeTax({ ...t, tax_rate: t.rate }, wanted.quantity),
-          ),
-          ...(wanted.notes ? { notes: wanted.notes } : {}),
-        },
-      });
-      resulting.set(`new:${writes.length - 1}`, {
-        net: derived.net_total,
-        quantity: wanted.quantity,
-        tax: derived.tax_amount,
       });
     }
 
@@ -4523,8 +4593,60 @@ export class PurchaseOrdersService {
     }
 
     // Una nota no mueve dinero: ni el flete ni los totales se rehacen.
-    if (writes.some((w) => w.kind !== 'notes')) {
+    if (entries && writes.some((w) => w.kind !== 'notes')) {
       const keys = [...resulting.keys()];
+      const lineById = new Map(existing.map((l) => [l.id as number, l]));
+      let shares: number[] = [];
+      if (generalDiscount > 0) {
+        const weights = keys.map((key) => {
+          const item = pending.get(key)?.item;
+          if (item) return { unit_price: item.unit_price, quantity: item.quantity };
+          return {
+            unit_price: entries.get(key as number)!.unit_price,
+            quantity: resulting.get(key)!.quantity,
+          };
+        });
+        const gross = weights.reduce((s, w) => s + w.unit_price * w.quantity, 0);
+        if (generalDiscount > gross + 0.005) {
+          return stop(
+            'El descuento general de la orden supera lo que quedarían valiendo sus productos: ajústalo en la orden.',
+          );
+        }
+        shares = prorate(weights, generalDiscount);
+        plan.general_discount = generalDiscount;
+        // Las líneas que no se nombraron conservan todo lo suyo; solo se rehace
+        // la parte del descuento general que ahora les toca.
+        keys.forEach((key, index) => {
+          if (typeof key !== 'number' || pending.has(key)) return;
+          if (entries.get(key)!.share === shares[index]) return;
+          const write: DraftWrite = { kind: 'update', line_id: key, data: {}, taxes: [] };
+          writes.push(write);
+          pending.set(key, {
+            item: savedItem(lineById.get(key)),
+            finish: (derived) => {
+              write.data = {
+                unit_cost: derived.unit_price_net,
+                unit_price_net: derived.unit_price_net,
+                tax_amount: derived.tax_amount,
+                discount_amount: derived.discount_total,
+              };
+              write.taxes = this.buildItemTaxRows(derived)?.create ?? [];
+            },
+          });
+        });
+      }
+      keys.forEach((key, index) => {
+        const line = pending.get(key);
+        if (!line) return;
+        const share = shares[index] ?? 0;
+        const derived = this.resolveLineTaxes(line.item, { prices_include_tax: false }, share);
+        line.finish(derived, share);
+        resulting.set(key, {
+          net: derived.net_total,
+          quantity: line.item.quantity,
+          tax: derived.tax_amount,
+        });
+      });
       const lines = [...resulting.values()];
       const netPerLine = lines.map((l) => l.net);
       const shippingCost = Number(order.shipping_cost ?? 0);

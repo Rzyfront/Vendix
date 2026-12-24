@@ -93,6 +93,8 @@ export interface DraftEditPlan {
   skipped: DraftSkippedLine[];
   total_before: number;
   total_after: number;
+  /** Descuento general de la orden: no cambia, solo se reparte de nuevo. */
+  general_discount?: number;
   /** Presente cuando la orden ya tiene pagos o cambia su estado de pago. */
   payment?: DraftPaymentChange;
   warnings: string[];
@@ -278,6 +280,8 @@ export interface SavedLinePricing {
   list: number;
   /** Descuento por unidad, sin impuestos. */
   discount_per_unit: number;
+  /** Descuento de toda la línea, sin impuestos. */
+  discount_total: number;
   /** Porcentaje guardado si explica el descuento completo; si no, `null`. */
   exact_percentage: number | null;
   /** Porcentaje para mostrar. */
@@ -293,7 +297,7 @@ export function savedLinePricing(line: any): SavedLinePricing {
   const net = Number(line.unit_price_net ?? line.unit_cost ?? 0);
   const amount = Number(line.discount_amount ?? 0);
   if (!(amount > 0) || !(quantity > 0)) {
-    return { net, list: net, discount_per_unit: 0, exact_percentage: null, percentage: 0 };
+    return { net, list: net, discount_per_unit: 0, discount_total: 0, exact_percentage: null, percentage: 0 };
   }
   const inclusive = savedLineTaxes(line).filter((t) => t.is_inclusive === true && !isFixed(t));
   const ratio =
@@ -310,54 +314,90 @@ export function savedLinePricing(line: any): SavedLinePricing {
     net,
     list,
     discount_per_unit: perUnit,
+    discount_total: round2(perUnit * quantity),
     exact_percentage: explains ? stored : null,
     percentage: explains ? stored : Math.round((perUnit / list) * 10000) / 100,
   };
 }
 
 /**
- * Precio y descuento como se digitaron: con los impuestos incluidos dentro y
- * antes del descuento. El neto guardado ya viene redondeado a centavos para la
- * cantidad vieja; multiplicarlo por otra cantidad corre el total.
+ * Precio unitario como se digitó: con los impuestos incluidos dentro y antes del
+ * descuento. El neto guardado ya viene redondeado a centavos para la cantidad
+ * vieja; multiplicarlo por otra cantidad corre el total.
  */
-export function savedLineEntry(line: any): {
-  unit_price: number;
-  /** Descuento de toda la línea para otra cantidad. */
-  discountFor: (quantity: number) => { discount_percentage?: number; discount_amount?: number };
-} {
+export function savedLineEntryPrice(line: any): number {
   const quantity = Number(line.quantity_ordered ?? 0);
-  if (!(quantity > 0)) {
-    return {
-      unit_price: Number(line.unit_price_net ?? line.unit_cost ?? 0),
-      discountFor: () => ({}),
-    };
-  }
-  const discount = Number(line.discount_amount ?? 0);
+  if (!(quantity > 0)) return Number(line.unit_price_net ?? line.unit_cost ?? 0);
   const total = savedLineTaxes(line)
     .filter((t) => t.is_inclusive === true)
-    .reduce((s, t) => s + Number(t.tax_amount ?? 0), savedLineNetTotal(line) + discount);
+    .reduce(
+      (s, t) => s + Number(t.tax_amount ?? 0),
+      savedLineNetTotal(line) + Number(line.discount_amount ?? 0),
+    );
   // Lo normal es un precio en centavos: se usa si explica la línea guardada.
   const cents = round2(total / quantity);
   const exact = ((line.purchase_order_item_taxes ?? []) as DraftTaxRow[]).some(
     (t) => t.taxable_amount != null,
   );
   const slack = 0.005 + (exact ? 0 : quantity * 0.00005);
-  const unit_price =
-    Math.abs(cents * quantity - total) <= slack + 1e-6 ? cents : total / quantity;
-  const percentage = Number(line.discount_percentage ?? 0);
-  const byPercentage =
-    percentage > 0 &&
+  return Math.abs(cents * quantity - total) <= slack + 1e-6 ? cents : total / quantity;
+}
+
+export interface SavedLineEntry {
+  unit_price: number;
+  /** Descuento propio: el porcentaje sigue a la cantidad; los pesos son de toda la línea. */
+  discount: { discount_percentage?: number; discount_amount?: number };
+  /** Parte del descuento general de la orden guardada dentro de la línea. */
+  share: number;
+}
+
+/**
+ * Separa el descuento propio de cada línea de su parte del descuento general:
+ * `discount_amount` guarda la suma de los dos. La parte se rehace con el mismo
+ * reparto de crear la orden; `null` si lo guardado no salió de ese reparto.
+ */
+export function splitGeneralDiscount(
+  lines: any[],
+  generalDiscount: number,
+  prorate: (
+    items: Array<{ unit_price: number; quantity: number }>,
+    discount: number,
+  ) => number[],
+): Map<number, SavedLineEntry> | null {
+  const items = lines.map((line) => ({
+    unit_price: savedLineEntryPrice(line),
+    quantity: Number(line.quantity_ordered ?? 0),
+  }));
+  const shares = prorate(items, generalDiscount);
+  const entries = new Map<number, SavedLineEntry>();
+  for (const [index, line] of lines.entries()) {
+    const { unit_price, quantity } = items[index];
+    const share = shares[index];
+    const saved = Number(line.discount_amount ?? 0);
+    const percentage = Number(line.discount_percentage ?? 0);
+    const gross = unit_price * quantity;
     // Misma operación que el kernel: otra redondea distinto los medios centavos.
-    Math.abs(round2(unit_price * quantity * (percentage / 100)) - discount) < 0.005;
-  return {
-    unit_price,
-    discountFor: (next) =>
-      byPercentage
-        ? { discount_percentage: percentage }
-        : discount > 0
-          ? { discount_amount: round2((discount * next) / quantity) }
-          : {},
-  };
+    const byPercentage = (extra: number) =>
+      percentage > 0 &&
+      Math.abs(round2(Math.min(gross * (percentage / 100) + extra, gross)) - saved) < 0.005;
+    if (byPercentage(share)) {
+      entries.set(line.id, { unit_price, discount: { discount_percentage: percentage }, share });
+      continue;
+    }
+    const own = round2(saved - share);
+    // Un precio que no va en centavos solo permite rehacer la parte aproximada.
+    const slack =
+      share > 0 ? (round2(unit_price) === unit_price ? 0.005 : 0.02 + quantity * 0.0001) : 0;
+    if (own < -slack || (share > 0 && byPercentage(0))) return null;
+    // Entre los dos cubrieron la línea completa: lo que sobró no quedó guardado.
+    if (share > 0 && own > slack && saved >= round2(gross)) return null;
+    entries.set(line.id, {
+      unit_price,
+      discount: own > slack ? { discount_amount: own } : {},
+      share,
+    });
+  }
+  return entries;
 }
 
 /** Línea guardada, con todo lo que define su costo. */
@@ -376,12 +416,14 @@ export function savedLineSnapshot(line: any): DraftLineSnapshot {
 
 /**
  * Costo y descuento con los que se recalcula una línea existente. Lo que no se
- * nombra se conserva.
+ * nombra se conserva. `shown` es la línea como se lee en la orden, con su parte
+ * del descuento general; `pricing` solo trae el descuento propio.
  */
 export function repriceLine(
   pricing: SavedLinePricing,
   input: Pick<DraftLineInput, 'unit_price' | 'discount_percentage'>,
   quantity: number,
+  shown: SavedLinePricing = pricing,
 ):
   | { ok: true; changed: false }
   | {
@@ -392,13 +434,28 @@ export function repriceLine(
       discount_amount?: number;
     }
   | { ok: false; reason: string } {
-  const { unit_price: price, discount_percentage: discount } = input;
+  const { discount_percentage: discount } = input;
+  const price = input.unit_price === shown.list ? pricing.list : input.unit_price;
   const discounted = pricing.discount_per_unit > 0;
-  const resendsNet = discounted && price === pricing.net && price !== pricing.list;
+  if (
+    shown !== pricing &&
+    discount !== undefined &&
+    discount !== pricing.exact_percentage &&
+    (discount === shown.percentage || (discount === 0 && !discounted))
+  ) {
+    return {
+      ok: false,
+      reason: `su descuento de ${numberFormat.format(shown.percentage)} % incluye el descuento general de la orden: cámbialo en la orden`,
+    };
+  }
+  const resendsNet =
+    shown.discount_per_unit > 0 &&
+    (price === pricing.net || price === shown.net) &&
+    price !== pricing.list;
   if (resendsNet && discount !== undefined && discount > 0) {
     return {
       ok: false,
-      reason: `$${numberFormat.format(pricing.net)} ya tiene descuento: indica solo el nuevo descuento, que se aplica sobre $${numberFormat.format(pricing.list)}`,
+      reason: `$${numberFormat.format(price as number)} ya tiene descuento: indica solo el nuevo descuento, que se aplica sobre $${numberFormat.format(pricing.list)}`,
     };
   }
   const target =
@@ -412,20 +469,22 @@ export function repriceLine(
   if (percentage !== null) {
     return { ok: true, changed: true, unit_price: target, discount_percentage: percentage };
   }
-  // Descuento en plata (o con parte del descuento de la orden): se conserva por unidad.
-  if (pricing.discount_per_unit > target) {
-    return {
-      ok: false,
-      reason: `el descuento guardado ($${numberFormat.format(pricing.discount_per_unit)} por unidad) supera el nuevo costo: indica también el descuento`,
-    };
+  // Descuento en pesos: es de toda la línea y no crece con la cantidad.
+  if (pricing.discount_total > target * quantity + 0.005) {
+    return { ok: false, reason: discountExceeds(pricing.discount_total) };
   }
   return {
     ok: true,
     changed: true,
     unit_price: target,
     discount_percentage: 0,
-    discount_amount: Math.round(pricing.discount_per_unit * quantity * 100) / 100,
+    discount_amount: pricing.discount_total,
   };
+}
+
+/** Razón para apartar una línea cuyo descuento en pesos ya no cabe en su valor. */
+export function discountExceeds(amount: number): string {
+  return `su descuento de $${numberFormat.format(amount)} supera el nuevo valor de la línea: indica también el descuento`;
 }
 
 function describeInput(input: DraftLineInput): string {
