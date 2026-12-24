@@ -137,6 +137,7 @@ jobs:
           node --test apps/frontend/scripts/app-version.test.cjs
           node --test apps/frontend/scripts/bundle-budget.test.cjs
           node infra/cloudfront/spa-rewrite.test.cjs
+          node --test infra/cloudfront/images/images.test.cjs
 
   backend-build:
     name: Backend Build (prisma + nest)
@@ -330,6 +331,12 @@ jobs:
           src/common/workflows/contract/workflow-contract.parity.spec.ts
           src/common/middleware/http-compression.middleware.spec.ts
           src/common/services/s3.service.thumbnail.spec.ts
+          src/common/services/s3.service.images.spec.ts
+          src/common/public-images/public-image-policy.spec.ts
+          src/common/public-images/image-sizes.spec.ts
+          src/common/public-images/public-images.service.spec.ts
+          src/common/public-images/image-sizes.interceptor.spec.ts
+          src/common/public-images/public-image-backfill.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
