@@ -27,6 +27,8 @@ export interface ImportArchiveTable {
   /** What it was recognized as while its module is not open yet: then `target_key` is null and there are no columns. */
   deferred_kind: string | null;
   unsupported_kind: string | null;
+  /** Set aside without its columns (a hidden sheet), and they were of employees or payroll. */
+  is_payroll?: boolean;
   column_map: unknown;
 }
 
@@ -46,6 +48,13 @@ const isEmployeeHeader = (header: string): boolean => {
   return EMPLOYEE_HEADERS.has(key) || EMPLOYEE_HEADER.test(key);
 };
 
+const isPayroll = (headers: readonly string[]): boolean => headerSignature(headers)?.kind === PAYROLL_KIND;
+
+/** `import_tables.is_payroll`: the headers of a table nobody classifies are of employees or payroll. */
+export function hasPayrollHeaders(headers: readonly string[]): boolean {
+  return isPayroll(headers) || headers.some(isEmployeeHeader);
+}
+
 /** The modules or kinds a card names. A guess the analysis was not sure of recognizes nothing. */
 function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
   const suggested = card.suggested as { value?: unknown; details?: { reason?: unknown } | null } | null;
@@ -59,7 +68,8 @@ function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
  * as such. «Cambiar de módulo» erases that from the table while the salaries
  * are still in the file, so its cards and its headers count too.
  *
- * u6-21a adds `is_payroll` (hidden sheets) to this same rule.
+ * `is_payroll` (hidden sheets, u6-21a) does not say which of the two it was:
+ * it asks for both.
  */
 export function importArchivePayrollPermissions(
   tables: readonly ImportArchiveTable[],
@@ -68,9 +78,10 @@ export function importArchivePayrollPermissions(
   const needed = new Set<string>();
   for (const table of tables) {
     const headers = headersOf(table.column_map);
-    const payroll = table.unsupported_kind === PAYROLL_KIND || headerSignature(headers)?.kind === PAYROLL_KIND;
-    if (payroll) needed.add(PAYROLL_RUNS_READ);
+    const payroll = table.unsupported_kind === PAYROLL_KIND || isPayroll(headers);
+    if (payroll || table.is_payroll) needed.add(PAYROLL_RUNS_READ);
     if (
+      table.is_payroll ||
       table.target_key === EMPLOYEES ||
       table.deferred_kind === EMPLOYEES ||
       (!payroll && headers.some(isEmployeeHeader))

@@ -24,6 +24,7 @@ import type {
 } from '../../contracts/imports-contract';
 import type { ClassifierPayload } from '../../contracts/import-target-handler.types';
 import type { NormalizedTable } from '../../normalize/normalize.types';
+import type { ImportRowLedger } from '../../normalize/row-ledger';
 
 /** One table of the run, as the analysis lane hands it to the cascade. */
 export interface CascadeTableInput {
@@ -53,6 +54,14 @@ export interface CascadeTableInput {
    * answer here too.
    */
   corrects?: bigint;
+  /** Rows it brought and which ones are not records (§18.1), stored as it comes. */
+  row_ledger?: ImportRowLedger;
+  /**
+   * Registered without classifying it (u6-21a): no level, card nor staging.
+   * `hidden_sheet` · a hidden sheet with data; `totals` · every row it brought
+   * was discarded.
+   */
+  set_aside?: 'hidden_sheet' | 'totals';
 }
 
 /** One run handed to the cascade. */
@@ -130,8 +139,9 @@ export type CascadeUserReason =
  * Table outcome. `classified`: has (or will have, once its open decisions
  * are answered) a target and goes to staging. `pending_ai`: mandatory L
  * work. `deferred` / `unsupported`: no staging, no L, outside `can_confirm`.
+ * `skipped`: the table has no record (`ignored_reason`).
  */
-export type CascadeTableStatus = 'classified' | 'pending_ai' | 'deferred' | 'unsupported';
+export type CascadeTableStatus = 'classified' | 'pending_ai' | 'deferred' | 'unsupported' | 'skipped';
 
 /** One decision card the cascade opens (or creates already resolved). */
 export interface CascadeDecisionDraft {
@@ -234,6 +244,11 @@ export interface CascadeTableResult {
   /** Label and route of today's «Carga con plantilla» of a deferred table. */
   deferred?: ImportDeferredKindEntry;
   unsupported_kind?: ImportUnsupportedKind;
+  row_ledger?: ImportRowLedger;
+  /** Set aside with headers of employees or payroll: downloading the original asks for that permission (§18.2). */
+  is_payroll?: boolean;
+  /** Why a `skipped` table does not load. */
+  ignored_reason?: 'totals';
   /** §18.3: whether the classified table is history; Revisar and `confirm` read it instead of the rows. */
   stock_history?: boolean;
   decisions: CascadeDecisionDraft[];

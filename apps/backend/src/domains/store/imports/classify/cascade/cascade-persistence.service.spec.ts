@@ -276,6 +276,26 @@ describe('ImportCascadePersistenceService', () => {
     expect(prisma.decisions).toHaveLength(0);
   });
 
+  it('guarda la cuenta de filas, la marca de nómina y el motivo de una tabla omitida (u6-21a)', async () => {
+    const prisma = memoryPrisma();
+    const row_ledger = { received: 2, first_row: 2, last_row: 3, discarded: [{ from: 3, to: 3, reason: 'total' as const }] };
+    const aside = { row_ledger, target: { key: null, decided_by: null, confidence: null }, column_map: [], decisions: [] };
+    await new ImportCascadePersistenceService(prisma).persist(
+      RUN,
+      run([
+        tableResult({ row_ledger }),
+        tableResult({ ...aside, table_id: 'h', table_key: 'h', status: 'unsupported', unsupported_kind: 'hidden_sheet', is_payroll: true }),
+        tableResult({ ...aside, table_id: 't', table_key: 't', status: 'skipped', ignored_reason: 'totals' }),
+      ]),
+    );
+    expect(prisma.tables.map((t: any) => [t.is_payroll, t.row_ledger])).toEqual([
+      [false, row_ledger],
+      [true, row_ledger],
+      [false, row_ledger],
+    ]);
+    expect(prisma.tables[2]).toMatchObject({ status: 'skipped', decided_by: { ignored_reason: 'totals' } });
+  });
+
   it('guarda la carga útil enmascarada y su sha256 en audit_logs.metadata', async () => {
     const prisma = memoryPrisma();
     const audit = { log: jest.fn().mockResolvedValue(undefined) };

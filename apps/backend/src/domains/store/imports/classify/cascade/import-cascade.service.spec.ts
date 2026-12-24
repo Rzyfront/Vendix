@@ -1436,3 +1436,50 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
     expect(table(result, 's1').decisions.find((d) => d.kind === 'target')).toMatchObject({ status: 'open' });
   });
 });
+
+describe('Tablas que nadie clasifica (u6-21a)', () => {
+  const row_ledger = { received: 1, first_row: 2, last_row: 2, discarded: [] };
+  const STAFF = [['Nombre', 'Cédula', 'Cargo', 'Salario'], ['Ana Ruiz', '1020304050', 'Cajera', '1800000']];
+  const classify = async (extra: Partial<CascadeTableInput>, rows = STAFF) => {
+    const h = harness({ respond: () => ({ choice: 'products' }) });
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows, extra)] });
+    return { h, t: table(result, 's1') };
+  };
+
+  it('una hoja oculta queda aparte: sin IA, sin tarjeta, con su cuenta y su marca de nómina', async () => {
+    const { h, t } = await classify({ set_aside: 'hidden_sheet', row_ledger });
+    expect(t).toMatchObject({
+      status: 'unsupported',
+      unsupported_kind: 'hidden_sheet',
+      is_payroll: true,
+      row_ledger,
+      column_map: [],
+      decisions: [],
+      classifier_payload: null,
+    });
+    expect(h.http).not.toHaveBeenCalled();
+    expect(h.pool.check).not.toHaveBeenCalled();
+    expect(cascadeConfirmableTables([t])).toEqual([]);
+  });
+
+  it('su nombre se guarda enmascarado', async () => {
+    const { t } = await classify({ set_aside: 'hidden_sheet', locator: 'ana.ruiz@correo.co 1020304050' });
+    expect(t.locator).not.toMatch(/ana\.ruiz|1020304050/);
+  });
+
+  it('sin encabezados de empleados ni nómina no lleva la marca', async () => {
+    const { t } = await classify({ set_aside: 'hidden_sheet' }, [['Código', 'Costo'], ['A1', '3000']]);
+    expect(t.is_payroll).toBe(false);
+  });
+
+  it('una tabla solo con totales se registra omitida, sin tarjeta', async () => {
+    const { t } = await classify({ set_aside: 'totals', row_ledger });
+    expect(t).toMatchObject({ status: 'skipped', ignored_reason: 'totals', row_ledger, decisions: [] });
+  });
+
+  it('una tabla normal, «más adelante» o no soportada conserva su cuenta', async () => {
+    for (const rows of [PRODUCT_TEMPLATE, STAFF, [['Activo fijo', 'Valor', 'Vida útil'], ['Nevera', '2000000', '10']]]) {
+      expect((await classify({ row_ledger }, rows)).t.row_ledger).toEqual(row_ledger);
+    }
+  });
+});
