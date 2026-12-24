@@ -178,10 +178,15 @@ export function isTransientApplyError(error: unknown): boolean {
   return TRANSIENT_MESSAGE.test(String((error as { message?: unknown }).message ?? ''));
 }
 
-/** Postgres chose this transaction as the victim: a savepoint recovers it. */
-const isDeadlock = (error: unknown): boolean =>
-  (error as { code?: unknown } | null)?.code === '40P01' ||
-  /deadlock detected/i.test(String((error as { message?: unknown } | null)?.message ?? ''));
+/**
+ * Postgres chose this transaction as the victim: a savepoint recovers it.
+ * Prisma reports it as `P2034` from a model query, and as the text of
+ * Postgres (code `P2010`) from a raw one.
+ */
+const isDeadlock = (error: unknown): boolean => {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return code === 'P2034' || code === '40P01' || /deadlock detected/i.test(String(message ?? ''));
+};
 
 const STOCK_MOVEMENTS: ReadonlySet<MovementKind> = new Set([
   'initial_stock',
@@ -196,13 +201,19 @@ const STOCK_TARGET: ImportTargetKey = 'inventory_adjustments';
 const STOCK_SAVEPOINT = 'import_apply_stock';
 const STOCK_ROW_SAVEPOINT = 'import_apply_stock_row';
 
-/** Deadlocks a page forgives while it writes its stock. */
-const STOCK_DEADLOCK_RETRIES = 3;
+/** Retries, for the whole page, of rows whose stock met a deadlock (Postgres takes 1 s to see each one). */
+const STOCK_DEADLOCK_RETRIES = 2;
 
 /** What a row of the file says when its stock failed without a reason of its own. */
 const STOCK_FAILED: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
   reason: 'write_failed',
   message: 'no se pudo registrar la existencia',
+};
+
+/** And when another operation kept the product busy. */
+const STOCK_BUSY: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
+  reason: 'stock_busy',
+  message: 'otra operación estaba usando el producto en ese momento',
 };
 
 /** A quantity column of the table writes stock. */
@@ -879,8 +890,11 @@ export class ImportApplyRunner {
     let rows: ImportStagingRow[];
     let groups: readonly RowGroup[];
     try {
-      rows = await this.repo.tableRows(this.tx.base(), run.store_id, run.id, plan.table.id, IMPORT_LIMITS.validatePageSize);
-      groups = await handler.previewTree(rows);
+      // Only reads: a short cut of the database is worth another try.
+      [rows, groups] = await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, async () => {
+        const table = await this.repo.tableRows(this.tx.base(), run.store_id, run.id, plan.table.id, IMPORT_LIMITS.validatePageSize);
+        return [table, await handler.previewTree!(table)] as const;
+      });
     } catch (error) {
       this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} groups: ${(error as Error)?.message}`, (error as Error)?.stack);
       return { kind: 'infra', code: 'apply_infra' };
@@ -1442,10 +1456,13 @@ export class ImportApplyRunner {
 
   /**
    * Writes the derived rows in a savepoint. When the target throws over its
-   * data, they are written again one by one so only the bad row loses its
-   * stock. A deadlock with a sale of the same product is retried here: the
-   * products of the page are already committed by their writer, so stopping
-   * would leave them without stock. Any other database failure stops the page.
+   * data, or a deadlock with a sale undoes them, they are written again one by
+   * one so only the row that fails loses its stock. A deadlock never stops the
+   * page: its products are already committed by their writer and would be left
+   * without items. Retrying does not always win (the sale may be waiting for
+   * this whole transaction, not for the savepoint), so a row that stays busy
+   * keeps its product and gets the notice. Any other database failure stops
+   * the page.
    */
   private async applyStock(
     tx: ImportApplyDb,
@@ -1453,7 +1470,7 @@ export class ImportApplyRunner {
     rows: ImportStagingRow[],
     ctx: ImportApplyPageCtx,
   ): Promise<Map<number, ImportApplyRowResult>> {
-    let deadlocks = 0;
+    let retries = 0;
     const attempt = async (part: ImportStagingRow[], savepoint: string): Promise<ImportApplyRowResult[] | null> => {
       await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
       try {
@@ -1461,15 +1478,16 @@ export class ImportApplyRunner {
         await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
         return results;
       } catch (error) {
-        if (isDeadlock(error) && deadlocks < STOCK_DEADLOCK_RETRIES) {
-          deadlocks += 1;
-          await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-          return attempt(part, savepoint);
-        }
-        if (!(error instanceof ImportHandlerPageError) && !isImportApprovalRequiredError(error)) throw error;
+        const busy = isDeadlock(error);
+        if (!busy && !(error instanceof ImportHandlerPageError) && !isImportApprovalRequiredError(error)) throw error;
         await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
         this.logger.warn(`[ImportApply] run=${ctx.run_public_id} stock of ${part.length} row(s): ${(error as Error)?.message}`);
-        return null;
+        if (!busy || part.length > 1) return null;
+        if (retries < STOCK_DEADLOCK_RETRIES) {
+          retries += 1;
+          return attempt(part, savepoint);
+        }
+        return [{ row_id: BigInt(part[0].id), status: 'error', error: { code: STOCK_BUSY.reason, message: STOCK_BUSY.message } }];
       }
     };
     const out = new Map<number, ImportApplyRowResult>();

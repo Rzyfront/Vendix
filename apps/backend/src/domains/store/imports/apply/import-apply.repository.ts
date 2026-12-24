@@ -721,22 +721,26 @@ export class ImportApplyRepository {
     runId: number,
     notices: readonly ImportStockNotLoaded[],
   ): Promise<void> {
-    for (const { row_id, reason, message } of notices) {
-      const issue = {
-        code: IMPORT_STOCK_NOT_LOADED,
-        reason,
-        message: `Se guardó el producto, pero no su inventario: ${message}`,
-        severity: 'warning',
-        stage: 'apply',
-        field: STOCK_QUANTITY_FIELD,
-      };
-      await importScopedExecuteRaw(
-        db,
-        importScopedSql`UPDATE "import_staging_rows"
-          SET "errors" = COALESCE("errors", '[]'::jsonb) || ${jsonb([issue])}
-          WHERE "id" = ${BigInt(row_id)} AND "run_id" = ${runId} AND ${tenantSql(store(storeId))}`,
-      );
-    }
+    if (notices.length === 0) return;
+    const issues = notices.map(({ reason, message }) =>
+      JSON.stringify([
+        {
+          code: IMPORT_STOCK_NOT_LOADED,
+          reason,
+          message: `Se guardó el producto, pero no su inventario: ${message}`,
+          severity: 'warning',
+          stage: 'apply',
+          field: STOCK_QUANTITY_FIELD,
+        },
+      ]),
+    );
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "errors" = COALESCE(s."errors", '[]'::jsonb) || v.issue::jsonb
+        FROM unnest(${notices.map((n) => BigInt(n.row_id))}::bigint[], ${issues}::text[]) AS v(row_id, issue)
+        WHERE s."id" = v.row_id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+    );
   }
 
   /** Marks every loadable row of a table with one error (a table that cannot load). */
