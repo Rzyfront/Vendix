@@ -6240,6 +6240,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El valor del banco y el de Vendix no coinciden.',
   },
+  BANK_RECONCILIATION_GROUP_INVALID: {
+    code: 'BANK_RECONCILIATION_GROUP_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'Cruza un movimiento con uno o varios registros, o varios movimientos con un solo registro.',
+  },
   BANK_RECONCILIATION_BALANCE_MISMATCH: {
     code: 'BANK_RECONCILIATION_BALANCE_MISMATCH',
     httpStatus: 409,

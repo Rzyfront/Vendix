@@ -659,6 +659,7 @@ export class StorePrismaService extends BasePrismaService {
       'bank_transactions', // Relational
       'bank_reconciliations', // Relational
       'bank_reconciliation_matches', // Relational
+      'bank_reconciliation_match_items', // Relational (QUI-1330)
       'depreciation_entries', // Relational
       'budget_lines', // Relational
       'consolidation_adjustments', // Relational
@@ -878,6 +879,13 @@ export class StorePrismaService extends BasePrismaService {
       bank_reconciliation_matches: {
         reconciliation: {
           bank_account: { organization_id: context.organization_id },
+        },
+      },
+      bank_reconciliation_match_items: {
+        match: {
+          reconciliation: {
+            bank_account: { organization_id: context.organization_id },
+          },
         },
       },
       depreciation_entries: {
@@ -1771,6 +1779,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get bank_reconciliation_matches() {
     return this.scoped_client.bank_reconciliation_matches;
+  }
+
+  get bank_reconciliation_match_items() {
+    return this.scoped_client.bank_reconciliation_match_items;
   }
 
   // Fixed Assets models
