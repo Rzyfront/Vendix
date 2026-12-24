@@ -55,6 +55,17 @@ describe('ImportLauncher (u5-01, §14.2)', () => {
     const back = router.parseUrl(params['return']);
     expect(back.queryParams).toEqual({ tab: 'active', page: '2', type: 'b2b' });
   });
+
+  it('un módulo sin botón en esta fase no abre el importador', async () => {
+    await router.navigateByUrl('/admin/products');
+    expect(launcher.canOpen('products')).toBeTrue();
+    expect(launcher.canOpen('customers')).toBeTrue();
+    for (const target of ['suppliers', 'purchase_orders', 'inventory_adjustments'] as const) {
+      expect(launcher.canOpen(target)).withContext(target).toBeFalse();
+      expect(await launcher.open({ target })).withContext(target).toBeFalse();
+    }
+    expect(router.url).toBe('/admin/products');
+  });
 });
 
 describe('return del importador: validación (u5-01, §2.4)', () => {
