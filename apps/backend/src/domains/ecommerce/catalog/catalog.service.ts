@@ -1,5 +1,5 @@
 import { isSaleNature } from '../../store/products/services/product-usage-nature.util';
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 import { createHash } from 'crypto';
@@ -46,6 +46,7 @@ import {
   scoreTokens,
 } from '@common/utils/search-score.util';
 import { PosSearchPathService } from '../../store/settings/pos-smart-search/pos-search-path.service';
+import { CatalogCopyKind, CatalogCopyService } from './catalog-copy.service';
 import { resolveComboAvailability } from '../../store/inventory/shared/helpers/combo-availability.helper';
 
 /**
@@ -91,6 +92,21 @@ type PublicSaleUnitProjection = {
   is_available: boolean;
 };
 
+/** La copia nunca guarda existencias: se leen al responder. */
+function withoutStockLevels(include: any): any {
+  const { stock_levels: _stock, product_variants: variants, ...rest } = include;
+  if (!variants) return rest;
+  const { stock_levels: _variantStock, ...variantInclude } = variants.include;
+  return { ...rest, product_variants: { ...variants, include: variantInclude } };
+}
+
+/** Quita las existencias de un resultado ya leído, a cualquier profundidad. */
+function stripStockLevels<T>(rows: T): T {
+  return JSON.parse(
+    JSON.stringify(rows, (field, value) => (field === 'stock_levels' ? undefined : value)),
+  ) as T;
+}
+
 @Injectable()
 export class CatalogService {
   private readonly logger = new Logger(CatalogService.name);
@@ -106,6 +122,8 @@ export class CatalogService {
     @Inject(CACHE_MANAGER) private readonly cache: Cache,
     // D.3 — heredero L1 del motor POS (fail-open: down ⇒ legacy).
     private readonly searchPath: PosSearchPathService,
+    // Velocidad E4 — fichas listas del catálogo; sin ella, todo sale de la base.
+    @Optional() private readonly copies?: CatalogCopyService,
   ) {}
 
   /**
@@ -178,8 +196,11 @@ export class CatalogService {
 
     // D.3 (F-047): caché corta de búsqueda (store + query-norm + page +
     // bit smart en la llave). Hit ⇒ sin DB; miss/caída ⇒ se computa.
+    // La versión del catálogo entra en la llave: tras editar, la búsqueda ya no
+    // muestra lo anterior.
+    const copyVersion = (await this.copies?.version(store_id)) ?? null;
     const searchCacheKey = searchActive
-      ? this.buildSearchCacheKey(store_id, query, smartSearch)
+      ? this.buildSearchCacheKey(store_id, query, smartSearch, copyVersion)
       : null;
     if (searchCacheKey) {
       const cached = await this.getSearchCache(searchCacheKey);
@@ -291,6 +312,7 @@ export class CatalogService {
         where,
         store_id,
         Number(limit),
+        copyVersion,
       );
       // D.3 (F-077): meta uniforme; fill nunca lleva search ⇒ vacío.
       return {
@@ -327,6 +349,7 @@ export class CatalogService {
           applied_tokens,
           store_id,
           includeVariants,
+          copyVersion,
         );
         if (ranked !== null) {
           const payload = {
@@ -425,34 +448,7 @@ export class CatalogService {
       const whereBestSelling = { ...where, id: { in: explicitIds } };
 
       const [bestSellingProducts, totalBest] = await Promise.all([
-        this.prisma.products.findMany({
-          where: whereBestSelling,
-          include: {
-            product_images: { where: { is_main: true }, take: 1 },
-            brands: { select: { id: true, name: true } },
-            product_categories: {
-              include: {
-                categories: { select: { id: true, name: true, slug: true } },
-              },
-            },
-            product_tax_assignments: {
-              include: {
-                tax_categories: {
-                  include: {
-                    tax_rates: true,
-                  },
-                },
-              },
-            },
-            stock_levels: {
-              select: {
-                product_variant_id: true,
-                quantity_available: true,
-              },
-            },
-            _count: { select: { product_variants: true } },
-          },
-        }),
+        this.findListing({ where: whereBestSelling }, store_id, copyVersion),
         this.prisma.products.count({ where: whereBestSelling }),
       ]);
 
@@ -468,36 +464,15 @@ export class CatalogService {
         const needed = Number(limit) - finalData.length;
         const excludeIds = finalData.map((p) => p.id);
 
-        const fallbackProducts = await this.prisma.products.findMany({
-          where: { ...where, id: { notIn: excludeIds } },
-          take: needed,
-          orderBy: { created_at: 'desc' },
-          include: {
-            product_images: { where: { is_main: true }, take: 1 },
-            brands: { select: { id: true, name: true } },
-            product_categories: {
-              include: {
-                categories: { select: { id: true, name: true, slug: true } },
-              },
-            },
-            product_tax_assignments: {
-              include: {
-                tax_categories: {
-                  include: {
-                    tax_rates: true,
-                  },
-                },
-              },
-            },
-            stock_levels: {
-              select: {
-                product_variant_id: true,
-                quantity_available: true,
-              },
-            },
-            _count: { select: { product_variants: true } },
+        const fallbackProducts = await this.findListing(
+          {
+            where: { ...where, id: { notIn: excludeIds } },
+            take: needed,
+            orderBy: { created_at: 'desc' },
           },
-        });
+          store_id,
+          copyVersion,
+        );
 
         finalData = [...finalData, ...fallbackProducts];
       }
@@ -545,58 +520,12 @@ export class CatalogService {
     }
 
     const [data, total] = await Promise.all([
-      this.prisma.products.findMany({
-        where,
-        skip,
-        take: Number(limit),
-        orderBy,
-        include: {
-          product_images: {
-            where: { is_main: true },
-            take: 1,
-          },
-          brands: {
-            select: { id: true, name: true },
-          },
-          product_categories: {
-            include: {
-              categories: {
-                select: { id: true, name: true, slug: true },
-              },
-            },
-          },
-          product_tax_assignments: {
-            include: {
-              tax_categories: {
-                include: {
-                  tax_rates: true,
-                },
-              },
-            },
-          },
-          // Source of truth de disponibilidad para card del listado.
-          // Incluye filas base y de variantes; el mapper decide cuál sumar.
-          stock_levels: {
-            select: {
-              product_variant_id: true,
-              quantity_available: true,
-            },
-          },
-          ...(includeVariants
-            ? {
-                product_variants: {
-                  orderBy: { id: 'asc' },
-                  take: 24,
-                  include: {
-                    product_images: { select: { image_url: true } },
-                    stock_levels: { select: { quantity_available: true } },
-                  },
-                },
-              }
-            : {}),
-          _count: { select: { product_variants: true } },
-        },
-      }),
+      this.findListing(
+        { where, skip, take: Number(limit), orderBy },
+        store_id,
+        copyVersion,
+        includeVariants,
+      ),
       this.prisma.products.count({ where }),
     ]);
 
@@ -679,6 +608,7 @@ export class CatalogService {
     tokens: readonly string[],
     store_id: number,
     includeVariants = false,
+    copyVersion: string | null = null,
   ): Promise<{
     data: any[];
     meta: { total: number; page: number; limit: number; total_pages: number };
@@ -720,12 +650,14 @@ export class CatalogService {
         };
       },
       hydrate: (_hydrateWhere, pageIds) =>
-        this.prisma.products.findMany({
-          // pageIds ya satisfacen el where completo (salieron del scan);
-          // el scope de tienda lo aplica EcommercePrismaService.
-          where: { id: { in: [...pageIds] } },
-          include: this.listingInclude(includeVariants),
-        }),
+        // pageIds ya satisfacen el where completo (salieron del scan);
+        // el scope de tienda lo aplica EcommercePrismaService.
+        this.findListing(
+          { where: { id: { in: [...pageIds] } } },
+          store_id,
+          copyVersion,
+          includeVariants,
+        ),
       getId: (row: any) => row?.id,
     });
     if (outcome === null) return null;
@@ -769,6 +701,7 @@ export class CatalogService {
     store_id: number,
     query: CatalogQueryDto,
     smartSearch: boolean,
+    copyVersion: string | null = null,
   ): string {
     const norm = JSON.stringify({
       s: query.search ?? '',
@@ -788,7 +721,7 @@ export class CatalogService {
       iv: String(query.include_variants ?? ''),
     });
     const digest = createHash('sha256').update(norm).digest('hex');
-    return `catalog:search:v1:${store_id}:${smartSearch ? 1 : 0}:${digest}`;
+    return `catalog:search:v1:${store_id}:${smartSearch ? 1 : 0}:${copyVersion ? `${copyVersion}:` : ''}${digest}`;
   }
 
   /**
@@ -865,34 +798,36 @@ export class CatalogService {
       },
     };
 
-    if (reviews_enabled) {
-      include.reviews = {
-        where: { state: 'approved' },
-        include: {
-          users: {
-            select: { first_name: true, last_name: true },
-          },
+    const reviewsQuery = {
+      where: { state: 'approved' },
+      include: {
+        users: {
+          select: { first_name: true, last_name: true },
         },
-        orderBy: { created_at: 'desc' },
-        take: 10,
-      };
+      },
+      orderBy: { created_at: 'desc' },
+      take: 10,
+    };
+    if (reviews_enabled) {
+      include.reviews = reviewsQuery;
     }
 
-    const product = await this.prisma.products.findFirst({
-      where: {
-        ...(isNaN(Number(slug)) ? { slug } : { id: Number(slug) }),
-        state: 'active',
-        available_for_ecommerce: true,
-        is_sellable: true,
-        is_ingredient: false,
-        usage_nature: 'sale',
-        // Hotelería (R5): las noches "Noche – {tipo}" se cobran desde la cuenta
-        // del huésped, nunca se venden en la tienda en línea.
-        lodging_unit_type: { is: null },
-        // store_id se aplica automáticamente por EcommercePrismaService
-      },
-      include,
-    });
+    const where = {
+      ...(isNaN(Number(slug)) ? { slug } : { id: Number(slug) }),
+      state: 'active',
+      available_for_ecommerce: true,
+      is_sellable: true,
+      is_ingredient: false,
+      usage_nature: 'sale',
+      // Hotelería (R5): las noches "Noche – {tipo}" se cobran desde la cuenta
+      // del huésped, nunca se venden en la tienda en línea.
+      lodging_unit_type: { is: null },
+      // store_id se aplica automáticamente por EcommercePrismaService
+    };
+
+    const product =
+      (await this.findDetailInCopy(where, include, reviews_enabled ? reviewsQuery : null)) ??
+      (await this.prisma.products.findFirst({ where, include }));
 
     if (!product) {
       throw new NotFoundException('Product not found');
@@ -924,6 +859,36 @@ export class CatalogService {
       activePromotion,
       availability,
     );
+  }
+
+  /**
+   * Detalle desde la copia. Si el producto se puede ver, sus existencias y sus
+   * reseñas se consultan en el momento. `null` = consultar la base como siempre.
+   */
+  private async findDetailInCopy(
+    where: any,
+    include: any,
+    reviewsQuery: any | null,
+  ): Promise<any | null> {
+    const store_id = RequestContextService.getStoreId();
+    const version = await this.copies?.version(store_id);
+    if (!store_id || !version) return null;
+    const visible: { id: number } | null = await this.prisma.products.findFirst({
+      where,
+      select: { id: true },
+    });
+    if (!visible) return null;
+    const { reviews: _reviews, ...card } = include;
+    const [product] =
+      (await this.fromCopies(store_id, version, 'detail', [visible.id], card)) ?? [];
+    if (!product) return null;
+    if (reviewsQuery) {
+      product.reviews = await this.prisma.reviews.findMany({
+        ...reviewsQuery,
+        where: { ...reviewsQuery.where, product_id: visible.id },
+      });
+    }
+    return product;
   }
 
   /**
@@ -1138,6 +1103,7 @@ export class CatalogService {
    */
   private async getListingPolicy(
     storeId: number,
+    strict = false,
   ): Promise<{ saleUnitSelector: boolean; hideStock: boolean }> {
     try {
       const settings = await this.getCatalogSettings(storeId);
@@ -1146,7 +1112,8 @@ export class CatalogService {
         // QUI-1363: con sobreventa el cliente no se entera de las existencias.
         hideStock: settings.allow_oversell === true,
       };
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       // Sin settings legibles no se publica el selector: fallar cerrado deja la
       // vitrina exactamente como antes de la feature.
       return { saleUnitSelector: false, hideStock: false };
@@ -1260,6 +1227,96 @@ export class CatalogService {
   }
 
   /**
+   * Productos de un listado. Qué productos son, su orden y si se muestran sale
+   * siempre de la base; la ficha de cada uno, de la copia si está vigente. Sin
+   * copia es la consulta de siempre.
+   */
+  private async findListing(
+    args: Record<string, unknown>,
+    storeId: number | undefined,
+    copyVersion: string | null,
+    includeVariants = false,
+  ): Promise<any[]> {
+    if (storeId && copyVersion) {
+      const rows: { id: number }[] = await this.prisma.products.findMany({
+        ...args,
+        select: { id: true },
+      });
+      if (rows.length === 0) return [];
+      const products = await this.fromCopies(
+        storeId,
+        copyVersion,
+        includeVariants ? 'card-variants' : 'card',
+        rows.map((row) => row.id),
+        this.listingInclude(includeVariants),
+      );
+      if (products) return products;
+    }
+    return this.prisma.products.findMany({
+      ...args,
+      include: this.listingInclude(includeVariants),
+    });
+  }
+
+  /**
+   * Fichas desde la copia, en el orden pedido y con las existencias de ahora.
+   * `null` si no se pudieron armar: el que llama consulta la base como siempre.
+   */
+  private async fromCopies(
+    storeId: number,
+    copyVersion: string,
+    kind: CatalogCopyKind,
+    ids: number[],
+    include: any,
+  ): Promise<any[] | null> {
+    if (!this.copies) return null;
+    try {
+      const [copies, stock] = await Promise.all([
+        this.copies.many<any>(storeId, copyVersion, kind, ids, async (missing) => {
+          const products: any[] = await this.prisma.products.findMany({
+            where: { id: { in: missing } },
+            include: withoutStockLevels(include),
+          });
+          await this.hydrateSaleUnitsForListing(products, true);
+          return new Map(products.map((product) => [product.id, product]));
+        }),
+        this.findStock(ids),
+      ]);
+      return ids
+        .filter((id) => copies.has(id))
+        .map((id) => this.withStock(copies.get(id), stock.get(id) ?? []));
+    } catch (error) {
+      this.logger.warn(`Fichas sin copia: ${(error as Error)?.message}`);
+      return null;
+    }
+  }
+
+  /** Existencias de ahora por producto (todas las ubicaciones, con variantes). */
+  private async findStock(productIds: number[]): Promise<Map<number, any[]>> {
+    const byProduct = new Map<number, any[]>();
+    if (productIds.length === 0) return byProduct;
+    const rows: any[] = await this.prisma.stock_levels.findMany({
+      where: { product_id: { in: productIds } },
+      select: { product_id: true, product_variant_id: true, quantity_available: true },
+    });
+    for (const row of rows) {
+      const list = byProduct.get(row.product_id);
+      if (list) list.push(row);
+      else byProduct.set(row.product_id, [row]);
+    }
+    return byProduct;
+  }
+
+  /** Pone las existencias donde las lee el resto del catálogo. */
+  private withStock(product: any, stock: any[]): any {
+    product.stock_levels = stock;
+    product.product_variants?.forEach((variant: any) => {
+      variant.stock_levels = stock.filter((row) => row.product_variant_id === variant.id);
+    });
+    return product;
+  }
+
+  /**
    * Cascada de relleno para "Productos destacados" del home.
    * Completa hasta `limit` en 3 escalones sin duplicados, respetando el mismo
    * where base (state/available/sellable + show_out_of_stock) que los destacados.
@@ -1271,15 +1328,16 @@ export class CatalogService {
     whereFeatured: any,
     storeId: number | undefined,
     limit: number,
+    copyVersion: string | null = null,
   ) {
-    const include = this.listingInclude();
+    const find = (args: Record<string, unknown>) =>
+      this.findListing(args, storeId, copyVersion);
 
     // Escalón 1: destacados
-    const featured = await this.prisma.products.findMany({
+    const featured = await find({
       where: whereFeatured,
       take: limit,
       orderBy: { created_at: 'desc' },
-      include,
     });
     const collected: any[] = [...featured];
     const seen = new Set<number>(collected.map((p) => p.id));
@@ -1297,9 +1355,8 @@ export class CatalogService {
       }
       const candidateIds = rankedIds.filter((id) => !seen.has(id));
       if (candidateIds.length > 0) {
-        const bestSellers = await this.prisma.products.findMany({
+        const bestSellers = await find({
           where: { ...whereBase, id: { in: candidateIds } },
-          include,
         });
         bestSellers.sort(
           (a, b) => candidateIds.indexOf(a.id) - candidateIds.indexOf(b.id),
@@ -1317,11 +1374,10 @@ export class CatalogService {
     // Escalón 3: cualquiera (newest)
     if (collected.length < limit) {
       const needed = limit - collected.length;
-      const filler = await this.prisma.products.findMany({
+      const filler = await find({
         where: { ...whereBase, id: { notIn: Array.from(seen) } },
         take: needed,
         orderBy: { created_at: 'desc' },
-        include,
       });
       for (const product of filler) {
         if (collected.length >= limit) break;
@@ -1997,11 +2053,14 @@ export class CatalogService {
    * el del PAQUETE — el badge de descuento no cuadraba con el precio tachado
    * que estaba al lado.
    *
+   * `strict`: al armar la copia, una lectura fallida se propaga; guardar el
+   * producto sin su presentación publicaría otro precio durante minutos.
+   *
    * Los productos sin presentación quedan marcados explícitamente en `null`
    * (no `undefined`) para que el guard de `hydrateDefaultSaleUnit` convierta en
    * no-op la llamada por producto de los mapeadores: ese era el N+1.
    */
-  private async hydrateSaleUnitsForListing(products: any[]): Promise<void> {
+  private async hydrateSaleUnitsForListing(products: any[], strict = false): Promise<void> {
     if (!Array.isArray(products) || products.length === 0) return;
 
     const pending = products.filter(
@@ -2015,7 +2074,8 @@ export class CatalogService {
           this.prisma as any,
           pending.map((p) => Number(p.id)),
         );
-      } catch {
+      } catch (error) {
+        if (strict) throw error;
         // Una falla leyendo las presentaciones no debe tumbar la vitrina: sin
         // default, cada producto se publica en su unidad principal (cascada
         // legacy). Se marca `null` igual para no disparar el N+1 de reintentos
@@ -2032,7 +2092,7 @@ export class CatalogService {
     // hidratación por lote que el default. Engancharlo acá —y no dentro de los
     // mapeadores— es lo que impide el N+1: `getProducts`, `getFeaturedWithFill`
     // y `getProductBySlug` ya pasan todos por aquí.
-    await this.hydratePublicSaleUnits(products);
+    await this.hydratePublicSaleUnits(products, strict);
   }
 
   /**
@@ -2047,7 +2107,7 @@ export class CatalogService {
    * Nunca lanza: la vitrina no puede caerse porque el catálogo de tarifas esté
    * ilegible.
    */
-  private async hydratePublicSaleUnits(products: any[]): Promise<void> {
+  private async hydratePublicSaleUnits(products: any[], strict = false): Promise<void> {
     const pending = products.filter(
       (p) => p && p.id != null && p.__public_sale_units === undefined,
     );
@@ -2060,7 +2120,7 @@ export class CatalogService {
 
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return;
-    const policy = await this.getListingPolicy(storeId);
+    const policy = await this.getListingPolicy(storeId, strict);
     if (policy.hideStock) {
       for (const product of pending) product.__hide_stock = true;
     }
@@ -2080,7 +2140,8 @@ export class CatalogService {
           defaultTierByProduct.get(id) ?? null;
         this.applyLooseUnitPolicy(product);
       }
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       // Ya quedaron marcados en `[]` arriba: sin presentaciones publicadas la
       // respuesta es byte a byte la de antes de la feature.
     }
@@ -2653,7 +2714,7 @@ export class CatalogService {
       this.menuAvailabilityChecker.getDateInTimezone(timezone);
     const nowMinutes = hours * 60 + minutes;
 
-    const menus = await this.storePrisma.menus.findMany({
+    const menus = await this.findMenus(store_id, {
       where: { is_active: true },
       orderBy: { name: 'asc' },
       select: {
@@ -2729,6 +2790,7 @@ export class CatalogService {
                     },
                     product_variants: {
                       select: {
+                        id: true,
                         track_inventory_override: true,
                         stock_levels: { select: { quantity_available: true } },
                       },
@@ -2883,6 +2945,32 @@ export class CatalogService {
       now: { day_of_week: nowDay, minutes: nowMinutes },
       menus: nonEmptyMenus,
     };
+  }
+
+  /**
+   * Cartas activas: el contenido, de la copia si está vigente; los horarios y las
+   * existencias se evalúan al responder.
+   */
+  private async findMenus(storeId: number, query: any): Promise<any[]> {
+    const version = await this.copies?.version(storeId);
+    if (version) {
+      try {
+        const copy = await this.copies!.many<any[]>(storeId, version, 'menus', [0], async () =>
+          new Map([[0, stripStockLevels(await this.storePrisma.menus.findMany(query))]]),
+        );
+        const products = (copy.get(0) ?? [])
+          .flatMap((menu) => menu.sections ?? [])
+          .flatMap((section: any) => section.items ?? [])
+          .map((item: any) => item.product)
+          .filter(Boolean);
+        const stock = await this.findStock([...new Set<number>(products.map((p) => p.id))]);
+        products.forEach((product) => this.withStock(product, stock.get(product.id) ?? []));
+        return copy.get(0) ?? [];
+      } catch (error) {
+        this.logger.warn(`Cartas sin copia: ${(error as Error)?.message}`);
+      }
+    }
+    return this.storePrisma.menus.findMany(query);
   }
 
   /**

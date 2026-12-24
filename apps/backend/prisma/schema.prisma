@@ -20879,3 +20879,14 @@ model unsaved_image_uploads {
 
   @@index([created_at])
 }
+
+/// Aviso de cambio del catálogo público: una fila por transacción que editó algo
+/// de la tienda. La llenan los triggers `catalog_copy_touch` (no el código) y de
+/// ella sale el número de versión de la copia del catálogo. Se limpia cada noche.
+model catalog_changes {
+  store_id   Int
+  txid       BigInt
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([store_id, txid])
+}
