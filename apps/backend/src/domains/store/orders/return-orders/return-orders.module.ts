@@ -5,6 +5,7 @@ import { createReturnTools } from '../../../../ai-engine/tools/domains/returns.t
 import { ReturnOrdersController } from './return-orders.controller';
 import { ReturnOrdersService } from './return-orders.service';
 import { InventoryModule } from '../../inventory/inventory.module';
+import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 
 @Module({
   imports: [PrismaModule, InventoryModule],
@@ -16,6 +17,8 @@ export class ReturnOrdersModule implements OnModuleInit {
   constructor(
     private readonly toolRegistry: AIToolRegistry,
     private readonly returnOrdersService: ReturnOrdersService,
+    // Viene de `InventoryAdjustmentsModule`, re-exportado por `InventoryModule`.
+    private readonly adjustmentsService: InventoryAdjustmentsService,
   ) {}
 
   /**
@@ -28,6 +31,7 @@ export class ReturnOrdersModule implements OnModuleInit {
     this.toolRegistry.registerMany(
       createReturnTools({
         returnOrdersService: this.returnOrdersService,
+        adjustmentsService: this.adjustmentsService,
       }),
     );
   }

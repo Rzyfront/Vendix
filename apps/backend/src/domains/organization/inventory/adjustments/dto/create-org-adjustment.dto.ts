@@ -81,6 +81,11 @@ export class CreateOrgAdjustmentDto {
   @IsString()
   description?: string;
 
+  /** Ver `CreateAdjustmentDto.enable_inventory_control`. */
+  @IsOptional()
+  @IsBoolean()
+  enable_inventory_control?: boolean;
+
   /**
    * When `true`, the adjustment is auto-approved by the actor on creation
    * (mirrors store-side `batchCreateAndComplete`). Defaults to `false` so the
@@ -129,6 +134,11 @@ export class CreateOrgAdjustmentItemDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  /** Ver `CreateAdjustmentDto.enable_inventory_control`. */
+  @IsOptional()
+  @IsBoolean()
+  enable_inventory_control?: boolean;
 }
 
 export class CreateOrgAdjustmentBulkDto {
